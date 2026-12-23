@@ -856,6 +856,7 @@
   "downloads.problem_already_owned": "Ya está en tu biblioteca",
   "downloads.problem_not_found": "Ninguna fuente tiene esta canción",
   "downloads.refused_moved_on": "Puede que esta descarga ya haya terminado o se haya gestionado en otro dispositivo.",
+  "downloads.refused_changed": "Esta descarga ha cambiado mientras tanto. Vuelve a elegir.",
   "downloads.refused_files_gone": "Los archivos descargados ya no están o han cambiado. Vuelve a descargar la música.",
   "downloads.refused_match": "Ese lanzamiento no encaja. Elige otra coincidencia.",
   "downloads.refused_link": "Ese enlace no encaja. Una canción necesita una grabación de MusicBrainz, un álbum un lanzamiento.",

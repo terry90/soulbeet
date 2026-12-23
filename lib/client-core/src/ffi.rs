@@ -133,6 +133,8 @@ impl From<CoreError> for FfiError {
 pub enum FfiTransferRefusal {
     /// It ended, or another device took care of it.
     MovedOn,
+    /// Another import of it is kept by now than the one the choice was made for.
+    Changed,
     FilesGone,
     MatchUnusable,
     LinkUnusable,
@@ -146,6 +148,7 @@ impl From<TransferRefusal> for FfiTransferRefusal {
     fn from(v: TransferRefusal) -> Self {
         match v {
             TransferRefusal::MovedOn => Self::MovedOn,
+            TransferRefusal::Changed => Self::Changed,
             TransferRefusal::FilesGone => Self::FilesGone,
             TransferRefusal::MatchUnusable => Self::MatchUnusable,
             TransferRefusal::LinkUnusable => Self::LinkUnusable,

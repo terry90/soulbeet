@@ -1123,6 +1123,7 @@
     <string name="downloads_queued_at_source">In Warteschlange bei Quelle</string>
     <string name="downloads_queued_pos">Warteschlange #%1$s</string>
     <string name="downloads_queued_pos_source">Warteschlange #%1$s bei Quelle</string>
+    <string name="downloads_refused_changed">Dieser Download hat sich inzwischen geändert. Wähle noch einmal.</string>
     <string name="downloads_refused_files_gone">Die heruntergeladenen Dateien fehlen oder wurden geändert. Lade die Musik erneut herunter.</string>
     <string name="downloads_refused_input">Prüfe deine Eingabe und versuche es erneut.</string>
     <string name="downloads_refused_link">Dieser Link passt nicht. Ein Titel braucht eine MusicBrainz-Aufnahme, ein Album eine Veröffentlichung.</string>

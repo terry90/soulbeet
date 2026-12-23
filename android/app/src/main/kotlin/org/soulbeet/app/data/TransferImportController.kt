@@ -41,6 +41,10 @@ class TransferImportController(
                 transferRefusals = if (picker.isOpen) state.transferRefusals else state.transferRefusals - item,
             )
         }
+        load(item)
+    }
+
+    private fun load(item: String) {
         finding[item] = scope.launch {
             ask { it.fetchImportChoices(item) }.fold(
                 onSuccess = { show(item, it) },
@@ -116,9 +120,23 @@ class TransferImportController(
             importing -= item
             answer.fold(
                 onSuccess = { change(item) { it.copy(draft = it.draft?.copy(isSent = true)) } },
-                onFailure = { refuse(item, TransferRequest.IMPORT, it) },
+                onFailure = {
+                    refuse(item, TransferRequest.IMPORT, it)
+                    if (it.isForAnother) chooseAgain(item)
+                },
             )
         }
+    }
+
+    /** The matches were those of another import. The ones of what is kept now open under the reason. */
+    private fun chooseAgain(item: String) {
+        val isSeen = readState().showTransfersSheet
+        updateState { state ->
+            val pickers = state.matchPickers - item
+            val finding = item to MatchPickerUiState(isFinding = true)
+            state.copy(matchPickers = if (isSeen) pickers + finding else pickers)
+        }
+        if (isSeen) load(item)
     }
 
     private fun refuse(item: String, asked: TransferRequest, error: Throwable) {
@@ -146,11 +164,16 @@ class TransferImportController(
 /** Whether the server keeps nothing of the download any more. */
 private val Throwable.isGone get() = this is FfiException.TransferRefused && gone
 
+/** Whether another import is kept by now than the one the choice was made for. */
+private val Throwable.isForAnother
+    get() = this is FfiException.TransferRefused && reason == FfiTransferRefusal.CHANGED
+
 /** Why a request about a download failed. The words a server sends with its refusal are English. */
 internal fun transferRefusal(error: Throwable, text: (Int) -> String): String = text(
     when (error) {
         is FfiException.TransferRefused -> when (error.reason) {
             FfiTransferRefusal.MOVED_ON -> R.string.downloads_refused_moved_on
+            FfiTransferRefusal.CHANGED -> R.string.downloads_refused_changed
             FfiTransferRefusal.FILES_GONE -> R.string.downloads_refused_files_gone
             FfiTransferRefusal.MATCH_UNUSABLE -> R.string.downloads_refused_match
             FfiTransferRefusal.LINK_UNUSABLE -> R.string.downloads_refused_link

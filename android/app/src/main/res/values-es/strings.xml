@@ -1123,6 +1123,7 @@
     <string name="downloads_queued_at_source">En cola en la fuente</string>
     <string name="downloads_queued_pos">En cola #%1$s</string>
     <string name="downloads_queued_pos_source">En cola #%1$s en fuente</string>
+    <string name="downloads_refused_changed">Esta descarga ha cambiado mientras tanto. Vuelve a elegir.</string>
     <string name="downloads_refused_files_gone">Los archivos descargados ya no están o han cambiado. Vuelve a descargar la música.</string>
     <string name="downloads_refused_input">Revisa lo que has escrito e inténtalo de nuevo.</string>
     <string name="downloads_refused_link">Ese enlace no encaja. Una canción necesita una grabación de MusicBrainz, un álbum un lanzamiento.</string>

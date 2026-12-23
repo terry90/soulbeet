@@ -451,6 +451,10 @@
     "context": "After a stop or an import that came too late",
     "android": "app"
   },
+  "downloads.refused_changed": {
+    "context": "After an import was chosen for a download whose files were split or replaced since, as on another device. New matches load below",
+    "android": "app"
+  },
   "downloads.refused_files_gone": {
     "context": "After an import whose files are not as they were",
     "android": "app"

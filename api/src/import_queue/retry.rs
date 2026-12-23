@@ -2,7 +2,9 @@
 //! retried without the client naming any path. Kept in memory per user;
 //! after a restart the ledger's kept imports are restored.
 
-use super::choice::{files_gone, nothing_to_retry, resolve, validate_tag_overrides_for_mode};
+use super::choice::{
+    another_import, files_gone, nothing_to_retry, resolve, validate_tag_overrides_for_mode,
+};
 use super::{
     source_changed, Duplicates, FileStamp, ImportHandle, ImportJob, ImportQueue, JobOwner,
     IMPORT_QUEUE,
@@ -135,7 +137,7 @@ impl ImportJob {
     /// Refuses when it is not the import its person saw. None from an older client says nothing.
     fn check_seen(&self, seen: Option<&str>) -> Result<(), ImportRefusal> {
         match seen {
-            Some(name) if name != self.name() => Err(nothing_to_retry()),
+            Some(name) if name != self.name() => Err(another_import()),
             _ => Ok(()),
         }
     }
@@ -505,8 +507,8 @@ impl ImportQueue {
         .await
     }
 
-    /// `retry`, the kept import's duplicates rule passed through `rule`. Refused as gone when it
-    /// is not the one `seen` names.
+    /// `retry`, the kept import's duplicates rule passed through `rule`. Refused when it is not the
+    /// one `seen` names, which then stays kept.
     async fn retry_with(
         &self,
         user: &UserId,
@@ -1423,7 +1425,7 @@ mod tests {
     use super::RetryKey;
     use crate::auth::UserId;
     use crate::import_queue::choice::{
-        files_gone, no_choices, not_an_id, nothing_to_retry, unknown_candidate,
+        another_import, files_gone, no_choices, not_an_id, nothing_to_retry, unknown_candidate,
     };
     use crate::import_queue::test_support::{
         alice, bob, broken, candidate, no_match, ready, track_choices, RecordingDeps, StubImporter,
@@ -2587,7 +2589,9 @@ mod tests {
             ImportChoice::AsIs,
         ] {
             let answer = queue.retry_seen(&user, item, choice, album.job.as_deref());
-            assert_eq!(answer.await, Err(nothing_to_retry()));
+            let refusal = answer.await.unwrap_err();
+            assert_eq!(refusal.kept, KeptImport::Kept, "it can still be imported");
+            assert_eq!(refusal, another_import());
         }
         assert_eq!(seen(), song, "it stays kept");
         assert_eq!(stub.calls(), 4);
@@ -2595,6 +2599,28 @@ mod tests {
         let own = queue.retry_seen(&user, item, ImportChoice::AsIs, song.job.as_deref());
         assert_eq!(own.await, Ok(()));
         until_imported(&deps, item).await;
+    }
+
+    #[tokio::test]
+    async fn a_choice_made_before_a_restart_still_names_its_import_after_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (before, stub, _) = queue(StubImporter::new());
+        let user = alice();
+        let names = ["album/01.flac", "album/02.flac"];
+        kept_album(&before, &stub, tmp.path(), &user, &names).await;
+        let seen = before.choices_seen(&user, names[0]).unwrap().job;
+        assert!(seen.is_some());
+
+        let mut kept = ImportJob::clone(&before.kept(&user, names[0]).unwrap());
+        kept.stamps = kept.file_stamps().await;
+        let row = serde_json::to_string(&kept.stored().unwrap()).unwrap();
+        let (after, _, deps) = queue(StubImporter::new());
+        let restored = ImportJob::from_stored(serde_json::from_str(&row).unwrap(), user.clone());
+        assert_eq!(after.restore(restored, &[]).await, Ok(()));
+        assert_eq!(after.choices_seen(&user, names[0]).unwrap().job, seen);
+        let choice = after.retry_seen(&user, names[0], ImportChoice::AsIs, seen.as_deref());
+        assert_eq!(choice.await, Ok(()));
+        until_imported(&deps, names[0]).await;
     }
 
     #[tokio::test]

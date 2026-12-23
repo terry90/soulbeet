@@ -934,6 +934,7 @@
   "downloads.problem_already_owned": "Уже в медиатеке",
   "downloads.problem_not_found": "Ни у одного источника нет этой песни",
   "downloads.refused_moved_on": "Возможно, загрузка уже завершена или обработана на другом устройстве.",
+  "downloads.refused_changed": "За это время загрузка изменилась. Сделайте выбор еще раз.",
   "downloads.refused_files_gone": "Скачанные файлы удалены или изменены. Скачайте музыку заново.",
   "downloads.refused_match": "Этот релиз не подходит. Выберите другое совпадение.",
   "downloads.refused_link": "Эта ссылка не подходит. Для трека нужна запись MusicBrainz, для альбома нужен релиз.",

@@ -36,6 +36,7 @@ class TransferImportControllerTest {
     private val reasons = mapOf(
         R.string.downloads_refused_moved_on to "moved on",
         R.string.downloads_refused_files_gone to "files gone",
+        R.string.downloads_refused_changed to "changed",
         R.string.downloads_refused_match to "no fit",
         R.string.downloads_refused_link to "wrong link",
         R.string.downloads_refused_input to "check it",
@@ -122,6 +123,40 @@ class TransferImportControllerTest {
         h.controller.import(kept, FfiImportChoice.Auto)
         advanceUntilIdle()
         assertEquals(listOf("find $kept", "import $kept of night-garden", "import $kept"), h.asked)
+    }
+
+    @Test
+    fun aChoiceForAnotherImportIsDroppedAndTheMatchesOfWhatIsKeptOpen() = runTest {
+        val song = matches(recording("s1", "Night Garden", 2021, "US"), kind = FfiMatchKind.TRACK, job = "cold-frame")
+        val h = Harness(this)
+        h.choose(found = matches(edition("r1"), job = "night-garden"))
+        h.imports += suspend { throw FfiException.TransferRefused(FfiTransferRefusal.CHANGED, gone = false) }
+        h.finds += suspend { song }
+        h.controller.import(kept, first)
+        advanceUntilIdle()
+        assertEquals(listOf("find $kept", "import $kept of night-garden", "find $kept"), h.asked)
+        assertEquals(MatchPickerUiState(MatchDraft.of(song), isOpen = true), h.picker)
+        assertEquals(mapOf(kept to TransferRefusal(TransferRequest.IMPORT, "changed")), h.refusals)
+        assertEquals(emptyList<String>(), h.refused)
+
+        // What is chosen now is about the import that is kept.
+        h.imports += suspend { }
+        h.controller.import(kept, FfiImportChoice.Candidate("MusicBrainz", "s1"))
+        advanceUntilIdle()
+        assertEquals("import $kept of cold-frame", h.asked.last())
+    }
+
+    @Test
+    fun aChoiceForAnotherImportOpensNothingOnceTheListIsLeft() = runTest {
+        val h = Harness(this)
+        h.choose()
+        h.imports += suspend { throw FfiException.TransferRefused(FfiTransferRefusal.CHANGED, gone = false) }
+        h.controller.import(kept, first)
+        h.state.update { it.copy(showTransfersSheet = false) }
+        advanceUntilIdle()
+        assertEquals(null, h.picker)
+        assertEquals(listOf("changed"), h.refused)
+        assertEquals("import $kept", h.asked.last())
     }
 
     @Test

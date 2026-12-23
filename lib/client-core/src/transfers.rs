@@ -1972,7 +1972,7 @@ mod tests {
             (
                 StatusCode::CONFLICT,
                 refusal("Kept"),
-                Some(TransferRefusal::MovedOn),
+                Some(TransferRefusal::Changed),
             ),
             (StatusCode::FORBIDDEN, page, None),
         ] {

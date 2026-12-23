@@ -1123,6 +1123,7 @@
     <string name="downloads_queued_at_source">En file à la source</string>
     <string name="downloads_queued_pos">En file n° %1$s</string>
     <string name="downloads_queued_pos_source">En file n° %1$s à la source</string>
+    <string name="downloads_refused_changed">Ce téléchargement a changé entre-temps. Choisissez à nouveau.</string>
     <string name="downloads_refused_files_gone">Les fichiers téléchargés ont disparu ou ont changé. Téléchargez à nouveau la musique.</string>
     <string name="downloads_refused_input">Vérifiez votre saisie et réessayez.</string>
     <string name="downloads_refused_link">Ce lien ne convient pas. Il faut un enregistrement MusicBrainz pour un titre, une sortie pour un album.</string>

@@ -1189,6 +1189,7 @@
     <string name="downloads_queued_at_source">В очереди у источника</string>
     <string name="downloads_queued_pos">В очереди #%1$s</string>
     <string name="downloads_queued_pos_source">В очереди #%1$s у источника</string>
+    <string name="downloads_refused_changed">За это время загрузка изменилась. Сделайте выбор еще раз.</string>
     <string name="downloads_refused_files_gone">Скачанные файлы удалены или изменены. Скачайте музыку заново.</string>
     <string name="downloads_refused_input">Проверьте введенные данные и повторите попытку.</string>
     <string name="downloads_refused_link">Эта ссылка не подходит. Для трека нужна запись MusicBrainz, для альбома нужен релиз.</string>

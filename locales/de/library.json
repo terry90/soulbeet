@@ -856,6 +856,7 @@
   "downloads.problem_already_owned": "Bereits in deiner Mediathek",
   "downloads.problem_not_found": "Keine Quelle hat diesen Titel",
   "downloads.refused_moved_on": "Dieser Download ist vielleicht schon fertig oder wurde auf einem anderen Gerät erledigt.",
+  "downloads.refused_changed": "Dieser Download hat sich inzwischen geändert. Wähle noch einmal.",
   "downloads.refused_files_gone": "Die heruntergeladenen Dateien fehlen oder wurden geändert. Lade die Musik erneut herunter.",
   "downloads.refused_match": "Diese Veröffentlichung passt nicht. Wähle einen anderen Treffer.",
   "downloads.refused_link": "Dieser Link passt nicht. Ein Titel braucht eine MusicBrainz-Aufnahme, ein Album eine Veröffentlichung.",

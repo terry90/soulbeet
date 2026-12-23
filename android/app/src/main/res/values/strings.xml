@@ -1123,6 +1123,7 @@
     <string name="downloads_queued_at_source">Queued at source</string>
     <string name="downloads_queued_pos">Queued #%1$s</string>
     <string name="downloads_queued_pos_source">Queued #%1$s at source</string>
+    <string name="downloads_refused_changed">This download changed in the meantime. Choose again.</string>
     <string name="downloads_refused_files_gone">The downloaded files are gone or have changed. Download the music again.</string>
     <string name="downloads_refused_input">Check what you entered and try again.</string>
     <string name="downloads_refused_link">That link does not fit. A track needs a MusicBrainz recording, an album a release.</string>

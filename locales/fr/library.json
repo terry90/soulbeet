@@ -856,6 +856,7 @@
   "downloads.problem_already_owned": "Déjà dans votre bibliothèque",
   "downloads.problem_not_found": "Aucune source n'a ce titre",
   "downloads.refused_moved_on": "Ce téléchargement est peut-être déjà terminé, ou géré sur un autre appareil.",
+  "downloads.refused_changed": "Ce téléchargement a changé entre-temps. Choisissez à nouveau.",
   "downloads.refused_files_gone": "Les fichiers téléchargés ont disparu ou ont changé. Téléchargez à nouveau la musique.",
   "downloads.refused_match": "Cette édition ne convient pas. Choisissez-en une autre.",
   "downloads.refused_link": "Ce lien ne convient pas. Il faut un enregistrement MusicBrainz pour un titre, une sortie pour un album.",

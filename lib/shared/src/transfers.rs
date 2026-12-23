@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::backends::{self, BackendMeta, Delivery};
 use crate::download::{
     batch_album, DownloadProgress, DownloadState, ImportChoice, ImportRefusal, IndexState,
-    LibraryCheck, SkipKind,
+    KeptImport, LibraryCheck, SkipKind,
 };
 use crate::failure::{Failure, FailureCode, Stage};
 
@@ -146,6 +146,8 @@ impl TransferProblem {
 pub enum TransferRefusal {
     /// It ended, or another device took care of it.
     MovedOn,
+    /// Another import of it is kept by now than the one the choice was made for.
+    Changed,
     /// What was downloaded is not there any more, or not as it was.
     FilesGone,
     /// The match picked does not fit.
@@ -164,7 +166,9 @@ impl TransferRefusal {
     pub fn of(details: &serde_json::Value) -> Self {
         let failure = Failure::deserialize(details)
             .or_else(|_| ImportRefusal::deserialize(details).map(|refusal| refusal.failure));
+        let is_kept = KeptImport::of(details) == Some(KeptImport::Kept);
         match failure.map(|failure| (failure.code, failure.stage)) {
+            Ok((FailureCode::UnknownHandle, _)) if is_kept => Self::Changed,
             Ok((FailureCode::UnknownHandle | FailureCode::WrongJobState, _)) => Self::MovedOn,
             Ok((
                 FailureCode::ImportFilesGone
@@ -1214,10 +1218,6 @@ mod tests {
     }
 
     #[test]
-    fn the_reason_of_a_failed_album_is_about_what_its_button_tries_again() {
-        let offline = failure(FailureCode::PeerOffline, Stage::Transfer);
-        let not_added = failure(FailureCode::ImportBeetsFailed, Stage::Import);
-    #[test]
     fn a_failed_song_is_counted_beside_a_reason_that_is_about_another_one() {
         let retag = failure(FailureCode::RetagFailed, Stage::Retag);
         let album = card(&[
@@ -1234,6 +1234,10 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_reason_of_a_failed_album_is_about_what_its_button_tries_again() {
+        let offline = failure(FailureCode::PeerOffline, Stage::Transfer);
+        let not_added = failure(FailureCode::ImportBeetsFailed, Stage::Import);
         let album = card(&[
             track("01 Offline.flac", State::Queued).failed_with(offline),
             kept(track("02 Kept.flac", State::Queued).failed_with(not_added)),
@@ -1268,7 +1272,6 @@ mod tests {
 
     #[test]
     fn a_refusal_is_read_from_a_failure_with_or_without_what_is_kept() {
-        use crate::download::KeptImport;
         use TransferRefusal::*;
         for (code, stage, reason) in [
             (FailureCode::UnknownHandle, Stage::Input, MovedOn),
@@ -1288,9 +1291,22 @@ mod tests {
             let failure = failure(code, stage);
             let alone = serde_json::to_value(&failure).unwrap();
             assert_eq!(TransferRefusal::of(&alone), reason, "{code:?}");
-            let kept = KeptImport::Kept;
-            let import = serde_json::to_value(ImportRefusal { failure, kept }).unwrap();
-            assert_eq!(TransferRefusal::of(&import), reason, "{code:?}");
+            let with = |kept| {
+                let failure = failure.clone();
+                serde_json::to_value(ImportRefusal { failure, kept }).unwrap()
+            };
+            assert_eq!(
+                TransferRefusal::of(&with(KeptImport::Gone)),
+                reason,
+                "{code:?}"
+            );
+            // What is not known any more is the choice, where something else is kept.
+            let beside_another = match code {
+                FailureCode::UnknownHandle => Changed,
+                _ => reason,
+            };
+            let kept = with(KeptImport::Kept);
+            assert_eq!(TransferRefusal::of(&kept), beside_another, "{code:?}");
         }
         let link = ImportChoice::MusicBrainz("a link to an artist".into());
         assert_eq!(MatchUnusable.of_choice(&link), LinkUnusable);

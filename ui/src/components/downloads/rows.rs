@@ -216,6 +216,7 @@ pub fn problem_text(t: Translator, problem: TransferProblem) -> &'static str {
 pub fn refusal_text(t: Translator, refusal: TransferRefusal) -> &'static str {
     match refusal {
         TransferRefusal::MovedOn => t.downloads_refused_moved_on(),
+        TransferRefusal::Changed => t.downloads_refused_changed(),
         TransferRefusal::FilesGone => t.downloads_refused_files_gone(),
         TransferRefusal::MatchUnusable => t.downloads_refused_match(),
         TransferRefusal::LinkUnusable => t.downloads_refused_link(),
