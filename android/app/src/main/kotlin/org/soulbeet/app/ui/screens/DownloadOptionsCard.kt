@@ -353,8 +353,7 @@ private fun Song(
         }
         val state = @Composable { modifier: Modifier, align: TextAlign ->
             answer?.let {
-                val isFine = song.state == FfiPickSongState.QUEUED || song.state == FfiPickSongState.ALREADY_DOWNLOADING
-                val color = if (isFine) colors.textSecondary else colors.gold
+                val color = if (isOnItsWay(song.state)) colors.textSecondary else colors.gold
                 Text(stringResource(it), modifier, color, style = StateText, textAlign = align)
             }
         }

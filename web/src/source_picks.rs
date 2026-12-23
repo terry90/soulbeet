@@ -7,8 +7,8 @@ use shared::download::{DownloadQuery, SentFileState};
 use shared::failure::Failure;
 use shared::source_pick::{request_failure, SendRequest, Unanswered};
 use ui::{
-    use_pick_held, use_pick_notice, use_player, use_source_pick, Pending, PickHandle, PickHeld,
-    PickNotice, PickServer,
+    use_pick_held, use_pick_notice, use_pick_session, use_player, use_source_pick, Pending,
+    PickHandle, PickHeld, PickNotice, PickServer,
 };
 
 use api::models::user_settings::LossyFallback;
@@ -55,9 +55,19 @@ pub fn use_source_picks() -> SourcePicks {
     let studio = use_studio();
     let player = use_player();
     let notice = use_pick_notice();
-    let album = use_pick(false, notice);
-    let direct = use_pick(true, notice);
-    use_hook(|| album.stand_beside(direct));
+    let session = use_pick_session(use_pick_server(), notice, use_callback(|_| {}));
+    // What one listener sent means nothing to the next one.
+    let auth = use_auth();
+    let mut listener = use_hook(|| CopyValue::new(auth.peek_user_id()));
+    use_effect(move || {
+        let now = auth.user_id();
+        if *listener.peek() != now {
+            listener.set(now);
+            session.forget();
+        }
+    });
+    let album = use_source_pick(session, false);
+    let direct = use_source_pick(session, true);
     let held = use_pick_held(
         move || player.offline_only(),
         move || (studio.ws_connected)(),
@@ -74,7 +84,7 @@ pub fn use_source_picks() -> SourcePicks {
     })
 }
 
-fn use_pick(stays: bool, notice: PickNotice) -> PickHandle {
+fn use_pick_server() -> PickServer {
     let auth = use_auth();
     let studio = use_studio();
     let mut changes = use_hook(|| CopyValue::new(0));
@@ -82,7 +92,7 @@ fn use_pick(stays: bool, notice: PickNotice) -> PickHandle {
         studio.downloads.read();
         *changes.write() += 1;
     });
-    let server = PickServer {
+    PickServer {
         services: use_callback(move |()| -> Pending<Vec<String>> {
             Box::pin(async move {
                 let on = auth.call(api::get_enabled_download_backends()).await;
@@ -134,8 +144,7 @@ fn use_pick(stays: bool, notice: PickNotice) -> PickHandle {
         ),
         transfers: use_callback(move |()| studio.downloads.peek().values().cloned().collect()),
         transfers_change: use_callback(move |()| changes()),
-    };
-    use_source_pick(server, stays, notice, use_callback(|_| {}))
+    }
 }
 
 /// Why the server refused a whole request. None when it may have been carried out.

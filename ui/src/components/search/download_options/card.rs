@@ -192,17 +192,28 @@ fn Song(pick: PickHandle, song: PickSong, sending: bool) -> Element {
                         {name}
                     }
                 },
-                SongState::Answered(answer) => rsx! {
-                    div { class: "{COLUMNS} min-h-[52px]",
-                        span {}
-                        {name}
-                        span {
-                            class: "max-w-[132px] text-[13px] leading-[18px] text-right",
-                            class: if answer.is_accepted() { "text-beet-text-secondary" } else { "text-beet-gold" },
-                            "{words::state(t, answer)}"
-                        }
-                    }
+                SongState::Sending => rsx! {
+                    Told { name, text: t.care_starting(), is_fine: true }
                 },
+                SongState::Answered(answer) => rsx! {
+                    Told { name, text: words::state(t, answer), is_fine: answer.is_accepted() }
+                },
+            }
+        }
+    }
+}
+
+/// The row of a song that has no box.
+#[component]
+fn Told(name: Element, text: &'static str, is_fine: bool) -> Element {
+    rsx! {
+        div { class: "{COLUMNS} min-h-[52px]",
+            span {}
+            {name}
+            span {
+                class: "max-w-[132px] text-[13px] leading-[18px] text-right",
+                class: if is_fine { "text-beet-text-secondary" } else { "text-beet-gold" },
+                "{text}"
             }
         }
     }

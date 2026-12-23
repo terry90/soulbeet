@@ -6,8 +6,8 @@ use dioxus::prelude::*;
 use shared::download::DownloadQuery;
 use shared::source_pick::{SendRequest, Unanswered};
 use ui::{
-    use_pick_held, use_pick_notice, use_player, use_source_pick, Pending, PickHandle, PickHeld,
-    PickNotice, PickServer,
+    use_pick_held, use_pick_notice, use_pick_session, use_player, use_source_pick, Pending,
+    PickHandle, PickHeld, PickNotice, PickServer,
 };
 
 use crate::desktop_state::{album_download_key, use_desktop_studio, DesktopStudio};
@@ -45,7 +45,8 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
             studio.show_album_queued(key);
         }
     });
-    let pick = use_source_pick(server, false, notice, on_queued);
+    let session = use_pick_session(server, notice, on_queued);
+    let pick = use_source_pick(session, false);
     let held = use_pick_held(
         move || player.offline_only(),
         move || studio.transfers_snapshot.read().connected,
@@ -54,7 +55,7 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
     let address = use_memo(move || studio.config.read().soulbeet_base_url.clone());
     use_effect(move || {
         address.read();
-        pick.forget();
+        session.forget();
     });
     use_context_provider(|| SourcePicks {
         pick,

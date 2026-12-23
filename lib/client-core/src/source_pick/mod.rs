@@ -2,6 +2,7 @@
 
 mod ffi;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
@@ -10,7 +11,8 @@ use shared::download::{
 };
 use shared::failure::Failure;
 use shared::source_pick::{
-    services_to_ask, BarAction, PickView, Presses, SearchFor, SendRequest, SourcePick, Unanswered,
+    services_to_ask, BarAction, PickView, Presses, SearchFor, SendRequest, SentRecord, SourcePick,
+    Unanswered,
 };
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -33,24 +35,57 @@ struct Page {
     /// What Transfers may call the songs that were sent.
     transfers: Vec<String>,
     presses: Presses,
-    watching: bool,
-    /// There are songs to look for in Transfers that were not there the last time.
-    looks_anew: bool,
+    /// The last answer it was told of, as the record counts them.
+    heard: u64,
 }
 
-/// Every page of one app. A song that is sent from one of them is not sent again from another.
-#[derive(Clone, Default)]
-pub(crate) struct Pages(Arc<Mutex<Vec<Weak<Controller>>>>);
+/// What the pages of an app have in common. It goes with the listener and the server, as the app
+/// does. Of its locks and those of a page the one named first is taken first.
+#[derive(Default)]
+pub(crate) struct Session {
+    looks: Mutex<Looks>,
+    record: Mutex<SentRecord>,
+    pages: Mutex<Vec<Weak<Controller>>>,
+}
 
-impl Pages {
+#[derive(Default)]
+struct Looks {
+    running: bool,
+    /// There are songs to look for in Transfers that were not there the last time.
+    anew: bool,
+}
+
+impl Session {
     fn add(&self, page: &Arc<Controller>) {
-        locked(&self.0).push(Arc::downgrade(page));
+        locked(&self.pages).push(Arc::downgrade(page));
     }
 
-    fn all(&self) -> Vec<Arc<Controller>> {
-        let mut pages = locked(&self.0);
+    fn pages(&self) -> Vec<Arc<Controller>> {
+        let mut pages = locked(&self.pages);
         pages.retain(|page| page.strong_count() > 0);
         pages.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// Does what the pages show with the record, then tells of it with nothing locked.
+    fn hear<T>(&self, change: impl FnOnce(&mut SentRecord) -> T) -> T {
+        let changed = change(&mut locked(&self.record));
+        for page in self.pages() {
+            page.listener.on_changed();
+        }
+        changed
+    }
+
+    fn is_any_in_sight(&self) -> bool {
+        let is_in_sight = |page: &Arc<Controller>| page.in_sight.load(Ordering::Relaxed);
+        self.pages().iter().any(is_in_sight)
+    }
+
+    fn waits(&self, now_ms: i64) -> bool {
+        let (pages, is_seen) = (self.pages(), self.is_any_in_sight());
+        let record = locked(&self.record);
+        record.waits(now_ms)
+            || is_seen && record.is_any_on_its_way()
+            || (pages.iter()).any(|page| page.page().pick.counts_down(&record, now_ms))
     }
 }
 
@@ -63,7 +98,7 @@ struct App {
     /// None in offline-only mode.
     server: Option<SourcesClient>,
     transfers: watch::Receiver<TransferSnapshot>,
-    pages: Pages,
+    session: Arc<Session>,
     runtime: Handle,
 }
 
@@ -73,7 +108,9 @@ struct Controller {
     /// None in offline-only mode.
     server: Option<SourcesClient>,
     transfers: Mutex<watch::Receiver<TransferSnapshot>>,
-    pages: Pages,
+    session: Arc<Session>,
+    /// A sheet shows it.
+    in_sight: AtomicBool,
     runtime: Handle,
     listener: Box<dyn SourcePickListener>,
     /// How far a test is ahead of the time.
@@ -90,7 +127,7 @@ impl Controller {
         listener: Box<dyn SourcePickListener>,
     ) -> Arc<Self> {
         let must_search = found.is_none();
-        let mut pick = match found {
+        let pick = match found {
             Some((search_id, groups)) => SourcePick::with_found(&search_id, groups),
             None => {
                 let mut pick = SourcePick::default();
@@ -98,9 +135,6 @@ impl Controller {
                 pick
             }
         };
-        for other in app.pages.all() {
-            pick.take_in(&other.page().pick.on_their_way());
-        }
         let this = Arc::new(Self {
             page: Mutex::new(Page {
                 pick,
@@ -108,19 +142,19 @@ impl Controller {
                 among,
                 transfers: Vec::new(),
                 presses: Presses::default(),
-                watching: false,
-                looks_anew: true,
+                heard: 0,
             }),
             server: app.server,
             transfers: Mutex::new(app.transfers),
-            pages: app.pages,
+            session: app.session,
+            in_sight: AtomicBool::new(true),
             runtime: app.runtime,
             listener,
             #[cfg(test)]
             ahead_ms: Default::default(),
         });
-        this.pages.add(&this);
-        this.watch();
+        this.session.add(&this);
+        this.check();
         this.check_folder();
         if must_search {
             this.search(SearchFor::Page);
@@ -131,7 +165,7 @@ impl Controller {
     fn now(&self) -> i64 {
         let now = chrono::Utc::now().timestamp_millis();
         #[cfg(test)]
-        let now = now + self.ahead_ms.load(std::sync::atomic::Ordering::Relaxed);
+        let now = now + self.ahead_ms.load(Ordering::Relaxed);
         now
     }
 
@@ -140,12 +174,18 @@ impl Controller {
     }
 
     fn view(&self) -> PickView {
-        self.page().pick.view(self.now())
+        let record = locked(&self.session.record);
+        let view = self.page().pick.view(&record, self.now());
+        view
     }
 
     /// Does `change`, then tells of it with nothing locked.
-    fn change<T>(&self, change: impl FnOnce(&mut Page) -> T) -> T {
-        let changed = change(&mut self.page());
+    fn change<T>(&self, change: impl FnOnce(&mut SourcePick, &SentRecord) -> T) -> T {
+        let changed = {
+            let record = locked(&self.session.record);
+            let mut page = self.page();
+            change(&mut page.pick, &record)
+        };
         self.listener.on_changed();
         changed
     }
@@ -155,7 +195,7 @@ impl Controller {
         self.runtime.spawn(async move {
             let Some(server) = server else { return };
             if let (Ok(false), Some(this)) = (server.has_folder().await, this.upgrade()) {
-                this.change(|page| page.pick.set_folder_missing(true));
+                this.change(|pick, _| pick.set_folder_missing(true));
             }
         });
     }
@@ -185,9 +225,9 @@ impl Controller {
             let (on, takes_lossy) = tokio::join!(services, takes_lossy);
             let Some(this) = this.upgrade() else { return };
             let asked = services_to_ask(on.iter().map(String::as_str), takes_lossy, direct);
-            this.change(|page| {
-                page.pick.set_left_out(asked.left_out);
-                (page.pick).search_started(whose, asked.services.iter().map(String::as_str));
+            this.change(|pick, _| {
+                pick.set_left_out(asked.left_out);
+                pick.search_started(whose, asked.services.iter().map(String::as_str));
             });
             for service in asked.services {
                 this.ask(whose, service);
@@ -204,7 +244,7 @@ impl Controller {
                 .is_none()
             {
                 if let Some(this) = this.upgrade() {
-                    this.change(|page| page.pick.search_failed(whose, &service));
+                    this.change(|pick, _| pick.search_failed(whose, &service));
                 }
             }
         });
@@ -220,18 +260,19 @@ impl Controller {
         let server = server?;
         let query = {
             let this = this.upgrade()?;
+            let record = locked(&this.session.record);
             let page = this.page();
             match whose {
                 SearchFor::Page => page.query.clone(),
-                SearchFor::OtherSource => page.pick.other_source_query(&page.query)?,
+                SearchFor::OtherSource => page.pick.other_source_query(&record, &page.query)?,
             }
         };
         let search_id = server.start_search(&query.backend(service)).await.ok()?;
         loop {
             let found = server.poll_search(&search_id).await.ok()?;
             let done = found.state != SearchState::InProgress;
-            this.upgrade()?.change(|page| {
-                (page.pick).search_found(whose, service, &search_id, found.groups, done);
+            this.upgrade()?.change(|pick, record| {
+                pick.search_found(record, whose, service, &search_id, found.groups, done);
             });
             if done {
                 return Some(());
@@ -241,18 +282,18 @@ impl Controller {
     }
 
     fn ask_again(self: &Arc<Self>, service: String) {
-        let whose = self.change(|page| {
-            let whose = page.pick.asked_last();
-            page.pick.search_started(whose, [service.as_str()]);
+        let whose = self.change(|pick, record| {
+            let whose = pick.asked_last(record);
+            pick.search_started(whose, [service.as_str()]);
             whose
         });
         self.ask(whose, service);
     }
 
     fn search_again(self: &Arc<Self>) {
-        let whose = self.change(|page| {
-            let whose = page.pick.searches_for();
-            page.pick.search_opened(whose);
+        let whose = self.change(|pick, record| {
+            let whose = pick.searches_for(record);
+            pick.search_opened(whose);
             whose
         });
         self.search(whose);
@@ -267,11 +308,11 @@ impl Controller {
     }
 
     fn download(self: &Arc<Self>) {
-        self.send(|pick, now, listed| pick.send_ticked(now, listed));
+        self.send(|pick, record, now, listed| pick.send_ticked(record, now, listed));
     }
 
     fn retry(self: &Arc<Self>) {
-        self.send(|pick, now, listed| pick.retry(now, listed));
+        self.send(|pick, record, now, listed| pick.retry(record, now, listed));
     }
 
     fn listed(&self) -> Vec<DownloadProgress> {
@@ -283,10 +324,16 @@ impl Controller {
 
     fn send(
         self: &Arc<Self>,
-        requests: impl FnOnce(&mut SourcePick, i64, &[DownloadProgress]) -> Vec<SendRequest>,
+        requests: impl FnOnce(
+            &mut SourcePick,
+            &mut SentRecord,
+            i64,
+            &[DownloadProgress],
+        ) -> Vec<SendRequest>,
     ) {
         let (now, listed) = (self.now(), self.listed());
-        let requests = self.change(|page| requests(&mut page.pick, now, &listed));
+        let requests =
+            (self.session).hear(|record| requests(&mut self.page().pick, record, now, &listed));
         // Transfers may have known better, so that there was nothing left to send.
         if requests.is_empty() {
             self.settle();
@@ -299,85 +346,76 @@ impl Controller {
                     Some(server) => server.queue(&request.search_id, &request.items).await,
                     None => Err(None),
                 };
+                (this.page().transfers).extend(transfers_of(&request, &answer));
                 let now = this.now();
-                let done = this.change(|page| {
-                    page.transfers.extend(transfers_of(&request, &answer));
-                    page.pick.answered(&request, answer, now);
-                    !page.pick.is_sending()
-                });
-                if done {
-                    this.settle();
-                }
+                (this.session).hear(|record| record.answered(&request, answer, now));
+                this.settle();
             });
         }
     }
 
-    /// Says what came of it, or waits for what may still change.
+    /// Lets each page say what became of its songs, and waits for what may still change.
     fn settle(self: &Arc<Self>) {
-        self.tell_the_others();
-        let queued = {
-            let mut page = self.page();
-            page.looks_anew = true;
-            let queued = page.pick.take_all_queued();
-            queued.map(|queued| FfiPickQueued::new(queued, page.transfers.clone()))
-        };
-        self.listener.on_answered(queued);
+        for page in self.session.pages() {
+            page.tell();
+        }
+        locked(&self.session.looks).anew = true;
         self.watch();
     }
 
-    /// Lets every other page know which songs must not be sent again.
-    fn tell_the_others(self: &Arc<Self>) {
-        let songs = self.page().pick.on_their_way();
-        if songs.is_empty() {
-            return;
-        }
-        for other in self.pages.all() {
-            if Arc::ptr_eq(self, &other) {
-                continue;
+    /// Says what became of the songs of the page, if it heard something new.
+    fn tell(&self) {
+        let queued = {
+            let record = locked(&self.session.record);
+            let mut page = self.page();
+            let heard = page.pick.heard_last(&record);
+            if page.pick.is_sending(&record) || heard <= page.heard {
+                return;
             }
-            let is_new = {
-                let mut page = other.page();
-                let is_new = page.pick.take_in(&songs);
-                page.looks_anew |= is_new;
-                is_new
-            };
-            if is_new {
-                other.listener.on_changed();
-                other.watch();
-            }
+            page.heard = heard;
+            let queued = page.pick.take_all_queued(&record);
+            queued.map(|queued| FfiPickQueued::new(queued, page.transfers.clone()))
+        };
+        self.listener.on_answered(queued);
+    }
+
+    /// The listener opens the page once more, or puts it away.
+    fn comes_into_sight(self: &Arc<Self>, in_sight: bool) {
+        self.in_sight.store(in_sight, Ordering::Relaxed);
+        if in_sight {
+            self.check();
         }
     }
 
-    /// The listener opens the page once more. A song that failed since can be sent again, which
-    /// the server has to say.
-    fn opened_again(self: &Arc<Self>) {
-        let now = self.now();
-        self.page().pick.check_again(now);
+    /// A song that failed since can be sent again, which only the server can say.
+    fn check(self: &Arc<Self>) {
+        locked(&self.session.record).check(self.now());
         self.look();
         self.watch();
     }
 
-    /// Looks at Transfers and at the clock each second while a song waits for either, and asks the
+    /// Looks at Transfers and at the clock each second while a page waits for either, and asks the
     /// server for the answers that never came.
     fn watch(self: &Arc<Self>) {
-        let now = self.now();
+        let session = self.session.clone();
         {
-            let mut page = self.page();
-            if page.watching || !page.pick.waits(now) {
+            let mut looks = locked(&session.looks);
+            if looks.running || !session.waits(self.now()) {
                 return;
             }
-            page.watching = true;
+            looks.running = true;
         }
-        let this = Arc::downgrade(self);
         self.runtime.spawn(async move {
             loop {
                 tokio::time::sleep(LOOK).await;
-                let Some(this) = this.upgrade() else { return };
-                this.look();
-                let now = this.now();
-                let mut page = this.page();
-                page.watching = page.pick.waits(now);
-                if !page.watching {
+                // Any page can look for all of them.
+                let page = session.pages().pop();
+                if let Some(page) = &page {
+                    page.look();
+                }
+                let mut looks = locked(&session.looks);
+                looks.running = page.is_some_and(|page| session.waits(page.now()));
+                if !looks.running {
                     return;
                 }
             }
@@ -386,24 +424,35 @@ impl Controller {
 
     /// Tells of nothing unless there is news.
     fn look(self: &Arc<Self>) {
-        let now = self.now();
+        let (now, session) = (self.now(), &self.session);
+        let is_seen = session.is_any_in_sight();
         let (is_news, asked) = {
-            let mut page = self.page();
+            let mut looks = locked(&session.looks);
+            let mut record = locked(&session.record);
             let mut transfers = locked(&self.transfers);
-            let has_changed = page.looks_anew || transfers.has_changed().unwrap_or(false);
-            let is_news = has_changed && page.pick.is_unsure() && {
-                page.looks_anew = false;
-                let known = transfers.borrow_and_update();
+            let has_changed = transfers.has_changed().unwrap_or(false);
+            let known = transfers.borrow_and_update();
+            if has_changed && is_seen {
+                record.transfers_changed(now);
+            }
+            let is_news = (has_changed || looks.anew) && record.is_unsure() && {
+                looks.anew = false;
                 let rows = known.cards.iter().flat_map(|card| &card.rows);
-                page.pick.compare_with_transfers(rows, now)
+                record.compare_with_transfers(rows, now)
             };
-            (is_news, page.pick.ask(now))
+            (is_news, record.ask(now))
         };
-        if is_news {
-            self.listener.on_changed();
-            self.settle();
-        } else if self.page().pick.counts_down(now - LOOK.as_millis() as i64) {
-            self.listener.on_changed();
+        self.on_news(is_news);
+        for page in session.pages() {
+            let shown = now - LOOK.as_millis() as i64;
+            let counts_down = {
+                let record = locked(&session.record);
+                let counts_down = page.page().pick.counts_down(&record, shown);
+                counts_down
+            };
+            if counts_down {
+                page.listener.on_changed();
+            }
         }
         for asked in asked {
             self.ask_what_became_of(asked);
@@ -419,19 +468,26 @@ impl Controller {
             };
             let Some(this) = this.upgrade() else { return };
             let now = this.now();
-            if this.change(|page| page.pick.told(&asked, &states, now)) {
-                this.settle();
-            }
+            let is_news = locked(&this.session.record).told(&asked, &states, now);
+            this.on_news(is_news);
         });
+    }
+
+    /// The record was changed, if there was news.
+    fn on_news(self: &Arc<Self>, is_news: bool) {
+        if is_news {
+            self.session.hear(|_| {});
+            self.settle();
+        }
     }
 
     // Another source
 
     fn choose_other_source(self: &Arc<Self>) {
-        let must_search = self.change(|page| {
-            let must_search = page.pick.choose_other_source();
+        let must_search = self.change(|pick, record| {
+            let must_search = pick.choose_other_source(record);
             if must_search {
-                page.pick.search_opened(SearchFor::OtherSource);
+                pick.search_opened(SearchFor::OtherSource);
             }
             must_search
         });

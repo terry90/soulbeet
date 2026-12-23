@@ -56,6 +56,11 @@ impl SongAnswer {
         matches!(self, Self::Queued | Self::AlreadyRunning)
     }
 
+    /// It is on its way, or may be: nothing may send the same song again.
+    pub fn is_spoken_for(self) -> bool {
+        self.is_accepted() || self == Self::Unconfirmed(Doubt::NoAnswer)
+    }
+
     fn of(status: &EnqueueStatus) -> Self {
         match status {
             EnqueueStatus::Enqueued => Self::Queued,

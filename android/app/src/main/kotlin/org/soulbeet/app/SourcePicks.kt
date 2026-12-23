@@ -87,7 +87,7 @@ class SourcePicks internal constructor(
             current.value = SourcePickUi(of, pick.view(), pick)
         }
 
-        /** It knows of songs that must not be sent again. */
+        /** Not all of its songs are queued yet. */
         fun isUnderWay() = pick.view().hasOpenSongs
     }
 
@@ -113,12 +113,14 @@ class SourcePicks internal constructor(
             it.pick = core.openSourcePick(of.target, found, it)
             pages[of.key] = it
         }
+        current.value?.pick?.takeIf { it !== page.pick }?.putAway()
         // The page says it itself.
         if (noticeOf == of.key) dismissNotice()
         page.show()
     }
 
     fun hide() {
+        current.value?.pick?.putAway()
         current.value = null
     }
 

@@ -144,11 +144,11 @@ struct Opened {
 }
 
 async fn open(found: Option<(String, Vec<DownloadableGroup>)>, among: &[&str]) -> Opened {
-    open_among(Pages::default(), found, among).await
+    open_among(Default::default(), found, among).await
 }
 
 async fn open_among(
-    pages: Pages,
+    session: Arc<Session>,
     found: Option<(String, Vec<DownloadableGroup>)>,
     among: &[&str],
 ) -> Opened {
@@ -176,7 +176,7 @@ async fn open_among(
         App {
             server: Some(client),
             transfers: known,
-            pages,
+            session,
             runtime: Handle::current(),
         },
         Box::new(Told(tell)),
@@ -217,7 +217,8 @@ impl Opened {
     }
 
     fn send_all_of(&self, card: &str) {
-        self.page.change(|page| page.pick.toggle_all(card));
+        self.page
+            .change(|pick, record| pick.toggle_all(record, card));
         self.page.download();
     }
 
@@ -387,21 +388,21 @@ async fn an_older_server_is_left_alone_after_ten_minutes_and_asked_again_with_th
 
     let queued = serde_json::to_value(shared::download::SentFileState::Queued).unwrap();
     *opened.server.knows.lock().unwrap() = Some(json!([queued, queued, queued]));
-    opened.page.opened_again();
+    opened.page.comes_into_sight(true);
     assert_eq!(opened.answer().await.unwrap().queued, 3);
 }
 
 #[tokio::test]
 async fn a_song_queued_on_its_own_page_is_queued_on_the_album_page_too() {
-    let pages = Pages::default();
-    let mut album = open_among(pages.clone(), None, &[]).await;
+    let session = Arc::new(Session::default());
+    let mut album = open_among(session.clone(), None, &[]).await;
     let view = album.searched().await;
     let gone = refused("transfer_rejected_not_shared", "other_source");
     album.server.says(json!(["Enqueued", gone, "Enqueued"]));
     album.send_all_of(&view.cards[0].key);
     assert_eq!(album.answer().await, None);
 
-    let mut song = open_among(pages.clone(), None, &["archive"]).await;
+    let mut song = open_among(session.clone(), None, &["archive"]).await;
     song.searched().await;
     use FfiPickSongState::{Open, Queued};
     assert_eq!(song.states(), [Queued, Open, Queued]);
@@ -415,12 +416,17 @@ async fn a_song_queued_on_its_own_page_is_queued_on_the_album_page_too() {
     album.page.download();
     assert_eq!(album.server.sent().len(), 1);
     drop(song);
-    assert_eq!(pages.all().len(), 1, "a page that is closed is forgotten");
+    assert_eq!(
+        session.pages().len(),
+        1,
+        "a page that is closed is forgotten"
+    );
 }
 
 #[tokio::test]
-async fn a_song_that_failed_later_can_be_sent_again_when_the_page_is_opened_again() {
-    let mut opened = open(None, &[]).await;
+async fn a_song_that_failed_later_can_be_sent_again_from_every_page() {
+    let session = Arc::new(Session::default());
+    let mut opened = open_among(session.clone(), None, &[]).await;
     let view = opened.searched().await;
     opened
         .server
@@ -429,13 +435,62 @@ async fn a_song_that_failed_later_can_be_sent_again_when_the_page_is_opened_agai
     assert_eq!(opened.answer().await.unwrap().queued, 3);
 
     let failed = refused("peer_offline", "other_source")["Failed"].clone();
-    *opened.server.knows.lock().unwrap() =
-        Some(json!(["queued", { "refused": failed }, "undecided"]));
-    opened.page.opened_again();
+    let knows = Some(json!(["queued", { "refused": failed }, "undecided"]));
+    *opened.server.knows.lock().unwrap() = knows;
+    opened.ahead(11_000);
+    opened.page.comes_into_sight(true);
     use FfiPickSongState::{Open, Queued};
     let sent = opened.until(|view| view.cards[0].songs[1].state == Open);
     sent.await;
     assert_eq!(opened.states(), [Queued, Open, Queued]);
+    let new = open_among(session, None, &["archive"]).await;
+    new.searched().await;
+    assert_eq!(new.states(), [Queued, Open, Queued]);
+}
+
+#[tokio::test]
+async fn a_change_in_transfers_asks_again_while_a_page_is_in_sight() {
+    let mut opened = open(None, &[]).await;
+    let view = opened.searched().await;
+    opened
+        .server
+        .says(json!(["Enqueued", "Enqueued", "Enqueued"]));
+    opened.send_all_of(&view.cards[0].key);
+    assert_eq!(opened.answer().await.unwrap().queued, 3);
+    let questions = opened.server.questions.clone();
+    let changes = |ms| {
+        opened.transfers.send_replace(TransferSnapshot::default());
+        opened.ahead(ms);
+        opened.page.look();
+        tokio::time::sleep(Duration::from_millis(100))
+    };
+    opened.page.comes_into_sight(false);
+    changes(20_000).await;
+    assert_eq!(*questions.lock().unwrap(), 0);
+    opened.page.in_sight.store(true, Ordering::Relaxed);
+    changes(40_000).await;
+    assert_eq!(*questions.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_song_that_is_being_sent_has_no_box_on_another_page() {
+    let session = Arc::new(Session::default());
+    let first = open_among(session.clone(), None, &[]).await;
+    let view = first.searched().await;
+    let other = open_among(session, None, &[]).await;
+    other.searched().await;
+    first.server.says(json!(["Enqueued"]));
+    let song = &view.cards[0].songs[1].key;
+    first
+        .page
+        .change(|pick, record| pick.toggle_song(record, song));
+    first.page.download();
+    use FfiPickSongState::{Open, Queued, Sending};
+    // The request cannot be answered before this test waits for something.
+    assert_eq!(other.states(), [Open, Sending, Open]);
+    other
+        .until(|view| view.cards[0].songs[1].state == Queued)
+        .await;
 }
 
 fn candidate(service: &str, with_files: bool) -> FfiAcquireChoiceCandidate {

@@ -203,7 +203,7 @@ impl SoulbeetCoreHandle {
         let app = App {
             server: core.sources().ok().cloned(),
             transfers: core.transfers_client().subscribe_snapshot(),
-            pages: self.pages.clone(),
+            session: self.source_picks.clone(),
             runtime: self.runtime_handle(),
         };
         let page = Controller::open(target.into(), known.sources, known.among, app, listener);
@@ -225,24 +225,29 @@ impl SourcePickHandle {
     }
 
     pub fn toggle_card(&self, card: String) {
-        self.page.change(|page| page.pick.toggle_card(&card));
+        self.page
+            .change(|pick, record| pick.toggle_card(record, &card));
     }
 
     pub fn toggle_song(&self, song: String) {
-        self.page.change(|page| page.pick.toggle_song(&song));
+        self.page
+            .change(|pick, record| pick.toggle_song(record, &song));
     }
 
     pub fn toggle_all(&self, card: String) {
-        self.page.change(|page| page.pick.toggle_all(&card));
+        self.page
+            .change(|pick, record| pick.toggle_all(record, &card));
     }
 
     pub fn set_sort(&self, sort: FfiPickSort) {
-        self.page.change(|page| page.pick.set_sort(sort.into()));
+        self.page
+            .change(|pick, record| pick.set_sort(record, sort.into()));
     }
 
     /// Shows the sources of one service, or of every one.
     pub fn set_service(&self, service: Option<String>) {
-        self.page.change(|page| page.pick.set_service(service));
+        self.page
+            .change(|pick, record| pick.set_service(record, service));
     }
 
     /// Asks a service again that did not answer.
@@ -261,7 +266,12 @@ impl SourcePickHandle {
 
     /// The listener opens the page once more.
     pub fn opened_again(&self) {
-        self.page.opened_again();
+        self.page.comes_into_sight(true);
+    }
+
+    /// Nobody sees it any more, so it need not know at once what fails.
+    pub fn put_away(&self) {
+        self.page.comes_into_sight(false);
     }
 
     pub fn download(&self) {
@@ -279,7 +289,8 @@ impl SourcePickHandle {
 
     /// Back to the result. Gives the song to go back to.
     pub fn leave_other_source(&self) -> Option<String> {
-        self.page.change(|page| page.pick.leave_other_source())
+        self.page
+            .change(|pick, record| pick.leave_other_source(record))
     }
 }
 
@@ -556,6 +567,8 @@ impl From<PickSong> for FfiPickSong {
 pub enum FfiPickSongState {
     Open,
     Ticked,
+    /// From another page.
+    Sending,
     Queued,
     AlreadyDownloading,
     NotConfirmed,
@@ -569,6 +582,7 @@ impl From<SongState> for FfiPickSongState {
         match v {
             SongState::Box { ticked: false } => Self::Open,
             SongState::Box { ticked: true } => Self::Ticked,
+            SongState::Sending => Self::Sending,
             SongState::Answered(SongAnswer::Queued) => Self::Queued,
             SongState::Answered(SongAnswer::AlreadyRunning) => Self::AlreadyDownloading,
             SongState::Answered(SongAnswer::Unconfirmed(

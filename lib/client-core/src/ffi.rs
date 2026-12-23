@@ -3463,7 +3463,7 @@ pub struct SoulbeetCoreHandle {
     event_tx: mpsc::Sender<CoreEvent>,
     cache_stats_tx: watch::Sender<Option<FfiCacheStats>>,
     background_tasks: StdMutex<Vec<JoinHandle<()>>>,
-    pub(crate) pages: crate::source_pick::Pages,
+    pub(crate) source_picks: Arc<crate::source_pick::Session>,
 }
 
 impl Drop for SoulbeetCoreHandle {
@@ -3803,7 +3803,7 @@ impl SoulbeetCoreHandle {
                 connect_forwarder_task,
                 transfers_forwarder_task,
             ]),
-            pages: Default::default(),
+            source_picks: Default::default(),
         })
     }
 

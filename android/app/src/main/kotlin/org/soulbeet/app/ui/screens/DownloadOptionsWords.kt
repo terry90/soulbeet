@@ -140,6 +140,7 @@ internal fun speedText(card: FfiPickCard): String? = sizeText(card.speed)?.let {
 @StringRes
 internal fun songAnswer(state: FfiPickSongState): Int? = when (state) {
     FfiPickSongState.OPEN, FfiPickSongState.TICKED -> null
+    FfiPickSongState.SENDING -> R.string.android_common_starting
     FfiPickSongState.QUEUED -> R.string.downloads_state_queued
     FfiPickSongState.ALREADY_DOWNLOADING -> R.string.search_state_already_downloading
     FfiPickSongState.NOT_CONFIRMED -> R.string.search_state_not_confirmed
@@ -147,6 +148,9 @@ internal fun songAnswer(state: FfiPickSongState): Int? = when (state) {
     FfiPickSongState.BUSY -> R.string.search_state_busy
     FfiPickSongState.NOT_SENT -> R.string.search_state_not_sent
 }
+
+internal fun isOnItsWay(state: FfiPickSongState): Boolean =
+    state in setOf(FfiPickSongState.SENDING, FfiPickSongState.QUEUED, FfiPickSongState.ALREADY_DOWNLOADING)
 
 @Composable
 internal fun resultHeading(result: FfiPickResult): String {

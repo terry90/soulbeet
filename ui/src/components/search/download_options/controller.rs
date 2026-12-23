@@ -11,8 +11,8 @@ use shared::download::{
 };
 use shared::failure::Failure;
 use shared::source_pick::{
-    services_to_ask, BarAction, PickBar, PickView, Presses, SearchFor, SendRequest, SourcePick,
-    SourceSort, Unanswered,
+    services_to_ask, BarAction, PickBar, PickView, Presses, SearchFor, SendRequest, SentRecord,
+    SourcePick, SourceSort, Unanswered,
 };
 
 use super::{focus, words, PickNotice};
@@ -69,36 +69,42 @@ struct Opened {
     searches: u64,
     /// How often the server answered.
     answers: u64,
+    /// The last answer it was told of, as the record counts them.
+    heard: u64,
 }
 
-impl Opened {
-    /// It knows of songs that must not be sent again.
-    fn has_open_songs(&self) -> bool {
-        self.pick.view(clock()).has_open_songs
-    }
-}
-
+/// What the pages of an app have in common: the record of what was sent, and who asks the server
+/// about it. There is one for the listener who is signed in.
 #[derive(Clone, Copy, PartialEq)]
-pub struct PickHandle {
+pub struct PickSession {
     server: PickServer,
-    pages: Signal<Vec<Opened>>,
-    /// The round of the page that is open.
-    open: Signal<Option<u64>>,
-    rounds: Signal<u64>,
-    /// How many views show the open page. Another section can be in front of it.
-    views: CopyValue<usize>,
-    presses: CopyValue<Presses>,
+    record: CopyValue<SentRecord>,
+    /// Another number each time a page has to read the record again.
+    news: Signal<u64>,
+    /// Every view with pages of its own.
+    handles: CopyValue<Vec<PickHandle>>,
+    rounds: CopyValue<u64>,
     now_ms: Signal<i64>,
     watching: CopyValue<bool>,
     /// The change of the transfers that was looked at last, none when there is a song to look for.
     looked_at: CopyValue<Option<u64>>,
-    /// Stays open once everything is queued.
-    stays: bool,
-    /// Other pages on the same server.
-    beside: CopyValue<Vec<PickHandle>>,
     run: Callback<Pending<()>>,
     notice: PickNotice,
     on_queued: EventHandler<DownloadQuery>,
+}
+
+/// The pages of one view, one of them at a time.
+#[derive(Clone, Copy, PartialEq)]
+pub struct PickHandle {
+    session: PickSession,
+    pages: Signal<Vec<Opened>>,
+    /// The round of the page that is open.
+    open: Signal<Option<u64>>,
+    /// How many views show the open page. Another section can be in front of it.
+    views: CopyValue<usize>,
+    presses: CopyValue<Presses>,
+    /// Stays open once everything is queued.
+    stays: bool,
 }
 
 #[cfg(test)]
@@ -114,27 +120,22 @@ fn clock() -> i64 {
     now
 }
 
-/// The pages of the calling view, one at a time. One that `stays` is not closed by a download.
-/// What became of the songs is told in `notice` when the page does not show it. `on_queued` gets
-/// what the page was opened for, once all of its songs are queued.
-pub fn use_source_pick(
+/// What became of the songs is told in `notice` when their page does not show it. `on_queued` gets
+/// what a page was opened for, once all of its songs are queued.
+pub fn use_pick_session(
     server: PickServer,
-    stays: bool,
     notice: PickNotice,
     on_queued: EventHandler<DownloadQuery>,
-) -> PickHandle {
-    PickHandle {
+) -> PickSession {
+    PickSession {
         server,
-        pages: use_signal(Vec::new),
-        open: use_signal(|| None),
-        rounds: use_signal(|| 0),
-        views: use_hook(|| CopyValue::new(0)),
-        presses: use_hook(|| CopyValue::new(Presses::default())),
+        record: use_hook(|| CopyValue::new(SentRecord::default())),
+        news: use_signal(|| 0),
+        handles: use_hook(|| CopyValue::new(Vec::new())),
+        rounds: use_hook(|| CopyValue::new(0)),
         now_ms: use_signal(clock),
         watching: use_hook(|| CopyValue::new(false)),
         looked_at: use_hook(|| CopyValue::new(None)),
-        stays,
-        beside: use_hook(|| CopyValue::new(Vec::new())),
         run: use_callback(|task: Pending<()>| {
             spawn(task);
         }),
@@ -143,15 +144,144 @@ pub fn use_source_pick(
     }
 }
 
-impl PickHandle {
-    /// A song sent from a page of one of them is not sent again from a page of the other.
-    pub fn stand_beside(self, other: PickHandle) {
-        for (one, two) in [(self, other), (other, self)] {
-            let mut beside = one.beside;
-            beside.write().push(two);
+/// The pages of the calling view. One that `stays` is not closed by a download.
+pub fn use_source_pick(session: PickSession, stays: bool) -> PickHandle {
+    let handle = PickHandle {
+        session,
+        pages: use_signal(Vec::new),
+        open: use_signal(|| None),
+        views: use_hook(|| CopyValue::new(0)),
+        presses: use_hook(|| CopyValue::new(Presses::default())),
+        stays,
+    };
+    use_hook(|| {
+        let mut handles = session.handles;
+        handles.write().push(handle);
+    });
+    handle
+}
+
+impl PickSession {
+    /// Forgets what was sent, and every page, as another server or listener has nothing to do with
+    /// them.
+    pub fn forget(&self) {
+        for handle in self.handles.peek().iter() {
+            handle.close();
+            handle.forget_pages(|_| false);
+        }
+        self.hear(SentRecord::forget);
+    }
+
+    /// Does what the pages show with the record.
+    fn hear<T>(&self, change: impl FnOnce(&mut SentRecord) -> T) -> T {
+        let (mut record, mut news) = (self.record, self.news);
+        let changed = change(&mut record.write());
+        *news.write() += 1;
+        changed
+    }
+
+    fn any_page(&self, is_so: impl Fn(&Opened, &SentRecord) -> bool) -> bool {
+        let (record, handles) = (self.record.peek(), self.handles.peek());
+        (handles.iter()).any(|handle| handle.pages.peek().iter().any(|page| is_so(page, &record)))
+    }
+
+    fn is_any_in_sight(&self) -> bool {
+        let is_in_sight = |handle: &PickHandle| handle.is_open_now() && *handle.views.peek() > 0;
+        self.handles.peek().iter().any(is_in_sight)
+    }
+
+    /// A song that failed since can be sent again, which only the server can say.
+    fn check(&self) {
+        let mut record = self.record;
+        record.write().check(clock());
+        self.look();
+        self.watch();
+    }
+
+    /// Lets each page say what became of its songs, and waits for what may still change.
+    fn settle(&self) {
+        for handle in self.handles.peek().clone() {
+            handle.settle();
+        }
+        // There may be songs to look for that were not there the last time.
+        let mut looked_at = self.looked_at;
+        looked_at.set(None);
+        self.watch();
+    }
+
+    /// Looks at Transfers and at the clock each second while a page waits for either, and asks the
+    /// server for the answers that never came.
+    fn watch(&self) {
+        let waits = |this: &Self| {
+            let (shown, now) = (*this.now_ms.peek(), clock());
+            let record = this.record.peek();
+            record.waits(now)
+                || record.is_any_on_its_way() && this.is_any_in_sight()
+                || this.any_page(|page, record| page.pick.counts_down(record, shown))
+        };
+        let mut watching = self.watching;
+        if *watching.peek() || !waits(self) {
+            return;
+        }
+        watching.set(true);
+        let this = *self;
+        self.run.call(Box::pin(async move {
+            while waits(&this) {
+                sleep_ms(1000).await;
+                this.look();
+            }
+            let mut watching = this.watching;
+            watching.set(false);
+        }));
+    }
+
+    /// Draws nothing anew unless there is news.
+    pub(super) fn look(&self) {
+        let now = clock();
+        let (mut now_ms, mut looked_at) = (self.now_ms, self.looked_at);
+        let shown = *now_ms.peek();
+        if self.any_page(|page, record| page.pick.counts_down(record, shown)) {
+            now_ms.set(now);
+        }
+        let mut record = self.record;
+        let change = self.server.transfers_change.call(());
+        let looked = *looked_at.peek();
+        if looked != Some(change) {
+            looked_at.set(Some(change));
+            if looked.is_some() && self.is_any_in_sight() {
+                record.write().transfers_changed(now);
+            }
+            let is_unsure = record.peek().is_unsure();
+            if is_unsure {
+                let listed = self.server.transfers.call(());
+                let is_news = record.write().compare_with_transfers(&listed, now);
+                self.on_news(is_news);
+            }
+        }
+        let asked = record.write().ask(now);
+        for asked in asked {
+            let this = *self;
+            self.run.call(Box::pin(async move {
+                let Some(states) = this.server.sent.call(asked.clone()).await else {
+                    return;
+                };
+                let mut record = this.record;
+                let is_news = record.write().told(&asked, &states, clock());
+                this.on_news(is_news);
+            }));
         }
     }
 
+    /// The record was changed, if there was news.
+    fn on_news(&self, is_news: bool) {
+        if is_news {
+            self.hear(|_| {});
+            self.settle();
+        }
+    }
+}
+
+impl PickHandle {
     pub fn is_open(&self) -> bool {
         self.open.read().is_some()
     }
@@ -172,8 +302,10 @@ impl PickHandle {
     }
 
     pub(super) fn view(&self) -> Option<PickView> {
-        let now = (self.now_ms)();
-        self.of_open(|page| page.pick.view(now))
+        let now = (self.session.now_ms)();
+        self.session.news.read();
+        let record = self.session.record.peek();
+        self.of_open(|page| page.pick.view(&record, now))
     }
 
     pub(super) fn answers(&self) -> u64 {
@@ -185,13 +317,16 @@ impl PickHandle {
         let mut views = self.views;
         *views.write() += 1;
         self.take_message_back();
+        // It is drawn just now, and news may close it.
+        let session = self.session;
+        session.run.call(Box::pin(async move { session.check() }));
     }
 
     fn take_message_back(&self) {
         let open = *self.open.peek();
         let pages = self.pages.peek();
         if let Some(page) = pages.iter().find(|page| Some(page.round) == open) {
-            self.notice.clear_of(&page.query);
+            self.session.notice.clear_of(&page.query);
         }
     }
 
@@ -209,10 +344,9 @@ impl PickHandle {
     /// Opens the page for `query`, as it was left when it was open before, else with a search in
     /// the services `among` or in all that are on.
     pub fn open(&self, query: DownloadQuery, among: Vec<String>) {
-        let known = self.known(&query, |page| !self.stays || page.pick.has_sent());
-        let round = match known {
+        let round = match self.known(&query) {
             Some(round) => {
-                self.show_again(round);
+                self.show(round);
                 if !self.stays {
                     return;
                 }
@@ -240,29 +374,25 @@ impl PickHandle {
         groups: Vec<DownloadableGroup>,
         query: DownloadQuery,
     ) {
-        match self.known(&query, Opened::has_open_songs) {
-            Some(round) => self.show_again(round),
+        match self.known(&query) {
+            Some(round) => self.show(round),
             None => {
                 self.add(SourcePick::with_found(search_id, groups), query, Vec::new());
             }
         }
     }
 
-    /// The page that was opened for `query` before, when it `fits`.
-    fn known(&self, query: &DownloadQuery, fits: impl Fn(&Opened) -> bool) -> Option<u64> {
+    /// The page that was opened for `query` before.
+    fn known(&self, query: &DownloadQuery) -> Option<u64> {
         let pages = self.pages.peek();
-        let page = (pages.iter()).find(|page| page.query == *query && fits(page))?;
+        let page = pages.iter().find(|page| page.query == *query)?;
         (*query != DownloadQuery::new(Vec::new())).then_some(page.round)
     }
 
     fn show(&self, round: u64) {
         focus::remember_opener();
-        let stays = self.stays;
-        self.forget_pages(|page| {
-            let is_kept = page.has_open_songs() || stays && page.pick.has_sent();
-            page.round == round || is_kept
-        });
-        if stays {
+        self.forget_pages(|page| page.round == round || page.pick.has_open_songs());
+        if self.stays {
             // They are searched for anew when they are asked for again.
             let mut pages = self.pages;
             let mut pages = pages.write();
@@ -271,56 +401,18 @@ impl PickHandle {
                 page.pick.put_away();
             }
         }
-        let (mut now_ms, mut open) = (self.now_ms, self.open);
+        let (mut now_ms, mut open) = (self.session.now_ms, self.open);
         now_ms.set(clock());
         open.set(Some(round));
         self.take_message_back();
-        self.watch();
-    }
-
-    /// As `show`. A song that failed since can be sent again, which the server has to say.
-    fn show_again(&self, round: u64) {
-        self.show(round);
-        self.change(round, |page| page.pick.check_again(clock()));
-        self.look();
-    }
-
-    fn all_beside(&self) -> Vec<Self> {
-        let beside = self.beside.peek();
-        std::iter::once(*self)
-            .chain(beside.iter().copied())
-            .collect()
-    }
-
-    /// Lets every other page know which songs of the page of `round` must not be sent again.
-    fn tell_the_others(&self, round: u64) {
-        let songs = {
-            let pages = self.pages.peek();
-            let page = pages.iter().find(|page| page.round == round);
-            page.map(|page| page.pick.on_their_way())
-        };
-        let Some(songs) = songs.filter(|songs| !songs.is_empty()) else {
-            return;
-        };
-        for handle in self.all_beside() {
-            let is_other = |page: &&Opened| handle != *self || page.round != round;
-            let others: Vec<u64> = (handle.pages.peek().iter().filter(is_other))
-                .map(|page| page.round)
-                .collect();
-            for other in others {
-                handle.change(other, |page| page.pick.take_in(&songs));
-            }
-            handle.look_anew();
+        // Else it is done when a view shows it.
+        if self.is_in_sight(round) {
+            self.session.check();
         }
     }
 
-    fn add(&self, mut pick: SourcePick, query: DownloadQuery, among: Vec<String>) -> u64 {
-        for handle in self.all_beside() {
-            for page in handle.pages.peek().iter() {
-                pick.take_in(&page.pick.on_their_way());
-            }
-        }
-        let (mut rounds, mut pages) = (self.rounds, self.pages);
+    fn add(&self, pick: SourcePick, query: DownloadQuery, among: Vec<String>) -> u64 {
+        let (mut rounds, mut pages) = (self.session.rounds, self.pages);
         let round = rounds.peek().wrapping_add(1);
         rounds.set(round);
         pages.write().push(Opened {
@@ -330,11 +422,12 @@ impl PickHandle {
             among,
             searches: 0,
             answers: 0,
+            heard: 0,
         });
         self.show(round);
         let this = *self;
-        self.run.call(Box::pin(async move {
-            if !this.server.has_folder.call(()).await {
+        self.session.run.call(Box::pin(async move {
+            if !this.session.server.has_folder.call(()).await {
                 this.change(round, |page| page.pick.set_folder_missing(true));
             }
         }));
@@ -364,12 +457,6 @@ impl PickHandle {
         focus::on_opener();
     }
 
-    /// Forgets every page, as another server or listener has nothing to do with them.
-    pub fn forget(&self) {
-        self.close();
-        self.forget_pages(|_| false);
-    }
-
     /// Does `change` with the page of `round`, unless it is gone.
     fn change<T>(&self, round: u64, change: impl FnOnce(&mut Opened) -> T) -> Option<T> {
         let mut pages = self.pages;
@@ -378,29 +465,30 @@ impl PickHandle {
         changed
     }
 
-    fn on_page<T>(&self, change: impl FnOnce(&mut SourcePick) -> T) -> Option<T> {
+    fn on_page<T>(&self, change: impl FnOnce(&mut SourcePick, &SentRecord) -> T) -> Option<T> {
         let round = (*self.open.peek())?;
-        self.change(round, |page| change(&mut page.pick))
+        let record = self.session.record.peek();
+        self.change(round, |page| change(&mut page.pick, &record))
     }
 
     pub(super) fn toggle_card(&self, card: &str) {
-        self.on_page(|pick| pick.toggle_card(card));
+        self.on_page(|pick, record| pick.toggle_card(record, card));
     }
 
     pub(super) fn toggle_song(&self, song: &str) {
-        self.on_page(|pick| pick.toggle_song(song));
+        self.on_page(|pick, record| pick.toggle_song(record, song));
     }
 
     pub(super) fn toggle_all(&self, card: &str) {
-        self.on_page(|pick| pick.toggle_all(card));
+        self.on_page(|pick, record| pick.toggle_all(record, card));
     }
 
     pub(super) fn set_sort(&self, sort: SourceSort) {
-        self.on_page(|pick| pick.set_sort(sort));
+        self.on_page(|pick, record| pick.set_sort(record, sort));
     }
 
     pub(super) fn set_service(&self, service: Option<String>) {
-        self.on_page(|pick| pick.set_service(service));
+        self.on_page(|pick, record| pick.set_service(record, service));
     }
 
     // Searching
@@ -408,7 +496,7 @@ impl PickHandle {
     /// Which services are asked depends on the settings, so those are read first.
     fn search(&self, round: u64, whose: SearchFor) {
         let this = *self;
-        self.run.call(Box::pin(async move {
+        self.session.run.call(Box::pin(async move {
             let Some((among, direct, nth)) = this.change(round, |page| {
                 (page.among.clone(), page.query.is_direct(), page.searches)
             }) else {
@@ -416,12 +504,12 @@ impl PickHandle {
             };
             let on = async {
                 match among.is_empty() {
-                    true => this.server.services.call(()).await,
+                    true => this.session.server.services.call(()).await,
                     false => among,
                 }
             };
             let (on, takes_lossy) =
-                futures::future::join(on, this.server.takes_lossy.call(())).await;
+                futures::future::join(on, this.session.server.takes_lossy.call(())).await;
             let asked = services_to_ask(on.iter().map(String::as_str), takes_lossy, direct);
             let services = asked.services.clone();
             let started = this.on_search(round, nth, |page| {
@@ -449,11 +537,14 @@ impl PickHandle {
     /// Searches one service, for the first time or again.
     fn ask(&self, round: u64, whose: SearchFor, service: String) {
         let this = *self;
-        self.run.call(Box::pin(async move {
+        self.session.run.call(Box::pin(async move {
             let asked = this.change(round, |page| {
                 let query = match whose {
                     SearchFor::Page => Some(page.query.clone()),
-                    SearchFor::OtherSource => page.pick.other_source_query(&page.query),
+                    SearchFor::OtherSource => {
+                        let record = this.session.record.peek();
+                        page.pick.other_source_query(&record, &page.query)
+                    }
                 };
                 (query, page.searches)
             });
@@ -467,18 +558,20 @@ impl PickHandle {
             let failed = || {
                 this.on_search(round, nth, |page| page.pick.search_failed(whose, &service));
             };
-            let Some(search_id) = this.server.start.call(query).await else {
+            let Some(search_id) = this.session.server.start.call(query).await else {
                 failed();
                 return;
             };
             loop {
-                let Some(found) = this.server.poll.call(search_id.clone()).await else {
+                let Some(found) = this.session.server.poll.call(search_id.clone()).await else {
                     failed();
                     return;
                 };
                 let done = found.state != SearchState::InProgress;
                 let kept = this.on_search(round, nth, |page| {
-                    (page.pick).search_found(whose, &service, &search_id, found.groups, done);
+                    let record = this.session.record.peek();
+                    let (pick, groups) = (&mut page.pick, found.groups);
+                    pick.search_found(&record, whose, &service, &search_id, groups, done);
                 });
                 if done || kept.is_none() {
                     return;
@@ -492,8 +585,8 @@ impl PickHandle {
         let Some(round) = *self.open.peek() else {
             return;
         };
-        let whose = self.on_page(|pick| {
-            let whose = pick.asked_last();
+        let whose = self.on_page(|pick, record| {
+            let whose = pick.asked_last(record);
             pick.search_started(whose, [service.as_str()]);
             whose
         });
@@ -507,8 +600,8 @@ impl PickHandle {
         let Some(round) = *self.open.peek() else {
             return;
         };
-        let whose = self.on_page(|pick| {
-            let whose = pick.searches_for();
+        let whose = self.on_page(|pick, record| {
+            let whose = pick.searches_for(record);
             pick.search_opened(whose);
             whose
         });
@@ -527,53 +620,79 @@ impl PickHandle {
     }
 
     pub(super) fn download(&self) {
-        self.send(|pick, now, listed| pick.send_ticked(now, listed));
+        self.send(|pick, record, now, listed| pick.send_ticked(record, now, listed));
     }
 
     pub(super) fn retry(&self) {
-        self.send(|pick, now, listed| pick.retry(now, listed));
+        self.send(|pick, record, now, listed| pick.retry(record, now, listed));
     }
 
     fn send(
         &self,
-        requests: impl FnOnce(&mut SourcePick, i64, &[DownloadProgress]) -> Vec<SendRequest>,
+        requests: impl FnOnce(
+            &mut SourcePick,
+            &mut SentRecord,
+            i64,
+            &[DownloadProgress],
+        ) -> Vec<SendRequest>,
     ) {
         let Some(round) = *self.open.peek() else {
             return;
         };
-        let listed = self.server.transfers.call(());
-        let requests = self.on_page(|pick| requests(pick, clock(), &listed));
+        let session = self.session;
+        let listed = session.server.transfers.call(());
+        let requests = session.hear(|record| {
+            self.change(round, |page| {
+                requests(&mut page.pick, record, clock(), &listed)
+            })
+        });
         // Transfers may have known better, so that there was nothing left to send.
         if requests.as_ref().is_some_and(Vec::is_empty) {
-            self.settle(round);
+            session.settle();
         }
         for request in requests.into_iter().flatten() {
             let this = *self;
-            self.run.call(Box::pin(async move {
-                let answer = this.server.send.call(request.clone()).await;
-                let now = clock();
-                let mut now_ms = this.now_ms;
+            session.run.call(Box::pin(async move {
+                let answer = session.server.send.call(request.clone()).await;
+                let (mut now_ms, now) = (session.now_ms, clock());
                 now_ms.set(now);
-                let sending = this.change(round, |page| {
-                    page.pick.answered(&request, answer, now);
-                    page.answers += u64::from(!page.pick.is_sending());
-                    page.pick.is_sending()
+                session.hear(|record| record.answered(&request, answer, now));
+                this.change(round, |page| {
+                    let is_over = !page.pick.is_sending(&session.record.peek());
+                    page.answers += u64::from(is_over);
                 });
-                if sending == Some(false) {
-                    this.settle(round);
-                }
+                session.settle();
             }));
         }
     }
 
-    /// Says that everything is queued, or waits for what may still change.
-    fn settle(&self, round: u64) {
-        self.tell_the_others(round);
+    /// Says what became of the songs of each page that heard something new.
+    fn settle(&self) {
+        let news: Vec<u64> = {
+            let (record, pages) = (self.session.record.peek(), self.pages.peek());
+            let has_news = |page: &&Opened| {
+                !page.pick.is_sending(&record) && page.pick.heard_last(&record) > page.heard
+            };
+            pages
+                .iter()
+                .filter(has_news)
+                .map(|page| page.round)
+                .collect()
+        };
+        for round in news {
+            self.tell(round);
+        }
+    }
+
+    fn tell(&self, round: u64) {
         let t = active_translator();
         let in_sight = self.is_in_sight(round);
         let done = self.change(round, |page| {
-            let done = page.pick.take_all_queued();
-            (done, page.pick.view(clock()).bar, page.query.clone())
+            let record = self.session.record.peek();
+            page.heard = page.pick.heard_last(&record);
+            let done = page.pick.take_all_queued(&record);
+            let bar = page.pick.view(&record, clock()).bar;
+            (done, bar, page.query.clone())
         });
         let Some((done, bar, query)) = done else {
             return;
@@ -610,90 +729,11 @@ impl PickHandle {
             self.forget_pages(|page| page.round != round);
         }
         if done.is_some() {
-            self.on_queued.call(query);
+            self.session.on_queued.call(query);
         }
         if let Some(message) = message {
-            self.notice.show(message);
+            self.session.notice.show(message);
         }
-        self.look_anew();
-    }
-
-    /// There are songs to look for that were not there the last time.
-    fn look_anew(&self) {
-        let mut looked_at = self.looked_at;
-        looked_at.set(None);
-        self.watch();
-    }
-
-    /// Looks at Transfers and at the clock each second while a page waits for either, and asks the
-    /// server for the answers that never came.
-    fn watch(&self) {
-        let waits = |this: &Self| {
-            let (shown, now) = (*this.now_ms.peek(), clock());
-            (this.pages.peek().iter())
-                .any(|page| page.pick.counts_down(shown) || page.pick.waits(now))
-        };
-        let mut watching = self.watching;
-        if *watching.peek() || !waits(self) {
-            return;
-        }
-        watching.set(true);
-        let this = *self;
-        self.run.call(Box::pin(async move {
-            while waits(&this) {
-                sleep_ms(1000).await;
-                this.look();
-            }
-            let mut watching = this.watching;
-            watching.set(false);
-        }));
-    }
-
-    /// Draws nothing anew unless there is news.
-    pub(super) fn look(&self) {
-        let now = clock();
-        let mut now_ms = self.now_ms;
-        let shown = *now_ms.peek();
-        let pages = self.pages;
-        let counts_down = (pages.peek().iter()).any(|page| page.pick.counts_down(shown));
-        if counts_down {
-            now_ms.set(now);
-        }
-        let rounds_where = |is_so: &dyn Fn(&Opened) -> bool| -> Vec<u64> {
-            let pages = pages.peek();
-            let rounds = pages.iter().filter(|page| is_so(page));
-            rounds.map(|page| page.round).collect()
-        };
-        let (change, mut looked_at) = (self.server.transfers_change.call(()), self.looked_at);
-        let is_new = *looked_at.peek() != Some(change);
-        if is_new && !rounds_where(&|page| page.pick.is_unsure()).is_empty() {
-            looked_at.set(Some(change));
-            let listed = self.server.transfers.call(());
-            for round in rounds_where(&|page| page.pick.has_news_in(&listed)) {
-                self.change(round, |page| page.pick.compare_with_transfers(&listed, now));
-                self.settle(round);
-            }
-        }
-        let is_due = |page: &Opened| page.pick.asks_at_ms().is_some_and(|at| at <= now);
-        for round in rounds_where(&is_due) {
-            let asked = self.change(round, |page| page.pick.ask(now));
-            for asked in asked.into_iter().flatten() {
-                self.ask_what_became_of(round, asked);
-            }
-        }
-    }
-
-    fn ask_what_became_of(&self, round: u64, asked: Unanswered) {
-        let this = *self;
-        self.run.call(Box::pin(async move {
-            let Some(states) = this.server.sent.call(asked.clone()).await else {
-                return;
-            };
-            let news = this.change(round, |page| page.pick.told(&asked, &states, clock()));
-            if news == Some(true) {
-                this.settle(round);
-            }
-        }));
     }
 
     // Another source
@@ -702,8 +742,8 @@ impl PickHandle {
         let Some(round) = *self.open.peek() else {
             return;
         };
-        let must_search = self.on_page(|pick| {
-            let must_search = pick.choose_other_source();
+        let must_search = self.on_page(|pick, record| {
+            let must_search = pick.choose_other_source(record);
             if must_search {
                 pick.search_opened(SearchFor::OtherSource);
             }
@@ -716,6 +756,6 @@ impl PickHandle {
 
     /// Back to the result. Gives the song to go back to.
     pub(super) fn leave_other_source(&self) -> Option<String> {
-        self.on_page(SourcePick::leave_other_source).flatten()
+        (self.on_page(|pick, record| pick.leave_other_source(record))).flatten()
     }
 }

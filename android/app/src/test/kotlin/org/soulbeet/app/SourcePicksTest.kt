@@ -49,7 +49,10 @@ class SourcePicksTest {
         assertEquals(1, pages.size)
         assertEquals(ticked, picks.shown.value?.view)
         // One of its songs may have failed since.
-        assertEquals(listOf("opened again"), pages[0].asked)
+        assertEquals(listOf("put away", "opened again"), pages[0].asked)
+        picks.open(core, glass)
+        assertEquals("put away", pages[0].asked.last())
+        assertEquals(emptyList<String>(), pages[1].asked)
     }
 
     @Test
