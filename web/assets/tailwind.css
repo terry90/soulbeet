@@ -1453,9 +1453,6 @@
   .max-w-\[140px\] {
     max-width: 140px;
   }
-  .max-w-\[150px\] {
-    max-width: 150px;
-  }
   .max-w-\[160px\] {
     max-width: 160px;
   }
@@ -5134,14 +5131,6 @@
       display: inline-flex;
     }
   }
-  @media (width >= 390px) {
-    .min-\[390px\]\:hidden {
-      display: none;
-    }
-    .min-\[390px\]\:inline {
-      display: inline;
-    }
-  }
   @media (width >= 40rem) {
     .sm\:pointer-events-none {
       pointer-events: none;
@@ -5602,6 +5591,9 @@
     }
     .sm\:px-1\.5 {
       padding-inline: calc(var(--spacing) * 1.5);
+    }
+    .sm\:px-2 {
+      padding-inline: calc(var(--spacing) * 2);
     }
     .sm\:px-2\.5 {
       padding-inline: calc(var(--spacing) * 2.5);

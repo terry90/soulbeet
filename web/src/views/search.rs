@@ -35,7 +35,7 @@ use ui::{
     DownloadOptions, DownloadRowState, FallbackToast, FallbackToastData, IconCheck,
     IconChevronLeft, IconDisc3, IconDownload, IconLoader, IconMoreHorizontal, IconMusic, IconPlay,
     IconRefreshCw, IconSearch, IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX,
-    MenuTriggerRef, PickMessage, PickNoticeCard, PlayerTrack, SearchPrefill, SearchReset,
+    MenuTriggerRef, PickMessage, PickNoticeCard, PlayerTrack, SearchPrefill, SearchReset, SignPill,
     StudioMenu, SystemStatus, TrackIndex, TrackRow, TrackRowState,
 };
 
@@ -3991,66 +3991,52 @@ struct AcquireActionPillProps {
 #[component]
 fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
     let t = use_i18n();
-    let h_cls = if props.compact {
-        "min-h-[36px] py-1.5 px-2.5"
+    let room = if props.compact {
+        "sm:px-2.5"
     } else {
-        "min-h-[36px] py-1.5 px-3"
+        "sm:px-3"
     };
     match &props.stage {
         Some(stage) if stage.is_in_flight() => rsx! {
-            span {
-                class: "inline-flex items-center gap-1.5 {h_cls} rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[10px] font-semibold uppercase tracking-wide shrink-0",
-                IconLoader { size: 12 }
-                span { "{stage.badge_label_localized(t)}" }
+            SignPill {
+                sign: rsx! { IconLoader { size: 12 } },
+                words: stage.badge_label_localized(t),
+                class: "gap-1.5 {room} bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[10px] font-semibold uppercase tracking-wide",
             }
         },
         Some(AcquireStageBadge::NeedsManualChoice { message }) => {
-            let tip = message
-                .clone()
-                .unwrap_or_else(|| t.search_pick_a_source().to_string());
-            let manual_choice = props.manual_choice.clone();
-            let mbid = props.recording_mbid.clone();
-            let catalog_id = props.catalog_id.clone();
-            let artist = props.artist.clone();
-            let title = props.title.clone();
+            let tip = (message.clone()).unwrap_or_else(|| t.search_pick_a_source().to_string());
             rsx! {
-                button {
-                    r#type: "button",
-                    title: "{tip}",
-                    class: "inline-flex items-center gap-1.5 {h_cls} rounded-full bg-beet-accent-surface border border-beet-accent/40 text-beet-accent-text hover:bg-beet-accent-solid hover:text-beet-text-primary text-[11px] font-semibold transition-colors cursor-pointer shrink-0",
-                    onclick: move |evt: MouseEvent| {
-                        evt.stop_propagation();
-                        if let Some((search_id, groups)) = manual_choice.clone() {
+                SignPill {
+                    sign: rsx! { IconSlidersHorizontal { size: 12 } },
+                    words: t.search_pick_source_title_case(),
+                    tip,
+                    class: "gap-1.5 {room} bg-beet-accent-surface border border-beet-accent/40 text-beet-accent-text hover:bg-beet-accent-solid hover:text-beet-text-primary text-[11px] font-semibold transition-colors",
+                    onclick: move |()| {
+                        if let Some((search_id, groups)) = props.manual_choice.clone() {
                             props.on_pick_source.call(ManualChoiceModalState {
-                                recording_mbid: mbid.clone(),
-                                catalog_id: catalog_id.clone(),
-                                artist: artist.clone(),
-                                title: title.clone(),
+                                recording_mbid: props.recording_mbid.clone(),
+                                catalog_id: props.catalog_id.clone(),
+                                artist: props.artist.clone(),
+                                title: props.title.clone(),
                                 search_id,
                                 groups,
                             });
                         }
                     },
-                    IconSlidersHorizontal { size: 12 }
-                    span { "{t.search_pick_source_title_case()}" }
                 }
             }
         }
         Some(AcquireStageBadge::Failed { message }) => {
-            let tip = message
-                .clone()
-                .unwrap_or_else(|| t.search_retry_acquire_play().to_string());
+            let tip =
+                (message.clone()).unwrap_or_else(|| t.search_retry_acquire_play().to_string());
             rsx! {
-                button {
-                    r#type: "button",
-                    title: "{tip}",
-                    class: "inline-flex items-center gap-1.5 {h_cls} rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[11px] font-semibold transition-colors cursor-pointer shrink-0",
-                    onclick: move |evt: MouseEvent| {
-                        evt.stop_propagation();
-                        props.on_acquire.call(());
-                    },
-                    IconRefreshCw { size: 12 }
-                    span { "{t.modal_retry()}" }
+                SignPill {
+                    sign: rsx! { IconRefreshCw { size: 12 } },
+                    words: t.modal_retry(),
+                    tip,
+                    class: "gap-1.5 {room} bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[11px] font-semibold transition-colors",
+                    onclick: props.on_acquire,
                 }
             }
         }
@@ -4059,7 +4045,7 @@ fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
                 r#type: "button",
                 aria_label: t.track_row_acquire_and_play_lower(),
                 title: t.track_row_acquire_and_play(),
-                class: "inline-flex items-center gap-1.5 {h_cls} rounded-full bg-beet-leaf-surface border border-beet-leaf/25 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink text-[11px] font-semibold transition-colors cursor-pointer shrink-0",
+                class: "inline-flex items-center justify-center gap-1.5 min-w-[36px] min-h-[36px] py-1.5 {room} rounded-full bg-beet-leaf-surface border border-beet-leaf/25 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink text-[11px] font-semibold transition-colors cursor-pointer shrink-0",
                 onclick: move |evt: MouseEvent| {
                     evt.stop_propagation();
                     props.on_acquire.call(());

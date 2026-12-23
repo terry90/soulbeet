@@ -356,7 +356,10 @@ test.describe('in German', () => {
     await expect(page.getByText('Download not found')).toHaveCount(0);
   });
 
-  test('what a song says of itself leaves its name room in Search on a small phone', async ({ context, page }) => {
+  test('a song says by its sign alone where it is in Search on a phone, and its name has the room', async ({
+    context,
+    page,
+  }) => {
     await page.setViewportSize({ width: 320, height: 640 });
     const send = await openTransfers(context, page, '/search');
     const over = { batch_label: 'Static Harbor - Glass Atlas' };
@@ -365,12 +368,30 @@ test.describe('in German', () => {
       ['02 - Paper Lanterns', 'Imported', { ...listed, ...over }],
     ]));
     const main = page.getByRole('main');
+    const [attention, inLibrary] = [texts('de')['activity.badge_attention']!, texts('de')['downloads.state_in_library']!];
+    // Every sign has its words for a screen reader and as a tooltip, and shows them from 640 px on.
+    const showsSigns = async (sign: Locator, words: string) => {
+      for (const width of [320, 390, 639, 640]) {
+        await page.setViewportSize({ width, height: 640 });
+        const text = sign.getByText(words, { exact: true });
+        if (width === 640) {
+          await expect(text).toBeVisible();
+        } else {
+          await expect(text).toBeHidden();
+          await expect(sign.locator('svg')).toBeVisible();
+          expect((await sign.boundingBox())!.width, `${words} at ${width}`).toBe(36);
+        }
+        await expect(sign).toHaveAttribute('title', words);
+      }
+      await page.setViewportSize({ width: 320, height: 640 });
+    };
     const search = async (words: string) => {
       await page.locator('#search-query').fill(words);
       await page.keyboard.press('Enter');
       const found = main.locator('li, div.group').filter({ hasText: words })
-        .filter({ has: page.getByRole('button', { name: texts('de')['activity.badge_attention']! }) }).last();
+        .filter({ has: page.getByRole('button', { name: attention }) }).last();
       await expect(found).toBeVisible({ timeout: 45_000 });
+      await showsSigns(found.getByRole('button', { name: attention }), attention);
       return found.getByText(words, { exact: true }).first();
     };
     const width = async (name: Locator) => (await name.boundingBox())?.width ?? 0;
@@ -381,7 +402,7 @@ test.describe('in German', () => {
     const song = main.getByText('Paper Lanterns', { exact: true });
     await expect(song).toBeVisible({ timeout: 45_000 });
     expect(await width(song)).toBeGreaterThan(60);
-    await expect(main.getByRole('img', { name: texts('de')['downloads.state_in_library']! })).toBeVisible();
+    await showsSigns(main.getByRole('img', { name: inLibrary }), inLibrary);
   });
 });
 
