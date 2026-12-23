@@ -673,7 +673,10 @@ for (const width of [768, 860, 921, 1023, 1100, 1280, 1600]) {
     await expect(bar(page).getByRole('button', { name: /^Retry/ }).filter({ visible: true }).first()).toBeVisible();
     states.failed = await measureBar(page);
     states.plain = await start(4, 'Moth Lantern');
-    states.discovery = await start(1, 'Ivy');
+    await start(1, 'Ivy');
+    // After a song that failed the buttons beside the next ones come back a moment later.
+    await expect(bar(page).getByRole('button', { name: 'Drop', exact: true }).filter({ visible: true })).toBeVisible();
+    states.discovery = await measureBar(page);
     states.last = await start(2, 'Cold Frame');
     const own = states.own = await start(0, 'The Greenhouse');
 

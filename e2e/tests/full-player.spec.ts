@@ -530,7 +530,8 @@ test.describe('in German', () => {
     expect(await said('player.keep_failed').evaluate((node) => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1);
     server.refuses = false;
     await pressUntil(places(sheet).nth(2), sheet.getByRole('button', { name: text['player.radio']! }));
-    server.refuses = true;
+    // After a 500 a heart waits and is sent again.
+    server.refuses = 409;
     await places(sheet).nth(1).click();
     await expect(said('player.heart_add_failed')).toBeVisible();
   });
