@@ -157,6 +157,11 @@ impl Notices {
         self.dialogs.write().retain(|open| open != id);
     }
 
+    /// A dialog is open, so nothing outside it can be pressed.
+    pub(crate) fn behind_dialog(self) -> bool {
+        !self.dialogs.read().is_empty()
+    }
+
     fn expire(mut self, id: u64) {
         if self.slot.peek().0 == id {
             self.slot.write().1 = None;

@@ -729,6 +729,7 @@ fn DesktopShell() -> Element {
             }
 
             ui::FloatingNotice { notices: studio.notices }
+            desktop_state::ImportNotice {}
 
             // Shared Add-to-Playlist Picker Modal
             if let Some(songs) = studio.collections.add_to_playlist.read().clone() {

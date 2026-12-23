@@ -87,7 +87,7 @@ pub use collections::{Collections, OfflineCopy, PlaylistAddition};
 use collections::OfflineWork;
 use history::ScrobbleTracker;
 use other_device::ToldCuration;
-pub use playlist_imports::use_import_service;
+pub use playlist_imports::{use_import_service, ImportNotice};
 
 /// Authentication scheme persisted for Soulbeet server calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -2790,6 +2790,7 @@ pub struct DesktopStudio {
     pub inspector_sound_profile_offline: Signal<bool>,
     pub sound_profile_req_id: Signal<Arc<AtomicU64>>,
     pub notices: ui::Notices,
+    pub kept_imports: ui::KeptImports,
     pub library_revision: Signal<u64>,
     /// How many of these a heart alone was the reason for.
     heart_bumps: Signal<u64>,
@@ -8557,6 +8558,7 @@ impl DesktopStudio {
                     studio.pin_downloads.peek().cancel(None);
                     studio.collections.clear();
                     studio.decisions.end_all();
+                    studio.kept_imports.clear();
                     withdraw_removals(studio.undo);
                     studio.undo.withdraw_group(UNDO_OFFLINE);
                     studio.pending_drops.set(PendingDropQueue::default());
@@ -8766,6 +8768,7 @@ impl DesktopStudio {
         self.core.set(None);
         self.storage_save.set(StorageSave::Idle);
         self.cache_stats.set(None);
+        self.kept_imports.clear();
         self.playlists.set(Vec::new());
         self.selected_playlist_id.set(None);
         self.selected_album_id.set(None);
@@ -10300,6 +10303,7 @@ fn use_studio(
     let guard_preview = use_signal(|| None::<DeleteGuardPreview>);
     let guard_loading = use_signal(|| false);
     let notices = ui::use_notices();
+    let kept_imports = ui::use_kept_imports();
     let library_revision = use_signal(|| 0u64);
     let heart_bumps = use_signal(|| 0u64);
     let pressed_hearts = use_signal(hearts::PressedHearts::default);
@@ -10434,6 +10438,7 @@ fn use_studio(
         inspector_sound_profile_offline,
         sound_profile_req_id,
         notices,
+        kept_imports,
         library_revision,
         heart_bumps,
         pressed_hearts,

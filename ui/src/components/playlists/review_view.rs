@@ -44,11 +44,11 @@ fn totals_line(t: Translator, totals: Totals) -> String {
     if totals.to_download > 0 {
         parts.push(t.playlists_review_total_download(totals.to_download));
     }
-    if totals.possible > 0 {
-        parts.push(t.playlists_review_total_possible(totals.possible as u64));
+    if totals.to_check > 0 {
+        parts.push(t.playlists_review_total_possible(totals.to_check as u64));
     }
     if totals.unchecked > 0 {
-        parts.push(t.playlists_review_total_unchecked(totals.unchecked));
+        parts.push(t.playlists_review_total_unchecked(totals.unchecked as u64));
     }
     parts.join(" · ")
 }
@@ -67,38 +67,60 @@ fn blocker_line(t: Translator, blocker: Blocker, library: Option<String>) -> (St
     (line, Tone::ToDo, again)
 }
 
-/// Where the songs come from, and that a long playlist was cut.
+/// Where the songs come from, that a long playlist was cut, and the way one step back. Takes
+/// focus when it comes, which is when the link is looked up and its field goes.
 #[component]
 pub fn ReviewSource(
     review: PlaylistReview,
-    /// Goes back to the link, from the end of the line.
+    /// Goes back to the link.
     #[props(default)]
     on_back: Option<EventHandler>,
 ) -> Element {
     let t = use_i18n();
-    let line = match review.preview.read().as_ref() {
+    let (line, cut) = match review.preview.read().as_ref() {
         Some(preview) => {
             let count = preview.tracks.len() as u64;
-            let songs = match preview.truncated_note {
-                Some(_) => t.playlists_review_first_songs(count),
-                None => t.playlists_review_songs(count),
-            };
-            format!("{} · {songs}", preview.platform.display_name())
+            let songs = t.playlists_review_songs(count);
+            let cut = preview.truncated_note.as_ref();
+            (
+                format!("{} · {songs}", preview.platform.display_name()),
+                cut.map(|_| t.playlists_review_first_songs(count)),
+            )
         }
-        None => review.link.read().clone(),
+        None => (review.link.read().clone(), None),
     };
-    let on_back = on_back.filter(|_| review.stage() == ReviewStage::Reading || !review.locked());
+    let to_result = use_callback(move |()| review.back_to_result());
+    let back = match review.stage() {
+        ReviewStage::Reading => on_back,
+        ReviewStage::Choosing => on_back.filter(|_| !review.locked()),
+        ReviewStage::Refused => Some(to_result),
+        ReviewStage::Importing | ReviewStage::Result | ReviewStage::Retrying => None,
+    };
     rsx! {
         div { class: "flex items-center justify-between gap-[12px] text-[13px] leading-[18px]",
-            p { class: "min-w-0 truncate text-beet-text-tertiary tabular-nums", "{line}" }
-            if let Some(on_back) = on_back {
+            p {
+                class: "min-w-0 truncate text-beet-text-tertiary tabular-nums outline-none",
+                tabindex: "-1",
+                onmounted: move |line| async move {
+                    // A result has a line of its own that takes it.
+                    if review.result.peek().is_none() {
+                        _ = line.set_focus(true).await;
+                    }
+                },
+                "{line}"
+            }
+            if let Some(back) = back {
+                // Its target starts where the one of Close ends and reaches into the margin below.
                 button {
                     r#type: "button",
-                    class: "{QUIET} -my-[13px] shrink-0",
-                    onclick: move |_| on_back.call(()),
+                    class: "relative z-[5] shrink-0 font-semibold text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors after:absolute after:-inset-x-[8px] after:top-[6px] after:h-[44px]",
+                    onclick: move |_| back.call(()),
                     "{t.modal_back()}"
                 }
             }
+        }
+        if let Some(cut) = cut {
+            p { class: "pr-[64px] {NOTE} tabular-nums text-beet-text-tertiary", "{cut}" }
         }
     }
 }
@@ -109,7 +131,7 @@ pub fn ReviewBody(review: PlaylistReview) -> Element {
     match review.stage() {
         ReviewStage::Reading => rsx! {
             NameField { review }
-            GreyRows {}
+            GreyRows { review }
         },
         ReviewStage::Choosing | ReviewStage::Importing => rsx! {
             NameField { review }
@@ -176,9 +198,9 @@ fn CountRow(review: PlaylistReview, picked: usize) -> Element {
 }
 
 #[component]
-fn GreyRows() -> Element {
+fn GreyRows(review: PlaylistReview) -> Element {
     rsx! {
-        div { aria_hidden: true,
+        div { aria_hidden: true, onclick: move |_| review.press_before_rows(),
             div { class: COUNT_ROW,
                 span { class: "h-[12px] w-[88px] rounded-[4px] bg-beet-surface-high" }
             }
@@ -228,10 +250,8 @@ fn Songs(review: PlaylistReview) -> Element {
                         .then(|| t.playlists_review_match_note(track.matched_label.as_deref().unwrap_or("?"))),
                     ticked: Some(chosen.contains(&track.index)),
                     locked,
-                    on_toggle: {
-                        let index = track.index;
-                        move |_| review.toggle(index)
-                    },
+                    review,
+                    at: track.index,
                 }
             }
         }
@@ -247,7 +267,9 @@ fn SongRow(
     #[props(default)] note: Option<String>,
     ticked: Option<bool>,
     locked: bool,
-    on_toggle: EventHandler,
+    review: PlaylistReview,
+    /// What names it among the ticks of the review.
+    at: usize,
 ) -> Element {
     let text = rsx! {
         div { class: "grid flex-1 min-w-0 gap-x-[12px] @min-[300px]:grid-cols-[minmax(0,1fr)_auto]",
@@ -272,10 +294,16 @@ fn SongRow(
                 label { class: "{ROW} relative cursor-pointer has-[:disabled]:cursor-default rounded-[8px] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-beet-leaf-solid has-[:focus-visible]:-outline-offset-2",
                     input {
                         r#type: "checkbox",
-                        class: "sr-only",
+                        // It stands in the middle of its row. Only the keyboard brings it clear of the fades: a press must not scroll.
+                        class: "sr-only focus-visible:scroll-mt-[90px] focus-visible:scroll-mb-[110px]",
                         checked: ticked,
                         disabled: locked,
-                        onchange: move |_| on_toggle.call(()),
+                        onclick: move |press| {
+                            if !review.press_row() {
+                                press.prevent_default();
+                            }
+                        },
+                        onchange: move |_| review.toggle(at),
                     }
                     span { class: if locked { "shrink-0 opacity-45" } else { "shrink-0" },
                         Checkbox { is_selected: ticked }
@@ -296,6 +324,8 @@ fn Heading(children: Element) -> Element {
         h3 {
             class: "text-[15px] leading-[20px] font-semibold tabular-nums text-beet-text-primary outline-none",
             tabindex: "-1",
+            // For a window that opens with it.
+            autofocus: true,
             onmounted: move |heading| async move {
                 _ = heading.set_focus(true).await;
             },
@@ -323,14 +353,14 @@ fn ResultView(review: PlaylistReview) -> Element {
         facts.push(t.playlists_review_fact_queued(result.queued));
     }
     if result.running > 0 {
-        facts.push(t.playlists_review_fact_running(result.running));
+        facts.push(t.playlists_review_fact_running(result.running as u64));
     }
     let refused = result.refused as u64;
     let mut hint = Vec::new();
     if !result.refused_songs.is_empty() {
         hint.push(t.playlists_review_refused_hint(refused));
     }
-    if result.started() > 0 {
+    if result.queued + result.running > 0 {
         hint.push(t.playlists_review_others_continue().to_string());
     }
     rsx! {
@@ -376,14 +406,19 @@ fn RefusedSongs(review: PlaylistReview) -> Element {
     };
     let again = review.again.read();
     let locked = review.locked();
+    let can_retry = result.can_retry();
+    let gone = if can_retry {
+        ""
+    } else {
+        t.playlists_review_retry_gone()
+    };
     rsx! {
-        Heading { "{t.playlists_review_refused(result.refused as u64)}" }
-        if *review.trouble.read() == Some(ImportFailure::Gone) {
-            p { role: "status", class: "mt-[4px] {NOTE} text-beet-crimson-text",
-                "{t.playlists_review_retry_gone()}"
-            }
+        // Comes anew when the button goes that had focus.
+        for can_retry in [can_retry] {
+            Heading { key: "{can_retry}", "{t.playlists_review_refused(result.refused as u64)}" }
         }
-        if result.can_retry() {
+        p { role: "status", class: "{NOTE} text-beet-crimson-text not-empty:mt-[4px]", {gone} }
+        if can_retry {
             CountRow { review, picked: again.len() }
         }
         ul { class: "@container",
@@ -395,10 +430,8 @@ fn RefusedSongs(review: PlaylistReview) -> Element {
                     note: reason_of(t, song).to_string(),
                     ticked: song.can_retry.then(|| again.contains(&song.position)),
                     locked,
-                    on_toggle: {
-                        let position = song.position;
-                        move |_| review.toggle(position)
-                    },
+                    review,
+                    at: song.position,
                 }
             }
         }
@@ -416,7 +449,7 @@ pub fn ReviewFoot(
     let retries = (review.result.read().as_ref()).is_some_and(|result| result.can_retry());
     match review.stage() {
         ReviewStage::Reading | ReviewStage::Choosing | ReviewStage::Importing => {
-            rsx! { ImportFoot { review } }
+            rsx! { ImportFoot { review, on_done } }
         }
         ReviewStage::Refused | ReviewStage::Retrying if retries => {
             rsx! { RetryFoot { review } }
@@ -481,7 +514,7 @@ fn Line(
 }
 
 #[component]
-fn ImportFoot(review: PlaylistReview) -> Element {
+fn ImportFoot(review: PlaylistReview, on_done: EventHandler) -> Element {
     let t = use_i18n();
     let stage = review.stage();
     let chosen = review.chosen.read();
@@ -509,7 +542,10 @@ fn ImportFoot(review: PlaylistReview) -> Element {
     })
     .chain([
         t.playlists_review_no_answer().to_string(),
+        t.playlists_review_already_there().to_string(),
         t.playlists_review_failed().to_string(),
+        t.errors_server_unreachable().to_string(),
+        t.settings_link_device_other_account().to_string(),
     ])
     .collect();
 
@@ -525,11 +561,27 @@ fn ImportFoot(review: PlaylistReview) -> Element {
             Tone::Failed,
             false,
         ),
+        (_, _, Some(ImportFailure::AlreadyThere)) => (
+            t.playlists_review_already_there().to_string(),
+            Tone::Plain,
+            false,
+        ),
+        (_, _, Some(ImportFailure::Unreachable)) => (
+            t.errors_server_unreachable().to_string(),
+            Tone::Failed,
+            false,
+        ),
+        (_, _, Some(ImportFailure::OtherAccount)) => (
+            t.settings_link_device_other_account().to_string(),
+            Tone::Failed,
+            false,
+        ),
         (_, _, Some(_)) => (t.playlists_review_failed().to_string(), Tone::Failed, false),
         _ => (totals, Tone::Plain, false),
     };
     let ready = stage == ReviewStage::Choosing && blocker.is_none() && !checking;
     let importing = stage == ReviewStage::Importing;
+    let there = trouble == Some(ImportFailure::AlreadyThere);
     let class = match (importing, ready) {
         (true, _) => BUSY,
         (_, true) => READY,
@@ -539,6 +591,8 @@ fn ImportFoot(review: PlaylistReview) -> Element {
         t.playlists_importing().to_string()
     } else if trouble == Some(ImportFailure::NoAnswer) {
         again.to_string()
+    } else if there {
+        t.playlists_review_open_playlist().to_string()
     } else if chosen.is_empty() {
         t.playlists_review_import_none().to_string()
     } else {
@@ -554,7 +608,10 @@ fn ImportFoot(review: PlaylistReview) -> Element {
                 aria_disabled: !ready,
                 aria_describedby: TOTALS_ID,
                 onclick: move |_| {
-                    if ready {
+                    if ready && there {
+                        on_done.call(());
+                        review.open_playlist();
+                    } else if ready {
                         review.import();
                     }
                 },
@@ -571,15 +628,36 @@ fn RetryFoot(review: PlaylistReview) -> Element {
     let retrying = review.stage() == ReviewStage::Retrying;
     let note = t.playlists_review_retry_note();
     let failed = t.playlists_review_retry_failed();
-    let (text, tone) = match review.trouble.read().is_some() {
-        true => (failed, Tone::Failed),
-        false => (note, Tone::Plain),
+    let offline = t.playlists_review_offline();
+    let unreachable = t.errors_server_unreachable();
+    let still_refused = |count: usize| t.playlists_review_retry_refused(count as u64);
+    let is_offline = review.is_offline();
+    let (text, tone) = match (
+        is_offline,
+        *review.trouble.read(),
+        *review.still_refused.read(),
+    ) {
+        (true, ..) => (offline.to_string(), Tone::ToDo),
+        (_, Some(ImportFailure::Unreachable), _) => (unreachable.to_string(), Tone::Failed),
+        (_, Some(_), _) => (failed.to_string(), Tone::Failed),
+        (_, _, 0) => (note.to_string(), Tone::Plain),
+        (_, _, count) => (still_refused(count), Tone::ToDo),
     };
-    let all = [note, failed].map(str::to_string).to_vec();
-    let class = match (retrying, picked) {
+    let refused = review
+        .result
+        .read()
+        .as_ref()
+        .map_or(0, |result| result.refused);
+    let all = [note, failed, offline, unreachable]
+        .map(str::to_string)
+        .into_iter()
+        .chain([still_refused(refused)])
+        .collect::<Vec<_>>();
+    let ready = !retrying && !is_offline && picked > 0;
+    let class = match (retrying, ready) {
         (true, _) => BUSY,
-        (_, 0) => NOT_READY,
-        _ => READY,
+        (_, true) => READY,
+        _ => NOT_READY,
     };
     let word = if retrying {
         t.playlists_review_retrying().to_string()
@@ -591,22 +669,13 @@ fn RetryFoot(review: PlaylistReview) -> Element {
     rsx! {
         div { class: "flex flex-col gap-[8px]",
             Line { review, all, text, tone }
-            div { class: "flex items-center gap-[16px]",
-                button {
-                    r#type: "button",
-                    class: "{QUIET} text-[14px] aria-disabled:opacity-45",
-                    aria_disabled: retrying,
-                    onclick: move |_| review.back_to_result(),
-                    "{t.modal_back()}"
-                }
-                button {
-                    r#type: "button",
-                    class: "{MAIN_BUTTON} {class}",
-                    aria_busy: retrying,
-                    aria_disabled: retrying || picked == 0,
-                    onclick: move |_| review.retry(),
-                    ChangingWords { words: vec![], showing: word, working: t.playlists_review_retrying() }
-                }
+            button {
+                r#type: "button",
+                class: "{MAIN_BUTTON} {class}",
+                aria_busy: retrying,
+                aria_disabled: !ready,
+                onclick: move |_| review.retry(),
+                ChangingWords { words: vec![], showing: word, working: t.playlists_review_retrying() }
             }
         }
     }
@@ -614,6 +683,8 @@ fn RetryFoot(review: PlaylistReview) -> Element {
 
 #[cfg(test)]
 mod tests {
+    use shared::playlist_import::{ImportOutcome, ImportOutcomeStatus};
+
     use super::super::testing::{night_walk, one_refused, playlist, song, Page, Server};
     use super::*;
     use crate::components::simple::opening_tag;
@@ -631,7 +702,7 @@ mod tests {
         has(&page, "Moth Lantern Hollow Pines In library");
         has(&page, "Quiet Antenna Hollow Pines Check match Closest in library: Hollow Pines - Quiet Antenna (Live).");
         has(&page, "Cold Frame Hollow Pines Download");
-        has(&page, "2 in library · 7 to download · 1 possible match");
+        has(&page, "2 in library · 6 to download · 1 to check");
         has(&page, "Import 9 songs");
         assert_eq!(page.html().matches("type=\"checkbox\"").count(), 9);
     }
@@ -641,7 +712,7 @@ mod tests {
         let mut page = Page::with(Server::default(), night_walk());
         page.act(|review| review.toggle(8));
         has(&page, "8 selected");
-        has(&page, "2 in library · 6 to download · 1 possible match");
+        has(&page, "2 in library · 5 to download · 1 to check");
         has(&page, "Import 8 songs");
         page.act(|review| review.toggle_all());
         has(&page, "0 selected Select all");
@@ -694,7 +765,7 @@ mod tests {
         );
         long.truncated_note = Some("raw words of the server".into());
         let page = Page::with(Server::default(), long);
-        has(&page, "Spotify · First 500 songs shown");
+        has(&page, "Spotify · 500 songs Back First 500 songs shown");
         has(&page, "Import 500 songs");
         assert!(!page.html().contains("raw words"));
         assert_eq!(page.html().matches("type=\"checkbox\"").count(), 500);
@@ -726,6 +797,12 @@ mod tests {
         );
         has(&page, "Try 1 song again");
         assert!(!page.text().contains("Moth Lantern"));
+        // Where Done of the result stands there is nothing to go back with.
+        assert!(page.text().starts_with("Spotify · 9 songs Back "));
+        assert_eq!(page.text().matches("Back").count(), 1);
+        page.act(|review| review.back_to_result());
+        assert!(page.text().starts_with("Spotify · 9 songs 7 of 8 songs"));
+        has(&page, "Review song Done View activity");
     }
 
     #[test]
@@ -770,5 +847,253 @@ mod tests {
         page.answer(Ok(answer));
         has(&page, "No songs could start");
         assert!(!page.text().contains("others will continue"));
+    }
+
+    #[test]
+    fn songs_the_library_already_has_are_not_said_to_go_on() {
+        let mut page = Page::with(Server::default(), night_walk());
+        page.act(|review| review.import());
+        let mut answer = one_refused(true);
+        (answer.queued_for_download, answer.already_running) = (0, 0);
+        answer.refused = 6;
+        page.answer(Ok(answer));
+        has(&page, "2 of 8 songs added or queued");
+        assert!(!page.text().contains("others will continue"));
+    }
+
+    #[test]
+    fn a_song_refused_again_says_so_above_the_button() {
+        let server = Server::default();
+        let refused = ImportOutcome {
+            position: 4,
+            status: ImportOutcomeStatus::Refused,
+            reason: Some(ImportRefusal::DownloadLimit),
+            can_retry: true,
+        };
+        server
+            .outcomes
+            .borrow_mut()
+            .extend([Ok(vec![refused]), Err(ImportFailure::Other)]);
+        let mut page = Page::with(server, night_walk());
+        page.act(|review| review.toggle(8));
+        page.act(|review| review.import());
+        page.answer(Ok(one_refused(true)));
+        page.act(|review| review.open_refused());
+        let held = |page: &Page| page.html().matches("[grid-area:1/1] invisible").count();
+        let places = held(&page);
+        has(
+            &page,
+            "Each song keeps its place in the playlist. Try 1 song again",
+        );
+        page.act(|review| review.retry());
+        has(&page, "1 song still couldn&#39;t start Try 1 song again");
+        assert_eq!(held(&page), places);
+        page.act(|review| review.retry());
+        has(&page, "That did not work. Try again. Try 1 song again");
+        page.act(|review| review.toggle(4));
+        has(
+            &page,
+            "Each song keeps its place in the playlist. Try songs again",
+        );
+    }
+
+    #[test]
+    fn a_second_try_takes_the_reason_of_the_first_away_until_it_failed_too() {
+        const AWAY: &str = "That did not work. Try again.";
+        const NOTE: &str = "Each song keeps its place in the playlist.";
+        let away = || Err(ImportFailure::LibraryAway);
+        let server = Server::default();
+        (server.outcomes.borrow_mut()).extend([away(), away()]);
+        let mut page = Page::with(server, night_walk());
+        page.act(|review| review.import());
+        page.answer(Ok(one_refused(true)));
+        page.act(|review| review.open_refused());
+        page.act(|review| review.retry());
+        has(&page, AWAY);
+        page.act(|review| review.toggle(4));
+        has(&page, NOTE);
+        page.act(|review| review.toggle(4));
+
+        let (answer, held) = futures::channel::oneshot::channel();
+        *page.server.held_retry.borrow_mut() = Some(held);
+        page.act(|review| review.retry());
+        has(&page, &format!("{NOTE} Trying again..."));
+        _ = answer.send(());
+        page.settled();
+        has(&page, &format!("{AWAY} Try 1 song again"));
+        page.act(|review| review.back_to_result());
+        page.act(|review| review.open_refused());
+        has(&page, &format!("{NOTE} Try 1 song again"));
+    }
+
+    #[test]
+    fn a_tick_does_not_free_a_name_that_is_taken() {
+        let mut page = Page::with(Server::default(), night_walk());
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::NameTaken));
+        page.act(|review| review.toggle(8));
+        page.act(|review| review.toggle_all());
+        page.act(|review| review.toggle_all());
+        page.act(|review| review.rename("Night Walk ".into()));
+        has(&page, "You already have a playlist with this name.");
+        page.act(|review| review.import());
+        assert_eq!(page.server.commits.borrow().len(), 1);
+        page.act(|review| review.rename("Night Walk 2".into()));
+        has(&page, "2 in library · 6 to download · 1 to check");
+    }
+
+    #[test]
+    fn an_import_from_the_page_of_another_account_says_so() {
+        let mut page = Page::with(Server::default(), night_walk());
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::OtherAccount));
+        has(
+            &page,
+            "Another account is signed in now. Load this page again.",
+        );
+    }
+
+    #[test]
+    fn refused_songs_wait_while_offline_only_is_on() {
+        let mut page = Page::with(Server::default(), night_walk());
+        page.act(|review| review.toggle(8));
+        page.act(|review| review.import());
+        page.answer(Ok(one_refused(true)));
+        *page.server.offline.borrow_mut() = true;
+        page.act(|review| review.open_refused());
+        has(
+            &page,
+            "Offline Only is on. Turn it off to import. Try 1 song again",
+        );
+        page.act(|review| review.retry());
+        assert!(page.server.retries.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_name_the_lost_answer_took_offers_the_playlist_and_no_other_name() {
+        let mut page = Page::with(Server::default(), night_walk());
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::NoAnswer));
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::NameTaken));
+        has(
+            &page,
+            "This playlist is there now. Open it to see its songs. Open playlist",
+        );
+        assert!(!page.text().contains("Choose another name"));
+        page.act(|review| review.import());
+        assert_eq!(page.server.commits.borrow().len(), 2);
+        page.act(|review| review.open_playlist());
+        assert_eq!(*page.server.opened.borrow(), ["Night Walk"]);
+    }
+
+    #[test]
+    fn a_lost_answer_is_remembered_until_its_name_has_one() {
+        let mut page = Page::with(Server::default(), night_walk());
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::NoAnswer));
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::LibraryAway));
+        (page.server.previews.borrow_mut()).push_back(Ok(night_walk()));
+        page.act(|review| review.check_again());
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::Unreachable));
+        has(&page, "No answer from the server.");
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::NameTaken));
+        has(
+            &page,
+            "This playlist is there now. Open it to see its songs.",
+        );
+        let commits = page.server.commits.borrow();
+        assert_eq!(commits.len(), 4);
+        assert!(commits.iter().all(|commit| commit == &commits[0]));
+    }
+
+    #[test]
+    fn other_songs_after_a_lost_answer_are_another_request() {
+        let mut page = Page::with(Server::default(), night_walk());
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::NoAnswer));
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::Other));
+        page.act(|review| review.toggle(8));
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::NameTaken));
+        has(&page, "This playlist is there now.");
+        let commits = page.server.commits.borrow();
+        assert_eq!(commits[0].request_id, commits[1].request_id);
+        assert_ne!(commits[0].request_id, commits[2].request_id);
+    }
+
+    #[test]
+    fn another_name_after_a_lost_answer_has_none_of_its_own() {
+        let mut page = Page::with(Server::default(), night_walk());
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::NoAnswer));
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::Other));
+        page.act(|review| review.rename("Late Trains".into()));
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::NameTaken));
+        has(&page, "You already have a playlist with this name.");
+    }
+
+    #[test]
+    fn a_playlist_the_listener_had_before_is_not_said_to_be_there_now() {
+        let server = Server::default();
+        server.playlists.borrow_mut().push("Night Walk".into());
+        let mut page = Page::with(server, night_walk());
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::NoAnswer));
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::NameTaken));
+        has(
+            &page,
+            "You already have a playlist with this name. Choose another name.",
+        );
+        page.act(|review| review.rename("Night Walk 2".into()));
+        has(&page, "Import 9 songs");
+    }
+
+    #[test]
+    fn a_playlist_that_came_with_the_lost_import_does_not_count_as_had() {
+        let mut page = Page::with(Server::default(), night_walk());
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::NoAnswer));
+        (page.server.playlists.borrow_mut()).push("Night Walk".into());
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::Other));
+        page.act(|review| review.toggle(8));
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::NameTaken));
+        has(&page, "This playlist is there now.");
+    }
+
+    #[test]
+    fn a_failure_goes_with_its_cause() {
+        let server = Server::default();
+        *server.no_folder.borrow_mut() = true;
+        let mut page = Page::with(server, night_walk());
+        *page.server.no_folder.borrow_mut() = false;
+        page.act(|review| review.check_again());
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::FolderRequired));
+        page.act(|review| review.check_again());
+        has(
+            &page,
+            "2 in library · 6 to download · 1 to check Import 9 songs",
+        );
+        page.act(|review| review.import());
+        page.answer(Err(ImportFailure::Other));
+        has(
+            &page,
+            "The import could not start. Try again. Import 9 songs",
+        );
+        page.act(|review| review.toggle(8));
+        has(
+            &page,
+            "2 in library · 5 to download · 1 to check Import 8 songs",
+        );
     }
 }

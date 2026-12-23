@@ -26,6 +26,7 @@
   "modal.retrying": "Retrying...",
   "modal.applying": "Applying...",
   "modal.dismiss": "Dismiss",
+  "modal.dismiss_notification": "Dismiss notification",
   "modal.undo": "Undo",
   "undo.dropped": "Dropped “{title}”",
   "undo.dropped_aria": "Undo: dropped “{title}”",
@@ -400,7 +401,6 @@
   "share.capture_input_label": "Paste a Spotify, YouTube Music, Deezer, or ListenBrainz link",
   "share.capture_lookup_btn": "Look Up Link",
   "share.capture_looking_up": "Looking up shared link...",
-  "share.capture_error_title": "Could not open that link",
   "share.capture_search_soulbeet": "Search in Soulbeet",
   "share.capture_edit_link": "Edit link",
   "share.capture_cover_alt": "{title} cover art",
@@ -499,16 +499,21 @@
   "playlists.review_total_library": "{count} in library",
   "playlists.review_total_download": "{count} to download",
   "playlists.review_total_possible": {
-    "one": "{count} possible match",
-    "other": "{count} possible matches"
+    "one": "{count} to check",
+    "other": "{count} to check"
   },
-  "playlists.review_total_unchecked": "{count} not checked",
+  "playlists.review_total_unchecked": {
+    "one": "{count} not checked",
+    "other": "{count} not checked"
+  },
   "playlists.review_import": {
     "one": "Import {count} song",
     "other": "Import {count} songs"
   },
   "playlists.review_import_none": "Import songs",
   "playlists.review_name_taken": "You already have a playlist with this name. Choose another name.",
+  "playlists.review_already_there": "This playlist is there now. Open it to see its songs.",
+  "playlists.review_open_playlist": "Open playlist",
   "playlists.review_offline": "Offline Only is on. Turn it off to import.",
   "playlists.review_library_away": "Soulbeet could not check your library.",
   "playlists.review_check_again": "Check again",
@@ -521,7 +526,10 @@
   "playlists.review_none_started": "No songs could start",
   "playlists.review_fact_library": "{count} in your library",
   "playlists.review_fact_queued": "{count} queued",
-  "playlists.review_fact_running": "{count} downloading",
+  "playlists.review_fact_running": {
+    "one": "{count} downloading",
+    "other": "{count} downloading"
+  },
   "playlists.review_refused": {
     "one": "{count} song couldn't start",
     "other": "{count} songs couldn't start"
@@ -547,7 +555,12 @@
   "playlists.review_retry_note": "Each song keeps its place in the playlist.",
   "playlists.review_retry_gone": "This import is no longer kept. Search for the songs to add them.",
   "playlists.review_retry_failed": "That did not work. Try again.",
+  "playlists.review_retry_refused": {
+    "one": "{count} song still couldn't start",
+    "other": "{count} songs still couldn't start"
+  },
   "playlists.review_link_unusable": "This link can't be opened. Check that it is complete and public.",
+  "playlists.review_link_no_playlist": "This link doesn't lead to a playlist with songs.",
   "playlists.review_link_away": "The music service isn't answering. Try again in a moment.",
   "playlists.review_toast_refused": {
     "one": "\"{name}\" imported. {count} song couldn't start.",

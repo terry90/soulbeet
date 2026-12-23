@@ -21,9 +21,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -31,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -38,12 +41,15 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -71,7 +77,7 @@ internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit) {
     val type = LocalSoulbeetTypography.current
     // A quick confirmation must let the very next tap through, even on a short screen.
     val flags = LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-        if (notice.isError) 0 else LayoutParams.FLAG_NOT_TOUCHABLE
+        if (notice.isError || notice.action != null) 0 else LayoutParams.FLAG_NOT_TOUCHABLE
     Popup(
         popupPositionProvider = remember(topInset) { NoticePosition(topInset) },
         properties = PopupProperties(flags = flags, dismissOnBackPress = false),
@@ -79,11 +85,13 @@ internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit) {
     ) {
         val arrival = remember(notice) { Animatable(0f) }
         LaunchedEffect(notice) { arrival.animateTo(1f, tween(160)) }
+        val textScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val screen = LocalConfiguration.current.screenHeightDp.dp
         Surface(
             modifier = Modifier
                 .padding(horizontal = 16.dp, vertical = 10.dp)
-                .widthIn(max = 340.dp)
-                .heightIn(max = LocalConfiguration.current.screenHeightDp.dp / 3)
+                .widthIn(max = 340.dp * textScale)
+                .heightIn(max = if (notice.isError) screen / 3 else screen * 2 / 3)
                 .graphicsLayer {
                     alpha = arrival.value
                     translationY = -8.dp.toPx() * (1f - arrival.value)
@@ -109,14 +117,67 @@ internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit) {
                 } else if (notice.isError) {
                     Icon(Icons.Filled.ErrorOutline, null, Modifier.size(21.dp), tint = colors.crimsonSolid)
                 }
-                Text(
-                    text = notice.message,
-                    style = type.body,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.canvas,
-                    maxLines = if (notice.isError) Int.MAX_VALUE else if (notice.isConfirmation) 2 else 5,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val action = notice.action
+                val words = @Composable { modifier: Modifier ->
+                    Text(
+                        text = notice.message,
+                        modifier = modifier,
+                        style = type.body,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.canvas,
+                        maxLines = if (notice.isConfirmation) 2 else Int.MAX_VALUE,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (action == null) {
+                    words(Modifier.weight(1f, fill = false))
+                } else {
+                    WordsAndButton(
+                        modifier = Modifier.weight(1f, fill = false),
+                        words = { words(Modifier.verticalScroll(key(notice) { rememberScrollState() })) },
+                    ) {
+                        TextButton(
+                            onClick = {
+                                onDismiss()
+                                action.run()
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = colors.canvas),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(action.label, style = type.body, fontWeight = FontWeight.SemiBold, textDecoration = TextDecoration.Underline)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Side by side where both are whole on one line, else the button below, so that it never takes room from the words. */
+@Composable
+private fun WordsAndButton(modifier: Modifier, words: @Composable () -> Unit, button: @Composable () -> Unit) {
+    Layout(contents = listOf(words, button), modifier = modifier) { (text, action), constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val gap = 9.dp.roundToPx()
+        val press = action.single().measure(loose)
+        if (text.single().maxIntrinsicWidth(Constraints.Infinity) + gap + press.width <= loose.maxWidth) {
+            val said = text.single().measure(loose.offset(horizontal = -gap - press.width))
+            val height = maxOf(said.height, press.height)
+            layout(said.width + gap + press.width, height) {
+                said.placeRelative(0, (height - said.height) / 2)
+                press.placeRelative(said.width + gap, (height - press.height) / 2)
+            }
+        } else {
+            // For even room around the ink, the button's own space reaches into the padding at the end and below.
+            val start = 3.5.dp.roundToPx()
+            val top = 2.dp.roundToPx()
+            val intoEnd = 12.dp.roundToPx()
+            val intoBottom = 10.dp.roundToPx()
+            val said = text.single().measure(loose.offset(-start, intoBottom - top - press.height))
+            val width = maxOf(start + said.width, press.width - intoEnd)
+            layout(width, top + said.height + press.height - intoBottom) {
+                said.placeRelative(start, top)
+                press.placeRelative(width - press.width + intoEnd, top + said.height)
             }
         }
     }

@@ -26,6 +26,7 @@
   "modal.retrying": "Reintentando...",
   "modal.applying": "Aplicando...",
   "modal.dismiss": "Descartar",
+  "modal.dismiss_notification": "Descartar notificación",
   "modal.undo": "Deshacer",
   "undo.dropped": "Se descartó «{title}»",
   "undo.dropped_aria": "Deshacer: se descartó «{title}»",
@@ -400,7 +401,6 @@
   "share.capture_input_label": "Pega un enlace de Spotify, YouTube Music, Deezer o ListenBrainz",
   "share.capture_lookup_btn": "Buscar enlace",
   "share.capture_looking_up": "Buscando enlace compartido...",
-  "share.capture_error_title": "No se pudo abrir ese enlace",
   "share.capture_search_soulbeet": "Buscar en Soulbeet",
   "share.capture_edit_link": "Editar enlace",
   "share.capture_cover_alt": "Portada de {title}",
@@ -499,16 +499,21 @@
   "playlists.review_total_library": "{count} en la biblioteca",
   "playlists.review_total_download": "{count} por descargar",
   "playlists.review_total_possible": {
-    "one": "{count} posible coincidencia",
-    "other": "{count} posibles coincidencias"
+    "one": "{count} por revisar",
+    "other": "{count} por revisar"
   },
-  "playlists.review_total_unchecked": "{count} sin comprobar",
+  "playlists.review_total_unchecked": {
+    "one": "{count} sin comprobar",
+    "other": "{count} sin comprobar"
+  },
   "playlists.review_import": {
     "one": "Importar {count} canción",
     "other": "Importar {count} canciones"
   },
   "playlists.review_import_none": "Importar canciones",
   "playlists.review_name_taken": "Ya tienes una playlist con este nombre. Elige otro.",
+  "playlists.review_already_there": "Esta playlist ya está ahí. Ábrela para ver sus canciones.",
+  "playlists.review_open_playlist": "Abrir playlist",
   "playlists.review_offline": "El modo Solo sin conexión está activo. Desactívalo para importar.",
   "playlists.review_library_away": "Soulbeet no pudo comprobar tu biblioteca.",
   "playlists.review_check_again": "Comprobar de nuevo",
@@ -521,7 +526,10 @@
   "playlists.review_none_started": "No se pudo iniciar ninguna canción",
   "playlists.review_fact_library": "{count} en tu biblioteca",
   "playlists.review_fact_queued": "{count} en cola",
-  "playlists.review_fact_running": "{count} descargando",
+  "playlists.review_fact_running": {
+    "one": "{count} descargando",
+    "other": "{count} descargando"
+  },
   "playlists.review_refused": {
     "one": "No se pudo iniciar {count} canción",
     "other": "No se pudieron iniciar {count} canciones"
@@ -547,7 +555,12 @@
   "playlists.review_retry_note": "Cada canción mantiene su lugar en la playlist.",
   "playlists.review_retry_gone": "Esta importación ya no se conserva. Busca las canciones para añadirlas.",
   "playlists.review_retry_failed": "No ha funcionado. Inténtalo de nuevo.",
+  "playlists.review_retry_refused": {
+    "one": "{count} canción sigue sin poder iniciarse",
+    "other": "{count} canciones siguen sin poder iniciarse"
+  },
   "playlists.review_link_unusable": "No se puede abrir este enlace. Comprueba que esté completo y sea público.",
+  "playlists.review_link_no_playlist": "Este enlace no lleva a una playlist con canciones.",
   "playlists.review_link_away": "El servicio de música no responde. Inténtalo de nuevo en un momento.",
   "playlists.review_toast_refused": {
     "one": "\"{name}\" importada. No se pudo iniciar {count} canción.",

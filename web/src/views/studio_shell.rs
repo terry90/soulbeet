@@ -774,6 +774,7 @@ fn StudioShellContent() -> Element {
             }
 
             ui::FloatingNotice { notices: studio.notices }
+            crate::playlist_imports::ImportNotice {}
 
             // Opens at once and keeps its buttons in place when the check answers
             if let Some(modal_state) = current_guard_modal {

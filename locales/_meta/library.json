@@ -98,7 +98,8 @@
   },
   "modal.dismiss": {
     "slot": "button",
-    "max_chars": 20
+    "max_chars": 20,
+    "android": "app"
   },
   "modal.undo": {
     "slot": "button",
@@ -380,7 +381,7 @@
   "playlists.review_total_possible": {
     "slot": "totals",
     "max_chars": 40,
-    "context": "Part of the totals above Import, these songs are also in the number to download",
+    "context": "Part of the totals above Import: the library has a similar version, so the listener should look at these songs",
     "android": "app"
   },
   "playlists.review_total_unchecked": {
@@ -405,6 +406,18 @@
     "slot": "note",
     "max_chars": 90,
     "context": "Why the import cannot start",
+    "android": "app"
+  },
+  "playlists.review_already_there": {
+    "slot": "note",
+    "max_chars": 90,
+    "context": "An import without an answer was asked for again and its playlist exists",
+    "android": "app"
+  },
+  "playlists.review_open_playlist": {
+    "slot": "button",
+    "max_chars": 30,
+    "context": "Opens the playlist an unanswered import has made",
     "android": "app"
   },
   "playlists.review_offline": {
@@ -545,10 +558,22 @@
     "context": "Asking again for refused songs failed",
     "android": "app"
   },
+  "playlists.review_retry_refused": {
+    "slot": "note",
+    "max_chars": 70,
+    "context": "Songs were asked for again and refused again",
+    "android": "app"
+  },
   "playlists.review_link_unusable": {
     "slot": "note",
     "max_chars": 100,
     "context": "A pasted or shared link leads to nothing",
+    "android": "app"
+  },
+  "playlists.review_link_no_playlist": {
+    "slot": "note",
+    "max_chars": 100,
+    "context": "A pasted link leads to a single song, an empty playlist or something else",
     "android": "app"
   },
   "playlists.review_link_away": {

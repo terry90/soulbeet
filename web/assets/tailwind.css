@@ -402,6 +402,9 @@
   .top-\[calc\(60px\+0\.75rem\+env\(safe-area-inset-top\,0px\)\)\] {
     top: calc(60px + 0.75rem + env(safe-area-inset-top,0px));
   }
+  .top-\[calc\(var\(--beet-window-top\,0px\)\+env\(safe-area-inset-top\,0px\)\+10px\)\] {
+    top: calc(var(--beet-window-top,0px) + env(safe-area-inset-top,0px) + 10px);
+  }
   .top-\[var\(--beet-window-top\,0px\)\] {
     top: var(--beet-window-top,0px);
   }
@@ -537,6 +540,9 @@
   .z-50 {
     z-index: 50;
   }
+  .z-\[5\] {
+    z-index: 5;
+  }
   .z-\[60\] {
     z-index: 60;
   }
@@ -548,6 +554,9 @@
   }
   .z-\[80\] {
     z-index: 80;
+  }
+  .z-\[1000\] {
+    z-index: 1000;
   }
   .order-1 {
     order: 1;
@@ -624,9 +633,6 @@
   .-mx-\[14px\] {
     margin-inline: calc(14px * -1);
   }
-  .-mx-\[var\(--side\)\] {
-    margin-inline: calc(var(--side) * -1);
-  }
   .mx-4 {
     margin-inline: calc(var(--spacing) * 4);
   }
@@ -645,6 +651,9 @@
   .mx-\[29px\] {
     margin-inline: 29px;
   }
+  .mx-\[calc\(-1px-var\(--side\)\)\] {
+    margin-inline: calc(-1px - var(--side));
+  }
   .mx-auto {
     margin-inline: auto;
   }
@@ -657,6 +666,9 @@
   .-my-\[2px\] {
     margin-block: calc(2px * -1);
   }
+  .-my-\[4px\] {
+    margin-block: calc(4px * -1);
+  }
   .-my-\[7px\] {
     margin-block: calc(7px * -1);
   }
@@ -665,9 +677,6 @@
   }
   .-my-\[12px\] {
     margin-block: calc(12px * -1);
-  }
-  .-my-\[13px\] {
-    margin-block: calc(13px * -1);
   }
   .my-\[6px\] {
     margin-block: 6px;
@@ -710,6 +719,9 @@
   }
   .-mt-\[8px\] {
     margin-top: calc(8px * -1);
+  }
+  .-mt-\[13px\] {
+    margin-top: calc(13px * -1);
   }
   .-mt-\[32px\] {
     margin-top: calc(32px * -1);
@@ -816,6 +828,9 @@
   .-mr-\[17px\] {
     margin-right: calc(17px * -1);
   }
+  .-mr-\[40px\] {
+    margin-right: calc(40px * -1);
+  }
   .-mr-\[calc\(\(1\.5rem-12px\)\/2\)\] {
     margin-right: calc(calc((1.5rem - 12px) / 2) * -1);
   }
@@ -843,6 +858,9 @@
   .mr-\[28px\] {
     margin-right: 28px;
   }
+  .mr-\[clamp\(0px\,100\%-200px\,72px\)\] {
+    margin-right: clamp(0px, 100% - 200px, 72px);
+  }
   .-mb-2 {
     margin-bottom: calc(var(--spacing) * -2);
   }
@@ -851,9 +869,6 @@
   }
   .-mb-\[14px\] {
     margin-bottom: calc(14px * -1);
-  }
-  .-mb-\[var\(--side\)\] {
-    margin-bottom: calc(var(--side) * -1);
   }
   .mb-1 {
     margin-bottom: var(--spacing);
@@ -897,11 +912,17 @@
   .mb-\[24px\] {
     margin-bottom: 24px;
   }
+  .mb-\[calc\(-1px-var\(--side\)\)\] {
+    margin-bottom: calc(-1px - var(--side));
+  }
   .-ml-2 {
     margin-left: calc(var(--spacing) * -2);
   }
   .-ml-5 {
     margin-left: calc(var(--spacing) * -5);
+  }
+  .-ml-\[2px\] {
+    margin-left: calc(2px * -1);
   }
   .-ml-\[4px\] {
     margin-left: calc(4px * -1);
@@ -2543,6 +2564,9 @@
   .gap-x-\[16px\] {
     column-gap: 16px;
   }
+  .gap-x-\[20px\] {
+    column-gap: 20px;
+  }
   .gap-x-\[32px\] {
     column-gap: 32px;
   }
@@ -3047,6 +3071,9 @@
   }
   .border-t-beet-accent-text {
     border-top-color: var(--color-beet-accent-text);
+  }
+  .border-t-beet-border-subtle {
+    border-top-color: var(--color-beet-border-subtle);
   }
   .border-t-beet-leaf-text {
     border-top-color: var(--color-beet-leaf-text);
@@ -3845,6 +3872,9 @@
   }
   .pr-\[48px\] {
     padding-right: 48px;
+  }
+  .pr-\[64px\] {
+    padding-right: 64px;
   }
   .pr-\[calc\(0\.75rem\+env\(safe-area-inset-right\,0px\)\)\] {
     padding-right: calc(0.75rem + env(safe-area-inset-right,0px));
@@ -4890,6 +4920,9 @@
   .\[--menu-end\:calc\(16px\+env\(safe-area-inset-bottom\,0px\)\)\] {
     --menu-end: calc(16px + env(safe-area-inset-bottom,0px));
   }
+  .\[--modal-height\:100\%\] {
+    --modal-height: 100%;
+  }
   .\[--modal-inset\:calc\(1rem\+var\(--beet-window-top\,0px\)\+env\(safe-area-inset-top\,0px\)\)\] {
     --modal-inset: calc(1rem + var(--beet-window-top,0px) + env(safe-area-inset-top,0px));
   }
@@ -4985,6 +5018,9 @@
   }
   :is(.\*\:row-start-1 > *) {
     grid-row-start: 1;
+  }
+  .not-empty\:mt-\[4px\]:not(:empty) {
+    margin-top: 4px;
   }
   :is(:where(.group):is([open], :popover-open, :open) .group-open\:rotate-180) {
     rotate: 180deg;
@@ -5329,6 +5365,10 @@
     content: var(--tw-content);
     inset-block: calc(13px * -1);
   }
+  .after\:top-\[6px\]::after {
+    content: var(--tw-content);
+    top: 6px;
+  }
   .after\:-bottom-px::after {
     content: var(--tw-content);
     bottom: -1px;
@@ -5336,6 +5376,10 @@
   .after\:h-\[2px\]::after {
     content: var(--tw-content);
     height: 2px;
+  }
+  .after\:h-\[44px\]::after {
+    content: var(--tw-content);
+    height: 44px;
   }
   .after\:rounded-\[12px\]::after {
     content: var(--tw-content);
@@ -5356,6 +5400,9 @@
   .first\:border-t-0:first-child {
     border-top-style: var(--tw-border-style);
     border-top-width: 0px;
+  }
+  :is(.\*\:first\:w-full > *):first-child {
+    width: 100%;
   }
   .last\:border-b-0:last-child {
     border-bottom-style: var(--tw-border-style);
@@ -5811,6 +5858,12 @@
   .focus\:outline-none:focus {
     --tw-outline-style: none;
     outline-style: none;
+  }
+  .focus-visible\:scroll-mt-\[90px\]:focus-visible {
+    scroll-margin-top: 90px;
+  }
+  .focus-visible\:scroll-mb-\[110px\]:focus-visible {
+    scroll-margin-bottom: 110px;
   }
   .focus-visible\:border-beet-leaf-solid\/60:focus-visible {
     border-color: color-mix(in srgb, #00e58d 60%, transparent);
@@ -6731,6 +6784,9 @@
     .md\:-mr-\[17px\] {
       margin-right: calc(17px * -1);
     }
+    .md\:-mr-\[39px\] {
+      margin-right: calc(39px * -1);
+    }
     .md\:mr-0 {
       margin-right: 0px;
     }
@@ -6923,8 +6979,8 @@
     .md\:py-0 {
       padding-block: 0px;
     }
-    .md\:py-\[20px\] {
-      padding-block: 20px;
+    .md\:pt-\[20px\] {
+      padding-top: 20px;
     }
     .md\:pr-\[7px\] {
       padding-right: 7px;
@@ -6934,6 +6990,9 @@
     }
     .md\:pb-\[16px\] {
       padding-bottom: 16px;
+    }
+    .md\:pb-\[20px\] {
+      padding-bottom: 20px;
     }
     .md\:pl-\[12px\] {
       padding-left: 12px;
@@ -7490,7 +7549,7 @@
       display: none;
     }
   }
-  .\[\&_button\]\:min-h-\[44px\] button {
+  .\[\&_\:not\(p\)\>button\]\:min-h-\[44px\] :not(p) > button {
     min-height: 44px;
   }
   .\[\&_h2\]\:text-\[18px\] h2 {
@@ -7503,6 +7562,9 @@
   .\[\&_h2\]\:font-semibold h2 {
     --tw-font-weight: var(--font-weight-semibold);
     font-weight: var(--font-weight-semibold);
+  }
+  .\[\&_input\:focus-visible\]\:scroll-mb-\[200px\] input:focus-visible {
+    scroll-margin-bottom: 200px;
   }
   .\[\&\:\:-webkit-details-marker\]\:hidden::-webkit-details-marker {
     display: none;
@@ -7528,6 +7590,9 @@
   }
   .\[\&\>\:last-child\:not\(\:only-child\)\]\:mb-4 > :last-child:not(:only-child) {
     margin-bottom: calc(var(--spacing) * 4);
+  }
+  .\[\&\>button\]\:min-h-\[44px\] > button {
+    min-height: 44px;
   }
   @media (width < 40rem) {
     .max-sm\:\[\&\>button\]\:flex-1 > button {
@@ -7609,6 +7674,23 @@
       .\[\@media\(max-height\:460px\)\]\:portrait\:hidden {
         display: none;
       }
+    }
+  }
+  @media (max-height:480px) {
+    .\[\@media\(max-height\:480px\)\]\:static {
+      position: static;
+    }
+    .\[\@media\(max-height\:480px\)\]\:flex-none {
+      flex: none;
+    }
+    .\[\@media\(max-height\:480px\)\]\:overflow-visible {
+      overflow: visible;
+    }
+    .\[\@media\(max-height\:480px\)\]\:overflow-y-auto {
+      overflow-y: auto;
+    }
+    .\[\@media\(max-height\:480px\)\]\:\[mask-image\:none\] {
+      mask-image: none;
     }
   }
   @media (max-height:700px) {
@@ -7781,10 +7863,48 @@
     }
   }
   .fade-bottom {
-    mask-image: linear-gradient(to bottom, black calc(100% - var(--fade-bottom)), transparent);
-    animation: fade-bottom linear both;
-    animation-timeline: scroll(self);
-    animation-range: calc(100% - 2.5rem) 100%;
+    --fade-top: 0px;
+    --fade-bottom: 16px;
+    mask-image: linear-gradient(to bottom, transparent, black var(--fade-top), black calc(100% - var(--fade-bottom)), transparent);
+    @media (width >= 48rem) {
+      --fade-bottom: 20px;
+    }
+    @supports (animation-timeline: scroll()) {
+      --fade-bottom: 0px;
+      animation: fade-bottom linear both;
+      animation-timeline: scroll(self);
+      animation-range: calc(100% - 2.5rem) 100%;
+    }
+  }
+  .fade-top {
+    --strip: 16px;
+    --fade-top: var(--strip);
+    padding-top: var(--strip);
+    @media (width >= 48rem) {
+      --strip: 20px;
+    }
+    @supports (animation-timeline: scroll()) {
+      --fade-top: min(var(--scrolled), 1.5rem);
+      margin-top: var(--strip);
+      padding-top: 0;
+      animation: fade-bottom linear both, scrolled linear both;
+      animation-timeline: scroll(self), scroll(self);
+      animation-range: calc(100% - 2.5rem) 100%, 0px 100000px;
+    }
+  }
+  .fade-above::before {
+    content: "";
+    position: absolute;
+    inset: auto 0 100%;
+    height: 2.5rem;
+    pointer-events: none;
+    background: linear-gradient(to top, var(--beet-surface), transparent);
+    @supports (animation-timeline: scroll()) {
+      opacity: 0;
+      animation: fade-above linear both;
+      animation-timeline: scroll();
+      animation-range: calc(100% - 2.5rem) 100%;
+    }
   }
   .modal-area::before {
     content: "";
@@ -8297,12 +8417,38 @@ body {
   inherits: false;
   initial-value: 0px;
 }
+@property --fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --scrolled {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
 @keyframes fade-bottom {
   from {
     --fade-bottom: 2.5rem;
   }
   to {
     --fade-bottom: 0px;
+  }
+}
+@keyframes scrolled {
+  from {
+    --scrolled: 0px;
+  }
+  to {
+    --scrolled: 100000px;
+  }
+}
+@keyframes fade-above {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
   }
 }
 @keyframes beet-notice-arrive {
@@ -8713,6 +8859,8 @@ body {
       --tw-ease: initial;
       --tw-content: "";
       --fade-bottom: 0px;
+      --fade-top: 0px;
+      --scrolled: 0px;
     }
   }
 }

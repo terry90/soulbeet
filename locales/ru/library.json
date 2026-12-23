@@ -26,6 +26,7 @@
   "modal.retrying": "Повтор...",
   "modal.applying": "Применение...",
   "modal.dismiss": "Скрыть",
+  "modal.dismiss_notification": "Закрыть уведомление",
   "modal.undo": "Отменить",
   "undo.dropped": "Трек «{title}» убран",
   "undo.dropped_aria": "Отменить: трек «{title}» убран",
@@ -438,7 +439,6 @@
   "share.capture_input_label": "Вставьте ссылку Spotify, YouTube Music, Deezer или ListenBrainz",
   "share.capture_lookup_btn": "Найти по ссылке",
   "share.capture_looking_up": "Поиск по ссылке...",
-  "share.capture_error_title": "Не удалось открыть ссылку",
   "share.capture_search_soulbeet": "Искать в Soulbeet",
   "share.capture_edit_link": "Изменить ссылку",
   "share.capture_cover_alt": "Обложка {title}",
@@ -555,12 +555,17 @@
   "playlists.review_total_library": "{count} в медиатеке",
   "playlists.review_total_download": "{count} к загрузке",
   "playlists.review_total_possible": {
-    "one": "{count} возможное совпадение",
-    "few": "{count} возможных совпадения",
-    "many": "{count} возможных совпадений",
-    "other": "{count} возможных совпадений"
+    "one": "{count} к проверке",
+    "few": "{count} к проверке",
+    "many": "{count} к проверке",
+    "other": "{count} к проверке"
   },
-  "playlists.review_total_unchecked": "{count} не проверено",
+  "playlists.review_total_unchecked": {
+    "one": "{count} не проверен",
+    "few": "{count} не проверены",
+    "many": "{count} не проверено",
+    "other": "{count} не проверено"
+  },
   "playlists.review_import": {
     "one": "Импортировать {count} трек",
     "few": "Импортировать {count} трека",
@@ -569,6 +574,8 @@
   },
   "playlists.review_import_none": "Импортировать треки",
   "playlists.review_name_taken": "Плейлист с таким названием уже есть. Выберите другое.",
+  "playlists.review_already_there": "Этот плейлист уже есть. Откройте его, чтобы увидеть треки.",
+  "playlists.review_open_playlist": "Открыть плейлист",
   "playlists.review_offline": "Включён режим «Только офлайн». Выключите его, чтобы импортировать.",
   "playlists.review_library_away": "Soulbeet не удалось проверить медиатеку.",
   "playlists.review_check_again": "Проверить снова",
@@ -583,7 +590,12 @@
   "playlists.review_none_started": "Ни один трек не удалось начать",
   "playlists.review_fact_library": "{count} в вашей медиатеке",
   "playlists.review_fact_queued": "{count} в очереди",
-  "playlists.review_fact_running": "{count} загружается",
+  "playlists.review_fact_running": {
+    "one": "{count} загружается",
+    "few": "{count} загружаются",
+    "many": "{count} загружаются",
+    "other": "{count} загружаются"
+  },
   "playlists.review_refused": {
     "one": "Не удалось начать {count} трек",
     "few": "Не удалось начать {count} трека",
@@ -617,7 +629,14 @@
   "playlists.review_retry_note": "Каждый трек сохранит своё место в плейлисте.",
   "playlists.review_retry_gone": "Этот импорт больше не хранится. Найдите треки через поиск, чтобы добавить их.",
   "playlists.review_retry_failed": "Не получилось. Попробуйте ещё раз.",
+  "playlists.review_retry_refused": {
+    "one": "{count} трек снова не удалось начать",
+    "few": "{count} трека снова не удалось начать",
+    "many": "{count} треков снова не удалось начать",
+    "other": "{count} треков снова не удалось начать"
+  },
   "playlists.review_link_unusable": "Не удалось открыть ссылку. Проверьте, что она полная и публичная.",
+  "playlists.review_link_no_playlist": "Эта ссылка не ведёт к плейлисту с треками.",
   "playlists.review_link_away": "Музыкальный сервис не отвечает. Попробуйте чуть позже.",
   "playlists.review_toast_refused": {
     "one": "Плейлист «{name}» импортирован. Не удалось начать {count} трек.",

@@ -14,9 +14,9 @@ use shared::transfers::ListedSongs;
 use soulbeet_i18n::use_i18n;
 use ui::{
     is_link_wrong, link_failure_line, use_player, use_playlist_review, web_cover_art_url,
-    AcquireStageBadge, ArtFallbackKind, ChangingWords, CoverImage, IconCheck, IconDownload,
-    IconListPlus, IconLoader, IconPlay, IconRefreshCw, IconSearch, ImportFailure, Logo,
-    PlayerTrack, ReviewBody, ReviewFoot, ReviewSource,
+    AcquireStageBadge, ArtFallbackKind, ChangingWords, CoverImage, FieldLook, IconCheck,
+    IconDownload, IconListPlus, IconLoader, IconPlay, IconSearch, ImportFailure, Logo, PlayerTrack,
+    ReviewBody, ReviewFoot, ReviewSource, TextInput,
 };
 
 use crate::auth::use_auth;
@@ -327,14 +327,18 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
         phase.set(CapturePhase::Empty);
     });
 
-    let primary_btn_cls = "w-full inline-flex items-center justify-center gap-2 h-11 min-h-[44px] px-4 rounded-[12px] bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 active:scale-[0.99] transition-[filter,transform] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
-    let secondary_btn_cls = "w-full inline-flex items-center justify-center gap-2 h-11 min-h-[44px] px-4 rounded-[12px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary text-[14px] font-semibold hover:bg-beet-surface-highest hover:border-beet-border-strong transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
+    let primary_btn_cls = "w-full inline-flex items-center justify-center gap-2 h-11 min-h-[44px] px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 active:scale-[0.99] transition-[filter,transform] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
+    // As wide as their words and on the left, away from every button of the review that follows.
+    let link_btn_cls = "inline-flex items-center justify-center gap-[8px] min-h-[44px] px-[20px] rounded-full text-[14px] font-semibold cursor-pointer";
+    let look_up_cls = "bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 transition-[filter] disabled:bg-beet-surface-high disabled:text-beet-text-tertiary disabled:cursor-not-allowed";
+    let secondary_btn_cls = "w-full inline-flex items-center justify-center gap-2 h-11 min-h-[44px] px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary text-[14px] font-semibold hover:bg-beet-surface-highest hover:border-beet-border-strong transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
 
     rsx! {
         div { class: "w-full max-w-[512px] mx-auto py-[14px] sm:py-[32px] text-beet-text-primary",
             div { class: "[--side:14px] md:[--side:24px] rounded-[18px] bg-beet-surface border border-beet-border-default p-[var(--side)] shadow-xl",
-                div { class: "flex items-center gap-[12px] mb-[16px]",
-                    div { class: "shrink-0",
+                div { class: "flex items-start gap-[8px] mb-[16px]",
+                    // Its picture has an empty edge of 2 on the left and 4 on the right.
+                    div { class: "shrink-0 -ml-[2px]",
                         Logo { size: 32 }
                     }
                     div { class: "min-w-0 flex-1",
@@ -354,7 +358,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                             p { class: "mt-[4px] text-[13px] leading-[18px] text-beet-text-tertiary",
                                 "{t.share_capture_subtitle()}"
                             }
-                        } else if review.imported_name().is_none() {
+                        } else {
                             div { class: "mt-[4px]",
                                 ReviewSource { review, on_back: edit_link }
                             }
@@ -366,30 +370,30 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                 match current {
                     CapturePhase::Empty => rsx! {
                         form {
-                            class: "space-y-3",
+                            class: "flex flex-col items-start gap-[16px] *:first:w-full",
                             onsubmit: move |evt: Event<FormData>| {
                                 evt.prevent_default();
                                 run_resolve.call(raw_input());
                             },
-                            label { class: "block space-y-1.5",
-                                span { class: "text-[12.5px] font-medium text-beet-text-secondary",
+                            div { class: "flex flex-col gap-[4px]",
+                                label {
+                                    r#for: "share-capture-link",
+                                    class: "text-[13px] leading-[18px] text-beet-text-secondary",
                                     "{t.share_capture_input_label()}"
                                 }
-                                input {
-                                    r#type: "text",
-                                    value: "{raw_input}",
+                                TextInput {
+                                    id: "share-capture-link",
+                                    look: FieldLook::Tall,
+                                    value: raw_input(),
                                     placeholder: "https://open.spotify.com/track/...",
-                                    autocapitalize: "none",
-                                    "autocorrect": "off",
-                                    spellcheck: "false",
-                                    class: "w-full h-11 px-3.5 rounded-[10px] bg-beet-sunken border border-beet-border-default text-[13.5px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none",
-                                    oninput: move |evt| raw_input.set(evt.value()),
+                                    no_autocorrect: true,
+                                    oninput: move |link| raw_input.set(link),
                                 }
                             }
                             button {
                                 r#type: "submit",
                                 disabled: raw_input().trim().is_empty(),
-                                class: "{primary_btn_cls}",
+                                class: "{link_btn_cls} {look_up_cls}",
                                 IconSearch { size: 16 }
                                 span { "{t.share_capture_lookup_btn()}" }
                             }
@@ -409,16 +413,15 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                     CapturePhase::Error(failure) => {
                         let wrong = is_link_wrong(failure);
                         rsx! {
-                            div { role: "alert", class: "text-[13px] leading-[18px]",
-                                p { class: "text-[15px] leading-[20px] font-semibold text-beet-text-primary",
-                                    "{t.share_capture_error_title()}"
-                                }
-                                p { class: "mt-[4px] text-beet-crimson-text", "{link_failure_line(t, failure)}" }
+                            p {
+                                role: "alert",
+                                class: "text-[13px] leading-[18px] text-beet-crimson-text",
+                                "{link_failure_line(t, failure)}"
                             }
-                            div { class: "mt-[16px] flex flex-col gap-[8px]",
+                            div { class: "mt-[16px] flex flex-wrap gap-[8px]",
                                 button {
                                     r#type: "button",
-                                    class: "{primary_btn_cls}",
+                                    class: "{link_btn_cls} {look_up_cls}",
                                     onclick: move |_| {
                                         if wrong {
                                             edit_link.call(());
@@ -429,14 +432,13 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                     if wrong {
                                         "{t.share_capture_edit_link()}"
                                     } else {
-                                        IconRefreshCw { size: 16 }
                                         "{t.modal_try_again()}"
                                     }
                                 }
                                 if !words.is_empty() {
                                     button {
                                         r#type: "button",
-                                        class: "{secondary_btn_cls}",
+                                        class: "{link_btn_cls} bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest hover:border-beet-border-strong transition-colors",
                                         onclick: move |_| {
                                             nav.push(Route::SearchPage {
                                                 query: SearchRouteQuery::with_query(words.clone()),
@@ -725,19 +727,25 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                     CapturePhase::Track(ResolvedShareUrl::Collection { .. }) => rsx! {},
 
                     CapturePhase::Review => rsx! {
-                        ReviewBody { review }
-                        // Stays on the player while a long list scrolls under it: the page pads its end by 6.
-                        div { class: "sticky z-10 -bottom-6 mt-[16px] -mx-[var(--side)] -mb-[var(--side)] px-[var(--side)] pt-[12px] pb-[var(--side)] rounded-b-[18px] border-t border-beet-border-subtle bg-beet-surface",
-                            ReviewFoot {
-                                review,
-                                on_done: move |()| {
-                                    nav.push(Route::HomePage {});
-                                },
-                                on_view_activity: move |()| {
-                                    nav.push(Route::ActivityPage {
-                                        tab: Some("imports".to_string()),
-                                    });
-                                },
+                        // A song with the keyboard's focus stops above the foot.
+                        div { class: "[&_input:focus-visible]:scroll-mb-[200px]",
+                            ReviewBody { review }
+                        }
+                        // Stays on the player while a long list scrolls under it: the page pads its end
+                        // by 6. The page's own color hides the list behind the round corners.
+                        div { class: "fade-above sticky [@media(max-height:480px)]:static z-10 -bottom-6 mt-[16px] mx-[calc(-1px-var(--side))] mb-[calc(-1px-var(--side))] bg-beet-canvas",
+                            div { class: "px-[var(--side)] pt-[12px] pb-[var(--side)] rounded-b-[18px] border border-beet-border-default border-t-beet-border-subtle bg-beet-surface",
+                                ReviewFoot {
+                                    review,
+                                    on_done: move |()| {
+                                        nav.push(Route::HomePage {});
+                                    },
+                                    on_view_activity: move |()| {
+                                        nav.push(Route::ActivityPage {
+                                            tab: Some("imports".to_string()),
+                                        });
+                                    },
+                                }
                             }
                         }
                     },

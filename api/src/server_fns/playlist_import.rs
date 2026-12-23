@@ -23,11 +23,14 @@ pub async fn preview_playlist_import(url: String) -> Result<PlaylistImportPrevie
 
 /// Creates or appends to a Navidrome playlist with already-owned tracks and queues missing
 /// tracks across enabled download backends. Goes on when the browser disconnects; the same
-/// request with the same `request_id` gets the answer of the first.
+/// request with the same `request_id` gets the answer of the first. Refused when the review was
+/// opened by another account than the one signed in now; older clients do not name theirs.
 #[post("/api/playlists/import/commit", auth: AuthSession)]
 pub async fn commit_playlist_import(
     req: CommitPlaylistImportRequest,
+    expected_user_id: Option<String>,
 ) -> Result<CommitPlaylistImportResponse, ServerFnError> {
+    super::check_account(&auth.0.user_id, expected_user_id.as_deref())?;
     let ctx = auth.0.clone();
     crate::core::playlists::import_outcomes::commit_once(&auth.0, req, |req| async move {
         crate::core::playlists::import::commit_playlist_import(

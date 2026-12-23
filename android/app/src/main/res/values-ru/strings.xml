@@ -1219,6 +1219,7 @@
     <string name="modal_back">Назад</string>
     <string name="modal_cancel">Отмена</string>
     <string name="modal_close">Закрыть</string>
+    <string name="modal_dismiss">Скрыть</string>
     <string name="modal_done">Готово</string>
     <string name="modal_edit">Изменить</string>
     <string name="modal_loading_more">Загрузка...</string>
@@ -1310,11 +1311,17 @@
     <string name="playlists_preview_btn">Предпросмотр</string>
     <string name="playlists_public_only_hint">Только публичные плейлисты. Имеющиеся треки добавятся сразу, а недостающие встанут в очередь загрузки.</string>
     <string name="playlists_queue_playlist_default">Плейлист из очереди</string>
+    <string name="playlists_review_already_there">Этот плейлист уже есть. Откройте его, чтобы увидеть треки.</string>
     <string name="playlists_review_check_again">Проверить снова</string>
     <string name="playlists_review_clear">Снять выбор</string>
     <string name="playlists_review_fact_library">%1$d в вашей медиатеке</string>
     <string name="playlists_review_fact_queued">%1$d в очереди</string>
-    <string name="playlists_review_fact_running">%1$d загружается</string>
+    <plurals name="playlists_review_fact_running">
+        <item quantity="one">%1$d загружается</item>
+        <item quantity="few">%1$d загружаются</item>
+        <item quantity="many">%1$d загружаются</item>
+        <item quantity="other">%1$d загружаются</item>
+    </plurals>
     <string name="playlists_review_failed">Не удалось начать импорт. Попробуйте ещё раз.</string>
     <plurals name="playlists_review_first_songs">
         <item quantity="one">Только первый %1$d трек</item>
@@ -1331,12 +1338,14 @@
     <string name="playlists_review_import_none">Импортировать треки</string>
     <string name="playlists_review_library_away">Soulbeet не удалось проверить медиатеку.</string>
     <string name="playlists_review_link_away">Музыкальный сервис не отвечает. Попробуйте чуть позже.</string>
+    <string name="playlists_review_link_no_playlist">Эта ссылка не ведёт к плейлисту с треками.</string>
     <string name="playlists_review_link_unusable">Не удалось открыть ссылку. Проверьте, что она полная и публичная.</string>
     <string name="playlists_review_match_note">Ближайший трек в медиатеке: %1$s. При импорте может загрузиться другая версия.</string>
     <string name="playlists_review_name_taken">Плейлист с таким названием уже есть. Выберите другое.</string>
     <string name="playlists_review_no_answer">Сервер не ответил. Импорт мог начаться. Повторная проверка не импортирует дважды.</string>
     <string name="playlists_review_none_started">Ни один трек не удалось начать</string>
     <string name="playlists_review_offline">Включён режим «Только офлайн». Выключите его, чтобы импортировать.</string>
+    <string name="playlists_review_open_playlist">Открыть плейлист</string>
     <plurals name="playlists_review_open_refused">
         <item quantity="one">Проверить трек</item>
         <item quantity="few">Проверить треки</item>
@@ -1369,6 +1378,12 @@
     <string name="playlists_review_retry_gone">Этот импорт больше не хранится. Найдите треки через поиск, чтобы добавить их.</string>
     <string name="playlists_review_retry_none">Повторить треки</string>
     <string name="playlists_review_retry_note">Каждый трек сохранит своё место в плейлисте.</string>
+    <plurals name="playlists_review_retry_refused">
+        <item quantity="one">%1$d трек снова не удалось начать</item>
+        <item quantity="few">%1$d трека снова не удалось начать</item>
+        <item quantity="many">%1$d треков снова не удалось начать</item>
+        <item quantity="other">%1$d треков снова не удалось начать</item>
+    </plurals>
     <string name="playlists_review_retrying">Повтор...</string>
     <string name="playlists_review_select_all">Выбрать все</string>
     <plurals name="playlists_review_selected">
@@ -1404,12 +1419,17 @@
     <string name="playlists_review_total_download">%1$d к загрузке</string>
     <string name="playlists_review_total_library">%1$d в медиатеке</string>
     <plurals name="playlists_review_total_possible">
-        <item quantity="one">%1$d возможное совпадение</item>
-        <item quantity="few">%1$d возможных совпадения</item>
-        <item quantity="many">%1$d возможных совпадений</item>
-        <item quantity="other">%1$d возможных совпадений</item>
+        <item quantity="one">%1$d к проверке</item>
+        <item quantity="few">%1$d к проверке</item>
+        <item quantity="many">%1$d к проверке</item>
+        <item quantity="other">%1$d к проверке</item>
     </plurals>
-    <string name="playlists_review_total_unchecked">%1$d не проверено</string>
+    <plurals name="playlists_review_total_unchecked">
+        <item quantity="one">%1$d не проверен</item>
+        <item quantity="few">%1$d не проверены</item>
+        <item quantity="many">%1$d не проверено</item>
+        <item quantity="other">%1$d не проверено</item>
+    </plurals>
     <string name="playlists_save_playlist_btn">Сохранить плейлист</string>
     <string name="playlists_select_one_track">Выберите хотя бы один трек для импорта.</string>
     <plurals name="playlists_songs_in_order">

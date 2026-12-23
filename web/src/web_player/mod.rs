@@ -192,6 +192,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let retag_modal_song_id = use_signal(|| None::<String>);
     let library_care_backfill = use_signal(|| None::<shared::library_care::BackfillJobStatus>);
     let notices = ui::use_notices();
+    let kept_imports = ui::use_kept_imports();
     let playlists = use_signal(Vec::<SubsonicPlaylistSummary>::new);
     let playlists_refresh_tick = use_signal(|| 0u64);
     let selected_playlist_id = use_signal(|| None::<String>);
@@ -313,6 +314,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         retag_modal_song_id,
         library_care_backfill,
         notices,
+        kept_imports,
         playlists,
         playlists_refresh_tick,
         selected_playlist_id,
