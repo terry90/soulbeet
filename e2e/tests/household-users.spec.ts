@@ -142,7 +142,7 @@ for (const locale of ['de', 'ru', 'en']) {
     const buttons = await rows.getByRole('button').evaluateAll((all) => all.map((el) => { const box = el.getBoundingClientRect(); return [box.right, box.width, box.height]; }));
     expect(buttons).toHaveLength(5);
     for (const button of buttons) expect(button).toEqual(buttons[0]);
-    expect(Math.min(buttons[0][1], buttons[0][2])).toBeGreaterThanOrEqual(44);
+    for (const [, width, height] of buttons) expect(Math.min(width!, height!)).toBeGreaterThanOrEqual(44);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
     // Heading and button share one line.
     const heading = page.locator('section').filter({ has: rows }).locator('h2');
