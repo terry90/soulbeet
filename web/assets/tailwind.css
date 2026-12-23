@@ -4843,6 +4843,9 @@
   .\[--spacing\:4px\] {
     --spacing: 4px;
   }
+  .\[animation-play-state\:paused\] {
+    animation-play-state: paused;
+  }
   .\[ar\:Air\] {
     ar: Air;
   }
