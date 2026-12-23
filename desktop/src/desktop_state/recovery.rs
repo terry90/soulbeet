@@ -1213,6 +1213,8 @@ mod tests {
             sound.run(SOON, |_| false).await;
             assert!(!sound.audible, "it waits for Play");
             assert_eq!(sound.rig.state().current_track.unwrap().id, "b");
+            // mpv holds the dropped song, and may have asked for the next one ahead of time.
+            sound.music.song.lock().unwrap().clear();
             sound.rig.press(PlayerCommand::TogglePlayPause);
             let end = std::time::Instant::now() + A_WHILE;
             while !sound.audible {

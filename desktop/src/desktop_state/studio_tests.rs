@@ -1290,3 +1290,52 @@ async fn songs_go_only_into_playlists_the_listener_owns() {
     assert!(app.html().contains("Mine"));
     assert!(!app.html().contains("Bob's Party"), "{}", app.html());
 }
+
+#[tokio::test]
+async fn next_and_delete_while_the_other_device_is_away_change_nothing_and_say_so() {
+    let mut app = App::new(Library::default()).await;
+    let mut state = app.dom.in_scope(ScopeId::APP, || app.player.state_signal());
+    let player = app.player;
+    app.on_page(|mut studio| {
+        let song = |id: &str| PlayerTrack { id: id.into(), title: id.into(), ..Default::default() };
+        state.write().hydrate_restored_session(vec![song("a"), song("b")], 0, PlaybackStatus::Paused);
+        let kitchen: ConnectDevice = serde_json::from_value(json!({
+            "device_id": "kitchen", "name": "Kitchen", "platform": "android", "is_active": true, "last_seen_unix": 0,
+            "snapshot": {
+                "song_id": "y", "title": "Y", "artist": "Band", "is_playing": true, "position_ms": 1000,
+                "duration_ms": 200000, "queue_song_ids": ["y", "z"], "queue_index": 0, "volume": 1.0,
+                "updated_at_unix": 0,
+            },
+        }))
+        .unwrap();
+        studio.enter_remote_control_mode(player, "kitchen".into(), &[kitchen]);
+        state.write().remote_away = true;
+    });
+    let songs = |app: &App| {
+        app.dom.in_scope(ScopeId::APP, || {
+            let saved = app.studio.saved_local_player.peek();
+            (state.peek().clone(), saved.as_ref().map(|saved| saved.state.clone()))
+        })
+    };
+    let before = songs(&app);
+    let not_reached = app.t().player_connect_not_reached("Kitchen");
+    type Press = fn(DesktopStudio, PlayerContext);
+    let presses: [(&str, Press); 2] = [
+        ("Next", |mut studio, player| studio.handle_player_command(player, PlayerCommand::Next)),
+        ("Delete", |mut studio, player| {
+            let song = player.state_signal().peek().current_track.clone().unwrap();
+            studio.decide(player, song, SongDecision::Remove);
+        }),
+    ];
+    for (name, press) in presses {
+        app.on_page(|studio| {
+            studio.notices.clear();
+            press(studio, player);
+        });
+        app.rest().await;
+        assert!(app.html().contains(&not_reached), "{name}: {}", app.html());
+        assert!(songs(&app) == before, "{name}: the song here and the one there stay");
+        let asks = app.dom.in_scope(ScopeId::APP, || app.studio.guard_modal_track.peek().is_some());
+        assert!(!asks, "{name}: nothing offers to delete the song");
+    }
+}
