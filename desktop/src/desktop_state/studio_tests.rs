@@ -1410,7 +1410,11 @@ async fn settings_say_what_counts_for_this_device_and_what_for_the_account() {
         rsx! { crate::views::settings::GeneralSettings { open: |_| {} } }
     })
     .await;
-    let known = |app: &mut App, sync| app.on_page(move |mut studio| studio.endless_sync.set(sync));
+    // Set and drawn at once, before the page hears from the server again.
+    let known = |app: &mut App, sync| {
+        app.on_page(move |mut studio| studio.endless_sync.set(sync));
+        app.dom.render_immediate(&mut NoOpMutations);
+    };
     known(&mut app, EndlessSync::Current);
     let html = app.html();
     let places: Vec<_> = [
@@ -1428,6 +1432,7 @@ async fn settings_say_what_counts_for_this_device_and_what_for_the_account() {
 
     // Turned off, the variety stays with its choice and takes no press.
     app.on_page(|mut studio| studio.config.write().endless_enabled = false);
+    known(&mut app, EndlessSync::Current);
     let html = app.html();
     let variety = &html[html.find(">Music variety<").unwrap()..];
     assert!(variety.contains("aria-disabled=\"true\"") && variety.contains("aria-checked=\"true\""), "{variety}");
@@ -1442,6 +1447,7 @@ async fn settings_say_what_counts_for_this_device_and_what_for_the_account() {
 
     // Without a Soulbeet server there is no account these choices could follow.
     app.on_page(|mut studio| studio.server.write().base_url = None);
+    known(&mut app, EndlessSync::Current);
     let html = app.html();
     assert!(html.contains(">Keep playing when the queue ends<") && !html.contains("Your account"), "{html}");
 }
