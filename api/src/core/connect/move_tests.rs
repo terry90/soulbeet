@@ -87,6 +87,42 @@ impl Room {
         let devices = self.hub.devices_for(&self.user).await;
         devices.into_iter().find(|d| d.device_id == device).unwrap()
     }
+
+    /// The server has waited this much longer for every pause it asked for.
+    async fn waits(&self, ms: i64) {
+        let mut rooms = self.hub.rooms.write().await;
+        for entry in rooms.get_mut(&self.user).unwrap().devices.values_mut() {
+            entry.pause_ack_since_ms = entry.pause_ack_since_ms.map(|since| since - ms);
+        }
+    }
+
+    /// The kitchen is sent the music of the browser, nobody answers, and Play here is pressed.
+    async fn moves_in_vain(&self, ids: &[&str]) {
+        for id in ids {
+            self.moves("browser", "kitchen", Some(id), sample_snapshot("a", true)).await;
+            self.says("browser", written(0, sample_snapshot("a", false))).await;
+        }
+        self.says("browser", written(0, sample_snapshot("a", true))).await;
+    }
+
+    /// The kitchen loses its connection and comes back.
+    async fn kitchen_is_back(&mut self, inboxes: &mut [Inbox]) {
+        self.leave("kitchen").await;
+        inboxes[1] = self.join("kitchen").await;
+    }
+
+    async fn browser_plays_on(&self, inboxes: &mut [Inbox]) {
+        assert_eq!(told(&mut inboxes[0], "browser"), [""; 0]);
+        let browser = self.of("browser").await;
+        assert!(browser.is_active && browser.snapshot.unwrap().is_playing);
+        assert!(!self.of("kitchen").await.snapshot.unwrap().is_playing);
+    }
+}
+
+/// `snapshot` as its device wrote it, `later` ms after now or before it.
+fn written(later: i64, snapshot: PlaybackSnapshot) -> PlaybackSnapshot {
+    let updated_at_ms = ConnectHub::now_ms() + later;
+    PlaybackSnapshot { updated_at_ms, updated_at_unix: updated_at_ms / 1000, ..snapshot }
 }
 
 fn answers(id: &str, settled: bool, snapshot: PlaybackSnapshot) -> PlaybackSnapshot {
@@ -481,4 +517,40 @@ async fn only_the_server_says_that_music_was_moved_away() {
     assert!(room.asks("kitchen").await);
     room.moves("browser", "kitchen", Some("m1"), claims).await;
     assert!(!room.of("kitchen").await.snapshot.unwrap().moved_away);
+}
+
+/// The Wi-Fi of the kitchen stood still, its connection survived. What it said meanwhile arrives
+/// at once, before it reads that it should pause.
+#[tokio::test]
+async fn play_here_goes_on_when_all_the_other_room_said_arrives_at_once() {
+    let (room, mut inboxes) = Room::new(&["browser", "kitchen"]).await;
+    room.moves_in_vain(&["m1"]).await;
+    room.waits(3_200).await;
+    for before in [-6_000, -1_300, -50] {
+        let playing = answers("m1", true, sample_snapshot("a", true));
+        room.says("kitchen", written(before, playing)).await;
+    }
+    room.browser_plays_on(&mut inboxes).await;
+}
+
+/// The song takes a while to load, and it starts before the pause has reached the kitchen.
+#[tokio::test]
+async fn play_here_goes_on_when_the_other_room_loads_the_song_and_then_starts_it() {
+    for loads in [1, 2] {
+        let (mut room, mut inboxes) = Room::new(&["browser", "kitchen"]).await;
+        room.moves_in_vain(&["m1"]).await;
+        room.kitchen_is_back(&mut inboxes).await;
+        for word in 0..loads {
+            let loading = answers("m1", false, sample_snapshot("a", false));
+            room.says("kitchen", written(5_000 + word, loading)).await;
+        }
+        assert_eq!(told(&mut inboxes[1], "kitchen"), ["pause"], "it is told once");
+        let playing = answers("m1", true, sample_snapshot("a", true));
+        room.says("kitchen", written(5_050, playing.clone())).await;
+        room.browser_plays_on(&mut inboxes).await;
+
+        // Whoever presses play there later is heard.
+        room.says("kitchen", written(9_000, playing)).await;
+        assert!(room.of("kitchen").await.is_active);
+    }
 }

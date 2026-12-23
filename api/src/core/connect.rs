@@ -256,6 +256,15 @@ struct WithdrawnMove {
     heard: bool,
 }
 
+/// What a device says about music that the listener has given up on by now.
+#[derive(PartialEq)]
+enum GivenUp {
+    /// It starts, and nobody has told it yet.
+    Starts,
+    /// It still loads, so it has not read the pause.
+    Loads,
+}
+
 /// Music on its way to a device, as it was sent.
 struct Sent<'a> {
     target_device_id: &'a str,
@@ -296,27 +305,28 @@ impl UserConnectRoom {
         }
     }
 
-    /// The device answers. `true` when it starts music that the listener has given up on by now.
-    fn hear_answer(&mut self, device_id: &str, snapshot: &mut PlaybackSnapshot) -> bool {
-        let Some(receipt) = &mut snapshot.receipt else {
-            return false;
-        };
+    fn hear_answer(&mut self, device_id: &str, snapshot: &mut PlaybackSnapshot) -> Option<GivenUp> {
+        let receipt = snapshot.receipt.as_mut()?;
         let is_this = |open: &OpenMove| {
             open.device_id == device_id && open.move_id == receipt.move_id
         };
         if let Some(given_up) = self.withdrawn_moves.iter_mut().find(|was| is_this(&was.open)) {
-            let starts = snapshot.is_playing || !receipt.settled;
+            let loads = !snapshot.is_playing && !receipt.settled;
             // It confirms nothing to the client that still waits for it.
             receipt.settled = false;
             if snapshot.is_playing {
                 snapshot.receipt = None;
             }
-            return !std::mem::replace(&mut given_up.heard, true) && starts;
+            return match std::mem::replace(&mut given_up.heard, true) {
+                false if loads || snapshot.is_playing => Some(GivenUp::Starts),
+                true if loads => Some(GivenUp::Loads),
+                _ => None,
+            };
         }
         if receipt.settled {
             self.open_move.take_if(|open| is_this(open));
         }
-        false
+        None
     }
 
     /// The music that is sent leaves the device that holds it, which is not always the sender.
@@ -773,10 +783,9 @@ impl ConnectHub {
         let can_promote = match room.devices.get_mut(device_id) {
             Some(entry) => {
                 entry.device.last_seen_unix = now;
-                if given_up && !entry.awaiting_pause_ack {
-                    entry.awaiting_pause_ack = snapshot.is_playing;
-                    entry.pause_ack_since_ms =
-                        snapshot.is_playing.then(|| now_ms.max(snapshot.effective_updated_at_ms()));
+                if given_up == Some(GivenUp::Starts) {
+                    entry.awaiting_pause_ack = true;
+                    entry.pause_ack_since_ms = Some(now_ms.max(snapshot.effective_updated_at_ms()));
                     snapshot.is_playing = false;
                     entry.device.snapshot = Some(snapshot);
                     let from_device_id = room.active_device_id.clone().unwrap_or_default();
@@ -791,8 +800,10 @@ impl ConnectHub {
                     return true;
                 }
                 if !snapshot.is_playing {
-                    entry.awaiting_pause_ack = false;
-                    entry.pause_ack_since_ms = None;
+                    if given_up.is_none() {
+                        entry.awaiting_pause_ack = false;
+                        entry.pause_ack_since_ms = None;
+                    }
                 } else if entry.awaiting_pause_ack {
                     if let Some(since_ms) = entry.pause_ack_since_ms {
                         if snapshot.effective_updated_at_ms()
