@@ -550,9 +550,7 @@ pub fn SearchView() -> Element {
     }
 
     let local = local.read();
-    let library_waits = !local
-        .as_ref()
-        .is_some_and(|(words, _)| *words == *query.read());
+    let library_waits = (local.as_ref()).is_none_or(|(words, _)| *words != *query.read());
     let local_found = local.as_ref().and_then(|(_, found)| found.as_ref());
     let (songs, albums, artists) = match local_found {
         Some((found, cached, pending)) => {

@@ -462,11 +462,11 @@ mod tests {
         assert_eq!(search.answer(), None, "rows of other words go at once");
         search.clear();
         assert!(!search.settle(cleared, Err(CatalogMiss::new(CatalogTrouble::Failed))));
-        assert_eq!(search, {
-            let mut empty = CatalogSearch::default();
-            empty.round = search.round;
-            empty
-        });
+        let empty = CatalogSearch {
+            round: search.round,
+            ..Default::default()
+        };
+        assert_eq!(search, empty);
     }
 
     #[test]

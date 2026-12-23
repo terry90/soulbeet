@@ -280,8 +280,10 @@ fn a_search_that_could_ask_nobody_says_why() {
     assert_eq!(pick.view(0).no_answer, Some(NoAnswer::NoneOn));
 }
 
-/// A search of `services` with nothing found and each of them ended with what `ends` does.
-fn ended(ends: &[(&str, fn(&mut SourcePick, &str))]) -> SourcePick {
+type End = fn(&mut SourcePick, &str);
+
+/// A search with nothing found, in which each service ended as `ends` says.
+fn ended(ends: &[(&str, End)]) -> SourcePick {
     let mut pick = SourcePick::default();
     pick.search_opened(SearchFor::Page);
     pick.search_started(SearchFor::Page, ends.iter().map(|end| end.0));
