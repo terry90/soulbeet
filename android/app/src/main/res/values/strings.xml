@@ -49,7 +49,6 @@
     <string name="android_common_save_changes">Save Changes</string>
     <string name="android_common_share">Share</string>
     <string name="android_common_shuffle">Shuffle</string>
-    <string name="android_common_skip">Skip</string>
     <string name="android_common_starting">Starting…</string>
     <string name="android_common_syncing">Syncing...</string>
     <string name="android_common_try_again">Try Again</string>
@@ -405,7 +404,6 @@
     <string name="android_player_audio_fallback">AUDIO</string>
     <string name="android_player_bitrate_kbps">%1$s kbps</string>
     <string name="android_player_bitrate_variable">Variable</string>
-    <string name="android_player_cached_upper">CACHED</string>
     <string name="android_player_collapse_cd">Collapse Now Playing</string>
     <string name="android_player_controlling">Controlling %1$s</string>
     <string name="android_player_devices">Devices</string>
@@ -421,7 +419,6 @@
     <string name="android_player_play_cd">Play</string>
     <string name="android_player_play_here">Play here</string>
     <string name="android_player_prev_cd">Previous track</string>
-    <string name="android_player_preview">Preview</string>
     <string name="android_player_preview_can_count">This preview can count in your listening history.</string>
     <string name="android_player_preview_cd">Waiting for Keep or Drop</string>
     <string name="android_player_preview_info_banner">Waiting for Keep or Drop</string>

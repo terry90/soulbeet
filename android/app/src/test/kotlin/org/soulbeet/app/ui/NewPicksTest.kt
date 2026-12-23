@@ -128,6 +128,32 @@ class NewPicksTest {
         assertEquals(SongDecision.KEEP.name, asked.single().substringBefore(' '))
     }
 
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w390dp-h844dp-xhdpi")
+    fun aCardWithoutAReasonKeepsNoRoomForOneAndGoesOnInTheWordsOfTheWebsite() {
+        val state = mutableStateOf(AppUiState(isBooting = false, hasLoadedLibrarySnapshot = true, triageDeck = listOf(pick("a"), pick("b"))))
+        compose.setContent {
+            SoulbeetTheme {
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    NewPicks(state.value, mixes = emptyList(), artAuthority = "test.art", onPreview = {})
+                }
+            }
+        }
+        fun gap(): Float {
+            val cover = compose.onNodeWithText("Song a").getUnclippedBoundsInRoot().bottom
+            return (compose.onNodeWithTag("Decision0").getUnclippedBoundsInRoot().top - cover).value
+        }
+        compose.onNodeWithText("Weiter").assertIsDisplayed()
+        val without = gap()
+        assertTrue("artist, 16 and the edge of the target: $without", without <= 40f)
+        compose.runOnIdle {
+            val long = """{"summary":"Weil du oft Avery Lane hörst"}"""
+            state.value = state.value.copy(triageDeck = listOf(pick("a"), pick("b", long)))
+        }
+        compose.waitForIdle()
+        assertTrue("the same room for every song of a list with reasons", gap() > without + 30f)
+    }
+
     private fun card(name: String, width: Int, below: Boolean) {
         cachePlayerTestArtwork()
         val shown = pick("a").let { item ->

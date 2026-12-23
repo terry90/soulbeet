@@ -49,7 +49,6 @@
     <string name="android_common_save_changes">Сохранить</string>
     <string name="android_common_share">Поделиться</string>
     <string name="android_common_shuffle">Перемешать</string>
-    <string name="android_common_skip">Дальше</string>
     <string name="android_common_starting">Запуск…</string>
     <string name="android_common_syncing">Синхронизация...</string>
     <string name="android_common_try_again">Повторить</string>
@@ -405,7 +404,6 @@
     <string name="android_player_audio_fallback">АУДИО</string>
     <string name="android_player_bitrate_kbps">%1$s кбит/с</string>
     <string name="android_player_bitrate_variable">Переменный</string>
-    <string name="android_player_cached_upper">В КЭШЕ</string>
     <string name="android_player_collapse_cd">Свернуть плеер</string>
     <string name="android_player_controlling">Управление: %1$s</string>
     <string name="android_player_devices">Устройства</string>
@@ -421,7 +419,6 @@
     <string name="android_player_play_cd">Воспроизвести</string>
     <string name="android_player_play_here">Слушать здесь</string>
     <string name="android_player_prev_cd">Предыдущий трек</string>
-    <string name="android_player_preview">Превью</string>
     <string name="android_player_preview_can_count">Это превью может попасть в историю прослушиваний.</string>
     <string name="android_player_preview_cd">Оставить трек или убрать?</string>
     <string name="android_player_preview_info_banner">Оставить трек или убрать?</string>

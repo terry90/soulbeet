@@ -49,7 +49,6 @@
     <string name="android_common_save_changes">Änderungen speichern</string>
     <string name="android_common_share">Teilen</string>
     <string name="android_common_shuffle">Zufall</string>
-    <string name="android_common_skip">Überspringen</string>
     <string name="android_common_starting">Startet…</string>
     <string name="android_common_syncing">Synchronisiere...</string>
     <string name="android_common_try_again">Erneut versuchen</string>
@@ -405,7 +404,6 @@
     <string name="android_player_audio_fallback">AUDIO</string>
     <string name="android_player_bitrate_kbps">%1$s kbps</string>
     <string name="android_player_bitrate_variable">Variabel</string>
-    <string name="android_player_cached_upper">IM CACHE</string>
     <string name="android_player_collapse_cd">Player schließen</string>
     <string name="android_player_controlling">Steuerung von %1$s</string>
     <string name="android_player_devices">Geräte</string>
@@ -421,7 +419,6 @@
     <string name="android_player_play_cd">Abspielen</string>
     <string name="android_player_play_here">Hier abspielen</string>
     <string name="android_player_prev_cd">Vorheriger Titel</string>
-    <string name="android_player_preview">Vorschau</string>
     <string name="android_player_preview_can_count">Diese Vorschau kann im Hörverlauf mitzählen.</string>
     <string name="android_player_preview_cd">Noch offen, ob du den Titel behältst oder verwirfst</string>
     <string name="android_player_preview_info_banner">Noch offen, ob du den Titel behältst oder verwirfst</string>

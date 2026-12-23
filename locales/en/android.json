@@ -73,7 +73,6 @@
   "android_player_devices": "Devices",
   "android_player_lyrics": "Lyrics",
   "android_player_queue": "Queue",
-  "android_player_preview": "Preview",
   "android_player_preview_cd": "Waiting for Keep or Drop",
   "android_player_play_here": "Play here",
   "android_player_local": "Local",
@@ -155,7 +154,6 @@
   "android_common_in_library_upper": "IN LIBRARY",
   "android_common_queued": "Queued",
   "android_common_incomplete": "Incomplete",
-  "android_common_skip": "Skip",
   "android_plural_tracks": {
     "one": "{count} track",
     "other": "{count} tracks"
@@ -820,7 +818,6 @@
   "android_player_bitrate_kbps": "{kbps} kbps",
   "android_player_signal_chain": "SIGNAL CHAIN: {codec} · Source {format} ({bitrate}) · {source}",
   "android_player_pick_track": "Pick a track to begin",
-  "android_player_cached_upper": "CACHED",
   "android_player_mute_remote_cd": "Mute remote device",
   "android_player_unmute_remote_cd": "Unmute remote device",
   "android_player_mute_upper": "MUTE",
