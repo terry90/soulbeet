@@ -327,7 +327,7 @@ fn AgainButton(
         button {
             r#type: "button",
             class: "{look} font-semibold",
-            class: if wide { "shrink-0 min-w-[192px]" } else { "w-full" },
+            class: if wide { "shrink-0" } else { "w-full" },
             class: if held.is_some() { "{HELD_LOOK}" } else if busy { "cursor-wait" },
             title: held,
             aria_busy: busy,
