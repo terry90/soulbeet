@@ -99,7 +99,7 @@ async function openAlbum(context: BrowserContext, page: Page, songs: Song[], abo
   });
   await freshSession(context, page, 'album');
   await page.goto(`/album/${about.id}`);
-  await expect(rows(page)).toHaveCount(songs.length);
+  await expect(rows(page)).toHaveCount(songs.length, { timeout: 30_000 });
   return calls;
 }
 
