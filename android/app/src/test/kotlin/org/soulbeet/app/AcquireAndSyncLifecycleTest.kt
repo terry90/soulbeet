@@ -727,11 +727,11 @@ class AcquireAndSyncLifecycleTest {
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
         models.started(vm)
-        vm.signIn()
         val old = transferList().copy(freshness = FfiFreshness.STALE, holdsRequests = true)
         val why = ApplicationProvider.getApplicationContext<Application>().getString(R.string.search_held_no_connection)
         val album = sampleOnlineAlbum()
         for (press in listOf({ vm.getRemoteTrack(sampleOnlineTrack(), play = true) }, { vm.downloadRemoteAlbum(album) })) {
+            vm.signIn()
             vm.updateUiStateForTest { it.copy(transferSnapshot = old, notice = null) }
             press()
             assertEquals(why, vm.uiState.value.notice?.message)
@@ -741,6 +741,7 @@ class AcquireAndSyncLifecycleTest {
         assertEquals(emptyMap<String, AlbumDownloadState>(), vm.uiState.value.albumDownloadStates)
         assertEquals(emptyList<String>(), asked)
 
+        vm.signIn()
         vm.updateUiStateForTest { it.copy(transferSnapshot = transferList()) }
         vm.downloadRemoteAlbum(album)
         advanceUntilIdle()
