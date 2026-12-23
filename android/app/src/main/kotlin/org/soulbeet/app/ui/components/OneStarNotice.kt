@@ -2,12 +2,10 @@ package org.soulbeet.app.ui.components
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
@@ -16,20 +14,26 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -38,6 +42,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
@@ -103,21 +108,14 @@ internal fun OneStarNotice(message: UndoMessage.OneStar, undo: @Composable () ->
         }
         LinkBesideUndo(
             link = {
-                if (open != null) Row(
+                if (open != null) Box(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clickable(role = Role.Button, onClick = open)
                         .padding(start = 16.dp, end = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    Text(
-                        text = stringResource(R.string.undo_one_star_link),
-                        style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.textSecondary,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Icon(Icons.Filled.ChevronRight, null, Modifier.size(16.dp), tint = colors.textSecondary)
+                    WordsWithArrow(stringResource(R.string.undo_one_star_link))
                 }
             },
             undo = { Box(Modifier.padding(end = 4.dp)) { undo() } },
@@ -151,6 +149,31 @@ internal fun SheetUnderOneStarNotice(
             )
         }
     }
+}
+
+/** The arrow stands after the last word, on whichever line that is. */
+@Composable
+private fun WordsWithArrow(words: String) {
+    val color = LocalSoulbeetColors.current.textSecondary
+    val arrow = rememberVectorPainter(Icons.Filled.ChevronRight)
+    var laidOut by remember { mutableStateOf<TextLayoutResult?>(null) }
+    Text(
+        text = words,
+        style = LocalSoulbeetTypography.current.bodySm.copy(fontWeight = FontWeight.SemiBold),
+        color = color,
+        onTextLayout = { laidOut = it },
+        modifier = Modifier
+            .drawBehind {
+                val text = laidOut ?: return@drawBehind
+                val last = text.lineCount - 1
+                val size = 16.dp.toPx()
+                val top = (text.getLineTop(last) + text.getLineBottom(last) - size) / 2
+                translate(text.getLineRight(last) + 4.dp.toPx(), top) {
+                    with(arrow) { draw(Size(size, size), colorFilter = ColorFilter.tint(color)) }
+                }
+            }
+            .padding(end = 20.dp),
+    )
 }
 
 /** Undo gets a line of its own where the longest word of the link does not fit beside it. */

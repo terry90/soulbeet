@@ -146,7 +146,6 @@ class OneStarScreensTest {
         compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_desc)).assertExists()
         compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_protected)).assertExists()
         assertTrue(asked.isEmpty())
-        compose.saveScreen("settings-off")
         // The words are read more often than the switch is meant.
         compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_desc)).performClick()
         // Nor does a second press on what opened the setting count.
@@ -170,6 +169,7 @@ class OneStarScreensTest {
         )
         val places = rows.map(::top)
         val states = mapOf(
+            "off" to OneStarUi(enabled = false),
             "on" to OneStarUi(enabled = true),
             "loading" to OneStarUi(loading = true),
             "saving" to OneStarUi(enabled = true, saving = true),
@@ -180,7 +180,7 @@ class OneStarScreensTest {
             // The spinner never comes to rest.
             compose.mainClock.autoAdvance = !one.saving
             compose.runOnIdle { state = state.copy(oneStar = one) }
-            if (one.saving) compose.mainClock.advanceTimeBy(200) else compose.waitForIdle()
+            if (one.saving) compose.mainClock.advanceTimeBy(700) else compose.waitForIdle()
             assertEquals(name, places, rows.map(::top))
             compose.saveScreen("settings-$name")
             when (name) {
@@ -376,6 +376,15 @@ class OneStarScreensTest {
         assertTrue("Lines end where words do: $lines", lines.all { it == ' ' })
         assertTrue("$link above $undo", link.getUnclippedBoundsInRoot().bottom <= undo.getUnclippedBoundsInRoot().top)
         undo.assertIsDisplayed()
+        val text = link.layout()
+        val last = text.lineCount - 1
+        val start = link.fetchSemanticsNode().positionInRoot
+        val screen = compose.drawScreen()
+        val besideTheLastWord = (6..18).map { dp ->
+            val x = start.x + text.getLineRight(last) + with(compose.density) { dp.dp.toPx() }
+            screen.getPixel(x.toInt(), (start.y + (text.getLineTop(last) + text.getLineBottom(last)) / 2).toInt())
+        }
+        assertTrue("The arrow is there", besideTheLastWord.distinct().size > 1)
         compose.saveScreen("notice-ru-320-large")
     }
 
