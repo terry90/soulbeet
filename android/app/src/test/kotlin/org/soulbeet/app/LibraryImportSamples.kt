@@ -9,6 +9,7 @@ import org.soulbeet.core.FfiImportControl
 import org.soulbeet.core.FfiImportDetails
 import org.soulbeet.core.FfiImportMode
 import org.soulbeet.core.FfiImportReason
+import org.soulbeet.core.FfiImportRefusal
 import org.soulbeet.core.FfiImportSent
 import org.soulbeet.core.FfiImportSong
 import org.soulbeet.core.FfiImportStatus
@@ -17,6 +18,7 @@ import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
 import org.soulbeet.core.FfiOpenKind
 import org.soulbeet.core.FfiOpenSongs
+import org.soulbeet.core.FfiSolvedSong
 import org.soulbeet.core.FfiTransferAction
 
 internal fun importSong(
@@ -59,8 +61,13 @@ internal fun openSongs(
     needsMatch: Int = 0,
     failed: Int = 0,
     place: Int = 1,
-    isTurning: Boolean = false,
-) = FfiOpenSongs(kind, needsMatch.toULong(), failed.toULong(), song, place.toULong(), isTurning, loadRefused = null)
+    turning: Boolean? = null,
+    loadRefused: FfiImportRefusal? = null,
+    isStale: Boolean = false,
+    waitsForAnother: Boolean = false,
+) = FfiOpenSongs(
+    kind, needsMatch.toULong(), failed.toULong(), song, place.toULong(), turning, loadRefused, isStale, waitsForAnother,
+)
 
 internal fun importCard(
     status: FfiImportStatus = FfiImportStatus.RUNNING,
@@ -87,7 +94,7 @@ internal fun importCard(
             status == FfiImportStatus.PAUSED -> FfiImportControl.RESUME
             else -> FfiImportControl.PAUSE
         },
-        canCancel = !isOver, isSettled = isOver && open == null, asked = asked, isRegisterOnly = isRegisterOnly,
+        canCancel = !isOver, asked = asked, isRegisterOnly = isRegisterOnly,
         open = open, turn = turn.toUInt(),
         details = FfiImportDetails(
             mode = FfiImportMode.TAG_AND_ORGANIZE, started = "2026-12-22 09:41:00", units = total.toULong(),
@@ -102,7 +109,18 @@ internal fun libraryImports(
     openSongs: Int = cards.sumOf { ((it.open?.needsMatch ?: 0uL) + (it.open?.failed ?: 0uL)).toInt() },
     isHeld: Boolean = false,
     isOffline: Boolean = false,
-) = FfiLibraryImports(isKnown = true, isHeld, isOffline, cards.toList(), openSongs.toUInt())
+    refused: FfiImportRefusal? = null,
+    isRefreshing: Boolean = false,
+    solved: FfiSolvedSong? = null,
+    isLoading: Boolean = false,
+) = FfiLibraryImports(
+    isLoading, refused, isRefreshing, isHeld || refused != null, isOffline, cards.toList(), openSongs.toUInt(),
+    solved,
+)
+
+/** A song of the import from Incoming that was dealt with. */
+internal fun solvedSong(title: String, nth: Int = 1, isImported: Boolean = true) =
+    FfiSolvedSong(nth.toUInt(), importId = "import-Incoming", songId = title, title = title, isImported = isImported)
 
 /** Notes what is asked of the imports, and has [draft] keep what is chosen for a song. */
 internal class AskedOfImports(
@@ -129,7 +147,12 @@ internal class AskedOfImports(
         asked += "read ${card.from}"
     }
 
-    override fun findMatches(song: FfiImportSong) = draft(song.id) { it ?: MatchDraft.of(song.choices) }
+    override fun refresh() {
+        asked += "refresh"
+    }
+
+    override fun findMatches(card: FfiImportCard, song: FfiImportSong) =
+        draft(song.id) { it?.refill(song.choices) ?: MatchDraft.of(song.choices) }
 
     override fun editMatches(song: FfiImportSong, change: (MatchDraft) -> MatchDraft) =
         draft(song.id) { it?.let(change) }

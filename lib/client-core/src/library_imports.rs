@@ -10,8 +10,13 @@ use serde_json::{json, Value};
 use shared::download::ImportChoice;
 use shared::failure::Failure;
 use shared::import_card::{ImportControl, ImportRefusal, OpenKind};
-use shared::import_list::{ImportAnswer, ImportCall, ImportList, ImportRequest, ImportsView};
-use shared::library_import::{LibraryImportBatch, LibraryImportMode, LibraryScanPreview};
+use shared::import_list::{
+    ImportAnswer, ImportCall, ImportList, ImportRequest, ImportsView, MOST_AT_ONCE,
+};
+use shared::library_import::{
+    LibraryImportBatch, LibraryImportBatchDetail, LibraryImportItemStatus as ItemStatus,
+    LibraryImportMode, LibraryScanPreview,
+};
 use shared::transfers::TransferRefusal;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
@@ -138,7 +143,7 @@ impl LibraryImportsClient {
                     let is_connected = snapshots.borrow_and_update().connected;
                     if was_connected != is_connected {
                         was_connected = is_connected;
-                        self.connection(is_connected).await;
+                        self.connection(is_connected, ImportList::opened).await;
                     }
                 }
                 event = events.recv() => match event {
@@ -149,7 +154,7 @@ impl LibraryImportsClient {
                     // followed by the next too fast to be seen, and after events went missing.
                     Ok(TransferEvent::RevisionsSync { .. }) | Err(RecvError::Lagged(_)) => {
                         was_connected = snapshots.borrow().connected;
-                        self.connection(was_connected).await;
+                        self.connection(was_connected, |list, _| list.connected()).await;
                     }
                     Ok(_) => {}
                     Err(RecvError::Closed) => return,
@@ -160,10 +165,10 @@ impl LibraryImportsClient {
         }
     }
 
-    async fn connection(&self, is_open: bool) {
+    async fn connection(&self, is_open: bool, open: fn(&mut ImportList, u64)) {
         if is_open {
             self.sign_in().await;
-            self.change(|list, _| list.connected());
+            self.change(open);
         } else {
             self.change(|list, now| list.disconnected(now));
         }
@@ -273,6 +278,7 @@ impl LibraryImportsClient {
         let (result, requests) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let result = change(&mut state, now);
+            let requests = state.list.requests(now);
             let view = state.list.view(now);
             self.view_tx.send_if_modified(|shown| {
                 let is_new = *shown != view;
@@ -281,7 +287,7 @@ impl LibraryImportsClient {
                 }
                 is_new
             });
-            (result, state.list.requests())
+            (result, requests)
         };
         for request in requests {
             let imports = self.clone();
@@ -315,13 +321,11 @@ impl LibraryImportsClient {
                 offset,
                 limit,
             } => {
-                let page = [
-                    ("status", kind.status().as_str().to_string()),
-                    ("limit", limit.to_string()),
-                    ("offset", offset.to_string()),
-                ];
-                let request = self.http.get(self.url(&format!("{BATCHES}/{batch}"))?);
-                (self.fetch(request.query(&page)).await).map(ImportAnswer::Detail)
+                (self.songs(batch, kind.status(), *offset, *limit).await).map(ImportAnswer::Detail)
+            }
+            ImportCall::Working { batch } => {
+                let songs = self.songs(batch, ItemStatus::Importing, 0, MOST_AT_ONCE);
+                songs.await.map(ImportAnswer::Detail)
             }
             ImportCall::Control { batch, control } => {
                 let verb = match control {
@@ -341,6 +345,22 @@ impl LibraryImportsClient {
                     .map(ImportAnswer::Detail)
             }
         }
+    }
+
+    async fn songs(
+        &self,
+        batch: &str,
+        status: ItemStatus,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Box<LibraryImportBatchDetail>, Refused> {
+        let page = [
+            ("status", status.as_str().to_string()),
+            ("limit", limit.to_string()),
+            ("offset", offset.to_string()),
+        ];
+        let request = self.http.get(self.url(&format!("{BATCHES}/{batch}"))?);
+        self.fetch(request.query(&page)).await
     }
 
     async fn fetch<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, Refused> {
@@ -373,6 +393,7 @@ impl LibraryImportsClient {
 
 #[cfg(test)]
 mod tests {
+    use super::ItemStatus as Item;
     use super::*;
     use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
     use axum::extract::{Path, Query, State as Shared};
@@ -382,10 +403,11 @@ mod tests {
     use axum::{Json, Router};
     use shared::download::DownloadEvent;
     use shared::failure::{FailureCode, RetryAdvice, Stage};
+    use shared::import_card::Sent;
     use shared::import_list::ImportsLoad;
     use shared::library_import::{
-        LibraryImportBatchDetail, LibraryImportBatchStatus as Status, LibraryImportEvent,
-        LibraryImportItem, LibraryImportItemStatus as Item, LibraryImportOrigin,
+        LibraryImportBatchStatus as Status, LibraryImportEvent, LibraryImportItem,
+        LibraryImportOrigin,
     };
     use std::collections::HashMap;
 
@@ -395,6 +417,8 @@ mod tests {
         status: Status,
         asked: Vec<String>,
         refusal: Option<(StatusCode, String)>,
+        /// Whether the proxy gives up on a song before the server is done with it.
+        is_slow: bool,
         events: broadcast::Sender<Option<DownloadEvent>>,
     }
 
@@ -414,7 +438,7 @@ mod tests {
                 completed_units: self.songs.len() as u64 - of(Item::Pending),
                 imported_units: of(Item::Imported),
                 needs_decision_units: of(Item::NeedsDecision),
-                skipped_units: of(Item::Dismissed),
+                skipped_units: of(Item::SkippedDuplicate),
                 failed_units: of(Item::Failed),
                 already_indexed_files: 0,
                 origin: LibraryImportOrigin::Ui,
@@ -458,7 +482,7 @@ mod tests {
         server: &Server,
         headers: &HeaderMap,
         asked: String,
-        reply: impl FnOnce(&mut Imports) -> T,
+        reply: impl FnOnce(&mut Imports) -> Result<T, StatusCode>,
     ) -> Response {
         let mut imports = server.lock().unwrap();
         imports.asked.push(asked);
@@ -467,13 +491,13 @@ mod tests {
         }
         match imports.refusal.clone() {
             Some(refusal) => refusal.into_response(),
-            None => Json(reply(&mut imports)).into_response(),
+            None => reply(&mut imports).map(Json).into_response(),
         }
     }
 
     async fn list(Shared(server): Shared<Server>, headers: HeaderMap) -> Response {
         answer(&server, &headers, "list".into(), |imports| {
-            vec![imports.batch()]
+            Ok(vec![imports.batch()])
         })
     }
 
@@ -485,7 +509,7 @@ mod tests {
         let status = page["status"].clone();
         let asked = format!("songs {status} {}", page["offset"]);
         answer(&server, &headers, asked, |imports| {
-            imports.page(Some(&status))
+            Ok(imports.page(Some(&status)))
         })
     }
 
@@ -500,7 +524,7 @@ mod tests {
                 "resume" => Status::Running,
                 _ => Status::Cancelled,
             };
-            imports.batch()
+            Ok(imports.batch())
         })
     }
 
@@ -516,8 +540,14 @@ mod tests {
             format!("{item} {}", body["action"]),
             |imports| {
                 let seq: usize = item["song-".len()..].parse().unwrap();
-                imports.songs[seq] = Item::Imported;
-                imports.page(None)
+                imports.songs[seq] = match imports.is_slow {
+                    true => Item::Importing,
+                    false => Item::Imported,
+                };
+                match imports.is_slow {
+                    true => Err(StatusCode::GATEWAY_TIMEOUT),
+                    false => Ok(imports.page(None)),
+                }
             },
         )
     }
@@ -528,13 +558,14 @@ mod tests {
         Json(body): Json<Value>,
     ) -> Response {
         answer(&server, &headers, format!("start {body}"), |imports| {
-            imports.batch()
+            Ok(imports.batch())
         })
     }
 
     async fn updates(Shared(server): Shared<Server>, ws: WebSocketUpgrade) -> Response {
         let mut events = server.lock().unwrap().events.subscribe();
         ws.on_upgrade(|mut socket: WebSocket| async move {
+            send(&mut socket, &hello()).await;
             send(&mut socket, &DownloadEvent::Snapshot(vec![])).await;
             // Nothing cuts the connection.
             while let Ok(Some(event)) = events.recv().await {
@@ -546,6 +577,15 @@ mod tests {
     async fn send(socket: &mut WebSocket, event: &DownloadEvent) {
         let text = serde_json::to_string(event).unwrap();
         let _ = socket.send(Message::Text(text.into())).await;
+    }
+
+    fn hello() -> DownloadEvent {
+        DownloadEvent::Hello {
+            build_id: "test".into(),
+            server_epoch: "1".into(),
+            revisions: shared::events::DomainRevisions::default(),
+            checks_library: false,
+        }
     }
 
     struct Fixture {
@@ -562,6 +602,7 @@ mod tests {
                 status: Status::Running,
                 asked: vec![],
                 refusal: None,
+                is_slow: false,
                 events: broadcast::channel(16).0,
             }));
             let app = Router::new()
@@ -613,9 +654,27 @@ mod tests {
             std::mem::take(&mut self.server.lock().unwrap().asked)
         }
 
+        /// The server tells what became of this song.
+        fn ends(&self, song: usize, status: Item) {
+            self.change(|imports| {
+                imports.songs[song] = status;
+                let event = LibraryImportEvent {
+                    batch: imports.batch(),
+                    latest_item: Some(imports.page(None).items.remove(song)),
+                };
+                let event = DownloadEvent::LibraryImport(Box::new(event));
+                imports.events.send(Some(event)).unwrap();
+            });
+        }
+
         fn change(&self, change: impl FnOnce(&mut Imports)) {
             change(&mut self.server.lock().unwrap());
         }
+    }
+
+    /// A press this soon after a song came was meant for what stood in its place.
+    async fn look_at_the_song() {
+        tokio::time::sleep(Duration::from_millis(600)).await;
     }
 
     fn shown(view: &ImportsView) -> Option<String> {
@@ -642,6 +701,7 @@ mod tests {
             .await;
         assert_eq!(of.asked(), ["songs needs_decision 0"]);
 
+        look_at_the_song().await;
         of.imports
             .import("one", "song-1", ImportChoice::Auto)
             .await
@@ -655,7 +715,7 @@ mod tests {
         // A press right after the song took the place of another one does not count.
         of.imports.remove("one", "song-2").await.unwrap();
         assert_eq!(of.asked(), Vec::<String>::new());
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        look_at_the_song().await;
         of.imports.remove("one", "song-2").await.unwrap();
         assert_eq!(of.asked()[0], r#"song-2 "Dismiss""#);
     }
@@ -664,7 +724,7 @@ mod tests {
     async fn what_another_client_did_while_the_connection_was_gone_is_known_after_it() {
         let of = Fixture::connected(&[Item::Failed, Item::Pending]).await;
         of.change(|imports| {
-            imports.songs = vec![Item::Imported, Item::Dismissed];
+            imports.songs = vec![Item::SkippedDuplicate, Item::Dismissed];
             imports.status = Status::Completed;
             imports.events.send(None).unwrap();
         });
@@ -672,7 +732,7 @@ mod tests {
         let card = &view.cards[0];
         assert_eq!(
             (card.status, card.imported, card.skipped),
-            (Status::Completed, 1, 1)
+            (Status::Completed, 0, 1)
         );
         of.until(|view| !view.is_held && !view.is_offline).await;
     }
@@ -682,13 +742,7 @@ mod tests {
         let of = Fixture::connected(&[Item::Failed]).await;
         of.change(|imports| {
             imports.songs = vec![Item::Dismissed];
-            let hello = DownloadEvent::Hello {
-                build_id: "test".into(),
-                server_epoch: "1".into(),
-                revisions: shared::events::DomainRevisions::default(),
-                checks_library: false,
-            };
-            imports.events.send(Some(hello)).unwrap();
+            imports.events.send(Some(hello())).unwrap();
         });
         of.until(|view| view.open_songs == 0).await;
         assert_eq!(of.asked(), ["list", "list"]);
@@ -698,15 +752,7 @@ mod tests {
     async fn an_event_moves_the_import_without_a_request() {
         let of = Fixture::connected(&[Item::Pending, Item::Pending]).await;
         of.asked();
-        of.change(|imports| {
-            imports.songs[0] = Item::Imported;
-            let event = LibraryImportEvent {
-                batch: imports.batch(),
-                latest_item: Some(imports.page(None).items.remove(0)),
-            };
-            let event = DownloadEvent::LibraryImport(Box::new(event));
-            imports.events.send(Some(event)).unwrap();
-        });
+        of.ends(0, Item::Imported);
         let view = of.until(|view| view.cards[0].imported == 1).await;
         assert_eq!(view.cards[0].progress, Some((1, 2)));
         assert_eq!(of.asked(), Vec::<String>::new());
@@ -737,9 +783,60 @@ mod tests {
         let paused = of.imports.control("one", ImportControl::Pause).await;
         assert_eq!(paused, Err(ImportRefusal::NoAnswer));
 
+        look_at_the_song().await;
         refusal(500, "panicked at main.rs".into());
         let tried = of.imports.import("one", "song-0", ImportChoice::Auto).await;
         assert_eq!(tried, Err(ImportRefusal::Said(TransferRefusal::Other)));
+    }
+
+    #[tokio::test]
+    async fn a_connection_asks_for_the_list_once_and_goes_on_asking_when_it_fails() {
+        let of = Fixture::connected(&[Item::Failed]).await;
+        assert_eq!(of.asked(), ["list"]);
+
+        of.change(|imports| {
+            imports.refusal = Some((StatusCode::INTERNAL_SERVER_ERROR, String::new()));
+            imports.events.send(None).unwrap();
+        });
+        let view = of.until(|view| view.refresh_refused.is_some()).await;
+        assert!(view.is_held && !view.is_offline);
+        of.change(|imports| imports.refusal = None);
+        of.until(|view| !view.is_held && view.refresh_refused.is_none())
+            .await;
+        assert_eq!(of.asked(), ["list", "list"]);
+    }
+
+    #[tokio::test]
+    async fn a_song_that_takes_longer_than_the_request_waits_for_its_event() {
+        let of = Fixture::connected(&[Item::Failed, Item::Failed]).await;
+        of.imports.show(true);
+        of.until(|view| shown(view).is_some()).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        of.change(|imports| imports.is_slow = true);
+        of.asked();
+        let tried = of.imports.import("one", "song-0", ImportChoice::Auto).await;
+        assert_eq!(tried, Ok(()));
+        let sent = |view: &ImportsView| {
+            let open = view.cards[0].open.as_ref()?;
+            Some((open.song.as_ref()?.id.clone(), open.song.as_ref()?.sent))
+        };
+        let on_its_way = Some(("song-0".to_string(), Some(Sent::Import)));
+        while !of
+            .server
+            .lock()
+            .unwrap()
+            .asked
+            .contains(&"songs importing 0".into())
+        {
+            assert_eq!(sent(&of.imports.view()), on_its_way);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        of.ends(1, Item::Failed);
+        assert_eq!(sent(&of.imports.view()), on_its_way);
+        of.ends(0, Item::Imported);
+        let view = of.until(|view| view.solved.is_some()).await;
+        assert_eq!(sent(&view), Some(("song-1".to_string(), None)));
+        assert!(view.solved.unwrap().is_imported);
     }
 
     #[tokio::test]

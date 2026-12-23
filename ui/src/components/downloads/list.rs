@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
-use shared::download::ImportChoice;
+use shared::download::{ImportChoice, MatchChoices};
 use shared::freshness::Freshness;
 use shared::matching::ImportWay;
 use shared::transfers::{SongStatus, TransferAction, TransferSection};
@@ -152,6 +152,39 @@ impl Asked {
 fn forget(place: &(String, Asked)) {
     if REFUSED.peek().contains_key(place) {
         REFUSED.write().remove(place);
+    }
+}
+
+/// Forgets what was chosen for this kept song, and what it was refused.
+pub(crate) fn forget_song(item: &str) {
+    forget_drafts(|known| known == item);
+    let is_about = |(_, asked): &(String, Asked)| match asked {
+        Asked::Matches(about) | Asked::Import(about) => about == item,
+        Asked::Stop => false,
+    };
+    if REFUSED.peek().keys().any(is_about) {
+        REFUSED.write().retain(|place, _| !is_about(place));
+    }
+}
+
+/// Gives a picker that was opened before the matches that were found since.
+pub(crate) fn refill(t: Translator, key: String, target: &ImportTarget, choices: MatchChoices) {
+    let is_old = peek_draft(&target.item, |draft| {
+        draft.found.as_ref().is_some_and(|found| *found != choices)
+    });
+    if is_old == Some(true) {
+        fill(t, key, target, choices);
+    }
+}
+
+/// Fills the picker of a kept song, and says so where what was picked is not among its matches.
+fn fill(t: Translator, key: String, target: &ImportTarget, choices: MatchChoices) {
+    let is_pick_gone = edit_draft(&target.item, |draft| {
+        draft.fill(choices, &target.item, target.batch_label.as_deref())
+    });
+    if is_pick_gone {
+        let place = (key, Asked::Import(target.item.clone()));
+        (REFUSED.write()).insert(place, t.downloads_refused_match().to_string());
     }
 }
 
@@ -350,7 +383,9 @@ pub fn SingleRow(
                     if peek_draft(&target.item, |draft| draft.asked.is_some()) == Some(true) {
                         edit_draft(&target.item, |draft| draft.asked = None);
                     }
-                    shared.ask.call((key, asked, remove.call(())));
+                    let place = (key, asked);
+                    forget(&place);
+                    shared.ask.call((place.0, place.1, remove.call(())));
                 }
                 _ => handlers.on_action.call((key, action)),
             },
@@ -527,15 +562,7 @@ fn Row(
             if !is_awaited {
                 return Ok(());
             }
-            let is_pick_gone = edit_draft(&target.item, |draft| {
-                draft.fill(choices, &target.item, target.batch_label.as_deref())
-            });
-            if is_pick_gone {
-                let place = (place.0, Asked::Import(target.item.clone()));
-                REFUSED
-                    .write()
-                    .insert(place, t.downloads_refused_match().to_string());
-            }
+            fill(t, place.0, &target, choices);
             let is_new = panels.write().insert(target.item);
             if let Ok(mut opened_here) = opened_here.try_write() {
                 *opened_here = is_new;

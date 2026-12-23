@@ -100,8 +100,8 @@ import org.soulbeet.app.data.formatShareError
 import org.soulbeet.app.data.parseAudioQualityProfile
 import org.soulbeet.app.data.parseNotificationEpochSec
 import org.soulbeet.app.data.sameDisplayMixes
+import org.soulbeet.app.data.solvedText
 import org.soulbeet.app.data.toCachedSharePayload
-import org.soulbeet.app.data.withLibraryImports
 import org.soulbeet.app.data.withTransfers
 import org.soulbeet.app.tv.TvHandoff
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
@@ -1294,14 +1294,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onRefused = { reason -> showNotice(reason, isError = true) },
     )
 
-    val libraryImportActions: LibraryImportActions = LibraryImportController(
+    private val libraryImportController = LibraryImportController(
         scope = viewModelScope,
         readState = { _uiState.value },
         updateState = { transform -> _uiState.update(transform) },
         coreProvider = { SoulbeetCoreProvider.getOrNull() },
         text = ::savedLanguageString,
         onRefused = { reason -> showNotice(reason, isError = true) },
+        onSolved = { song -> showNotice(LocalizedContext.wrapSaved(appContext).getString(solvedText(song), song.title)) },
     )
+    val libraryImportActions: LibraryImportActions = libraryImportController
 
     private fun savedLanguageString(id: Int): String = LocalizedContext.wrapSaved(appContext).getString(id)
 
@@ -1496,7 +1498,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             connectController.libraryImports.collect { imports ->
-                _uiState.update { it.withLibraryImports(imports, SystemClock.elapsedRealtime()) }
+                libraryImportController.update(imports, SystemClock.elapsedRealtime())
             }
         }
         viewModelScope.launch {

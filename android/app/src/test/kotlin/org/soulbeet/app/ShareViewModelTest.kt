@@ -1046,6 +1046,7 @@ class ShareViewModelTest {
         override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice) = Unit
         override fun setLibraryImportsListener(listener: LibraryImportsListener?) = Unit
         override fun showLibraryImports(isShown: Boolean) = Unit
+        override fun refreshLibraryImports() = Unit
         override fun showImportKind(importId: String, kind: FfiOpenKind) = Unit
         override fun turnImportSong(importId: String, forward: Boolean) = Unit
         override fun readImportSongsAgain(importId: String) = Unit

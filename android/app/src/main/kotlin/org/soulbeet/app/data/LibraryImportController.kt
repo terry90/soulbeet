@@ -15,15 +15,20 @@ import org.soulbeet.core.FfiImportRefusal
 import org.soulbeet.core.FfiImportSong
 import org.soulbeet.core.FfiLibraryImports
 import org.soulbeet.core.FfiOpenKind
+import org.soulbeet.core.FfiSolvedSong
 import org.soulbeet.corebindings.CoreClient
 
-/** Why the server refused what was asked while the import or the song was [about] this. */
-data class LibraryImportRefusal(val about: Enum<*>, val reason: String)
+/** Why the server refused what was asked of [importId] while the import or its song was [about] this. */
+data class LibraryImportRefusal(val importId: String, val about: Enum<*>, val reason: String)
 
 /** The imports of folders into the library, as the sheet shows them. */
 data class LibraryImportsUiState(
     /** What still goes on or needs its listener, newest first. */
     val cards: List<FfiImportCard> = emptyList(),
+    val isLoading: Boolean = false,
+    /** Why they could not be read. The [cards] beside it were known before. */
+    val refused: FfiImportRefusal? = null,
+    val isRefreshing: Boolean = false,
     /** How many songs of all imports need their listener. */
     val openSongs: Int = 0,
     /** What is shown is old, so nothing on it may be changed. */
@@ -35,7 +40,15 @@ data class LibraryImportsUiState(
     val refusals: Map<String, LibraryImportRefusal> = emptyMap(),
     /** What its listener chose and typed for a song, by its id. */
     val drafts: Map<String, MatchDraft> = emptyMap(),
+    /** The last song that was dealt with here. */
+    val solved: FfiSolvedSong? = null,
 ) {
+    /** While the connection is gone, the sheet says that. */
+    val couldNotRead: Boolean get() = refused != null && !isOffline
+
+    /** Whether there is anything to say about imports. */
+    val isThere: Boolean get() = cards.isNotEmpty() || couldNotRead
+
     /** What is refused is about the import or the song as it was then. */
     fun refusal(card: FfiImportCard): String? = refusals[card.id]?.takeIf { it.about == card.status }?.reason
 
@@ -44,17 +57,22 @@ data class LibraryImportsUiState(
 
 internal fun AppUiState.withLibraryImports(imports: FfiLibraryImports?, nowMs: Long): AppUiState {
     if (imports == null || config.offlineOnly) return copy(libraryImports = LibraryImportsUiState())
-    val cards = imports.cards.filter { !it.isSettled }
-    val shown = cards.flatMap { listOfNotNull(it.id, it.open?.song?.id) }
+    val listed = imports.cards.map { it.id }
+    val gone = setOfNotNull(imports.solved?.takeIf { it != libraryImports.solved }?.songId)
+    val needsListener = imports.cards.any { it.open != null }
     return copy(
         libraryImports = LibraryImportsUiState(
-            cards = cards,
+            cards = imports.cards,
+            isLoading = imports.isLoading,
+            refused = imports.refused,
+            isRefreshing = imports.isRefreshing,
             openSongs = imports.openSongs.toInt(),
             isHeld = imports.isHeld,
             isOffline = imports.isOffline,
             cameAtMs = nowMs,
-            refusals = libraryImports.refusals.filterKeys { it in shown },
-            drafts = if (cards.isEmpty()) emptyMap() else libraryImports.drafts,
+            refusals = libraryImports.refusals.filterValues { it.importId in listed } - gone,
+            drafts = if (needsListener) libraryImports.drafts - gone else emptyMap(),
+            solved = imports.solved,
         ),
     )
 }
@@ -63,6 +81,9 @@ internal fun AppUiState.withLibraryImports(imports: FfiLibraryImports?, nowMs: L
 interface LibraryImportActions {
     /** Whether the cards are on the screen. Only then their songs are read. */
     fun show(isShown: Boolean)
+
+    /** Asks the server for the imports again. */
+    fun refresh()
 
     fun control(card: FfiImportCard, control: FfiImportControl)
 
@@ -74,7 +95,7 @@ interface LibraryImportActions {
     fun readAgain(card: FfiImportCard)
 
     /** Puts the matches of a song beside what was chosen and typed for it before. */
-    fun findMatches(song: FfiImportSong)
+    fun findMatches(card: FfiImportCard, song: FfiImportSong)
 
     fun editMatches(song: FfiImportSong, change: (MatchDraft) -> MatchDraft)
 
@@ -92,14 +113,30 @@ class LibraryImportController(
     private val text: (Int) -> String,
     /** Told why, when the card that asked is out of sight. */
     private val onRefused: (reason: String) -> Unit,
+    /** Told what became of the last song, when no card is left to say it. */
+    private val onSolved: (FfiSolvedSong) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : LibraryImportActions {
+    /** What the core knows now. */
+    fun update(imports: FfiLibraryImports?, nowMs: Long) {
+        val before = readState().libraryImports
+        updateState { it.withLibraryImports(imports, nowMs) }
+        val state = readState()
+        val solved = state.libraryImports.solved?.takeIf { it != before.solved } ?: return
+        val isLast = before.cards.isNotEmpty() && state.libraryImports.cards.isEmpty()
+        if (isLast && state.showTransfersSheet) onSolved(solved)
+    }
+
     override fun show(isShown: Boolean) {
         coreProvider()?.showLibraryImports(isShown)
     }
 
+    override fun refresh() {
+        coreProvider()?.refreshLibraryImports()
+    }
+
     override fun control(card: FfiImportCard, control: FfiImportControl) =
-        ask(card.id, card.status) { it.controlLibraryImport(card.id, control) }
+        ask(card, card.id, card.status) { it.controlLibraryImport(card.id, control) }
 
     override fun showKind(card: FfiImportCard, kind: FfiOpenKind) {
         coreProvider()?.showImportKind(card.id, kind)
@@ -113,12 +150,12 @@ class LibraryImportController(
         coreProvider()?.readImportSongsAgain(card.id)
     }
 
-    override fun findMatches(song: FfiImportSong) = updateState {
+    override fun findMatches(card: FfiImportCard, song: FfiImportSong) = updateState {
         it.withImports {
             val old = drafts[song.id]
             val draft = old?.refill(song.choices) ?: MatchDraft.of(song.choices)
             val isPickGone = old?.picked != null && draft.picked == null
-            val gone = LibraryImportRefusal(song.reason, text(R.string.downloads_refused_match))
+            val gone = LibraryImportRefusal(card.id, song.reason, text(R.string.downloads_refused_match))
             copy(
                 drafts = drafts + (song.id to draft),
                 refusals = if (isPickGone) refusals + (song.id to gone) else refusals,
@@ -140,15 +177,20 @@ class LibraryImportController(
 
     override fun import(card: FfiImportCard, song: FfiImportSong, choice: FfiImportChoice) {
         editMatches(song) { it.copy(asked = ImportWay.of(choice)) }
-        ask(song.id, song.reason) { it.importLibrarySong(card.id, song.id, choice) }
+        ask(card, song.id, song.reason) { it.importLibrarySong(card.id, song.id, choice) }
     }
 
     override fun remove(card: FfiImportCard, song: FfiImportSong) {
         editMatches(song) { it.copy(asked = null) }
-        ask(song.id, song.reason) { it.removeLibrarySong(card.id, song.id) }
+        ask(card, song.id, song.reason) { it.removeLibrarySong(card.id, song.id) }
     }
 
-    private fun ask(id: String, about: Enum<*>, request: suspend (CoreClient) -> FfiImportRefusal?) {
+    private fun ask(
+        card: FfiImportCard,
+        id: String,
+        about: Enum<*>,
+        request: suspend (CoreClient) -> FfiImportRefusal?,
+    ) {
         val core = coreProvider() ?: return
         updateState { it.withImports { copy(refusals = refusals - id) } }
         scope.launch {
@@ -157,7 +199,8 @@ class LibraryImportController(
             } ?: return@launch
             val reason = text(importRefusalText(refusal))
             if (readState().showTransfersSheet) {
-                updateState { it.withImports { copy(refusals = refusals + (id to LibraryImportRefusal(about, reason))) } }
+                val refused = LibraryImportRefusal(card.id, about, reason)
+                updateState { it.withImports { copy(refusals = refusals + (id to refused)) } }
             } else {
                 onRefused(reason)
             }
@@ -168,9 +211,16 @@ class LibraryImportController(
         copy(libraryImports = libraryImports.change())
 }
 
+/** What a listener is told once [song] needs nothing more. */
+@StringRes
+internal fun solvedText(song: FfiSolvedSong): Int =
+    if (song.isImported) R.string.activity_song_imported else R.string.activity_song_off_the_list
+
 @StringRes
 internal fun importRefusalText(refusal: FfiImportRefusal): Int = when (refusal) {
     FfiImportRefusal.NoAnswer -> R.string.errors_server_unreachable
     FfiImportRefusal.AnotherRunning -> R.string.activity_another_running
+    FfiImportRefusal.FilesGone -> R.string.activity_reason_files_gone
+    FfiImportRefusal.FilesChanged -> R.string.activity_reason_files_changed
     is FfiImportRefusal.Said -> refusalText(refusal.reason)
 }

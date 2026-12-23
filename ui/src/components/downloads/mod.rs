@@ -24,10 +24,10 @@ pub use diagnostics::{DiagnosticsLoader, JobDiagnosticsPanel};
 pub use discard::{
     read_discard, read_preview, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget,
 };
+pub(crate) use list::{forget_song, refill, Request, HELD_LOOK, WIDE_LIST_PX};
 pub use list::{
     ImportButtonRoom, ImportHandler, ListHandlers, SingleRow, StopHandler, TransferList,
 };
-pub(crate) use list::{Request, HELD_LOOK, WIDE_LIST_PX};
 pub use picker::{edit_draft as edit_match_draft, ChoicesLoader, MatchPicker, PickerBody, Reload};
 pub use rows::{
     problem_text, refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget,

@@ -6,8 +6,10 @@
         <item quantity="other">Album · %1$d titres</item>
     </plurals>
     <string name="activity_another_running">Une autre importation est encore en cours.</string>
+    <string name="activity_another_song_first">Un autre titre de cette importation est encore en cours.</string>
     <string name="activity_badge_attention">Attention requise</string>
     <string name="activity_batch_progress">%1$s : %2$s sur %3$s</string>
+    <string name="activity_being_cancelled">Cette importation est en cours d\'annulation.</string>
     <string name="activity_cancel_remaining">Annuler le reste de l\'importation…</string>
     <string name="activity_cancel_remaining_confirm">Annuler le reste</string>
     <string name="activity_cancel_remaining_from">Annuler le reste de l\'importation de %1$s ?</string>
@@ -37,6 +39,7 @@
     <string name="activity_label_to">Vers</string>
     <string name="activity_label_units">Titres et albums</string>
     <string name="activity_last_update">Dernier état</string>
+    <string name="activity_last_update_progress">Dernier état : %1$s sur %2$s</string>
     <string name="activity_library_imports">Importations de bibliothèque</string>
     <string name="activity_loading_imports">Chargement des importations…</string>
     <string name="activity_loading_items">Chargement…</string>
@@ -47,7 +50,8 @@
     <string name="activity_place_of">%1$s sur %2$s</string>
     <string name="activity_previous_song">Titre précédent</string>
     <string name="activity_progress_aria">Progression de l\'importation</string>
-    <string name="activity_reason_files_gone">Les fichiers ne sont plus là</string>
+    <string name="activity_reason_files_changed">Les fichiers ont changé après l\'analyse. Importez à nouveau le dossier pour prendre en compte les changements.</string>
+    <string name="activity_reason_files_gone">Les fichiers ne sont plus là.</string>
     <string name="activity_reason_folder_read_only">Le dossier de la bibliothèque n\'est pas accessible en écriture</string>
     <string name="activity_reason_importer_broken">Le serveur ne peut pas importer de musique pour le moment</string>
     <string name="activity_reason_lookup_down">Le service musical est temporairement indisponible</string>
@@ -63,6 +67,8 @@
     <string name="activity_show_all_imports">Afficher les %1$d importations</string>
     <string name="activity_show_fewer">Afficher moins</string>
     <string name="activity_single_track">Titre unique</string>
+    <string name="activity_song_imported">%1$s a été importé.</string>
+    <string name="activity_song_off_the_list">%1$s n\'est plus dans la liste.</string>
     <string name="activity_status_paused">En pause</string>
     <string name="activity_status_running">En cours</string>
     <string name="android_app_metadata_loading">Chargement des métadonnées du titre...</string>

@@ -1051,6 +1051,10 @@
     "context": "In place of the state of an import while the connection is gone",
     "android": "app"
   },
+  "activity.last_update_progress": {
+    "context": "In place of how far an import is while the connection is gone. Never longer than that line, so that nothing moves",
+    "android": "app"
+  },
   "activity.count_already_indexed": {
     "context": "Counts files, not songs",
     "android": "app"
@@ -1061,6 +1065,22 @@
   },
   "activity.place_of": {
     "context": "Which song out of how many is shown",
+    "android": "app"
+  },
+  "activity.song_imported": {
+    "context": "Read out by a screen reader once a song that needed the listener is in the library. song is a title or an album",
+    "android": "app"
+  },
+  "activity.song_off_the_list": {
+    "context": "Read out by a screen reader once a song that needed the listener left the list. No file was deleted",
+    "android": "app"
+  },
+  "activity.another_song_first": {
+    "context": "Why the buttons of a song cannot be pressed now",
+    "android": "app"
+  },
+  "activity.being_cancelled": {
+    "context": "Why Pause cannot be pressed now",
     "android": "app"
   },
   "activity.cancel_remaining": {
@@ -1171,6 +1191,10 @@
     "android": "app"
   },
   "activity.reason_files_gone": {
+    "android": "app"
+  },
+  "activity.reason_files_changed": {
+    "context": "Why a song of an import cannot be imported any more. The import knows only the files its scan found",
     "android": "app"
   },
   "activity.reason_no_music": {

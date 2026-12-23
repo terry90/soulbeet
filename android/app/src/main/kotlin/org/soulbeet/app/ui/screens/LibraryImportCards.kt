@@ -41,8 +41,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,9 +52,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -60,12 +64,14 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextStyle
@@ -87,10 +93,12 @@ import org.soulbeet.app.R
 import org.soulbeet.app.data.LibraryImportActions
 import org.soulbeet.app.data.LibraryImportsUiState
 import org.soulbeet.app.data.importRefusalText
+import org.soulbeet.app.data.solvedText
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.PressPlace
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.core.FfiImportCard
 import org.soulbeet.core.FfiImportChoice
@@ -109,33 +117,151 @@ private val NameWidth = 160.dp
 /** What the dots take of a row beside the margin. */
 private val DotsRoom = 36.dp
 
+/** What its listener reads about an import or about a song of it. */
+private class Read(val id: String, val dialog: @Composable (onClose: () -> Unit) -> Unit)
+
+private fun LibraryImportsUiState.read(id: String?): Read? = cards.firstNotNullOfOrNull { card ->
+    val song = card.open?.song
+    when (id) {
+        card.id -> Read(card.id) { ImportDetails(card, it) }
+        song?.id -> song?.let { Read(it.id) { onClose -> SongDetails(it, onClose) } }
+        else -> null
+    }
+}
+
 /**
  * The imports of folders into the library: how far each one is, what arrived, and the songs that
- * need their listener, one at a time.
+ * need their listener, one at a time. Nothing while there are none. [onMoved] is told another
+ * number whenever the cards become taller, lower or stand in another order.
  */
 @Composable
-internal fun LibraryImports(state: LibraryImportsUiState, actions: LibraryImportActions, modifier: Modifier = Modifier) {
+internal fun LibraryImports(
+    state: LibraryImportsUiState,
+    actions: LibraryImportActions,
+    modifier: Modifier = Modifier,
+    onMoved: (Int) -> Unit = {},
+) {
+    // They stay, as they were last known, until they are closed. The card can go first.
+    var readId by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastRead by remember { mutableStateOf<Read?>(null) }
+    val read = state.read(readId) ?: lastRead?.takeIf { it.id == readId }
+    SideEffect { lastRead = read }
+
+    if (state.isThere) ImportSection(state, actions, onRead = { readId = it }, modifier, onMoved)
+    LaunchedEffect(state.isThere) { if (!state.isThere) onMoved(0) }
+    read?.dialog?.invoke { readId = null }
+}
+
+@Composable
+private fun ImportSection(
+    state: LibraryImportsUiState,
+    actions: LibraryImportActions,
+    onRead: (id: String) -> Unit,
+    modifier: Modifier,
+    onMoved: (Int) -> Unit,
+) {
     val activity = LocalContext.current.findActivity()
     DisposableEffect(actions) {
         actions.show(true)
         // Who comes back can find another song in view, so turning the phone is not leaving.
         onDispose { if (activity?.isChangingConfigurations != true) actions.show(false) }
     }
-    BoxWithConstraints(modifier.fillMaxWidth()) {
+    val said = solvedWords(state)
+    val heading = remember { FocusRequester() }
+    var focused by remember { mutableStateOf<String?>(null) }
+    val ids = state.cards.map { it.id }
+    val hadFocus = remember(ids) { focused }
+    LaunchedEffect(ids) { if (hadFocus != null && hadFocus !in ids) heading.requestFocusIfPresent() }
+    var height by remember { mutableIntStateOf(0) }
+    LaunchedEffect(height, ids) { onMoved(31 * ids.hashCode() + height) }
+    BoxWithConstraints(modifier.fillMaxWidth().onSizeChanged { height = it.height }) {
         val listWidth = maxWidth
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val title = stringResource(R.string.activity_library_imports)
             Text(
-                text = stringResource(R.string.activity_library_imports),
+                text = title,
                 style = LocalSoulbeetTypography.current.titleMd,
                 color = LocalSoulbeetColors.current.textPrimary,
-                modifier = Modifier.semantics { heading() },
+                // What was said outlives the card it was about.
+                modifier = Modifier.focusRequester(heading).focusable().semantics {
+                    heading()
+                    liveRegion = LiveRegionMode.Polite
+                    if (said.isNotEmpty()) contentDescription = "$title. $said"
+                },
             )
+            state.refused?.takeIf { state.couldNotRead }?.let { refusal ->
+                Card {
+                    CouldNotRead(
+                        refusal = when {
+                            state.cards.isEmpty() -> stringResource(importRefusalText(refusal))
+                            else -> stringResource(R.string.activity_refresh_failed)
+                        },
+                        title = title,
+                        isWide = listWidth >= WideList,
+                        isBusy = state.isRefreshing,
+                        onAgain = actions::refresh,
+                        modifier = Modifier.padding(horizontal = cardMargin(listWidth), vertical = 14.dp),
+                    )
+                }
+            }
             state.cards.forEach { card ->
-                key(card.id) { ImportCard(card, state, listWidth, actions) }
+                key(card.id) {
+                    ImportCard(
+                        card = card,
+                        state = state,
+                        listWidth = listWidth,
+                        actions = actions,
+                        onRead = onRead,
+                        onFocus = { has -> if (has) focused = card.id else if (focused == card.id) focused = null },
+                    )
+                }
             }
         }
     }
 }
+
+/** What became of the song that was dealt with last, and the place of the next one. None from before the list was opened. */
+@Composable
+private fun solvedWords(state: LibraryImportsUiState): String {
+    val toldBefore = remember { state.solved }
+    val solved = state.solved
+    if (solved == null || solved == toldBefore) return ""
+    val open = state.cards.find { it.id == solved.importId }?.open?.takeIf { it.hasPlace }
+    val now = listOfNotNull(
+        stringResource(solvedText(solved), solved.title),
+        open?.let { stringResource(R.string.activity_place_of, it.place.toString(), it.total.toString()) },
+    ).joinToString(" ")
+    return remember(solved) { now }
+}
+
+private fun cardMargin(listWidth: Dp) = if (listWidth >= WideList) 16.dp else 14.dp
+
+@Composable
+private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    Surface(
+        color = colors.surface,
+        shape = SoulbeetShapes.md,
+        border = BorderStroke(1.dp, colors.borderSubtle),
+        modifier = modifier.fillMaxWidth(),
+        content = content,
+    )
+}
+
+/** Stands where the first import would, while nobody knows whether there is one. */
+@Composable
+internal fun LoadingImports() = Card { LoadLine(R.string.activity_loading_imports, Modifier.padding(14.dp)) }
+
+/** Why nothing of an import can be changed now. */
+@Composable
+private fun LibraryImportsUiState.whyHeld(): String? = when {
+    !isHeld -> null
+    couldNotRead -> stringResource(R.string.activity_refresh_failed)
+    else -> stringResource(R.string.downloads_reconnecting)
+}
+
+/** Says to those who do not see that a button is dimmed why it is. */
+private fun Modifier.saysWhy(held: String?) = if (held == null) this else semantics { stateDescription = held }
 
 @Composable
 private fun ImportCard(
@@ -143,20 +269,20 @@ private fun ImportCard(
     state: LibraryImportsUiState,
     listWidth: Dp,
     actions: LibraryImportActions,
+    onRead: (id: String) -> Unit,
+    onFocus: (Boolean) -> Unit,
 ) {
-    val colors = LocalSoulbeetColors.current
-    val margin = if (listWidth >= WideList) 16.dp else 14.dp
-    var showsDetails by rememberSaveable { mutableStateOf(false) }
+    val margin = cardMargin(listWidth)
     var asksCancel by rememberSaveable { mutableStateOf(false) }
     val name = remember { FocusRequester() }
     var hasFocus by remember { mutableStateOf(false) }
     val open = card.open
 
-    Surface(
-        color = colors.surface,
-        shape = SoulbeetShapes.md,
-        border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth().onFocusChanged { hasFocus = it.hasFocus },
+    Card(
+        Modifier.onFocusChanged {
+            hasFocus = it.hasFocus
+            onFocus(it.hasFocus)
+        },
     ) {
         Column {
             Column(
@@ -169,17 +295,21 @@ private fun ImportCard(
                     margin = margin,
                     name = name,
                     onControl = { actions.control(card, it) },
-                    onDetails = { showsDetails = true },
+                    onDetails = { onRead(card.id) },
                     onCancel = { asksCancel = true },
                 )
                 if (open != null) OpenHead(card, open, isWide = listWidth >= WideList, margin, actions)
             }
-            if (open != null) OpenSong(card, open, state, listWidth, margin, actions)
+            if (open != null) OpenSong(card, open, state, listWidth, margin, actions, onRead)
         }
     }
-    AfterATurn(card, hadFocus = remember(card.turn) { hasFocus }, name)
+    // The song that was dealt with goes, and its button with the focus.
+    val first = remember { card.turn }
+    val hadFocus = remember(card.turn) { hasFocus }
+    LaunchedEffect(card.turn) {
+        if (hadFocus && card.turn != first && open?.song == null) name.requestFocusIfPresent()
+    }
 
-    if (showsDetails) ImportDetails(card, onClose = { showsDetails = false })
     if (asksCancel && card.canCancel) {
         CancelQuestion(
             card = card,
@@ -191,28 +321,6 @@ private fun ImportCard(
             onClose = { asksCancel = false },
         )
     }
-}
-
-/** Says what is left once a song was dealt with, and keeps the focus on the card. */
-@Composable
-private fun AfterATurn(card: FfiImportCard, hadFocus: Boolean, name: FocusRequester) {
-    val first = rememberSaveable { card.turn.toLong() }
-    val open = card.open
-    if (card.turn.toLong() == first) return
-    LaunchedEffect(card.turn) { if (hadFocus && open == null) name.requestFocusIfPresent() }
-    val total = open?.let { it.needsMatch + it.failed }?.takeIf { it > 1uL }
-    val now = listOfNotNull(
-        arrived(card).joinToString(" · "),
-        open?.let { kindLabel(it.kind, card.isRegisterOnly) },
-        total?.let { stringResource(R.string.activity_place_of, open.place.toString(), it.toString()) },
-    ).joinToString(" · ")
-    val said = remember(card.turn) { now }
-    Box(
-        Modifier.semantics {
-            liveRegion = LiveRegionMode.Polite
-            contentDescription = said
-        },
-    )
 }
 
 @Composable
@@ -237,8 +345,8 @@ private fun Summary(
     ) {
         Column(Modifier.weight(1f)) {
             ImportName(card, Modifier.focusRequester(name).focusable())
+            val hasFailed = card.status == FfiImportStatus.FAILED
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val hasFailed = card.status == FfiImportStatus.FAILED
                 if (hasFailed) {
                     Icon(
                         imageVector = Icons.Outlined.ErrorOutline,
@@ -247,21 +355,23 @@ private fun Summary(
                         modifier = Modifier.padding(top = 2.75.dp).size(14.dp),
                     )
                 }
-                Column {
-                    Text(statusText(card, state.isOffline), style = line, color = colors.textSecondary)
-                    if (hasFailed) {
-                        Text(stringResource(R.string.activity_import_stopped), style = line, color = colors.textPrimary)
-                    }
-                }
+                StatusLine(card, isOld = state.isHeld, style = line)
+            }
+            if (hasFailed) {
+                Text(stringResource(R.string.activity_import_stopped), style = line, color = colors.textPrimary)
             }
             if (card.bar == null && arrived.isNotEmpty()) Text(arrived, style = line, color = colors.textPrimary)
+        }
+        val held = state.whyHeld() ?: when (card.asked) {
+            FfiImportControl.CANCEL -> stringResource(R.string.activity_being_cancelled)
+            else -> null
         }
         card.control?.let { control ->
             ControlButton(
                 control = control,
                 folder = card.from,
                 isBusy = card.asked == control,
-                isHeld = state.isHeld || card.asked == FfiImportControl.CANCEL,
+                held = held,
                 isWide = listWidth >= WideList,
                 room = listWidth - margin - DotsRoom - 12.dp - NameWidth,
                 onClick = { onControl(control) },
@@ -308,7 +418,7 @@ private fun Summary(
                     .fillMaxWidth(bar.percent.toInt() / 100f)
                     .fillMaxHeight()
                     .background(
-                        if (bar.moves && !state.isOffline) colors.leafSolid else colors.textMuted,
+                        if (bar.moves && !state.isHeld) colors.leafSolid else colors.textMuted,
                         SoulbeetShapes.full,
                     ),
             )
@@ -341,7 +451,7 @@ private fun ImportName(card: FfiImportCard, modifier: Modifier) {
                     imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
                     contentDescription = null,
                     tint = colors.textSecondary,
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.size(with(LocalDensity.current) { 14.sp.toDp() }),
                 )
             },
         ),
@@ -357,7 +467,8 @@ private fun ControlButton(
     control: FfiImportControl,
     folder: String,
     isBusy: Boolean,
-    isHeld: Boolean,
+    /** Why it cannot be pressed now. */
+    held: String?,
     isWide: Boolean,
     room: Dp,
     onClick: () -> Unit,
@@ -372,7 +483,7 @@ private fun ControlButton(
     val isCircle = !isWide && needs > room
     Button(
         // It keeps its colours, and the focus, while it waits.
-        onClick = { if (!isBusy && !isHeld) onClick() },
+        onClick = { if (!isBusy && held == null) onClick() },
         shape = SoulbeetShapes.full,
         colors = ButtonDefaults.buttonColors(
             containerColor = colors.surfaceHigh,
@@ -387,7 +498,8 @@ private fun ControlButton(
                 contentDescription = "$name: $folder"
                 if (isBusy) disabled()
             }
-            .heldBack(isHeld),
+            .saysWhy(held)
+            .heldBack(held != null),
     ) {
         when {
             !isCircle -> Box(contentAlignment = Alignment.Center) {
@@ -427,95 +539,151 @@ private fun OpenSong(
     listWidth: Dp,
     margin: Dp,
     actions: LibraryImportActions,
+    onRead: (id: String) -> Unit,
 ) {
     val isWide = listWidth >= WideList
     // The arrows above bring their own air.
     val above = if (open.hasPlace && (!open.hasBoth || !isWide)) 0.dp else 14.dp
     val song = open.song
-    if (song != null) {
-        SongRow(card, song, state, isWide, margin, above, actions)
-        return
-    }
-    val inside = Modifier.padding(start = margin, top = above, end = margin, bottom = 14.dp)
-    val again: @Composable (Modifier) -> Unit = {
-        MainButton(
-            action = FfiTransferAction.TRY_AGAIN,
-            title = card.from,
-            isKept = true,
-            isRemoving = false,
-            isFinding = false,
-            isOpen = false,
-            isImporting = false,
-            isHeld = state.isHeld,
-            onClick = { actions.readAgain(card) },
-            modifier = it,
-        )
-    }
+    if (song != null) SongRow(card, open, song, state, isWide, margin, above, actions, onRead)
+    val inside = Modifier.padding(start = margin, top = if (song == null) above else 0.dp, end = margin, bottom = 14.dp)
     val refused = open.loadRefused
-    Column(inside, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    if (refused != null) {
+        CouldNotRead(
+            refusal = stringResource(importRefusalText(refused)),
+            title = card.from,
+            isWide = isWide,
+            held = state.whyHeld(),
+            onAgain = { actions.readAgain(card) },
+            modifier = inside,
+        )
+    } else if (song == null) {
+        LoadLine(R.string.activity_loading_items, inside.heightIn(min = 44.dp))
+    }
+}
+
+/** Why something is not there, and the button that asks for it again. */
+@Composable
+private fun CouldNotRead(
+    refusal: String,
+    title: String,
+    isWide: Boolean,
+    onAgain: () -> Unit,
+    modifier: Modifier,
+    isBusy: Boolean = false,
+    /** Why it cannot be asked for now. */
+    held: String? = null,
+) {
+    val again: @Composable (Modifier) -> Unit = { AgainButton(title, isWide, isBusy, held, onAgain, it) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.heightIn(min = 44.dp),
         ) {
-            LoadLine(refused?.let { stringResource(importRefusalText(it)) }, Modifier.weight(1f))
-            if (refused != null && isWide) again(Modifier.widthIn(min = 200.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+            ) {
+                val colors = LocalSoulbeetColors.current
+                Icon(Icons.Outlined.ErrorOutline, contentDescription = null, Modifier.size(16.dp), colors.crimsonText)
+                Text(refusal, style = LocalSoulbeetTypography.current.bodySm, color = colors.textPrimary)
+            }
+            if (isWide) again(Modifier.widthIn(min = 200.dp))
         }
-        if (refused != null && !isWide) again(Modifier.fillMaxWidth())
+        if (!isWide) again(Modifier.fillMaxWidth())
     }
 }
 
 @Composable
-private fun LoadLine(refusal: String?, modifier: Modifier) {
+private fun AgainButton(
+    title: String,
+    isWide: Boolean,
+    isBusy: Boolean,
+    held: String?,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
     val colors = LocalSoulbeetColors.current
-    val style = LocalSoulbeetTypography.current.bodySm
+    val style = LocalSoulbeetTypography.current.body.copy(fontWeight = FontWeight.SemiBold)
+    val word = stringResource(R.string.downloads_try_again)
+    Button(
+        // It keeps its colours, and the focus, while it waits.
+        onClick = { if (!isBusy && held == null) onClick() },
+        shape = SoulbeetShapes.full,
+        colors = ButtonDefaults.buttonColors(containerColor = colors.surfaceHigh, contentColor = colors.textPrimary),
+        border = BorderStroke(1.dp, colors.borderDefault),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .semantics {
+                contentDescription = "$word: $title"
+                if (isBusy) disabled()
+            }
+            .saysWhy(held)
+            .heldBack(held != null),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            ChangingWords(emptyList(), word, working = word.takeIf { isBusy }, style = style)
+            if (isWide) ImportButtonRoom(style)
+        }
+    }
+}
+
+@Composable
+private fun LoadLine(@StringRes text: Int, modifier: Modifier) {
+    val colors = LocalSoulbeetColors.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier = modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
     ) {
-        if (refusal != null) {
-            Icon(Icons.Outlined.ErrorOutline, contentDescription = null, Modifier.size(16.dp), colors.crimsonText)
-            Text(refusal, style = style, color = colors.textPrimary)
-        } else {
-            CircularProgressIndicator(Modifier.size(16.dp), color = colors.textSecondary, strokeWidth = 2.dp)
-            Text(stringResource(R.string.activity_loading_items), style = style, color = colors.textSecondary)
-        }
+        CircularProgressIndicator(Modifier.size(16.dp), color = colors.textSecondary, strokeWidth = 2.dp)
+        Text(stringResource(text), style = LocalSoulbeetTypography.current.bodySm, color = colors.textSecondary)
     }
 }
 
 @Composable
 private fun SongRow(
     card: FfiImportCard,
+    open: FfiOpenSongs,
     song: FfiImportSong,
     state: LibraryImportsUiState,
     isWide: Boolean,
     margin: Dp,
     above: Dp,
     actions: LibraryImportActions,
+    onRead: (id: String) -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val line = type.bodySm.inLinesOf(19.5.sp)
-    var showsDetails by rememberSaveable(song.id) { mutableStateOf(false) }
     var showsMatches by rememberSaveable(song.id) { mutableStateOf(false) }
     val openDraft = state.drafts[song.id].takeIf { showsMatches }
     val isOpen = openDraft != null
+    // Another look can have found other matches meanwhile.
+    LaunchedEffect(song.choices) { if (openDraft != null) actions.findMatches(card, song) }
     // While the picker is open, an answer to what was asked in it stands in it.
     val isInside = openDraft?.asked != null
     val seconds = secondsLeft(song.readyInMs?.let { state.cameAtMs + it.toLong() })
     val refusal = state.refusal(song)
     val isSent = song.sent != null
+    val held = state.whyHeld() ?: when {
+        open.isStale -> stringResource(R.string.activity_refresh_failed)
+        open.waitsForAnother -> stringResource(R.string.activity_another_song_first)
+        else -> null
+    }
     val start = { action: FfiTransferAction ->
         when (action) {
             FfiTransferAction.TRY_AGAIN, FfiTransferAction.MATCH_AGAIN ->
                 actions.import(card, song, FfiImportChoice.Auto)
             FfiTransferAction.CURRENT_TAGS -> actions.import(card, song, FfiImportChoice.AsIs)
             FfiTransferAction.CHOOSE_MATCH, FfiTransferAction.EDIT_TAGS -> {
-                actions.findMatches(song)
+                actions.findMatches(card, song)
                 showsMatches = true
             }
-            FfiTransferAction.DETAILS -> showsDetails = true
+            FfiTransferAction.DETAILS -> onRead(song.id)
             FfiTransferAction.REMOVE_FROM_LIST -> actions.remove(card, song)
             // Only for downloads.
             FfiTransferAction.PICK_SOURCE, FfiTransferAction.STOP_DOWNLOADS, FfiTransferAction.DISCARD -> {}
@@ -524,6 +692,8 @@ private fun SongRow(
     // While its matches show, the button is about them.
     val main = song.main?.let { if (isOpen) FfiTransferAction.CHOOSE_MATCH else it }
     val onlyShows = main == FfiTransferAction.DETAILS
+    // Hiding the matches changes nothing.
+    val buttonHeld = held.takeIf { !isOpen && !onlyShows }
     val button: (@Composable (Modifier) -> Unit)? = song.main?.let { action ->
         { width ->
             MainButton(
@@ -534,11 +704,10 @@ private fun SongRow(
                 isOpen = isOpen,
                 isImporting = song.sent == FfiImportSent.IMPORT,
                 isRemoving = song.sent == FfiImportSent.REMOVE,
-                // Hiding the matches changes nothing.
-                isHeld = state.isHeld && !isOpen && !onlyShows,
+                isHeld = buttonHeld != null,
                 seconds = seconds.takeIf { !isOpen && action == FfiTransferAction.TRY_AGAIN },
                 onClick = { if (isOpen) showsMatches = false else start(action) },
-                modifier = width,
+                modifier = width.saysWhy(buttonHeld),
             )
         }
     }
@@ -563,7 +732,7 @@ private fun SongRow(
                 isStopping = false,
                 isImporting = song.sent == FfiImportSent.IMPORT,
                 margin = margin,
-                held = if (state.isHeld || isSent) song.menu - FfiTransferAction.DETAILS else emptyList(),
+                held = if (held != null || isSent) song.menu - FfiTransferAction.DETAILS else emptyList(),
                 onPick = start,
             )
         }
@@ -579,7 +748,7 @@ private fun SongRow(
     if (openDraft != null) {
         MatchPicker(
             draft = openDraft,
-            locks = PickerLocks(busy = isSent, heldBack = state.isHeld),
+            locks = PickerLocks(busy = isSent, heldBack = held != null),
             isWide = isWide,
             // They come with the song.
             reload = null,
@@ -592,18 +761,18 @@ private fun SongRow(
             modifier = Modifier.padding(horizontal = margin),
         )
     }
-    if (showsDetails) {
-        DetailsDialog(
-            title = song.title,
-            facts = listOf(
-                R.string.downloads_label_result to listOfNotNull(stringResource(reasonText(song.reason)), song.said),
-                R.string.downloads_label_file to listOf(song.sourcePath),
-            ),
-            output = song.output,
-            onClose = { showsDetails = false },
-        )
-    }
 }
+
+@Composable
+private fun SongDetails(song: FfiImportSong, onClose: () -> Unit) = DetailsDialog(
+    title = song.title,
+    facts = listOf(
+        R.string.downloads_label_result to listOfNotNull(stringResource(reasonText(song.reason)), song.said),
+        R.string.downloads_label_file to listOf(song.sourcePath),
+    ),
+    output = song.output,
+    onClose = onClose,
+)
 
 @Composable
 private fun ImportDetails(card: FfiImportCard, onClose: () -> Unit) {
@@ -635,6 +804,11 @@ private fun CancelQuestion(card: FfiImportCard, canConfirm: Boolean, onConfirm: 
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val keep = remember { FocusRequester() }
+    val answers = type.body.copy(fontWeight = FontWeight.SemiBold)
+    val isPaused = card.status == FfiImportStatus.PAUSED
+    val keeps = listOf(R.string.activity_keep_importing, R.string.activity_keep_paused).map { stringResource(it) }
+    // The press that opened the question can be one of two.
+    val foot = remember { PressPlace().apply { press() } }
     AlertDialog(
         onDismissRequest = onClose,
         containerColor = colors.surfaceHigh,
@@ -654,17 +828,17 @@ private fun CancelQuestion(card: FfiImportCard, canConfirm: Boolean, onConfirm: 
             )
         },
         confirmButton = {
-            val isPaused = card.status == FfiImportStatus.PAUSED
             Buttons(
-                first = stringResource(if (isPaused) R.string.activity_keep_paused else R.string.activity_keep_importing),
+                // An import that is paused meanwhile does not move the answers.
+                first = keeps.zip(keeps.map { textWidth(it, answers) }).maxBy { (_, width) -> width }.first,
                 second = stringResource(R.string.activity_cancel_remaining_confirm),
-                style = type.body.copy(fontWeight = FontWeight.SemiBold),
+                style = answers,
             ) { isFirst, label, width ->
                 if (isFirst) {
-                    CloseButton(label, onClose, width.focusRequester(keep))
+                    CloseButton(keeps[if (isPaused) 1 else 0], onClose, width.focusRequester(keep))
                     LaunchedEffect(Unit) { keep.requestFocusIfPresent() }
                 } else {
-                    SeriousButton(label, { if (canConfirm) onConfirm() }, width.heldBack(!canConfirm))
+                    SeriousButton(label, { if (foot.press() && canConfirm) onConfirm() }, width.heldBack(!canConfirm))
                 }
             }
         },
@@ -691,28 +865,45 @@ internal fun textWidth(text: String, style: TextStyle): Dp {
     return with(LocalDensity.current) { measured.toDp() }
 }
 
-/** Where an import stands. While the connection is gone it can have moved on, unless it was over. */
+/** Where an import stands, in the room of the longer of what it says now and once that is old. */
 @Composable
-private fun statusText(card: FfiImportCard, isOffline: Boolean): String {
+private fun StatusLine(card: FfiImportCard, isOld: Boolean, style: TextStyle) {
+    val (now, last) = statusTexts(card)
+    // One that is over does not go on meanwhile.
+    val showsLast = isOld && card.canCancel
+    Box {
+        for (text in if (card.canCancel) listOf(now, last) else listOf(now)) {
+            val isShown = text == if (showsLast) last else now
+            Text(
+                text = text,
+                style = style,
+                color = LocalSoulbeetColors.current.textSecondary,
+                modifier = if (isShown) Modifier else Modifier.alpha(0f).clearAndSetSemantics {},
+            )
+        }
+    }
+}
+
+/** Where an import stands, and where it stood last. */
+@Composable
+private fun statusTexts(card: FfiImportCard): Pair<String, String> {
     val locale = LocalConfiguration.current.locales[0]
     val status = stringResource(
-        when {
-            isOffline && card.canCancel -> R.string.activity_last_update
-            else -> when (card.status) {
-                FfiImportStatus.QUEUED -> R.string.downloads_state_queued
-                FfiImportStatus.RUNNING -> R.string.activity_status_running
-                FfiImportStatus.PAUSED -> R.string.activity_status_paused
-                FfiImportStatus.COMPLETED -> R.string.downloads_state_completed
-                FfiImportStatus.CANCELLED -> R.string.downloads_state_cancelled
-                FfiImportStatus.FAILED -> R.string.downloads_state_failed
-            }
+        when (card.status) {
+            FfiImportStatus.QUEUED -> R.string.downloads_state_queued
+            FfiImportStatus.RUNNING -> R.string.activity_status_running
+            FfiImportStatus.PAUSED -> R.string.activity_status_paused
+            FfiImportStatus.COMPLETED -> R.string.downloads_state_completed
+            FfiImportStatus.CANCELLED -> R.string.downloads_state_cancelled
+            FfiImportStatus.FAILED -> R.string.downloads_state_failed
         },
     )
-    val far = card.total?.let {
-        stringResource(R.string.activity_batch_progress, status, number(card.done, locale), number(it, locale))
-    } ?: status
     val started = card.started?.let(::localTime)?.let { day(it, locale) }
-    return listOfNotNull(started, far).joinToString(" · ")
+    val since = { far: String -> listOfNotNull(started, far).joinToString(" · ") }
+    val total = card.total ?: return since(status) to since(stringResource(R.string.activity_last_update))
+    val (done, all) = number(card.done, locale) to number(total, locale)
+    return since(stringResource(R.string.activity_batch_progress, status, done, all)) to
+        since(stringResource(R.string.activity_last_update_progress, done, all))
 }
 
 /** What arrived, part by part. */
@@ -744,6 +935,7 @@ private fun reasonText(reason: FfiImportReason): Int = when (reason) {
     FfiImportReason.FOLDER_READ_ONLY -> R.string.activity_reason_folder_read_only
     FfiImportReason.DISK_FULL -> R.string.downloads_problem_disk_full
     FfiImportReason.FILES_GONE -> R.string.activity_reason_files_gone
+    FfiImportReason.FILES_CHANGED -> R.string.activity_reason_files_changed
     FfiImportReason.NO_MUSIC -> R.string.activity_reason_no_music
     FfiImportReason.IMPORTER_BROKEN -> R.string.activity_reason_importer_broken
     FfiImportReason.NOT_ADDED -> R.string.downloads_problem_not_added

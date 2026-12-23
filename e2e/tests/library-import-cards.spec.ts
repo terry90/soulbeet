@@ -43,14 +43,19 @@ async function openImports(context: BrowserContext, page: Page, first: Imports) 
   const asked: string[] = [];
   const sockets: WebSocketRoute[] = [];
   let answers = true;
+  let isGone = false;
+  let listsThatFail = 0;
   await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
+    if (isGone) return void socket.close();
     // The server itself greets, which is what the page waits for.
     socket.connectToServer();
     sockets.push(socket);
   });
   await page.route('**/api/library-import/batches', (route) => {
     asked.push('list');
-    return route.fulfill({ json: imports.batches });
+    if (listsThatFail === 0) return route.fulfill({ json: imports.batches });
+    listsThatFail -= 1;
+    return route.fulfill({ status: 503, body: 'upstream' });
   });
   const songs = (status: string | null, offset: number, limit: number) => {
     const found = imports.songs.filter((one) => !status || one.status === status);
@@ -90,6 +95,16 @@ async function openImports(context: BrowserContext, page: Page, first: Imports) 
   return {
     asked,
     holdAnswers: () => { answers = false; },
+    /** The live connection ends, and nothing opens another one. */
+    disconnect: async () => {
+      isGone = true;
+      await Promise.all(sockets.splice(0).map((socket) => socket.close()));
+    },
+    /** Another connection opens, and the server does not list the imports at first. */
+    reconnect: (failures = 0) => {
+      listsThatFail = failures;
+      isGone = false;
+    },
     /** What another client, or the import itself, changed. */
     send: (next: Imports, latest: Song | null = null) => {
       imports = next;
@@ -104,6 +119,8 @@ const card = (page: Page) => page.getByRole('main').getByRole('article').first()
 const row = (page: Page) => card(page).getByTestId('transfer-row');
 const button = (within: Locator, name: string) => within.getByRole('button', { name, exact: true });
 const box = async (what: Locator) => (await what.boundingBox())!;
+/** A press soon after a button took on another meaning was for what stood there before. */
+const lookAtTheButton = (page: Page) => page.waitForTimeout(600);
 
 test('songs that need their listener are dealt with one after the other', async ({ context, page }) => {
   const { asked } = await openImports(context, page, several);
@@ -120,10 +137,60 @@ test('songs that need their listener are dealt with one after the other', async 
   await button(card(page), 'Next song').click();
   await expect(row(page)).toContainText('Low Water');
 
+  await lookAtTheButton(page);
   await button(row(page), 'Try again').click();
   await expect(row(page)).toContainText('Salt Lamp');
   await expect(card(page)).toContainText('2 of 2');
   expect(asked.filter((one) => one.startsWith('Low Water'))).toEqual(['Low Water.flac {"Choose":"Auto"}']);
+  await expect(page.getByRole('status').filter({ hasText: 'was imported' })).toHaveText('Low Water was imported. 2 of 2');
+});
+
+test('the second press of a double one does not reach the next song', async ({ context, page }) => {
+  const { asked } = await openImports(context, page, several);
+  await card(page).getByRole('tab', { name: /^Failed, 3/ }).click();
+  await expect(row(page)).toContainText('Greenhouse Radio');
+  await lookAtTheButton(page);
+  const again = await box(button(row(page), 'Try again'));
+  await page.mouse.click(again.x + again.width / 2, again.y + again.height / 2);
+  await expect(row(page)).toContainText('Low Water');
+  await page.mouse.click(again.x + again.width / 2, again.y + again.height / 2);
+  await page.waitForTimeout(300);
+  expect(asked.filter((one) => one.includes('Choose'))).toHaveLength(1);
+  await expect(row(page)).toContainText('Low Water');
+});
+
+test('a list that fails after a reconnect says so and comes back by itself', async ({ context, page }) => {
+  const { asked, disconnect, reconnect } = await openImports(context, page, both);
+  await disconnect();
+  await expect(card(page)).toContainText('Last update · 8 of 12');
+  await expect(button(card(page), 'Pause')).toBeDisabled();
+  await expect(button(page.getByRole('main'), 'New import')).toBeDisabled();
+  reconnect(1);
+  const said = page.getByRole('main').getByText('Could not refresh. This is what was known last.');
+  await expect(said).toBeVisible({ timeout: 40_000 });
+  // Only what is old is held.
+  await expect(button(card(page), 'Pause')).toBeDisabled();
+  await expect(button(page.getByRole('main'), 'New import')).toBeEnabled();
+  await expect(button(page.getByRole('main'), 'Refresh library imports')).toBeEnabled();
+  await expect(button(page.getByRole('main'), 'Refresh playlist imports')).toBeEnabled();
+  await expect(said).toHaveCount(0, { timeout: 10_000 });
+  await expect(card(page)).toContainText('Running · 8 of 12 processed');
+  await expect(button(card(page), 'Pause')).toBeEnabled();
+  expect(asked.filter((one) => one === 'list')).toHaveLength(2);
+});
+
+test('an arrow at the end is dimmed', async ({ context, page }) => {
+  await openImports(context, page, several);
+  await card(page).getByRole('tab', { name: /^Failed, 3/ }).click();
+  const colour = (name: string) => button(card(page), name).evaluate((arrow) => getComputedStyle(arrow).color);
+  const [atTheEnd, on] = [await colour('Previous song'), await colour('Next song')];
+  expect(atTheEnd).not.toBe(on);
+  await button(card(page), 'Next song').click();
+  await expect(card(page)).toContainText('2 of 3');
+  await expect.poll(() => colour('Previous song')).toBe(on);
+  await button(card(page), 'Next song').click();
+  await expect(card(page)).toContainText('3 of 3');
+  await expect.poll(() => colour('Next song')).toBe(atTheEnd);
 });
 
 test('removing a song from the list asks only for that', async ({ context, page }) => {
@@ -156,6 +223,9 @@ test('what is left of an import is cancelled only after a question', async ({ co
   expect(asked).not.toContain('cancel');
 
   await openQuestion();
+  await button(question, 'Cancel remaining import').click();
+  await expect(question, 'the second press of a double one is no answer').toBeVisible();
+  await lookAtTheButton(page);
   await button(question, 'Cancel remaining import').click();
   await expect(card(page)).toContainText('Cancelled · 8 of 12 processed');
   await expect(button(card(page), 'Pause')).toHaveCount(0);
@@ -204,9 +274,74 @@ test('an import of thousands of albums draws one song and asks for few', async (
 const texts = (locale: string): Record<string, string> =>
   JSON.parse(readFileSync(join(e2eRoot, '..', 'locales', locale, 'library.json'), 'utf8'));
 
+/** Whether something of the switch is wider than its place. */
+const isCut = (strip: Locator) => strip.evaluate((strip) => {
+  const outer = strip.getBoundingClientRect();
+  return Array.from(strip.querySelectorAll('[role=tab], [role=tab] *')).some((part) => {
+    const inner = part.getBoundingClientRect();
+    return inner.left < outer.left - 0.5 || inner.right > outer.right + 0.5 || part.scrollWidth > part.clientWidth + 1;
+  });
+});
+
+for (const [locale, width, counts] of [['es', 390, [9, 10]], ['en', 320, [99, 100, 480]]] as const) {
+  test.describe(`the switch in ${locale}`, () => {
+    test.use({ locale });
+
+    test(`fits ${width} px with every number`, async ({ context, page }) => {
+      const of = (count: number, second: number): Imports => ({
+        songs: Array.from({ length: count }, (_, nth) => [song(`Night ${nth}`), failed(`Low Water ${nth}`)]).flat(),
+        batches: [batch({
+          total_units: 3_000, needs_decision_units: count, failed_units: count, updated_at: `2026-12-22 09:54:0${second}`,
+        })],
+      });
+      const { send } = await openImports(context, page, of(1, 0));
+      await page.setViewportSize({ width, height: 900 });
+      const strip = card(page).getByRole('tablist');
+      for (const [second, count] of counts.entries()) {
+        send(of(count, second + 1));
+        await expect(strip.getByRole('tab').first()).toContainText(String(count));
+        await page.waitForTimeout(200);
+        expect(await isCut(strip), `${count} at ${width}`).toBe(false);
+        const [first, last] = await Promise.all([strip.getByRole('tab').first(), strip.getByRole('tab').last()].map(box));
+        const outer = await box(card(page));
+        expect(last!.y, `${count} at ${width} stand beside each other`).toBe(first!.y);
+        expect(last!.x + last!.width, `${count} at ${width}`).toBeLessThanOrEqual(outer.x + outer.width - 14);
+        expect(first!.width + last!.width).toBeGreaterThan((outer.width - 28) * 0.9);
+      }
+    });
+  });
+}
+
 for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
   test.describe(locale, () => {
     test.use({ locale });
+
+    test('nothing moves when the connection goes', async ({ context, page }) => {
+      test.setTimeout(120_000);
+      const t = texts(locale);
+      const { disconnect, reconnect, send } = await openImports(context, page, several);
+      const parts = [card(page).getByRole('tablist'), row(page), card(page).getByRole('progressbar'), card(page)];
+      const old = t['activity.last_update_progress']!.split('{')[0]!.trim();
+      const widths = [320, 360, 390, 412];
+      for (const [second, status] of ['running', 'paused', 'queued'].entries()) {
+        reconnect();
+        send({ ...several, batches: [batch({ failed_units: 3, status, updated_at: `2026-12-22 09:55:0${second}` })] });
+        const places = async () => {
+          const at = [];
+          for (const width of widths) {
+            await page.setViewportSize({ width, height: 900 });
+            await page.waitForTimeout(150);
+            at.push(await Promise.all(parts.map(box)));
+          }
+          return at;
+        };
+        await expect(card(page).getByText(old)).toBeHidden({ timeout: 40_000 });
+        const before = await places();
+        await disconnect();
+        await expect(card(page).getByText(old).first()).toBeVisible();
+        expect(await places(), status).toEqual(before);
+      }
+    });
 
     test('heading and place of the songs of one kind stay in one line each', async ({ context, page }) => {
       const one: Imports = { batches: [batch({ needs_decision_units: 0, failed_units: 3 })], songs: several.songs.slice(1) };

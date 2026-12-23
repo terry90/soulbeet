@@ -8,7 +8,7 @@ use client_core::{ImportRequestRefused, LibraryImportsClient};
 use dioxus::core::Task;
 use dioxus::prelude::*;
 use shared::download::ImportChoice;
-use shared::import_card::{ImportCard, ImportControl, ImportRefusal, OpenKind};
+use shared::import_card::{ImportControl, ImportRefusal, OpenKind};
 use shared::import_list::ImportsView;
 use shared::library_import::{LibraryImportBatch, LibraryImportMode, LibraryScanPreview};
 use ui::{
@@ -24,7 +24,9 @@ type Answer<T> = Pin<Box<dyn Future<Output = Result<T, String>>>>;
 pub struct DesktopImports {
     client: Signal<Option<LibraryImportsClient>>,
     view: Signal<ImportsView>,
-    is_listed: Memo<bool>,
+    // Whoever shows only these is not drawn again with every file.
+    open_songs: Memo<usize>,
+    unfinished: Memo<usize>,
 }
 
 /// Follows the imports for as long as the window is there.
@@ -58,10 +60,19 @@ pub fn use_library_imports_provider() -> DesktopImports {
         })));
     });
     let is_listed = use_memo(move || studio.has_soulbeet_server() && !player.offline_only());
+    let open_songs = use_memo(move || match is_listed() {
+        true => view.read().open_songs as usize,
+        false => 0,
+    });
+    let unfinished = use_memo(move || match is_listed() {
+        true => view.read().unfinished(),
+        false => 0,
+    });
     use_context_provider(|| DesktopImports {
         client,
         view,
-        is_listed,
+        open_songs,
+        unfinished,
     })
 }
 
@@ -72,20 +83,12 @@ impl DesktopImports {
 
     /// How many songs of all imports need their listener.
     pub fn open_songs(self) -> usize {
-        match (self.is_listed)() {
-            true => self.view.read().open_songs as usize,
-            false => 0,
-        }
+        (self.open_songs)()
     }
 
     /// How many imports are not over.
     pub fn unfinished(self) -> usize {
-        let view = self.view.read();
-        let is_going = |card: &&ImportCard| !card.status.is_terminal();
-        match (self.is_listed)() {
-            true => view.cards.iter().filter(is_going).count(),
-            false => 0,
-        }
+        (self.unfinished)()
     }
 
     /// Whether the cards are in sight, also for a server that is connected later.

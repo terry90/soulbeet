@@ -6,8 +6,10 @@
         <item quantity="other">Album · %1$d tracks</item>
     </plurals>
     <string name="activity_another_running">Another import is still running.</string>
+    <string name="activity_another_song_first">Another song of this import is still on its way.</string>
     <string name="activity_badge_attention">Needs attention</string>
     <string name="activity_batch_progress">%1$s · %2$s of %3$s processed</string>
+    <string name="activity_being_cancelled">This import is being cancelled.</string>
     <string name="activity_cancel_remaining">Cancel remaining import…</string>
     <string name="activity_cancel_remaining_confirm">Cancel remaining import</string>
     <string name="activity_cancel_remaining_from">Cancel remaining import from %1$s?</string>
@@ -37,6 +39,7 @@
     <string name="activity_label_to">To</string>
     <string name="activity_label_units">Songs and albums</string>
     <string name="activity_last_update">Last update</string>
+    <string name="activity_last_update_progress">Last update · %1$s of %2$s</string>
     <string name="activity_library_imports">Library imports</string>
     <string name="activity_loading_imports">Loading library imports…</string>
     <string name="activity_loading_items">Loading…</string>
@@ -47,7 +50,8 @@
     <string name="activity_place_of">%1$s of %2$s</string>
     <string name="activity_previous_song">Previous song</string>
     <string name="activity_progress_aria">Library import progress</string>
-    <string name="activity_reason_files_gone">The files are no longer there</string>
+    <string name="activity_reason_files_changed">The files changed after the scan. Import the folder again to pick up the changes.</string>
+    <string name="activity_reason_files_gone">The files are no longer there.</string>
     <string name="activity_reason_folder_read_only">The library folder is not writable</string>
     <string name="activity_reason_importer_broken">The server cannot import music right now</string>
     <string name="activity_reason_lookup_down">The music service is temporarily unavailable</string>
@@ -63,6 +67,8 @@
     <string name="activity_show_all_imports">Show all %1$d imports</string>
     <string name="activity_show_fewer">Show fewer</string>
     <string name="activity_single_track">Single track</string>
+    <string name="activity_song_imported">%1$s was imported.</string>
+    <string name="activity_song_off_the_list">%1$s is off the list.</string>
     <string name="activity_status_paused">Paused</string>
     <string name="activity_status_running">Running</string>
     <string name="android_app_metadata_loading">Track metadata is still loading</string>

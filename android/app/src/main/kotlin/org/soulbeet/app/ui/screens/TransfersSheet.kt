@@ -1,6 +1,7 @@
 package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,6 +35,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -48,6 +52,7 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SheetContent
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.UiNotice
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiTransferDetails
@@ -111,6 +116,10 @@ fun TransfersSheet(
         }
     }
 
+    // The last import can go with the button that was pressed.
+    val title = remember { FocusRequester() }
+    var importsHaveFocus by remember { mutableStateOf(false) }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -142,6 +151,7 @@ fun TransfersSheet(
                             text = stringResource(R.string.android_transfers_title),
                             style = type.titleLg,
                             color = colors.textPrimary,
+                            modifier = Modifier.focusRequester(title).focusable(),
                         )
                         if (isConnecting) {
                             StatusPill(
@@ -175,8 +185,14 @@ fun TransfersSheet(
                     }
                 }
 
-                val hasImports = state.libraryImports.cards.isNotEmpty()
-                if (hasImports) LibraryImports(state.libraryImports, importActions, Modifier.padding(bottom = 14.dp))
+                val imports = state.libraryImports
+                val importsHadFocus = remember(imports.isThere) { importsHaveFocus }
+                LaunchedEffect(imports.isThere) { if (importsHadFocus && !imports.isThere) title.requestFocusIfPresent() }
+                LibraryImports(
+                    state = imports,
+                    actions = importActions,
+                    modifier = Modifier.padding(bottom = 14.dp).onFocusChanged { importsHaveFocus = it.hasFocus },
+                )
 
                 when {
                     state.config.offlineOnly -> {
@@ -194,7 +210,9 @@ fun TransfersSheet(
                         DisconnectedTransfersCard(onReconnect = onReconnect)
                     }
 
-                    groups.isEmpty() -> if (!hasImports) {
+                    groups.isEmpty() -> if (imports.isLoading) {
+                        LoadingImports()
+                    } else if (!imports.isThere) {
                         EmptyTransfersCard(
                             title = stringResource(R.string.android_transfers_empty_title),
                             subtitle = stringResource(R.string.android_transfers_empty_sub),

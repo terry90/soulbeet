@@ -3,6 +3,7 @@ use dioxus::prelude::ServerFnError;
 use shared::import_card::{
     last_folder, open_songs, ImportCard, ImportReason, ImportRefusal, OpenKind,
 };
+use shared::import_list::Solved;
 use shared::library_import::{
     LibraryImportBatch, LibraryImportBatchStatus as Status, LibraryImportMode,
 };
@@ -23,6 +24,7 @@ pub fn import_reason_text(t: Translator, reason: ImportReason) -> &'static str {
         ImportReason::FolderReadOnly => t.activity_reason_folder_read_only(),
         ImportReason::DiskFull => t.downloads_problem_disk_full(),
         ImportReason::FilesGone => t.activity_reason_files_gone(),
+        ImportReason::FilesChanged => t.activity_reason_files_changed(),
         ImportReason::NoMusic => t.activity_reason_no_music(),
         ImportReason::ImporterBroken => t.activity_reason_importer_broken(),
         ImportReason::NotAdded => t.downloads_problem_not_added(),
@@ -47,6 +49,8 @@ pub fn import_refusal_text(t: Translator, refusal: ImportRefusal) -> &'static st
     match refusal {
         ImportRefusal::NoAnswer => t.errors_server_unreachable(),
         ImportRefusal::AnotherRunning => t.activity_another_running(),
+        ImportRefusal::FilesGone => t.activity_reason_files_gone(),
+        ImportRefusal::FilesChanged => t.activity_reason_files_changed(),
         ImportRefusal::Said(refusal) => refusal_text(t, refusal),
     }
 }
@@ -85,21 +89,42 @@ pub fn import_finished_text(t: Translator, batch: &LibraryImportBatch) -> String
     format!("{}. {arrived}", t.activity_import_finished(folder))
 }
 
-/// Where an import stands. What `is_old` can have gone on meanwhile, unless it was over.
-pub(super) fn status_text(t: Translator, card: &ImportCard, is_old: bool) -> String {
-    let status = match is_old && !card.status.is_terminal() {
-        true => t.activity_last_update(),
-        false => status_label(t, card.status),
+/// What a listener hears once a song needs nothing more, with the place of the next one.
+pub(super) fn solved_text(t: Translator, solved: &Solved, cards: &[ImportCard]) -> String {
+    let words = match solved.is_imported {
+        true => t.activity_song_imported(&solved.title),
+        false => t.activity_song_off_the_list(&solved.title),
     };
+    let card = cards.iter().find(|card| card.id == solved.batch);
+    match card.and_then(|card| card.open.as_ref()) {
+        Some(open) if open.total() > 1 => {
+            format!("{words} {}", t.activity_place_of(open.place, open.total()))
+        }
+        _ => words,
+    }
+}
+
+/// Where an import stands, and what it says instead while that is old. One that is over does not
+/// go on meanwhile.
+pub(super) fn status_texts(t: Translator, card: &ImportCard) -> (String, Option<String>) {
     let number = |value| format_number(t.0, value);
-    let far = match card.progress {
-        Some((done, total)) => t.activity_batch_progress(status, number(done), number(total)),
-        None => status.to_string(),
-    };
-    match card.started.as_deref().and_then(local_time) {
+    let started = card.started.as_deref().and_then(local_time);
+    let since = |far: String| match started {
         Some(started) => format!("{} · {far}", day(t.0, started)),
         None => far,
-    }
+    };
+    let status = status_label(t, card.status);
+    let (now, last) = match card.progress {
+        Some((done, total)) => (
+            t.activity_batch_progress(status, number(done), number(total)),
+            t.activity_last_update_progress(number(done), number(total)),
+        ),
+        None => (status.to_string(), t.activity_last_update().to_string()),
+    };
+    (
+        since(now),
+        (!card.status.is_terminal()).then(|| since(last)),
+    )
 }
 
 /// What arrived, part by part.

@@ -12,10 +12,10 @@ use soulbeet_i18n::use_i18n;
 use super::fitting::own_width;
 use super::words::{import_reason_text, import_refusal_text, kind_label, song_line};
 use super::{AgainButton, ImportHandlers};
-use crate::components::downloads::focus;
+use crate::components::downloads::{focus, refill};
 use crate::{
     sleep_ms, IconAlertCircle, IconAlertTriangle, IconChevronLeft, IconChevronRight, IconLoader,
-    ImportTarget, ListHandlers, ListRow, LiveDetails, RowDetails, RowEnd, SingleRow,
+    ImportTarget, ListHandlers, ListRow, RowDetails, RowEnd, SingleRow,
 };
 
 /// Which songs of an import its listener looks at, and their place among them.
@@ -41,7 +41,7 @@ pub(super) fn OpenHead(
             Place {
                 place: open.place,
                 total: open.total(),
-                turning: open.is_turning,
+                turning: open.turning,
                 on_turn: move |forward| handlers.turn.call((batch(), forward)),
             }
         }
@@ -172,7 +172,7 @@ fn KindSwitch(
             // What the first two take, measured and never shown.
             div { class: "absolute inset-x-0 h-0 overflow-hidden invisible", aria_hidden: "true",
                 div {
-                    class: "{BAR} {Fit::Full.columns()} w-max border-transparent",
+                    class: "{BAR} grid-cols-[auto_auto] w-max border-transparent",
                     onresize: move |e: Event<ResizeData>| {
                         if let Some(width) = own_width(&e) {
                             full.set(width);
@@ -181,7 +181,7 @@ fn KindSwitch(
                     {measured(Fit::Full)}
                 }
                 div {
-                    class: "{BAR} {Fit::Small.columns()} w-max border-transparent",
+                    class: "{BAR} grid-cols-[auto_auto] w-max border-transparent",
                     onresize: move |e: Event<ResizeData>| {
                         if let Some(width) = own_width(&e) {
                             small.set(width);
@@ -194,7 +194,7 @@ fn KindSwitch(
                 role: "tablist",
                 aria_label: "{from}",
                 class: "{BAR} {fit().columns()} bg-beet-surface-low border-beet-border-subtle",
-                class: if wide { "w-max min-w-[320px]" },
+                class: if wide { "w-max min-w-[320px] max-w-full" },
                 for (nth, (kind, label, count)) in kinds.into_iter().enumerate() {
                     button {
                         key: "{kind:?}",
@@ -254,29 +254,30 @@ fn SideFace(label: &'static str, count: u64, fit: Fit) -> Element {
 
 /// `2 of 3`, and the ways to the songs beside it.
 #[component]
-fn Place(place: u64, total: u64, turning: bool, on_turn: EventHandler<bool>) -> Element {
+fn Place(place: u64, total: u64, turning: Option<bool>, on_turn: EventHandler<bool>) -> Element {
     let t = use_i18n();
     let arrow = |name: &'static str, forward: bool, is_last: bool| {
         // The arrow that waits for its song keeps the keyboard focus.
-        let is_off = is_last || turning;
+        let is_off = is_last || turning.is_some();
+        let waits = turning == Some(forward);
         rsx! {
             button {
                 r#type: "button",
-                class: "w-[44px] h-[44px] shrink-0 inline-flex items-center rounded-full text-beet-text-primary transition-colors cursor-pointer aria-disabled:cursor-default",
+                class: "w-[44px] h-[44px] shrink-0 inline-flex items-center rounded-full transition-colors cursor-pointer aria-disabled:cursor-default",
                 // The last one ends on the margin of the card, its target with the card.
                 class: if forward { "pr-[7px] justify-end -mr-[14px]" } else { "justify-center" },
-                class: if is_last { "text-beet-text-disabled" },
+                class: if is_last { "text-beet-text-disabled" } else { "text-beet-text-primary" },
                 title: name,
                 aria_label: name,
                 aria_disabled: is_off,
-                aria_busy: forward && turning,
+                aria_busy: waits,
                 onclick: move |_| {
                     if !is_off {
                         on_turn.call(forward);
                     }
                 },
-                if forward && turning {
-                    IconLoader { size: 16, class: "mr-[2px]" }
+                if waits {
+                    IconLoader { size: 16, class: if forward { "mr-[2px]" } else { "" } }
                 } else if forward {
                     IconChevronRight { size: 20 }
                 } else {
@@ -307,10 +308,10 @@ pub(super) fn OpenSong(
     wide: bool,
     /// Why nothing can be changed now.
     held: Option<&'static str>,
+    on_details: EventHandler<RowDetails>,
     handlers: ImportHandlers,
 ) -> Element {
     let t = use_i18n();
-    let mut shows_details = use_signal(|| false);
     let id = song.id.clone();
     let import = use_callback(move |(_, choice): (String, ImportChoice)| {
         handlers.import.call((batch(), id.clone(), choice))
@@ -324,11 +325,6 @@ pub(super) fn OpenSong(
             Box::pin(async move { Ok(choices) })
         },
     );
-    let on_action = use_callback(move |(_, action): (String, TransferAction)| {
-        if action == TransferAction::Details {
-            shows_details.set(true);
-        }
-    });
     let seconds = use_countdown(song.ready_at, handlers.clock);
     let reason = import_reason_text(t, song.reason).to_string();
     let details = RowDetails {
@@ -338,9 +334,23 @@ pub(super) fn OpenSong(
         output: song.output,
         ..RowDetails::default()
     };
+    let on_action = use_callback(move |(_, action): (String, TransferAction)| {
+        if action == TransferAction::Details {
+            on_details.call(details.clone());
+        }
+    });
+    let target = ImportTarget {
+        batch_label: song.is_album.then(|| song.title.clone()),
+        item: song.id.clone(),
+    };
+    // What was refused is about the song as it was.
+    let key = format!("import:{}:{:?}", song.id, song.reason);
+    let (row_key, about, choices) = (key.clone(), target.clone(), song.choices);
+    use_effect(use_reactive!(|(row_key, about, choices)| {
+        refill(t, row_key, &about, choices);
+    }));
     let row = ListRow {
-        // What was refused is about the song as it was.
-        key: format!("import:{}:{:?}", song.id, song.reason),
+        key,
         section: match kind {
             OpenKind::NeedsMatch => TransferSection::NeedsMatch,
             OpenKind::Failed => TransferSection::Failed,
@@ -352,10 +362,7 @@ pub(super) fn OpenSong(
         main: song.offer.main,
         menu: song.offer.menu,
         songs: vec![],
-        import: Some(ImportTarget {
-            item: song.id,
-            batch_label: song.is_album.then(|| song.title.clone()),
-        }),
+        import: Some(target),
         is_album: song.is_album,
         title: song.title,
         busy: song.sent.is_some(),
@@ -380,9 +387,6 @@ pub(super) fn OpenSong(
             removing: song.sent == Some(Sent::Remove),
             not_before: seconds,
             held,
-        }
-        if shows_details() {
-            LiveDetails { details, on_close: move |()| shows_details.set(false) }
         }
     }
 }

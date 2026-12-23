@@ -1,13 +1,15 @@
 //! The imports of folders into the library: how far each one is, what arrived, and the songs that
 //! need their listener.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use shared::download::ImportChoice;
-use shared::import_card::{first_cards, ImportCard, ImportControl, ImportRefusal, OpenKind};
+use shared::import_card::{
+    first_cards, ImportCard, ImportControl, ImportRefusal, OpenKind, OpenSongs,
+};
 use shared::import_list::{ImportsLoad, ImportsView};
 use shared::library_import::LibraryImportBatchStatus as Status;
 use soulbeet_i18n::use_i18n;
@@ -25,7 +27,7 @@ pub use words::{
     import_finished_text, import_reason_text, import_refusal_text, library_import_refusal,
 };
 
-use crate::components::downloads::{focus, Request, HELD_LOOK, WIDE_LIST_PX};
+use crate::components::downloads::{focus, forget_song, Request, HELD_LOOK, WIDE_LIST_PX};
 use crate::{
     button_classes, ButtonShape, ButtonSize, ButtonVariant, ConfirmModal, IconAlertCircle,
     IconArrowRight, IconLoader, IconPause, IconPlay, IconPlus, IconRefreshCw, ImportButtonRoom,
@@ -57,6 +59,16 @@ pub struct ImportHandlers {
 /// What a card was refused, while its import is still where it was then.
 type Refusals = Signal<HashMap<String, (Status, String)>>;
 
+/// What is kept outside a card, because the card can go first.
+#[derive(Clone, Copy, PartialEq)]
+struct Kept {
+    refusals: Refusals,
+    /// The import whose card has the keyboard focus.
+    focused: CopyValue<Option<String>>,
+    /// What its listener reads about an import or a song, until it is closed.
+    details: Signal<Option<RowDetails>>,
+}
+
 #[component]
 pub fn LibraryImports(
     view: ReadSignal<ImportsView>,
@@ -70,11 +82,32 @@ pub fn LibraryImports(
     let mut new_pill = use_signal(|| 0.0);
     let mut heading = use_signal(|| 0.0);
     let mut shows_all = use_signal(|| false);
-    let refusals: Refusals = use_signal(HashMap::new);
+    let mut title = use_signal(|| None::<Rc<MountedData>>);
+    let mut kept = Kept {
+        refusals: use_signal(HashMap::new),
+        focused: use_hook(|| CopyValue::new(None)),
+        details: use_signal(|| None),
+    };
+    let solved = use_memo(move || view.read().solved.clone());
+    // What was solved before the list was opened was told then.
+    let mut told = use_hook(|| CopyValue::new(solved.peek().as_ref().map(|solved| solved.nth)));
+    let mut said = use_signal(String::new);
+    use_effect(move || {
+        let Some(solved) = solved().filter(|solved| *told.peek() != Some(solved.nth)) else {
+            return;
+        };
+        told.set(Some(solved.nth));
+        forget_song(&solved.item);
+        said.set(words::solved_text(t, &solved, &view.peek().cards));
+    });
 
     let view = view.read();
-    let held = view.is_held.then(|| t.downloads_reconnecting());
-    let is_first_load = view.load == ImportsLoad::Loading && !view.is_offline;
+    let offline = view.is_offline.then(|| t.downloads_reconnecting());
+    let held = view.is_held.then(|| match view.refresh_refused {
+        Some(_) if offline.is_none() => t.activity_refresh_failed(),
+        _ => t.downloads_reconnecting(),
+    });
+    let is_refused = view.refresh_refused.is_some() && offline.is_none();
     let room = width().unwrap_or(0.0);
     let wide = room >= WIDE_LIST_PX;
     // Its margins and border, the dots, and 12 px to the button.
@@ -89,6 +122,19 @@ pub fn LibraryImports(
         true => view.cards.clone(),
         false => first,
     };
+    // A card that goes takes the keyboard focus with it.
+    let mut gone = use_hook(|| CopyValue::new(0_u32));
+    let is_gone = |id: &String| !cards.iter().any(|card| card.id == *id);
+    if kept.focused.peek().as_ref().is_some_and(is_gone) {
+        kept.focused.set(None);
+        *gone.write() += 1;
+    }
+    let gone = *gone.peek();
+    use_effect(use_reactive!(|(gone,)| {
+        if gone > 0 {
+            focus(title.peek().clone());
+        }
+    }));
     let control_words = vec![t.activity_pause(), t.activity_resume()];
     rsx! {
         section {
@@ -102,6 +148,9 @@ pub fn LibraryImports(
                     width.set(own);
                 }
             },
+            if let Some(details) = (kept.details)() {
+                LiveDetails { details, on_close: move |()| kept.details.set(None) }
+            }
             div { class: "absolute inset-x-0 top-0 h-0 overflow-hidden invisible", aria_hidden: "true",
                 MeasuredButton { words: control_words.clone(), on_width: move |px| pill.set(px) }
                 MeasuredButton { words: vec![t.activity_new_import()], has_icon: true, on_width: move |px| new_pill.set(px) }
@@ -116,7 +165,12 @@ pub fn LibraryImports(
                 }
             }
             div { class: "flex items-center",
-                h2 { class: "{HEADING} flex-1 min-w-0 mr-[12px] [overflow-wrap:anywhere]", "{t.activity_library_imports()}" }
+                h2 {
+                    class: "{HEADING} flex-1 min-w-0 mr-[12px] [overflow-wrap:anywhere] outline-none",
+                    tabindex: "-1",
+                    onmounted: move |e| title.set(Some(e.data())),
+                    "{t.activity_library_imports()}"
+                }
                 FittingButton {
                     icon: rsx! { IconPlus { size: 16 } },
                     word: t.activity_new_import(),
@@ -124,24 +178,25 @@ pub fn LibraryImports(
                     name: t.activity_new_import(),
                     is_circle: is_new_circle,
                     has_icon: true,
-                    held: held.filter(|_| !is_first_load),
+                    held: offline,
                     onclick: on_new,
                 }
                 RefreshIcon {
                     class: refresh_gap,
                     name: t.activity_refresh_library_imports(),
                     busy: view.is_refreshing && view.load != ImportsLoad::Loading,
-                    held,
+                    held: offline,
                     onclick: move |()| handlers.refresh.call(()),
                 }
             }
             p {
                 role: "status",
-                class: if view.refresh_failed && !view.is_offline { "{LINE} text-beet-text-secondary -mt-[6px]" } else { "sr-only" },
-                if view.refresh_failed && !view.is_offline {
+                class: if is_refused { "{LINE} text-beet-text-secondary -mt-[6px]" } else { "sr-only" },
+                if is_refused {
                     "{t.activity_refresh_failed()}"
                 }
             }
+            p { role: "status", class: "sr-only", "{said}" }
             match view.load {
                 ImportsLoad::Loading => rsx! {
                     ImportsMessage { text: t.activity_loading_imports(), loading: true }
@@ -164,9 +219,8 @@ pub fn LibraryImports(
                             card,
                             wide,
                             is_circle,
-                            is_offline: view.is_offline,
                             held,
-                            refusals,
+                            kept,
                             handlers,
                         }
                     }
@@ -301,55 +355,51 @@ fn ImportCardView(
     wide: bool,
     /// Pause and Resume stand without their words.
     is_circle: bool,
-    is_offline: bool,
     /// Why nothing can be changed now.
     held: Option<&'static str>,
-    refusals: Refusals,
+    kept: Kept,
     handlers: ImportHandlers,
 ) -> Element {
     let t = use_i18n();
     let notices = try_use_context::<Notices>();
-    let mut shows_details = use_signal(|| false);
+    let mut kept = kept;
+    let refusals = kept.refusals;
     let mut asks_cancel = use_signal(|| false);
-    let mut has_focus = use_hook(|| CopyValue::new(false));
     let mut on_switch = use_hook(|| CopyValue::new(false));
     let mut name = use_signal(|| None::<Rc<MountedData>>);
     let mut songs = use_signal(|| None::<Rc<MountedData>>);
     let mut turn = use_hook(|| CopyValue::new(card.turn));
-    let mut said = use_signal(String::new);
+    let mut turns = use_hook(|| CopyValue::new(0_u32));
+    let mut seen = use_hook(|| CopyValue::new(HashSet::<String>::new()));
     let batch = card.id.clone();
     let id = use_memo(use_reactive!(|(batch,)| batch));
 
     let arrived = words::arrived(t, &card).join(" · ");
     // A song that was dealt with goes, and the keyboard focus with it.
-    let is_turned = *turn.peek() != card.turn;
-    if is_turned {
+    if *turn.peek() != card.turn {
         turn.set(card.turn);
+        if kept.focused.peek().as_ref() == Some(&card.id) {
+            *turns.write() += 1;
+        }
     }
     let has_open = card.open.is_some();
-    let now = (card.open.as_ref())
-        .filter(|open| open.total() > 1)
-        .map_or_else(
-            || arrived.clone(),
-            |open| {
-                format!(
-                    "{arrived} · {}",
-                    t.activity_place_of(open.place, open.total())
-                )
-            },
-        );
-    let takes_focus = is_turned && *has_focus.peek();
-    let turns = card.turn;
-    use_effect(use_reactive!(|(turns, takes_focus, now)| {
-        if turns > 0 && takes_focus {
+    let turned = *turns.peek();
+    use_effect(use_reactive!(|(turned,)| {
+        if turned > 0 {
             focus(if has_open {
                 songs.peek().clone()
             } else {
                 name.peek().clone()
             });
         }
-        if turns > 0 && *said.peek() != now {
-            said.set(now);
+    }));
+    let song = (card.open.as_ref()).and_then(|open| Some(open.song.as_ref()?.id.clone()));
+    use_effect(use_reactive!(|(song, has_open)| {
+        seen.write().extend(song);
+        if !has_open {
+            for song in seen.write().drain() {
+                forget_song(&song);
+            }
         }
     }));
 
@@ -384,14 +434,43 @@ fn ImportCardView(
     let margins = if wide { "px-[16px]" } else { "px-[14px]" };
     let has_failed = card.status == Status::Failed;
     let asked = card.asked;
-    let moves = card.bar.is_some_and(|bar| bar.moves) && !is_offline;
+    let moves = card.bar.is_some_and(|bar| bar.moves) && held.is_none();
     let folder = card.from.clone();
+    let (now, last) = words::status_texts(t, &card);
+    let is_old = held.is_some() && last.is_some();
+    let statuses = [Some((now, !is_old)), last.map(|last| (last, is_old))];
+    let details = import_details(t, &card);
+    let shows_details = move |()| kept.details.set(Some(details.clone()));
+    let (keep, keep_other) = match card.status {
+        Status::Paused => (t.activity_keep_paused(), t.activity_keep_importing()),
+        _ => (t.activity_keep_importing(), t.activity_keep_paused()),
+    };
+    let song_held = |open: &OpenSongs| {
+        held.or(open.is_stale.then(|| t.activity_refresh_failed()))
+            .or((open.waits_for_another).then(|| t.activity_another_song_first()))
+    };
     rsx! {
+        if asks_cancel() && card.can_cancel() {
+            ConfirmModal {
+                title: t.activity_cancel_remaining_from(&card.from),
+                message: t.activity_cancel_remaining_text().to_string(),
+                keep_label: keep,
+                keep_other,
+                confirm_label: t.activity_cancel_remaining_confirm(),
+                danger: true,
+                held: held.is_some(),
+                on_confirm: move |()| {
+                    asks_cancel.set(false);
+                    ask.call(ImportControl::Cancel);
+                },
+                on_cancel: move |()| asks_cancel.set(false),
+            }
+        }
         article {
             aria_label: "{card.from}",
             class: CARD,
-            onfocusin: move |_| has_focus.set(true),
-            onfocusout: move |_| has_focus.set(false),
+            onfocusin: move |_| kept.focused.set(Some(id.peek().clone())),
+            onfocusout: move |_| kept.focused.set(None),
             div {
                 class: "pt-[14px] {margins}",
                 // The row of the song has its own.
@@ -412,11 +491,19 @@ fn ImportCardView(
                                 }
                             }
                         }
-                        p { class: "{LINE} text-beet-text-secondary [overflow-wrap:anywhere]",
-                            if has_failed {
-                                IconAlertCircle { size: 14, class: "inline-block align-[-2px] mr-[6px] text-beet-crimson-text" }
+                        // It is as high as the longer of the two, so nothing moves when they change.
+                        div { class: "{LINE} grid text-beet-text-secondary [overflow-wrap:anywhere]",
+                            for (text, is_shown) in statuses.into_iter().flatten() {
+                                p {
+                                    class: "col-start-1 row-start-1 min-w-0",
+                                    class: if !is_shown { "invisible" },
+                                    aria_hidden: (!is_shown).then_some("true"),
+                                    if has_failed {
+                                        IconAlertCircle { size: 14, class: "inline-block align-[-2px] mr-[6px] text-beet-crimson-text" }
+                                    }
+                                    "{text}"
+                                }
                             }
-                            {words::status_text(t, &card, is_offline)}
                         }
                         if has_failed {
                             p { class: "{LINE} text-beet-text-primary", "{t.activity_import_stopped()}" }
@@ -431,7 +518,7 @@ fn ImportCardView(
                             is_circle,
                             wide,
                             busy: asked == Some(control),
-                            held: held.or((asked == Some(ImportControl::Cancel)).then(|| t.activity_cancel_remaining_confirm())),
+                            held: held.or((asked == Some(ImportControl::Cancel)).then(|| t.activity_being_cancelled())),
                             onclick: move |()| ask.call(control),
                         }
                     }
@@ -440,7 +527,7 @@ fn ImportCardView(
                         can_cancel: card.can_cancel(),
                         held,
                         busy: asked.is_some(),
-                        on_details: move |()| shows_details.set(true),
+                        on_details: shows_details,
                         on_cancel: move |()| asks_cancel.set(true),
                     }
                 }
@@ -489,8 +576,18 @@ fn ImportCardView(
                     tabindex: "-1",
                     onmounted: move |e| songs.set(Some(e.data())),
                     if let Some(song) = open.song.clone() {
-                        OpenSong { key: "{song.id}", batch: id, kind: open.kind, song, wide, held, handlers }
-                    } else {
+                        OpenSong {
+                            key: "{song.id}",
+                            batch: id,
+                            kind: open.kind,
+                            song,
+                            wide,
+                            held: song_held(open),
+                            on_details: move |details| kept.details.set(Some(details)),
+                            handlers,
+                        }
+                    }
+                    if open.song.is_none() || open.load_refused.is_some() {
                         Loading {
                             wide,
                             refusal: open.load_refused,
@@ -499,28 +596,6 @@ fn ImportCardView(
                         }
                     }
                 }
-            }
-            p { role: "status", class: "sr-only", "{said}" }
-        }
-        if shows_details() {
-            LiveDetails { details: import_details(t, &card), on_close: move |()| shows_details.set(false) }
-        }
-        if asks_cancel() && card.can_cancel() {
-            ConfirmModal {
-                title: t.activity_cancel_remaining_from(&card.from),
-                message: t.activity_cancel_remaining_text().to_string(),
-                keep_label: match card.status {
-                    Status::Paused => t.activity_keep_paused(),
-                    _ => t.activity_keep_importing(),
-                },
-                confirm_label: t.activity_cancel_remaining_confirm(),
-                danger: true,
-                held: held.is_some(),
-                on_confirm: move |()| {
-                    asks_cancel.set(false);
-                    ask.call(ImportControl::Cancel);
-                },
-                on_cancel: move |()| asks_cancel.set(false),
             }
         }
     }

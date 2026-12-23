@@ -6,8 +6,10 @@
         <item quantity="other">Album · %1$d Titel</item>
     </plurals>
     <string name="activity_another_running">Ein anderer Import läuft noch.</string>
+    <string name="activity_another_song_first">Ein anderer Titel dieses Imports ist noch in Arbeit.</string>
     <string name="activity_badge_attention">Aufmerksamkeit nötig</string>
     <string name="activity_batch_progress">%1$s: %2$s von %3$s</string>
+    <string name="activity_being_cancelled">Dieser Import wird gerade abgebrochen.</string>
     <string name="activity_cancel_remaining">Restlichen Import abbrechen…</string>
     <string name="activity_cancel_remaining_confirm">Restlichen Import abbrechen</string>
     <string name="activity_cancel_remaining_from">Restlichen Import aus %1$s abbrechen?</string>
@@ -37,6 +39,7 @@
     <string name="activity_label_to">Nach</string>
     <string name="activity_label_units">Titel und Alben</string>
     <string name="activity_last_update">Letzter Stand</string>
+    <string name="activity_last_update_progress">Letzter Stand: %1$s von %2$s</string>
     <string name="activity_library_imports">Mediathek-Importe</string>
     <string name="activity_loading_imports">Mediathek-Importe werden geladen…</string>
     <string name="activity_loading_items">Wird geladen…</string>
@@ -47,7 +50,8 @@
     <string name="activity_place_of">%1$s von %2$s</string>
     <string name="activity_previous_song">Voriger Titel</string>
     <string name="activity_progress_aria">Fortschritt des Mediathek-Imports</string>
-    <string name="activity_reason_files_gone">Die Dateien sind nicht mehr da</string>
+    <string name="activity_reason_files_changed">Die Dateien haben sich nach dem Scan geändert. Importiere den Ordner noch einmal, um die Änderungen zu übernehmen.</string>
+    <string name="activity_reason_files_gone">Die Dateien sind nicht mehr da.</string>
     <string name="activity_reason_folder_read_only">Der Mediathek-Ordner ist schreibgeschützt</string>
     <string name="activity_reason_importer_broken">Der Server kann gerade keine Musik importieren</string>
     <string name="activity_reason_lookup_down">Der Musikdienst ist vorübergehend nicht verfügbar</string>
@@ -63,6 +67,8 @@
     <string name="activity_show_all_imports">Alle %1$d Importe anzeigen</string>
     <string name="activity_show_fewer">Weniger anzeigen</string>
     <string name="activity_single_track">Einzeltitel</string>
+    <string name="activity_song_imported">%1$s wurde importiert.</string>
+    <string name="activity_song_off_the_list">%1$s ist nicht mehr auf der Liste.</string>
     <string name="activity_status_paused">Pausiert</string>
     <string name="activity_status_running">Läuft</string>
     <string name="android_app_metadata_loading">Titel-Metadaten werden noch geladen</string>

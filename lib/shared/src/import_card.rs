@@ -61,6 +61,8 @@ pub enum ImportReason {
     FolderReadOnly,
     DiskFull,
     FilesGone,
+    /// They are not what the scan found, so it has to look at them again.
+    FilesChanged,
     NoMusic,
     ImporterBroken,
     NotAdded,
@@ -76,6 +78,7 @@ impl ImportReason {
             Some(Code::ImportTargetUnwritable) => Self::FolderReadOnly,
             Some(Code::ImportDiskFull | Code::DownloadDiskFull) => Self::DiskFull,
             Some(Code::ImportFilesGone) => Self::FilesGone,
+            Some(Code::SourceFileChanged) => Self::FilesChanged,
             Some(Code::ImportNothingToImport) => Self::NoMusic,
             Some(Code::ImporterBroken) => Self::ImporterBroken,
             Some(Code::ImportNoMatch) | None if item.status != ItemStatus::Failed => {
@@ -90,6 +93,17 @@ impl ImportReason {
             _ => Self::NotAdded,
         }
     }
+
+    /// What such a refusal says about the song itself, whatever it waited for before.
+    pub fn of_refusal(refusal: ImportRefusal) -> Option<Self> {
+        match refusal {
+            ImportRefusal::FilesGone => Some(Self::FilesGone),
+            ImportRefusal::FilesChanged => Some(Self::FilesChanged),
+            ImportRefusal::NoAnswer | ImportRefusal::AnotherRunning | ImportRefusal::Said(_) => {
+                None
+            }
+        }
+    }
 }
 
 /// Why the server refused what was asked of an import.
@@ -98,14 +112,21 @@ pub enum ImportRefusal {
     NoAnswer,
     /// One import runs at a time.
     AnotherRunning,
+    /// The files of the song are not where the scan found them.
+    FilesGone,
+    /// They are not what the scan found.
+    FilesChanged,
     Said(TransferRefusal),
 }
 
 impl ImportRefusal {
     /// Reads the details a server sends with its refusal.
     pub fn of(details: &Value) -> Self {
-        match serde_json::from_value::<Failure>(details.clone()) {
-            Ok(failure) if failure.code == FailureCode::AlreadyRunning => Self::AnotherRunning,
+        let failure = serde_json::from_value::<Failure>(details.clone());
+        match failure.map(|failure| failure.code) {
+            Ok(FailureCode::AlreadyRunning) => Self::AnotherRunning,
+            Ok(FailureCode::ImportFilesGone) => Self::FilesGone,
+            Ok(FailureCode::SourceFileChanged) => Self::FilesChanged,
             _ => Self::Said(TransferRefusal::of(details)),
         }
     }
@@ -187,6 +208,23 @@ impl ImportSong {
                 .and_then(|cause| words(&cause.raw)),
         }
     }
+
+    /// The server found its files gone or changed, so no way to import it is left.
+    pub fn without_its_files(self, reason: ImportReason) -> Self {
+        Self {
+            reason,
+            offer: only_off_the_list(),
+            ready_at: None,
+            ..self
+        }
+    }
+}
+
+fn only_off_the_list() -> TransferOffer {
+    TransferOffer {
+        main: Some(TransferAction::RemoveFromList),
+        menu: vec![TransferAction::Details],
+    }
 }
 
 fn offer(item: &LibraryImportItem, mode: LibraryImportMode) -> TransferOffer {
@@ -194,7 +232,9 @@ fn offer(item: &LibraryImportItem, mode: LibraryImportMode) -> TransferOffer {
     let reason = ImportReason::of(item);
     let needs_user = (item.failure.as_ref()).is_some_and(|f| f.retry == RetryAdvice::NeedsUser);
     let (main, menu) = match (OpenKind::of(item.status), reason) {
-        (_, ImportReason::FilesGone | ImportReason::NoMusic) => (RemoveFromList, vec![Details]),
+        (_, ImportReason::FilesGone | ImportReason::FilesChanged | ImportReason::NoMusic) => {
+            return only_off_the_list();
+        }
         (Some(OpenKind::Failed), reason)
             if needs_user
                 || matches!(
@@ -243,9 +283,14 @@ pub struct OpenSongs {
     pub song: Option<ImportSong>,
     /// Its place among those of its kind, from 1.
     pub place: u64,
-    /// Whether the song after it is on its way.
-    pub is_turning: bool,
+    /// Whether the song after it is on its way, or the one before it.
+    pub turning: Option<bool>,
+    /// Why the songs that are missing could not be read.
     pub load_refused: Option<ImportRefusal>,
+    /// They could not be read again, so nothing may be done with the one that is shown.
+    pub is_stale: bool,
+    /// Another song of the import is on its way, and one goes at a time.
+    pub waits_for_another: bool,
 }
 
 impl OpenSongs {
@@ -307,22 +352,17 @@ pub struct ImportCard {
 }
 
 impl ImportCard {
-    /// `others` are the imports on the same list.
-    pub fn new(batch: &LibraryImportBatch, others: &[LibraryImportBatch]) -> Self {
+    pub fn new(batch: &LibraryImportBatch) -> Self {
         let is_same = batch.source_path == batch.target_path;
         let open = open_songs([batch]) > 0;
         let is_over = batch.status.is_terminal();
         let total = batch.total_units;
         let done = batch.completed_units.min(total);
-        let is_repeated =
-            |other: &LibraryImportBatch| other.id != batch.id && same_folder(other, batch);
         Self {
             id: batch.id.clone(),
-            from: folder_name(&batch.source_path, others),
+            from: last_folder(&batch.source_path).to_string(),
             to: (!is_same).then(|| last_folder(&batch.target_path).to_string()),
-            started: (others.iter())
-                .any(is_repeated)
-                .then(|| batch.created_at.clone()),
+            started: None,
             status: batch.status,
             progress: (total > 0).then_some((done, total)),
             bar: (open || !is_over).then(|| ImportBar {
@@ -350,11 +390,7 @@ impl ImportCard {
 
     /// Pause or resume, whichever it can do.
     pub fn control(&self) -> Option<ImportControl> {
-        match self.status {
-            Status::Queued | Status::Running => Some(ImportControl::Pause),
-            Status::Paused => Some(ImportControl::Resume),
-            Status::Completed | Status::Cancelled | Status::Failed => None,
-        }
+        control_of(self.status)
     }
 
     pub fn can_cancel(&self) -> bool {
@@ -364,6 +400,14 @@ impl ImportCard {
     /// Whether it is over and needs nothing.
     pub fn is_settled(&self) -> bool {
         self.status.is_terminal() && self.open.is_none()
+    }
+}
+
+pub fn control_of(status: Status) -> Option<ImportControl> {
+    match status {
+        Status::Queued | Status::Running => Some(ImportControl::Pause),
+        Status::Paused => Some(ImportControl::Resume),
+        Status::Completed | Status::Cancelled | Status::Failed => None,
     }
 }
 
@@ -395,21 +439,37 @@ fn last_folders(path: &str, count: usize) -> String {
     }
 }
 
-fn same_folder(a: &LibraryImportBatch, b: &LibraryImportBatch) -> bool {
-    folders(&a.source_path).eq(folders(&b.source_path))
+fn is_same_folder(a: &str, b: &str) -> bool {
+    folders(a).eq(folders(b))
+}
+
+/// Gives the imports that are shown together names of their own: with the folders above, and with
+/// the day of those that are of the same folder.
+pub fn tell_apart(cards: &mut [ImportCard]) {
+    let names: Vec<_> = (cards.iter())
+        .map(|card| {
+            let path = &card.details.from;
+            let is_repeated = (cards.iter())
+                .any(|other| other.id != card.id && is_same_folder(&other.details.from, path));
+            let started = is_repeated.then(|| card.details.started.clone());
+            (folder_name(path, cards), started)
+        })
+        .collect();
+    for (card, (from, started)) in cards.iter_mut().zip(names) {
+        (card.from, card.started) = (from, started);
+    }
 }
 
 /// The last folders of `path`, as many as it takes to tell it from those of the other imports.
-fn folder_name(path: &str, others: &[LibraryImportBatch]) -> String {
+fn folder_name(path: &str, cards: &[ImportCard]) -> String {
     let depth = folders(path).count();
     (1..=depth)
         .map(|count| last_folders(path, count))
         .find(|name| {
-            let is_other = |other: &LibraryImportBatch| {
-                !folders(&other.source_path).eq(folders(path))
-                    && last_folders(&other.source_path, folders(name).count()) == *name
+            let is_other = |other: &str| {
+                !is_same_folder(other, path) && last_folders(other, folders(name).count()) == *name
             };
-            !others.iter().any(is_other)
+            !cards.iter().any(|card| is_other(&card.details.from))
         })
         .unwrap_or_else(|| path.to_string())
 }
@@ -454,7 +514,7 @@ mod tests {
     }
 
     fn card(batch: &LibraryImportBatch) -> ImportCard {
-        ImportCard::new(batch, std::slice::from_ref(batch))
+        ImportCard::new(batch)
     }
 
     fn item(status: ItemStatus) -> LibraryImportItem {
@@ -702,8 +762,9 @@ mod tests {
     #[test]
     fn imports_are_told_apart_by_the_folders_above_and_by_their_day() {
         let named = |batches: &[LibraryImportBatch]| -> Vec<(String, Option<String>, bool)> {
-            (batches.iter())
-                .map(|batch| ImportCard::new(batch, batches))
+            let mut cards: Vec<_> = batches.iter().map(ImportCard::new).collect();
+            tell_apart(&mut cards);
+            (cards.into_iter())
                 .map(|card| (card.from, card.to, card.started.is_some()))
                 .collect()
         };
@@ -751,8 +812,10 @@ mod tests {
                 failed: 1,
                 song: None,
                 place: 1,
-                is_turning: false,
+                turning: None,
                 load_refused: None,
+                is_stale: false,
+                waits_for_another: false,
             }),
             ..card(&settled)
         };

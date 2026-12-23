@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use shared::import_card::{
-    ImportBar, ImportCard, ImportControl, ImportDetails, ImportReason, ImportRefusal, ImportSong,
-    OpenKind, OpenSongs, Sent,
+    tell_apart, ImportBar, ImportCard, ImportControl, ImportDetails, ImportReason, ImportRefusal,
+    ImportSong, OpenKind, OpenSongs, Sent,
 };
-use shared::import_list::{ImportsLoad, ImportsView};
+use shared::import_list::{ImportsLoad, ImportsView, Solved};
 use shared::library_import::{LibraryImportBatchStatus, LibraryImportMode};
 use soulbeet_i18n::Translator;
 
@@ -116,6 +116,9 @@ pub enum FfiImportRefusal {
     NoAnswer,
     /// One import runs at a time.
     AnotherRunning,
+    FilesGone,
+    /// They are not those of the scan any more.
+    FilesChanged,
     Said {
         reason: FfiTransferRefusal,
     },
@@ -126,6 +129,8 @@ impl From<ImportRefusal> for FfiImportRefusal {
         match v {
             ImportRefusal::NoAnswer => Self::NoAnswer,
             ImportRefusal::AnotherRunning => Self::AnotherRunning,
+            ImportRefusal::FilesGone => Self::FilesGone,
+            ImportRefusal::FilesChanged => Self::FilesChanged,
             ImportRefusal::Said(reason) => Self::Said {
                 reason: reason.into(),
             },
@@ -146,6 +151,8 @@ pub enum FfiImportReason {
     FolderReadOnly,
     DiskFull,
     FilesGone,
+    /// They are not those of the scan any more.
+    FilesChanged,
     NoMusic,
     ImporterBroken,
     NotAdded,
@@ -162,6 +169,7 @@ impl From<ImportReason> for FfiImportReason {
             ImportReason::FolderReadOnly => Self::FolderReadOnly,
             ImportReason::DiskFull => Self::DiskFull,
             ImportReason::FilesGone => Self::FilesGone,
+            ImportReason::FilesChanged => Self::FilesChanged,
             ImportReason::NoMusic => Self::NoMusic,
             ImportReason::ImporterBroken => Self::ImporterBroken,
             ImportReason::NotAdded => Self::NotAdded,
@@ -241,9 +249,14 @@ pub struct FfiOpenSongs {
     pub song: Option<FfiImportSong>,
     /// Its place among those of its kind, from 1.
     pub place: u64,
-    /// Whether the song after it is on its way.
-    pub is_turning: bool,
+    /// Whether the song after it is on its way, or the one before it.
+    pub turning: Option<bool>,
+    /// Why the songs that are missing could not be read.
     pub load_refused: Option<FfiImportRefusal>,
+    /// They could not be read again, so nothing may be done with the one that is shown.
+    pub is_stale: bool,
+    /// Another song of the import is on its way, and one goes at a time.
+    pub waits_for_another: bool,
 }
 
 impl FfiOpenSongs {
@@ -254,8 +267,10 @@ impl FfiOpenSongs {
             failed: open.failed,
             song: open.song.map(|song| FfiImportSong::at(song, now, t)),
             place: open.place,
-            is_turning: open.is_turning,
+            turning: open.turning,
             load_refused: open.load_refused.map(Into::into),
+            is_stale: open.is_stale,
+            waits_for_another: open.waits_for_another,
         }
     }
 }
@@ -323,8 +338,6 @@ pub struct FfiImportCard {
     pub control: Option<FfiImportControl>,
     /// Whether what is left can still be cancelled.
     pub can_cancel: bool,
-    /// Whether it is over and needs nothing.
-    pub is_settled: bool,
     /// What it was asked to do, until the server answers.
     pub asked: Option<FfiImportControl>,
     /// Nothing is looked up, so what it needs are tags.
@@ -340,7 +353,6 @@ impl FfiImportCard {
         Self {
             control: card.control().map(Into::into),
             can_cancel: card.can_cancel(),
-            is_settled: card.is_settled(),
             id: card.id,
             from: card.from,
             to: card.to,
@@ -361,31 +373,71 @@ impl FfiImportCard {
     }
 }
 
+/// A song its listener dealt with, which needs nothing more.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSolvedSong {
+    /// Another number for each of them.
+    pub nth: u32,
+    pub import_id: String,
+    pub song_id: String,
+    pub title: String,
+    /// Otherwise it only left the list.
+    pub is_imported: bool,
+}
+
+impl From<Solved> for FfiSolvedSong {
+    fn from(v: Solved) -> Self {
+        Self {
+            nth: v.nth,
+            import_id: v.batch,
+            song_id: v.item,
+            title: v.title,
+            is_imported: v.is_imported,
+        }
+    }
+}
+
 /// What a screen shows of the imports.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiLibraryImports {
-    /// Whether the imports are known. `cards` are none before that.
-    pub is_known: bool,
+    /// Whether the imports are on their way for the first time.
+    pub is_loading: bool,
+    /// Why they could not be read. With `cards`, those were known before.
+    pub refused: Option<FfiImportRefusal>,
+    /// Their listener waits for a new list.
+    pub is_refreshing: bool,
     /// What is shown is old, so nothing on it may be changed.
     pub is_held: bool,
     /// The connection is gone, so the server cannot be asked for anything.
     pub is_offline: bool,
-    /// Newest first.
+    /// What still goes on or needs its listener, newest first.
     pub cards: Vec<FfiImportCard>,
     /// How many songs of all imports need their listener.
     pub open_songs: u32,
+    /// The last one, also when the card of its import left with it.
+    pub solved: Option<FfiSolvedSong>,
 }
 
 impl FfiLibraryImports {
     fn at(view: ImportsView, now: u64, t: Translator) -> Self {
+        let mut cards = view.cards;
+        cards.retain(|card| !card.is_settled());
+        tell_apart(&mut cards);
+        let refused = match view.load {
+            ImportsLoad::Failed(refusal) => Some(refusal),
+            ImportsLoad::Loading | ImportsLoad::Known => view.refresh_refused,
+        };
         Self {
-            is_known: view.load == ImportsLoad::Known,
+            is_loading: view.load == ImportsLoad::Loading,
+            refused: refused.map(Into::into),
+            is_refreshing: view.is_refreshing,
             is_held: view.is_held,
             is_offline: view.is_offline,
-            cards: (view.cards.into_iter())
+            cards: (cards.into_iter())
                 .map(|card| FfiImportCard::at(card, now, t))
                 .collect(),
             open_songs: u32::try_from(view.open_songs).unwrap_or(u32::MAX),
+            solved: view.solved.map(Into::into),
         }
     }
 }
@@ -427,6 +479,11 @@ impl SoulbeetCoreHandle {
     /// Whether the imports are on the screen. Only then their songs are read.
     pub fn show_library_imports(&self, is_shown: bool) {
         self.core.library_imports().show(is_shown);
+    }
+
+    /// Asks the server for the imports again.
+    pub fn refresh_library_imports(&self) {
+        self.core.library_imports().refresh();
     }
 
     pub fn show_import_kind(&self, import_id: String, kind: FfiOpenKind) {
@@ -488,7 +545,9 @@ impl SoulbeetCoreHandle {
 mod tests {
     use super::*;
     use shared::download::{MatchCandidate, MatchChoices, MatchKind};
-    use shared::library_import::{LibraryImportItem, LibraryImportItemStatus};
+    use shared::library_import::{
+        LibraryImportBatch, LibraryImportItem, LibraryImportItemStatus, LibraryImportOrigin,
+    };
     use soulbeet_i18n::Locale;
 
     fn song(name: &str, is_album: bool) -> ImportSong {
@@ -536,6 +595,83 @@ mod tests {
         };
         assert!(difference(Locale::En).is_some());
         assert_ne!(difference(Locale::De), difference(Locale::En));
+    }
+
+    fn import(id: &str, source: &str, status: LibraryImportBatchStatus) -> ImportCard {
+        ImportCard::new(&LibraryImportBatch {
+            id: id.into(),
+            user_id: "u1".into(),
+            target_folder_id: "f1".into(),
+            target_path: "/music/library".into(),
+            source_path: source.into(),
+            mode: LibraryImportMode::TagAndOrganize,
+            status,
+            total_units: 12,
+            total_files: 12,
+            completed_units: 12,
+            imported_units: 12,
+            needs_decision_units: 0,
+            skipped_units: 0,
+            failed_units: 0,
+            already_indexed_files: 0,
+            origin: LibraryImportOrigin::Ui,
+            error: None,
+            created_at: "2026-12-22 10:00:00".into(),
+            updated_at: "2026-12-22 10:00:00".into(),
+            finished_at: None,
+        })
+    }
+
+    #[test]
+    fn an_import_is_told_apart_only_from_those_that_are_shown_with_it() {
+        use LibraryImportBatchStatus::{Completed, Paused, Running};
+        let shown = |cards: Vec<ImportCard>| -> Vec<(String, bool)> {
+            let view = ImportsView {
+                load: ImportsLoad::Known,
+                cards,
+                ..ImportsView::default()
+            };
+            (FfiLibraryImports::at(view, 0, Translator(Locale::En)).cards)
+                .into_iter()
+                .map(|card| (card.from, card.started.is_some()))
+                .collect()
+        };
+        let rips = import("one", "/music/2025/Rips", Running);
+        let done = [
+            import("two", "/music/2024/Rips", Completed),
+            import("three", "/music/2025/Rips", Completed),
+        ];
+        let mut all = vec![rips.clone()];
+        all.extend(done);
+        assert_eq!(shown(all), [("Rips".to_string(), false)]);
+        let older = import("two", "/music/2024/Rips", Paused);
+        assert_eq!(
+            shown(vec![rips, older]),
+            [
+                ("2025/Rips".to_string(), false),
+                ("2024/Rips".to_string(), false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_that_could_not_be_read_says_why_with_and_without_older_cards() {
+        let refused = |load, refresh_refused| {
+            let view = ImportsView {
+                load,
+                refresh_refused,
+                ..ImportsView::default()
+            };
+            let shown = FfiLibraryImports::at(view, 0, Translator(Locale::En));
+            (shown.is_loading, shown.refused)
+        };
+        let no_answer = Some(FfiImportRefusal::NoAnswer);
+        let failed = ImportsLoad::Failed(ImportRefusal::NoAnswer);
+        assert_eq!(refused(failed, None), (false, no_answer));
+        let old = Some(ImportRefusal::NoAnswer);
+        assert_eq!(refused(ImportsLoad::Known, old), (false, no_answer));
+        assert_eq!(refused(ImportsLoad::Loading, None), (true, None));
+        assert_eq!(refused(ImportsLoad::Known, None), (false, None));
     }
 
     #[test]

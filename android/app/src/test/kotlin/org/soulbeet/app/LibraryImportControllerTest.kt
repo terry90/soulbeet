@@ -69,6 +69,7 @@ class LibraryImportControllerTest {
             coreProvider = { core },
             text = { reasons.getValue(it) },
             onRefused = { told += it },
+            onSolved = { told += "${it.title} ${if (it.isImported) "imported" else "removed"}" },
             ioDispatcher = StandardTestDispatcher(scope.testScheduler),
         )
     }
@@ -105,11 +106,11 @@ class LibraryImportControllerTest {
             it.withLibraryImports(libraryImports(importCard(open = openSongs(FfiOpenKind.NEEDS_MATCH, song, 2))), 1)
         }
         shows(album)
-        h.controller.findMatches(album)
+        h.controller.findMatches(card, album)
         h.controller.editMatches(album) { it.copy(picked = edition("r2").key) }
         shows(importSong("Low Water"))
         shows(album)
-        h.controller.findMatches(album)
+        h.controller.findMatches(card, album)
         assertEquals(edition("r2").key, draft().picked)
 
         h.answers += suspend { FfiImportRefusal.Said(FfiTransferRefusal.FILES_GONE) }
@@ -136,9 +137,9 @@ class LibraryImportControllerTest {
         val h = Harness(this)
         val before = importSong("Night Garden", choices = matches(edition("r1"), edition("r2")))
         val after = importSong("Night Garden", choices = matches(edition("r1")))
-        h.controller.findMatches(before)
+        h.controller.findMatches(card, before)
         h.controller.editMatches(before) { it.copy(picked = edition("r2").key) }
-        h.controller.findMatches(after)
+        h.controller.findMatches(card, after)
         val imports = h.state.value.libraryImports
         assertNull(imports.drafts.getValue("Night Garden").picked)
         assertEquals("choose another", imports.refusal(after))
@@ -155,6 +156,45 @@ class LibraryImportControllerTest {
 
         h.state.update { it.withLibraryImports(libraryImports(importCard(from = "Vinyl")), 1) }
         assertEquals(emptyMap<String, Any>(), h.state.value.libraryImports.refusals)
+    }
+
+    @Test
+    fun aRefusalWaitsForItsListenerToComeBackToTheSong() = runTest {
+        val h = Harness(this)
+        h.answers += suspend { FfiImportRefusal.NoAnswer }
+        h.controller.import(card, song, FfiImportChoice.Auto)
+        val other = importCard(open = openSongs(FfiOpenKind.FAILED, failedSong("Greenhouse Radio"), failed = 2, place = 2))
+        h.controller.update(libraryImports(other), 1)
+        advanceUntilIdle()
+        h.controller.update(libraryImports(other), 2)
+        h.controller.update(libraryImports(card), 3)
+        assertEquals("offline", h.state.value.libraryImports.refusal(song))
+        // Nothing of a song is left once it needs nothing more.
+        h.controller.findMatches(card, song)
+        h.controller.update(libraryImports(card, solved = solvedSong("Low Water")), 4)
+        assertNull(h.state.value.libraryImports.refusal(song))
+        assertEquals(emptySet<String>(), h.state.value.libraryImports.drafts.keys)
+    }
+
+    @Test
+    fun theSheetTellsWhatBecameOfTheLastSongWhenNoCardIsLeftToSayIt() = runTest {
+        val h = Harness(this)
+        val rips = importCard(from = "Rips")
+        h.controller.update(libraryImports(card, rips), 1)
+        h.controller.update(libraryImports(rips, solved = solvedSong("Low Water", nth = 1)), 2)
+        assertEquals("a card is left", emptyList<String>(), h.told)
+        h.controller.update(libraryImports(solved = solvedSong("Low Water", nth = 1)), 3)
+        assertEquals("the import went on its own", emptyList<String>(), h.told)
+
+        h.controller.update(libraryImports(card, solved = solvedSong("Low Water", nth = 1)), 4)
+        h.controller.update(libraryImports(solved = solvedSong("Tape Noise", nth = 2)), 5)
+        h.controller.update(libraryImports(solved = solvedSong("Tape Noise", nth = 2)), 6)
+        assertEquals(listOf("Tape Noise imported"), h.told)
+
+        h.controller.update(libraryImports(card, solved = solvedSong("Tape Noise", nth = 2)), 7)
+        h.state.update { it.copy(showTransfersSheet = false) }
+        h.controller.update(libraryImports(solved = solvedSong("Low Water", nth = 3)), 8)
+        assertEquals("nobody looks at it", 1, h.told.size)
     }
 
     @Test
@@ -184,12 +224,12 @@ class LibraryImportControllerTest {
     }
 
     @Test
-    fun aFinishedImportStaysOnlyWhileASongOfItNeedsItsListener() {
-        val done = importCard(FfiImportStatus.COMPLETED, from = "Vinyl")
-        val failed = importCard(FfiImportStatus.FAILED, from = "Tapes")
-        val open = importCard(FfiImportStatus.COMPLETED, card.open)
-        val paused = importCard(FfiImportStatus.PAUSED, from = "Rips")
-        val state = AppUiState().withLibraryImports(libraryImports(done, open, failed, paused), 0)
-        assertEquals(listOf("Incoming", "Rips"), state.libraryImports.cards.map { it.from })
+    fun whatItsListenerChoseGoesWithTheLastSongThatNeedsThem() = runTest {
+        val h = Harness(this)
+        h.controller.findMatches(card, song)
+        h.controller.update(libraryImports(card), 1)
+        assertEquals(setOf("Low Water"), h.state.value.libraryImports.drafts.keys)
+        h.controller.update(libraryImports(importCard()), 2)
+        assertEquals(emptySet<String>(), h.state.value.libraryImports.drafts.keys)
     }
 }

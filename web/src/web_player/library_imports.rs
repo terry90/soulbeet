@@ -7,10 +7,12 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use shared::download::ImportChoice;
 use shared::import_card::{ImportControl, ImportRefusal, OpenKind};
-use shared::import_list::{ImportAnswer, ImportCall, ImportList, ImportRequest, ImportsView};
-use shared::library_import::LibraryImportBatch;
+use shared::import_list::{
+    ImportAnswer, ImportCall, ImportList, ImportRequest, ImportsView, MOST_AT_ONCE,
+};
 #[cfg(feature = "web")]
 use shared::library_import::LibraryImportEvent;
+use shared::library_import::{LibraryImportBatch, LibraryImportItemStatus};
 use ui::{
     friendly_error, import_refusal_text, library_import_refusal, Auth, ImportHandlers, Translator,
 };
@@ -22,15 +24,23 @@ pub struct LibraryImportList {
     auth: Auth,
     list: Signal<ImportList>,
     view: Signal<ImportsView>,
+    // Whoever shows only these is not drawn again with every file.
+    open_songs: Memo<usize>,
+    unfinished: Memo<usize>,
+    is_offline: Memo<bool>,
     /// Tells the timer of an earlier change that it is not needed any more.
     turn: Signal<u64>,
 }
 
 pub fn use_library_import_list(auth: Auth) -> LibraryImportList {
+    let view = use_signal(ImportsView::default);
     LibraryImportList {
         auth,
         list: use_signal(ImportList::default),
-        view: use_signal(ImportsView::default),
+        view,
+        open_songs: use_memo(move || view.read().open_songs as usize),
+        unfinished: use_memo(move || view.read().unfinished()),
+        is_offline: use_memo(move || view.read().is_offline),
         turn: use_signal(|| 0),
     }
 }
@@ -42,7 +52,17 @@ impl LibraryImportList {
 
     /// How many songs of all imports need their listener.
     pub fn open_songs(self) -> usize {
-        self.view.read().open_songs as usize
+        (self.open_songs)()
+    }
+
+    /// How many imports are not over.
+    pub fn unfinished(self) -> usize {
+        (self.unfinished)()
+    }
+
+    /// Whether the server cannot be asked for anything.
+    pub fn is_offline(self) -> bool {
+        (self.is_offline)()
     }
 
     /// The import the server works on now.
@@ -110,7 +130,7 @@ impl LibraryImportList {
     fn change<T>(mut self, change: impl FnOnce(&mut ImportList) -> T) -> T {
         let (result, requests) = self.list.with_mut(|list| {
             let result = change(list);
-            (result, list.requests())
+            (result, list.requests(now_ms()))
         });
         for request in requests {
             // The page that asked can go before the answer comes.
@@ -134,7 +154,7 @@ impl LibraryImportList {
             spawn_forever(async move {
                 ui::sleep_ms(u32::try_from(left).unwrap_or(u32::MAX)).await;
                 if self.turn.try_peek().is_ok_and(|now| *now == turn) {
-                    self.settle();
+                    self.change(|_| ());
                 }
             });
         }
@@ -165,12 +185,13 @@ impl LibraryImportList {
                 offset,
                 limit,
             } => {
-                let page = api::get_library_import_batch(
-                    batch,
-                    Some(kind.status()),
-                    Some(limit),
-                    Some(offset),
-                );
+                let status = Some(kind.status());
+                let page = api::get_library_import_batch(batch, status, Some(limit), Some(offset));
+                auth.call(page).await.map(detail)
+            }
+            ImportCall::Working { batch } => {
+                let status = Some(LibraryImportItemStatus::Importing);
+                let page = api::get_library_import_batch(batch, status, Some(MOST_AT_ONCE), None);
                 auth.call(page).await.map(detail)
             }
             ImportCall::Control { batch, control } => match control {
@@ -244,4 +265,51 @@ fn now_ms() -> u64 {
     #[cfg(not(feature = "web"))]
     let now = 0;
     now
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::import_list::ImportsLoad;
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        static DRAWN: Cell<u32> = const { Cell::new(0) };
+        static LIST: RefCell<Option<LibraryImportList>> = const { RefCell::new(None) };
+    }
+
+    #[component]
+    fn Badge() -> Element {
+        let list = use_context::<LibraryImportList>();
+        DRAWN.set(DRAWN.get() + 1);
+        rsx! { "{list.open_songs()} {list.unfinished()} {list.is_offline()}" }
+    }
+
+    #[component]
+    fn Page() -> Element {
+        let state = use_signal(|| None);
+        let auth = use_hook(|| Auth::new(state));
+        let list = use_library_import_list(auth);
+        LIST.set(Some(use_context_provider(|| list)));
+        rsx! { Badge {} }
+    }
+
+    #[test]
+    fn what_only_counts_the_imports_is_not_drawn_with_every_file() {
+        let mut dom = VirtualDom::new(Page);
+        dom.rebuild_in_place();
+        let mut view = LIST.take().expect("a page").view;
+        let mut change = |change: &mut dyn FnMut(&mut ImportsView)| {
+            DRAWN.set(0);
+            dom.in_scope(ScopeId::APP, || view.with_mut(|view| change(view)));
+            dom.process_events();
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            DRAWN.get()
+        };
+        assert_eq!(change(&mut |view| view.load = ImportsLoad::Known), 0);
+        assert_eq!(change(&mut |view| view.is_refreshing = true), 0);
+        assert!(change(&mut |view| view.open_songs = 3) > 0);
+        assert!(change(&mut |view| view.is_offline = true) > 0);
+    }
 }

@@ -13,7 +13,6 @@ use shared::download::{
     ArchivalUpgradeJob, ArchivalUpgradeStatus, ImportChoice, MatchChoices,
     TriggerArchivalUpgradeRequest,
 };
-use shared::import_list::ImportsView;
 use shared::playlist_import::ImportJobSummary;
 use shared::transfers::{attention_count, is_active, transfer_cards, TransferProblem};
 use soulbeet_i18n::{use_i18n, Translator};
@@ -98,7 +97,11 @@ fn transfers_tab_badge(
     ])
 }
 
-fn imports_tab_badge(library: &ImportsView, jobs: &[ImportJobSummary]) -> Option<TabBadge> {
+fn imports_tab_badge(
+    open_songs: usize,
+    unfinished: usize,
+    jobs: &[ImportJobSummary],
+) -> Option<TabBadge> {
     let playlist_attention = jobs
         .iter()
         .filter(|job| {
@@ -108,22 +111,16 @@ fn imports_tab_badge(library: &ImportsView, jobs: &[ImportJobSummary]) -> Option
             )
         })
         .count();
-    let active_imports = (library.cards.iter())
-        .filter(|card| !card.status.is_terminal())
-        .count();
     let active_jobs = jobs
         .iter()
         .filter(|job| is_active_import_state(&job.state))
         .count();
     TabBadge::first([
         (
-            playlist_attention.saturating_add(library.open_songs as usize),
+            playlist_attention.saturating_add(open_songs),
             TabBadgeTone::Attention,
         ),
-        (
-            active_imports.saturating_add(active_jobs),
-            TabBadgeTone::Active,
-        ),
+        (unfinished.saturating_add(active_jobs), TabBadgeTone::Active),
     ])
 }
 
@@ -664,7 +661,8 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         transfers_processing,
         active_acquires,
     );
-    let imports_badge = imports_tab_badge(&imports.view().read(), &import_job_list);
+    let imports_badge =
+        imports_tab_badge(imports.open_songs(), imports.unfinished(), &import_job_list);
     let upgrades_badge = upgrades_tab_badge(&upgrades);
 
     let current_tab = active_tab();
@@ -747,7 +745,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 RefreshIcon {
                                     name: t.activity_refresh_playlist_imports(),
                                     busy: refreshing_imports,
-                                    held: (imports.view().read().is_held).then(|| t.downloads_reconnecting()),
+                                    held: imports.is_offline().then(|| t.downloads_reconnecting()),
                                     onclick: move |()| load_import_jobs.restart(),
                                 }
                             }
@@ -1323,66 +1321,20 @@ mod tests {
 
     #[test]
     fn imports_badge_combines_library_and_playlist_attention_and_active() {
-        use shared::import_card::ImportCard;
-        use shared::library_import::{
-            LibraryImportBatch, LibraryImportBatchStatus as Status, LibraryImportMode,
-            LibraryImportOrigin,
-        };
+        assert_eq!(imports_tab_badge(0, 0, &[]), None);
 
-        let view = |imports: &[(Status, u64, u64)]| {
-            let batches: Vec<_> = (imports.iter())
-                .map(|(status, needs_match, failed)| LibraryImportBatch {
-                    id: "b1".into(),
-                    user_id: "u1".into(),
-                    target_folder_id: "f1".into(),
-                    target_path: "/music/u1".into(),
-                    source_path: "/music/u1".into(),
-                    mode: LibraryImportMode::TagAndOrganize,
-                    status: *status,
-                    total_units: 10,
-                    total_files: 10,
-                    completed_units: 5,
-                    imported_units: 5,
-                    needs_decision_units: *needs_match,
-                    skipped_units: 0,
-                    failed_units: *failed,
-                    already_indexed_files: 0,
-                    origin: LibraryImportOrigin::Ui,
-                    error: None,
-                    created_at: "2026-01-01 00:00:00".into(),
-                    updated_at: "2026-01-01 00:00:00".into(),
-                    finished_at: None,
-                })
-                .collect();
-            ImportsView {
-                cards: batches
-                    .iter()
-                    .map(|batch| ImportCard::new(batch, &[]))
-                    .collect(),
-                open_songs: shared::import_card::open_songs(&batches),
-                ..ImportsView::default()
-            }
-        };
-        assert_eq!(imports_tab_badge(&view(&[]), &[]), None);
-
-        let active = view(&[
-            (Status::Running, 0, 0),
-            (Status::Paused, 0, 0),
-            (Status::Completed, 0, 0),
-        ]);
         let active_jobs = vec![
             sample_import_job("j1", "downloading"),
             sample_import_job("j2", "done"),
         ];
         assert_eq!(
-            imports_tab_badge(&active, &active_jobs),
+            imports_tab_badge(0, 2, &active_jobs),
             Some(TabBadge {
                 count: 3,
                 tone: TabBadgeTone::Active,
             })
         );
 
-        let attention = view(&[(Status::Running, 2, 1), (Status::Completed, 0, 3)]);
         let attention_jobs = vec![
             sample_import_job("j1", "needs_source_choice"),
             sample_import_job("j2", "needs_decision"),
@@ -1390,7 +1342,7 @@ mod tests {
             sample_import_job("j4", "searching"),
         ];
         assert_eq!(
-            imports_tab_badge(&attention, &attention_jobs),
+            imports_tab_badge(6, 1, &attention_jobs),
             Some(TabBadge {
                 count: 9,
                 tone: TabBadgeTone::Attention,

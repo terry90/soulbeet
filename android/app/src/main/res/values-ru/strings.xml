@@ -8,8 +8,10 @@
         <item quantity="other">Альбом · %1$d треков</item>
     </plurals>
     <string name="activity_another_running">Другой импорт еще выполняется.</string>
+    <string name="activity_another_song_first">Другая песня этого импорта еще обрабатывается.</string>
     <string name="activity_badge_attention">Требует внимания</string>
     <string name="activity_batch_progress">%1$s: %2$s из %3$s</string>
+    <string name="activity_being_cancelled">Этот импорт отменяется.</string>
     <string name="activity_cancel_remaining">Отменить оставшийся импорт…</string>
     <string name="activity_cancel_remaining_confirm">Отменить оставшийся импорт</string>
     <string name="activity_cancel_remaining_from">Отменить оставшийся импорт из %1$s?</string>
@@ -45,6 +47,7 @@
     <string name="activity_label_to">Куда</string>
     <string name="activity_label_units">Треки и альбомы</string>
     <string name="activity_last_update">Ранее</string>
+    <string name="activity_last_update_progress">Ранее: %1$s из %2$s</string>
     <string name="activity_library_imports">Импорт медиатеки</string>
     <string name="activity_loading_imports">Загрузка импорта медиатеки…</string>
     <string name="activity_loading_items">Загрузка…</string>
@@ -55,7 +58,8 @@
     <string name="activity_place_of">%1$s из %2$s</string>
     <string name="activity_previous_song">Предыдущий трек</string>
     <string name="activity_progress_aria">Прогресс импорта медиатеки</string>
-    <string name="activity_reason_files_gone">Файлов больше нет</string>
+    <string name="activity_reason_files_changed">Файлы изменились после сканирования. Импортируйте папку еще раз, чтобы учесть изменения.</string>
+    <string name="activity_reason_files_gone">Файлов больше нет.</string>
     <string name="activity_reason_folder_read_only">Папка медиатеки недоступна для записи</string>
     <string name="activity_reason_importer_broken">Сервер сейчас не может импортировать музыку</string>
     <string name="activity_reason_lookup_down">Музыкальный сервис временно недоступен</string>
@@ -71,6 +75,8 @@
     <string name="activity_show_all_imports">Показать все импорты (%1$d)</string>
     <string name="activity_show_fewer">Показать меньше</string>
     <string name="activity_single_track">Отдельный трек</string>
+    <string name="activity_song_imported">Импортировано: %1$s.</string>
+    <string name="activity_song_off_the_list">Больше нет в списке: %1$s.</string>
     <string name="activity_status_paused">На паузе</string>
     <string name="activity_status_running">Выполняется</string>
     <string name="android_app_metadata_loading">Метаданные трека ещё загружаются</string>

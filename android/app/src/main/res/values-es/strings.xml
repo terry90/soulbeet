@@ -6,8 +6,10 @@
         <item quantity="other">Álbum · %1$d canciones</item>
     </plurals>
     <string name="activity_another_running">Otra importación sigue en curso.</string>
+    <string name="activity_another_song_first">Otra canción de esta importación sigue en curso.</string>
     <string name="activity_badge_attention">Requiere atención</string>
     <string name="activity_batch_progress">%1$s: %2$s de %3$s</string>
+    <string name="activity_being_cancelled">Esta importación se está cancelando.</string>
     <string name="activity_cancel_remaining">Cancelar el resto de la importación…</string>
     <string name="activity_cancel_remaining_confirm">Cancelar el resto</string>
     <string name="activity_cancel_remaining_from">¿Cancelar el resto de la importación de %1$s?</string>
@@ -37,6 +39,7 @@
     <string name="activity_label_to">Hacia</string>
     <string name="activity_label_units">Canciones y álbumes</string>
     <string name="activity_last_update">Último estado</string>
+    <string name="activity_last_update_progress">Último estado: %1$s de %2$s</string>
     <string name="activity_library_imports">Importaciones de biblioteca</string>
     <string name="activity_loading_imports">Cargando importaciones de biblioteca…</string>
     <string name="activity_loading_items">Cargando…</string>
@@ -47,7 +50,8 @@
     <string name="activity_place_of">%1$s de %2$s</string>
     <string name="activity_previous_song">Canción anterior</string>
     <string name="activity_progress_aria">Progreso de importación</string>
-    <string name="activity_reason_files_gone">Los archivos ya no están</string>
+    <string name="activity_reason_files_changed">Los archivos cambiaron después del análisis. Importa la carpeta otra vez para recoger los cambios.</string>
+    <string name="activity_reason_files_gone">Los archivos ya no están.</string>
     <string name="activity_reason_folder_read_only">No se puede escribir en la carpeta de la biblioteca</string>
     <string name="activity_reason_importer_broken">El servidor no puede importar música ahora</string>
     <string name="activity_reason_lookup_down">El servicio de música no está disponible por ahora</string>
@@ -63,6 +67,8 @@
     <string name="activity_show_all_imports">Mostrar las %1$d importaciones</string>
     <string name="activity_show_fewer">Mostrar menos</string>
     <string name="activity_single_track">Canción suelta</string>
+    <string name="activity_song_imported">Se importó %1$s.</string>
+    <string name="activity_song_off_the_list">%1$s ya no está en la lista.</string>
     <string name="activity_status_paused">En pausa</string>
     <string name="activity_status_running">En curso</string>
     <string name="android_app_metadata_loading">Los metadatos de la canción aún cargan</string>

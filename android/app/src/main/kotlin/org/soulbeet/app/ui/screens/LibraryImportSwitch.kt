@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -276,7 +275,7 @@ private fun Side(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .height(20.dp)
+                        .heightIn(min = 20.dp)
                         .widthIn(min = 20.dp)
                         .background(colors.goldSurface, SoulbeetShapes.full)
                         .border(1.dp, colors.gold.copy(alpha = 0.35f), SoulbeetShapes.full)
@@ -320,9 +319,9 @@ private val ChevronAir = 7.33.dp
 private fun Arrow(open: FfiOpenSongs, forward: Boolean, isLast: Boolean, end: Dp, onClick: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val name = stringResource(if (forward) R.string.activity_next_song else R.string.activity_previous_song)
-    val waits = forward && open.isTurning
+    val waits = open.turning == forward
     // The arrow that waits for its song keeps the focus.
-    val isOff = isLast || open.isTurning
+    val isOff = isLast || open.turning != null
     Box(
         contentAlignment = Alignment.CenterEnd,
         modifier = Modifier
