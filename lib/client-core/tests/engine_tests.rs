@@ -43,6 +43,8 @@ use tokio::sync::{Mutex, Notify};
 mod car_moods;
 #[path = "engine/discovery_play.rs"]
 mod discovery_play;
+#[path = "engine/newest_rating.rs"]
+mod newest_rating;
 
 #[derive(Default)]
 struct StubState {
