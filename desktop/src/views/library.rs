@@ -1041,7 +1041,7 @@ pub fn LibraryView() -> Element {
                 }
                 LibraryTab::Albums => rsx! {
                     if let Some(album_id) = selected_album.clone() {
-                        div { class: "space-y-5",
+                        div { class: "space-y-[24px]",
                             button {
                                 r#type: "button",
                                 class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors",

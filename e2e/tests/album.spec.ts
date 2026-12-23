@@ -38,8 +38,15 @@ const silence = (() => {
   return pcm;
 })();
 
-/** Opens the album with `songs` and writes down every call for music and artwork. */
-async function openAlbum(context: BrowserContext, page: Page, songs: Song[], about = album): Promise<string[]> {
+/** A song that waits in Discovery and leaves in two days: a new account keeps them for seven. */
+const waiting = (id: string, title: string) => ({
+  id: `disc-${id}`, song_id: id, title, artist: 'Hollow Pines', album: album.name, path: `Discovery/Balanced/${id}.wav`,
+  folder_id: 'f', profile: 'Balanced', rating: null, status: 'Pending',
+  created_at: new Date(Date.now() - 5.5 * 86_400_000).toISOString(),
+});
+
+/** Answers for the library with one album of `songs`. Every call for music and artwork is written down. */
+async function answerLibrary(page: Page, songs: Song[], about = album): Promise<string[]> {
   const calls: string[] = [];
   await page.addInitScript(() => {
     Object.assign(window, { seeks: 0 });
@@ -97,6 +104,11 @@ async function openAlbum(context: BrowserContext, page: Page, songs: Song[], abo
     };
     return route.fulfill(ok(answers[method] ?? {}));
   });
+  return calls;
+}
+
+async function openAlbum(context: BrowserContext, page: Page, songs: Song[], about = album): Promise<string[]> {
+  const calls = await answerLibrary(page, songs, about);
   await freshSession(context, page, 'album');
   await page.goto(`/album/${about.id}`);
   await expect(rows(page)).toHaveCount(songs.length, { timeout: 30_000 });
@@ -107,6 +119,23 @@ const rows = (page: Page) => page.getByRole('main').getByRole('list', { name: 'A
 const bar = (page: Page) => page.getByRole('contentinfo', { name: 'Audio player' });
 const drawer = (page: Page) => page.getByLabel('Studio contextual drawer');
 const box = async (what: Locator) => (await what.boundingBox())!;
+const staged = (id: string, title: string) => song(id, title, { path: `Discovery/Balanced/${id}.wav` });
+/** Where every row, its number, its title and its dots stand below the title of the album, and how high they are. */
+const boxesOfRows = (page: Page) => rows(page).evaluateAll((all) => all.map((row) => {
+  const top = row.closest('main')!.querySelector('h1')!.getBoundingClientRect().top;
+  const place = (what: Element) => {
+    const at = what.getBoundingClientRect();
+    return [at.x, at.y - top, at.width, at.height].map((side) => Math.round(side * 10) / 10).join(' ');
+  };
+  const parts = {
+    row, play: row.querySelector('button')!, title: row.querySelector('.line-clamp-2')!,
+    more: row.querySelector('[aria-haspopup=menu]')!,
+  };
+  return Object.entries(parts).map(([name, what]) => `${name} ${place(what)}`);
+}));
+/** What a press on this point would reach. */
+const reached = (page: Page, x: number, y: number) =>
+  page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('button')?.getAttribute('aria-label') ?? '', { x, y });
 // The bar of a phone is in the page too, unseen.
 const inBar = (page: Page, title: string) => bar(page).getByText(title).filter({ visible: true }).first();
 
@@ -209,8 +238,16 @@ test('the whole album joins the queue in its order with one notice', async ({ co
 
 test('a Discovery song on an album is dropped or kept, never removed from the library', async ({ context, page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  const staged = (id: string, title: string) => song(id, title, { path: `Discovery/Balanced/${id}.wav` });
   await openAlbum(context, page, [coldFrame, staged('moth', 'Moth Lantern'), staged('wisteria', 'Wisteria')]);
+  const drops: unknown[] = [];
+  await page.route('**/api/curation/drop', (route) => {
+    drops.push(route.request().postDataJSON().req.song_id);
+    return route.fulfill({
+      json: { song_id: 'moth', action: 'dropped', promoted_discovery: false, deleted_from_disk: true, archival_upgrade_queued: false, message: '' },
+    });
+  });
+  await rows(page).nth(0).getByRole('button', { name: /^Play track 1/ }).click();
+  await expect(inBar(page, 'Cold Frame')).toBeVisible();
   const row = (title: string) => rows(page).filter({ hasText: title });
   const lengths = await rows(page).evaluateAll((all) => all.map((one) =>
     Array.from(one.querySelectorAll('div')).findLast((cell) => cell.textContent === '01:00')!.getBoundingClientRect().right));
@@ -227,8 +264,150 @@ test('a Discovery song on an album is dropped or kept, never removed from the li
   await page.mouse.click(drop.x + 16, drop.y + 16);
   await expect(row('Moth Lantern')).toHaveCount(0);
   await page.mouse.click(drop.x + 16, drop.y + 16);
-  await expect(row('Wisteria')).toHaveCount(1);
-  await expect(page.getByRole('button', { name: 'Undo' })).toHaveCount(1);
+  // Longer than the lock after a decision and than Undo, so that a wrong press would show.
+  await expect.poll(() => drops, { timeout: 15_000 }).toEqual(['moth']);
+  await page.waitForTimeout(1_000);
+  await expect(row('Wisteria').getByRole('button', { name: 'Drop', exact: true })).toBeVisible();
+  await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'true');
+  expect(drops).toEqual(['moth']);
+});
+
+test.describe('with a finger on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  const own = Array.from({ length: 12 }, (_, at) => song(`own-${at}`, `Greenhouse Radio ${at + 1}`));
+
+  // After the last song the page gets shorter, so the song before it comes under the finger.
+  for (const [place, songs] of [
+    ['after', [coldFrame, staged('wisteria', 'Wisteria'), ...own]],
+    ['before', [coldFrame, ...own, staged('wisteria', 'Wisteria')]],
+  ] as const) {
+    test(`a second tap on Drop does not reach the song ${place} it`, async ({ context, page }) => {
+      const calls = await openAlbum(context, page, [...songs]);
+      await rows(page).nth(0).getByRole('button', { name: /^Play track 1/ }).tap();
+      await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'true');
+      const dropButton = rows(page).filter({ hasText: 'Wisteria' }).getByRole('button', { name: 'Drop', exact: true });
+      await dropButton.evaluate((one, end) => one.scrollIntoView({ block: end ? 'end' : 'center' }), place === 'before');
+      if (place === 'before') await page.evaluate(() => {
+        for (const one of Array.from(document.querySelectorAll('*'))) if (one.scrollHeight > one.clientHeight) one.scrollTop = one.scrollHeight;
+      });
+      const drop = await box(dropButton);
+      const [x, y] = [drop.x + 20, drop.y + 20];
+      expect(await reached(page, x, y)).toBe('Drop');
+      const streams = () => calls.filter((call) => /^stream own/.test(call));
+      const before = streams();
+
+      await page.touchscreen.tap(x, y);
+      await expect(rows(page).filter({ hasText: 'Wisteria' })).toHaveCount(0);
+      expect(await reached(page, x, y)).toMatch(/^Play track \d+, Greenhouse Radio/);
+      await page.touchscreen.tap(x, y);
+      await page.waitForTimeout(1_200);
+      await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'true');
+      await expect(inBar(page, 'Cold Frame')).toBeVisible();
+      // The song that comes next may be read ahead, once.
+      expect(streams().filter((call) => !before.includes(call)).length).toBeLessThanOrEqual(1);
+
+      await page.touchscreen.tap(x, y);
+      await expect(inBar(page, 'Greenhouse Radio')).toBeVisible();
+    });
+  }
+});
+
+for (const width of [1280, 390, 320]) {
+  test(`at ${width} px nothing moves when it is known late which songs wait`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    await page.route('**/api/discovery/pending', async (route) => {
+      await held;
+      await route.fulfill({ json: [waiting('moth', 'Moth Lantern')] });
+    });
+    await openAlbum(context, page, [
+      coldFrame, song('radio', 'Letters from the Greenhouse Radio'), song('moth', 'Moth Lantern', { userRating: 3 }), song('wisteria', 'Wisteria'),
+    ]);
+    const early = await boxesOfRows(page);
+    await expect(rows(page).getByRole('button', { name: /favorite|^Drop$|^Keep$/i })).toHaveCount(0);
+    await rows(page).nth(1).getByRole('button', { name: /^Play track 2/ }).click();
+    await expect(rows(page).nth(1)).toHaveAttribute('aria-current', 'true');
+    // Nothing is said to be in the library before it is known.
+    await rows(page).nth(3).getByRole('button', { name: /^More actions for/ }).click();
+    await expect(page.getByRole('menuitem', { name: 'Add to Queue' })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: /Library|Share/i })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    const more = await box(rows(page).nth(2).getByRole('button', { name: /^More actions for/ }));
+    const under = await page.evaluate(({ x, y }) => Array.from({ length: 11 }, (_, at) =>
+      document.elementFromPoint(x - at * 8 - 4, y)?.closest('button')?.getAttribute('aria-label') ?? ''),
+    { x: more.x, y: more.y + more.height / 2 });
+    expect(under.filter(Boolean), 'the place of the choices is empty').toEqual([]);
+
+    answer();
+    await expect(rows(page).nth(2).getByRole('button', { name: 'Drop', exact: true })).toBeVisible();
+    await expect(rows(page).getByRole('button', { name: /^Favorite (?!& )/i })).toHaveCount(3);
+    expect(await boxesOfRows(page)).toEqual(early);
+  });
+}
+
+test('a list of waiting songs that cannot be read leaves the hearts and says nothing about the library', async ({ context, page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route('**/api/discovery/pending', (route) => route.fulfill({ status: 500, body: '' }));
+  await openAlbum(context, page, [coldFrame, staged('moth', 'Moth Lantern'), song('wisteria', 'Wisteria')]);
+  await expect(rows(page).nth(2).getByRole('button', { name: 'Favorite Wisteria' })).toBeVisible();
+  await expect(rows(page).nth(1).getByRole('button', { name: 'Drop', exact: true })).toBeVisible();
+  await rows(page).nth(2).getByRole('button', { name: /^More actions for/ }).click();
+  await expect(page.getByRole('menuitem', { name: 'Add to Queue' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Library|Share/i })).toHaveCount(0);
+});
+
+for (const width of [1440, 700, 390, 320]) {
+  test(`at ${width} px keeping a song moves no row and no title`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.route('**/api/discovery/pending', (route) => route.fulfill({
+      json: [waiting('moth', 'Letters from the Valley'), waiting('fern', 'Fern')],
+    }));
+    await page.route('**/api/curation/keep', (route) => route.fulfill({
+      json: { song_id: 'moth', action: 'kept', promoted_discovery: true, deleted_from_disk: false, archival_upgrade_queued: false, message: '' },
+    }));
+    await openAlbum(context, page, [
+      coldFrame, song('moth', 'Letters from the Valley', { artist: 'Ada Wren', userRating: 4 }), song('fern', 'Fern'), song('wisteria', 'Wisteria'),
+    ]);
+    const kept = rows(page).nth(1);
+    await expect(kept).toContainText('2d left');
+    const before = await boxesOfRows(page);
+    await kept.getByRole('button', { name: 'Keep', exact: true }).click();
+    await expect(kept.getByRole('button', { name: 'Kept', exact: true })).toBeVisible();
+    expect(await boxesOfRows(page)).toEqual(before);
+    await expect(kept.getByRole('button', { name: /^Favorite/ })).toBeVisible();
+    await expect(kept.getByText('2d left').filter({ visible: true })).toHaveCount(0);
+    // Three buttons have room for its mark, two do not.
+    if (width < 768) await expect(kept.getByRole('button', { name: 'Kept', exact: true })).toHaveCount(0);
+    expect(await boxesOfRows(page)).toEqual(before);
+  });
+}
+
+test('songs have the numbers of their files, and Drop and Undo change none', async ({ context, page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const numbered = (id: string, title: string, track: number, more = {}) => song(id, title, { track, discNumber: 1, ...more });
+  await openAlbum(context, page, [
+    numbered('cold', 'Cold Frame', 1), numbered('moth', 'Moth Lantern', 2, { path: 'Discovery/Balanced/moth.wav' }),
+    numbered('radio', 'Greenhouse Radio', 4), numbered('wisteria', 'Wisteria', 5),
+  ]);
+  const names = () => rows(page).evaluateAll((all) => all.map((row) =>
+    [row.querySelector('button')!.getAttribute('aria-label')!.split(',')[0], row.querySelector('[aria-hidden]')!.textContent].join(' ')));
+  const all = ['Play track 1 1', 'Play track 2 2', 'Play track 4 4', 'Play track 5 5'];
+  expect(await names()).toEqual(all);
+  await rows(page).nth(1).getByRole('button', { name: 'Drop', exact: true }).click();
+  await expect(rows(page)).toHaveCount(3);
+  expect(await names()).toEqual(all.filter((name) => !name.includes('2')));
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(rows(page)).toHaveCount(4);
+  expect(await names()).toEqual(all);
+});
+
+test('an album of two discs counts its songs through', async ({ context, page }) => {
+  await openAlbum(context, page, [
+    song('cold', 'Cold Frame', { track: 1, discNumber: 1 }), song('radio', 'Greenhouse Radio', { track: 1, discNumber: 2 }),
+  ]);
+  await expect(rows(page).nth(1).getByRole('button', { name: 'Play track 2, Greenhouse Radio by Hollow Pines' })).toBeVisible();
 });
 
 test('keeping a song moves nothing in its row and in the player', async ({ context, page }) => {

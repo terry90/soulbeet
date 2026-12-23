@@ -5,6 +5,8 @@
 //! local search hits, and submit OpenSubsonic `scrobble` events without proxying
 //! heavy media or browse payloads through Soulbeet's server.
 
+use std::collections::HashMap;
+
 #[cfg(feature = "web")]
 use serde::Deserialize;
 use shared::client::NavidromeSessionInfo;
@@ -327,6 +329,10 @@ mod wire {
         pub(super) artist: Option<String>,
         #[serde(default)]
         pub(super) album: Option<String>,
+        #[serde(default)]
+        pub(super) track: Option<u32>,
+        #[serde(rename = "discNumber", default)]
+        pub(super) disc_number: Option<u32>,
         #[serde(rename = "coverArt", default)]
         pub(super) cover_art: Option<String>,
         #[serde(default)]
@@ -982,15 +988,29 @@ pub async fn fetch_playlist_detail(
     Ok(None)
 }
 
+/// An album, its songs, and the numbers of their files, see [`ui::numbers_of_files`].
+pub type AlbumDetail = (SubsonicAlbumSummary, Vec<PlayerTrack>, HashMap<String, u32>);
+
 #[cfg(feature = "web")]
 pub async fn fetch_album_detail(
     info: &NavidromeSessionInfo,
     album_id: &str,
-) -> Result<Option<(SubsonicAlbumSummary, Vec<PlayerTrack>)>, String> {
+) -> Result<Option<AlbumDetail>, String> {
     let data: AlbumDetailData = fetch_subsonic(info, "getAlbum", &[("id", album_id)]).await?;
     let Some(alb) = data.album else {
         return Ok(None);
     };
+    let files: Vec<_> = (alb.song.iter())
+        .map(|s| {
+            (
+                s.id.clone(),
+                ui::FileNumber {
+                    disc: s.disc_number,
+                    number: s.track,
+                },
+            )
+        })
+        .collect();
     let tracks: Vec<PlayerTrack> = alb
         .song
         .into_iter()
@@ -1017,14 +1037,14 @@ pub async fn fetch_album_detail(
         year: alb.year,
         cover_art_url: Some(web_cover_art_url(&cover_id, 400)),
     };
-    Ok(Some((summary, tracks)))
+    Ok(Some((summary, tracks, ui::numbers_of_files(&files))))
 }
 
 #[cfg(not(feature = "web"))]
 pub async fn fetch_album_detail(
     _info: &NavidromeSessionInfo,
     _album_id: &str,
-) -> Result<Option<(SubsonicAlbumSummary, Vec<PlayerTrack>)>, String> {
+) -> Result<Option<AlbumDetail>, String> {
     Ok(None)
 }
 

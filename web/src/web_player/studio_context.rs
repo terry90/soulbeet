@@ -25,7 +25,7 @@ use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
     format_candidate_reason, friendly_error, transfer_refusal, web_cover_art_url, AlbumDeletion,
     Auth, ConnectHubStatus, DrawerTab, PendingDropQueue, PlayerContext, PlayerState, PlayerTrack,
-    ShareModalTarget,
+    ShareModalTarget, WaitingSongs,
 };
 
 use crate::navidrome_web::{SubsonicAlbumSummary, SubsonicPlaylistSummary};
@@ -738,6 +738,31 @@ impl WebStudioContext {
             })
             .cloned()
             .collect()
+    }
+
+    /// Whether it is known which songs of the library wait for Drop or Keep.
+    pub fn waiting_songs(&self) -> WaitingSongs {
+        if self.triage_loaded_for.read().is_none() {
+            return if *self.triage_loaded.read() {
+                WaitingSongs::Unread
+            } else {
+                WaitingSongs::Asked
+            };
+        }
+        // Songs are looked up in a map that follows the list one step later.
+        let looked_up = self.pending_discovery_songs.read();
+        let has_all = self.triage_tracks.read().iter().all(|t| {
+            t.song_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .is_none_or(|id| looked_up.contains_key(id))
+                || self.decisions.leaves_picks(&pick_ids(t))
+        });
+        if has_all {
+            WaitingSongs::Known
+        } else {
+            WaitingSongs::Asked
+        }
     }
 
     /// Returns `true` when `song_id` belongs to a currently pending discovery track (not
