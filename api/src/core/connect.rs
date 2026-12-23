@@ -25,7 +25,7 @@ const MAX_SUFFIX_CHARS: usize = 32;
 const MAX_CONTENT_TYPE_CHARS: usize = 128;
 const MAX_KEPT_SONGS: usize = 256;
 const MAX_MOVE_ID_CHARS: usize = 64;
-const MAX_WITHDRAWN_MOVES: usize = 32;
+const MAX_REMEMBERED_MOVES: usize = 32;
 const PAUSE_ACK_WINDOW_MS: i64 = 1_500;
 
 fn cap_chars(s: String, max_chars: usize) -> String {
@@ -229,8 +229,8 @@ struct UserConnectRoom {
     /// The last songs the user kept. A device hears of it later than the others and says until
     /// then that they still wait.
     kept_songs: VecDeque<String>,
-    /// The last move and where it went, until that device has answered.
-    open_move: Option<OpenMove>,
+    /// The attempts to move the music to one device, the newest last, until it has answered.
+    open_moves: Vec<OpenMove>,
     /// Moves that were overtaken by another choice before their device answered. It may still
     /// start that music, for example when it comes back from a break.
     withdrawn_moves: VecDeque<WithdrawnMove>,
@@ -281,7 +281,7 @@ impl UserConnectRoom {
             latest_conn_id: HashMap::new(),
             active_device_id: None,
             kept_songs: VecDeque::new(),
-            open_move: None,
+            open_moves: Vec::new(),
             withdrawn_moves: VecDeque::new(),
             leaving: None,
             sender,
@@ -296,13 +296,29 @@ impl UserConnectRoom {
         }
     }
 
-    /// The music goes to `device_id` now, so an open move to another device no longer counts.
+    /// The music goes to `device_id` now, so open moves to another device no longer count.
     fn withdraw_move_elsewhere(&mut self, device_id: &str) {
         self.leaving.take_if(|music| music.to != device_id);
-        if let Some(open) = self.open_move.take_if(|open| open.device_id != device_id) {
-            self.withdrawn_moves.truncate(MAX_WITHDRAWN_MOVES - 1);
-            self.withdrawn_moves.push_front(WithdrawnMove { open, heard: false });
+        if self.open_moves.first().is_some_and(|open| open.device_id != device_id) {
+            for open in self.open_moves.drain(..) {
+                self.withdrawn_moves.push_front(WithdrawnMove { open, heard: false });
+            }
+            self.withdrawn_moves.truncate(MAX_REMEMBERED_MOVES);
         }
+    }
+
+    /// The listener wants the music on this device, once more perhaps. An answer to an earlier
+    /// attempt is no reason to stop it.
+    fn open_move(&mut self, device_id: &str, move_id: Option<String>) {
+        let (again, others): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.withdrawn_moves)
+            .into_iter()
+            .partition(|was| was.open.device_id == device_id);
+        self.withdrawn_moves = others;
+        self.open_moves.extend(again.into_iter().rev().filter(|was| !was.heard).map(|was| was.open));
+        self.open_moves
+            .extend(move_id.map(|move_id| OpenMove { move_id, device_id: device_id.to_string() }));
+        let oldest = self.open_moves.len().saturating_sub(MAX_REMEMBERED_MOVES);
+        self.open_moves.drain(..oldest);
     }
 
     fn hear_answer(&mut self, device_id: &str, snapshot: &mut PlaybackSnapshot) -> Option<GivenUp> {
@@ -324,7 +340,10 @@ impl UserConnectRoom {
             };
         }
         if receipt.settled {
-            self.open_move.take_if(|open| is_this(open));
+            // It has the music now, whichever attempt brought it. A newer one is still on its way.
+            if let Some(answered) = self.open_moves.iter().rposition(is_this) {
+                self.open_moves.drain(..=answered);
+            }
         }
         None
     }
@@ -1092,12 +1111,7 @@ impl ConnectHub {
         }
         let move_id = move_id.and_then(sanitize_move_id);
         room.withdraw_move_elsewhere(target_device_id);
-        // The listener wants the music there again. An answer to an earlier move is no reason to
-        // stop it.
-        room.withdrawn_moves.retain(|was| was.open.device_id != target_device_id);
-        room.open_move = move_id
-            .clone()
-            .map(|move_id| OpenMove { move_id, device_id: target_device_id.to_string() });
+        room.open_move(target_device_id, move_id.clone());
         let mut sanitized_snapshot = sanitize_snapshot(snapshot, user);
         sanitized_snapshot.receipt = None;
         room.settle(&mut sanitized_snapshot);

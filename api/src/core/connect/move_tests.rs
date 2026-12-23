@@ -554,3 +554,58 @@ async fn play_here_goes_on_when_the_other_room_loads_the_song_and_then_starts_it
         assert!(room.of("kitchen").await.is_active);
     }
 }
+
+/// The kitchen has only heard the first try, and starts when its connection is back.
+#[tokio::test]
+async fn play_here_goes_on_after_one_try_and_after_try_again() {
+    for tries in [&["m1"][..], &["m1", "m2"], &["m1", "m2", "m3"]] {
+        let (mut room, mut inboxes) = Room::new(&["browser", "kitchen"]).await;
+        room.moves_in_vain(tries).await;
+        room.kitchen_is_back(&mut inboxes).await;
+        let playing = answers("m1", true, sample_snapshot("a", true));
+        room.says("kitchen", written(5_000, playing)).await;
+        assert_eq!(told(&mut inboxes[1], "kitchen"), ["pause"], "{tries:?}");
+        room.browser_plays_on(&mut inboxes).await;
+    }
+}
+
+#[tokio::test]
+async fn play_here_goes_on_when_the_same_room_was_chosen_twice() {
+    let (mut room, mut inboxes) = Room::new(&["browser", "kitchen"]).await;
+    room.moves_in_vain(&["m1"]).await;
+    room.moves_in_vain(&["m2"]).await;
+    room.kitchen_is_back(&mut inboxes).await;
+    let playing = answers("m1", true, sample_snapshot("a", true));
+    room.says("kitchen", written(5_000, playing)).await;
+    assert_eq!(told(&mut inboxes[1], "kitchen"), ["pause"]);
+    room.browser_plays_on(&mut inboxes).await;
+}
+
+/// However often somebody tries, the room keeps a few attempts, and those are the newest.
+#[tokio::test]
+async fn the_newest_tries_are_remembered_and_the_oldest_forgotten() {
+    let (mut room, mut inboxes) = Room::new(&["browser", "kitchen"]).await;
+    let ids: Vec<String> = (0..MAX_REMEMBERED_MOVES + 8).map(|n| format!("m{n}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let (newest, before) = ids.split_last().unwrap();
+    let kept = async |room: &Room| {
+        let rooms = room.hub.rooms.read().await;
+        let room = &rooms[&room.user];
+        (room.open_moves.len(), room.withdrawn_moves.len())
+    };
+    for id in before {
+        room.moves("browser", "kitchen", Some(id), sample_snapshot("a", true)).await;
+    }
+    assert_eq!(kept(&room).await, (MAX_REMEMBERED_MOVES, 0));
+    room.says("browser", written(0, sample_snapshot("a", true))).await;
+    assert_eq!(kept(&room).await, (0, MAX_REMEMBERED_MOVES));
+    room.moves("browser", "kitchen", Some(newest), sample_snapshot("a", true)).await;
+    assert_eq!(kept(&room).await, (MAX_REMEMBERED_MOVES, 0));
+
+    room.says("browser", written(0, sample_snapshot("a", false))).await;
+    room.says("browser", written(0, sample_snapshot("a", true))).await;
+    room.kitchen_is_back(&mut inboxes).await;
+    let playing = answers(newest, true, sample_snapshot("a", true));
+    room.says("kitchen", written(5_000, playing)).await;
+    assert_eq!(told(&mut inboxes[1], "kitchen"), ["pause"]);
+}
