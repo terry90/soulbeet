@@ -1,23 +1,34 @@
 //! Whether a rating sync deletes the songs the listener rates one star, as far as this app knows.
 
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 
 use crate::error::{CoreError, CoreResult};
-use crate::SoulbeetCore;
+use crate::{SoulbeetAuth, SoulbeetCore};
+
+/// The line answers every 25 seconds. After this long it may have missed a change.
+const SILENCE: Duration = Duration::from_secs(45);
 
 #[derive(Default)]
 struct Rule {
     /// Counts the sign-ins.
     session: u64,
     user_id: String,
-    /// None: the server did not say, so it may be on.
+    /// What the server said last. None: it did not say, or a change got no answer.
     on: Option<bool>,
+    /// The question that `on` answers.
+    read: u64,
     started: u64,
     /// Answers to questions asked before this one are older than what is known.
     floor: u64,
+    /// Answers to questions asked before this one may have missed a change.
+    since: u64,
+    /// The open connection on which the server tells about changes, and when it was last heard.
+    line: Option<(u64, SystemTime)>,
+    /// Connections up to this one are over.
+    ended: u64,
 }
 
 /// What the server said last, for this session only. It is never stored, so an app that starts
@@ -26,63 +37,135 @@ struct Rule {
 pub(crate) struct OneStarRule(Mutex<Rule>);
 
 impl OneStarRule {
+    fn rule(&self) -> MutexGuard<'_, Rule> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn ask(&self) -> u64 {
-        let mut rule = self.0.lock().unwrap();
+        let mut rule = self.rule();
         rule.started += 1;
         rule.started
     }
 
     pub(crate) fn answered(&self, question: u64, user_id: &str, on: Option<bool>) {
-        let mut rule = self.0.lock().unwrap();
+        let mut rule = self.rule();
         if question < rule.floor {
             return;
         }
         rule.floor = question;
+        rule.read = question;
         rule.user_id = user_id.to_string();
         rule.on = on.filter(|_| !user_id.is_empty());
     }
 
-    /// Nobody answered this question. Whose setting it is stays known.
+    /// Nobody answered this question. Whose setting it is stays known, and that it was on.
     pub(crate) fn unanswered(&self, question: u64) {
-        let mut rule = self.0.lock().unwrap();
+        let mut rule = self.rule();
         if question > rule.floor {
             rule.floor = question;
-            rule.on = None;
+            rule.on = rule.on.filter(|on| *on);
         }
+    }
+
+    /// The server tells about changes from here on. What was read before may be out of date.
+    pub(crate) fn line_opened(&self, line: u64) {
+        let mut rule = self.rule();
+        if line > rule.ended {
+            rule.line = Some((line, SystemTime::now()));
+            rule.since = rule.started + 1;
+        }
+    }
+
+    pub(crate) fn line_heard(&self, line: u64) {
+        let mut rule = self.rule();
+        if rule.line.is_some_and(|(open, _)| open == line) {
+            rule.line = Some((line, SystemTime::now()));
+        }
+    }
+
+    pub(crate) fn line_lost(&self, line: u64) {
+        let mut rule = self.rule();
+        rule.line = rule.line.filter(|(open, _)| *open != line);
+    }
+
+    /// No connection before `next` opens again.
+    pub(crate) fn lines_ended(&self, next: u64) {
+        let mut rule = self.rule();
+        rule.ended = rule.ended.max(next.saturating_sub(1));
+        rule.line = rule.line.filter(|(open, _)| *open >= next);
+    }
+
+    /// Only what is asked from here on is up to date. Returns the first such question.
+    pub(crate) fn may_have_changed(&self) -> u64 {
+        let mut rule = self.rule();
+        rule.since = rule.started + 1;
+        rule.since
     }
 
     /// Somebody else signed in, or nobody. No answer to an older question counts.
     pub(crate) fn forget(&self) {
-        let mut rule = self.0.lock().unwrap();
+        let mut rule = self.rule();
         rule.session += 1;
         rule.user_id.clear();
-        rule.doubt();
+        rule.ended = rule.line.take().map_or(rule.ended, |(open, _)| rule.ended.max(open));
+        rule.on = None;
+        rule.outdate_questions();
     }
 
-    fn account(&self) -> Option<(u64, String)> {
-        let rule = self.0.lock().unwrap();
-        (!rule.user_id.is_empty()).then(|| (rule.session, rule.user_id.clone()))
+    /// On until the server says otherwise. Off only while a change would be heard of, and if it
+    /// was read since then.
+    pub(crate) fn known(&self) -> Option<bool> {
+        let rule = self.rule();
+        // The wall clock goes on while the computer sleeps, which the line would not notice.
+        let listening = rule
+            .line
+            .is_some_and(|(_, heard)| heard.elapsed().is_ok_and(|silent| silent < SILENCE));
+        let up_to_date = listening && rule.read >= rule.since;
+        rule.on.filter(|on| *on || up_to_date)
     }
 
-    /// The server has a new setting, or may have it: `on` is None then. False when somebody else
-    /// signed in meanwhile.
-    fn changed(&self, session: u64, on: Option<bool>) -> bool {
-        let mut rule = self.0.lock().unwrap();
-        let same = rule.session == session;
-        if same {
-            rule.doubt();
-            rule.on = on;
+    /// The answer to `question` or a later one.
+    fn said_since(&self, question: u64) -> Option<bool> {
+        let rule = self.rule();
+        rule.on.filter(|_| rule.read >= question)
+    }
+
+    /// A change goes out for the account the setting was read from. Returns its number.
+    fn change(&self) -> Option<(u64, String)> {
+        let mut rule = self.rule();
+        if rule.user_id.is_empty() {
+            return None;
         }
-        same
+        rule.on = None;
+        Some((rule.outdate_questions(), rule.user_id.clone()))
+    }
+
+    /// The server took the change. False when somebody else signed in meanwhile.
+    fn saved(&self, change: u64, session: u64, on: bool) -> bool {
+        let mut rule = self.rule();
+        if rule.session != session {
+            return false;
+        }
+        if rule.since > change {
+            // The server told of a change meanwhile, so what is asked now goes before this answer.
+            if rule.read < rule.since {
+                rule.on = Some(on);
+                rule.read = change;
+            }
+        } else {
+            rule.on = Some(on);
+            rule.read = rule.outdate_questions();
+        }
+        true
     }
 }
 
 impl Rule {
-    /// From here on only what is asked later counts.
-    fn doubt(&mut self) {
+    /// No answer to a question that is under way counts any more.
+    fn outdate_questions(&mut self) -> u64 {
         self.started += 1;
         self.floor = self.started;
-        self.on = None;
+        self.started
     }
 }
 
@@ -93,17 +176,16 @@ struct Saved {
 }
 
 impl SoulbeetCore {
-    /// None while nobody could ask: not read yet, a failed read, an old server, Offline Only.
-    /// It does not mean off.
+    /// None while nobody can say: not read yet, a failed read, a change that may have been missed,
+    /// no connection, an old server, Offline Only. It does not mean off.
     pub fn one_star_deletion(&self) -> Option<bool> {
-        if self.is_offline_only() {
-            return None;
-        }
-        self.sync.one_star.0.lock().unwrap().on
+        let known = self.sync.one_star.known();
+        known.filter(|on| *on || !self.is_offline_only())
     }
 
-    /// Asks the server. None when it does not know the setting.
+    /// Asks the server. None when it does not know the setting, or off could not be relied on.
     pub async fn refresh_one_star_deletion(&self) -> CoreResult<Option<bool>> {
+        self.sync.one_star.may_have_changed();
         let asked = self.request_history(None).await;
         match self.one_star_deletion() {
             None => asked.map(|_| None),
@@ -111,8 +193,8 @@ impl SoulbeetCore {
         }
     }
 
-    /// Writes this one setting, for the account it was read from. Nothing is known about it until
-    /// the server has answered, and after a lost answer until it is asked again.
+    /// Writes this one setting, for the account it was read from, and returns what the server has
+    /// then. An answer that got lost is asked for: it is an error only if nobody can say.
     pub async fn set_one_star_deletion(&self, on: bool) -> CoreResult<bool> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(
@@ -125,11 +207,30 @@ impl SoulbeetCore {
             .as_deref()
             .ok_or(CoreError::NotConfigured("soulbeet_base_url"))?;
         let rule = &self.sync.one_star;
-        let auth = self.soulbeet_auth.read().await.clone();
-        let (session, user_id) = rule.account().ok_or_else(changed)?;
-        if !rule.changed(session, None) {
-            return Err(changed());
+        let (auth, session) = {
+            let current = self.soulbeet_auth.read().await;
+            (current.clone(), rule.rule().session)
+        };
+        let (change, user_id) = rule.change().ok_or_else(changed)?;
+        let sent = self.send_one_star(base, auth, &user_id, on).await;
+        match sent {
+            Ok(()) if rule.saved(change, session, on) => return Ok(on),
+            Ok(()) => return Err(changed()),
+            Err(_) if rule.rule().session != session => return Err(changed()),
+            Err(problem) => tracing::warn!("One-star deletion got no good answer: {problem}"),
         }
+        let asked = rule.may_have_changed();
+        self.request_history(None).await?;
+        rule.said_since(asked).ok_or_else(changed)
+    }
+
+    async fn send_one_star(
+        &self,
+        base: &str,
+        auth: Option<SoulbeetAuth>,
+        user_id: &str,
+        on: bool,
+    ) -> CoreResult<()> {
         let mut request = self
             .sync
             .http
@@ -151,11 +252,11 @@ impl SoulbeetCore {
             });
         }
         let saved = response.json::<Saved>().await?;
-        let as_asked = saved.user_id == user_id && saved.auto_delete_enabled == on;
-        if !as_asked || !rule.changed(session, Some(on)) {
-            return Err(changed());
+        if saved.user_id == user_id && saved.auto_delete_enabled == on {
+            Ok(())
+        } else {
+            Err(changed())
         }
-        Ok(on)
     }
 }
 
@@ -169,6 +270,7 @@ mod tests {
     use crate::models::{ClientConfig, DevicePlatform, SoulbeetAuth};
     use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
     use serde_json::{json, Value};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use tempfile::TempDir;
     use tokio::sync::Notify;
@@ -180,6 +282,8 @@ mod tests {
         bootstrap: Mutex<Value>,
         writes: Mutex<Vec<Value>>,
         hold: Mutex<Option<Arc<Notify>>>,
+        /// It takes a change, but its answer gets lost.
+        loses_answers: AtomicBool,
     }
 
     impl Server {
@@ -209,6 +313,9 @@ mod tests {
         Json(body): Json<Value>,
     ) -> Result<Json<Value>, StatusCode> {
         server.writes.lock().unwrap().push(body);
+        if server.loses_answers.load(Ordering::SeqCst) {
+            return Err(StatusCode::GATEWAY_TIMEOUT);
+        }
         let reply = server.reply.lock().unwrap().clone();
         reply.map(Json).ok_or(StatusCode::BAD_GATEWAY)
     }
@@ -243,6 +350,7 @@ mod tests {
         })
         .await
         .unwrap();
+        core.sync.one_star.line_opened(1);
         (Arc::new(core), server, dir)
     }
 
@@ -267,12 +375,103 @@ mod tests {
 
         server.says(Some(settings(true)));
         core.refresh_one_star_deletion().await.unwrap();
+        server.says(None);
+        assert_eq!(core.refresh_one_star_deletion().await.unwrap(), Some(true));
+        assert_eq!(core.one_star_deletion(), Some(true), "on until the server says otherwise");
+        core.set_offline_only(true);
+        assert_eq!(core.one_star_deletion(), Some(true));
+        core.set_offline_only(false);
         core.replace_auth(Some(SoulbeetAuth::SessionCookie("two".into())))
             .await
             .unwrap();
         assert_eq!(core.one_star_deletion(), None, "another sign-in");
         assert!(core.set_one_star_deletion(false).await.is_err());
         assert!(server.writes.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn off_counts_only_while_a_change_would_be_heard_of() {
+        let (core, server, _dir) = core().await;
+        let rule = core.sync.one_star.clone();
+        server.says(Some(settings(false)));
+        core.refresh_one_star_deletion().await.unwrap();
+        assert_eq!(core.one_star_deletion(), Some(false));
+
+        rule.line_lost(1);
+        assert_eq!(core.one_star_deletion(), None, "nobody would tell");
+        core.refresh_one_star_deletion().await.unwrap();
+        assert_eq!(core.one_star_deletion(), None, "read, but without the line");
+        rule.line_opened(1);
+        assert_eq!(core.one_star_deletion(), None, "read before the line opened");
+        core.refresh_one_star_deletion().await.unwrap();
+        assert_eq!(core.one_star_deletion(), Some(false));
+
+        rule.may_have_changed();
+        assert_eq!(core.one_star_deletion(), None, "the server told of a change");
+        core.fetch_bootstrap().await.unwrap_err();
+        core.refresh_one_star_deletion().await.unwrap();
+        assert_eq!(core.one_star_deletion(), Some(false));
+        core.fetch_bootstrap().await.unwrap_err();
+        assert_eq!(core.one_star_deletion(), None, "a failed read at the start or a sync");
+
+        core.refresh_one_star_deletion().await.unwrap();
+        rule.rule().line = Some((1, SystemTime::now() - Duration::from_secs(60)));
+        assert_eq!(core.one_star_deletion(), None, "the computer slept");
+        rule.line_heard(1);
+        assert_eq!(core.one_star_deletion(), Some(false));
+        rule.lines_ended(2);
+        rule.line_opened(1);
+        assert_eq!(rule.rule().line, None, "a line that is over does not open again");
+        assert_eq!(core.one_star_deletion(), None);
+
+        server.says(Some(settings(true)));
+        core.refresh_one_star_deletion().await.unwrap();
+        assert_eq!(core.one_star_deletion(), Some(true), "on needs no line");
+    }
+
+    #[tokio::test]
+    async fn a_lost_answer_is_asked_for_and_is_no_refusal() {
+        let (core, server, _dir) = core().await;
+        server.says(Some(settings(false)));
+        core.refresh_one_star_deletion().await.unwrap();
+        server.loses_answers.store(true, Ordering::SeqCst);
+        server.says(Some(settings(true)));
+        assert!(core.set_one_star_deletion(true).await.unwrap(), "it was saved");
+        assert_eq!(core.one_star_deletion(), Some(true));
+        assert!(core.set_one_star_deletion(false).await.unwrap(), "it was not");
+        assert_eq!(core.one_star_deletion(), Some(true));
+
+        core.sync.one_star.line_lost(1);
+        server.says(Some(settings(false)));
+        assert!(!core.set_one_star_deletion(false).await.unwrap());
+        assert_eq!(core.one_star_deletion(), None, "saved, but nobody would tell of a change");
+
+        server.says(None);
+        assert!(core.set_one_star_deletion(true).await.is_err());
+        assert_eq!(core.one_star_deletion(), None, "nobody can say");
+        assert_eq!(server.writes.lock().unwrap().len(), 4, "asked for, never sent twice");
+    }
+
+    #[tokio::test]
+    async fn a_change_that_is_told_while_one_is_saved_is_read_again() {
+        let (core, server, _dir) = core().await;
+        let rule = &core.sync.one_star;
+        server.says(Some(settings(true)));
+        core.refresh_one_star_deletion().await.unwrap();
+        let session = rule.rule().session;
+        let (change, _) = rule.change().unwrap();
+        rule.may_have_changed();
+        assert!(rule.saved(change, session, false));
+        assert_eq!(core.one_star_deletion(), None, "the other change may be newer");
+        assert_eq!(core.refresh_one_star_deletion().await.unwrap(), Some(true));
+
+        let (change, _) = rule.change().unwrap();
+        rule.may_have_changed();
+        let asked = rule.ask();
+        rule.answered(asked, "u1", Some(true));
+        assert!(rule.saved(change, session, false));
+        assert_eq!(core.one_star_deletion(), Some(true), "a newer answer stands");
+        assert!(!rule.saved(change, session + 1, false));
     }
 
     #[tokio::test]
@@ -319,8 +518,8 @@ mod tests {
         server.says(Some(settings(false)));
         assert!(!core.set_one_star_deletion(false).await.unwrap(), "Retry");
         assert_eq!(core.one_star_deletion(), Some(false));
-        assert!(core.set_one_star_deletion(true).await.is_err(), "not what was asked for");
-        assert_eq!(core.one_star_deletion(), None);
+        assert!(!core.set_one_star_deletion(true).await.unwrap(), "not what was asked for");
+        assert_eq!(core.one_star_deletion(), Some(false));
     }
 
     #[tokio::test]

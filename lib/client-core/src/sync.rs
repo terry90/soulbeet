@@ -300,6 +300,15 @@ impl SyncEngine {
     /// Preserves existing cached `navidrome` credentials if bootstrap transiently omits them
     /// (`navidrome: null`), clearing them only on explicit auth rejection (HTTP 401/403).
     pub async fn fetch_bootstrap(&self) -> CoreResult<Option<ClientBootstrapDto>> {
+        let one_star = self.one_star.ask();
+        let result = self.ask_for_bootstrap(one_star).await;
+        if result.is_err() {
+            self.one_star.unanswered(one_star);
+        }
+        result
+    }
+
+    async fn ask_for_bootstrap(&self, one_star: u64) -> CoreResult<Option<ClientBootstrapDto>> {
         let Some(base) = self.soulbeet_base_url.as_deref() else {
             return Ok(None);
         };
@@ -309,7 +318,6 @@ impl SyncEngine {
             (sync.edit, sync.bootstrap)
         };
         let _ = self.flush_dirty_locale().await;
-        let one_star = self.one_star.ask();
         let url = format!("{}/api/client/bootstrap", base.trim_end_matches('/'));
         let mut req = self.http.get(&url);
         let (auth, epoch) = {
