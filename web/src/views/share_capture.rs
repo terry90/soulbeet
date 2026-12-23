@@ -707,7 +707,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
 
                     CapturePhase::Review => rsx! {
                         // A song with the keyboard's focus stops above the foot.
-                        div { class: "[&_input]:scroll-mb-[200px]",
+                        div { class: "[&_input:focus-visible]:scroll-mb-[200px]",
                             ReviewBody { review }
                         }
                         // Stays on the player while a long list scrolls under it: the page pads its end

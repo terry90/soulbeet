@@ -2026,9 +2026,6 @@
   .scroll-mt-5 {
     scroll-margin-top: calc(var(--spacing) * 5);
   }
-  .scroll-mt-\[90px\] {
-    scroll-margin-top: 90px;
-  }
   .scroll-mb-4 {
     scroll-margin-bottom: calc(var(--spacing) * 4);
   }
@@ -2037,9 +2034,6 @@
   }
   .scroll-mb-\[14px\] {
     scroll-margin-bottom: 14px;
-  }
-  .scroll-mb-\[110px\] {
-    scroll-margin-bottom: 110px;
   }
   .list-disc {
     list-style-type: disc;
@@ -5399,6 +5393,12 @@
     --tw-outline-style: none;
     outline-style: none;
   }
+  .focus-visible\:scroll-mt-\[90px\]:focus-visible {
+    scroll-margin-top: 90px;
+  }
+  .focus-visible\:scroll-mb-\[110px\]:focus-visible {
+    scroll-margin-bottom: 110px;
+  }
   .focus-visible\:border-beet-leaf-solid\/60:focus-visible {
     border-color: color-mix(in srgb, #00e58d 60%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
@@ -6775,7 +6775,7 @@
     --tw-font-weight: var(--font-weight-semibold);
     font-weight: var(--font-weight-semibold);
   }
-  .\[\&_input\]\:scroll-mb-\[200px\] input {
+  .\[\&_input\:focus-visible\]\:scroll-mb-\[200px\] input:focus-visible {
     scroll-margin-bottom: 200px;
   }
   .\[\&\:\:-webkit-details-marker\]\:hidden::-webkit-details-marker {

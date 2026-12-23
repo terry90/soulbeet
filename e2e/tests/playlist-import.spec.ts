@@ -127,6 +127,36 @@ async function targetOf(dialog: Locator, name: string): Promise<Box> {
   });
 }
 
+/** Where everything around `inside` is scrolled to, and the first and last song that can be seen whole. */
+async function edgeSongs(inside: Locator) {
+  return inside.evaluate((node) => {
+    const scrolled: number[] = [];
+    for (let box: Element | null = node; box; box = box.parentElement) scrolled.push(box.scrollTop);
+    const whole = [...node.querySelectorAll('input[type=checkbox]')].flatMap((input, nth) => {
+      const row = input.closest('label')!.getBoundingClientRect();
+      const [x, y] = [row.left + row.width / 2, row.top + row.height / 2];
+      const isSeen = [row.top + 1, row.bottom - 1].every((edge) => input.closest('label')!.contains(document.elementFromPoint(x, edge)));
+      return isSeen ? [{ nth, x, y }] : [];
+    });
+    return { scrolled, edges: [whole[0]!, whole[whole.length - 1]!] };
+  });
+}
+
+/** Unticks each of the two and takes the tick back at the same spot, and nothing moves. */
+async function pressEdgeSongs(inside: Locator, press: (x: number, y: number) => Promise<void>) {
+  const before = await edgeSongs(inside);
+  expect(before.scrolled.some((top) => top > 0), 'the list is scrolled').toBe(true);
+  expect(before.edges[1].y - before.edges[0].y).toBeGreaterThan(100);
+  for (const { nth, x, y } of before.edges) {
+    const box = inside.getByRole('checkbox').nth(nth);
+    for (const isTicked of [false, true]) {
+      await press(x, y);
+      await expect(box).toBeChecked({ checked: isTicked });
+      expect((await edgeSongs(inside)).scrolled, `song ${nth}`).toEqual(before.scrolled);
+    }
+  }
+}
+
 /** The names of the buttons in `dialog` that answer to a press somewhere in `place`. */
 async function buttonsAt(dialog: Locator, place: Box): Promise<string[]> {
   return dialog.evaluate((node, { x, y, width, height }) => {
@@ -792,6 +822,45 @@ for (const [width, height] of [[390, 844], [1280, 800]] as const) {
     await expect(dialog.getByText('39 of 40 songs added or queued')).toBeVisible();
     await expect.poll(async () => (await fadesOf(dialog)).top).toBe(0);
   });
+
+  for (const pointer of ['mouse', 'touch'] as const) {
+    test.describe(pointer, () => {
+      test.use({ hasTouch: pointer === 'touch' });
+      const press = (page: Page, x: number, y: number) =>
+        pointer === 'touch' ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
+
+      test(`a press on a song at the edge of the list moves nothing, ${pointer}, ${width} wide`, async ({ context, page }) => {
+        await page.setViewportSize({ width, height });
+        await freshSession(context, page, 'window-press');
+        await stage(page, Array.from({ length: 30 }, (_, n) => `Song ${n}`));
+        const dialog = await openReview(page);
+        await nextPress(page);
+        const body = dialog.locator('[id$="-body"]');
+        await scrollBox(body, 300);
+        await pressEdgeSongs(body, (x, y) => press(page, x, y));
+      });
+
+      test(`a press on a song of a shared link moves nothing, ${pointer}, ${width} wide`, async ({ context, page }) => {
+        await page.setViewportSize({ width, height });
+        await freshSession(context, page, 'share-press');
+        const titles = Array.from({ length: 40 }, (_, n) => `Song ${n}`);
+        await stage(page, titles);
+        await page.route('**/api/share/resolve', (route) =>
+          route.fulfill({ json: { kind: 'collection', collection_kind: 'playlist', preview: preview(titles) } }),
+        );
+        await page.goto(`/share-capture?url=${encodeURIComponent(LINK)}`);
+        await expect(page.getByRole('button', { name: 'Import 40 songs' })).toBeVisible();
+        await nextPress(page);
+        const list = page.locator('label:has(input[type=checkbox])').first().locator('xpath=ancestor::ul[1]');
+        await list.evaluate((node) => {
+          let box = node.parentElement;
+          while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+          (box ?? document.scrollingElement!).scrollTop = 600;
+        });
+        await pressEdgeSongs(list, (x, y) => press(page, x, y));
+      });
+    });
+  }
 
   test(`the keyboard never leaves a song of the window in its fades, ${width} wide`, async ({ context, page }) => {
     await page.setViewportSize({ width, height });

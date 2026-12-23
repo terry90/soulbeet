@@ -294,8 +294,8 @@ fn SongRow(
                 label { class: "{ROW} relative cursor-pointer has-[:disabled]:cursor-default rounded-[8px] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-beet-leaf-solid has-[:focus-visible]:-outline-offset-2",
                     input {
                         r#type: "checkbox",
-                        // It stands in the middle of its row, which must come clear of the fades.
-                        class: "sr-only scroll-mt-[90px] scroll-mb-[110px]",
+                        // It stands in the middle of its row. Only the keyboard brings it clear of the fades: a press must not scroll.
+                        class: "sr-only focus-visible:scroll-mt-[90px] focus-visible:scroll-mb-[110px]",
                         checked: ticked,
                         disabled: locked,
                         onclick: move |press| {
