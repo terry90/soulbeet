@@ -46,6 +46,10 @@ use shared::transfers::{
     SongResult, TransferAction, TransferCard, TransferNote, TransferProblem, TransferRefusal,
     TransferSection,
 };
+use soulbeet_i18n::Translator;
+
+mod library_imports;
+pub use library_imports::*;
 
 // ============================================================================
 // Errors
@@ -2522,7 +2526,7 @@ impl From<TransferProblem> for FfiTransferProblem {
     }
 }
 
-/// One part of the line under a download's name.
+/// One part of the line under a download's name. `songs` is how many songs of an album it is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiTransferNote {
     Problem {
@@ -2662,6 +2666,8 @@ pub enum FfiTransferAction {
     TryAgain,
     MatchAgain,
     ChooseMatch,
+    /// Opens the same picker, where the tags to type are what is missing.
+    EditTags,
     CurrentTags,
     /// Looks for the songs that miss once more. It downloads, imports and deletes nothing.
     CheckLibrary,
@@ -2686,6 +2692,7 @@ impl From<TransferAction> for FfiTransferAction {
             TransferAction::RemoveFromList => Self::RemoveFromList,
             TransferAction::Discard => Self::Discard,
             TransferAction::CheckLibrary => Self::CheckLibrary,
+            TransferAction::EditTags => Self::EditTags,
         }
     }
 }
@@ -2997,15 +3004,16 @@ pub struct FfiMatchCandidate {
     pub year: Option<u32>,
     pub country: Option<String>,
     pub disambig: Option<String>,
-    pub per_mille: u16,
-    pub differs: Vec<String>,
+    /// In what it differs from the files, as a sentence.
+    pub difference: Option<String>,
     pub length_secs: Option<u32>,
     pub tracks: Option<FfiTrackFit>,
 }
 
-impl From<MatchCandidate> for FfiMatchCandidate {
-    fn from(v: MatchCandidate) -> Self {
+impl FfiMatchCandidate {
+    fn new(v: MatchCandidate, t: Translator) -> Self {
         Self {
+            difference: t.match_difference(&v.differs),
             data_source: v.data_source,
             id: v.id,
             artist: v.artist,
@@ -3014,10 +3022,28 @@ impl From<MatchCandidate> for FfiMatchCandidate {
             year: v.year,
             country: v.country,
             disambig: v.disambig,
-            per_mille: v.per_mille,
-            differs: v.differs,
             length_secs: v.length_secs,
             tracks: v.tracks.map(Into::into),
+        }
+    }
+}
+
+/// The tags of an import as they are typed.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiImportTags {
+    pub artist: String,
+    pub title: String,
+    pub album: Option<String>,
+    pub year: Option<String>,
+}
+
+impl From<AsIsTagOverrides> for FfiImportTags {
+    fn from(v: AsIsTagOverrides) -> Self {
+        Self {
+            artist: v.artist,
+            title: v.title,
+            album: v.album,
+            year: v.year,
         }
     }
 }
@@ -3027,14 +3053,22 @@ pub struct FfiMatchChoices {
     pub kind: FfiMatchKind,
     pub candidates: Vec<FfiMatchCandidate>,
     pub missing_tags: bool,
+    /// Whether each of its files could be imported by itself.
+    pub can_separate: bool,
+    /// The tags to start from when they are typed by hand.
+    pub tags: FfiImportTags,
 }
 
-impl From<MatchChoices> for FfiMatchChoices {
-    fn from(v: MatchChoices) -> Self {
+impl FfiMatchChoices {
+    fn new(v: MatchChoices, item: &str, batch_label: Option<&str>, t: Translator) -> Self {
         Self {
             kind: v.kind.into(),
-            candidates: v.candidates.into_iter().map(Into::into).collect(),
             missing_tags: v.missing_tags,
+            can_separate: v.can_separate(),
+            tags: v.first_tags(item, batch_label).into(),
+            candidates: (v.candidates.into_iter())
+                .map(|candidate| FfiMatchCandidate::new(candidate, t))
+                .collect(),
         }
     }
 }
@@ -3047,7 +3081,10 @@ pub enum FfiImportChoice {
         artist: String,
         title: String,
         album: Option<String>,
+        album_artist: Option<String>,
+        year: Option<String>,
     },
+    AsSingletons,
     Candidate {
         data_source: String,
         id: String,
@@ -3066,13 +3103,16 @@ impl From<FfiImportChoice> for ImportChoice {
                 artist,
                 title,
                 album,
+                album_artist,
+                year,
             } => Self::AsIsWithTags(AsIsTagOverrides {
                 artist,
                 title,
                 album,
-                album_artist: None,
-                year: None,
+                album_artist,
+                year,
             }),
+            FfiImportChoice::AsSingletons => Self::AsSingletons,
             FfiImportChoice::Candidate { data_source, id } => Self::Candidate { data_source, id },
             FfiImportChoice::MusicBrainz { query } => Self::MusicBrainz(query),
         }
@@ -3725,6 +3765,7 @@ pub struct SoulbeetCoreHandle {
     event_tx: mpsc::Sender<CoreEvent>,
     cache_stats_tx: watch::Sender<Option<FfiCacheStats>>,
     background_tasks: StdMutex<Vec<JoinHandle<()>>>,
+    library_imports_task: StdMutex<Option<AbortOnDrop<()>>>,
 }
 
 impl Drop for SoulbeetCoreHandle {
@@ -3991,7 +4032,8 @@ impl SoulbeetCoreHandle {
                             })
                         }
                         Ok(TransferEvent::Snapshot(_))
-                        | Ok(TransferEvent::DiscoveryProgress(_)) => None,
+                        | Ok(TransferEvent::DiscoveryProgress(_))
+                        | Ok(TransferEvent::LibraryImport(_)) => None,
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
                             tracing::warn!(
                                 "transfers event channel lagged by {skipped} events; signaling resync"
@@ -4064,6 +4106,7 @@ impl SoulbeetCoreHandle {
                 connect_forwarder_task,
                 transfers_forwarder_task,
             ]),
+            library_imports_task: StdMutex::default(),
         })
     }
 
@@ -4478,6 +4521,7 @@ impl SoulbeetCoreHandle {
 
     pub fn set_active_locale(&self, bcp47: String) {
         self.core.set_active_locale(bcp47);
+        self.core.library_imports().tell_again();
     }
 
     pub fn get_active_locale(&self) -> String {
@@ -5710,10 +5754,13 @@ impl SoulbeetCoreHandle {
     pub async fn fetch_import_choices(&self, item: String) -> Result<FfiMatchChoices, FfiError> {
         let core = self.core.clone();
         self.run_async(async move {
-            core.fetch_import_choices(&item)
-                .await
-                .map(Into::into)
-                .map_err(FfiError::from)
+            let found = core.fetch_import_choices(&item).await?;
+            let snapshot = core.transfer_snapshot().await;
+            let album = (snapshot.items.iter())
+                .find(|known| known.item == item)
+                .and_then(|known| known.batch_label.as_deref());
+            let t = Translator(core.active_locale());
+            Ok(FfiMatchChoices::new(found, &item, album, t))
         })
         .await
     }
@@ -5857,5 +5904,111 @@ impl SoulbeetCoreHandle {
         let core = self.core.clone();
         self.run_async(async move { core.is_sonic_available().await.map_err(FfiError::from) })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soulbeet_i18n::Locale;
+
+    #[test]
+    fn matches_say_how_they_differ_in_the_language_of_the_app() {
+        let edition = MatchCandidate {
+            data_source: "MusicBrainz".into(),
+            id: "r1".into(),
+            artist: "Hollow Pines".into(),
+            title: "Night Garden".into(),
+            album: None,
+            year: Some(2021),
+            country: None,
+            disambig: None,
+            per_mille: 714,
+            differs: vec!["album".into(), "missing tracks".into()],
+            length_secs: None,
+            tracks: None,
+        };
+        let found = MatchChoices {
+            kind: MatchKind::Album,
+            candidates: vec![edition],
+            missing_tags: false,
+        };
+        let shown =
+            |locale| FfiMatchChoices::new(found.clone(), "a/b/1.flac", None, Translator(locale));
+        let difference = |locale| shown(locale).candidates[0].difference.clone();
+        assert_eq!(
+            difference(Locale::En).as_deref(),
+            Some("Album and track list differ")
+        );
+        assert_ne!(difference(Locale::De), difference(Locale::En));
+        let english = shown(Locale::En);
+        assert!(english.can_separate);
+        assert_eq!(english.tags.artist, "Hollow Pines");
+        assert_eq!(english.tags.year.as_deref(), Some("2021"));
+    }
+
+    #[test]
+    fn a_failed_song_says_why_and_what_it_offers_beside_the_card() {
+        use shared::download::{DownloadProgress, DownloadState};
+        use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+        let song = |name: &str, state| {
+            let item = format!("Night Garden/{name}.flac");
+            DownloadProgress::queued(item.clone(), "peer".into(), item, 1)
+                .with_batch("b1".into(), "Hollow Pines - Night Garden".into())
+                .with_state(state)
+        };
+        let unsure = DownloadProgress {
+            retryable: true,
+            ..song("01 Cold Frame", DownloadState::ImportSkipped)
+        };
+        let offline = Failure::new(
+            FailureCode::PeerOffline,
+            Stage::Transfer,
+            RetryAdvice::OtherSource,
+            "raw words",
+        );
+        let failed = DownloadProgress {
+            failure: Some(offline),
+            ..song("02 Last Frost", DownloadState::Failed("raw words".into()))
+        };
+        let cards = shared::transfers::transfer_cards(&[unsure, failed]);
+        let group = FfiTransferGroup::of(cards[0].clone(), None);
+        assert_eq!(group.section, FfiTransferSection::NeedsMatch);
+        assert_eq!(group.notes, [FfiTransferNote::FailedSongs { songs: 1 }]);
+        let song = (group.items.iter())
+            .find(|song| song.item == "Night Garden/02 Last Frost.flac")
+            .unwrap();
+        assert_eq!(song.problem, Some(FfiTransferProblem::SourceOffline));
+        assert_eq!(
+            song.menu,
+            [
+                FfiTransferAction::Details,
+                FfiTransferAction::RemoveFromList
+            ]
+        );
+        assert_eq!(song.details.as_ref().unwrap().results.len(), 1);
+    }
+
+    #[test]
+    fn typed_tags_reach_the_server_whole() {
+        let choice = FfiImportChoice::AsIsWithTags {
+            artist: "Duo".into(),
+            title: String::new(),
+            album: Some("Live".into()),
+            album_artist: Some("Duo".into()),
+            year: Some("1999".into()),
+        };
+        let tags = AsIsTagOverrides {
+            artist: "Duo".into(),
+            title: String::new(),
+            album: Some("Live".into()),
+            album_artist: Some("Duo".into()),
+            year: Some("1999".into()),
+        };
+        assert_eq!(ImportChoice::from(choice), ImportChoice::AsIsWithTags(tags));
+        assert_eq!(
+            ImportChoice::from(FfiImportChoice::AsSingletons),
+            ImportChoice::AsSingletons
+        );
     }
 }

@@ -333,7 +333,7 @@ test('leaves personal files untouched and only forces a copy for a confirmed ext
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   await expect(
-    dialog.getByRole('heading', { name: 'Import Existing Library', exact: true }),
+    dialog.getByRole('heading', { name: 'New import', exact: true }),
   ).toBeVisible();
   await expect(dialog.getByLabel('Source folder path')).toHaveValue('/music/my-rips');
   await expect(dialog.getByRole('radio', { name: /Tag & organize/i })).toBeChecked();
@@ -361,7 +361,7 @@ test('leaves personal files untouched and only forces a copy for a confirmed ext
 
   await expect(dialog).toBeVisible();
   await expect(
-    dialog.getByRole('heading', { name: 'Import Existing Library', exact: true }),
+    dialog.getByRole('heading', { name: 'New import', exact: true }),
   ).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Start Import' })).toBeEnabled();
   await expect(dialog.getByRole('radio', { name: /Tag In-Place/i })).toBeChecked();
@@ -596,7 +596,7 @@ test('an unplayed album appears on Home and empty Playlists keeps disk imports i
       },
     });
   });
-  const importDisk = page.getByRole('tabpanel').getByRole('button', { name: 'Import from Disk' });
+  const importDisk = page.getByRole('tabpanel').getByRole('button', { name: 'New import' });
   await importDisk.click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText(/0 already indexed/)).toBeVisible();
@@ -671,12 +671,12 @@ test('renders LibraryEmptyActions when Navidrome is connected with an empty libr
     ),
   ).toBeVisible();
   await expect(panel.getByRole('button', { name: 'Import Playlist', exact: true })).toBeVisible();
-  await expect(panel.getByRole('button', { name: 'Import from Disk', exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'New import', exact: true })).toBeVisible();
   await expect(panel.getByRole('link', { name: 'Search & Acquire', exact: true })).toBeVisible();
 
   await page.getByRole('tab', { name: 'Tracks', exact: true }).click();
   await expect(panel.getByRole('button', { name: 'Import Playlist', exact: true })).toBeVisible();
-  await expect(panel.getByRole('button', { name: 'Import from Disk', exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'New import', exact: true })).toBeVisible();
   await expect(panel.getByRole('link', { name: 'Search & Acquire', exact: true })).toBeVisible();
 });
 

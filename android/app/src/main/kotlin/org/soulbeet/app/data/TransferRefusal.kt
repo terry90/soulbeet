@@ -30,12 +30,33 @@ data class TransferRefusal(val asked: TransferRequest, val reason: String) {
     }
 }
 
-/** A download that starts over starts without the reasons of the last one. */
+/**
+ * A download that starts over starts without the reasons and the choices of the last one. One that
+ * is only not on the list keeps them.
+ */
 internal fun AppUiState.withTransfers(snapshot: FfiTransferSnapshot?): AppUiState {
     // While the connection is down, the list says nothing about a download.
-    if (snapshot?.connected != true || transferRefusals.isEmpty()) return copy(transferSnapshot = snapshot)
+    if (snapshot?.connected != true || transferRefusals.isEmpty() && matchPickers.isEmpty()) {
+        return copy(transferSnapshot = snapshot)
+    }
     val left = snapshot.groups.fold(emptyMap<String, TransferRefusal>()) { left, group ->
         left + TransferRefusal.allOf(group, transferRefusals)
     }
-    return copy(transferSnapshot = snapshot, transferRefusals = left)
+    val rows = snapshot.groups.flatMap { group -> group.items.filter { it.item != group.keptItem } }
+        .associateBy { it.item }
+    return copy(
+        transferSnapshot = snapshot,
+        transferRefusals = left,
+        matchPickers = matchPickers
+            .filterKeys { rows[it]?.state !in OVER_OR_NEW }
+            .mapValues { (item, picker) -> if (item in rows) picker.copy(isOpen = false) else picker },
+    )
 }
+
+/** An import on its way can still come back, so its choices are of use until then. */
+private val OVER_OR_NEW = setOf(
+    FfiTransferState.QUEUED,
+    FfiTransferState.DOWNLOADING,
+    FfiTransferState.IN_LIBRARY,
+    FfiTransferState.CANCELLED,
+)

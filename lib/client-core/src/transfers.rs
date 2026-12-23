@@ -17,6 +17,7 @@ use shared::download::{
     MAX_LIBRARY_LOOKS,
 };
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
+use shared::library_import::LibraryImportEvent;
 use shared::navidrome::DiscoveryProgress;
 use shared::notifications::UserNotificationDto;
 use shared::transfers::{
@@ -158,6 +159,7 @@ pub enum TransferEvent {
         resource_id: Option<String>,
     },
     DiscoveryProgress(Box<DiscoveryProgress>),
+    LibraryImport(Box<LibraryImportEvent>),
     Notification {
         notification: Box<UserNotificationDto>,
         rev: u64,
@@ -1140,9 +1142,10 @@ async fn handle_download_event(
         DownloadEvent::Notification { notification, rev } => {
             let _ = events_tx.send(TransferEvent::Notification { notification, rev });
         }
-        DownloadEvent::LibraryImport(_)
-        | DownloadEvent::Build(_)
-        | DownloadEvent::LibraryCareProgress(_) => {}
+        DownloadEvent::LibraryImport(event) => {
+            let _ = events_tx.send(TransferEvent::LibraryImport(event));
+        }
+        DownloadEvent::Build(_) | DownloadEvent::LibraryCareProgress(_) => {}
     }
 }
 
@@ -1261,7 +1264,7 @@ fn refusal_kept(body: &str) -> Option<KeptImport> {
 }
 
 /// The body can be a page of a proxy, so only a refusal of the server's own is read.
-fn transfer_refused(status: u16, body: &str) -> CoreError {
+pub(crate) fn transfer_refused(status: u16, body: &str) -> CoreError {
     match error_details(body).filter(|details| !details.is_null()) {
         Some(details) => CoreError::TransferRefused {
             reason: TransferRefusal::of(&details),

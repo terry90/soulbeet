@@ -26,7 +26,7 @@ pub use folder_manager::{
     ratings_summary, use_mix_drafts, DiscoverySettingsPanel, LibrarySettingsPanel,
     RatingsEditor,
 };
-pub use library_import_modal::LibraryImportModal;
+pub use library_import_modal::{ImportWindow, ImportWindowRequests, LibraryImportModal};
 pub use link_device::{
     LinkDeviceModal, LinkDevicePanel, PairingAnswer, PairingFailure, PairingRequests, PairingServer,
 };

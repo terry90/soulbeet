@@ -6,6 +6,7 @@ use shared::transfers::{
     is_active, problem, song_key, song_status, CheckOffer, LookEnd, SongStatus, TransferAction,
     TransferCard, TransferNote, TransferProblem, TransferRefusal, TransferSection,
 };
+use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::Translator;
 
 use super::details::RowDetails;
@@ -67,6 +68,7 @@ pub struct ListRow {
     pub key: String,
     pub section: TransferSection,
     pub title: String,
+    pub is_album: bool,
     pub artist: String,
     /// Its parts, one behind the other.
     pub note: Vec<String>,
@@ -85,6 +87,45 @@ pub struct ListRow {
     pub stoppable: Vec<String>,
     /// Whether pressing the row itself opens its details.
     pub opens_details: bool,
+}
+
+impl ListRow {
+    fn song(&self, item: &str) -> Option<SongStatus> {
+        (self.songs.iter())
+            .find(|song| song.item == item)
+            .map(|song| song.status)
+    }
+
+    /// Whether the row has this download and does not offer to import it.
+    pub(super) fn has_moved_on(&self, item: &str) -> bool {
+        let is_its_own = [item, &format!("item:{item}")].contains(&self.key.as_str())
+            || self.song(item).is_some();
+        is_its_own && (self.import.as_ref()).is_none_or(|import| import.item != item)
+    }
+
+    /// Whether this download is over or starts from the beginning, so that nothing chosen for its
+    /// import is of use any more. An import on its way can still come back.
+    pub(super) fn needs_no_import(&self, item: &str) -> bool {
+        self.has_moved_on(item)
+            && match self.song(item) {
+                Some(status) => !matches!(
+                    status,
+                    SongStatus::NeedsMatch
+                        | SongStatus::Failed
+                        | SongStatus::Waiting
+                        | SongStatus::Organizing
+                ),
+                None => match self.section {
+                    TransferSection::InProgress => !self.stoppable.is_empty(),
+                    section => {
+                        matches!(
+                            section,
+                            TransferSection::NeedsAttention | TransferSection::Completed
+                        )
+                    }
+                },
+            }
+    }
 }
 
 pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
@@ -114,6 +155,7 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
         key: card.key.clone(),
         section,
         title: card.title.clone(),
+        is_album: card.is_album,
         artist: card.artist.clone(),
         note,
         lossy: card.lossy_service(),
@@ -159,7 +201,10 @@ fn note_text(t: Translator, note: TransferNote) -> String {
         TransferNote::Problem(problem) => problem_text(t, problem).to_string(),
         TransferNote::NeedAttention(songs) => t.downloads_need_attention(songs as u64),
         TransferNote::AlreadyIn(songs) => t.downloads_already_in(songs as u64),
-        TransferNote::ImportedSongs(songs) => t.activity_count_imported(songs),
+        TransferNote::ImportedSongs(songs) => {
+            let songs = songs as u64;
+            t.activity_count_imported(songs, format_number(t.0, songs))
+        }
         TransferNote::StillDownloading(songs) => t.downloads_still_downloading(songs),
         TransferNote::AddingSongs(songs) => t.downloads_adding_count(songs as u64),
         TransferNote::Cancelled(songs) => t.downloads_batch_cancelled(songs),
@@ -349,6 +394,7 @@ fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
             _ => RowEnd::None,
         },
         section,
+        is_album: false,
         title: item.title.clone(),
         artist: item.artist.clone(),
         note: note.into_iter().collect(),

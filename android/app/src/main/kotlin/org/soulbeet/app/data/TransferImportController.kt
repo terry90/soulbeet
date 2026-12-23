@@ -1,19 +1,24 @@
 package org.soulbeet.app.data
 
+import androidx.annotation.StringRes
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.soulbeet.app.AppUiState
-import org.soulbeet.app.MatchPickerUiState
 import org.soulbeet.app.R
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
+import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiTransferRefusal
 import org.soulbeet.corebindings.CoreClient
 
-/** Finds the matches of a kept download, and imports it again the way its listener chose. */
+/**
+ * Finds the matches of a kept download, keeps what its listener chose and typed, and imports it the
+ * way they said.
+ */
 class TransferImportController(
     private val scope: CoroutineScope,
     private val readState: () -> AppUiState,
@@ -24,63 +29,99 @@ class TransferImportController(
     private val onRefused: (reason: String) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    private val finding = mutableMapOf<String, Job>()
     private val importing = mutableSetOf<String>()
 
+    /** Matches that were found before stay as they are until there is an answer. */
     fun findMatches(item: String) {
-        if (readState().matchPickerState?.let { it.itemKey == item && it.choices == null } == true) return
-        val finding = MatchPickerUiState(itemKey = item)
-        updateState { it.copy(matchPickerState = finding, transferRefusals = it.transferRefusals - item) }
-        scope.launch {
+        if (finding[item]?.isActive == true || item in importing) return
+        updateState { state ->
+            val picker = state.matchPickers[item] ?: MatchPickerUiState()
+            state.copy(
+                matchPickers = state.matchPickers + (item to picker.copy(isFinding = true)),
+                transferRefusals = if (picker.isOpen) state.transferRefusals else state.transferRefusals - item,
+            )
+        }
+        finding[item] = scope.launch {
             ask { it.fetchImportChoices(item) }.fold(
-                onSuccess = { advance(finding, finding.copy(choices = it)) },
-                onFailure = {
-                    advance(finding, null)
-                    // An import asked for meanwhile says itself how it goes.
-                    if (item !in importing) refuse(item, TransferRequest.FIND_MATCHES, it)
-                },
+                onSuccess = { show(item, it) },
+                onFailure = { refuseMatches(item, it) },
             )
         }
     }
 
-    fun close() {
-        updateState { it.copy(matchPickerState = null) }
+    private fun show(item: String, found: FfiMatchChoices) = updateState { state ->
+        val old = state.matchPickers[item]?.draft
+        val draft = old?.refill(found) ?: MatchDraft.of(found)
+        val isPickGone = old?.picked != null && draft.picked == null
+        val gone = TransferRefusal(TransferRequest.IMPORT, text(R.string.downloads_refused_match))
+        state.copy(
+            matchPickers = state.matchPickers + (item to MatchPickerUiState(draft, isOpen = true)),
+            transferRefusals = if (isPickGone) state.transferRefusals + (item to gone) else state.transferRefusals,
+        )
     }
 
-    /** Matches that are open stay for another choice until the server takes this one. */
+    private fun refuseMatches(item: String, error: Throwable) {
+        val draft = readState().matchPickers[item]?.draft
+        if (draft == null || error.isGone) {
+            updateState { it.copy(matchPickers = it.matchPickers - item) }
+            refuse(item, TransferRequest.FIND_MATCHES, error)
+        } else {
+            val reason = transferRefusal(error, text)
+            change(item) { MatchPickerUiState(draft, isOpen = true, reloadRefusal = reason) }
+        }
+    }
+
+    /** Something else was chosen or typed, so the last answer is not about it. */
+    fun edit(item: String, change: (MatchDraft) -> MatchDraft) {
+        if (item in importing) return
+        val old = readState().matchPickers[item]?.draft ?: return
+        val new = change(old)
+        change(item) { it.copy(draft = new) }
+        if (!new.importsTheSameAs(old)) {
+            updateState { state ->
+                val isAboutImport = state.transferRefusals[item]?.asked == TransferRequest.IMPORT
+                if (isAboutImport) state.copy(transferRefusals = state.transferRefusals - item) else state
+            }
+        }
+    }
+
+    /** Hides the matches. What was chosen stays. */
+    fun close(item: String) {
+        finding.remove(item)?.cancel()
+        change(item) { it.copy(isOpen = false, isFinding = false) }
+    }
+
+    /** The list is left, so no matches open in it any more. */
+    fun closeAll() = readState().matchPickers.keys.forEach(::close)
+
+    /** Its matches stay as they are until its card moves on. */
     fun import(item: String, choice: FfiImportChoice) {
         if (!importing.add(item)) return
-        advance(MatchPickerUiState(itemKey = item), null)
+        finding.remove(item)?.cancel()
         updateState { it.copy(transferRefusals = it.transferRefusals - item) }
+        change(item) { it.copy(isFinding = false, draft = it.draft?.copy(asked = ImportWay.of(choice))) }
         scope.launch {
             val answer = ask { it.resolveImportChoice(item, choice) }
             importing -= item
-            answer.fold(
-                onSuccess = { closeMatchesOf(item) },
-                onFailure = { refuse(item, TransferRequest.IMPORT, it) },
-            )
+            answer.onFailure { refuse(item, TransferRequest.IMPORT, it) }
         }
     }
 
     private fun refuse(item: String, asked: TransferRequest, error: Throwable) {
         val refusal = TransferRefusal(asked, transferRefusal(error, text))
-        val isGone = error is FfiException.TransferRefused && error.gone
-        if (isGone) {
-            closeMatchesOf(item)
-        } else {
-            updateState { it.copy(transferRefusals = it.transferRefusals + (item to refusal)) }
+        updateState {
+            when {
+                error.isGone -> it.copy(matchPickers = it.matchPickers - item)
+                else -> it.copy(transferRefusals = it.transferRefusals + (item to refusal))
+            }
         }
-        if (isGone || !readState().showTransfersSheet) onRefused(refusal.reason)
+        if (error.isGone || !readState().showTransfersSheet) onRefused(refusal.reason)
     }
 
-    private fun closeMatchesOf(item: String) {
-        updateState { state ->
-            state.copy(matchPickerState = state.matchPickerState?.takeUnless { it.itemKey == item })
-        }
-    }
-
-    /** A late answer leaves a picker that moved on alone. */
-    private fun advance(from: MatchPickerUiState, to: MatchPickerUiState?) {
-        updateState { if (it.matchPickerState == from) it.copy(matchPickerState = to) else it }
+    private fun change(item: String, to: (MatchPickerUiState) -> MatchPickerUiState) = updateState { state ->
+        val picker = state.matchPickers[item] ?: return@updateState state
+        state.copy(matchPickers = state.matchPickers + (item to to(picker)))
     }
 
     private suspend fun <T> ask(request: suspend (CoreClient) -> T): Result<T> {
@@ -89,21 +130,27 @@ class TransferImportController(
     }
 }
 
+/** Whether the server keeps nothing of the download any more. */
+private val Throwable.isGone get() = this is FfiException.TransferRefused && gone
+
 /** Why a request about a download failed. The words a server sends with its refusal are English. */
 internal fun transferRefusal(error: Throwable, text: (Int) -> String): String = text(
     when (error) {
-        is FfiException.TransferRefused -> when (error.reason) {
-            FfiTransferRefusal.MOVED_ON -> R.string.downloads_refused_moved_on
-            FfiTransferRefusal.FILES_GONE -> R.string.downloads_refused_files_gone
-            FfiTransferRefusal.MATCH_UNUSABLE -> R.string.downloads_refused_match
-            FfiTransferRefusal.LINK_UNUSABLE -> R.string.downloads_refused_link
-            FfiTransferRefusal.INPUT_UNUSABLE -> R.string.downloads_refused_input
-            FfiTransferRefusal.SOURCE_GONE -> R.string.downloads_refused_source_gone
-            FfiTransferRefusal.OTHER -> R.string.errors_try_again
-        }
+        is FfiException.TransferRefused -> refusalText(error.reason)
         is FfiException.ServerHttp ->
             if (error.status.toInt() == 401) R.string.errors_session_expired else R.string.errors_try_again
         is FfiException.Http, is FfiException.Offline -> R.string.errors_server_unreachable
         else -> R.string.errors_try_again
     },
 )
+
+@StringRes
+internal fun refusalText(reason: FfiTransferRefusal): Int = when (reason) {
+    FfiTransferRefusal.MOVED_ON -> R.string.downloads_refused_moved_on
+    FfiTransferRefusal.FILES_GONE -> R.string.downloads_refused_files_gone
+    FfiTransferRefusal.MATCH_UNUSABLE -> R.string.downloads_refused_match
+    FfiTransferRefusal.LINK_UNUSABLE -> R.string.downloads_refused_link
+    FfiTransferRefusal.INPUT_UNUSABLE -> R.string.downloads_refused_input
+    FfiTransferRefusal.SOURCE_GONE -> R.string.downloads_refused_source_gone
+    FfiTransferRefusal.OTHER -> R.string.errors_try_again
+}

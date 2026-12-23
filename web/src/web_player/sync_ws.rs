@@ -26,6 +26,8 @@ use ui::{Auth, PlayerContext};
 
 #[cfg(feature = "web")]
 use crate::navidrome_web::{fetch_playlists, fetch_recent_albums, fetch_starred_tracks};
+#[cfg(feature = "web")]
+use crate::views::active_translator;
 
 #[cfg(feature = "web")]
 use super::mix_context::fetch_contextual_mixes_with_context;
@@ -220,16 +222,14 @@ pub(super) fn use_downloads_and_state_sync_ws(
     let downloads = studio.downloads;
     let downloads_loaded = studio.downloads_loaded;
     let outdated = studio.outdated;
-    let library_import_event = studio.library_import_event;
     let ws_connected = studio.ws_connected;
     let mut auto_download_signal = auto_download_signal;
 
     let mut dl_sig = downloads;
     let mut dl_loaded_sig = downloads_loaded;
     let mut outdated_sig = outdated;
-    let mut lib_import_sig = library_import_event;
     let mut ws_conn_sig = ws_connected;
-    let mut completed_import_toasts = use_signal(HashSet::<String>::new);
+    studio.library_imports.follow(ws_connected.into());
     let settings_ctx = try_use_context::<ui::Settings>();
 
     // Per-domain debounce generation tokens so burst invalidations coalesce cleanly into
@@ -550,26 +550,11 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     );
                     studio.apply_acquire_effect(player_ctx, effect);
                 }
-                DownloadEvent::LibraryImport(import_event) => {
-                    let ev = (*import_event).clone();
-                    let should_toast = ev.batch.status
-                        == shared::library_import::LibraryImportBatchStatus::Completed
-                        && completed_import_toasts.write().insert(ev.batch.id.clone());
-                    lib_import_sig.set(Some(ev.clone()));
-                    if should_toast {
+                DownloadEvent::LibraryImport(event) => {
+                    let batch = event.batch.clone();
+                    if studio.library_imports.event(*event) {
                         let mut s = studio;
-                        let msg = if ev.batch.needs_decision_units > 0 {
-                            format!(
-                                "Library import finished: {} imported, {} need attention.",
-                                ev.batch.imported_units, ev.batch.needs_decision_units
-                            )
-                        } else {
-                            format!(
-                                "Library import finished: {} imported.",
-                                ev.batch.imported_units
-                            )
-                        };
-                        s.show_toast(msg);
+                        s.show_toast(ui::import_finished_text(active_translator(), &batch));
                     }
                 }
                 DownloadEvent::Build(server_build) => {
@@ -583,6 +568,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     revisions,
                     ..
                 } => {
+                    studio.library_imports.greeted();
                     if !api::build_id::is_current(&build_id) {
                         outdated_sig.set(true);
                         return;

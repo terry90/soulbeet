@@ -572,6 +572,43 @@ def test_pick_applies_a_weak_album_and_tags_it(beets_env):
     assert beets_env.files_under(beets_env.src) == []
 
 
+def part_of_an_album(env, here, total):
+    """The first `here` tracks of an album of `total`, tagged as its release is."""
+    env.configure(plugins=("longrelease",))
+    config = yaml.safe_load(env.config.read_text())
+    # As shipped: one source that finds everything is not marked down.
+    config["match"]["distance_weights"] = {"data_source": 0.0}
+    env.config.write_text(yaml.safe_dump(config))
+    for track in env.album(env.src, total)[here:]:
+        track.unlink()
+    return {"LONGRELEASE_TRACKS": str(total)}
+
+
+@pytest.mark.parametrize("here, total", [(2, 3), (4, 5), (11, 12)])
+def test_a_part_of_an_album_waits_for_the_listener(beets_env, here, total):
+    env = part_of_an_album(beets_env, here, total)
+    run = beets_env.driver("auto", env=env)
+
+    assert beets_env.music_files() == [], run
+    [task] = run.report["tasks"]
+    [found] = task["candidates"]
+    assert found["differs"] == ["missing tracks"]
+    assert (found["matched"], found["track_count"]) == (here, total)
+
+
+def test_a_part_of_an_album_goes_where_the_listener_says(beets_env):
+    env = part_of_an_album(beets_env, 2, 3)
+    run = beets_env.driver("pick", "LongRelease", "long-a-1", env=env)
+
+    assert run.code == 0, run
+    assert beets_env.music_files() == [
+        "Zzqx Artist/Qzz Album/01 Song Number 1.mp3",
+        "Zzqx Artist/Qzz Album/02 Song Number 2.mp3",
+    ]
+    assert beets_env.files_under(beets_env.src) == []
+    assert run.report["pick_missing"] is False
+
+
 def test_pick_of_a_shorter_release_leaves_the_extra_file(beets_env):
     beets_env.album(beets_env.src, n=3)
 

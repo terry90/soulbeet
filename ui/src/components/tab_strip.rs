@@ -99,7 +99,11 @@ pub fn TabStrip<T: StripTab>(
     let mut room = use_signal(|| f64::INFINITY);
     let mut needed = use_signal(|| 0.0);
     let mut buttons = use_signal(HashMap::<&'static str, Rc<MountedData>>::new);
-    let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
+    let width = |e: &Event<ResizeData>| {
+        // The desktop app hands the size of the names on to the strip around them.
+        e.stop_propagation();
+        e.get_border_box_size().map(|size| size.width)
+    };
     // Sizes are rounded to fractions of a pixel.
     let fits = use_memo(move || needed() <= room() + 0.5);
     let ids: Vec<T> = tabs.iter().map(|(tab, _)| *tab).collect();
@@ -199,6 +203,42 @@ mod tests {
                 Some(TabBadge { count, tone })
             );
         }
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    struct Tab(&'static str);
+
+    impl StripTab for Tab {
+        fn id(self) -> &'static str {
+            self.0
+        }
+
+        fn label(self, _: Translator) -> &'static str {
+            self.0
+        }
+
+        fn icon(self) -> Element {
+            rsx! {}
+        }
+    }
+
+    #[test]
+    fn the_room_of_the_strip_is_not_mistaken_for_the_size_of_its_names() {
+        let mut dom = VirtualDom::new(|| {
+            let tabs = vec![(Tab("songs"), None), (Tab("albums"), None)];
+            let on_select = use_callback(|_| ());
+            rsx! { TabStrip { page: "music", aria_label: "Music", tabs, current: Tab("songs"), on_select } }
+        });
+        let [strip, names] = crate::listeners(&mut dom, "resize")[..] else {
+            panic!("the strip and its names")
+        };
+        let is_named = |dom: &VirtualDom| !dioxus_ssr::render(dom).contains("title=\"albums\"");
+        crate::resize(&mut dom, strip, 300.0);
+        // The desktop app hands this size on to the strip.
+        crate::resize(&mut dom, names, 600.0);
+        assert!(!is_named(&dom));
+        crate::resize(&mut dom, strip, 600.0);
+        assert!(is_named(&dom));
     }
 
     #[test]

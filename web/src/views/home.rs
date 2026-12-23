@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use dioxus::prelude::*;
 use shared::download::DownloadProgress;
-use shared::library_import::{LibraryImportBatchStatus, LibraryImportMode};
+use shared::library_import::LibraryImportMode;
 use shared::system::{HealthLevel, NavidromeStatus, SystemHealth};
 use shared::transfers::is_active;
 use ui::soulbeet_i18n::{use_locale_signal, RichSegment};
@@ -192,13 +192,6 @@ pub(crate) fn has_playable_mixes(
 
 pub(crate) fn has_playable_playlists(playlists: &[SubsonicPlaylistSummary]) -> bool {
     playlists.iter().any(|p| p.song_count > 0)
-}
-
-pub(crate) fn is_actively_importing_library(status: LibraryImportBatchStatus) -> bool {
-    matches!(
-        status,
-        LibraryImportBatchStatus::Queued | LibraryImportBatchStatus::Running
-    )
 }
 
 pub(crate) fn home_shelves_empty(
@@ -727,7 +720,7 @@ pub(crate) fn AdminSetupChecklistCard(
                         class: "inline-flex items-center gap-1.5 px-3 h-9 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
                         onclick: move |_| on_import_library.call(()),
                         IconLibrary { size: 14 }
-                        span { "{t.home_import_existing_library()}" }
+                        span { "{t.activity_new_import()}" }
                     }
                 }
             }
@@ -857,14 +850,7 @@ fn HomeOnboarding(
             .map(|folder| folder.map(|f| f.path))
             .map_err(|error| ui::friendly_error(&error))
     }));
-    let batch_change = use_memo(move || {
-        studio.library_import_event.read().as_ref().map(|event| {
-            (
-                event.batch.id.clone(),
-                is_actively_importing_library(event.batch.status),
-            )
-        })
-    });
+    let batch_change = use_memo(move || studio.library_imports.running());
     // Events invalidate the snapshot, never override it. use_resource cancels
     // an older fetch if the batch changes or the socket reconnects mid-read.
     let mut imports = use_resource(use_reactive(&visible, move |visible| async move {
@@ -2220,7 +2206,7 @@ mod tests {
         );
         dom_shown.rebuild_in_place();
         let html_shown = dioxus::ssr::render(&dom_shown);
-        assert!(html_shown.contains("Import Existing Library"), "{html_shown}");
+        assert!(html_shown.contains("New import"), "{html_shown}");
 
         let mut dom_hidden = VirtualDom::new_with_props(
             |checklist: SetupChecklist| {
@@ -2238,10 +2224,7 @@ mod tests {
         );
         dom_hidden.rebuild_in_place();
         let html_hidden = dioxus::ssr::render(&dom_hidden);
-        assert!(
-            !html_hidden.contains("Import Existing Library"),
-            "{html_hidden}"
-        );
+        assert!(!html_hidden.contains("New import"), "{html_hidden}");
     }
 
     #[test]
@@ -2305,28 +2288,6 @@ mod tests {
             make_pl("p1", 0),
             make_pl("p2", 1),
         ]));
-    }
-
-    #[test]
-    fn is_actively_importing_library_only_matches_queued_and_running() {
-        assert!(is_actively_importing_library(
-            LibraryImportBatchStatus::Queued
-        ));
-        assert!(is_actively_importing_library(
-            LibraryImportBatchStatus::Running
-        ));
-        assert!(!is_actively_importing_library(
-            LibraryImportBatchStatus::Paused
-        ));
-        assert!(!is_actively_importing_library(
-            LibraryImportBatchStatus::Completed
-        ));
-        assert!(!is_actively_importing_library(
-            LibraryImportBatchStatus::Failed
-        ));
-        assert!(!is_actively_importing_library(
-            LibraryImportBatchStatus::Cancelled
-        ));
     }
 
     #[test]

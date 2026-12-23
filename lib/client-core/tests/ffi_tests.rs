@@ -22,13 +22,14 @@ use client_core::ffi::{
     FfiAudioQualityProfile, FfiAutoBrowseGroupKind, FfiAutoDownloadEvent, FfiAutoNodeKind,
     FfiCachePolicy, FfiCacheStats, FfiCheckOffer, FfiClientConfig, FfiConnectCommand,
     FfiConnectEvent, FfiConnectRepeatMode, FfiConnectState, FfiCurationPatch, FfiDevicePlatform,
-    FfiDomainRevisions, FfiDrainReport, FfiError, FfiLibraryCheck, FfiLookEnd, FfiManualReason,
-    FfiNavidromeCredentials, FfiNotListed, FfiOutboxMutation, FfiPersistedPlaybackSession,
-    FfiPinTarget, FfiPlaybackSnapshot, FfiPlaybackSource, FfiShareDirection, FfiShareTracksRequest,
-    FfiSongResult, FfiSoulbeetAuth, FfiSyncReport, FfiTrackSort, FfiTransferAction,
-    FfiTransferGroup, FfiTransferNote, FfiTransferProblem, FfiTransferResult, FfiTransferSection,
-    FfiTransferSnapshot, FfiTransferState, FfiUserNotification, FfiVoiceMatchKind,
-    SoulbeetCoreHandle, TransferEventListener,
+    FfiDomainRevisions, FfiDrainReport, FfiError, FfiLibraryCheck, FfiLibraryImports, FfiLookEnd,
+    FfiManualReason, FfiNavidromeCredentials, FfiNotListed, FfiOutboxMutation,
+    FfiPersistedPlaybackSession, FfiPinTarget, FfiPlaybackSnapshot, FfiPlaybackSource,
+    FfiShareDirection, FfiShareTracksRequest, FfiSongResult, FfiSoulbeetAuth, FfiSyncReport,
+    FfiTrackSort, FfiTransferAction, FfiTransferGroup, FfiTransferNote, FfiTransferProblem,
+    FfiTransferResult, FfiTransferSection, FfiTransferSnapshot, FfiTransferState,
+    FfiUserNotification, FfiVoiceMatchKind, LibraryImportsListener, SoulbeetCoreHandle,
+    TransferEventListener,
 };
 use client_core::models::{
     LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
@@ -1222,6 +1223,28 @@ impl Drop for ReentrantDropListener {
         self.handle.clear_event_listener();
         self.dropped_cleanly.store(true, Ordering::SeqCst);
     }
+}
+
+#[tokio::test]
+async fn a_new_language_tells_the_listener_of_the_imports_again() {
+    struct Told(tokio::sync::mpsc::UnboundedSender<FfiLibraryImports>);
+    impl LibraryImportsListener for Told {
+        fn on_library_imports_changed(&self, imports: FfiLibraryImports) {
+            let _ = self.0.send(imports);
+        }
+    }
+    let tmp = TempDir::new().unwrap();
+    let handle = SoulbeetCoreHandle::open(test_config(&tmp, None, true))
+        .await
+        .unwrap();
+    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let mut within =
+        async |secs| tokio::time::timeout(std::time::Duration::from_secs(secs), told.recv()).await;
+    handle.set_library_imports_listener(Some(Box::new(Told(tell))));
+    within(10).await.expect("told what there is").unwrap();
+    handle.set_active_locale("de".into());
+    // After 5 s it tells by itself that the list is late.
+    within(2).await.expect("told again").unwrap();
 }
 
 #[tokio::test]

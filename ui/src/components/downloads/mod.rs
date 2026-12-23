@@ -28,10 +28,11 @@ pub use diagnostics::{DiagnosticsLoader, JobDiagnosticsPanel};
 pub use discard::{
     read_discard, read_preview, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget,
 };
+pub(crate) use list::{forget_song, refill, Request, HELD_LOOK, WIDE_LIST_PX};
 pub use list::{
-    CheckHandler, ImportHandler, ListHandlers, MatchesShown, StopHandler, TransferList,
+    CheckHandler, ImportHandler, ListHandlers, MainButtonRoom, SingleRow, StopHandler, TransferList,
 };
-pub use picker::{ChoicesLoader, MatchPicker, PickerNotice};
+pub use picker::{edit_draft as edit_match_draft, ChoicesLoader, MatchPicker, PickerBody, Reload};
 pub use rows::{
     problem_text, refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget,
     ListRow, RowEnd,
@@ -54,9 +55,10 @@ async fn call_with_auth<T>(
 
 type Panel = Signal<HashMap<String, DownloadProgress>>;
 
-/// The dialog over the list, by the key of its row.
+/// The dialog over the list.
 #[derive(Debug, Clone, PartialEq)]
 enum OpenDialog {
+    /// By the key of the row.
     Details(String),
     Discard(DiscardTarget),
 }
@@ -75,8 +77,6 @@ pub struct TransferRequests {
     pub clear: Callback<Vec<String>>,
     /// None asks the server of the page.
     pub diagnostics: Option<DiagnosticsLoader>,
-    /// Shows the matches in place of the shared picker.
-    pub matches: Option<Callback<MatchesShown, Element>>,
 }
 
 /// What the page does with an Instant Play request, by its key.
@@ -149,7 +149,6 @@ pub fn use_hosted_list(
             check: Some(requests.check),
             load_choices: requests.load_choices,
             import: requests.import,
-            matches: requests.matches,
             sources: None,
         },
         requests,
@@ -284,7 +283,6 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
             clear_history(&mut downloads.write(), &items);
         }),
         diagnostics: None,
-        matches: None,
     }
 }
 
@@ -344,6 +342,16 @@ fn TransfersBody(
 fn TransferDialogs(hosted: HostedList) -> Element {
     let t = use_i18n();
     let mut dialog = hosted.dialog;
+    let show = |key: String, details: Option<RowDetails>| {
+        rsx! {
+            LiveDetails {
+                key: "{key}",
+                details,
+                load_diagnostics: hosted.requests.diagnostics,
+                on_close: move |_| dialog.set(None),
+            }
+        }
+    };
     match dialog() {
         Some(OpenDialog::Discard(target)) => rsx! {
             DiscardReview { target, requests: hosted.requests.discard, on_close: move |_| dialog.set(None) }
@@ -357,14 +365,7 @@ fn TransferDialogs(hosted: HostedList) -> Element {
                         .find(|item| item.list_key() == key)
                         .map(AcquireTransferRow::details)
                 });
-            rsx! {
-                LiveDetails {
-                    key: "{key}",
-                    details,
-                    load_diagnostics: hosted.requests.diagnostics,
-                    on_close: move |_| dialog.set(None),
-                }
-            }
+            show(key, details)
         }
         None => rsx! {},
     }
@@ -1181,6 +1182,36 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Discard downloaded files</span>"), "{html}");
         assert_eq!(left(&dom).len(), 1);
+    }
+
+    #[test]
+    fn the_dots_of_a_failed_song_are_about_that_song_alone() {
+        let album = || {
+            (every_ending().into_iter())
+                .filter(|row| row.item.starts_with("album/"))
+                .collect()
+        };
+        for (from_last, then) in [(2, "details"), (1, "gone")] {
+            let mut dom = inline(album());
+            let lead = *crate::listeners(&mut dom, "click").last().unwrap();
+            let dots = crate::click_and_find(&mut dom, lead, "click");
+            let items = crate::click_and_find(&mut dom, *dots.last().unwrap(), "click");
+            assert_eq!(
+                dioxus_ssr::render(&dom)
+                    .matches("role=\"menuitem\"")
+                    .count(),
+                2
+            );
+            crate::click(&mut dom, items[items.len() - from_last]);
+            let html = dioxus_ssr::render(&dom);
+            if then == "details" {
+                assert!(html.contains("Details for failed"), "{html}");
+                assert!(!html.contains("Details for Night Garden"), "{html}");
+                assert_eq!(left(&dom).len(), 3);
+            } else {
+                assert_eq!(left(&dom), ["album/listed", "album/match"]);
+            }
+        }
     }
 
     #[test]

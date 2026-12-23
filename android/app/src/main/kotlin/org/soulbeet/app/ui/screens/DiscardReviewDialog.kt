@@ -198,27 +198,12 @@ fun DiscardReviewDialog(
                     Box(width) {
                         Box(Modifier.heightIn(min = 48.dp).padding(ButtonPadding)) { Label("", Color.White, words) }
                         if (files != null) {
-                            Button(
+                            SeriousButton(
+                                label = if (files.isEmpty()) stop else confirmOf(files.size),
                                 onClick = onConfirm,
-                                enabled = !deleting,
-                                shape = SoulbeetShapes.full,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.crimsonSolid,
-                                    contentColor = Color.White,
-                                ),
-                                contentPadding = ButtonPadding,
                                 modifier = Modifier.matchParentSize(),
-                            ) {
-                                if (deleting) {
-                                    CircularProgressIndicator(
-                                        color = colors.textMuted,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                } else {
-                                    Label(if (files.isEmpty()) stop else confirmOf(files.size), Color.White)
-                                }
-                            }
+                                isBusy = deleting,
+                            )
                         }
                     }
                 }
@@ -247,6 +232,33 @@ internal fun CloseButton(
     ) { Label(label, if (enabled) colors.textPrimary else colors.textMuted, words) }
 }
 
+/** Asked for in a question. While it works, it cannot be pressed again. */
+@Composable
+internal fun SeriousButton(label: String, onClick: () -> Unit, modifier: Modifier, isBusy: Boolean = false) {
+    val colors = LocalSoulbeetColors.current
+    Button(
+        onClick = onClick,
+        enabled = !isBusy,
+        shape = SoulbeetShapes.full,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = colors.crimsonSolid,
+            contentColor = Color.White,
+        ),
+        contentPadding = ButtonPadding,
+        modifier = modifier.heightIn(min = 48.dp),
+    ) {
+        if (isBusy) {
+            CircularProgressIndicator(
+                color = colors.textMuted,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(18.dp),
+            )
+        } else {
+            Label(label, Color.White)
+        }
+    }
+}
+
 @Composable
 private fun Line(text: String, color: Color) {
     Text(text = text, style = LocalSoulbeetTypography.current.bodySm, color = color)
@@ -272,7 +284,7 @@ private fun Label(text: String, color: Color, words: List<String> = emptyList())
  * Both have their room from the start.
  */
 @Composable
-private fun Buttons(
+internal fun Buttons(
     first: List<String>,
     second: List<String>,
     style: TextStyle,

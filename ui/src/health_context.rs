@@ -46,7 +46,7 @@ pub fn use_system_health() -> Health {
     use_context::<Health>()
 }
 
-fn is_document_hidden() -> bool {
+pub(crate) fn is_document_hidden() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
         web_sys::window()

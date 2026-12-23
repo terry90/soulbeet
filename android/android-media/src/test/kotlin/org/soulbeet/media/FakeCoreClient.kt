@@ -28,6 +28,9 @@ import org.soulbeet.core.FfiEndlessTrack
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiImportChoice
+import org.soulbeet.core.FfiImportControl
+import org.soulbeet.core.FfiImportRefusal
+import org.soulbeet.core.FfiImportTags
 import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
@@ -35,6 +38,7 @@ import org.soulbeet.core.FfiNavidromeCredentials
 import org.soulbeet.core.FfiNotificationListPage
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
+import org.soulbeet.core.FfiOpenKind
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiOutboxRow
 import org.soulbeet.core.FfiOutboxSummary
@@ -68,6 +72,7 @@ import org.soulbeet.core.FfiTrackSort
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.core.FfiVoiceMatchResult
+import org.soulbeet.core.LibraryImportsListener
 import org.soulbeet.core.SourcePickHandle
 import org.soulbeet.core.SourcePickListener
 import org.soulbeet.core.TransferEventListener
@@ -352,7 +357,10 @@ open class FakeCoreClient : CoreClient {
         }
     }
     override suspend fun fetchImportChoices(item: String): FfiMatchChoices =
-        FfiMatchChoices(kind = FfiMatchKind.TRACK, candidates = emptyList(), missingTags = false)
+        FfiMatchChoices(
+            kind = FfiMatchKind.TRACK, candidates = emptyList(), missingTags = false, canSeparate = false,
+            tags = FfiImportTags(artist = "", title = "", album = null, year = null),
+        )
     override suspend fun getOrFetchCoverArt(coverArtId: String, size: UInt?): String =
         getOrFetchCoverArtHandler?.invoke(coverArtId, size) ?: coverArtPaths[coverArtId] ?: ""
     override suspend fun warmCoverArtCache(maxItems: UInt, size: UInt?): UInt = 0u
@@ -475,6 +483,15 @@ open class FakeCoreClient : CoreClient {
         isWifi: Boolean,
     ): List<String> = emptyList()
     override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice) = Unit
+    override fun setLibraryImportsListener(listener: LibraryImportsListener?) = Unit
+    override fun showLibraryImports(isShown: Boolean) = Unit
+    override fun refreshLibraryImports() = Unit
+    override fun showImportKind(importId: String, kind: FfiOpenKind) = Unit
+    override fun turnImportSong(importId: String, forward: Boolean) = Unit
+    override fun readImportSongsAgain(importId: String) = Unit
+    override suspend fun controlLibraryImport(importId: String, control: FfiImportControl): FfiImportRefusal? = null
+    override suspend fun importLibrarySong(importId: String, songId: String, choice: FfiImportChoice): FfiImportRefusal? = null
+    override suspend fun removeLibrarySong(importId: String, songId: String): FfiImportRefusal? = null
     override suspend fun retryDeadLetters(): ULong = 0uL
     override suspend fun runAutoCacheRules(
         profile: FfiAudioQualityProfile,

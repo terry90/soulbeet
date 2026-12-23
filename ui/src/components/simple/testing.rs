@@ -14,11 +14,14 @@ use futures::FutureExt;
 /// The elements of a freshly built `dom` that listen for `name`, in
 /// document order.
 pub(crate) fn listeners(dom: &mut VirtualDom, name: &str) -> Vec<ElementId> {
-    dom.rebuild_to_vec()
-        .edits
-        .into_iter()
+    listening_to(&dom.rebuild_to_vec().edits, name)
+}
+
+/// The elements in what was rendered that listen for `name`.
+pub(crate) fn listening_to(edits: &[Mutation], name: &str) -> Vec<ElementId> {
+    (edits.iter())
         .filter_map(|edit| match edit {
-            Mutation::NewEventListener { name: n, id } if n == name => Some(id),
+            Mutation::NewEventListener { name: n, id } if n == name => Some(*id),
             _ => None,
         })
         .collect()

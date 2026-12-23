@@ -612,7 +612,6 @@
   "home.onboarding_title": "Добро пожаловать в Soulbeet Studio",
   "home.onboarding_body": "Подключите Navidrome в Настройках для стриминга медиатеки или перейдите в Поиск, чтобы найти, скачать и включить любой трек из каталога.",
   "home.search_and_acquire": "Поиск и загрузка",
-  "home.import_existing_library": "Импорт медиатеки",
   "home.configure_taste_weather": "Настроить вкус и погоду",
   "home.checklist.title": "Чек-лист настройки сервера",
   "home.checklist.ready_badge": "ГОТОВО {ready} ИЗ {total}",

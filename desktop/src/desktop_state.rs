@@ -2869,7 +2869,7 @@ pub(crate) fn transfer_refusal(
     reason
 }
 
-fn refusal_reason(t: ui::Translator, error: &CoreError) -> String {
+pub(crate) fn refusal_reason(t: ui::Translator, error: &CoreError) -> String {
     match error {
         CoreError::TransferRefused { reason, .. } => ui::refusal_text(t, *reason).into(),
         CoreError::ServerHttp { status: 401, .. } => t.errors_session_expired().into(),
@@ -5686,7 +5686,9 @@ impl DesktopStudio {
                                     );
                                 }
                             }
-                            Ok(TransferEvent::Snapshot(_)) | Ok(TransferEvent::AutoDownload(_)) => {}
+                            Ok(TransferEvent::Snapshot(_))
+                            | Ok(TransferEvent::AutoDownload(_))
+                            | Ok(TransferEvent::LibraryImport(_)) => {}
                             Err(broadcast::error::RecvError::Lagged(skipped)) => {
                                 tracing::warn!(
                                     skipped,

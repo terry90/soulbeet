@@ -590,7 +590,6 @@
   "home.onboarding_title": "Bienvenido a Soulbeet Studio",
   "home.onboarding_body": "Conecta Navidrome en Ajustes para reproducir tu biblioteca, o ve directo a Buscar para adquirir y escuchar cualquier canción.",
   "home.search_and_acquire": "Buscar y adquirir",
-  "home.import_existing_library": "Importar biblioteca",
   "home.configure_taste_weather": "Configurar Gustos y clima",
   "home.checklist.title": "Lista de configuración admin",
   "home.checklist.ready_badge": "{ready} DE {total} LISTOS",

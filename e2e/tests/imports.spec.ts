@@ -143,7 +143,8 @@ function downloadedCopies(release: FixtureRelease): string[] {
 
 const moreActions = (row: Locator) => row.getByRole('button', { name: /^Actions for / });
 const saysImported = (row: Locator) => row.getByText('Imported', { exact: true });
-const suggestions = (row: Locator) => row.getByRole('radiogroup', { name: 'Suggested matches' });
+const importSelected = (row: Locator) => row.getByRole('button', { name: 'Import selected song' });
+const suggestions = (row: Locator) => row.getByRole('radiogroup', { name: 'Choose match' });
 
 async function expectImportActions(row: Locator, offered: boolean) {
   const count = offered ? 1 : 0;
@@ -294,8 +295,8 @@ test('a skipped row imports with the match picked from what beets found', async 
   await expect(row.getByRole('button', { name: 'Hide matches' })).toBeVisible();
   await expect(suggestions(row).getByRole('radio')).toHaveCount(2);
   await expect(row.getByRole('textbox')).toHaveCount(0);
-  const submit = row.getByRole('button', { name: 'Import with this match' });
-  await expect(submit).toBeDisabled();
+  const submit = importSelected(row);
+  await expect(submit).toHaveAttribute('aria-disabled', 'true');
   const own = weakTitle(cinderPsalm.tracks[0]!.title);
   await expect(row.getByRole('radio', { name: own })).toBeVisible();
   // The other match, a weaker fit than the file's own recording.
@@ -305,22 +306,54 @@ test('a skipped row imports with the match picked from what beets found', async 
   await page.keyboard.press('ArrowDown');
   const selected = suggestions(row).getByRole('radio', { name: pickedTitle });
   await expect(selected).toBeChecked();
-  await expect(submit).toBeEnabled();
+  await expect(submit).toHaveAttribute('aria-disabled', 'false');
 
-  // Switching methods keeps drafts separate. The hidden link must never override the pick.
-  await row.getByText('MusicBrainz', { exact: true }).click();
-  await expect(submit).toBeDisabled();
+  // What is typed in the other ways stays, and never overrides the pick.
+  await row.getByRole('button', { name: 'Other ways to import' }).click();
+  const link = row.getByRole('button', { name: /^Use a MusicBrainz link/ });
+  const tags = row.getByRole('button', { name: /^Edit tags/ });
+  await link.click();
   await row.getByRole('textbox').fill(cinderPsalm.tracks[0]!.mbid);
-  await row.getByText('Edit tags', { exact: true }).click();
+  await tags.click();
   const artist = row.getByRole('textbox', { name: 'Artist (required)', exact: true });
   await artist.fill('Temporary artist');
-  await row.getByText('MusicBrainz', { exact: true }).click();
+  await link.click();
   await expect(row.getByRole('textbox')).toHaveValue(cinderPsalm.tracks[0]!.mbid);
-  await row.getByText('Edit tags', { exact: true }).click();
+  await tags.click();
   await expect(artist).toHaveValue('Temporary artist');
-  await row.getByText('Matches', { exact: true }).click();
-  await expect(selected).toBeChecked();
+  await tags.click();
   await expect(row.getByRole('textbox')).toHaveCount(0);
+  await expect(selected).toBeChecked();
+
+  // The choice is a match, not a place in the list.
+  const answerWith = (change: (found: { candidates: { title: string }[] }) => void) =>
+    page.route('**/api/downloads/import-choices', async (route) => {
+      const response = await route.fetch();
+      const found = await response.json();
+      change(found);
+      await route.fulfill({ response, json: found });
+    });
+  const reopen = async () => {
+    await row.getByRole('button', { name: 'Hide matches' }).click();
+    await row.getByRole('button', { name: 'Choose match' }).click();
+    await expect(suggestions(row)).toBeVisible();
+  };
+  await answerWith((found) => found.candidates.reverse());
+  await reopen();
+  await expect(suggestions(row).getByRole('radio').first()).toBeChecked();
+  await expect(selected).toBeChecked();
+  await page.unroute('**/api/downloads/import-choices');
+  await answerWith((found) => {
+    found.candidates = found.candidates.filter(({ title }) => title !== pickedTitle);
+  });
+  await reopen();
+  await expect(suggestions(row).getByRole('radio', { checked: true })).toHaveCount(0);
+  await expect(submit).toHaveAttribute('aria-disabled', 'true');
+  await expect(row.getByText('That release does not fit. Choose another match.')).toBeVisible();
+  await page.unroute('**/api/downloads/import-choices');
+  await reopen();
+  await suggestions(row).getByText(pickedTitle, { exact: true }).click();
+  await expect(submit).toHaveAttribute('aria-disabled', 'false');
   await shot(row, '02-picker-open');
 
   // The picker fits a phone without scrolling sideways, and so do the
@@ -345,8 +378,13 @@ test('a skipped row imports with the match picked from what beets found', async 
   await page.setViewportSize({ width: 1280, height: 720 });
 
   const asked = (await mbRequests()).length;
-  await row.getByRole('button', { name: 'Import with this match' }).click();
+  let sent = 0;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/downloads/retry-import') sent += 1;
+  });
+  await submit.dblclick();
   await expect(saysImported(row)).toBeVisible({ timeout: 120_000 });
+  expect(sent).toBe(1);
   await expectImportActions(row, false);
   await shot(row, '04-picked-row');
 
@@ -395,20 +433,22 @@ test('a typed MusicBrainz recording link imports with it, and a release link is 
   await expect(suggestions(row).getByRole('radio')).toHaveCount(1);
   await expect(row.getByRole('radio', { name: linkedTitle })).toHaveCount(0);
 
-  await row.getByText('MusicBrainz', { exact: true }).click();
+  await row.getByRole('button', { name: 'Other ways to import' }).click();
+  await row.getByRole('button', { name: /^Use a MusicBrainz link/ }).click();
   const field = row.getByRole('textbox', { name: 'MusicBrainz recording link or ID' });
-  const importButton = row.getByRole('button', { name: 'Import with this match' });
+  const importButton = row.getByRole('button', { name: 'Import with this link' });
   const asked = (await mbRequests()).length;
   await field.fill(`https://musicbrainz.org/release/${thimbleHymn.releaseMbid}`);
   await importButton.click();
   // The refusal shows once, beside the button. The row still needs a match.
-  await expect(row.getByRole('status').filter({ hasText: /\S/ })).toHaveText(
+  await expect(row.getByRole('status').filter({ hasText: 'does not fit' })).toHaveText(
     'That link does not fit. A track needs a MusicBrainz recording, an album a release.',
   );
   await expect(row.getByRole('button', { name: 'Hide matches' })).toBeVisible();
   expect(await mbPathsSince(asked)).toEqual([]);
 
   // The refusal leaves the picker as it was, to correct the link.
+  await expect(field).toHaveValue(`https://musicbrainz.org/release/${thimbleHymn.releaseMbid}`);
   await field.fill(`https://musicbrainz.org/recording/${linked.mbid}`);
   await importButton.click();
   await expect(saysImported(row)).toBeVisible({ timeout: 120_000 });
@@ -417,6 +457,24 @@ test('a typed MusicBrainz recording link imports with it, and a release link is 
     30_000,
   );
   expect(libraryItems(folder.name)).toEqual([{ title: linkedTitle, mbTrackId: linked.mbid }]);
+});
+
+test('a skipped row imports with the tags typed by hand', async ({ context, page }) => {
+  const { folder, row } = await skippedRow(context, page, ashLullaby, 'imports-tags');
+  await row.getByRole('button', { name: 'Choose match' }).click();
+  await row.getByRole('button', { name: 'Other ways to import' }).click();
+  await row.getByRole('button', { name: /^Edit tags/ }).click();
+  const send = row.getByRole('button', { name: 'Import with these tags' });
+  const title = row.getByRole('textbox', { name: 'Title (required)', exact: true });
+  await title.fill('');
+  await expect(send).toHaveAttribute('aria-disabled', 'true');
+  await row.getByRole('textbox', { name: 'Artist (required)', exact: true }).fill('Marrow Choir');
+  await title.fill('Lullaby, Typed');
+  const asked = (await mbRequests()).length;
+  await title.press('Enter');
+  await expect(saysImported(row)).toBeVisible({ timeout: 120_000 });
+  expect(libraryItems(folder.name)).toEqual([{ title: 'Lullaby, Typed', mbTrackId: '' }]);
+  expect(await mbPathsSince(asked)).toEqual([]);
 });
 
 test('discarding a skipped download deletes the files it lists, once confirmed', async ({
@@ -534,7 +592,7 @@ test('playlist decisions use the kept download even without the Transfers socket
   await page.keyboard.press('Escape');
   await pick.getByRole('button', { name: 'Choose match' }).click();
   await expect(suggestions(pick).getByRole('radio', { name: title })).toBeChecked();
-  await pick.getByRole('button', { name: 'Import with this match' }).click();
+  await importSelected(pick).click();
   await expect(pick.getByText('In library', { exact: true })).toBeVisible({ timeout: 90_000 });
   await expect(importRow(left!.title).getByRole('button', { name: 'Choose match' })).toBeVisible();
   expect(decisions).toEqual([picked!.job_id]);

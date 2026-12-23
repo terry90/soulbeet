@@ -10,11 +10,13 @@ mod assets;
 mod audio_mpv;
 mod auth_handoff;
 mod desktop_state;
+mod library_imports;
 mod local_album;
 mod media_controls;
 mod mini_player;
 mod offline_button;
 mod playback_cause;
+mod playlist_imports;
 mod source_picks;
 mod vibe_api;
 mod views;
@@ -164,7 +166,9 @@ fn DesktopShell() -> Element {
     let transfers_snap = studio.transfers_snapshot.read().clone();
     let total_active_badge =
         sync_st.pending_outbox_count + transfers_snap.active_count as usize;
-    let needs_attention_badge = transfers_snap.needs_attention_count as usize;
+    let library_imports = library_imports::use_library_imports_provider();
+    let needs_attention_badge =
+        transfers_snap.needs_attention_count as usize + library_imports.open_songs();
     let sidebar_playlists = studio.sidebar_playlists();
     let connect_devices = studio.connect_devices.read().clone();
     let controlled_device_id = studio.controlled_device_id.read().clone();

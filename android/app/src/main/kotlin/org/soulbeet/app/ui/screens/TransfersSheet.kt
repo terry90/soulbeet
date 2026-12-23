@@ -1,6 +1,7 @@
 package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -8,26 +9,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.Icons
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,6 +37,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Modifier
@@ -49,19 +47,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.data.LibraryImportActions
+import org.soulbeet.app.data.MatchDraft
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.UiNotice
 import org.soulbeet.core.FfiImportChoice
-import org.soulbeet.core.FfiMatchCandidate
-import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiTransferDetails
 import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
@@ -69,13 +67,13 @@ import org.soulbeet.core.FfiTransferSection
 
 /** One word, with smaller letters where large ones would break it. */
 @Composable
-private fun SheetTitle(title: String) = BoxWithConstraints {
+private fun SheetTitle(title: String, modifier: Modifier) = BoxWithConstraints {
     val style = LocalSoulbeetTypography.current.titleLg
     val width = rememberTextMeasurer().measure(title, style, softWrap = false).size.width + 1f
     val size = with(LocalDensity.current) {
         (style.fontSize.toPx() * minOf(1f, constraints.maxWidth / width)).toSp()
     }
-    Text(text = title, style = style.copy(fontSize = size), color = LocalSoulbeetColors.current.textPrimary)
+    Text(title, modifier, style = style.copy(fontSize = size), color = LocalSoulbeetColors.current.textPrimary)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,9 +89,11 @@ fun TransfersSheet(
     onConfirmDiscard: () -> Unit,
     onCloseDiscardReview: () -> Unit,
     onFindMatches: (item: String) -> Unit,
-    onCloseMatchPicker: () -> Unit,
+    onCloseMatchPicker: (item: String) -> Unit,
+    onEditMatchDraft: (item: String, change: (MatchDraft) -> MatchDraft) -> Unit,
     onResolveImportChoice: (item: String, choice: FfiImportChoice) -> Unit,
     onCheckLibrary: (items: List<String>) -> Unit,
+    importActions: LibraryImportActions,
     onReconnect: () -> Unit = {},
     notice: UiNotice? = state.notice,
     onDismissNotice: () -> Unit = {},
@@ -132,6 +132,10 @@ fun TransfersSheet(
         }
     }
 
+    // The last import can go with the button that was pressed.
+    val title = remember { FocusRequester() }
+    var importsHaveFocus by remember { mutableStateOf(false) }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -161,7 +165,10 @@ fun TransfersSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        SheetTitle(stringResource(R.string.android_transfers_title))
+                        SheetTitle(
+                            stringResource(R.string.android_transfers_title),
+                            Modifier.focusRequester(title).focusable(),
+                        )
                         if (isConnecting) {
                             StatusPill(
                                 text = stringResource(R.string.android_transfers_connecting),
@@ -195,6 +202,15 @@ fun TransfersSheet(
                     }
                 }
 
+                val imports = state.libraryImports
+                val importsHadFocus = remember(imports.isThere) { importsHaveFocus }
+                LaunchedEffect(imports.isThere) { if (importsHadFocus && !imports.isThere) title.requestFocusIfPresent() }
+                LibraryImports(
+                    state = imports,
+                    actions = importActions,
+                    modifier = Modifier.padding(bottom = 14.dp).onFocusChanged { importsHaveFocus = it.hasFocus },
+                )
+
                 when {
                     state.config.offlineOnly -> {
                         EmptyTransfersCard(
@@ -211,7 +227,9 @@ fun TransfersSheet(
                         DisconnectedTransfersCard(onReconnect = onReconnect)
                     }
 
-                    groups.isEmpty() -> {
+                    groups.isEmpty() -> if (imports.isLoading) {
+                        LoadingImports()
+                    } else if (!imports.isThere) {
                         EmptyTransfersCard(
                             title = stringResource(R.string.android_transfers_empty_title),
                             subtitle = stringResource(R.string.android_transfers_empty_sub),
@@ -222,7 +240,7 @@ fun TransfersSheet(
                         TransferList(
                             groups = groups,
                             state = TransferListState(
-                                matchPicker = state.matchPickerState,
+                                matchPickers = state.matchPickers,
                                 stopping = state.stoppingTransfers,
                                 refusals = state.transferRefusals,
                                 openAlbums = openAlbums,
@@ -236,6 +254,7 @@ fun TransfersSheet(
                                 reviewDiscard = onReviewDiscard,
                                 findMatches = onFindMatches,
                                 closeMatches = onCloseMatchPicker,
+                                editMatches = onEditMatchDraft,
                                 import = onResolveImportChoice,
                                 checkLibrary = onCheckLibrary,
                                 showDetails = { detailedId = it },
@@ -369,193 +388,6 @@ private fun EmptyTransfersCard(
         ) {
             Text(text = title, style = type.body, color = colors.textPrimary)
             Text(text = subtitle, style = type.bodySm, color = colors.textSecondary)
-        }
-    }
-}
-
-@Composable
-internal fun MatchPickerSection(
-    choices: FfiMatchChoices,
-    busy: Boolean,
-    /** Why the last choice was refused. */
-    refusal: String?,
-    isOld: Boolean,
-    onChoose: (FfiImportChoice) -> Unit,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    var mbQuery by rememberSaveable { mutableStateOf("") }
-    // The release tried last. The reason stands under it, as the list can be longer than the screen.
-    var tried by rememberSaveable { mutableStateOf<String?>(null) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Column {
-            Text(stringResource(R.string.android_transfers_match_picker), style = type.body, color = colors.textPrimary)
-            Text(
-                text = stringResource(R.string.android_transfers_match_picker_sub),
-                style = type.bodySm,
-                color = colors.textSecondary,
-            )
-        }
-
-        if (choices.candidates.isEmpty()) {
-            Text(
-                text = stringResource(R.string.android_transfers_no_auto_matches),
-                style = type.bodySm,
-                color = colors.textSecondary,
-            )
-        }
-        choices.candidates.take(5).forEach { cand ->
-            MatchCandidateRow(
-                candidate = cand,
-                enabled = !busy,
-                onSelect = {
-                    tried = cand.id
-                    onChoose(FfiImportChoice.Candidate(dataSource = cand.dataSource, id = cand.id))
-                },
-            )
-            if (refusal != null && tried == cand.id) TransferReason(refusal, isOld)
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = mbQuery,
-                onValueChange = { mbQuery = it },
-                placeholder = {
-                    Text(
-                        text = stringResource(R.string.android_transfers_mb_placeholder),
-                        style = type.bodySm,
-                        color = colors.textMuted,
-                    )
-                },
-                singleLine = true,
-                textStyle = type.bodySm.copy(color = colors.textPrimary),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.leafSolid,
-                    unfocusedBorderColor = colors.borderDefault,
-                    focusedContainerColor = colors.canvas,
-                    unfocusedContainerColor = colors.canvas,
-                ),
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedButton(
-                onClick = {
-                    val trimmed = mbQuery.trim()
-                    if (trimmed.isNotEmpty()) {
-                        tried = null
-                        onChoose(FfiImportChoice.MusicBrainz(query = trimmed))
-                    }
-                },
-                enabled = !busy && mbQuery.trim().isNotEmpty(),
-                shape = SoulbeetShapes.full,
-                border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.5f)),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                modifier = Modifier.heldAfterMoves(rememberHold()).heightIn(min = 48.dp),
-            ) {
-                Text(stringResource(R.string.android_common_apply), style = type.bodySm, color = colors.accentText)
-            }
-        }
-        if (refusal != null && tried == null) TransferReason(refusal, isOld)
-    }
-}
-
-@Composable
-private fun MatchCandidateRow(
-    candidate: FfiMatchCandidate,
-    enabled: Boolean,
-    onSelect: () -> Unit,
-) {
-    val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val tracksText = candidate.tracks?.let {
-        stringResource(R.string.android_transfers_matched_tracks, it.matched.toString(), it.total.toString())
-    }
-    val details = buildList {
-        candidate.album?.takeIf { it.isNotBlank() }?.let(::add)
-        candidate.year?.let { add(it.toString()) }
-        candidate.country?.takeIf { it.isNotBlank() }?.let(::add)
-        tracksText?.let(::add)
-    }.joinToString(" · ")
-    val pct = "${candidate.perMille.toInt() / 10}.${candidate.perMille.toInt() % 10}%"
-
-    Surface(
-        color = colors.canvas,
-        shape = SoulbeetShapes.sm,
-        border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = "${candidate.artist} - ${candidate.title}",
-                    style = type.bodySm,
-                    color = colors.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (details.isNotEmpty()) {
-                    Text(
-                        text = details,
-                        style = type.monoXs,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (candidate.differs.isNotEmpty()) {
-                    Text(
-                        text = stringResource(R.string.android_transfers_differs, candidate.differs.joinToString(", ")),
-                        style = type.monoXs,
-                        color = colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(text = pct, style = type.monoXs, color = colors.leafText)
-                Button(
-                    onClick = onSelect,
-                    enabled = enabled,
-                    shape = SoulbeetShapes.full,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.leafSolid,
-                        contentColor = colors.leafInk,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.heldAfterMoves(rememberHold(does = candidate.id)).heightIn(min = 38.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.android_common_use), style = type.bodySm)
-                }
-            }
         }
     }
 }

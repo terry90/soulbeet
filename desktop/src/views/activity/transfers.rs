@@ -5,11 +5,10 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use shared::download::{ImportChoice, JobDiagnostics, MatchCandidate, MatchChoices};
+use shared::download::{ImportChoice, JobDiagnostics, MatchChoices};
 use ui::{
     use_hosted_list, use_i18n, use_player, AcquireHandlers, DiscardAnswer, DiscardRequests,
-    HostedList, HostedTransfers, IconCheck, MatchesShown, PickerNotice, TransferRequests,
-    TransfersDrawer, TransfersEmptyState, Translator,
+    HostedList, HostedTransfers, TransferRequests, TransfersDrawer, TransfersEmptyState,
 };
 
 use crate::desktop_state::use_desktop_studio;
@@ -65,16 +64,6 @@ fn use_desktop_transfers() -> DesktopTransfers {
                 Box::pin(studio.job_diagnostics(job_id))
             },
         )),
-        matches: Some(use_callback(move |shown: MatchesShown| {
-            rsx! {
-                Matches {
-                    choices: shown.choices,
-                    busy: shown.busy,
-                    refusal: shown.refusal,
-                    on_choose: shown.on_choose,
-                }
-            }
-        })),
     };
     let list = use_hosted_list(cards, vec![], AcquireHandlers::default(), requests);
     let missing = if !studio.has_soulbeet_server() {
@@ -116,121 +105,6 @@ pub fn DesktopTransfersDrawer(
     let DesktopTransfers { list, empty } = use_desktop_transfers();
     rsx! {
         TransfersDrawer { is_open, return_focus_to, on_open_activity, hosted: list, empty }
-    }
-}
-
-fn match_percent(per_mille: u16) -> String {
-    format!("{}.{}%", per_mille / 10, per_mille % 10)
-}
-
-fn release_line(t: Translator, candidate: &MatchCandidate) -> String {
-    let spoken = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
-    let parts = [
-        spoken(&candidate.album),
-        candidate.year.map(|year| year.to_string()),
-        spoken(&candidate.country),
-        (candidate.tracks).map(|fit| t.downloads_picker_matched_of(fit.total as u64, fit.matched)),
-    ];
-    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
-}
-
-const SHOWN_RELEASES: usize = 6;
-
-/// The releases a kept download can be imported as.
-#[component]
-fn Matches(
-    choices: MatchChoices,
-    busy: bool,
-    /// Why the last choice was refused.
-    refusal: Option<String>,
-    on_choose: Callback<ImportChoice>,
-) -> Element {
-    let t = use_i18n();
-    let mut link = use_signal(String::new);
-    // The release tried last. The reason stands under it, as the list can be longer than the window.
-    let mut tried = use_signal(|| None::<String>);
-    rsx! {
-        div { class: "mt-[14px] pt-[14px] border-t border-beet-border-subtle space-y-3",
-            div {
-                p { class: "text-[13px] font-semibold text-beet-text-primary",
-                    "{t.settings_desktop_activity_match_picker_title()}"
-                }
-                p { class: "text-[11px] text-beet-text-secondary",
-                    "{t.settings_desktop_activity_match_picker_desc()}"
-                }
-            }
-            if choices.candidates.is_empty() {
-                p { class: "text-[12px] text-beet-text-secondary",
-                    "{t.settings_desktop_activity_no_candidates()}"
-                }
-            }
-            div { class: "space-y-2",
-                for candidate in choices.candidates.iter().take(SHOWN_RELEASES) {
-                    div {
-                        key: "{candidate.data_source}-{candidate.id}",
-                        class: "p-2.5 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle flex flex-wrap items-center justify-between gap-x-3",
-                        div { class: "min-w-0 flex-1 [overflow-wrap:anywhere]",
-                            p { class: "text-[13px] font-medium text-beet-text-primary",
-                                "{candidate.artist} - {candidate.title}"
-                            }
-                            p { class: "text-[11px] text-beet-text-secondary", {release_line(t, candidate)} }
-                            if !candidate.differs.is_empty() {
-                                p { class: "text-[11px] text-beet-text-tertiary",
-                                    "{t.downloads_picker_differs(candidate.differs.join(\", \"))}"
-                                }
-                            }
-                        }
-                        span { class: "tabular-nums-mono text-[11px] font-semibold text-beet-leaf-text shrink-0",
-                            {match_percent(candidate.per_mille)}
-                        }
-                        button {
-                            r#type: "button",
-                            disabled: busy,
-                            class: "inline-flex items-center gap-1 h-7 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-wait",
-                            onclick: {
-                                let choice = ImportChoice::Candidate {
-                                    data_source: candidate.data_source.clone(),
-                                    id: candidate.id.clone(),
-                                };
-                                let id = candidate.id.clone();
-                                move |_| {
-                                    tried.set(Some(id.clone()));
-                                    on_choose.call(choice.clone());
-                                }
-                            },
-                            IconCheck { size: 12 }
-                            span { "{t.settings_desktop_activity_use_match()}" }
-                        }
-                        if tried.read().as_ref() == Some(&candidate.id) {
-                            PickerNotice { text: refusal.clone() }
-                        }
-                    }
-                }
-            }
-            // MusicBrainz direct ID / URL input
-            div { class: "flex items-center gap-2 pt-1",
-                input {
-                    r#type: "text",
-                    value: "{link}",
-                    placeholder: "{t.settings_desktop_activity_mb_placeholder()}",
-                    class: "flex-1 min-w-0 h-8 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[12px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
-                    oninput: move |evt| link.set(evt.value()),
-                }
-                button {
-                    r#type: "button",
-                    disabled: busy || link().trim().is_empty(),
-                    class: "h-8 px-3 rounded-[8px] bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
-                    onclick: move |_| {
-                        tried.set(None);
-                        on_choose.call(ImportChoice::MusicBrainz(link.peek().trim().to_string()));
-                    },
-                    "{t.settings_desktop_activity_apply_link()}"
-                }
-            }
-            if tried.read().is_none() {
-                PickerNotice { text: refusal }
-            }
-        }
     }
 }
 
@@ -299,7 +173,6 @@ mod tests {
                 Box::pin(async move { Err(format!("asked about {job_id}")) })
                     as Pin<Box<dyn Future<Output = Result<JobDiagnostics, String>>>>
             })),
-            matches: None,
         };
         use_hosted_list(cards, vec![], AcquireHandlers::default(), requests)
     }
@@ -338,7 +211,7 @@ mod tests {
             reason: TransferRefusal::FilesGone,
             gone: true,
         };
-        transfer_refusal(Translator(ui::Locale::En), notices, &refusal)
+        transfer_refusal(ui::Translator(ui::Locale::En), notices, &refusal)
     }
 
     /// One download that waits for a match, on a server that has lost it.
