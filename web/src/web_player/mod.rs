@@ -630,17 +630,17 @@ pub fn WebStudioProvider(children: Element) -> Element {
     });
 
     // The lists of the library load once, with the first answer that names a music server.
-    // Placeholders end with them, or when no answer is on its way.
+    // Placeholders end with that answer, or when no answer is on its way.
     let mut lists_of = use_signal(|| None::<u64>);
     use_effect(move || {
         let mut studio = studio;
         let settled = studio.server_question.read().is_settled();
         if let Some(nav) = studio.navidrome_info() {
+            studio.end_placeholders();
             let my_boot_gen = *boot_gen.peek();
             if lists_of.replace(Some(my_boot_gen)) == Some(my_boot_gen) {
                 return;
             }
-            studio.bootstrap_loaded.set(true);
             spawn(async move {
                 let (pl_res, alb_res) = futures::future::join(
                     fetch_playlists(&nav),
@@ -687,7 +687,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 studio.browse_loaded.set(true);
             });
         } else if settled {
-            studio.bootstrap_loaded.set(true);
+            studio.end_placeholders();
             studio.browse_loaded.set(true);
         }
     });
