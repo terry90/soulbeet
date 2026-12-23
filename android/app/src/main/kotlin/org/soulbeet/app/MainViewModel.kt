@@ -6285,11 +6285,14 @@ class MainViewModel @JvmOverloads constructor(
             }
         }
         if (source.isNotEmpty()) {
-            state.contextualMixes.firstOrNull { it.title.equals(source, ignoreCase = true) }?.let { mix ->
+            val named = state.playlists.filter { it.name.equals(source, ignoreCase = true) }
+            // Without an origin only the title is known, and a playlist of the listener can have the same one.
+            val own = named.firstOrNull { it.kind == "user" && state.playbackOrigin !is PlaybackOrigin.Mix }
+            state.contextualMixes.firstOrNull { own == null && it.title.equals(source, ignoreCase = true) }?.let { mix ->
                 openMixDetail(mix)
                 return
             }
-            state.playlists.firstOrNull { it.name.equals(source, ignoreCase = true) }?.let { pl ->
+            (own ?: named.firstOrNull())?.let { pl ->
                 setLibraryCategory(LibraryCategory.PLAYLISTS)
                 selectTab(AppTab.LIBRARY)
                 openPlaylistDetail(pl)

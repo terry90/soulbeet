@@ -511,6 +511,26 @@ class AlbumMenuViewModelTest {
     }
 
     @Test
+    fun playingFromOpensTheListenersOwnPlaylistWhenOnlyItsTitleIsKnown() = runTest(main) {
+        val vm = viewModel()
+        val own = playlist("own-drive", null).copy(name = "Drive Mix")
+        fun open(origin: PlaybackOrigin, playlists: List<FfiPlaylist>): AppUiState {
+            vm.updateUiStateForTest {
+                it.copy(
+                    selectedContainer = null, selectedMixDetail = null, playlists = playlists, playbackOrigin = origin,
+                    contextualMixes = listOf(mix("drive").copy(title = "Drive Mix")),
+                    playback = it.playback.copy(currentTrackId = "s1", sourceLabel = "Drive Mix"),
+                )
+            }
+            vm.navigateFromNowPlayingSource()
+            return vm.uiState.value
+        }
+        assertEquals("own-drive", open(PlaybackOrigin.UnknownExternal, listOf(own)).selectedContainer?.id)
+        assertEquals("drive", open(PlaybackOrigin.UnknownExternal, emptyList()).selectedMixDetail?.mix?.slug)
+        assertEquals("drive", open(PlaybackOrigin.Mix("drive", "pl-drive"), listOf(own)).selectedMixDetail?.mix?.slug)
+    }
+
+    @Test
     fun aCommentAboutSoulbeetIsTheListenersOwn() {
         for (own in listOf("Best of Soulbeet Discovery", "Copied from soulbeet:contextual:drive", "Soulbeet: my songs")) {
             assertEquals(own, listenerComment(" $own "))
