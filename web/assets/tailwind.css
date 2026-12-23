@@ -392,8 +392,8 @@
   .top-\[calc\(60px\+0\.75rem\+env\(safe-area-inset-top\,0px\)\)\] {
     top: calc(60px + 0.75rem + env(safe-area-inset-top,0px));
   }
-  .top-\[calc\(var\(--beet-window-top\)\+env\(safe-area-inset-top\,0px\)\+10px\)\] {
-    top: calc(var(--beet-window-top) + env(safe-area-inset-top,0px) + 10px);
+  .top-\[calc\(var\(--beet-window-top\,0px\)\+env\(safe-area-inset-top\,0px\)\+10px\)\] {
+    top: calc(var(--beet-window-top,0px) + env(safe-area-inset-top,0px) + 10px);
   }
   .top-\[var\(--beet-window-top\,0px\)\] {
     top: var(--beet-window-top,0px);
@@ -662,6 +662,9 @@
   .-mt-\[8px\] {
     margin-top: calc(8px * -1);
   }
+  .-mt-\[13px\] {
+    margin-top: calc(13px * -1);
+  }
   .-mt-\[32px\] {
     margin-top: calc(32px * -1);
   }
@@ -772,6 +775,9 @@
   }
   .mr-\[8px\] {
     margin-right: 8px;
+  }
+  .mr-\[clamp\(0px\,100\%-200px\,72px\)\] {
+    margin-right: clamp(0px, 100% - 200px, 72px);
   }
   .-mb-2 {
     margin-bottom: calc(var(--spacing) * -2);
@@ -2020,6 +2026,9 @@
   .scroll-mt-5 {
     scroll-margin-top: calc(var(--spacing) * 5);
   }
+  .scroll-mt-\[90px\] {
+    scroll-margin-top: 90px;
+  }
   .scroll-mb-4 {
     scroll-margin-bottom: calc(var(--spacing) * 4);
   }
@@ -2028,6 +2037,9 @@
   }
   .scroll-mb-\[14px\] {
     scroll-margin-bottom: 14px;
+  }
+  .scroll-mb-\[110px\] {
+    scroll-margin-bottom: 110px;
   }
   .list-disc {
     list-style-type: disc;
@@ -2345,6 +2357,9 @@
   .gap-x-\[16px\] {
     column-gap: 16px;
   }
+  .gap-x-\[20px\] {
+    column-gap: 20px;
+  }
   .gap-y-0\.5 {
     row-gap: calc(var(--spacing) * 0.5);
   }
@@ -2362,6 +2377,9 @@
   }
   .gap-y-3 {
     row-gap: calc(var(--spacing) * 3);
+  }
+  .gap-y-\[8px\] {
+    row-gap: 8px;
   }
   :where(.divide-y > :not(:last-child)) {
     --tw-divide-y-reverse: 0;
@@ -3575,6 +3593,9 @@
   }
   .pr-\[4px\] {
     padding-right: 4px;
+  }
+  .pr-\[8px\] {
+    padding-right: 8px;
   }
   .pr-\[12px\] {
     padding-right: 12px;
@@ -6219,9 +6240,6 @@
     .md\:mx-0 {
       margin-inline: 0px;
     }
-    .md\:mt-\[20px\] {
-      margin-top: 20px;
-    }
     .md\:-mr-\[17px\] {
       margin-right: calc(17px * -1);
     }
@@ -6362,8 +6380,8 @@
     .md\:py-0 {
       padding-block: 0px;
     }
-    .md\:py-\[20px\] {
-      padding-block: 20px;
+    .md\:pt-\[20px\] {
+      padding-top: 20px;
     }
     .md\:pb-0 {
       padding-bottom: 0px;
@@ -6993,13 +7011,33 @@
     }
   }
   .fade-bottom {
-    --fade-bottom: 2.5rem;
-    mask-image: linear-gradient(to bottom, black calc(100% - var(--fade-bottom)), transparent);
+    --fade-top: 0px;
+    --fade-bottom: 16px;
+    mask-image: linear-gradient(to bottom, transparent, black var(--fade-top), black calc(100% - var(--fade-bottom)), transparent);
+    @media (width >= 48rem) {
+      --fade-bottom: 20px;
+    }
     @supports (animation-timeline: scroll()) {
       --fade-bottom: 0px;
       animation: fade-bottom linear both;
       animation-timeline: scroll(self);
       animation-range: calc(100% - 2.5rem) 100%;
+    }
+  }
+  .fade-top {
+    --strip: 16px;
+    --fade-top: var(--strip);
+    padding-top: var(--strip);
+    @media (width >= 48rem) {
+      --strip: 20px;
+    }
+    @supports (animation-timeline: scroll()) {
+      --fade-top: 0px;
+      margin-top: var(--strip);
+      padding-top: 0;
+      animation: fade-bottom linear both, fade-top linear both;
+      animation-timeline: scroll(self), scroll(self);
+      animation-range: calc(100% - 2.5rem) 100%, 0px 1.5rem;
     }
   }
   .fade-above::before {
@@ -7478,12 +7516,25 @@ body {
   inherits: false;
   initial-value: 0px;
 }
+@property --fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
 @keyframes fade-bottom {
   from {
     --fade-bottom: 2.5rem;
   }
   to {
     --fade-bottom: 0px;
+  }
+}
+@keyframes fade-top {
+  from {
+    --fade-top: 0px;
+  }
+  to {
+    --fade-top: 1.5rem;
   }
 }
 @keyframes fade-above {
@@ -7902,6 +7953,7 @@ body {
       --tw-ease: initial;
       --tw-content: "";
       --fade-bottom: 0px;
+      --fade-top: 0px;
     }
   }
 }

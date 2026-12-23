@@ -221,17 +221,44 @@
                transition-[color,background-color,border-color] duration-150 hover:bg-beet-leaf-solid hover:text-beet-leaf-ink cursor-pointer;
     }
 
-    /* For a scrolling box: fades its bottom edge, where the browser can only while more content
-       is below it. */
+    /* For a scrolling box: fades its bottom edge while more content is below it. A browser that
+       cannot tell fades only the box's own margin at its end, which darkens nothing. */
     .fade-bottom {
-        --fade-bottom: 2.5rem;
-        mask-image: linear-gradient(to bottom, black calc(100% - var(--fade-bottom)), transparent);
+        --fade-top: 0px;
+        --fade-bottom: 16px;
+        mask-image: linear-gradient(to bottom, transparent, black var(--fade-top), black calc(100% - var(--fade-bottom)), transparent);
+
+        @variant md {
+            --fade-bottom: 20px;
+        }
 
         @supports (animation-timeline: scroll()) {
             --fade-bottom: 0px;
             animation: fade-bottom linear both;
             animation-timeline: scroll(self);
             animation-range: calc(100% - 2.5rem) 100%;
+        }
+    }
+
+    /* With .fade-bottom, for a list under a head with a button that can be pressed up to a strip
+       below its line: rows go out before that strip. A browser that cannot tell whether the list
+       is scrolled lets them go out on the strip, under the button. */
+    .fade-top {
+        --strip: 16px;
+        --fade-top: var(--strip);
+        padding-top: var(--strip);
+
+        @variant md {
+            --strip: 20px;
+        }
+
+        @supports (animation-timeline: scroll()) {
+            --fade-top: 0px;
+            margin-top: var(--strip);
+            padding-top: 0;
+            animation: fade-bottom linear both, fade-top linear both;
+            animation-timeline: scroll(self), scroll(self);
+            animation-range: calc(100% - 2.5rem) 100%, 0px 1.5rem;
         }
     }
 
@@ -833,9 +860,20 @@ body {
     initial-value: 0px;
 }
 
+@property --fade-top {
+    syntax: "<length>";
+    inherits: false;
+    initial-value: 0px;
+}
+
 @keyframes fade-bottom {
     from { --fade-bottom: 2.5rem; }
     to { --fade-bottom: 0px; }
+}
+
+@keyframes fade-top {
+    from { --fade-top: 0px; }
+    to { --fade-top: 1.5rem; }
 }
 
 @keyframes fade-above {

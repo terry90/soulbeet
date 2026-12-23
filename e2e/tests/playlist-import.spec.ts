@@ -532,3 +532,83 @@ test('focus follows the listener from the link to the songs and to songs that ca
   await expect(dialog.getByRole('button', { name: 'Try 1 song again' })).toBeHidden();
   await expect(dialog.getByRole('heading', { name: "1 song couldn't start" })).toBeFocused();
 });
+
+/** Leaves only the rules of a browser that cannot tell whether a box is scrolled. */
+async function withoutScrollTimelines(page: Page) {
+  const left = await page.evaluate(() => {
+    let taken = 0;
+    const clean = (rules: CSSRuleList, drop: (at: number) => void) => {
+      for (let at = rules.length - 1; at >= 0; at -= 1) {
+        const rule = rules[at];
+        if (rule instanceof CSSSupportsRule && rule.conditionText.includes('animation-timeline')) {
+          drop(at);
+          taken += 1;
+        } else if (rule instanceof CSSGroupingRule || rule instanceof CSSStyleRule) {
+          clean(rule.cssRules, (nested) => rule.deleteRule(nested));
+        }
+      }
+    };
+    for (const sheet of Array.from(document.styleSheets)) clean(sheet.cssRules, (at) => sheet.deleteRule(at));
+    return taken;
+  });
+  expect(left).toBeGreaterThan(0);
+}
+
+interface Fades {
+  top: number;
+  bottom: number;
+  body: Box;
+}
+
+const fadesOf = (dialog: Locator): Promise<Fades> =>
+  dialog.locator('[id$="-body"]').evaluate((node) => {
+    const style = getComputedStyle(node);
+    const { x, y, width, height } = node.getBoundingClientRect();
+    const px = (name: string) => {
+      const probe = document.createElement('i');
+      probe.style.cssText = `position:absolute;height:${style.getPropertyValue(name)}`;
+      node.append(probe);
+      const found = probe.getBoundingClientRect().height;
+      probe.remove();
+      return found;
+    };
+    return { top: px('--fade-top'), bottom: px('--fade-bottom'), body: { x, y, width, height } };
+  });
+
+for (const [width, height] of [[390, 844], [1280, 800]] as const) {
+  test(`the fades of a window darken nothing at its ends, ${width} wide`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height });
+    await freshSession(context, page, 'window-fades');
+    await stage(page, Array.from({ length: 40 }, (_, n) => `Song ${n}`));
+    await page.goto('/library?tab=playlists');
+    await page.getByRole('button', { name: 'Import Playlist', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    const list = dialog.locator('[id$="-body"]');
+    const preview = dialog.getByRole('button', { name: 'Preview', exact: true });
+    const label = dialog.getByText('Playlist name', { exact: true });
+    const clear = async (first: Locator, last: Locator) => {
+      await list.evaluate((node) => node.scrollTo(0, 0));
+      const [top, { body, top: above }] = [await boxOf(first), await fadesOf(dialog)];
+      expect(top.y).toBeGreaterThanOrEqual(body.y + above);
+      await list.evaluate((node) => node.scrollTo(0, node.scrollHeight));
+      const [end, { bottom }] = [await boxOf(last), await fadesOf(dialog)];
+      expect(end.y + end.height).toBeLessThanOrEqual(body.y + body.height - bottom);
+    };
+    for (const forced of [false, true]) {
+      if (forced) await withoutScrollTimelines(page);
+      await clear(dialog.getByText('Playlist URL', { exact: true }), preview);
+      await dialog.getByLabel('Playlist URL').fill(LINK);
+      await preview.click();
+      await clear(label, dialog.getByText('Song 39', { exact: true }));
+
+      // Half scrolled, nothing is cut without a fade, and Back is still the only thing at its place.
+      const back = await targetOf(dialog, 'Back');
+      await list.evaluate((node) => node.scrollTo(0, 400));
+      const fades = await fadesOf(dialog);
+      expect.soft(fades.top).toBeGreaterThanOrEqual(16);
+      expect.soft(fades.bottom).toBeGreaterThanOrEqual(16);
+      expect(await targetOf(dialog, 'Back')).toEqual(back);
+      await dialog.getByRole('button', { name: 'Back', exact: true }).click();
+    }
+  });
+}

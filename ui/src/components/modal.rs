@@ -30,6 +30,9 @@ pub struct Props {
     /// and all the height it can get while true.
     #[props(default)]
     pub tall: Option<bool>,
+    /// Tells the steps of a window apart: a new one starts at its top.
+    #[props(default)]
+    pub step: u8,
 }
 
 /// Builds the open-modal JS snippet: opens the native `<dialog>`, saves the return focus element
@@ -67,6 +70,13 @@ fn modal_open_script(id: &str) -> String {
                 document.getElementById("{id}-body")?.focus({{ preventScroll: true }});
             }}
         }}"#
+    )
+}
+
+/// Shows the head and the top of the body, whichever of the two scrolled.
+fn modal_top_script(id: &str) -> String {
+    format!(
+        r#"for (const part of ["panel", "body"]) document.getElementById("{id}-" + part)?.scrollTo(0, 0);"#
     )
 }
 
@@ -113,7 +123,7 @@ pub fn Modal(props: Props) -> Element {
         }
     };
     {
-        let id = id.clone();
+        let (id, shown) = (id.clone(), shown.clone());
         // Runs before the dialog leaves the DOM, while the page behind is
         // still inert: close it first so focus can go back.
         use_drop(move || {
@@ -124,6 +134,15 @@ pub fn Modal(props: Props) -> Element {
                 document::eval(&modal_close_script(&id));
             }
         });
+    }
+
+    {
+        let id = id.clone();
+        use_effect(use_reactive(&props.step, move |_| {
+            if shown.get() {
+                document::eval(&modal_top_script(&id));
+            }
+        }));
     }
 
     rsx! {
@@ -177,9 +196,8 @@ pub fn Modal(props: Props) -> Element {
             // Scrollable Body. Focus starts here, so the keys scroll it.
             div {
               id: "{id}-body",
-              class: "flex-1 min-h-0 overflow-y-auto px-[16px] md:px-[20px] fade-bottom outline-none studio-scrollbar",
-              // A word in the head can be pressed up to here, so nothing scrolls under it.
-              class: if props.tall.is_some() { "mt-[16px] md:mt-[20px] pb-[16px] md:pb-[20px]" } else { "py-[16px] md:py-[20px]" },
+              class: "flex-1 min-h-0 overflow-y-auto px-[16px] md:px-[20px] pb-[16px] md:pb-[20px] fade-bottom outline-none studio-scrollbar",
+              class: if props.tall == Some(true) { "fade-top" } else { "pt-[16px] md:pt-[20px]" },
               class: if props.tall.is_some() { "[@media(max-height:480px)]:flex-none [@media(max-height:480px)]:overflow-visible [@media(max-height:480px)]:[mask-image:none]" },
               tabindex: "-1",
               {props.children}
