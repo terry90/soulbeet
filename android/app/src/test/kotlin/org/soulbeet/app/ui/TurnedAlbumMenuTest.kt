@@ -141,7 +141,7 @@ class TurnedAlbumMenuTest {
         val asked = AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines")
         val content: @Composable () -> Unit = {
             Detail(album)
-            deletion.value?.let { AlbumDeleteGuardSheet(it, { done += "leave" }, { done += "delete" }) }
+            deletion.value?.let { AlbumDeleteGuardSheet(it, false, { done += "leave" }, { done += "delete" }) }
         }
         turning(content, open = { deletion.value = asked }, check = {
             named("Cancel").assertIsDisplayed().assertIsEnabled()

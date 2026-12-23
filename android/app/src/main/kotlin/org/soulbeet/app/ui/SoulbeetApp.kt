@@ -54,6 +54,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -82,6 +83,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -107,8 +109,10 @@ import org.soulbeet.app.LocalSongDecisions
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
+import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.OfflineShown
+import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.moodTrouble
 import org.soulbeet.app.decisionsOff
 import org.soulbeet.app.musicPlace
@@ -127,6 +131,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.components.CatalogNoticeActions
 import org.soulbeet.app.ui.components.CompactStarBadge
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.LocalPageEnd
@@ -134,6 +139,7 @@ import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.components.MiniPlayerMint
 import org.soulbeet.app.ui.components.MusicStrip
 import org.soulbeet.app.ui.components.PickNoticeCard
+import org.soulbeet.app.ui.components.PickNoticeTime
 import org.soulbeet.app.ui.components.PickNoticePopup
 import org.soulbeet.app.ui.components.PlayControlIcon
 import org.soulbeet.app.ui.components.PlaybackNoticeLine
@@ -142,7 +148,8 @@ import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.FloatingNotice
-import org.soulbeet.app.ui.components.PageUndoNotice
+import org.soulbeet.app.ui.components.LocalOpenOneStarDeletion
+import org.soulbeet.app.ui.components.PageNotices
 import org.soulbeet.app.ui.components.hidesSongTools
 import org.soulbeet.app.ui.components.noticeWords
 import org.soulbeet.app.ui.components.playControl
@@ -150,9 +157,13 @@ import org.soulbeet.app.ui.components.switchedOff
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
 import org.soulbeet.app.ui.screens.AlbumEditionsSheet
+import org.soulbeet.app.ui.screens.CatalogActions
+import org.soulbeet.app.ui.screens.CatalogPageSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.DeviceActions
 import org.soulbeet.app.ui.screens.DevicesSheet
+import org.soulbeet.app.ui.screens.DirectSearchActions
+import org.soulbeet.app.ui.screens.DirectSearchPage
 import org.soulbeet.app.ui.screens.DiscoverScreen
 import org.soulbeet.app.ui.screens.DiscoveryMixSettings
 import org.soulbeet.app.ui.screens.DownloadOptionsSheet
@@ -168,9 +179,9 @@ import org.soulbeet.app.ui.screens.NowPlayingSheet
 import org.soulbeet.app.ui.screens.OfflineQuestionDialog
 import org.soulbeet.app.ui.screens.QueueActions
 import org.soulbeet.app.ui.screens.OnboardingScreen
-import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
-import org.soulbeet.app.ui.screens.RemoteArtistDetailSheet
+import org.soulbeet.app.ui.screens.SearchMore
 import org.soulbeet.app.ui.screens.SearchScreen
+import org.soulbeet.app.ui.screens.SearchTopBar
 import org.soulbeet.app.ui.screens.SettingsSheet
 import org.soulbeet.app.ui.screens.ShareBottomSheet
 import org.soulbeet.app.ui.screens.ShareCaptureSheet
@@ -178,6 +189,7 @@ import org.soulbeet.app.ui.screens.ShareHistorySheet
 import org.soulbeet.app.ui.screens.SharedBatchSheet
 import org.soulbeet.app.ui.screens.TrackSoundSheet
 import org.soulbeet.app.ui.screens.TransfersSheet
+import org.soulbeet.app.ui.screens.whyHeld
 import org.soulbeet.media.FailureAction
 import org.soulbeet.media.PlaybackFailure
 import org.soulbeet.media.PlaybackNotice
@@ -287,11 +299,13 @@ fun SoulbeetApp(
             }
 
             else -> {
-                MainStudioShell(
-                    state = state,
-                    vibeStudioState = vibeStudioState,
-                    viewModel = viewModel,
-                )
+                CompositionLocalProvider(LocalOpenOneStarDeletion provides viewModel::openOneStarSetting) {
+                    MainStudioShell(
+                        state = state,
+                        vibeStudioState = vibeStudioState,
+                        viewModel = viewModel,
+                    )
+                }
             }
         }
 
@@ -359,7 +373,39 @@ private fun MainStudioShell(
     val sourcePick by viewModel.sourcePicks.shown.collectAsStateWithLifecycle()
     val pickNotice by viewModel.sourcePicks.notice.collectAsStateWithLifecycle()
     val shareInbox by viewModel.shareInbox.state.collectAsStateWithLifecycle()
+    val direct by viewModel.direct.ui.collectAsStateWithLifecycle()
+    val isDirect = direct.isOpen && state.selectedTab == AppTab.SEARCH
+    // Known before its page opens, so that nothing has to move there.
+    val asksServices = state.selectedTab == AppTab.SEARCH && state.config.isConfigured && !state.config.offlineOnly
+    LaunchedEffect(asksServices) { if (asksServices) viewModel.direct.lookForServices() }
+    // The bar of Direct search, which nothing may cover.
+    var directBar by remember { mutableStateOf(0.dp) }
+    var isTyping by remember { mutableStateOf(false) }
     val viewTransfers = { viewModel.setShowTransfersSheet(true) }
+    val links = LocalUriHandler.current
+    val catalogActions = remember(viewModel, links, viewTransfers) {
+        CatalogActions(
+            pressSong = viewModel::pressRemoteTrack,
+            pressAlbum = viewModel::pressRemoteAlbum,
+            getSong = viewModel::getRemoteTrack,
+            getAlbum = viewModel::downloadRemoteAlbum,
+            chooseSong = viewModel::openDownloadOptions,
+            chooseAlbum = viewModel::openDownloadOptions,
+            openSong = viewModel::openRemoteTrack,
+            chooseEdition = { viewModel.openAlbumEditions(it.id, it.title, it.artist) },
+            openAlbum = viewModel::openRemoteAlbum,
+            openArtist = viewModel::openRemoteArtist,
+            openArtistNamed = viewModel::openRemoteArtistNamed,
+            viewTransfers = viewTransfers,
+            checkFolder = viewModel::checkFolder,
+            openFolderSettings = {
+                // The folder is chosen on the website, and asked for again on the way back.
+                val server = SoulbeetApiClient.normalizeBaseUrl(viewModel.uiState.value.config.serverUrl)
+                runCatching { links.openUri("$server/settings?tab=library") }
+            },
+        )
+    }
+
     val hasOpenOverlay = vibeStudioState.hasOpenModal ||
         sourcePick != null ||
         state.sharedBatch.isOpen ||
@@ -369,8 +415,7 @@ private fun MainStudioShell(
         state.albumDeletion != null ||
         state.albumEditions != null ||
         state.songRemoval != null ||
-        state.remoteAlbumDetail != null ||
-        state.remoteArtistDetail != null ||
+        state.catalogPages.isNotEmpty() ||
         state.addToPlaylist != null ||
         state.selectedContainer != null ||
         state.selectedMixDetail != null ||
@@ -398,8 +443,7 @@ private fun MainStudioShell(
             state.albumEditions != null -> viewModel.dismissAlbumEditions()
             state.albumDeletion != null -> viewModel.dismissAlbumGuardSheet()
             state.songRemoval != null -> viewModel.dismissGuardSheet()
-            state.remoteAlbumDetail != null -> viewModel.closeRemoteAlbum()
-            state.remoteArtistDetail != null -> viewModel.closeRemoteArtist()
+            state.catalogPages.isNotEmpty() -> viewModel.closeCatalogPage()
             state.selectedContainer != null -> viewModel.closeContainerDetail()
             state.selectedMixDetail != null -> viewModel.closeMixDetail()
             state.showChangePasswordDialog -> if (!state.passwordChangeInFlight) viewModel.dismissChangePasswordDialog()
@@ -419,13 +463,45 @@ private fun MainStudioShell(
         topBar = {
             val hasSiblingConnectDevices = !state.config.offlineOnly &&
                 (state.connectState?.devices?.count { it.deviceId != state.config.deviceId } ?: 0) > 0
+            val showConnectAction = !state.config.offlineOnly && (state.isRemoteControlling || hasSiblingConnectDevices)
+            if (isDirect) {
+                // The page has its own head.
+                Spacer(Modifier.statusBarsPadding())
+                return@StudioScaffold
+            }
+            if (state.selectedTab == AppTab.SEARCH) {
+                SearchTopBar(
+                    query = state.searchQuery,
+                    offlineOnly = state.config.offlineOnly,
+                    busy = state.isSearching || state.catalog.isRunning,
+                    onQueryChange = viewModel::onSearchQueryChanged,
+                    onSubmit = viewModel::submitSearch,
+                    onTyping = { isTyping = it },
+                ) {
+                    SearchMore(
+                        offline = state.offlineShown,
+                        unreadNotifications = shareInbox.inbox.unread,
+                        activeTransfers = state.activeTransfersCount,
+                        needsAttentionTransfers = state.needsAttentionTransfersCount,
+                        showConnectAction = showConnectAction,
+                        isRemoteControlling = state.isRemoteControlling,
+                        onDirectSearch = viewModel::openDirectSearch,
+                        onOpenConnect = { viewModel.setShowConnectSheet(true) },
+                        onOpenNotifications = viewModel.shareInbox::open,
+                        onOpenTransfers = { viewModel.setShowTransfersSheet(true) },
+                        onGoOnline = { viewModel.setOfflineOnly(false) },
+                        onOpenSettings = { viewModel.setShowSettingsSheet(true) },
+                    )
+                }
+                return@StudioScaffold
+            }
             SoulbeetTopAppBar(
                 title = stringResource(state.selectedTab.labelRes()),
                 offline = state.offlineShown,
                 unreadNotifications = shareInbox.inbox.unread,
                 activeTransfers = state.activeTransfersCount,
                 needsAttentionTransfers = state.needsAttentionTransfersCount,
-                showConnectAction = !state.config.offlineOnly && (state.isRemoteControlling || hasSiblingConnectDevices),
+                showConnectAction = showConnectAction,
                 isRemoteControlling = state.isRemoteControlling,
                 onOpenConnect = { viewModel.setShowConnectSheet(true) },
                 onOpenNotifications = viewModel.shareInbox::open,
@@ -439,17 +515,6 @@ private fun MainStudioShell(
                 vibeStudioState.discoverMode == DiscoverStudioMode.PLAY_A_MOOD
             Column(Modifier.fillMaxWidth()) {
                 val safeEdges = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
-                pickNotice?.takeIf { !hasOpenOverlay }?.let { notice ->
-                    PickNoticeCard(
-                        notice = notice,
-                        onViewTransfers = viewTransfers,
-                        onDismiss = viewModel.sourcePicks::dismissNotice,
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .windowInsetsPadding(safeEdges)
-                            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                    )
-                }
                 if (shapingMood) {
                     MoodBar(
                         stage = vibeStudioState.moodStage(state.config.moodTrouble()),
@@ -568,11 +633,35 @@ private fun MainStudioShell(
                     onRetryYourSoundPortrait = viewModel::retryYourSoundPortrait,
                 )
 
-                AppTab.SEARCH -> SearchScreen(
+                AppTab.SEARCH -> if (isDirect) {
+                    val found by viewModel.direct.picks.shown.collectAsStateWithLifecycle()
+                    DisposableEffect(Unit) {
+                        viewModel.direct.cameIntoSight()
+                        onDispose(viewModel.direct::wentOutOfSight)
+                    }
+                    DirectSearchPage(
+                        direct = direct,
+                        words = state.searchQuery,
+                        shown = found,
+                        held = whyHeld("direct", state.transferSnapshot?.connected == true, state.config.offlineOnly),
+                        isAdmin = state.isAdmin,
+                        actions = DirectSearchActions(
+                            onWords = viewModel::setDirectSearchWords,
+                            onClear = viewModel::clearDirectSearch,
+                            onSearch = viewModel::searchDirect,
+                            onScope = viewModel.direct::setScope,
+                            onService = viewModel.direct::toggle,
+                            onViewTransfers = viewTransfers,
+                            onBack = viewModel::leaveDirectSearch,
+                        ),
+                        pageEnd = contentPadding.calculateBottomPadding(),
+                        takesBack = !hasOpenOverlay,
+                        onBarHeight = { directBar = it },
+                    )
+                } else SearchScreen(
                     state = state,
                     artAuthority = viewModel.artAuthority,
                     bottomContentPadding = contentPadding,
-                    onQueryChange = viewModel::onSearchQueryChanged,
                     onSubmitQuery = viewModel::submitSearch,
                     onClearRecents = viewModel::clearRecentSearches,
                     onSelectFilter = viewModel::setSearchFilter,
@@ -588,10 +677,17 @@ private fun MainStudioShell(
                     onOpenAlbum = viewModel::openAlbumDetail,
                     onOpenArtist = viewModel::openArtistDetail,
                     onOpenPlaylist = viewModel::openPlaylistDetail,
-                    onAcquireTrack = viewModel::acquireAndPlayTrack,
-                    onOpenRemoteAlbum = { album -> viewModel.openRemoteAlbum(album) },
-                    onOpenRemoteArtist = viewModel::openRemoteArtist,
+                    isTyping = { isTyping },
+                    catalog = catalogActions,
                     onSearchDeepCatalog = viewModel::searchDeepCatalogMusicBrainz,
+                    noticeActions = CatalogNoticeActions(
+                        onTryAgain = viewModel::askCatalogAgain,
+                        onMusicBrainz = viewModel::askMusicBrainzInstead,
+                        onDefault = viewModel::askUsualCatalog,
+                        onChooseSource = viewModel::openDirectSearch,
+                        onSettings = { viewModel.setShowSettingsSheet(true) },
+                        onShowAll = { viewModel.setSearchFilter(SearchFilter.ALL) },
+                    ),
                     onOpenMix = viewModel::openMixDetail,
                     onPlayMix = viewModel::playContextualMix,
                 )
@@ -645,15 +741,25 @@ private fun MainStudioShell(
                     },
                     onFindSong = { viewModel.selectTab(AppTab.SEARCH) },
                     onRetryStats = viewModel::loadLibraryInsights,
+                    onRetryOneStar = viewModel::loadOneStarDeletion,
                     onPlaySong = viewModel::playSongFromStats,
                 )
             }
-            PageUndoNotice(
+            val page = PaddingValues(
+                top = contentPadding.calculateTopPadding(),
+                bottom = contentPadding.calculateBottomPadding() + if (isDirect) directBar else 0.dp,
+            )
+            PickNoticeTime(pickNotice, viewModel.sourcePicks::dismissNotice)
+            PageNotices(
                 undoNotice = state.undoNotice,
                 onUndo = viewModel::undo,
-                page = contentPadding,
-                of = state.selectedTab,
-            )
+                page = page,
+                of = state.selectedTab to isDirect,
+            ) {
+                pickNotice?.takeIf { !hasOpenOverlay }?.let { notice ->
+                    PickNoticeCard(notice, viewTransfers, viewModel.sourcePicks::dismissNotice)
+                }
+            }
         }
     }
 
@@ -758,28 +864,6 @@ private fun MainStudioShell(
         )
     }
 
-    if (state.showTransfersSheet) {
-        TransfersSheet(
-            state = state,
-            onDismiss = { viewModel.setShowTransfersSheet(false) },
-            onStopTransfers = viewModel::stopTransfers,
-            onClearHistory = viewModel::clearTransferHistory,
-            onDismissTransfers = viewModel::dismissTransfers,
-            onReviewDiscard = viewModel::reviewDiscard,
-            onCheckDiscardAgain = viewModel::checkDiscardAgain,
-            onConfirmDiscard = viewModel::confirmDiscard,
-            onCloseDiscardReview = viewModel::closeDiscardReview,
-            onFindMatches = viewModel::findTransferMatches,
-            onCloseMatchPicker = viewModel::closeMatchPicker,
-            onResolveImportChoice = viewModel::resolveImportChoice,
-            onCheckLibrary = viewModel::checkLibrary,
-            onReconnect = viewModel::reconnectTransfers,
-            onGoOnline = { viewModel.setOfflineOnly(false) },
-            notice = state.notice,
-            onDismissNotice = viewModel::dismissNotice,
-        )
-    }
-
     val linkDevice by viewModel.linkDeviceState.collectAsStateWithLifecycle()
     if (state.showSettingsSheet) {
         val history by viewModel.discoveryHistory.collectAsStateWithLifecycle()
@@ -819,6 +903,8 @@ private fun MainStudioShell(
             onToggleWifiOnlyAutoCache = viewModel::setWifiOnlyAutoCache,
             onToggleAcceptShares = viewModel::setAcceptShares,
             onRetryAcceptShares = viewModel::loadAcceptShares,
+            onChangeOneStar = viewModel::setOneStarDeletion,
+            onRetryOneStar = viewModel::loadOneStarDeletion,
             onOpenShareHistory = viewModel::openShareHistory,
             onToggleShareNotifications = viewModel::setShareNotificationsEnabled,
             onOpenChangePassword = viewModel::openChangePasswordDialog,
@@ -832,6 +918,7 @@ private fun MainStudioShell(
             onSignOut = viewModel::disconnectSession,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
+            onUndo = viewModel::undo,
         )
     }
 
@@ -1051,44 +1138,51 @@ private fun MainStudioShell(
     val noticeInSheet = @Composable {
         PickNoticePopup(pickNotice, viewTransfers, viewModel.sourcePicks::dismissNotice)
     }
-    val remoteAlbum = state.remoteAlbumDetail
-    val remoteArtist = state.remoteArtistDetail
-    if (remoteAlbum != null) {
-        RemoteAlbumDetailSheet(
-            detail = remoteAlbum,
-            state = state,
-            onDismiss = viewModel::closeRemoteAlbum,
-            onDismissNotice = viewModel::dismissNotice,
-            onBackToArtist = if (remoteAlbum.returnToArtist != null) viewModel::closeRemoteAlbum else null,
-            onOpenArtist = viewModel::openRemoteArtist,
-            onSearchArtist = viewModel::searchArtistByName,
-            onDownloadAlbum = { viewModel.downloadRemoteAlbum(remoteAlbum.album) },
-            onDownloadOptions = { viewModel.openDownloadOptions(remoteAlbum.album) },
-            onAcquireTrack = viewModel::acquireAndPlayTrack,
-            pickNotice = noticeInSheet,
-        )
-    } else if (remoteArtist != null) {
-        RemoteArtistDetailSheet(
-            detail = remoteArtist,
-            state = state,
-            onDismiss = viewModel::closeRemoteArtist,
-            onDismissNotice = viewModel::dismissNotice,
-            onSelectDisambiguationArtist = viewModel::openRemoteArtist,
-            onAcquireTrack = viewModel::acquireAndPlayTrack,
-            onOpenAlbum = { album ->
-                val currentArtist = remoteArtist.detail?.artist ?: remoteArtist.artist
-                viewModel.openRemoteAlbum(album, returnToArtist = currentArtist)
-            },
-            pickNotice = noticeInSheet,
-        )
-    }
+    CatalogPageSheet(
+        pages = state.catalogPages,
+        state = state,
+        actions = catalogActions,
+        onBack = viewModel::closeCatalogPage,
+        onRetry = viewModel::retryCatalogPage,
+        onSettings = {
+            viewModel.closeCatalogPages()
+            viewModel.setShowSettingsSheet(true)
+        },
+        onDismissNotice = viewModel::dismissNotice,
+        pickNotice = noticeInSheet,
+    )
 
     sourcePick?.let { shown ->
         DownloadOptionsSheet(
             shown = shown,
             isLive = state.transferSnapshot?.connected == true,
+            offlineOnly = state.config.offlineOnly,
             onViewTransfers = viewTransfers,
             onDismiss = viewModel.sourcePicks::hide,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
+            isAdmin = state.isAdmin,
+        )
+    }
+
+    // After the page it was opened from, so that it is still in front once the phone was turned.
+    if (state.showTransfersSheet) {
+        TransfersSheet(
+            state = state,
+            onDismiss = { viewModel.setShowTransfersSheet(false) },
+            onStopTransfers = viewModel::stopTransfers,
+            onClearHistory = viewModel::clearTransferHistory,
+            onDismissTransfers = viewModel::dismissTransfers,
+            onReviewDiscard = viewModel::reviewDiscard,
+            onCheckDiscardAgain = viewModel::checkDiscardAgain,
+            onConfirmDiscard = viewModel::confirmDiscard,
+            onCloseDiscardReview = viewModel::closeDiscardReview,
+            onFindMatches = viewModel::findTransferMatches,
+            onCloseMatchPicker = viewModel::closeMatchPicker,
+            onResolveImportChoice = viewModel::resolveImportChoice,
+            onCheckLibrary = viewModel::checkLibrary,
+            onReconnect = viewModel::reconnectTransfers,
+            onGoOnline = { viewModel.setOfflineOnly(false) },
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
         )
@@ -1097,6 +1191,7 @@ private fun MainStudioShell(
     state.songRemoval?.let { removal ->
         MultiListenerGuardSheet(
             removal = removal,
+            oneStarMayDelete = !state.oneStar.surelyOff,
             onDismiss = viewModel::dismissGuardSheet,
             onConfirm = { removal.preview?.let(viewModel::confirmGuardedRemoval) },
         )
@@ -1116,6 +1211,7 @@ private fun MainStudioShell(
     state.albumDeletion?.let { deletion ->
         AlbumDeleteGuardSheet(
             deletion = deletion,
+            oneStarMayDelete = !state.oneStar.surelyOff,
             onDismiss = viewModel::dismissAlbumGuardSheet,
             onConfirm = { deletion.preview?.let(viewModel::confirmAlbumDeletion) },
         )

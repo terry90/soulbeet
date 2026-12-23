@@ -149,6 +149,24 @@ pub struct MutationOutbox {
     drain_lock: Arc<TokioMutex<DrainState>>,
     /// Two quick presses are saved in the order they were made.
     press_lock: Arc<TokioMutex<()>>,
+    /// The rating on its way to the server. A newer one waits for it and does not replace it.
+    sending: Arc<Mutex<Option<i64>>>,
+}
+
+/// Clears the mark also when the drain is dropped half-way.
+struct Sending(Arc<Mutex<Option<i64>>>);
+
+impl Sending {
+    fn start(mark: &Arc<Mutex<Option<i64>>>, seq: i64) -> Self {
+        *mark.lock().unwrap_or_else(PoisonError::into_inner) = Some(seq);
+        Self(mark.clone())
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
 }
 
 impl MutationOutbox {
@@ -171,6 +189,7 @@ impl MutationOutbox {
             session: None,
             drain_lock: Arc::new(TokioMutex::new(DrainState::default())),
             press_lock: Arc::default(),
+            sending: Arc::default(),
         }
     }
 
@@ -445,8 +464,25 @@ impl MutationOutbox {
                 }
             }
             OutboxMutation::Rate {
-                song_id, rating, ..
+                song_id,
+                rating,
+                discovery_track_id,
             } => {
+                // An older one that is sent later would count again. A pick that is no song yet
+                // goes by its own id.
+                let sending = *self.sending.lock().unwrap_or_else(PoisonError::into_inner);
+                sqlx::query(
+                    "DELETE FROM mutation_outbox
+                     WHERE kind = 'rate' AND song_id = ?1 AND seq < ?2 AND seq IS NOT ?3
+                       AND (?1 != '' OR CASE WHEN json_valid(payload_json)
+                            THEN json_extract(payload_json, '$.discovery_track_id') END = ?4)",
+                )
+                .bind(song_id)
+                .bind(seq)
+                .bind(sending)
+                .bind(discovery_track_id)
+                .execute(&mut *tx)
+                .await?;
                 let clamped = i64::from((*rating).min(5));
                 sqlx::query("UPDATE tracks SET user_rating = ?, updated_at = ? WHERE id = ?")
                     .bind(clamped)
@@ -796,6 +832,40 @@ impl MutationOutbox {
         self.drain_cancellable(&never).await
     }
 
+    async fn is_waiting(&self, seq: i64) -> CoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM mutation_outbox WHERE seq = ? AND dead_letter = 0)",
+        )
+        .bind(seq)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// A rating that was refused is not tried again once the listener has given a newer one.
+    async fn drop_replaced_rating(&self, seq: i64, sent: &OutboxMutation) -> CoreResult<bool> {
+        let OutboxMutation::Rate {
+            song_id,
+            discovery_track_id,
+            ..
+        } = sent
+        else {
+            return Ok(false);
+        };
+        let dropped = sqlx::query(
+            "DELETE FROM mutation_outbox WHERE seq = ?1 AND EXISTS (
+                 SELECT 1 FROM mutation_outbox newer
+                 WHERE newer.kind = 'rate' AND newer.song_id = ?2 AND newer.seq > ?1
+                   AND (?2 != '' OR CASE WHEN json_valid(newer.payload_json)
+                        THEN json_extract(newer.payload_json, '$.discovery_track_id') END = ?3))",
+        )
+        .bind(seq)
+        .bind(song_id)
+        .bind(discovery_track_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(dropped.rows_affected() > 0)
+    }
+
     /// Cooperatively cancellable variant of [`Self::drain`].
     /// Stop before the next dispatch, never between an HTTP submission and its SQLite DELETE.
     pub async fn drain_cancellable(&self, cancelled: &AtomicBool) -> CoreResult<DrainReport> {
@@ -938,7 +1008,34 @@ impl MutationOutbox {
             if matches!(mutation, OutboxMutation::Star { .. }) && !hearts::ask(&self.pool, &row).await? {
                 continue;
             }
-            match self.dispatch(&row.idempotency_key, &mutation).await {
+            let _sending = if matches!(mutation, OutboxMutation::Rate { .. }) {
+                let sending = Sending::start(&self.sending, row.seq);
+                if !self.is_waiting(row.seq).await? {
+                    continue;
+                }
+                Some(sending)
+            } else {
+                None
+            };
+            let answer = self.dispatch(&row.idempotency_key, &mutation).await;
+            if let Err(problem) = &answer {
+                if self.drop_replaced_rating(row.seq, &mutation).await? {
+                    match problem {
+                        DispatchError::AwaitingCredentials => {}
+                        DispatchError::Unreached { .. } => {
+                            *unreached_in_a_row.entry(server).or_insert(0) += 1;
+                        }
+                        _ => {
+                            answered.insert(server);
+                            unreached_in_a_row.remove(&server);
+                        }
+                    }
+                    schedule_retry(now_unix());
+                    report.remaining += 1;
+                    continue;
+                }
+            }
+            match answer {
                 Ok(()) => {
                     answered.insert(server);
                     unreached_in_a_row.remove(&server);

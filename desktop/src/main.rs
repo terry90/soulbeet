@@ -48,7 +48,8 @@ use crate::desktop_state::{
 };
 use crate::views::settings::{settings_commands, SettingsTarget};
 use crate::views::{
-    care_command, ActivityTab, ActivityView, DesktopTransfersDrawer, DiscoverView, HomeView,
+    care_command, ActivityTab, ActivityView, CatalogEditions, DesktopTransfersDrawer, DiscoverView,
+    HomeView,
     LibraryView, SearchView, SettingsView, SetupView,
 };
 use crate::window_chrome::DesktopWindowFrame;
@@ -151,7 +152,12 @@ fn DesktopShell() -> Element {
     views::home::use_resume_recorder(studio, player);
     let mut transfers_open = use_signal(|| false);
     let picks = source_picks::use_source_picks(transfers_open);
-    views::search::use_search_place();
+    let mut settings_target = use_signal(|| None::<SettingsTarget>);
+    ui::use_search_commands_provider();
+    views::search::use_catalog(use_callback(move |()| {
+        settings_target.set(Some(SettingsTarget::Library));
+        studio.active_section.set(StudioNavSection::Settings);
+    }));
     // Menu bar status item and app menu "Mini Player" (Shift+Cmd+M). Unconditional on every
     // render: the cfg is compile time, so the hook order never changes.
     #[cfg(target_os = "macos")]
@@ -182,7 +188,6 @@ fn DesktopShell() -> Element {
     let sound_profile_offline = (studio.inspector_sound_profile_offline)();
     let mut save_queue_ids = use_signal(|| None::<Vec<String>>);
     let mut shortcuts_open = use_signal(|| false);
-    let mut settings_target = use_signal(|| None::<SettingsTarget>);
     let mut transfers_toggle = use_signal(|| None);
     let shared_songs = studio.inbox.songs.read().clone();
     let shared_songs_requests = use_shared_songs_requests();
@@ -191,6 +196,11 @@ fn DesktopShell() -> Element {
         studio.activity_tab.set(ActivityTab::default());
         studio.active_section.set(section);
     });
+    let open_one_star = use_callback(move |()| {
+        settings_target.set(Some(SettingsTarget::OneStar));
+        studio.active_section.set(StudioNavSection::Settings);
+    });
+    use_context_provider(|| ui::OpenOneStarDeletion(open_one_star));
 
     // Auto-fetch Track Sound Profile (online with offline client-core fallback) whenever
     // the Inspector tab is open and the target track changes.
@@ -435,7 +445,10 @@ fn DesktopShell() -> Element {
 
                 match key {
                     "?" => shortcuts_open.toggle(),
-                    "/" => st.active_section.set(StudioNavSection::Search),
+                    "/" => {
+                        st.active_section.set(StudioNavSection::Search);
+                        ui::focus_search_field();
+                    }
                     " " => player.toggle_play_pause(),
                     "ArrowUp" => {
                         let cur = player.state_signal().peek().volume;
@@ -558,20 +571,6 @@ fn DesktopShell() -> Element {
                             StudioNavSection::Settings => rsx! { SettingsView { target: settings_target } },
                         }
                     }
-
-                    div {
-                        class: "absolute right-[24px] w-[384px] z-40",
-                        // Above the bar of the page, which is only there with the page.
-                        style: if active_section == StudioNavSection::Search {
-                            "bottom: {picks.pick.bar_height() + 16.0}px"
-                        } else {
-                            "bottom: 16px"
-                        },
-                        PickNoticeCard {
-                            notice: picks.notice,
-                            on_view_transfers: move |_| picks.view_transfers(),
-                        }
-                    }
                 }
 
                 // Collapsible 320px Right Contextual Drawer (Queue / Lyrics / Inspector)
@@ -690,7 +689,12 @@ fn DesktopShell() -> Element {
                     on_open_album: move |id| studio.open_album_detail(id),
                 }
             }
-            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
+            ui::PageNotices {
+                PickNoticeCard {
+                    notice: picks.notice,
+                    on_view_transfers: move |_| picks.view_transfers(),
+                }
+            }
 
             // Persistent 84px Studio Bottom Player Bar (+ Desktop Mini-Player Pop-Out)
             StudioPlayerBar {
@@ -760,6 +764,8 @@ fn DesktopShell() -> Element {
             ui::FloatingNotice { notices: studio.notices }
             desktop_state::ImportNotice {}
 
+            CatalogEditions {}
+
             // Shared Add-to-Playlist Picker Modal
             if let Some(songs) = studio.collections.add_to_playlist.read().clone() {
                 AddToPlaylistModal {
@@ -770,6 +776,7 @@ fn DesktopShell() -> Element {
             if let Some(deletion) = studio.collections.album_deletions.read().open().cloned() {
                 AlbumDeleteGuardModal {
                     deletion,
+                    one_star: studio.one_star.deletion(),
                     on_confirm: move |_| studio.confirm_album_deletion(player),
                     on_cancel: move |_| studio.collections.album_deletions.write().leave(),
                 }
@@ -829,6 +836,7 @@ fn DesktopShell() -> Element {
                     rsx! {
                         MultiListenerGuardModal {
                             preview,
+                            one_star: studio.one_star.deletion(),
                             track_title: track.title.clone(),
                             track_artist: Some(track.artist.clone()),
                             on_confirm: move |_| {

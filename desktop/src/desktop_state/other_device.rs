@@ -239,7 +239,8 @@ impl DesktopStudio {
             }
             let (cached, picks) = Default::default();
             for song in songs {
-                let known = super::local_track_to_player_track(&song, &cached, &picks);
+                let mut known = super::local_track_to_player_track(&song, &cached, &picks);
+                self.show_waiting_ratings(std::iter::once(&mut known));
                 player.state_signal().write().tell_untold(&known);
             }
             if self.controlled_device_id.peek().is_none() {

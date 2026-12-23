@@ -23,7 +23,7 @@ use shared::replaygain::ReplayGainInfo;
 use shared::transfers::ListedSongs;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
-    format_candidate_reason, friendly_error, transfer_refusal, web_cover_art_url,
+    format_candidate_reason, friendly_error, refused_song, transfer_refusal, web_cover_art_url,
     AcquireStageBadge, AlbumDeletions, Auth, ConnectHubStatus, DrawerTab, OtherDevice,
     PendingDropQueue, PlayerContext, PlayerState, PlayerTrack, ShareInbox, ShareModalTarget,
     SharedSongsRequest, WaitingSongs,
@@ -69,11 +69,15 @@ pub struct WebStudioContext {
     pub connect_ui_action: Signal<Option<Callback<ui::DeviceAct>>>,
     pub device_moves: ui::DeviceMoves,
     pub downloads: Signal<HashMap<String, DownloadProgress>>,
+    /// How many complete lists of them came. What was said before the last one may be lost.
+    pub download_lists: Signal<u32>,
     pub downloads_drawer_open: Signal<bool>,
     pub downloads_toggle_ref: Signal<Option<Rc<MountedData>>>,
     pub inbox: ShareInbox,
     pub outdated: Signal<bool>,
     pub acquire_states: Signal<HashMap<String, AcquireTrackState>>,
+    /// Songs that came since the page was loaded, by the key they were asked for with.
+    pub acquired_songs: Signal<HashMap<String, PlayerTrack>>,
     pub manual_choice_modal: Signal<Option<ManualChoiceModalState>>,
     pub pending_drops: Signal<PendingDropQueue>,
     pub decisions: ui::Decisions,
@@ -83,6 +87,7 @@ pub struct WebStudioContext {
     pub deleted_album_ids: Signal<Vec<String>>,
     pub playlist_modal: Signal<Option<PlaylistModalState>>,
     pub undo: ui::UndoHost,
+    pub ratings: ui::Ratings,
     pub share_modal: Signal<Option<ShareModalTarget>>,
     pub inspected_track: Signal<Option<PlayerTrack>>,
     pub drawer_tab: Signal<Option<DrawerTab>>,
@@ -174,6 +179,19 @@ pub struct WebStudioContext {
 
 pub fn use_studio() -> WebStudioContext {
     use_context::<WebStudioContext>()
+}
+
+/// Whether the server has to be asked for the song: not while it is on its way.
+pub(super) fn begin_acquire(
+    states: &mut HashMap<String, AcquireTrackState>,
+    key: &str,
+    state: AcquireTrackState,
+) -> bool {
+    let on_its_way = states.get(key).is_some_and(|known| known.badge.is_in_flight());
+    if !on_its_way {
+        states.insert(key.to_string(), state);
+    }
+    !on_its_way
 }
 
 fn song_or_notice(notices: ui::Notices, track: &PlayerTrack) -> bool {
@@ -437,6 +455,7 @@ impl WebStudioContext {
         self.controlled_device_id.set(None);
         self.downloads.write().clear();
         self.acquire_states.write().clear();
+        self.acquired_songs.write().clear();
         self.manual_choice_modal.set(None);
         self.server_epoch.set(None);
         self.applied_revisions.set(DomainRevisions::default());
@@ -476,6 +495,13 @@ impl WebStudioContext {
         }
         // An open press on the heart is newer. This may be the echo of the one before.
         let starred = patch.starred.filter(|_| self.hearts.peek().get(song_id).is_none());
+        if patch.dropped == Some(true) {
+            self.ratings.forget(song_id);
+        }
+        // One star that waits for Undo, or a rating on its way, is newer than its own echo.
+        let rating = patch
+            .rating
+            .filter(|rating| self.ratings.reported(song_id, (*rating).min(5)));
         let is_discovery = if patch.kept == Some(true) || patch.dropped == Some(true) {
             Some(false)
         } else {
@@ -484,7 +510,7 @@ impl WebStudioContext {
         self.record_curation_override_with_discovery(
             song_id,
             starred,
-            patch.rating,
+            rating,
             is_discovery,
         );
 
@@ -507,7 +533,7 @@ impl WebStudioContext {
                     if t.id != song_id {
                         return;
                     }
-                    t.set_marks(starred, patch.rating);
+                    t.set_marks(starred, rating);
                     if is_discovery == Some(false) {
                         t.is_discovery = false;
                         t.discovery_track_id = None;
@@ -836,6 +862,15 @@ impl WebStudioContext {
         if let Some(choice) = choice {
             self.downloads_drawer_open.set(false);
             self.manual_choice_modal.set(Some(choice));
+        }
+    }
+
+    /// The listener has sent a source for it, so nothing is left to choose or to try again.
+    pub fn song_was_sent(&mut self, track: &shared::metadata::Track) {
+        let key = acquire_key(track.mbid.as_deref(), Some(&track.id), &track.artist, &track.title);
+        let mut states = self.acquire_states.write();
+        if states.get(&key).is_some_and(|state| !state.badge.is_in_flight()) {
+            states.remove(&key);
         }
     }
 
@@ -1738,14 +1773,10 @@ impl WebStudioContext {
         });
     }
 
-    pub fn trigger_acquire_and_play(
-        &mut self,
-        auth: Auth,
-        player: PlayerContext,
-        req: AcquireAndPlayRequest,
-        catalog_id: Option<String>,
-    ) {
-        self.trigger_acquire(auth, player, req, catalog_id, true);
+    /// In Offline Only nobody says what becomes of a song that is on its way.
+    pub fn forget_acquires(&mut self) {
+        self.acquire_states.write().clear();
+        self.manual_choice_modal.set(None);
     }
 
     pub fn trigger_acquire(
@@ -1759,12 +1790,8 @@ impl WebStudioContext {
         let catalog_id = catalog_id
             .map(|id| id.trim().to_string())
             .filter(|id| !id.is_empty());
-        let target = self.controlled_device_id.peek().clone();
-        self.submit_acquire(
-            auth,
-            player,
-            AcquireTrackState::pending(req, catalog_id, auto_play, target),
-        );
+        let state = AcquireTrackState::pending(req, catalog_id, auto_play, None);
+        self.submit_acquire(auth, player, state);
     }
 
     pub fn retry_acquire(&mut self, auth: Auth, player: PlayerContext, key: &str) {
@@ -1778,7 +1805,8 @@ impl WebStudioContext {
         }
     }
 
-    fn submit_acquire(&mut self, auth: Auth, player: PlayerContext, state: AcquireTrackState) {
+    /// Asks for a song once, however often and from wherever it is pressed until it is there.
+    fn submit_acquire(&mut self, auth: Auth, player: PlayerContext, mut state: AcquireTrackState) {
         if player.offline_only() {
             self.show_toast(active_translator().modal_offline_refused());
             return;
@@ -1803,13 +1831,24 @@ impl WebStudioContext {
             &request.artist,
             &request.title,
         );
-        studio.acquire_states.write().insert(key.clone(), state);
+        state.playback_device_id = studio.controlled_device_id.peek().clone();
+        state.music_choice = Some(player.music_choice());
+        if !begin_acquire(&mut studio.acquire_states.write(), &key, state) {
+            return;
+        }
         // The reply has the ID that the buffered download events need.
         spawn_with_state(studio.acquire_states, async move {
             let response = auth
                 .call(api::acquire_and_play((*request).clone()))
                 .await
-                .map_err(|error| transfer_refusal(&error, active_translator()));
+                .map_err(|error| {
+                    let t = active_translator();
+                    let details = match &error {
+                        ServerFnError::ServerError { details, .. } => details.as_ref(),
+                        _ => None,
+                    };
+                    refused_song(details, t).unwrap_or_else(|| transfer_refusal(&error, t))
+                });
             let effect = apply_acquire_response(
                 &mut studio.acquire_states.write(),
                 &key,
@@ -1821,33 +1860,70 @@ impl WebStudioContext {
         });
     }
 
+    fn acquired_track(
+        &self,
+        request: &AcquireAndPlayRequest,
+        song_id: String,
+        codec: Option<String>,
+    ) -> PlayerTrack {
+        let mut track = PlayerTrack {
+            cover_art_url: self
+                .navidrome_info()
+                .map(|_| web_cover_art_url(&song_id, 256)),
+            cover_art_id: Some(song_id.clone()),
+            id: song_id,
+            title: request.title.clone(),
+            artist: request.artist.clone(),
+            album: request.album.clone(),
+            duration_secs: request.duration_s,
+            codec_badge: codec,
+            ..Default::default()
+        };
+        self.apply_curation_overrides(&mut track);
+        track
+    }
+
     pub(super) fn apply_acquire_effect(
         &mut self,
         player: PlayerContext,
         effect: Option<AcquireEffect>,
     ) {
+        let t = active_translator();
+        let in_library = |title: &str, already_owned: bool| match already_owned {
+            true => t.search_already_in_library(title),
+            false => t.search_added_named(title),
+        };
         match effect {
             Some(AcquireEffect::Play {
+                key,
                 request,
                 song_id,
                 codec,
+                music_choice,
+                already_owned,
             }) => {
-                let mut track = PlayerTrack {
-                    cover_art_url: self
-                        .navidrome_info()
-                        .map(|_| web_cover_art_url(&song_id, 256)),
-                    cover_art_id: Some(song_id.clone()),
-                    id: song_id,
-                    title: request.title.clone(),
-                    artist: request.artist.clone(),
-                    album: request.album.clone(),
-                    duration_secs: request.duration_s,
-                    codec_badge: codec,
-                    ..Default::default()
-                };
-                self.apply_curation_overrides(&mut track);
-                player.play_track(track);
-                self.show_toast(format!("Playing “{}”.", request.title));
+                let track = self.acquired_track(&request, song_id, codec);
+                self.acquired_songs.write().insert(key, track.clone());
+                // Music that was chosen in the meantime goes on.
+                if music_choice.is_none_or(|choice| choice == player.music_choice()) {
+                    player.play_track(track);
+                    self.show_toast(t.search_playing_named(&request.title));
+                } else {
+                    self.show_toast(in_library(&request.title, already_owned));
+                }
+            }
+            Some(AcquireEffect::Added {
+                key,
+                request,
+                song_id,
+                codec,
+                already_owned,
+            }) => {
+                if let Some(song_id) = song_id {
+                    let track = self.acquired_track(&request, song_id, codec);
+                    self.acquired_songs.write().insert(key, track);
+                }
+                self.show_toast(in_library(&request.title, already_owned));
             }
             Some(AcquireEffect::Toast(message)) => self.show_toast(message),
             None => {}

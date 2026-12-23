@@ -16,6 +16,7 @@ mod search;
 mod settings;
 mod share_capture;
 mod shared_batch;
+mod stats_place;
 mod studio_shell;
 
 pub use activity::ActivityPage;
@@ -34,6 +35,7 @@ pub use settings::SettingsPage;
 pub use share_capture::{ShareCapturePage, ShareCaptureQuery};
 pub use shared_batch::{SharedBatchPage, SharedBatchQuery};
 pub(crate) use settings::{SettingsTab, SsoLinkNotice, SsoLinkResultPage};
+pub(crate) use stats_place::{use_stats_place, StatsPlace};
 #[cfg(test)]
 pub(crate) use studio_shell::navidrome_banner;
 pub(crate) use studio_shell::{active_translator, set_web_oled_mode, OledMode};

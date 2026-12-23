@@ -237,7 +237,7 @@ Soulbeet remembers what Navidrome said of each account for 15 minutes, so it doe
 
 - **Allow managing library files (delete, move, re-tag)** is off for every new connection. Turning it on asks first:
 
-  > Let {app host} manage library files (delete, move between folders, and re-tag)? Before deleting, moving or re-tagging tracks it has to ask you first. While this is on it can also run your rating sync, which deletes the songs you rated 1 star when auto-delete is on, and keep a discovery track, which replaces an earlier copy of the song. Deletions are limited to at most 100 tracks in any 24 hours, for all your connected apps together. Deleted files cannot be restored.
+  > Let {app host} manage library files (delete, move between folders, and re-tag)? Before deleting, moving or re-tagging tracks it has to ask you first. While this is on it can also run your rating sync, which deletes the songs you rated one star when one-star deletion is on, and keep a discovery track, which replaces an earlier copy of the song. Deletions are limited to at most 100 tracks in any 24 hours, for all your connected apps together. Deleted files cannot be restored.
 
   with the buttons **Cancel** and **Allow managing files**. Turning it off acts at once.
 - **Admin library access (all users' folders)** is shown on an admin's own apps and starts off for every new connection. Turning it on asks for confirmation before allowing that app to list and inspect all users' registered folders and run legacy folder migrations (`migrate_legacy_folders`). Turning it off acts at once.
@@ -360,7 +360,7 @@ What each tool does, in the order an MCP client sees them. Every tool answers on
 
 - `get_discovery`: the user's discovery: folder, profiles, the current run and the pending tracks. A run that ended in error has its failure in `run.failure` for 5 minutes. `last_run` is the newest recommendation run, the automatic 6-hourly one included: `state` (`recommended` or `no_listening_data`), the `sources` it used and the `source_errors` of those that failed.
 - `run_discovery`: starts a discovery run. Recommendations come from the user's Navidrome plays and favorites, from ListenBrainz when a username is saved, from data about music from ListenBrainz and MusicBrainz, and from Deezer when the user turned it on. The call returns as soon as the run starts; its own failures are only `invalid_input` (discovery off), `folder_required` and `already_running`. A run that cannot build recommendations ends with `run.status` `error`, and `get_discovery` shows the reason in `run.failure`: `no_listening_data` with nothing played or starred in Navidrome (and no ListenBrainz history), `metadata_unavailable` naming a listening history such as ListenBrainz that could not be read while nothing else has plays or stars (retry later), or `navidrome_not_linked` / `navidrome_unreachable` when the Navidrome library could not be read.
-- `promote_discovery_track`: moves a pending discovery track into the user's personal library folder; it replaces an earlier copy only with the file-management switch on.
+- `promote_discovery_track`: moves a pending discovery track into the user's personal library folder; it replaces an earlier copy only with the file-management switch on. It takes a one-star rating away first, and keeps nothing while Navidrome does not answer.
 - `remove_discovery_track`: deletes a pending discovery track from the discovery folder.
 - `sync_ratings`: runs the user's rating sync now, as Soulbeet does every 6 hours.
 
@@ -717,7 +717,7 @@ The release that adds MCP access changes these on the first start:
 - `NAVIDROME_MUSIC_PATH` now names where Soulbeet sees the root of Navidrome's default library, not Navidrome's own path. If you set it for an earlier version, change it to the path inside the Soulbeet container, or remove it. While it names no folder Soulbeet can see, the startup log and **Settings > My Library > Deletion Checks** say so, and every deletion in that library is refused with `delete_path_unresolved`.
 - The web page's download updates socket opens only from a page at the address the request was sent to or at `PUBLIC_URL`, so a reverse proxy must pass the public name in `Host` or `X-Forwarded-Host`, or `PUBLIC_URL` must be set.
 - A browser tab left open across the upgrade cannot read a Deletion History row of reason `cleanup` until it reloads.
-- The checks' messages no longer name file paths, in **Settings > My Library** ("Kept by auto-delete") and in import notes.
+- The checks' messages no longer name file paths, in **Settings > My Library** ("Kept despite one star") and in import notes.
 - Turning on **Allow deleting music** for an app asks first, with the text quoted under [Connected apps](#connected-apps).
 
 The release that removes Last.fm changes the tools:

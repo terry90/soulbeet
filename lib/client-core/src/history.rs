@@ -25,6 +25,7 @@ struct SettingsReply {
     #[serde(flatten)]
     history: HistoryReply,
     accept_shares: Option<bool>,
+    auto_delete_enabled: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -225,6 +226,7 @@ impl SoulbeetCore {
         let mut current = self.soulbeet_auth.write().await;
         if *current != auth || auth.is_none() {
             *current = auth;
+            self.sync.one_star.forget();
             self.sync.history.invalidate(&self.pool).await?;
         }
         Ok(())
@@ -278,8 +280,22 @@ impl SoulbeetCore {
             .ok_or_else(stale)
     }
 
-    async fn request_history(
+    /// One read answers for every setting of the listener that an app keeps in mind.
+    pub(crate) async fn request_history(
         &self,
+        change: Option<(&DiscoveryHistory, bool)>,
+    ) -> CoreResult<(Option<DiscoveryHistory>, Option<bool>)> {
+        let question = self.sync.one_star.ask();
+        let result = self.ask_for_settings(question, change).await;
+        if result.is_err() {
+            self.sync.one_star.unanswered(question);
+        }
+        result
+    }
+
+    async fn ask_for_settings(
+        &self,
+        question: u64,
         change: Option<(&DiscoveryHistory, bool)>,
     ) -> CoreResult<(Option<DiscoveryHistory>, Option<bool>)> {
         let Some(server) = self
@@ -353,11 +369,15 @@ impl SoulbeetCore {
         let Ok(SettingsReply {
             history: reply,
             accept_shares,
+            auto_delete_enabled,
         }) = reply
         else {
             self.sync.history.invalidate(&self.pool).await?;
             return Err(stale());
         };
+        self.sync
+            .one_star
+            .answered(question, &reply.user_id, auto_delete_enabled);
         if let Some((expected, enabled)) = change {
             if reply.user_id != expected.user_id
                 || reply.scrobble_discovery_previews != Some(enabled)

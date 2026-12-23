@@ -6,7 +6,7 @@ use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 use futures::future::{join_all, select, Either};
 use shared::client::{
-    CurationAction, DropAlbumRequest, DropTrackRequest, KeepTrackRequest,
+    CurationAction, DropAlbumRequest, DropTrackRequest, KeepTrackRequest, NavidromeSessionInfo,
     RateTrackRequest, StarTrackRequest,
 };
 use soulbeet_i18n::Translator;
@@ -15,8 +15,8 @@ use ui::{
     deletion_failure_words, deletion_looks, deletion_progress, failure_reason, friendly_error_in,
     is_gone, leaves_open_what_happened, not_removed_notice, server_is_away, sleep_ms, song_ids,
     still_in_library, AlbumDeletion, AlbumGuardModalMode, Auth, DecisionSong, GuardModalMode,
-    Notices, PendingDropItem, PlayerContext, PlayerTrack, QueueCut, Removal, SongDecision,
-    SongRemovals,
+    Notices, OneStarDeletion, PendingDropItem, PlayerContext, PlayerTrack, QueueCut, RatingEnd,
+    RatingStep, Removal, SongDecision, SongRemovals,
 };
 
 use super::studio_context::{spawn_with_state, WebStudioContext};
@@ -45,6 +45,35 @@ fn hide_requests(item: &PendingDropItem) -> (StarTrackRequest, RateTrackRequest)
         discovery_track_id: None,
     };
     (star, rate)
+}
+
+/// The song in the library, or the pick that has none yet.
+fn rating_key(track: &PlayerTrack) -> &str {
+    if track.id.is_empty() {
+        track.discovery_track_id.as_deref().unwrap_or_default()
+    } else {
+        &track.id
+    }
+}
+
+fn rate_request(track: &PlayerTrack, rating: u8) -> RateTrackRequest {
+    RateTrackRequest {
+        song_id: track.id.clone(),
+        rating,
+        discovery_track_id: track.discovery_track_id.clone(),
+    }
+}
+
+/// The rating a song has, or `None` if it did not say.
+async fn read_rating(info: Option<NavidromeSessionInfo>, song_id: &str) -> Option<u8> {
+    #[cfg(feature = "web")]
+    if let Some(info) = info {
+        let song = crate::navidrome_web::fetch_song(&info, song_id).await;
+        return song.ok().flatten().map(|song| song.rating.min(5));
+    }
+    #[cfg(not(feature = "web"))]
+    let _ = (info, song_id);
+    None
 }
 
 /// The server was not reached or the session ended, so it said nothing about the song itself.
@@ -197,6 +226,10 @@ impl WebStudioContext {
         self.prune_triage_entry(kept_id, pick);
     }
 
+    fn one_star_deletion(&self) -> OneStarDeletion {
+        (self.settings).map_or(OneStarDeletion::Unknown, |settings| settings.one_star_deletion())
+    }
+
     pub fn rate_track(
         &mut self,
         auth: Auth,
@@ -208,131 +241,191 @@ impl WebStudioContext {
             return;
         }
         let mut studio = *self;
-        let song_id = track.id.clone();
-        let disc_id = track.discovery_track_id.clone();
-        let prev_rating = track.rating;
-        let clamped_rating = rating.min(5);
-        let req = RateTrackRequest {
-            song_id: song_id.clone(),
-            rating: clamped_rating,
-            discovery_track_id: disc_id.clone(),
-        };
+        let rating = rating.min(5);
+        let key = rating_key(&track).to_string();
+        // A pick that waits in Discovery is never deleted for its stars.
+        let deletion =
+            (!track.is_discovery && !track.id.is_empty()).then(|| self.one_star_deletion());
 
         // Pure 1-5 star rating everywhere (never promotes or drops discovery tracks!)
-        if !song_id.is_empty() {
-            player.state_signal().write().apply_curation_update(
-                &song_id,
-                None,
-                Some(clamped_rating),
-                false,
-            );
-            studio.record_curation_override(&song_id, None, Some(clamped_rating));
-        } else if let Some(ref did) = disc_id {
-            if !did.is_empty() {
-                player.state_signal().write().apply_curation_update(
-                    did,
-                    None,
-                    Some(clamped_rating),
-                    false,
+        let step = self.ratings.press(&key, track.rating, rating, deletion);
+        if step == RatingStep::Same {
+            return;
+        }
+        self.show_rating(player, &track, rating);
+        match (step, deletion) {
+            (RatingStep::Wait, _) => {}
+            (RatingStep::Hold, Some(deletion)) => {
+                let request = rate_request(&track, rating);
+                let undone = track.clone();
+                let user = auth.peek_user_id();
+                let leaving_user = user.clone();
+                self.ratings.hold(
+                    &key,
+                    deletion.warning(current_translator(), &track.title),
+                    move |before| studio.show_rating(player, &undone, before),
+                    move || async move {
+                        if auth.peek_user_id() == user {
+                            studio.send_rating(auth, player, track).await;
+                        }
+                    },
+                    move || {
+                        // Another account may have taken over, and its songs are not meant.
+                        if auth.peek_user_id() == leaving_user {
+                            crate::beacon::send("/api/curation/rate", &request);
+                        }
+                    },
                 );
             }
+            _ => {
+                let task = self.send_rating(auth, player, track);
+                dioxus::core::Runtime::current()
+                    .in_scope(self.session_gen.origin_scope(), || spawn(task));
+            }
         }
-        studio.set_triage_rating(&song_id, disc_id.as_deref(), clamped_rating);
+    }
+
+    /// Shows a rating everywhere on this page. Nothing is sent.
+    fn show_rating(&mut self, player: PlayerContext, track: &PlayerTrack, rating: u8) {
+        let (song_id, disc_id) = (&track.id, &track.discovery_track_id);
+        let key = rating_key(track);
+        if !key.is_empty() {
+            player
+                .state_signal()
+                .write()
+                .apply_curation_update(key, None, Some(rating), false);
+        }
+        self.record_curation_override(song_id, None, Some(rating));
+        self.set_triage_rating(song_id, disc_id.as_deref(), rating);
         {
-            let mut stars = studio.starred_tracks.write();
+            let mut stars = self.starred_tracks.write();
             if let Some(slot) = stars
                 .iter_mut()
-                .find(|t| !song_id.is_empty() && t.id == song_id)
+                .find(|t| !song_id.is_empty() && t.id == *song_id)
             {
-                slot.rating = clamped_rating;
+                slot.rating = rating;
             }
         }
-        {
-            let mut inspected = studio.inspected_track.write();
-            if let Some(t) = inspected.as_mut() {
-                let matches = (!song_id.is_empty() && t.id == song_id)
-                    || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                if matches {
-                    t.rating = clamped_rating;
-                }
+        let mut inspected = self.inspected_track.write();
+        if let Some(t) = inspected.as_mut() {
+            let matches = (!song_id.is_empty() && t.id == *song_id)
+                || (disc_id.is_some() && t.discovery_track_id == *disc_id);
+            if matches {
+                t.rating = rating;
             }
         }
+    }
 
-        let t = current_translator();
-        spawn(async move {
-            match auth.call(api::curation_rate(req)).await {
+    /// Sends the rating the listener wants now, and again if that changed on the way.
+    async fn send_rating(mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
+        let key = rating_key(&track).to_string();
+        let session = *self.session_gen.peek();
+        while let Some(rating) = self.ratings.send(&key) {
+            let answer = auth
+                .call(api::curation_rate(rate_request(&track, rating)))
+                .await;
+            if *self.session_gen.peek() != session {
+                return;
+            }
+            let end = match &answer {
+                Ok(res) => {
+                    let confirmed = res.rating.unwrap_or(rating).min(5);
+                    self.ratings.answered(&key, rating, confirmed)
+                }
+                Err(e) if may_still_arrive(e) && !track.id.is_empty() => {
+                    let has = self.rating_without_answer(&track, &key, rating, session).await;
+                    if *self.session_gen.peek() != session {
+                        return;
+                    }
+                    match has {
+                        Some(has) => self.ratings.found(&key, rating, has),
+                        None => self.ratings.refused(&key, rating),
+                    }
+                }
+                Err(_) => self.ratings.refused(&key, rating),
+            };
+            match answer {
                 Ok(res) => {
                     let effective_id = if !res.song_id.is_empty() {
                         res.song_id.clone()
                     } else {
-                        song_id.clone()
+                        track.id.clone()
                     };
-                    let final_rating = res.rating.unwrap_or(clamped_rating).min(5);
+                    // Whatever the listener chose since then is newer than this answer.
+                    let final_rating = match end {
+                        RatingEnd::Settled(has) => Some(has),
+                        _ => None,
+                    };
                     // An open press on the heart is newer than this answer.
                     let starred = res
                         .starred
-                        .filter(|_| studio.hearts.peek().get(&effective_id).is_none());
+                        .filter(|_| self.hearts.peek().get(&effective_id).is_none());
                     if !effective_id.is_empty() {
                         player.state_signal().write().apply_curation_update(
                             &effective_id,
                             starred,
-                            Some(final_rating),
+                            final_rating,
                             false,
                         );
-                        studio.record_curation_override(
-                            &effective_id,
-                            starred,
-                            Some(final_rating),
-                        );
-                        let mut stars = studio.starred_tracks.write();
+                        self.record_curation_override(&effective_id, starred, final_rating);
+                        let mut stars = self.starred_tracks.write();
                         if let Some(slot) = stars.iter_mut().find(|t| t.id == effective_id) {
-                            slot.rating = final_rating;
+                            slot.rating = final_rating.unwrap_or(slot.rating);
                             if let Some(s) = starred {
                                 slot.starred = s;
                             }
                         }
                     }
-                    studio.set_triage_rating(&effective_id, disc_id.as_deref(), final_rating);
+                    if let Some(rating) = final_rating {
+                        let disc_id = track.discovery_track_id.as_deref();
+                        self.set_triage_rating(&effective_id, disc_id, rating);
+                    }
                 }
-                Err(e) => {
-                    if !song_id.is_empty() {
-                        player.state_signal().write().apply_curation_update(
-                            &song_id,
-                            None,
-                            Some(prev_rating),
-                            false,
-                        );
-                        studio.record_curation_override(&song_id, None, Some(prev_rating));
-                        let mut stars = studio.starred_tracks.write();
-                        if let Some(slot) = stars.iter_mut().find(|t| t.id == song_id) {
-                            slot.rating = prev_rating;
-                        }
-                    } else if let Some(ref did) = disc_id {
-                        if !did.is_empty() {
-                            player.state_signal().write().apply_curation_update(
-                                did,
-                                None,
-                                Some(prev_rating),
-                                false,
-                            );
-                        }
+                Err(e) => match end {
+                    RatingEnd::Settled(has) => self.show_rating(player, &track, has),
+                    RatingEnd::Back(before) => {
+                        self.show_rating(player, &track, before);
+                        let t = current_translator();
+                        let reason = friendly_error_in(&e, t);
+                        self.show_toast(t.player_rating_failed(&track.title, &reason));
                     }
-                    studio.set_triage_rating(&song_id, disc_id.as_deref(), prev_rating);
-                    {
-                        let mut inspected = studio.inspected_track.write();
-                        if let Some(t) = inspected.as_mut() {
-                            let matches = (!song_id.is_empty() && t.id == song_id)
-                                || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                            if matches {
-                                t.rating = prev_rating;
-                            }
-                        }
-                    }
-                    let reason = friendly_error_in(&e, t);
-                    studio.show_toast(t.player_rating_failed(&track.title, &reason));
+                    RatingEnd::Again | RatingEnd::Held | RatingEnd::Gone => {}
+                },
+            }
+            if end != RatingEnd::Again {
+                return;
+            }
+        }
+    }
+
+    /// The answer to a rating got lost. Asks the song what it has until it says so, or until the
+    /// server or the listener has made that idle.
+    async fn rating_without_answer(
+        mut self,
+        track: &PlayerTrack,
+        key: &str,
+        sent: u8,
+        session: u64,
+    ) -> Option<u8> {
+        for (try_no, pause) in [1, 2, 4, 8, 15, 30, 30, 30, 30, 30].into_iter().enumerate() {
+            let read = read_rating(self.navidrome_info(), &track.id).await;
+            if let Some(has) = self.ratings.known_without_answer(key, sent).or(read) {
+                return Some(has);
+            }
+            if try_no == 0 && *self.session_gen.peek() == session {
+                self.show_toast(current_translator().undo_rating_waiting(&track.title));
+            }
+            for _ in 0..pause {
+                ui::sleep_ms(1_000).await;
+                if *self.session_gen.peek() != session {
+                    return None;
+                }
+                if let Some(has) = self.ratings.known_without_answer(key, sent) {
+                    return Some(has);
                 }
             }
-        });
+        }
+        None
     }
 
     pub(super) fn prune_triage_entry(&mut self, song_id: &str, discovery_track_id: Option<&str>) {
@@ -535,7 +628,11 @@ impl WebStudioContext {
                     CurationAction::ProtectedAndUnstarred => {
                         self.unhide_song(&item, removal);
                         self.lower_song(player, &item.song_id);
-                        self.show_toast(t.library_kept_hidden_toast(&item.title));
+                        let mut message = t.library_kept_hidden_toast(&item.title);
+                        if self.one_star_deletion().may_delete() {
+                            message = format!("{message}. {}", t.guard_one_star_may_delete());
+                        }
+                        self.show_toast(message);
                     }
                     _ => {
                         self.prune_triage_entry(&item.song_id, item.discovery_track_id.as_deref());
@@ -618,6 +715,8 @@ impl WebStudioContext {
         for (item, removal) in self.pending_drops.peek().waiting() {
             waiting_removals::remember(&user_id, item, removal);
         }
+        // One star that waits for Undo could delete a file, so it is not among what is sent now.
+        self.ratings.take_back_all();
         self.undo.flush().await;
         // A deletion may have arrived without an answer. All are asked about in the same second, and
         // without a word from the server the note stays for this listener.

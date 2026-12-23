@@ -142,6 +142,7 @@ pub fn use_studio_shortcuts() {
                             nav.push(Route::SearchPage {
                                 query: crate::views::SearchRouteQuery::default(),
                             });
+                            ui::focus_search_field();
                         }
                     }
                     " " => {

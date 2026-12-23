@@ -69,6 +69,7 @@ fn use_silent_studio(player: Signal<PlayerState>) -> DesktopStudio {
     let offline = offline_mode::use_offline_mode();
     let core = use_signal(|| None);
     let inbox = share_inbox::use_desktop_share_inbox(core);
+    let one_star = one_star::use_one_star(core, undo);
     let kept_imports = ui::use_kept_imports();
     use_hook(|| DesktopStudio {
         removal_file: Signal::new(RemovalFile::beside(Path::new("/dev/null/config.json"))),
@@ -126,7 +127,12 @@ fn use_silent_studio(player: Signal<PlayerState>) -> DesktopStudio {
         acquiring_tracks: Signal::default(),
         active_acquire_requests: Signal::default(),
         pending_acquire_events: Signal::default(),
-        downloading_albums: Signal::default(),
+        albums_asked: Signal::default(),
+        acquired_tracks: Signal::default(),
+        acquire_choices: Signal::default(),
+        downloads_only: Signal::default(),
+        auto_downloads: Signal::default(),
+        one_star,
         transfers_snapshot: Signal::default(),
         connect_devices: Signal::default(),
         connect_status: Signal::new(ui::ConnectHubStatus::Connected),

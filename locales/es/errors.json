@@ -38,7 +38,7 @@
   "errors.action.enable_indexing": "Configurar el escáner administrador de Navidrome",
   "errors.action.add_folder": "Configurar tu carpeta de biblioteca musical",
   "errors.action.rate_in_navidrome": "Actualizar la valoración directamente en Navidrome",
-  "errors.action.enable_auto_delete": "Activar el borrado automático en Ajustes",
+  "errors.action.enable_auto_delete": "Activar el borrado por una estrella en Ajustes",
   "errors.action.change_discovery_settings": "Revisar los ajustes de Descubrir",
   "errors.action.listen_in_navidrome": "Reproduce canciones o añade favoritos en Navidrome primero",
   "errors.code.invalid_input": "Entrada no válida.",

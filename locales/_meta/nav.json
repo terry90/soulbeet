@@ -395,5 +395,24 @@
     "protected_terms": [
       "Soulbeet"
     ]
+  },
+  "nav.more": {
+    "slot": "button",
+    "max_chars": 16,
+    "context": "Spoken name of the dots at the top of Search",
+    "android": "app"
+  },
+  "nav.more_waiting": {
+    "context": "Spoken name of the dots at the top of Search when something waits behind them",
+    "android": "app"
+  },
+  "nav.more_waiting_both": {
+    "context": "Spoken name of the dots at the top of Search when something waits behind them",
+    "android": "app"
+  },
+  "nav.command_palette": {
+    "slot": "button",
+    "max_chars": 28,
+    "context": "Entry of the menu at the top of Search"
   }
 }

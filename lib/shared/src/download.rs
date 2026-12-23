@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::failure::{Cause, Failure, Stage};
+use crate::failure::{Cause, Failure, FailureCode, RetryAdvice, Stage};
 use crate::metadata::{Album, Track};
 use crate::transfers::{history_items, transfer_cards};
 use std::collections::BTreeMap;
@@ -69,6 +69,21 @@ impl DownloadQuery {
     pub fn album(mut self, album: Album) -> Self {
         self.album = Some(album);
         self
+    }
+
+    /// The album this asks for when `picked` files are the whole of it.
+    pub fn whole_album(&self, picked: usize) -> Option<AskedAlbum> {
+        let album = self.album.as_ref()?;
+        // Without its songs nobody knows how many it has, but one file is rarely all of it.
+        let whole = match self.tracks.len() {
+            0 => picked > 1,
+            songs => picked >= songs,
+        };
+        let named = !album.artist.trim().is_empty() && !album.title.trim().is_empty();
+        (whole && named).then(|| AskedAlbum {
+            artist: album.artist.clone(),
+            title: album.title.clone(),
+        })
     }
 
     pub fn backend(mut self, backend: impl Into<String>) -> Self {
@@ -462,6 +477,10 @@ pub struct DownloadProgress {
     /// Human-readable batch label (album name)
     #[serde(default)]
     pub batch_label: Option<String>,
+    /// The whole album this row was asked for with, as the catalog names it. The label is what its
+    /// source calls it. None for songs, and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_album: Option<AskedAlbum>,
     /// Where the downloaded file sits on disk once known
     #[serde(default)]
     pub local_path: Option<String>,
@@ -517,6 +536,13 @@ pub struct DownloadProgress {
     pub check_sent: bool,
 }
 
+/// An album by the names the catalog gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedAlbum {
+    pub artist: String,
+    pub title: String,
+}
+
 /// Whether Navidrome lists an imported row's file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -539,6 +565,18 @@ pub enum LibraryCheck {
     Again { last: Option<i64> },
     /// The server does not know the download any more. A client reads this from its answer.
     Gone,
+}
+
+/// How a request for a file ended. The server and every client read it from the file's row, so
+/// that they never say two things of one song.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RequestEnd {
+    /// The server works on it, it waits for its listener to decide, or nothing is known yet.
+    OnItsWay,
+    /// Imported, also when Navidrome does not list it, or skipped because the library has it.
+    Here,
+    /// Nothing comes of it, for this reason.
+    WontCome(Failure),
 }
 
 /// One file of a ledger job: the job's id and the file's slot in it.
@@ -583,6 +621,7 @@ impl DownloadProgress {
             backend: None,
             batch_id: None,
             batch_label: None,
+            asked_album: None,
             local_path: None,
             import_output: None,
             retryable: false,
@@ -685,6 +724,37 @@ impl DownloadProgress {
         }
     }
 
+    /// How the request for this row's file ended.
+    pub fn request_end(&self) -> RequestEnd {
+        let (code, stage, retry, message) = match self.state {
+            DownloadState::Imported => return RequestEnd::Here,
+            DownloadState::ImportSkipped if self.skip == Some(SkipKind::AlreadyInLibrary) => {
+                return RequestEnd::Here
+            }
+            _ if !self.is_over() => return RequestEnd::OnItsWay,
+            DownloadState::Cancelled => (
+                FailureCode::TransferCancelled,
+                Stage::Transfer,
+                RetryAdvice::NotRetryable,
+                "Cancelled",
+            ),
+            DownloadState::ImportSkipped => (
+                FailureCode::ImportNothingToImport,
+                Stage::Import,
+                RetryAdvice::OtherSource,
+                "Nothing was imported",
+            ),
+            _ => (
+                FailureCode::TransferAborted,
+                Stage::Transfer,
+                RetryAdvice::OtherSource,
+                "Download failed",
+            ),
+        };
+        let unnamed = || Failure::new(code, stage, retry, message);
+        RequestEnd::WontCome(self.failure.clone().unwrap_or_else(unnamed))
+    }
+
     /// Whether the server still holds this row's downloaded files for another import. Never for an
     /// import the library does not show: its files can be the only copy.
     pub fn keeps_download(&self) -> bool {
@@ -741,7 +811,7 @@ impl DownloadProgress {
         self.is_over() && !self.is_history() && !self.is_checking() && !self.is_unconfirmed()
     }
 
-    fn is_over(&self) -> bool {
+    pub(crate) fn is_over(&self) -> bool {
         !self.in_flight() && !self.keeps_download()
     }
 }
@@ -1281,6 +1351,34 @@ pub struct QueuedDownload {
     pub status: EnqueueStatus,
 }
 
+/// How many files the server says something of in one answer.
+pub const MAX_SENT_FILES: usize = 1000;
+
+/// One file of an enqueue request, as the search named it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentFile {
+    pub source: String,
+    pub item: String,
+}
+
+/// What became of a file of an enqueue request, for a client that never got the answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SentFileState {
+    /// The server was never asked for it.
+    Unknown,
+    /// Its backend did not answer yet.
+    Undecided,
+    /// It is on its way, or it was downloaded.
+    Queued,
+    /// Another batch of the user already downloads it.
+    AlreadyRunning,
+    /// Its backend already fetches it for somebody else than Soulbeet.
+    AlreadyInFlight,
+    /// It failed, and nothing goes on trying.
+    Refused(Failure),
+}
+
 /// Wrapper for all download-related WebSocket events
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum DownloadEvent {
@@ -1355,6 +1453,9 @@ pub struct AcquireAndPlayRequest {
     /// Prefer fast secondary backends before falling back to archival P2P (Soulseek).
     #[serde(default = "default_prefer_fast")]
     pub prefer_fast: bool,
+    /// Whether somebody waits to hear it. An app that does not say so yet may be waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_now: Option<bool>,
 }
 
 fn default_prefer_fast() -> bool {
@@ -1602,6 +1703,19 @@ pub enum AutoDownloadEvent {
     Failed { batch_id: String, failure: Failure },
 }
 
+impl AutoDownloadEvent {
+    pub fn batch_id(&self) -> &str {
+        match self {
+            Self::Searching { batch_id, .. }
+            | Self::ScoringResults { batch_id, .. }
+            | Self::PickedSource { batch_id, .. }
+            | Self::Downloading { batch_id }
+            | Self::FallbackToManual { batch_id, .. }
+            | Self::Failed { batch_id, .. } => batch_id,
+        }
+    }
+}
+
 /// Why an auto download left the pick to the user.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1621,6 +1735,17 @@ pub enum ManualReason {
 mod tests {
     use super::*;
     use crate::failure::{FailureCode, RetryAdvice, Stage};
+
+    #[test]
+    fn a_request_for_a_song_sent_before_it_said_who_waits_reads_and_stays_the_same() {
+        let old = concat!(
+            r#"{"artist":"Hollow Pines","title":"Tin Roof","album":null,"recording_mbid":null,"#,
+            r#""release_mbid":null,"duration_s":200,"prefer_fast":false}"#,
+        );
+        let request: AcquireAndPlayRequest = serde_json::from_str(old).unwrap();
+        assert_eq!(request.play_now, None);
+        assert_eq!(serde_json::to_string(&request).unwrap(), old);
+    }
 
     #[test]
     fn a_fallback_says_why_and_one_sent_before_it_did_reads_as_no_confident_match() {
@@ -1672,6 +1797,63 @@ mod tests {
             RetryAdvice::SameSourceLater,
             "stopped",
         )
+    }
+
+    #[test]
+    fn a_row_says_which_album_it_was_asked_for_with_and_an_older_one_still_loads() {
+        let album = AskedAlbum {
+            artist: "Static Harbor".into(),
+            title: "Glass Atlas".into(),
+        };
+        let asked = DownloadProgress {
+            asked_album: Some(album.clone()),
+            ..row("a", Some("b1"), DownloadState::Queued)
+        };
+        let mut wire = serde_json::to_value(&asked).unwrap();
+        assert_eq!(
+            serde_json::from_value::<DownloadProgress>(wire.clone()).unwrap(),
+            asked
+        );
+        wire.as_object_mut().unwrap().remove("asked_album").unwrap();
+        let older: DownloadProgress = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(older.asked_album, None);
+        assert_eq!(serde_json::to_value(&older).unwrap(), wire);
+    }
+
+    #[test]
+    fn only_all_songs_of_an_album_are_the_album() {
+        let track = |title: &str| Track {
+            id: title.into(),
+            title: title.into(),
+            artist: "Static Harbor".into(),
+            album_id: None,
+            album_title: None,
+            release_date: None,
+            duration: None,
+            mbid: None,
+            release_mbid: None,
+        };
+        let album = |title: &str| Album {
+            id: "a1".into(),
+            title: title.into(),
+            artist: "Static Harbor".into(),
+            release_date: None,
+            mbid: None,
+            cover_url: None,
+            release_types: None,
+            first_release_date: None,
+        };
+        let known = DownloadQuery::new(vec![track("One"), track("Two")]).album(album("Glass Atlas"));
+        let named = |album: Option<AskedAlbum>| album.map(|album| (album.artist, album.title));
+        let whole = Some(("Static Harbor".to_string(), "Glass Atlas".to_string()));
+        assert_eq!(named(known.whole_album(2)), whole);
+        assert_eq!(named(known.whole_album(1)), None);
+        let unknown = DownloadQuery::new(vec![]).album(album("Glass Atlas"));
+        assert_eq!(named(unknown.whole_album(2)), whole);
+        assert_eq!(named(unknown.whole_album(1)), None);
+        assert_eq!(named(DownloadQuery::new(vec![track("One")]).whole_album(1)), None);
+        let nameless = DownloadQuery::new(vec![]).album(album(" "));
+        assert_eq!(named(nameless.whole_album(9)), None);
     }
 
     #[test]

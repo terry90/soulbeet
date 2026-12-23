@@ -1,4 +1,7 @@
-use serde::{Deserialize, Serialize};
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::catalog_search::CatalogSection;
 
 /// Formats that keep the whole sound. Their bitrate follows the music and says nothing about them.
 pub fn is_lossless_format(name: &str) -> bool {
@@ -342,6 +345,30 @@ pub struct UnifiedCatalogSearch {
     pub albums: Vec<CatalogAlbum>,
     #[serde(default)]
     pub artists: Vec<CatalogArtist>,
+    /// The kinds of rows `provider` could not be asked about. An empty list above says "none"
+    /// only for the others.
+    #[serde(
+        default,
+        deserialize_with = "known_sections",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub unanswered: Vec<CatalogSection>,
+}
+
+/// A later server can name a kind this app has no rows for, and the rest of its answer still counts.
+fn known_sections<'de, D: Deserializer<'de>>(named: D) -> Result<Vec<CatalogSection>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Named {
+        Known(CatalogSection),
+        Later(IgnoredAny),
+    }
+    let named = Vec::<Named>::deserialize(named)?;
+    let known = named.into_iter().filter_map(|kind| match kind {
+        Named::Known(kind) => Some(kind),
+        Named::Later(_) => None,
+    });
+    Ok(known.collect())
 }
 
 /// Full remote album detail (album metadata + ordered tracklist).

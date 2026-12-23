@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use shared::download::{
     DiscardOutcome, DiscardPreview, DownloadEvent, DownloadableItem, ImportChoice, LibraryLook,
-    LibraryLookAnswer, MatchChoices, QueuedDownload,
+    LibraryLookAnswer, MatchChoices, QueuedDownload, SentFile, SentFileState,
 };
 
 #[cfg(feature = "server")]
@@ -424,6 +424,23 @@ pub async fn download(req: DownloadRequest) -> Result<Vec<QueuedDownload>, Serve
         .await
         .map_err(failure_error)?;
     crate::core::acquire::download(&auth.0, &folder, req.items, &req.search_id)
+        .await
+        .map_err(failure_error)
+}
+
+/// Files of an earlier `/api/downloads/queue` request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SentFilesRequest {
+    pub files: Vec<SentFile>,
+    /// The search they were picked from.
+    pub search_id: String,
+}
+
+/// What became of files the client asked for, when the answer never reached it. One state for
+/// each file, in their order. It takes `MAX_SENT_FILES` at most.
+#[post("/api/downloads/sent", auth: AuthSession)]
+pub async fn sent_files(req: SentFilesRequest) -> Result<Vec<SentFileState>, ServerFnError> {
+    crate::core::acquire::states_of_sent(&crate::db::DB, &auth.0, &req.search_id, &req.files)
         .await
         .map_err(failure_error)
 }

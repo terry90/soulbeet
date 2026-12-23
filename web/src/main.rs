@@ -18,6 +18,7 @@ use views::{
 mod audio_bridge;
 mod auth;
 mod beacon;
+mod catalog;
 #[cfg(feature = "server")]
 mod compression;
 mod fonts;
@@ -460,6 +461,7 @@ fn main() {
 
 #[component]
 fn App() -> Element {
+    views::use_stats_place();
     rsx! {
         // Browsers that take SVG icons use the logo; the .ico (rendered from
         // it) covers the rest.

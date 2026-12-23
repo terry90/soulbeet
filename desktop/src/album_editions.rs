@@ -1,12 +1,74 @@
 //! The other editions of an album in the library, and the songs of the one picked.
 
-use client_core::models::RemoteAlbumDetail;
 use dioxus::prelude::*;
-use shared::metadata::AlbumEdition;
-use ui::{use_i18n, AlbumEditionsPickerModal, IconLoader, IconX};
+use shared::metadata::{AlbumEdition, CatalogAlbumDetail};
+use ui::{
+    use_i18n, AlbumEditionsPickerModal, CatalogActions, CatalogAlbumPage, IconLoader, IconX,
+};
 
 use crate::desktop_state::{discard_error, use_desktop_studio};
-use crate::views::search::RemoteAlbumDetailPanel;
+
+#[derive(Clone, Copy)]
+struct Editions {
+    list: Signal<Option<Vec<AlbumEdition>>>,
+    error: Signal<Option<String>>,
+    loading: Signal<bool>,
+}
+
+/// Asked for once: a second look shows the same list, a failed one tries again.
+fn use_editions(artist: String, title: String, open: bool) -> Editions {
+    let t = use_i18n();
+    let studio = use_desktop_studio();
+    let mut list = use_signal(|| None::<Vec<AlbumEdition>>);
+    let mut error = use_signal(|| None::<String>);
+    let mut loading = use_signal(|| false);
+    use_effect(use_reactive(&open, move |open| {
+        if !open || *loading.peek() || list.peek().is_some() {
+            return;
+        }
+        let Some(core) = studio.core.peek().clone() else {
+            return;
+        };
+        let (artist, title) = (artist.clone(), title.clone());
+        loading.set(true);
+        error.set(None);
+        spawn(async move {
+            match core.album_editions(&artist, &title).await {
+                Ok(found) => list.set(Some(found)),
+                Err(err) => {
+                    tracing::warn!("Editions could not be loaded: {err}");
+                    error.set(Some(discard_error(t, &err)));
+                }
+            }
+            loading.set(false);
+        });
+    }));
+    Editions { list, error, loading }
+}
+
+/// The editions of an album that is not in the library.
+#[component]
+pub fn EditionsPicker(
+    artist: String,
+    title: String,
+    active: String,
+    on_select: EventHandler<AlbumEdition>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let Editions { list, error, loading } = use_editions(artist.clone(), title.clone(), true);
+    rsx! {
+        AlbumEditionsPickerModal {
+            album_title: title,
+            album_artist: artist,
+            active_edition_id: active,
+            editions: list.read().clone().unwrap_or_default(),
+            loading: loading(),
+            error: error(),
+            on_select,
+            on_close,
+        }
+    }
+}
 
 #[component]
 pub fn AlbumEditions(
@@ -19,35 +81,15 @@ pub fn AlbumEditions(
 ) -> Element {
     let t = use_i18n();
     let studio = use_desktop_studio();
-    let mut editions = use_signal(|| None::<Vec<AlbumEdition>>);
-    let mut error = use_signal(|| None::<String>);
-    let mut loading = use_signal(|| false);
-    let mut picked = use_signal(|| None::<AlbumEdition>);
-    let mut songs = use_signal(|| None::<Result<RemoteAlbumDetail, String>>);
-
-    let asked_for = (artist.clone(), title.clone());
-    use_effect(use_reactive(&open, move |open| {
-        // Asked for once: a second look shows the same list, a failed one tries again.
-        if !open || *loading.peek() || editions.peek().is_some() {
-            return;
+    // The page of an edition here has its own way to choose another one.
+    use_hook(|| {
+        if let Some(actions) = try_consume_context::<CatalogActions>() {
+            provide_context(CatalogActions { editions: None, ..actions });
         }
-        let Some(core) = studio.core.peek().clone() else {
-            return;
-        };
-        let (artist, title) = asked_for.clone();
-        loading.set(true);
-        error.set(None);
-        spawn(async move {
-            match core.album_editions(&artist, &title).await {
-                Ok(list) => editions.set(Some(list)),
-                Err(err) => {
-                    tracing::warn!("Editions could not be loaded: {err}");
-                    error.set(Some(discard_error(t, &err)));
-                }
-            }
-            loading.set(false);
-        });
-    }));
+    });
+    let Editions { list, error, loading } = use_editions(artist.clone(), title.clone(), open);
+    let mut picked = use_signal(|| None::<AlbumEdition>);
+    let mut songs = use_signal(|| None::<Result<CatalogAlbumDetail, String>>);
 
     let pick = move |edition: AlbumEdition| {
         on_close.call(());
@@ -61,7 +103,7 @@ pub fn AlbumEditions(
             let found = core.get_remote_album(&id).await;
             // Another edition was picked by now.
             if picked.peek().as_ref().is_some_and(|edition| edition.id == id) {
-                songs.set(Some(found.map_err(|err| discard_error(t, &err))));
+                songs.set(Some(found.map(Into::into).map_err(|err| discard_error(t, &err))));
             }
         });
     };
@@ -72,7 +114,7 @@ pub fn AlbumEditions(
                 album_title: title,
                 album_artist: artist,
                 active_edition_id: picked.read().as_ref().map(|edition| edition.id.clone()),
-                editions: editions.read().clone().unwrap_or_default(),
+                editions: list.read().clone().unwrap_or_default(),
                 loading: loading(),
                 error: error(),
                 on_select: pick,
@@ -112,11 +154,10 @@ pub fn AlbumEditions(
                         }
                     },
                     Some(Ok(detail)) => rsx! {
-                        RemoteAlbumDetailPanel {
-                            detail,
-                            acquiring_map: studio.acquiring_tracks.read().clone(),
-                            downloading_albums: studio.downloading_albums.read().clone(),
-                            on_open_artist: move |_| on_open_artist.call(()),
+                        CatalogAlbumPage {
+                            album: detail.album,
+                            tracks: detail.tracks,
+                            on_artist: on_open_artist,
                         }
                     },
                 }

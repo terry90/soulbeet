@@ -194,10 +194,10 @@ class OfflineModeTest {
     }
 
     private fun song(accepted: Boolean) = TrackAcquireState.InFlight(
-        stageLabel = "Searching",
         requestId = "request".takeIf { accepted },
         artist = "Nora Vale",
         title = "Low Tide",
+        plays = null,
     )
 
     @Test

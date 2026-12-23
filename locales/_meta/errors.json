@@ -42,6 +42,9 @@
   "errors.try_again": {
     "android": "app"
   },
+  "errors.server_status": {
+    "android": "app"
+  },
   "errors.server_unreachable": {
     "android": "app"
   },
@@ -136,6 +139,21 @@
   "errors.code.settings_unreadable": {
     "slot": "error_detail",
     "context": "FailureCode::SettingsUnreadable localized message",
+    "android": "app"
+  },
+  "errors.code.search_rate_limited": {
+    "slot": "error_detail",
+    "context": "FailureCode::SearchRateLimited localized message",
+    "android": "app"
+  },
+  "errors.code.search_no_results": {
+    "slot": "error_detail",
+    "context": "FailureCode::SearchNoResults localized message",
+    "android": "app"
+  },
+  "errors.code.search_timeout": {
+    "slot": "error_detail",
+    "context": "FailureCode::SearchTimeout localized message",
     "android": "app"
   },
   "errors.code.search_lost": {

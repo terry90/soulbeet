@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
@@ -161,8 +162,7 @@ private fun Notice(notice: UndoNotice, onUndo: (key: String) -> Unit, modifier: 
             shadowElevation = 6.dp,
         ) {
             Box {
-                WordsAndButton {
-                    Message(notice.message, Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp))
+                val undo: @Composable () -> Unit = {
                     TextButton(
                         onClick = { onUndo(notice.key) },
                         modifier = Modifier.heightIn(min = 48.dp),
@@ -176,6 +176,12 @@ private fun Notice(notice: UndoNotice, onUndo: (key: String) -> Unit, modifier: 
                             style = type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                         )
                     }
+                }
+                if (notice.message is UndoMessage.OneStar) {
+                    OneStarNotice(notice.message, undo)
+                } else WordsAndButton {
+                    Message(notice.message, Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp))
+                    undo()
                 }
                 Box(
                     Modifier
@@ -215,7 +221,7 @@ private fun WordsAndButton(content: @Composable () -> Unit) {
 
 /** Takes no room of its own and lies over what follows, [top] below what comes before. */
 internal fun Modifier.overContent(top: Dp): Modifier = zIndex(1f).layout { measurable, constraints ->
-    val placeable = measurable.measure(constraints.copy(minHeight = 0))
+    val placeable = measurable.measure(constraints.copy(minHeight = 0).offset(vertical = -top.roundToPx()))
     layout(placeable.width, 0) { placeable.place(0, top.roundToPx()) }
 }
 
@@ -241,6 +247,7 @@ private fun Message(message: UndoMessage, modifier: Modifier) {
                 }
                 words.format(message.title) to words.format(name)
             }
+            is UndoMessage.OneStar -> stringResource(message.sentence, message.title).let { it to it }
         }
         Text(
             text = shown,

@@ -501,7 +501,7 @@ test('a menu closes when its button goes away, and focus moves to what took its 
   await button.evaluate((el) => { el.style.display = ''; });
   await dots.click();
   await expect(page.getByRole('menuitem').first()).toBeFocused();
-  await button.evaluate((el) => el.parentElement!.parentElement!.remove());
+  await button.evaluate((el) => el.parentElement!.remove());
   await expect(page.getByRole('menu')).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-focus-row]'))).toBe(true);
 });

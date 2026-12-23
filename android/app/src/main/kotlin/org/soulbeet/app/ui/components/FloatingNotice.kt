@@ -74,9 +74,14 @@ internal class NoticePosition(private val topInset: Int, private val left: Int? 
 @Composable
 internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit) = FloatingNotice(notice, null, onDismiss)
 
-/** [below] is where another notice stands, in the window. */
+/** [below] is where another notice stands, in the window. [onTap] tells of the tap that closes it. */
 @Composable
-internal fun FloatingNotice(notice: UiNotice?, below: State<Rect?>?, onDismiss: () -> Unit) {
+internal fun FloatingNotice(
+    notice: UiNotice?,
+    below: State<Rect?>?,
+    onDismiss: () -> Unit,
+    onTap: () -> Unit = {},
+) {
     // When sheets are stacked, only the front window should show and announce the message.
     if (notice == null || notice.message.isBlank() || !LocalWindowInfo.current.isWindowFocused) return
 
@@ -121,7 +126,10 @@ internal fun FloatingNotice(notice: UiNotice?, below: State<Rect?>?, onDismiss: 
             shadowElevation = 6.dp,
         ) {
             val interaction = if (!notice.isError) Modifier else {
-                Modifier.clickable(onClick = onDismiss).verticalScroll(key(notice) { rememberScrollState() })
+                Modifier.clickable {
+                    onTap()
+                    onDismiss()
+                }.verticalScroll(key(notice) { rememberScrollState() })
             }
             // An action brings its own room at the start, see WordsAndButton.
             val isInset = notice.isConfirmation || notice.isError || notice.action != null

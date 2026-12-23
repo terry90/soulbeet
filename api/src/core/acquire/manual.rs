@@ -154,6 +154,7 @@ async fn start_manual(
     let picked = numbered(items.clone());
     let expected_durations = catalog_expected_durations(&picked, &search.query);
     let partial_album = is_partial_album_pick(items.len(), &search);
+    let album = (search.query.whole_album(items.len())).filter(|_| !partial_album);
     // Picking a strict subset of a multi-track album search (including when claiming a
     // NeedsSourceChoice album job) imports as singletons in auto mode so beets does not
     // skip missing tracks or trigger destructive album replacement.
@@ -234,6 +235,7 @@ async fn start_manual(
     let fresh = NewBatch {
         batch_id: uuid::Uuid::new_v4().to_string(),
         label: manual_batch_label(&items),
+        album,
         backend: routed,
         target,
         import_mode,
@@ -906,6 +908,26 @@ mod tests {
                 ("s-direct-1".to_string(), "singleton".to_string()),
                 ("s-direct-12".to_string(), "album".to_string()),
                 ("s-direct-2".to_string(), "singleton".to_string()),
+            ]
+        );
+
+        // Only a whole album is told by its name, a few songs of it leave it free.
+        let named: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT DISTINCT j.search_id, json_extract(t.last_row, '$.asked_album.title') \
+             FROM jobs j JOIN job_tracks t ON t.job_id = j.id ORDER BY j.search_id",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        let twelve = Some("Twelve".to_string());
+        assert_eq!(
+            named,
+            vec![
+                ("s-claimed-12".to_string(), twelve.clone()),
+                ("s-claimed-2".to_string(), None),
+                ("s-direct-1".to_string(), None),
+                ("s-direct-12".to_string(), twelve),
+                ("s-direct-2".to_string(), None),
             ]
         );
     }

@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -556,7 +557,8 @@ fun CompactStarBadge(
  *
  * Uses a centered fixed-width (`24.dp`) tabular-mono slot instead of `TextAlign.End` so single-,
  * double-, and triple-digit numbers sit optically centered when paired with matching row start
- * padding and gap (e.g. `8.dp` start padding + `8.dp` spacer).
+ * padding and gap (e.g. `8.dp` start padding + `8.dp` spacer). With `TextAlign.Start` they begin on
+ * the line of the cover and the headings above them.
  */
 @Composable
 fun TrackIndexCell(
@@ -619,6 +621,8 @@ fun TrackRow(
     onGoToArtistClick: (() -> Unit)? = null,
     /** On the page of its album: a number instead of the cover, and only what the album does not say. */
     inAlbum: AlbumSong? = null,
+    /** For Search: a play button where the catalog has its download, the heart in the menu, and a long title whole. */
+    playSlot: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -629,6 +633,10 @@ fun TrackRow(
     val albumTakesPress = rememberTakesPress()
     val takesPress = { inAlbum == null || albumTakesPress() }
     val isPendingDiscovery = song?.isDiscovery == true
+    // A song kept here keeps its buttons as long as the row shows it.
+    val waitedHere = remember(song?.trackId) { arrayOf(false) }
+    if (isPendingDiscovery) waitedHere[0] = true
+    val hasPlaySlot = playSlot && !waitedHere[0]
     val swiped by rememberUpdatedState(song)
 
     val swipeModifier = if (isPendingDiscovery && swipes) {
@@ -751,7 +759,11 @@ fun TrackRow(
                             text = title,
                             style = type.body,
                             color = if (isPlaying) colors.leafText else colors.textPrimary,
-                            maxLines = if (inAlbum != null) 2 else 1,
+                            maxLines = when {
+                                inAlbum != null -> 2
+                                playSlot -> 3
+                                else -> 1
+                            },
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
@@ -856,16 +868,34 @@ fun TrackRow(
                         val hasMenu = hasPrimaryMenuItems || onRemoveClick != null
                         // The dots end on the page margin, their button at the edge of the page. So does a circle.
                         Row(
-                            Modifier.reachesOver(end = if (hasMenu) 16.dp else 4.dp, vertical = 2.dp),
+                            Modifier.reachesOver(
+                                end = if (hasMenu) 16.dp else if (hasPlaySlot) 8.dp else 4.dp,
+                                vertical = 2.dp,
+                            ),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            song?.let {
-                                DiscoveryCurationRow(
-                                    song = it,
-                                    size = DecisionSize.CIRCLES,
-                                    keepsRoom = inAlbum?.hadChoices == true,
-                                    onHeart = onHeart,
-                                )
+                            if (hasPlaySlot) {
+                                IconButton(
+                                    onClick = onClick,
+                                    enabled = !isUnavailableOffline && !isHeld,
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = stringResource(R.string.player_play_track_aria, title),
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
+                            } else {
+                                song?.let {
+                                    DiscoveryCurationRow(
+                                        song = it,
+                                        size = DecisionSize.CIRCLES,
+                                        keepsRoom = inAlbum?.hadChoices == true,
+                                        onHeart = onHeart,
+                                    )
+                                }
                             }
                             if (hasMenu) {
                                 DotsMenu(
@@ -876,6 +906,15 @@ fun TrackRow(
                                     dotsToEnd = 16.dp,
                                     takesPress = takesPress,
                                 ) {
+                                    song?.takeIf { hasPlaySlot }?.let {
+                                        MenuEntry(
+                                            if (it.isStarred) DecisionIcons.HeartFilled else DecisionIcons.Heart,
+                                            stringResource(
+                                                if (it.isStarred) R.string.player_unfavorite_track else R.string.player_favorite_track,
+                                            ),
+                                            { decisions.decide(it, SongDecision.FAVORITE) },
+                                        )
+                                    }
                                     onPlayNextClick?.let {
                                         MenuEntry(Icons.Rounded.QueuePlayNext, stringResource(R.string.android_common_play_next), it)
                                     }
@@ -1126,11 +1165,13 @@ internal fun SheetList(
     contentKey: Any? = Unit,
     undoNotice: UndoNotice? = null,
     onUndo: ((key: String) -> Unit)? = null,
+    /** Kept by whoever shows the sheet again where it was. */
+    place: LazyListState? = null,
     content: LazyListScope.() -> Unit,
 ) {
     SheetContent {
         // Keep the position across refreshes, but start a different album or playlist at its heading.
-        val listState = key(contentKey) { rememberLazyListState() }
+        val listState = place ?: key(contentKey) { rememberLazyListState() }
         val undoRoom = rememberUndoRoom(least = 88.dp)
         LazyColumn(
             state = listState,
@@ -1331,6 +1372,8 @@ fun SlimSeasonalHeroStrip(
 @Composable
 fun MultiListenerGuardSheet(
     removal: SongRemovalUi,
+    /** Whether the one star that hiding gives can delete the song later. True while not known. */
+    oneStarMayDelete: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -1506,7 +1549,7 @@ fun MultiListenerGuardSheet(
 
             if (dropMode == PendingDropMode.UnstarAndHide) {
                 Text(
-                    text = stringResource(R.string.guard_protected_body),
+                    text = withOneStarWarning(stringResource(R.string.guard_protected_body), oneStarMayDelete),
                     style = type.bodySm,
                     color = colors.textSecondary,
                 )
@@ -1514,6 +1557,10 @@ fun MultiListenerGuardSheet(
         }
     }
 }
+
+@Composable
+private fun withOneStarWarning(body: String, mayDelete: Boolean): String =
+    if (mayDelete) "$body ${stringResource(R.string.guard_one_star_may_delete)}" else body
 
 /** What is found scrolls, the buttons below it keep their place at the lower edge. */
 @Composable
@@ -1723,6 +1770,7 @@ private fun formatAlbumBytes(bytes: Long): String {
 @Composable
 fun AlbumDeleteGuardSheet(
     deletion: AlbumDeletionUi,
+    oneStarMayDelete: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -1822,7 +1870,7 @@ fun AlbumDeleteGuardSheet(
                     Column(
                         modifier = Modifier.alpha(0f).clearAndSetSemantics {},
                         verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) { AlbumDeletionFindings(preview) }
+                    ) { AlbumDeletionFindings(preview, oneStarMayDelete) }
                     Text(
                         text = stringResource(R.string.guard_album_still_checking),
                         style = type.bodySm,
@@ -1831,7 +1879,7 @@ fun AlbumDeleteGuardSheet(
                     )
                 }
             } else {
-                AlbumDeletionFindings(preview)
+                AlbumDeletionFindings(preview, oneStarMayDelete)
             }
         }
     }
@@ -1839,7 +1887,7 @@ fun AlbumDeleteGuardSheet(
 
 /** What the check of an album found. */
 @Composable
-private fun AlbumDeletionFindings(preview: AlbumDeleteGuardPreviewUi) {
+private fun AlbumDeletionFindings(preview: AlbumDeleteGuardPreviewUi, oneStarMayDelete: Boolean) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val sizeSuffix = if (preview.deletableBytes > 0L) " (${formatAlbumBytes(preview.deletableBytes)})" else ""
@@ -1864,7 +1912,10 @@ private fun AlbumDeletionFindings(preview: AlbumDeleteGuardPreviewUi) {
         else -> stringResource(R.string.android_guard_album_blocked_body)
     }
     Text(
-        text = bodyCopy,
+        text = withOneStarWarning(
+            bodyCopy,
+            oneStarMayDelete && (preview.isProtectAll || preview.protectedTracks > 0),
+        ),
         style = type.bodySm,
         color = colors.textSecondary,
     )

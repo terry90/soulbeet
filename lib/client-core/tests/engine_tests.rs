@@ -55,6 +55,8 @@ mod kept_downloads;
 
 #[path = "engine/playlist_mixes.rs"]
 mod playlist_mixes;
+#[path = "engine/newest_rating.rs"]
+mod newest_rating;
 
 #[derive(Default)]
 struct StubState {
@@ -363,7 +365,8 @@ async fn handle_remote_search(
                 cover_url: Some("https://cdn.example.com/ram.jpg".to_string()),
                 mbid: Some("mb-al-ram".to_string()),
                 release_types: Some(vec!["Album".to_string()]),
-                track_count: Some(13),
+                // As many as the library has of it.
+                track_count: Some(2),
                 provider,
             },
             CatalogAlbum {
@@ -389,6 +392,7 @@ async fn handle_remote_search(
             mbid: Some("mb-ar-dp".to_string()),
             provider,
         }],
+        unanswered: vec![],
     };
     (StatusCode::OK, Json(serde_json::to_value(payload).unwrap()))
 }
@@ -2698,8 +2702,10 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
     assert!(offline_hit.remote_tracks.is_empty());
     assert!(offline_hit.remote_albums.is_empty());
     assert!(offline_hit.remote_artists.is_empty());
-    let offline_remote = core.search_remote("Daft Punk", None, 10).await.unwrap();
-    assert!(offline_remote.tracks.is_empty());
+    assert!(matches!(
+        core.search_remote("Daft Punk", None, 10).await,
+        Err(CoreError::Offline(_))
+    ));
     assert!(matches!(
         core.get_remote_album("dz-al-hw").await,
         Err(CoreError::Offline(_))

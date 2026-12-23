@@ -288,6 +288,14 @@
         }
     }
 
+    /* The same for the right end of a row that scrolls sideways. */
+    .fade-right {
+        mask-image: linear-gradient(to right, black calc(100% - var(--fade-bottom)), transparent);
+        animation: fade-bottom linear both;
+        animation-timeline: scroll(self x);
+        animation-range: calc(100% - 2.5rem) 100%;
+    }
+
     /* Free room is shared above and below the panel until its top is held; a panel
        that needs more room than is left below it moves up. */
     .modal-area::before {
@@ -503,6 +511,8 @@ input[type="search"]::-webkit-search-results-button,
 input[type="search"]::-webkit-search-results-decoration {
     -webkit-appearance: none;
     appearance: none;
+    /* WebKit on the desktop draws its button without an appearance too. */
+    display: none;
 }
 
 /* Inputs embedded inside a focus-within pill container suppress the inner focus-visible ring
@@ -828,6 +838,13 @@ body {
 
 .beet-notice:has(> .beet-notice-check) { padding-left: 12px; }
 
+/* The search field lies in the header of a phone: a message leaves it and the tabs free. */
+@media (max-width: 639px) {
+    body:has(#search-query) .beet-notice {
+        top: calc(var(--beet-window-top) + env(safe-area-inset-top, 0px) + 112px);
+    }
+}
+
 .beet-notice-check {
     display: grid;
     place-items: center;
@@ -853,10 +870,10 @@ body {
 
 /* The notice with Undo, 16px above whatever is lowest and fixed. It stands in the column of the
    window right before the player bar and takes no room there. A page with a bar of its own sets
-   --beet-page-bar-h on :root to the height of that bar. */
+   --beet-page-bar-h on :root to the height of that bar. What stands in it lies over the page or over
+   everything, each by itself. */
 .beet-undo-page {
     position: relative;
-    z-index: 60;
     flex: none;
     height: 0;
 }
@@ -919,6 +936,19 @@ body {
 
 @keyframes beet-wait-out {
     to { opacity: 0; }
+}
+
+/* What takes less than a fifth of a second is not worth a change that nobody can read. */
+.beet-comes-late { animation: beet-come-late 1ms 200ms both; }
+.beet-gives-way { animation: beet-give-way 1ms 200ms both; }
+
+@keyframes beet-come-late {
+    from { visibility: hidden; }
+}
+
+@keyframes beet-give-way {
+    from { visibility: visible; }
+    to { visibility: hidden; }
 }
 
 @keyframes beet-undo-arrive {

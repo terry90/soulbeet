@@ -8,7 +8,7 @@ use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use ui::{AcquireStageBadge, OfflineShown, PlayerCommand, PlayerContext, StudioNavSection, Translator};
 
-use super::{spawn_studio_task, DesktopStudio, RemoteAlbumDownloadState};
+use super::{spawn_studio_task, DesktopStudio};
 
 const SERVER_ANSWER: Duration = Duration::from_secs(10);
 
@@ -265,15 +265,10 @@ impl DesktopStudio {
             matches!(badge, AcquireStageBadge::Acquiring { .. })
                 && !taken.values().any(|request| request.row_key == *row)
         });
-        let unanswered_album = self
-            .downloading_albums
-            .peek()
-            .values()
-            .any(|album| *album == RemoteAlbumDownloadState::Downloading);
         OfflineQuestion {
             device: controlled.or_else(|| moving().map(|end| end.name)),
             requested: !taken.is_empty() || self.transfers_snapshot.peek().active_count > 0,
-            unanswered: unanswered_song || unanswered_album,
+            unanswered: unanswered_song || *self.albums_asked.peek() > 0,
             copying: self.pin_downloads.peek().is_loading(),
         }
         .needed()

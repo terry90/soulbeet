@@ -38,7 +38,6 @@
     <string name="android_common_description_optional">Descripción (opcional)</string>
     <string name="android_common_done">Listo</string>
     <string name="android_common_edit">Editar</string>
-    <string name="android_common_in_library">En biblioteca</string>
     <string name="android_common_in_library_upper">EN BIBLIOTECA</string>
     <string name="android_common_in_your_library">En tu biblioteca</string>
     <string name="android_common_loading">Cargando...</string>
@@ -494,19 +493,9 @@
     <string name="android_queue_loading">Cargando cola...</string>
     <string name="android_queue_up_next">A continuación</string>
     <string name="android_radio_only_here">Cambia a este teléfono para iniciar la radio de canción</string>
-    <string name="android_search_acquire">Obtener</string>
-    <string name="android_search_albums_upper">ÁLBUMES</string>
     <string name="android_search_artist_empty">No hay canciones destacadas ni discografía disponibles para este artista.</string>
-    <string name="android_search_artists_upper">ARTISTAS</string>
-    <string name="android_search_back_to_artist_cd">Volver al artista</string>
     <string name="android_search_back_to_name">Volver a %1$s</string>
-    <string name="android_search_catalog">Catálogo</string>
-    <string name="android_search_catalog_hint">No está en tu biblioteca. Toca una canción para obtenerla o abre un álbum o artista.</string>
     <string name="android_search_clear_cd">Limpiar búsqueda</string>
-    <string name="android_search_deep_cta">¿No encuentras un lanzamiento? Buscar más a fondo (MusicBrainz)</string>
-    <string name="android_search_deep_showing">Mostrando resultados ampliados de MusicBrainz</string>
-    <string name="android_search_discography">Discografía</string>
-    <string name="android_search_download_album">Descargar álbum</string>
     <string name="android_search_filter_all">Todo</string>
     <string name="android_search_loading_artist">Cargando catálogo del artista...</string>
     <string name="android_search_loading_tracklist">Cargando lista de canciones...</string>
@@ -518,25 +507,11 @@
         <item quantity="one">Solo se encontró %2$s de %1$d canción automáticamente. Elige una fuente abajo.</item>
         <item quantity="other">Solo se encontraron %2$s de %1$d canciones automáticamente. Elige una fuente abajo.</item>
     </plurals>
-    <string name="android_search_open_album_cd">Abrir álbum</string>
     <string name="android_search_open_artist_cd">Abrir artista</string>
-    <string name="android_search_other_artists_upper">OTROS ARTISTAS</string>
-    <string name="android_search_pick_source">Elegir fuente</string>
-    <string name="android_search_placeholder_offline">Buscar en tu biblioteca offline...</string>
-    <string name="android_search_placeholder_online">Buscar en biblioteca y catálogo...</string>
-    <string name="android_search_playlists_upper">PLAYLISTS</string>
     <string name="android_search_previous_matches">Resultados anteriores, no disponibles ahora</string>
     <string name="android_search_recent">Búsquedas recientes</string>
-    <string name="android_search_retry_download">Reintentar descarga</string>
     <string name="android_search_search_again">Buscar de nuevo</string>
-    <string name="android_search_searching">Buscando...</string>
-    <string name="android_search_searching_catalog">Buscando en el catálogo...</string>
-    <string name="android_search_searching_library">Buscando en la biblioteca...</string>
-    <string name="android_search_telemetry_catalog">%1$sMS · %2$s BIBLIO · %3$s CATÁLOGO</string>
-    <string name="android_search_telemetry_offline">%1$sMS · %2$s BIBLIO · SIN CONEXIÓN</string>
-    <string name="android_search_telemetry_searching">%1$sMS · %2$s BIBLIO · BUSCANDO CATÁLOGO...</string>
     <string name="android_search_top_tracks">Canciones destacadas</string>
-    <string name="android_search_tracks_upper">CANCIONES</string>
     <string name="android_search_your_mixes">Tus mix</string>
     <string name="android_settings_accept_shares">Recibir música compartida</string>
     <string name="android_settings_accept_shares_offline">Conéctate para gestionar los ajustes de uso compartido</string>
@@ -546,7 +521,9 @@
     <string name="android_settings_auto_controls">Acceso directo de Android Auto</string>
     <string name="android_settings_auto_controls_sub">«1★ y saltar» puede borrar la canción si el borrado con una estrella está activado. En una selección nueva, este botón es «Descartar». No se puede deshacer en el coche, la notificación ni el widget.</string>
     <string name="android_settings_auto_download">Descargas automáticas</string>
+    <string name="android_settings_auto_drop_warning">En una propuesta nueva, este botón es «Descartar» y tampoco se puede deshacer.</string>
     <string name="android_settings_auto_one_star">1★ y saltar</string>
+    <string name="android_settings_auto_one_star_warning">«1★ y saltar» puede borrar la canción si el borrado por una estrella está activado. No se puede deshacer en el coche ni en la notificación.</string>
     <string name="android_settings_auto_track_radio">Radio de canción</string>
     <string name="android_settings_autopin_drive">Mix de viaje</string>
     <string name="android_settings_autopin_drive_sub">Mantén tu mix de viaje listo sin conexión</string>
@@ -865,6 +842,11 @@
     <string name="dashboard_no_genres_yet">Sin etiquetas de género aún</string>
     <string name="dashboard_no_plays_yet">Sin reproducciones aún</string>
     <string name="dashboard_no_track_plays">Aún no hay historial de canciones.</string>
+    <string name="dashboard_one_star_checking">Comprobando el borrado por una estrella…</string>
+    <string name="dashboard_one_star_manage">Gestionar</string>
+    <string name="dashboard_one_star_off">El borrado por una estrella está desactivado</string>
+    <string name="dashboard_one_star_on">El borrado por una estrella está &lt;strong&gt;activado&lt;/strong&gt;</string>
+    <string name="dashboard_one_star_unknown">No se pudo comprobar el borrado</string>
     <string name="dashboard_rated_unrated">%1$s valoradas · %2$s sin valorar</string>
     <string name="dashboard_rating_dist">Distribución de valoraciones</string>
     <string name="dashboard_rating_health">Estado de valoraciones</string>
@@ -1030,11 +1012,15 @@
     <string name="errors_code_rate_limited">Demasiadas solicitudes. Espera un momento e inténtalo de nuevo.</string>
     <string name="errors_code_scan_failed">Falló el escaneo de la biblioteca de Navidrome.</string>
     <string name="errors_code_search_lost">Se perdió la búsqueda activa en el backend. Vuelve a buscar.</string>
+    <string name="errors_code_search_no_results">No se encontraron archivos coincidentes.</string>
+    <string name="errors_code_search_rate_limited">La búsqueda está limitada temporalmente. Espera y vuelve a intentarlo.</string>
+    <string name="errors_code_search_timeout">La búsqueda agotó el tiempo de espera.</string>
     <string name="errors_code_settings_unreadable">Soulbeet no pudo leer su base de datos de ajustes.</string>
     <string name="errors_code_slskd_too_old">Tu versión de slskd es demasiado antigua. Actualiza slskd.</string>
     <string name="errors_code_unknown_handle">La referencia solicitada es desconocida.</string>
     <string name="errors_invalid_credentials">Usuario o contraseña incorrectos</string>
     <string name="errors_permission_denied">No tienes permiso para esta acción.</string>
+    <string name="errors_server_status">Error del servidor (%1$s). Inténtalo de nuevo.</string>
     <string name="errors_server_unreachable">No se pudo conectar con el servidor. Comprueba tu conexión.</string>
     <string name="errors_session_expired">La sesión ha caducado. Inicia sesión de nuevo.</string>
     <string name="errors_sso_failed">El inicio de sesión único ha fallado. Inténtalo de nuevo o usa tu contraseña.</string>
@@ -1050,6 +1036,7 @@
     <string name="guard_checking_file">Comprobando archivo de biblioteca...</string>
     <string name="guard_checking_file_body">Verificando estado del archivo y playlists...</string>
     <string name="guard_hide_from_mixes">Ocultar de mis mixes</string>
+    <string name="guard_one_star_may_delete">Mientras el borrado por una estrella esté activado, las canciones con 1 estrella pueden borrarse cuando ningún otro oyente las proteja.</string>
     <string name="guard_protected_body">La canción seguirá en la biblioteca. La quitarás de tus favoritos y le darás 1 estrella.</string>
     <string name="library_added_to_playlist_toast">Añadido a \"%1$s\"</string>
     <plurals name="library_album_count">
@@ -1154,6 +1141,9 @@
     <string name="modal_saving">Guardando...</string>
     <string name="modal_select_all">Seleccionar todo</string>
     <string name="modal_undo">Deshacer</string>
+    <string name="nav_more">Más</string>
+    <string name="nav_more_waiting">Más: %1$s</string>
+    <string name="nav_more_waiting_both">Más: %1$s, %2$s</string>
     <string name="notifications_album_fallback">Álbum</string>
     <string name="notifications_dismiss">Descartar</string>
     <string name="notifications_dismiss_failed">No se pudo descartar.</string>
@@ -1274,6 +1264,7 @@
     <string name="player_expires_today">Caduca hoy</string>
     <string name="player_favorite_and_keep">Favorito y guardar</string>
     <string name="player_favorite_short">Favorito</string>
+    <string name="player_favorite_track">Añadir a favoritos</string>
     <string name="player_favorited">En favoritos</string>
     <string name="player_heart_add_failed">No se pudo añadir «%1$s» a favoritos. %2$s</string>
     <string name="player_heart_reason_gone">Ya no está en tu biblioteca.</string>
@@ -1298,6 +1289,7 @@
     <string name="player_on_device_badge">En %1$s</string>
     <string name="player_on_this_device">En este dispositivo</string>
     <string name="player_play_here">Reproducir aquí</string>
+    <string name="player_play_track_aria">Reproducir %1$s</string>
     <string name="player_playing_from">Reproduciendo desde</string>
     <string name="player_playing_on">Reproduciendo en %1$s</string>
     <string name="player_queue_empty_hint">Reproduce una canción para empezar una cola nueva.</string>
@@ -1306,6 +1298,7 @@
     <string name="player_queue_empty_title">La cola está vacía</string>
     <string name="player_queue_place">%1$s de %2$d</string>
     <string name="player_radio">Radio</string>
+    <string name="player_rating_failed">No se pudo valorar «%1$s»: %2$s</string>
     <string name="player_refresh_songs">Buscar otras canciones</string>
     <string name="player_remove">Quitar</string>
     <string name="player_remove_from_queue">Quitar de la cola</string>
@@ -1317,6 +1310,7 @@
         <item quantity="other">%1$d canciones</item>
     </plurals>
     <string name="player_song_place">%1$s, %2$s de %3$d</string>
+    <string name="player_unfavorite_track">Quitar de favoritos</string>
     <string name="player_up_next">A continuación</string>
     <string name="playlists_checking_library">Comprobando biblioteca...</string>
     <string name="playlists_enter_name">Introduce un nombre para la playlist.</string>
@@ -1429,33 +1423,97 @@
     <string name="playlists_url_label">URL de la playlist</string>
     <string name="playlists_url_placeholder">Pega un enlace de playlist de Spotify, YouTube Music, Deezer o ListenBrainz</string>
     <string name="playlists_view_activity">Ver actividad</string>
+    <string name="search_added_named">%1$s añadido a tu biblioteca</string>
+    <string name="search_albums_eps_singles">Álbumes, EPs y sencillos</string>
     <plurals name="search_already_downloading">
         <item quantity="one">La canción ya se está descargando</item>
         <item quantity="other">%1$d canciones ya se están descargando</item>
     </plurals>
+    <string name="search_already_in_library">%1$s ya está en tu biblioteca</string>
+    <string name="search_back_to_search">Búsqueda directa, volver a búsqueda</string>
+    <string name="search_bar_aria">Buscar música</string>
     <string name="search_best_match">Mejor coincidencia</string>
+    <string name="search_catalog_connect">Conecta tu servidor en Ajustes para buscar en el catálogo.</string>
+    <string name="search_catalog_failed">No se pudo acceder al catálogo</string>
+    <string name="search_catalog_heading">Catálogo</string>
+    <plurals name="search_catalog_matches">
+        <item quantity="one">%1$d coincidencia</item>
+        <item quantity="other">%1$d coincidencias</item>
+    </plurals>
+    <string name="search_catalog_none">Sin resultados en el catálogo</string>
+    <string name="search_catalog_none_albums">Sin álbumes en el catálogo</string>
+    <string name="search_catalog_none_artists">Sin artistas en el catálogo</string>
+    <string name="search_catalog_none_detail">Revisa «%1$s» o busca en otra fuente.</string>
+    <string name="search_catalog_none_tracks">Sin canciones en el catálogo</string>
+    <string name="search_catalog_not_there">No está en el catálogo</string>
+    <string name="search_catalog_not_there_detail">El catálogo ya no tiene «%1$s».</string>
+    <string name="search_catalog_other_tab">Hay otros resultados para «%1$s».</string>
+    <string name="search_catalog_owned">Ya está en tu biblioteca</string>
+    <string name="search_catalog_owned_detail">El catálogo no tiene nada más para «%1$s».</string>
+    <string name="search_catalog_retry">Vuelve a probar «%1$s».</string>
+    <string name="search_catalog_retry_or_other">Vuelve a probar «%1$s» o busca en otra fuente.</string>
+    <string name="search_catalog_show_all">Mostrar todo</string>
+    <string name="search_catalog_too_long">El catálogo tardó demasiado</string>
+    <string name="search_checking_folder">Comprobando…</string>
+    <string name="search_choose_a_source">Elegir una fuente</string>
+    <string name="search_choose_edition_aria">Elegir edición del álbum</string>
     <string name="search_choose_other_source">Elegir otra fuente</string>
+    <string name="search_choose_source_named">Elegir una fuente para %1$s</string>
+    <string name="search_clear_search">Limpiar búsqueda</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d canción</item>
         <item quantity="other">%2$s/%1$d canciones</item>
     </plurals>
+    <string name="search_dc_rate_note">Las búsquedas Direct Connect se ejecutan de una en una (~20‑30 s)</string>
+    <string name="search_desktop_downloading">Descargando…</string>
+    <string name="search_desktop_eps">EPs</string>
+    <string name="search_desktop_return_default">Volver al catálogo predeterminado</string>
+    <string name="search_desktop_singles">Sencillos</string>
+    <string name="search_direct_empty_body">Escribe arriba un artista, álbum, canción o archivo y elige qué quieres buscar.</string>
+    <string name="search_direct_empty_title">Busca directamente en tus fuentes</string>
+    <string name="search_direct_failed">No se pudo acceder a las fuentes</string>
+    <string name="search_direct_input_aria">Buscar fuentes directamente por artista, álbum, canción o archivo</string>
+    <string name="search_direct_retry">Vuelve a intentarlo ahora o más tarde.</string>
+    <string name="search_direct_scope_aria">Alcance de búsqueda directa</string>
+    <string name="search_direct_search">Búsqueda directa</string>
+    <string name="search_direct_sources_aria">Fuentes de búsqueda directa</string>
+    <string name="search_direct_too_long">Las fuentes tardaron demasiado</string>
     <string name="search_dismiss_notice">Descartar aviso</string>
     <string name="search_download_aria">Descargar</string>
+    <string name="search_download_failed">No se descargó</string>
     <string name="search_download_n">Descargar (%1$d)</string>
+    <string name="search_download_named">Descargar %1$s</string>
+    <string name="search_download_only">Solo descargar</string>
     <string name="search_download_options">Opciones de descarga</string>
+    <string name="search_download_play">Descargar y reproducir</string>
+    <string name="search_download_play_song">Descargar y reproducir %1$s</string>
+    <string name="search_downloading_named">Descargando %1$s</string>
+    <string name="search_downloading_named_percent">Descargando %1$s, %2$s %%</string>
     <string name="search_editions_btn">Ediciones</string>
     <string name="search_filter_all">Todo</string>
     <string name="search_filters">Filtros</string>
     <string name="search_filters_active">Filtros, activos: %1$s</string>
+    <string name="search_folder_missing_short">Aún no hay carpeta de música</string>
+    <string name="search_folder_unknown_short">Carpeta de música sin comprobar</string>
     <string name="search_for_song">Para %1$s</string>
     <plurals name="search_for_songs">
         <item quantity="one">Para %1$d canción</item>
         <item quantity="other">Para %1$d canciones</item>
     </plurals>
     <string name="search_free_slot">Ranura libre</string>
+    <string name="search_gap_albums">No se pudieron cargar los álbumes.</string>
+    <string name="search_gap_albums_artists">No se pudieron cargar los álbumes ni los artistas.</string>
+    <string name="search_gap_artists">No se pudieron cargar los artistas.</string>
+    <string name="search_gap_tracks">No se pudieron cargar las canciones.</string>
+    <string name="search_gap_tracks_albums">No se pudieron cargar las canciones ni los álbumes.</string>
+    <string name="search_gap_tracks_artists">No se pudieron cargar las canciones ni los artistas.</string>
+    <string name="search_held_connecting">Todavía se está conectando a tu biblioteca. Inténtalo de nuevo en un momento.</string>
+    <string name="search_held_no_connection">Sin conexión con el servidor. Podrás descargar cuando vuelva.</string>
+    <string name="search_in_your_library">En tu biblioteca</string>
     <string name="search_loading_editions">Cargando ediciones de audio oficiales...</string>
     <string name="search_lossy_from">Con pérdida, de %1$s</string>
     <string name="search_lossy_hidden_note">La calidad de descarga que elegiste en Ajustes &gt; Mi biblioteca oculta las fuentes que solo ofrecen calidad estándar.</string>
+    <string name="search_musicbrainz">Buscar en MusicBrainz</string>
     <plurals name="search_n_sources">
         <item quantity="one">%1$d fuente</item>
         <item quantity="other">%1$d fuentes</item>
@@ -1466,15 +1524,27 @@
     <string name="search_no_other_source_song">Ninguna otra fuente tiene esta canción</string>
     <string name="search_no_other_source_songs">Ninguna otra fuente tiene estas canciones</string>
     <string name="search_no_results_found">No se encontraron resultados</string>
+    <string name="search_no_source_fits">Ninguna fuente puede hacer esta búsqueda</string>
+    <string name="search_no_source_on">No hay ninguna fuente activada</string>
+    <string name="search_no_source_on_admin">Activa una en los ajustes.</string>
+    <string name="search_no_source_on_detail">Un admin puede activar una en los ajustes del servidor.</string>
+    <string name="search_not_downloaded_named">No se descargó %1$s</string>
+    <string name="search_open_settings">Abrir Ajustes</string>
+    <string name="search_other_artists_named">Otros artistas llamados %1$s</string>
     <plurals name="search_others_queued">
         <item quantity="one">La otra canción está en cola.</item>
         <item quantity="other">Las otras %1$d canciones están en cola.</item>
     </plurals>
+    <string name="search_pick_a_source">Elegir una fuente</string>
+    <string name="search_placeholder_direct">Buscar artista, álbum, canción o archivo...</string>
+    <string name="search_placeholder_offline">Buscar sin conexión</string>
+    <string name="search_playing_named">Reproduciendo %1$s</string>
     <string name="search_queue_pos">Cola: %1$s</string>
     <plurals name="search_queued_album_download">
         <item quantity="one">\"%2$s\" (%1$d canción) en cola de descarga</item>
         <item quantity="other">\"%2$s\" (%1$d canciones) en cola de descarga</item>
     </plurals>
+    <string name="search_queued_item_download">\"%1$s\" en cola de descarga</string>
     <plurals name="search_queued_n_download">
         <item quantity="one">%1$d canción en cola de descarga</item>
         <item quantity="other">%1$d canciones en cola de descarga</item>
@@ -1484,10 +1554,10 @@
         <item quantity="one">La fuente de %1$d canción está ocupada.</item>
         <item quantity="other">La fuente de estas %1$d canciones está ocupada.</item>
     </plurals>
-    <string name="search_reason_not_in_transfers">%1$s no está en las transferencias. Puedes enviarla de nuevo.</string>
-    <plurals name="search_reason_not_in_transfers_n">
-        <item quantity="one">%1$d canción no está en las transferencias. Puedes enviarla de nuevo.</item>
-        <item quantity="other">Estas %1$d canciones no están en las transferencias. Puedes enviarlas de nuevo.</item>
+    <string name="search_reason_never_arrived">%1$s no ha llegado al servidor. Puedes enviarla de nuevo.</string>
+    <plurals name="search_reason_never_arrived_n">
+        <item quantity="one">%1$d canción no ha llegado al servidor. Puedes enviarla de nuevo.</item>
+        <item quantity="other">Estas %1$d canciones no han llegado al servidor. Puedes enviarlas de nuevo.</item>
     </plurals>
     <string name="search_reason_not_shared">%1$s ya no se comparte.</string>
     <plurals name="search_reason_not_shared_n">
@@ -1512,6 +1582,14 @@
         <item quantity="one">Inténtalo de nuevo en %1$d segundo.</item>
         <item quantity="other">Inténtalo de nuevo en %1$d segundos.</item>
     </plurals>
+    <string name="search_release_album">Álbum</string>
+    <string name="search_release_compilation">Recopilatorio</string>
+    <string name="search_release_ep">EP</string>
+    <string name="search_release_live">En directo</string>
+    <string name="search_release_remix">Remix</string>
+    <string name="search_release_single">Sencillo</string>
+    <string name="search_release_soundtrack">Banda sonora</string>
+    <string name="search_releases_incomplete">No están todos</string>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s en cola, %1$d necesita una fuente</item>
         <item quantity="other">%2$s en cola, %1$d necesitan una fuente</item>
@@ -1538,7 +1616,18 @@
         <item quantity="other">%1$d canciones sin enviar</item>
     </plurals>
     <string name="search_retry_n">Reintentar (%1$s)</string>
+    <string name="search_retry_named">Reintentar %1$s</string>
+    <string name="search_scope_files">Archivos / Canciones</string>
+    <string name="search_scope_folders">Carpetas / Álbumes</string>
+    <string name="search_searching">Buscando…</string>
     <string name="search_searching_sources">Buscando en las fuentes…</string>
+    <string name="search_see_album">Ver álbum</string>
+    <string name="search_select_one_source">Selecciona al menos una fuente para buscar.</string>
+    <string name="search_service_unavailable">%1$s no está disponible</string>
+    <plurals name="search_services_unavailable">
+        <item quantity="one">%1$d servicio no está disponible</item>
+        <item quantity="other">%1$d servicios no están disponibles</item>
+    </plurals>
     <string name="search_sort_fastest">Más rápido</string>
     <string name="search_sort_free_slot">Ranura libre</string>
     <string name="search_sort_label">Ordenar</string>
@@ -1546,16 +1635,14 @@
     <string name="search_sort_recommended">Recomendado</string>
     <string name="search_source_no_answer">No respondió</string>
     <string name="search_source_page">Página fuente</string>
+    <string name="search_sources_btn">Buscar fuentes</string>
     <string name="search_sources_prefix">Fuentes: %1$s</string>
-    <plurals name="search_sources_unavailable">
-        <item quantity="one">%1$s no está disponible</item>
-        <item quantity="other">%1$s no están disponibles</item>
-    </plurals>
     <string name="search_state_already_downloading">Ya se descarga</string>
     <string name="search_state_busy">Fuente ocupada</string>
     <string name="search_state_not_confirmed">Sin confirmar</string>
     <string name="search_state_not_sent">Sin enviar</string>
     <string name="search_state_not_shared">Ya no se comparte</string>
+    <string name="search_view_transfer">Ver transferencia</string>
     <string name="search_view_transfers">Ver transferencias</string>
     <string name="settings_advanced_changed">Mostrar ajustes modificados</string>
     <string name="settings_advanced_mixes">Mixes de Descubrimiento</string>
@@ -1565,7 +1652,9 @@
     <string name="settings_advanced_volume">Volumen</string>
     <string name="settings_common_copied">Copiado</string>
     <string name="settings_common_copy">Copiar</string>
+    <string name="settings_common_not_saved">No se guardó.</string>
     <string name="settings_desktop_offline">Conéctate para hacer cambios en tu cuenta.</string>
+    <string name="settings_desktop_shares_offline_hint">Conéctate para cambiar este ajuste.</string>
     <string name="settings_discovery_expires_after_label">Días para revisar</string>
     <string name="settings_discovery_invalid_name">Escribe un nombre de entre 1 y 255 caracteres para la playlist.</string>
     <string name="settings_discovery_last_mix">Para detener todos los mixes, desactiva «Mixes de Descubrimiento».</string>
@@ -1632,6 +1721,9 @@
     <string name="settings_save">Guardar</string>
     <string name="settings_scope_account">Tu cuenta</string>
     <string name="settings_scope_device">Este dispositivo</string>
+    <string name="settings_sharing_auto_delete_desc">La sincronización de valoraciones puede borrar archivos para siempre, incluidas las canciones a las que ya diste una estrella. También puede afectar a tus propios favoritos.</string>
+    <string name="settings_sharing_auto_delete_protected">Una canción se conserva mientras otro oyente la tenga en sus favoritos o en una playlist normal, o le haya dado más de una estrella.</string>
+    <string name="settings_sharing_auto_delete_title">Borrar de mi biblioteca las canciones a las que doy una estrella</string>
     <string name="settings_tab_account">Cuenta</string>
     <string name="settings_tab_advanced">Avanzados</string>
     <string name="settings_tab_connections">Conexiones</string>
@@ -1682,6 +1774,9 @@
         <item quantity="one">No se quitó %1$d canción</item>
         <item quantity="other">No se quitaron %1$d canciones</item>
     </plurals>
+    <string name="undo_one_star">Una estrella para %1$s. El archivo puede borrarse al sincronizar.</string>
+    <string name="undo_one_star_link">Borrado por una estrella</string>
+    <string name="undo_one_star_unknown">Una estrella para %1$s. El archivo puede borrarse si el borrado por una estrella está activado.</string>
     <string name="undo_restored">Se restauró «%1$s»</string>
     <string name="undo_unfavorited">Se quitó de favoritos: %1$s</string>
     <string name="vibe_energy_and_up">%1$s o más</string>

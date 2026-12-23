@@ -11,6 +11,7 @@ import org.soulbeet.core.FfiCacheStats
 import org.soulbeet.core.FfiClientBootstrap
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDirectService
 import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
@@ -75,6 +76,7 @@ import org.soulbeet.core.TransferEventListener
 import org.soulbeet.corebindings.CoreClient
 import java.text.Normalizer
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * In-memory [CoreClient] test double for JVM unit tests (loads zero native `.so` libraries).
@@ -111,6 +113,10 @@ open class FakeCoreClient : CoreClient {
     var getShareHistoryHandler: (suspend (FfiShareDirection, UInt?, UInt?) -> FfiShareHistoryPage)? = null
     var getAcceptSharesHandler: (suspend () -> Boolean)? = null
     var setAcceptSharesHandler: (suspend (Boolean) -> Boolean)? = null
+    /** What the core knows, and what the server answers when it is asked. Null fails. */
+    var oneStarDeletionKnown: Boolean? = false
+    var oneStarDeletionServer: (suspend () -> Boolean?)? = null
+    val oneStarDeletionWrites = CopyOnWriteArrayList<Boolean>()
     var endlessSettings: FfiEndlessSettings = FfiEndlessSettings(
         enabled = true,
         feel = FfiEndlessFeel.BALANCED,
@@ -472,6 +478,7 @@ open class FakeCoreClient : CoreClient {
         found: FfiPickFound?,
         listener: SourcePickListener,
     ): SourcePickHandle = throw UnsupportedOperationException()
+    override suspend fun directSearchServices(): List<FfiDirectService> = emptyList()
 
     override suspend fun outboxSummary(): FfiOutboxSummary = FfiOutboxSummary(0uL, 0uL, null, null)
     override suspend fun pendingOutbox(): List<FfiOutboxRow> = emptyList()
@@ -500,12 +507,12 @@ open class FakeCoreClient : CoreClient {
         provider: String?,
         limit: UInt,
     ): FfiRemoteCatalogResults = throw UnsupportedOperationException()
-    override suspend fun getRemoteAlbum(albumId: String): FfiRemoteAlbumDetail =
+    override suspend fun getRemoteAlbum(albumId: String, title: String): FfiRemoteAlbumDetail =
         throw UnsupportedOperationException()
     override suspend fun getRemoteArtist(
         artistId: String,
         name: String?,
-    ): FfiRemoteArtistDetail? = null
+    ): FfiRemoteArtistDetail = throw UnsupportedOperationException()
     override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String =
         throw UnsupportedOperationException()
     override suspend fun setCachePolicy(policy: FfiCachePolicy) = Unit
@@ -629,6 +636,21 @@ open class FakeCoreClient : CoreClient {
             acceptSharesFlag = acceptShares
             acceptSharesFlag
         }
+
+    override fun oneStarDeletion(): Boolean? = oneStarDeletionKnown
+
+    override fun oneStarDeletionRead(): Boolean? = oneStarDeletionKnown
+
+    override suspend fun refreshOneStarDeletion(): Boolean? {
+        val ask = oneStarDeletionServer ?: return oneStarDeletionKnown
+        oneStarDeletionKnown = runCatching { ask() }.onFailure { oneStarDeletionKnown = null }.getOrThrow()
+        return oneStarDeletionKnown
+    }
+
+    override suspend fun setOneStarDeletion(on: Boolean) {
+        oneStarDeletionWrites += on
+        oneStarDeletionKnown = on
+    }
 
     // --- Endless Continuation, Radio & Sonic ---
 

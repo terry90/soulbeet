@@ -20,8 +20,10 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,30 +32,43 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.NumberFormat
 import java.util.Locale
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.data.OneStarUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ListMessage
+import org.soulbeet.app.ui.components.LocalOpenOneStarDeletion
 import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.core.FfiLibraryInsights
 
 private const val MOST = 8
 
 /** The Stats section of the Library, counted on this device so that it is there offline too. */
-internal fun LazyListScope.libraryStats(state: AppUiState, onRetry: () -> Unit, onPlaySong: (songId: String) -> Unit) {
+internal fun LazyListScope.libraryStats(
+    state: AppUiState,
+    onRetry: () -> Unit,
+    onRetryOneStar: () -> Unit,
+    onPlaySong: (songId: String) -> Unit,
+) {
     val stats = state.libraryInsights
     item(key = "library_stats") {
         when {
-            stats != null && stats.tracks > 0u -> Stats(stats, onPlaySong)
+            stats != null && stats.tracks > 0u -> Stats(stats, state.oneStar, onRetryOneStar, onPlaySong)
             stats != null && state.hasLoadedLibrarySnapshot && !state.isCompletingInitialSync -> ListMessage(
                 icon = Icons.AutoMirrored.Outlined.TrendingUp,
                 title = stringResource(R.string.dashboard_empty_title),
@@ -71,7 +86,12 @@ internal fun LazyListScope.libraryStats(state: AppUiState, onRetry: () -> Unit, 
 }
 
 @Composable
-private fun Stats(stats: FfiLibraryInsights, onPlaySong: (songId: String) -> Unit) {
+private fun Stats(
+    stats: FfiLibraryInsights,
+    oneStar: OneStarUi,
+    onRetryOneStar: () -> Unit,
+    onPlaySong: (songId: String) -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     val locale = LocalConfiguration.current.locales[0]
     fun number(value: ULong) = NumberFormat.getIntegerInstance(locale).format(value.toLong())
@@ -123,6 +143,7 @@ private fun Stats(stats: FfiLibraryInsights, onPlaySong: (songId: String) -> Uni
             stats.ratingDistribution.withIndex().reversed().forEach { (index, songs) ->
                 Bar("${index + 1} ★", number(songs), songs, most, colors.gold)
             }
+            OneStarState(oneStar, onRetryOneStar)
         }
         Block(stringResource(R.string.dashboard_top_genres), stringResource(R.string.dashboard_no_genres_indexed)
             .takeIf { stats.genres.isEmpty() }) {
@@ -242,6 +263,57 @@ private fun Song(title: String, artist: String, plays: String, onClick: () -> Un
         }
         Spacer(Modifier.width(12.dp))
         Text(plays, style = type.bodySm, color = colors.textSecondary)
+    }
+}
+
+/**
+ * Whether songs rated one star are deleted. It only tells, and leads to the setting. All its words
+ * keep their room, so that nothing moves when the answer comes.
+ */
+@Composable
+private fun OneStarState(ui: OneStarUi, onRetry: () -> Unit) {
+    val colors = LocalSoulbeetColors.current
+    val style = LocalSoulbeetTypography.current.bodySm
+    val onManage = LocalOpenOneStarDeletion.current
+    val marked = SpanStyle(color = colors.gold, fontWeight = FontWeight.SemiBold)
+    val sentences = listOf(
+        R.string.dashboard_one_star_checking,
+        R.string.dashboard_one_star_on,
+        R.string.dashboard_one_star_off,
+        R.string.dashboard_one_star_unknown,
+    )
+    val said = when (ui.enabled) {
+        true -> R.string.dashboard_one_star_on
+        false -> R.string.dashboard_one_star_off
+        null -> if (ui.loading) R.string.dashboard_one_star_checking else R.string.dashboard_one_star_unknown
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) {
+            for (sentence in sentences) {
+                val parts = stringResource(sentence).split("<strong>", "</strong>")
+                val words = buildAnnotatedString {
+                    parts.forEachIndexed { at, part -> if (at == 1) withStyle(marked) { append(part) } else append(part) }
+                }
+                Text(words, Modifier.shownIf(sentence == said), colors.textPrimary, style = style)
+            }
+        }
+        Box(Modifier.reachesOver(start = 0.dp, end = 12.dp), contentAlignment = Alignment.CenterEnd) {
+            for (action in listOf(R.string.dashboard_one_star_manage, R.string.modal_retry)) {
+                val isShown = action == when {
+                    ui.enabled != null -> R.string.dashboard_one_star_manage
+                    ui.loading -> null
+                    else -> R.string.modal_retry
+                }
+                TextButton(
+                    onClick = { if (ui.enabled != null) onManage?.invoke() else onRetry() },
+                    enabled = isShown,
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.leafText),
+                    modifier = Modifier.heightIn(min = 48.dp).shownIf(isShown),
+                ) {
+                    Text(stringResource(action), style = style.copy(fontWeight = FontWeight.SemiBold))
+                }
+            }
+        }
     }
 }
 

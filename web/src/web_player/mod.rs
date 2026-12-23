@@ -154,6 +154,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let culture_loaded = use_signal(|| false);
     let upgrades_loaded = use_signal(|| false);
     let downloads_loaded = use_signal(|| false);
+    let download_lists = use_signal(|| 0);
     let connect_devices = use_signal(Vec::<ConnectDevice>::new);
     let connect_status = use_signal(|| ConnectHubStatus::Connecting);
     let local_device_id = use_signal(load_or_create_device_id);
@@ -175,6 +176,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let inbox = share_inbox::use_web_share_inbox(auth);
     let outdated = use_signal(|| false);
     let acquire_states = use_signal::<HashMap<String, AcquireTrackState>>(HashMap::new);
+    let acquired_songs = use_signal(HashMap::<String, PlayerTrack>::new);
     let manual_choice_modal = use_signal(|| None::<ManualChoiceModalState>);
     let pending_drops = ui::use_pending_drops();
     let guard_modal = use_signal(|| None::<GuardModalState>);
@@ -183,6 +185,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let deleted_album_ids = use_signal(Vec::<String>::new);
     let playlist_modal = use_signal(|| None::<PlaylistModalState>);
     let undo = ui::use_undo_host();
+    let ratings = ui::use_ratings(undo);
     let decisions = ui::use_decisions_provider();
     let share_modal = use_signal(|| None::<ShareModalTarget>);
     let inspected_track = use_signal(|| None::<PlayerTrack>);
@@ -265,7 +268,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let endless_empty_key = use_signal(|| None::<(u64, String, EndlessFeel)>);
     let last_synced_endless_settings = use_signal(|| None::<(bool, EndlessFeel)>);
 
-    let auto_download_signal = use_signal(|| None::<shared::download::AutoDownloadEvent>);
+    let auto_download_signal = use_signal(Vec::<shared::download::AutoDownloadEvent>::new);
     use_context_provider(|| AutoDownloadSignal(auto_download_signal));
 
     let studio = use_context_provider(|| WebStudioContext {
@@ -278,6 +281,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         culture_loaded,
         upgrades_loaded,
         downloads_loaded,
+        download_lists,
         connect_devices,
         connect_status,
         local_device_id,
@@ -292,6 +296,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         inbox,
         outdated,
         acquire_states,
+        acquired_songs,
         manual_choice_modal,
         pending_drops,
         decisions,
@@ -301,6 +306,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         deleted_album_ids,
         playlist_modal,
         undo,
+        ratings,
         share_modal,
         inspected_track,
         drawer_tab,
@@ -713,6 +719,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
             }
             undo.withdraw_all();
             listener.set(current_uid.clone().unwrap_or_default());
+            ratings.forget_all();
             dispatcher.call(PlayerCommand::ClearQueue);
             let mut s = studio;
             s.reset_session_slices();

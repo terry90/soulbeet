@@ -974,9 +974,11 @@ use crate::AuthSession;
 #[cfg(feature = "server")]
 use super::{failure_error, server_error};
 #[cfg(feature = "server")]
+use crate::core::curation::{keep_pick_in, KeepPick, LiveCurationNavidrome};
+#[cfg(feature = "server")]
 use crate::core::discovery::{
     claim_run, current_progress, discovery_disabled, discovery_folder_required, generation_running,
-    parse_profiles, promote, remove_in_with_mbid, start_in, DiscoveryEffects, Replace,
+    parse_profiles, remove_in_with_mbid, start_in, DiscoveryEffects, Replace,
 };
 #[cfg(feature = "server")]
 use crate::core::recommend::{automatic_discovery_ready, DiscoveryStart};
@@ -1073,14 +1075,18 @@ pub struct TrackActionRequest {
 #[post("/api/discovery/promote", auth: AuthSession)]
 pub async fn promote_discovery_track(req: TrackActionRequest) -> Result<(), ServerFnError> {
     let effects: Arc<dyn DiscoveryEffects> = Arc::new(LiveDiscovery);
-    let replace = Replace::Guarded(crate::core::delete_guard::Origin::Ui);
-    promote(
-        &crate::db::DB,
+    let keep = KeepPick {
+        track_id: &req.track_id,
+        target_folder_id: None,
+        replace: Replace::Guarded(crate::core::delete_guard::Origin::Ui),
+    };
+    keep_pick_in(
+        &crate::core::delete_guard::Guard::live(),
+        &LiveCurationNavidrome(&crate::core::index::ServerNavidrome),
         &effects,
         &IMPORT_QUEUE,
-        &auth.0.id(),
-        &req.track_id,
-        replace,
+        &auth.0,
+        keep,
     )
     .await
     .map(|_| ())

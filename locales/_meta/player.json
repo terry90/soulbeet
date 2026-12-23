@@ -30,7 +30,8 @@
     "android": "app"
   },
   "player.rating_failed": {
-    "context": "The stars of a song could not be saved, they show again what they were before. {error} is a short sentence"
+    "context": "The stars of a song could not be saved, they show again what they were before. {error} is a short sentence",
+    "android": "app"
   },
   "player.decisions_failed": {
     "context": "The server refused several Keeps or hearts at once, often from a time without a connection. The songs wait for a decision again or have their old heart",
@@ -443,6 +444,14 @@
     "context": "Button with a filled heart: this song is a favorite, a press takes it off",
     "android": "app"
   },
+  "player.favorite_track": {
+    "context": "Menu entry and tooltip: adds this song to the favorites",
+    "android": "app"
+  },
+  "player.unfavorite_track": {
+    "context": "Menu entry and tooltip: takes this song off the favorites",
+    "android": "app"
+  },
   "player.remove": {
     "slot": "decision_button",
     "max_chars": 14,
@@ -667,6 +676,10 @@
     "max_chars": 32,
     "context": "Spoken name of the Retry button in the player, with the song title",
     "android": "media"
+  },
+  "player.play_track_aria": {
+    "context": "Spoken name of a play button beside a song or an album",
+    "android": "app"
   },
   "player.go_online": {
     "slot": "button",

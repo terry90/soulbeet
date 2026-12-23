@@ -1,6 +1,6 @@
 # Discovery & Listening Studio
 
-This guide covers Soulbeet's Discovery & Listening Studio: **Play a Mood**, **Living Mixes**, **Daily Mixes**, **Weather-Reactive Moment Mixes**, **Track Sound Profile**, **Your Sound**, **Seasonal Packs**, rolling discovery profiles, fast **Triage Mode**, **Unified Start Radio**, and **Auto-delete**.
+This guide covers Soulbeet's Discovery & Listening Studio: **Play a Mood**, **Living Mixes**, **Daily Mixes**, **Weather-Reactive Moment Mixes**, **Track Sound Profile**, **Your Sound**, **Seasonal Packs**, rolling discovery profiles, fast **Triage Mode**, **Unified Start Radio**, and **one-star deletion**.
 
 ## Navidrome configuration
 
@@ -143,6 +143,14 @@ Start an on-demand radio queue from any track or artist across Web (track menus,
 
 On the web, change the minimum under **Advanced > Ratings from other apps**. At a minimum of one star, even a one-star rating keeps a pick. The separate library deletion rule can still remove it later.
 
-## Auto-delete
+## One-star deletion
 
-**Delete library songs I rate one star** in **Settings > My Library** starts off. It works independently of Discovery and ratings from other apps. Enabling it can permanently delete files during rating sync, including songs already rated one star. Check **Deletion Checks** in **My Library** for protected songs and permission problems. See [what every deletion checks](mcp.md#what-every-deletion-checks).
+**Delete library songs I rate one star** in **Settings > My Library** starts off. The web, desktop and Android apps have the same switch. It works independently of Discovery and ratings from other apps.
+
+While it is on, a rating sync can permanently delete files, including songs you rated one star before you turned it on. A song stays while another listener has it in their favorites or a regular playlist, or rated it above one star. Your own favorites are not protected. Turning it off does not bring files back. A rating sync that is already running deletes nothing more once it is off, and nothing while Soulbeet cannot read the setting. Check **Deletion Checks** in **My Library** on the web for protected songs and permission problems. See [what every deletion checks](mcp.md#what-every-deletion-checks).
+
+One star that you give a Discovery pick in Soulbeet deletes nothing while the pick waits. **Keep**, the heart and connected apps take that star away before the song comes into the library. While Navidrome does not answer, the pick stays where it is.
+
+**Stats** shows whether the rule is on. **Manage** opens the switch and changes nothing.
+
+When you rate a library song one star in an app, a notice with **Undo** stays for five seconds if the rule is on, or if the app cannot tell. The rating is saved after that. Undo sends nothing. This also applies offline, because an app without a connection does not know the setting. Settings shows the last answer of the server even while the app would not hear of a change. The notice does not rely on that answer. Other ratings are saved at once. Two things have no Undo: **1★ & Skip** in Android Auto and in the notification, and ratings made in other apps.

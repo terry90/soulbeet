@@ -14,7 +14,7 @@ use ui::settings::{
 use ui::{
     friendly_error, use_player, use_settings, use_system_health, IconDiscover, IconLibrary,
     IconLoader, IconLogOut, IconRefreshCw, IconSettings, IconSlidersHorizontal,
-    SystemReadinessPanel, Toggle,
+    SystemReadinessPanel, SystemStatus, Toggle,
 };
 
 use crate::views::{set_web_oled_mode, OledMode};
@@ -25,7 +25,7 @@ mod navigation;
 mod playback;
 
 use alerts::BrowserAlertsPanel;
-use navigation::{destination, focus_element, SettingsNavigation};
+use navigation::{destination, focus_element, focus_in_the_middle, SettingsNavigation};
 pub(crate) use navigation::{SettingsFocus, SettingsTab};
 use playback::{use_playback_edits, AdvancedPanel, GeneralPlayback, SettingsFeedback};
 
@@ -50,6 +50,10 @@ pub fn SsoLinkResultPage(code: String) -> Element {
 }
 
 pub(crate) fn focus_settings_group(key: SettingsFocus) {
+    if key == SettingsFocus::OneStar {
+        focus_in_the_middle(ui::settings::ONE_STAR_SWITCH_ID);
+        return;
+    }
     let id = match key {
         SettingsFocus::Mixes(Some(profile)) => format!("mix-{}", profile.name()),
         _ => key.id().to_owned(),
@@ -168,6 +172,7 @@ fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
                         },
                         SettingsTab::Library if current.is_some() => rsx! {
                             LibrarySettingsPanel {
+                                highlight_one_star: focus == Some(SettingsFocus::OneStar),
                                 on_open_ratings: move |_| {
                                     nav.push(crate::Route::settings("advanced", Some("ratings")));
                                 },
@@ -242,6 +247,8 @@ fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
 
 #[component]
 fn ServiceStatus(is_admin: bool) -> Element {
+    let auth = crate::auth::use_auth();
+    let health = use_system_health();
     let nav = use_navigator();
     let t = ui::use_i18n();
     rsx! {
@@ -258,6 +265,11 @@ fn ServiceStatus(is_admin: bool) -> Element {
                         nav.push(target);
                     }
                 },
+            }
+            SystemStatus {
+                health: health.get(),
+                navidrome_status: auth.navidrome_status(),
+                loaded: health.is_loaded(),
             }
         }
     }

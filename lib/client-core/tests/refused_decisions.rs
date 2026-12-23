@@ -266,6 +266,36 @@ async fn a_keep_that_is_refused_later_waits_again_and_is_told_once() {
     assert_eq!(device.asked(), asked, "nothing is sent again");
 }
 
+/// The server keeps nothing while it cannot read the stars of the song in Navidrome.
+#[tokio::test]
+async fn a_keep_waits_while_navidrome_is_silent_and_goes_out_when_it_answers() {
+    for code in ["navidrome_unreachable", "navidrome_circuit_open"] {
+        let mut device = Device::new().await;
+        device.decide(keep()).await;
+        let details = json!({
+            "code": code, "stage": "library_check", "message": "No", "retry": "same_source_later",
+        });
+        let silent = json!({
+            "message": "No", "code": 409,
+            "data": { "ServerError": { "message": "No", "code": 409, "details": details } },
+        })
+        .to_string();
+        for _ in 0..20 {
+            device.send_with([(409, silent.clone())]).await;
+        }
+        assert_eq!(device.failed_changes().await, 0, "{code}");
+        assert_eq!(device.core.pending_outbox().await.unwrap().len(), 1, "{code}");
+        assert_eq!(device.told().await, NOTHING);
+
+        device.restart().await;
+        assert_eq!(device.song().await, (false, false, None), "still kept here");
+        device.sent();
+        device.send(&[]).await;
+        assert_eq!(device.sent(), ["/api/curation/keep"], "{code}");
+        assert_eq!(device.core.pending_outbox().await.unwrap(), []);
+    }
+}
+
 #[tokio::test]
 async fn a_refused_favorite_gives_its_heart_back_and_leaves_the_stars() {
     let device = Device::new().await;

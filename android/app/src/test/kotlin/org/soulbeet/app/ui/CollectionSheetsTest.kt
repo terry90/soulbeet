@@ -477,7 +477,7 @@ class CollectionSheetsTest {
         val deletion = mutableStateOf(asked)
         show {
             AlbumDeleteGuardSheet(
-                deletion = deletion.value, onDismiss = { done += "cancel" }, onConfirm = { done += "delete" },
+                deletion = deletion.value, oneStarMayDelete = false, onDismiss = { done += "cancel" }, onConfirm = { done += "delete" },
             )
         }
         compose.onNodeWithText("Night Garden · Hollow Pines").assertExists()

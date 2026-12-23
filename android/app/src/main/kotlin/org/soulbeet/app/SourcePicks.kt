@@ -5,6 +5,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.soulbeet.core.FfiAcquireChoiceCandidate
 import org.soulbeet.core.FfiManualReason
@@ -44,15 +45,28 @@ sealed interface PickNotice {
     data class Missing(val result: FfiPickResult) : PickNotice
 }
 
+/** The last word of all pages, since there is one place for it. */
+internal class PickNotices {
+    val shown = MutableStateFlow<PickNotice?>(null)
+
+    /** The key of the page it is from. */
+    var of: String? = null
+}
+
 private const val STILL_IN_SIGHT_MS = 1_000L
 
 /** The Download options pages. One that is put away comes back as it was. */
 class SourcePicks internal constructor(
     /** Runs on the main thread, as does everything here. */
     private val scope: CoroutineScope,
+    /** A page stays open once everything is queued. */
+    private val stays: Boolean = false,
+    /** Whether the page that is open can be seen. */
+    private val isInSight: () -> Boolean = { true },
+    private val notices: PickNotices = PickNotices(),
     private val onQueued: (SourcePickFor, FfiPickQueued) -> Unit,
 ) {
-    private inner class Page(val of: SourcePickFor) : SourcePickListener {
+    private inner class Page(var of: SourcePickFor) : SourcePickListener {
         lateinit var pick: SourcePickHandle
 
         override fun onChanged() {
@@ -63,16 +77,19 @@ class SourcePicks internal constructor(
             scope.launch {
                 if (pages[of.key] !== this@Page) return@launch
                 val bar = pick.view().bar
-                when {
-                    queued != null -> {
-                        drop(this@Page)
-                        currentNotice.value = PickNotice.Queued(queued)
-                        onQueued(of, queued)
-                    }
-                    isShown() -> show()
-                    bar is FfiPickBar.Result -> currentNotice.value = PickNotice.Missing(bar.result)
+                if (queued != null && !stays) drop(this@Page) else if (isShown()) show()
+                if (queued != null) {
+                    tell(PickNotice.Queued(queued))
+                    onQueued(of, queued)
+                } else if (bar is FfiPickBar.Result && !(isShown() && isInSight())) {
+                    tell(PickNotice.Missing(bar.result))
                 }
             }
+        }
+
+        private fun tell(news: PickNotice) {
+            notices.of = of.key
+            notices.shown.value = news
         }
 
         private fun isShown() = pages[of.key] === this && current.value?.of == of
@@ -81,17 +98,16 @@ class SourcePicks internal constructor(
             current.value = SourcePickUi(of, pick.view(), pick)
         }
 
-        /** Songs of it are on their way, or miss a source. */
-        fun isUnderWay() = pick.view().run { sending || bar is FfiPickBar.Result }
+        /** Not all of its songs are queued yet. */
+        fun isUnderWay() = pick.view().hasOpenSongs
     }
 
     private val pages = mutableMapOf<String, Page>()
     private val current = MutableStateFlow<SourcePickUi?>(null)
-    private val currentNotice = MutableStateFlow<PickNotice?>(null)
 
     /** The page in sight. */
     val shown: StateFlow<SourcePickUi?> = current.asStateFlow()
-    val notice: StateFlow<PickNotice?> = currentNotice.asStateFlow()
+    val notice: StateFlow<PickNotice?> = notices.shown.asStateFlow()
 
     /** A page that opens [byItself] starts anew, and never takes the place of one in sight. */
     internal fun open(core: CoreClient, of: SourcePickFor, byItself: Boolean = false) {
@@ -99,25 +115,51 @@ class SourcePicks internal constructor(
         pages.values
             .filter { page -> (byItself || page.of.key != of.key) && !page.isUnderWay() }
             .forEach(::drop)
-        val page = pages.getOrPut(of.key) {
-            val found = of.earlier.takeIf { it.isNotEmpty() }?.let { FfiPickFound(of.searchId, it) }
-            Page(of).also { it.pick = core.openSourcePick(of.target, found, it) }
+        val found = of.earlier.takeIf { it.isNotEmpty() }?.let { FfiPickFound(of.searchId, it) }
+        val kept = pages[of.key]
+        // The listener asked for these sources, so an older page does not hide them.
+        val given = found?.takeUnless { byItself }
+        if (given != null) kept?.of = of
+        kept?.pick?.openedAgain(given)
+        val page = kept ?: Page(of).also {
+            it.pick = core.openSourcePick(of.target, found, it)
+            pages[of.key] = it
         }
-        currentNotice.value = null
+        current.value?.pick?.takeIf { it !== page.pick }?.putAway()
         page.show()
+        takeMessageBack()
+    }
+
+    /** The view of the open page is shown again. */
+    internal fun cameIntoSight() {
+        current.value?.pick?.cameIntoSight()
+        takeMessageBack()
+    }
+
+    /** The open page stays open, and nobody sees it. */
+    internal fun wentOutOfSight() {
+        current.value?.pick?.putAway()
+    }
+
+    /** What a message said of the page is on the page itself. */
+    private fun takeMessageBack() {
+        if (notices.of == current.value?.of?.key) dismissNotice()
     }
 
     fun hide() {
+        current.value?.pick?.putAway()
         current.value = null
     }
 
     fun dismissNotice() {
-        currentNotice.value = null
+        notices.shown.value = null
     }
 
     private fun drop(page: Page) {
         pages.remove(page.of.key)
         if (current.value?.of == page.of) hide()
+        // Without the app nobody is left to wait for.
+        if (!scope.isActive) return page.pick.close()
         // Its sheet may still take a tap before it is gone, and a closed page throws.
         scope.launch {
             delay(STILL_IN_SIGHT_MS)
@@ -127,7 +169,7 @@ class SourcePicks internal constructor(
 
     internal fun clear() {
         pages.values.toList().forEach(::drop)
-        currentNotice.value = null
+        notices.shown.value = null
     }
 }
 
@@ -137,8 +179,8 @@ internal fun AppUiState.downloading(of: SourcePickFor, songs: FfiPickQueued): Ap
         is FfiPickTarget.Album -> copy(
             albumDownloadStates = albumDownloadStates + (
                 of.key to AlbumDownloadState.InFlight(
-                    stageLabel = "Downloading…",
                     trackedTransferKeys = songs.transfers.toSet(),
+                    hasFiles = true,
                     albumTitle = target.title,
                     artist = target.artist,
                     albumId = target.id,
@@ -148,14 +190,16 @@ internal fun AppUiState.downloading(of: SourcePickFor, songs: FfiPickQueued): Ap
         is FfiPickTarget.Song -> copy(
             trackAcquireStates = trackAcquireStates + (
                 of.key to TrackAcquireState.InFlight(
-                    stageLabel = "Downloading…",
                     trackedTransferKeys = songs.transfers.toSet(),
+                    hasFiles = true,
                     artist = target.artist,
                     title = target.title,
                     album = target.album,
                     recordingMbid = target.recordingMbid,
                     durationSecs = target.seconds?.toLong(),
+                    plays = null,
                 )
                 ),
         )
+        is FfiPickTarget.Words -> this
     }

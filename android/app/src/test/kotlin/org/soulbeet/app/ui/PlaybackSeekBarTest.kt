@@ -305,7 +305,7 @@ class PlaybackSeekBarTest {
         compose.setContent {
             playerView = LocalView.current
             SoulbeetTheme {
-                FloatingNotice(notice.value) { notice.value = null }
+                FloatingNotice(notice.value, onDismiss = { notice.value = null })
                 StudioScaffold(
                     topBar = {
                         SoulbeetTopAppBar(

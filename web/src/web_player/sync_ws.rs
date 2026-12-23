@@ -20,6 +20,7 @@ use shared::events::StateDomain;
 #[cfg(feature = "web")]
 use shared::navidrome::{GenerationStatus, ProfilePhase};
 use shared::transfers::misses_in_library;
+use ui::i18n::active_translator;
 use ui::AcquireStageBadge;
 #[cfg(feature = "web")]
 use ui::{Auth, PlayerContext};
@@ -33,7 +34,7 @@ use super::mix_context::fetch_contextual_mixes_with_context;
 use super::music_server;
 #[cfg(feature = "web")]
 use super::studio_context::WebStudioContext;
-use super::types::AcquireTrackState;
+use super::types::{AcquireTrackState, MusicChoice};
 #[cfg(feature = "web")]
 use super::PlaybackSignals;
 
@@ -41,9 +42,22 @@ use super::PlaybackSignals;
 #[derive(Debug)]
 pub(super) enum AcquireEffect {
     Play {
+        key: String,
         request: Rc<AcquireAndPlayRequest>,
         song_id: String,
         codec: Option<String>,
+        /// None when nothing speaks against it.
+        music_choice: Option<MusicChoice>,
+        /// It was there before it was asked for.
+        already_owned: bool,
+    },
+    /// It is in the library and nobody waits to hear it.
+    Added {
+        key: String,
+        request: Rc<AcquireAndPlayRequest>,
+        song_id: Option<String>,
+        codec: Option<String>,
+        already_owned: bool,
     },
     Toast(String),
 }
@@ -91,8 +105,10 @@ pub(super) fn apply_acquire_response(
             state.request_id = Some(response.request_id);
             state.job_id = Some(job_id);
             let Some(stage) = stage else {
-                return (!state.auto_play)
-                    .then(|| AcquireEffect::Toast("Downloading to your library.".to_string()));
+                return (!state.auto_play).then(|| {
+                    let title = &state.request.title;
+                    AcquireEffect::Toast(active_translator().search_queued_item_download(title))
+                });
             };
             Rc::unwrap_or_clone(stage)
         }
@@ -158,21 +174,25 @@ fn apply_acquire_stage(
         } => {
             // Consume the local intent before dispatching any command, including to Connect.
             let state = states.remove(key)?;
-            let request = state.request;
-            if state.auto_play && state.playback_device_id.as_deref() == device {
-                if let Some(song_id) = navidrome_song_id.filter(|id| !id.trim().is_empty()) {
-                    return Some(AcquireEffect::Play {
-                        request,
-                        song_id,
-                        codec,
-                    });
-                }
-            }
-            Some(AcquireEffect::Toast(if already_owned {
-                format!("“{}” is already in your library.", request.title)
-            } else {
-                format!("Added “{}” to your library.", request.title)
-            }))
+            let (key, request) = (key.to_string(), state.request);
+            let plays = state.auto_play && state.playback_device_id.as_deref() == device;
+            Some(match navidrome_song_id.filter(|id| !id.trim().is_empty()) {
+                Some(song_id) if plays => AcquireEffect::Play {
+                    key,
+                    request,
+                    song_id,
+                    codec,
+                    music_choice: state.music_choice,
+                    already_owned,
+                },
+                song_id => AcquireEffect::Added {
+                    key,
+                    request,
+                    song_id,
+                    codec,
+                    already_owned,
+                },
+            })
         }
         AcquireAndPlayStage::NeedsManualChoice {
             search_id, results, ..
@@ -214,7 +234,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
     studio: WebStudioContext,
     playback: PlaybackSignals,
     player_ctx: PlayerContext,
-    auto_download_signal: Signal<Option<shared::download::AutoDownloadEvent>>,
+    auto_download_signal: Signal<Vec<shared::download::AutoDownloadEvent>>,
 ) {
     let player_state = playback.player_state;
     let downloads = studio.downloads;
@@ -231,6 +251,28 @@ pub(super) fn use_downloads_and_state_sync_ws(
     let mut ws_conn_sig = ws_connected;
     let mut completed_import_toasts = use_signal(HashSet::<String>::new);
     let settings_ctx = try_use_context::<ui::Settings>();
+    use_effect(move || {
+        let offline = player_ctx.offline_only();
+        if let Some(settings) = settings_ctx {
+            settings.set_offline(offline);
+        }
+    });
+    use_drop(move || {
+        if let Some(settings) = settings_ctx {
+            settings.line_closed();
+        }
+    });
+    // A page that slept cannot tell what it missed. While nobody sees it, it asks nothing.
+    #[cfg(feature = "web")]
+    use_future(move || async move {
+        while let Some(settings) = settings_ctx {
+            let woken = crate::websocket::sleep_or_wake_on_foreground(5_000).await;
+            let hidden = (web_sys::window().and_then(|w| w.document())).is_some_and(|d| d.hidden());
+            if !hidden {
+                settings.stay_awake(chrono::Utc::now().timestamp_millis(), woken);
+            }
+        }
+    });
 
     // Per-domain debounce generation tokens so burst invalidations coalesce cleanly into
     // one silent background refresh after ~300ms and older slow responses are discarded.
@@ -478,6 +520,8 @@ pub(super) fn use_downloads_and_state_sync_ws(
                 }
                 DownloadEvent::Snapshot(rows) => {
                     shared::download::apply_snapshot(&mut dl_sig.write(), rows);
+                    let mut lists = studio.download_lists;
+                    lists += 1;
                     if !*dl_loaded_sig.peek() {
                         dl_loaded_sig.set(true);
                     }
@@ -494,7 +538,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     }
                 }
                 DownloadEvent::AutoDownload(auto_event) => {
-                    auto_download_signal.set(Some(auto_event));
+                    auto_download_signal.write().push(auto_event);
                 }
                 DownloadEvent::AcquireAndPlay(acquire_event) => {
                     let mut studio = studio;
@@ -542,6 +586,9 @@ pub(super) fn use_downloads_and_state_sync_ws(
                         outdated_sig.set(true);
                         return;
                     }
+                    if let Some(settings) = settings_ctx {
+                        settings.line_opened();
+                    }
                     let mut s = studio;
                     let prev_epoch = s.server_epoch.peek().clone();
                     match prev_epoch {
@@ -576,6 +623,9 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     curation_patch,
                     resource_id,
                 } => {
+                    if let Some(settings) = settings_ctx.filter(|_| domain == StateDomain::Settings) {
+                        settings.check_one_star();
+                    }
                     let mut s = studio;
                     let current_rev = s.applied_revisions.peek().get(domain);
                     if rev <= current_rev {
@@ -662,6 +712,9 @@ pub(super) fn use_downloads_and_state_sync_ws(
             }
         },
         move |connected| {
+            if let Some(settings) = settings_ctx.filter(|_| !connected) {
+                settings.line_closed();
+            }
             if *ws_conn_sig.peek() != connected {
                 ws_conn_sig.set(connected);
             }

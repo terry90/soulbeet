@@ -174,6 +174,7 @@ pub struct SyncEngine {
     pool: SqlitePool,
     pub(crate) http: Client,
     pub(crate) history: Arc<crate::history::HistoryState>,
+    pub(crate) one_star: Arc<crate::one_star::OneStarRule>,
     subsonic_http: Client,
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
@@ -200,6 +201,7 @@ impl SyncEngine {
             pool,
             http,
             history: Arc::default(),
+            one_star: Arc::default(),
             subsonic_http,
             soulbeet_base_url: crate::normalize_base_url(soulbeet_base_url),
             soulbeet_auth,
@@ -321,6 +323,15 @@ impl SyncEngine {
     /// Preserves existing cached `navidrome` credentials if bootstrap transiently omits them
     /// (`navidrome: null`), clearing them only on explicit auth rejection (HTTP 401/403).
     pub async fn fetch_bootstrap(&self) -> CoreResult<Option<ClientBootstrapDto>> {
+        let one_star = self.one_star.ask();
+        let result = self.ask_for_bootstrap(one_star).await;
+        if result.is_err() {
+            self.one_star.unanswered(one_star);
+        }
+        result
+    }
+
+    async fn ask_for_bootstrap(&self, one_star: u64) -> CoreResult<Option<ClientBootstrapDto>> {
         let Some(base) = self.soulbeet_base_url.as_deref() else {
             return Ok(None);
         };
@@ -403,6 +414,8 @@ impl SyncEngine {
         if let Some(on_server) = &dto.account_key {
             crate::accounts::learn(&self.pool, on_server).await?;
         }
+        self.one_star
+            .answered(one_star, &dto.user_id, dto.auto_delete_enabled);
         drop(current);
         set_cursor(
             &self.pool,

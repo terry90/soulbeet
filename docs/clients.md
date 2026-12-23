@@ -47,7 +47,7 @@ Navidrome and other Subsonic apps call the same list **Starred**: a song you sta
 
 Open **Library > Favorites** to see your newest favorites first. **Play All** starts at the top and turns off shuffle. **Shuffle** picks a random starting song. Both use the full list of playable songs, even when only the first page is visible. Rating a song keeps it in place.
 
-If the list cannot be refreshed, your songs stay and the line above them offers **Retry**. In Offline Only you see and play the favorites that are saved on the device.
+If the list cannot be refreshed, your songs stay and the line above them offers **Retry**. In Offline only you see and play the favorites that are saved on the device.
 
 Desktop Home shows your ten latest favorites. Choose a song or a playback action there to load the full queue, or open Favorites to browse the rest.
 
@@ -218,9 +218,29 @@ While you control another device, on every client:
 - If a **Drop** cannot reach the device, nothing is dropped and a message says so.
 - What you decided there counts for the queue that waits here too: a dropped song has left it, and a kept one takes no second decision.
 
+### When the catalog does not answer
+
+Search asks Deezer, and MusicBrainz when Deezer has nothing or is down. One card says how that ended, on the web, in the desktop app and on Android: the catalog could not be reached, it took longer than 12 seconds, the server does not know this device any more, no server is connected, it has no matches, or you already own them all. Songs from your library stay above it and play as usual. When only one kind of result is missing, one line below the others says which one.
+
+- **Try again** sends the same words to the same catalog once. An answer that came late is kept, so this can be quick.
+- **Search MusicBrainz** appears only when the last search did not reach MusicBrainz.
+- **Choose a source** opens **Direct search** with your words. It looks for files by artist, album, track or filename without the catalog, in the services you tick, once you press **Search sources**. When some services do not answer, the files of the others stay, and **Try again** asks only the missing ones.
+
 ### 1-Tap Acquire & Play and quality upgrades
 
-From Studio Search, clicking play on a track you do not yet own runs the 1-tap Acquire & Play flow:
+**Search** shows your own music under **In your library** and everything you can download under **Catalog**. The button at the end of a row says what a press does:
+
+| Button | What it does |
+|---|---|
+| Play triangle | Plays a song from your library. |
+| Cloud with a triangle | Downloads the song and plays it once it is there. |
+| Arrow | Downloads the album without playing it. |
+
+Nothing else in Search downloads. A cover, a title or an artist only opens a page with more about it. The three dots offer **Download & play**, **Download only**, which never starts music, and **Choose a source**. While a song is on its way, the same button shows how far it is, and pressing it again does not download the song twice. If you play something else in the meantime, your music keeps playing and the new song just waits in your library.
+
+Downloads need a music folder. If you have none yet, **Open Settings** stands above the songs, and Search looks again when you come back. With **Offline only** on, Search shows only your library.
+
+The cloud runs the 1-tap Acquire & Play flow:
 
 1. Soulbeet checks your Navidrome library first. If the track is already owned, playback starts immediately with zero downloads.
 2. Otherwise Soulbeet searches enabled backends, prioritizing fast `Delivery::LossyOnly` sources when enabled and falling back to archival backends (such as Soulseek or Internet Archive).
@@ -261,7 +281,7 @@ On shared Navidrome servers, deleting or dropping a library track runs the Multi
 
 Sometimes the server gives no clear answer, for example when a proxy stops waiting during a long deletion. Soulbeet then checks the album several times for about a minute and says so in the dialog. It never sends the deletion a second time by itself. If the album is still there after that, a message says so, and you can delete it again.
 
-When you choose **Hide from my mixes**, the music stays in the library for everyone. Soulbeet removes the song from your favorites and sets your rating to one star. If you hide an album, this applies to every song on it.
+When you choose **Hide from my mixes**, the music stays in the library for everyone. Soulbeet removes the song from your favorites and sets your rating to one star. If you hide an album, this applies to every song on it. While [one-star deletion](discovery.md#one-star-deletion) is on, a rating sync can delete hidden songs like any other song you rated one star.
 
 ## Native Desktop App (Linux, macOS & Windows)
 
@@ -279,11 +299,11 @@ The desktop client (`desktop/`) is a native offline-first studio player built wi
 
 ### Browsing albums and listening offline
 
-In Search, click a library album title to see its tracks without changing the queue. The play button on the cover starts playback. Select the artist to explore more releases. Going back restores your search and lets an album download continue.
+In Search, click an album to see its tracks without changing the queue. Select the artist to explore more releases. **Back** restores your search, and a download goes on while you look around.
 
 Desktop and Android have **Offline only** at the top of **Library**. While it is on, the app plays only the music saved on this device and leaves the server alone. If another device is being controlled, or a song, album or share is still on its way from the server, the app says what happens to it and asks before it turns the mode on. A lost connection never turns the mode on or off.
 
-While the mode is on, **Offline only** and **Go online** stand beside each other: in the header on Android, above your account in the side bar on desktop, and in the top bar when the window is too narrow for the side bar. On a narrow phone an icon or one round button stands for them. **Go online** shows **Connecting...** until the server answers, and **Back online** once it has. Without an answer the mode is off all the same, and the usual message about the connection says the rest.
+While the mode is on, **Offline only** and **Go online** stand beside each other: in the header on Android, above your account in the side bar on desktop, and in the top bar when the window is too narrow for the side bar. On a narrow phone an icon or one round button stands for them. In Search on a narrow screen, **Go online** is behind the three dots at the top. **Go online** shows **Connecting...** until the server answers, and **Back online** once it has. Without an answer the mode is off all the same, and the usual message about the connection says the rest.
 
 If nothing is saved on the device, **Library** says so. If the download folder on Android was moved or access to it was taken away, **Library** asks you to choose it again.
 

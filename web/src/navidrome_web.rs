@@ -907,6 +907,31 @@ pub async fn fetch_starred_tracks(
     Ok(Vec::new())
 }
 
+/// Every album of the library with `text` in its name or its artist.
+#[cfg(feature = "web")]
+pub async fn find_albums(
+    info: &NavidromeSessionInfo,
+    text: &str,
+) -> Result<Vec<SubsonicAlbumSummary>, String> {
+    let asked = [
+        ("query", text),
+        ("songCount", "0"),
+        ("albumCount", "100"),
+        ("artistCount", "0"),
+    ];
+    let data: Search3Data = fetch_subsonic(info, "search3", &asked).await?;
+    let found = data.search_result3.into_iter().flat_map(|found| found.album);
+    Ok(found.map(|album| album.into_summary(info)).collect())
+}
+
+#[cfg(not(feature = "web"))]
+pub async fn find_albums(
+    _info: &NavidromeSessionInfo,
+    _text: &str,
+) -> Result<Vec<SubsonicAlbumSummary>, String> {
+    Ok(Vec::new())
+}
+
 #[cfg(feature = "web")]
 pub async fn search_navidrome(
     info: &NavidromeSessionInfo,

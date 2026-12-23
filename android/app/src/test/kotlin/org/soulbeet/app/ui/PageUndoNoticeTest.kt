@@ -5,8 +5,10 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
@@ -31,6 +33,7 @@ import org.soulbeet.app.TriageCardItem
 import org.soulbeet.app.data.UndoMessage
 import org.soulbeet.app.data.UndoNotice
 import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.components.PageNotices
 import org.soulbeet.app.ui.components.PageUndoNotice
 import org.soulbeet.app.ui.screens.NewPicks
 import org.soulbeet.core.FfiDiscoveryTrack
@@ -179,5 +182,29 @@ class PageUndoNoticeTest {
         compose.waitForIdle()
         drop("z")
         assertEquals((460 - 140 - 16).toFloat(), undo().bottom.value, 1f)
+    }
+
+    /** What is said about a download comes and goes while something can still be undone. */
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
+    fun aMessageStandsAboveUndoAndNeverMovesIt() {
+        val message = mutableStateOf(true)
+        compose.setContent {
+            SoulbeetTheme {
+                PageNotices(notice.value, onUndo = {}, page = page, of = Unit) {
+                    if (message.value) Text("On its way", Modifier.height(40.dp))
+                }
+            }
+        }
+        val low = (844 - 140 - 16).toFloat()
+        fun words() = compose.onNodeWithText("On its way").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertEquals(low, words().bottom.value, 1f)
+        drop("z")
+        assertEquals(low, undo().bottom.value, 1f)
+        assertTrue("${words()} ${undo()}", words().bottom <= undo().top - 8.dp)
+        compose.runOnIdle { message.value = false }
+        assertEquals(low, undo().bottom.value, 1f)
+        compose.runOnIdle { message.value = true }
+        assertTrue("${words()} ${undo()}", words().bottom <= undo().top - 8.dp)
     }
 }
