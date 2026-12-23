@@ -670,7 +670,7 @@ mod tests {
         assert_eq!(*shown.sent.borrow(), [MiniPlayerAction::ShowDevices]);
         assert_eq!(*shown.drags.borrow(), 0);
 
-        let still = "beet-eq-bar [animation-play-state:paused]";
+        let still = "ms;animation-play-state:paused;";
         assert!(!page.contains(still));
         for status in [PlaybackStatus::Paused, PlaybackStatus::Loading] {
             let paused = html(&MiniPlayerSnapshot { status, ..shown.snap.clone() });
