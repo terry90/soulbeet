@@ -142,7 +142,7 @@ impl SentRecord {
     pub(super) fn tries_of(&self, files: &[Named]) -> Vec<(TryId, &Try)> {
         let is_it = |tried: &Try| {
             (files.iter()).any(|(key, identity)| {
-                tried.key == *key || tried.identity.is_surely(identity)
+                tried.key == *key || tried.identity.is_surely_anywhere(identity)
             })
         };
         (self.all().rev().filter(|(_, tried)| is_it(tried))).collect()

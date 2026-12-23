@@ -3,6 +3,7 @@
 use super::{facts, names};
 use crate::download::DownloadableItem;
 use crate::live::is_live_recording;
+use crate::recommendation::canonical_album_name;
 use crate::search_norm::{canonical_title_key, fold_search_text};
 use crate::transfers::strip_track_number;
 
@@ -27,6 +28,7 @@ pub(super) struct Identity {
     /// The concert of a live take, empty when only its title says that it is one. None for any
     /// other song.
     concert: Option<String>,
+    album: Option<String>,
     number: Option<u32>,
     seconds: Option<u32>,
     /// The folder of one source, and the name of the file in it without its ending.
@@ -42,6 +44,7 @@ impl Identity {
         let folders = || facts::folders(item).into_iter().flat_map(parts);
         Self {
             concert: concert(item, &artist, &title),
+            album: canonical_album_name(&item.album),
             folders: (folders().filter(|part| !is_year(part)))
                 .map(|part| credits(&part))
                 .filter(|names| !names.is_empty())
@@ -73,7 +76,8 @@ impl Identity {
         }
     }
 
-    /// Beyond doubt, so that having one of them is having both.
+    /// Beyond doubt for two files of one page, so that having one of them is having both. The
+    /// sources of an album name it in many ways, and not all of them know how long a song is.
     pub(super) fn is_surely(&self, other: &Self) -> bool {
         if let (Some((folder, name)), Some((other_folder, other_name))) =
             (&self.place, &other.place)
@@ -94,6 +98,17 @@ impl Identity {
             (_, _, Some(one), Some(two)) => one == two,
             _ => !self.artist.is_empty() && self.artist == other.artist,
         }
+    }
+
+    /// As `is_surely`, whatever page each file is on. Another album of the same artist can have an
+    /// Intro too, so nothing about the album or the length may speak against it or be unknown: a
+    /// box too many is better than a song that never comes.
+    pub(super) fn is_surely_anywhere(&self, other: &Self) -> bool {
+        let is_as_long = (self.seconds.zip(other.seconds))
+            .is_some_and(|(one, two)| one.abs_diff(two) <= SURE_SECONDS);
+        let is_of_another_album =
+            (self.album.as_ref().zip(other.album.as_ref())).is_some_and(|(one, two)| one != two);
+        is_as_long && !is_of_another_album && self.is_surely(other)
     }
 
     /// Close enough to be sent in place of the other.
@@ -491,9 +506,52 @@ mod tests {
                     let b = intro("b", pair.2, pair.3, seconds.1);
                     let said = [a.is_surely(&b), b.is_surely(&a)];
                     assert_eq!(said, [is_one; 2], "{pair:?} {seconds:?}");
+                    let said = [a.is_surely_anywhere(&b), b.is_surely_anywhere(&a)];
+                    let is_one = is_one && seconds.1.is_some();
+                    assert_eq!(said, [is_one; 2], "on two pages, {pair:?} {seconds:?}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn two_albums_of_one_artist_have_an_intro_each() {
+        let from = |source: &str, album: &str, seconds| {
+            Identity::of(&DownloadableItem {
+                title: "Intro".into(),
+                artist: BAND.into(),
+                album: album.into(),
+                duration: seconds,
+                ..song(source, &format!("{source}/01 - Intro.flac"))
+            })
+        };
+        let (long, near, far) = (Some(62), Some(65), Some(90));
+        for (one, two, is_one) in [
+            (("Codes", long), ("Codes", near), true),
+            (("Codes", long), ("codes (Deluxe Edition)", near), true),
+            (("Codes", long), ("", near), true),
+            (("Codes", long), ("Unknown Album", near), true),
+            (("", long), ("", near), true),
+            (("Codes", long), ("Dusk", near), false),
+            (("Codes", long), ("Dusk", long), false),
+            (("Codes, Pt. 1", long), ("Codes, Pt. 2", long), false),
+            (("Codes", long), ("Codes", far), false),
+            (("Codes", long), ("Codes", None), false),
+            (("Codes", None), ("Codes", None), false),
+            (("Codes", None), ("Dusk", None), false),
+        ] {
+            let (a, b) = (from("a", one.0, one.1), from("b", two.0, two.1));
+            let said = [a.is_surely_anywhere(&b), b.is_surely_anywhere(&a)];
+            assert_eq!(said, [is_one; 2], "{one:?} {two:?}");
+        }
+        let format = |name: &str| {
+            Identity::of(&DownloadableItem {
+                duration: None,
+                ..song("a", &format!("Codes/{name}"))
+            })
+        };
+        let (flac, mp3) = (format("01 - Intro.flac"), format("01 - Intro.mp3"));
+        assert!(flac.is_surely(&mp3) && !flac.is_surely_anywhere(&mp3));
     }
 
     #[test]

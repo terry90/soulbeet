@@ -171,3 +171,105 @@ fn an_older_try_that_comes_after_all_counts_too() {
     }
     assert_eq!(states(&pick.beside(page()), ITEM), [EMPTY; 3]);
 }
+
+/// The first song of an album, as a source names it.
+fn intro(owner: &str, album: &str, seconds: Option<u32>) -> DownloadableItem {
+    DownloadableItem {
+        title: "Intro".into(),
+        album: album.into(),
+        duration: seconds,
+        ..song(owner, &format!("{album}/01 - Intro.flac"))
+    }
+}
+
+fn album(items: Vec<DownloadableItem>) -> Page {
+    Page::with_found("album", vec![source(0.9, items)])
+}
+
+/// The states of all songs of a page, in the order of its cards.
+fn all_states(pick: &Page) -> Vec<SongState> {
+    let cards = pick.view(0).cards;
+    (cards.iter().flat_map(|card| &card.songs))
+        .map(|song| song.state)
+        .collect()
+}
+
+#[test]
+fn the_intro_of_the_next_album_is_another_song() {
+    for (first, second) in [
+        (Some(62), Some(65)),
+        (Some(62), None),
+        (None, Some(62)),
+        (None, None),
+    ] {
+        let mut codes = album(vec![intro("peer", "Codes", first), song("peer", "2")]);
+        codes.toggle_all("slskd::peer::Driftwood Codes");
+        let requests = codes.send_ticked(0, []);
+        let queued = lines(&requests[0], vec![EnqueueStatus::Enqueued; 2]);
+        codes.answered(&requests[0], Ok(queued), 0);
+        assert_eq!(all_states(&codes), [QUEUED; 2]);
+
+        let of_dusk = intro("peer", "Dusk", second);
+        let mut dusk = codes.beside(album(vec![of_dusk.clone(), song("peer", "7")]));
+        assert_eq!(all_states(&dusk), [EMPTY; 2], "{first:?} {second:?}");
+        dusk.toggle_all("slskd::peer::Driftwood Codes");
+        let requests = dusk.send_ticked(1_000, []);
+        assert!(requests[0].items.contains(&of_dusk), "{first:?} {second:?}");
+    }
+}
+
+#[test]
+fn a_song_another_page_sent_is_known_by_its_file_or_by_its_album_and_length() {
+    let sent = intro("peer", "Codes", Some(62));
+    let mut first = album(vec![sent.clone()]);
+    first.toggle_song(&song_key(&sent));
+    let requests = first.send_ticked(0, []);
+    first.answered(
+        &requests[0],
+        Ok(lines(&requests[0], vec![EnqueueStatus::Enqueued])),
+        0,
+    );
+    for (file, state) in [
+        (sent, QUEUED),
+        (intro("other", "Codes", Some(65)), QUEUED),
+        (intro("other", "Codes (Deluxe Edition)", Some(62)), QUEUED),
+        (intro("other", "", Some(62)), QUEUED),
+        (intro("other", "Codes", None), EMPTY),
+        (intro("other", "Codes", Some(70)), EMPTY),
+        (intro("other", "Dusk", Some(62)), EMPTY),
+    ] {
+        let later = first.beside(album(vec![file.clone()]));
+        assert_eq!(all_states(&later), [state], "{file:?}");
+    }
+}
+
+#[test]
+fn on_one_page_a_song_without_a_length_is_the_same_from_every_source() {
+    let files = [
+        intro("peer", "Codes", None),
+        intro("other", "Codes [FLAC]", None),
+    ];
+    let sources = |files: &[DownloadableItem]| {
+        (files.iter())
+            .map(|file| source(0.9, vec![file.clone()]))
+            .collect()
+    };
+    let mut pick = Page::with_found("album", sources(&files));
+    pick.toggle_song(&song_key(&files[0]));
+    let requests = pick.send_ticked(0, []);
+    pick.answered(&requests[0], Ok(lines(&requests[0], vec![not_shared()])), 0);
+    let refused = all_states(&pick);
+    assert_eq!(refused[1], EMPTY);
+
+    // Another page gets the very file that was refused here.
+    let mut direct = pick.beside(album(files[..1].to_vec()));
+    direct.toggle_song(&song_key(&files[0]));
+    let requests = direct.send_ticked(1_000, []);
+    direct.answered(
+        &requests[0],
+        Ok(lines(&requests[0], vec![EnqueueStatus::Enqueued])),
+        1_100,
+    );
+    assert_eq!(all_states(&pick), [QUEUED; 2]);
+    assert!(pick.retry(2_000, []).is_empty() && !pick.choose_other_source());
+}
