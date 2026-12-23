@@ -30,6 +30,7 @@ const SONG: &str = "song-1";
 const OWN: &str = "own-1";
 const TITLE: &str = "Paper Lanterns";
 const NOT_KEPT: &str = "Couldn’t keep “Paper Lanterns”: Something went wrong. Try again.";
+const OWN_SONG: &str = r#"{"subsonic-response":{"status":"ok","song":{"id":"own-1","title":"Own Song"}}}"#;
 const EMPTY_LIBRARY: &str = r#"{"subsonic-response":{"status":"ok","artists":{},"albumList2":{},"playlists":{},"starred2":{},"genres":{},"searchResult3":{}}}"#;
 
 /// What Soulbeet itself says when it will not do something.
@@ -40,7 +41,7 @@ const NAVIDROME_SILENT: u16 = 1409;
 const SILENT_ERROR: &str = r#"{"message":"No","code":409,"data":{"ServerError":{"message":"No","code":409,"details":{"code":"navidrome_unreachable","stage":"library_check","message":"No","retry":"same_source_later"}}}}"#;
 
 /// Answers every decision with the next status, and with 200 when none is left. 404 and 409 are
-/// its own answers. Its music server has no songs.
+/// its own answers. Its music server lists no songs and knows the own one, without a rating.
 #[derive(Clone)]
 struct Server {
     answers: Arc<Mutex<VecDeque<u16>>>,
@@ -75,6 +76,8 @@ impl Server {
                             404 | 409 => (status, OWN_ERROR),
                             _ => (status, "{}"),
                         }
+                    } else if request.starts_with("GET /rest/getSong") && request.contains(OWN) {
+                        (200, OWN_SONG)
                     } else if request.starts_with("GET /rest/") {
                         (200, EMPTY_LIBRARY)
                     } else {

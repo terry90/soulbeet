@@ -1772,7 +1772,7 @@ async fn in_offline_only_search_finds_what_is_here_and_nothing_goes_to_the_inter
             press(consume_context());
         });
         app.rest().await;
-        assert!(app.html().contains(&refused), "{name}: {}", app.html());
+        assert!(app.html().contains(refused), "{name}: {}", app.html());
         assert_eq!(app.server.library().asked, before, "{name}");
         let on_its_way = app.dom.in_scope(ScopeId::APP, || !app.studio.acquiring_tracks.peek().is_empty());
         assert!(!on_its_way, "{name}: nothing is on its way");
