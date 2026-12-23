@@ -779,6 +779,7 @@
   "settings.readiness.action.open_connections": "Открыть Подключения",
   "settings.notifications.status_pending": "Ожидание вашего ответа в браузере…",
   "settings.notifications.status_failed": "Не удалось проверить уведомления в этом браузере.",
+  "settings.notifications.turn_on_failed": "Не удалось включить уведомления в этом браузере.",
   "settings.notifications.save_failed": "Не удалось сохранить ваш выбор в этом браузере.",
   "settings.tab.advanced": "Дополнительно",
   "settings.history.title": "История прослушиваний",

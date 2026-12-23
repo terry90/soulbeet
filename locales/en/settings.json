@@ -757,6 +757,7 @@
   "settings.readiness.action.open_connections": "Open Connections",
   "settings.notifications.status_pending": "Waiting for your answer in the browser…",
   "settings.notifications.status_failed": "Couldn’t check alerts in this browser.",
+  "settings.notifications.turn_on_failed": "Couldn’t turn on alerts in this browser.",
   "settings.notifications.save_failed": "Couldn’t save your choice in this browser.",
   "settings.tab.advanced": "Advanced",
   "settings.history.title": "Listening history",

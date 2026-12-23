@@ -978,6 +978,12 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
   }
+  .line-clamp-3 {
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+  }
   .\!hidden {
     display: none !important;
   }
@@ -5331,6 +5337,10 @@
     content: var(--tw-content);
     top: 100%;
   }
+  .before\:right-0::before {
+    content: var(--tw-content);
+    right: 0px;
+  }
   .before\:-z-10::before {
     content: var(--tw-content);
     z-index: calc(10 * -1);
@@ -5338,6 +5348,10 @@
   .before\:h-\[8px\]::before {
     content: var(--tw-content);
     height: 8px;
+  }
+  .before\:w-\[44px\]::before {
+    content: var(--tw-content);
+    width: 44px;
   }
   .before\:rounded-\[4px\]::before {
     content: var(--tw-content);

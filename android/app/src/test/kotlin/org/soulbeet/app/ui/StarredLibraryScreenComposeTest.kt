@@ -17,6 +17,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
@@ -234,7 +235,8 @@ class StarredLibraryScreenComposeTest {
             }
         }
 
-        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Zufall"))
+        // The row of categories scrolls as well.
+        compose.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText("Zufall"))
         compose.onNodeWithText("Alle abspielen").assertIsDisplayed()
         compose.onNodeWithText("Zufall").assertIsDisplayed()
         captureIfRequested(rootView, "android-library-starred-de-large")

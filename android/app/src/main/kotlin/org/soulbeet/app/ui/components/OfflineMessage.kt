@@ -41,11 +41,17 @@ internal fun OfflineMessage(line: String, offline: OfflineShown, onGoOnline: () 
         title = stringResource(R.string.modal_offline_only),
         modifier = modifier,
         line = line,
-        action = stringResource(MediaR.string.player_go_online),
+        action = goOnlineWords(offline),
         onAction = onGoOnline,
         busy = offline == OfflineShown.GOING_ONLINE,
     )
 }
+
+/** What the button says that ends the mode. */
+@Composable
+internal fun goOnlineWords(offline: OfflineShown): String = stringResource(
+    if (offline == OfflineShown.GOING_ONLINE) R.string.settings_navidrome_creds_connecting else MediaR.string.player_go_online,
+)
 
 /** Says the same above a list that can still be used. */
 @Composable

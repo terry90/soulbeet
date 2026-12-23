@@ -13,10 +13,8 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -442,9 +440,6 @@ class TransfersSheetTest {
     private fun bounds(text: String) =
         compose.onNodeWithText(text, useUnmergedTree = true).performScrollTo().getUnclippedBoundsInRoot()
 
-    private fun layoutOf(shown: SemanticsNode): TextLayoutResult = mutableListOf<TextLayoutResult>()
-        .also { shown.config[SemanticsActions.GetTextLayoutResult].action?.invoke(it) }.single()
-
     private fun tops(vararg texts: String) =
         texts.map { compose.onNodeWithText(it).fetchSemanticsNode().positionInRoot.y }
 
@@ -643,17 +638,6 @@ class TransfersSheetTest {
         assertEquals(ofRow, tone())
     }
 
-    private val hasWords = SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult)
-
-    /** The words on the sheet that break inside one. */
-    private fun brokenWords(): List<String> =
-        compose.onAllNodes(hasWords, useUnmergedTree = true).fetchSemanticsNodes().map(::layoutOf).flatMap { layout ->
-            val text = layout.layoutInput.text.text
-            (0 until layout.lineCount - 1).map { layout.getLineEnd(it) }
-                .filter { !text[it - 1].isWhitespace() && text[it - 1] != '-' }
-                .map { text.substring(0, it) + "/" + text.substring(it) }
-        }
-
     /** Large letters bring words under the title, and there under its icon, before they break inside one. */
     private fun assertNoWordIsBroken(language: String) {
         fun step(state: FfiTransferState, note: FfiTransferNote) =
@@ -684,7 +668,7 @@ class TransfersSheetTest {
             RuntimeEnvironment.setFontScale(scale)
             turnTo("+$language-w320dp-h640dp-port-xhdpi")
             compose.onNodeWithText("Kiln Weather").assertExists()
-            brokenWords().map { "$scale $it" }
+            compose.brokenWords().map { "$scale $it" }
         }
         assertEquals(emptyList<String>(), broken)
     }

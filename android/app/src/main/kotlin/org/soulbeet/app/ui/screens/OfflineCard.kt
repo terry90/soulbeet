@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -31,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -38,7 +40,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
@@ -51,6 +56,7 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ListMessage
 import org.soulbeet.app.ui.components.PressPlace
 import org.soulbeet.media.R as MediaR
+import kotlin.math.ceil
 
 /** The switch for Offline only, and how much room the saved music takes. */
 @Composable
@@ -82,15 +88,16 @@ internal fun OfflineSwitch(on: Boolean, change: OfflineChange?, onSet: (Boolean)
     // Retry comes up where the switch was.
     val place = remember { PressPlace() }
     val set = { wanted: Boolean -> if (place.press() && change?.saving != true) onSet(wanted) }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    val title = stringResource(R.string.modal_offline_only)
+    val hint = stringResource(R.string.modal_offline_hint_phone)
+    val notSaved = stringResource(R.string.modal_offline_not_saved)
+    val retry = stringResource(R.string.modal_retry)
+    val retryStyle = type.bodySm.copy(fontWeight = FontWeight.SemiBold)
+    val says = @Composable { modifier: Modifier ->
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .weight(1f)
+            horizontalArrangement = Arrangement.spacedBy(Gap),
+            modifier = modifier
                 .heightIn(min = 48.dp)
                 .then(
                     if (failed) Modifier else Modifier.toggleable(shown, role = Role.Switch, onValueChange = set),
@@ -100,19 +107,19 @@ internal fun OfflineSwitch(on: Boolean, change: OfflineChange?, onSet: (Boolean)
                 imageVector = Icons.Outlined.CloudOff,
                 contentDescription = null,
                 tint = if (on) colors.gold else colors.textMuted,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(IconSize),
             )
             Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.modal_offline_only), style = type.body, color = colors.textPrimary)
+                Text(title, style = type.body, color = colors.textPrimary)
                 Box {
                     Text(
-                        text = stringResource(R.string.modal_offline_hint_phone),
+                        text = hint,
                         style = type.bodySm,
                         color = colors.textSecondary,
                         modifier = Modifier.shownWhen(!failed),
                     )
                     Text(
-                        text = stringResource(R.string.modal_offline_not_saved),
+                        text = notSaved,
                         style = type.bodySm,
                         color = colors.gold,
                         modifier = Modifier
@@ -122,6 +129,8 @@ internal fun OfflineSwitch(on: Boolean, change: OfflineChange?, onSet: (Boolean)
                 }
             }
         }
+    }
+    val switch = @Composable {
         Box(contentAlignment = Alignment.CenterEnd) {
             Switch(
                 checked = shown,
@@ -149,13 +158,39 @@ internal fun OfflineSwitch(on: Boolean, change: OfflineChange?, onSet: (Boolean)
                     .heightIn(min = 48.dp),
             ) {
                 Text(
-                    text = stringResource(R.string.modal_retry),
-                    style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
+                    text = retry,
+                    style = retryStyle,
                     color = colors.gold,
                 )
             }
         }
     }
+    BoxWithConstraints {
+        val words = maxOf(widestWord(title, type.body), widestWord(hint, type.bodySm), widestWord(notSaved, type.bodySm))
+        val besideThem = maxOf(SwitchWidth, widestWord(retry.replace(' ', '\u00A0'), retryStyle))
+        if (IconSize + Gap + words + Gap + besideThem <= maxWidth) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Gap)) {
+                says(Modifier.weight(1f))
+                switch()
+            }
+        } else {
+            // Large type: beside the switch the words would break inside.
+            Column(horizontalAlignment = Alignment.End, modifier = Modifier.fillMaxWidth()) {
+                says(Modifier.fillMaxWidth())
+                switch()
+            }
+        }
+    }
+}
+
+private val IconSize = 24.dp
+private val Gap = 12.dp
+private val SwitchWidth = 52.dp
+
+@Composable
+private fun widestWord(text: String, style: TextStyle): Dp {
+    val measured = rememberTextMeasurer().measure(text, style)
+    return with(LocalDensity.current) { ceil(measured.multiParagraph.intrinsics.minIntrinsicWidth).toDp() }
 }
 
 /** Takes its room also while it is not shown. */

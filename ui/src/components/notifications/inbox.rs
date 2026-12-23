@@ -232,11 +232,14 @@ impl ShareInbox {
         self.hide_card();
         let bell = self.bell.peek().clone().filter(|_| *self.is_open.peek());
         self.close();
+        let Some(bell) = bell else {
+            // The page of a link goes away at once, and a task of its own would go with it.
+            self.songs.set(Some(request));
+            return;
+        };
         spawn(async move {
             // The window gives the focus back to where it was, and the row is hidden by then.
-            if let Some(bell) = bell {
-                let _ = bell.set_focus(true).await;
-            }
+            let _ = bell.set_focus(true).await;
             self.songs.set(Some(request));
         });
     }

@@ -109,10 +109,7 @@ class AlbumMenuViewModelTest {
                 apiClient = SoulbeetApiClient(httpClient = server()),
             ),
         )
-        vm.uiState.first { !it.isBooting }
-        // The saved settings arrive on their own and would sign the test out again.
-        ApplicationProvider.getApplicationContext<SoulbeetApplication>().preferencesStore.setOledMode(true)
-        vm.uiState.first { it.config.oledMode }
+        models.started(vm)
         vm.updateUiStateForTest {
             it.copy(
                 config = PersistedAppConfig(

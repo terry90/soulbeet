@@ -4,7 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -264,7 +264,7 @@ class OfflineModeTest {
         vm.coreClientProvider = { core }
         vm.ioDispatcher = dispatcher
         vm.setOfflineOnlyPrefAction = {}
-        vm.uiState.first { !it.isBooting }
+        models.started(vm)
         runCurrent()
         vm.setOfflineOnly(true).join()
         assertTrue(vm.uiState.value.config.offlineOnly)
@@ -293,8 +293,15 @@ class OfflineModeTest {
     fun aSilentServerIsNotCalledOnline() = runTest(dispatcher) {
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         val vm = offlineApp(core)
-        core.fetchBootstrapHandler = { CompletableDeferred<FfiClientBootstrap?>().await() }
+        val asked = CompletableDeferred<Unit>()
+        core.fetchBootstrapHandler = {
+            asked.complete(Unit)
+            awaitCancellation()
+        }
         vm.setOfflineOnly(false)
+        // What is stored is read first, and not in the time of the test.
+        asked.await()
+        assertTrue(vm.uiState.value.offlineChange?.goingOnline == true)
         advanceTimeBy(10_500L)
         runCurrent()
         assertNotNull(vm.uiState.value.notice)

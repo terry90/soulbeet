@@ -5592,42 +5592,24 @@ impl DesktopStudio {
                                 server_epoch,
                                 revisions,
                             }) => {
-                                match last_server_epoch.as_deref() {
-                                    None => {
-                                        last_server_epoch = Some(server_epoch);
-                                        applied_revisions = revisions;
-                                    }
-                                    Some(prev) if prev != server_epoch => {
-                                        last_server_epoch = Some(server_epoch);
-                                        applied_revisions = revisions;
-                                        studio.inbox.reload();
-                                        trigger_silent_domain_sync(
-                                            &domain_sync_gen,
-                                            &core,
-                                            &gen_arc,
-                                            my_gen,
-                                            studio,
-                                            player,
-                                        );
-                                    }
-                                    Some(_) => {
-                                        let mut missed = applied_revisions.advanced_domains(&revisions);
-                                        if missed.contains(&StateDomain::Notifications) {
-                                            studio.inbox.reload();
-                                            missed.retain(|d| *d != StateDomain::Notifications);
-                                        }
-                                        applied_revisions.merge_max(revisions);
-                                        if !missed.is_empty() {
-                                            trigger_silent_domain_sync(
-                                                &domain_sync_gen,
-                                                &core,
-                                                &gen_arc,
-                                                my_gen,
-                                                studio,
-                                                player,
-                                            );
-                                        }
-                                    }
+                                let missed = silent_sync::missed(
+                                    &mut last_server_epoch,
+                                    &mut applied_revisions,
+                                    server_epoch,
+                                    revisions,
+                                );
+                                if missed.messages {
+                                    studio.inbox.reload();
+                                }
+                                if missed.library {
+                                    trigger_silent_domain_sync(
+                                        &domain_sync_gen,
+                                        &core,
+                                        &gen_arc,
+                                        my_gen,
+                                        studio,
+                                        player,
+                                    );
                                 }
                             }
                             Ok(TransferEvent::DomainChanged {

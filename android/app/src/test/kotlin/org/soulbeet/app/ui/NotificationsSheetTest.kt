@@ -97,7 +97,7 @@ class NotificationsSheetTest {
     @get:Rule val compose = createComposeRule()
 
     private var inbox by mutableStateOf(Inbox())
-    private var offlineOnly by mutableStateOf(false)
+    private var offline by mutableStateOf(OfflineShown.ONLINE)
     private val asked = mutableListOf<String>()
 
     private fun ago(minutes: Long) = Instant.now().minus(Duration.ofMinutes(minutes)).toString()
@@ -131,7 +131,7 @@ class NotificationsSheetTest {
         compose.setContent {
             SoulbeetTheme {
                 NotificationsSheet(
-                    inbox = inbox, offlineOnly = offlineOnly, artAuthority = "test.art", notice = null, onDismissNotice = {},
+                    inbox = inbox, offline = offline, artAuthority = "test.art", notice = null, onDismissNotice = {},
                     actions = NotificationActions(
                         close = { asked += "close" }, markAllRead = { asked += "all" }, retry = { asked += "retry" },
                         open = { asked += "open ${it.id}" }, dismiss = { asked += "dismiss $it" },
@@ -277,6 +277,102 @@ class NotificationsSheetTest {
         compose.onNode(hasContentDescription("All notifications marked as read.")).assertExists()
     }
 
+    /** The way back stands in place of what cannot work without the server, and no row moves. */
+    private fun offlineOnlyHasTheWayBack(name: String) {
+        inbox = listed(messages)
+        show()
+        val markAll = hasContentDescription(text(R.string.notifications_mark_all_read))
+        val retry = hasContentDescription(text(R.string.android_common_retry))
+        val word = text(org.soulbeet.media.R.string.player_go_online)
+        val goOnline = hasClickAction() and (hasText(word) or hasContentDescription(word, substring = true))
+        fun places() = listOf(
+            bounds(isHeading()),
+            bounds(hasContentDescription(text(R.string.android_common_close))),
+            bounds(hasText("Greenhouse Radio"), unmerged = true),
+        )
+        val before = places()
+        fun change(next: OfflineShown) {
+            offline = next
+            put(inbox)
+        }
+
+        change(OfflineShown.ON)
+        compose.saveScreen("$name-offline")
+        assertEquals(name, before, places())
+        compose.onNode(markAll).assertDoesNotExist()
+        val pair = bounds(goOnline)
+        assertTrue("$name: $pair", pair.left >= before[0].right + 12.dp && pair.right <= before[1].left + 0.6.dp)
+        assertTrue("$name: $pair", pair.width >= 48.dp && pair.height >= 48.dp)
+        compose.onNode(goOnline).performClick()
+        assertEquals(listOf("online"), asked)
+
+        put(listed(messages).look().let { (asking, look) -> asking.notListed(look) })
+        compose.onNode(retry).assertDoesNotExist()
+
+        change(OfflineShown.GOING_ONLINE)
+        compose.saveScreen("$name-connecting")
+        assertEquals(name, before, places())
+        inbox = listed(messages)
+        change(OfflineShown.ONLINE)
+        assertEquals(name, before, places())
+        compose.onNode(markAll).performClick()
+        assertEquals(listOf("online", "all"), asked)
+    }
+
+    @Test fun offlineOnlyHasTheWayBackInEnglish() = offlineOnlyHasTheWayBack("en-390")
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun offlineOnlyHasTheWayBackInGermanOnASmallPhone() = offlineOnlyHasTheWayBack("de-320")
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-xhdpi")
+    fun offlineOnlyHasTheWayBackInRussian() = offlineOnlyHasTheWayBack("ru-390")
+
+    @Test
+    fun offlineOnlyHoldsDismissBackAndSaysWhy() {
+        inbox = listed(messages)
+        offline = OfflineShown.ON
+        show()
+        compose.onNodeWithContentDescription("More options for Night Garden").performClick()
+        compose.onNodeWithText("Offline only is on.").assertIsDisplayed()
+        compose.saveScreen("more-offline")
+        compose.onNodeWithText("Dismiss").performClick()
+        assertEquals(emptyList<String>(), asked)
+    }
+
+    private val longTitle = "The Long Way Home Through the Orchard, Past the Mill and Over the Frozen River, Pt. 2 (Live)"
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun aLongTitleStandsWholeInTheList() {
+        inbox = listed(listOf(sharedSong("2", longTitle), sharedSong("1", "Moth Lantern"), sharedSong("0", "Cold Frame")))
+        show()
+        compose.saveScreen("long-title")
+        val title = layoutOf(compose.onNodeWithText(longTitle, useUnmergedTree = true).fetchSemanticsNode())
+        assertTrue("${title.lineCount} rows", title.lineCount > 2 && !title.isCut())
+        val dots = listOf("Moth Lantern", "Cold Frame").map {
+            bounds(hasContentDescription(text(R.string.android_common_more_options_item_cd, it))).top
+        }
+        assertAt("height of the other rows", 86.dp, dots[1] - dots[0])
+    }
+
+    private fun TextLayoutResult.isCut() = hasVisualOverflow || (0 until lineCount).any { isLineEllipsized(it) }
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun theCardCutsOnlyALongTitleAndOnlyAfterThreeRows() {
+        val sender = "Maximiliana Featherstonehaugh-Cholmondeley of the Upper Orchard"
+        compose.setContent {
+            Page { LiveShareCard(LiveShares(sharedSong("9", "$longTitle $longTitle", sender = sender)), {}, {}) }
+        }
+        compose.saveScreen("card-long")
+        val sentence = layoutOf(compose.onNodeWithText(sender, substring = true, useUnmergedTree = true).fetchSemanticsNode())
+        assertTrue("The sentence is cut", !sentence.isCut())
+        val music = layoutOf(compose.onNodeWithText(longTitle, substring = true, useUnmergedTree = true).fetchSemanticsNode())
+        assertEquals(3 to true, music.lineCount to music.isCut())
+    }
+
     @Test
     fun moreHoldsDismissAndTheNextRowTakesTheFocus() {
         inbox = listed(messages)
@@ -332,12 +428,15 @@ class NotificationsSheetTest {
         assertEquals(title, bounds(isHeading()))
 
         inbox = Inbox()
-        offlineOnly = true
+        offline = OfflineShown.ON
         compose.waitForIdle()
         compose.saveScreen("offline")
         assertEquals(title, bounds(isHeading()))
         compose.onNodeWithText(text(org.soulbeet.media.R.string.player_go_online)).performClick()
         assertEquals(listOf("retry", "online"), asked)
+        offline = OfflineShown.GOING_ONLINE
+        compose.onNodeWithText("Connecting...").performClick()
+        assertEquals("one press is enough", listOf("retry", "online"), asked)
     }
 
     private val ages = mapOf(
@@ -432,7 +531,7 @@ class NotificationsSheetTest {
     }
 
     /** One message, several from one sender and several from more, at normal and twice the size. */
-    private fun theCardNeverCutsItsWords() {
+    private fun theCardNeverCutsOurWords() {
         val long = sharedSong("9", "Moth Lantern", sender = "Lena", artist = "Static Harbor")
         var live by mutableStateOf(LiveShares(long))
         var scale by mutableStateOf(1f)
@@ -455,14 +554,11 @@ class NotificationsSheetTest {
                     .filter { node -> node.config[SemanticsProperties.Text].none { it.text == text(R.string.notifications_view) } }
                 assertEquals("$case: the two lines", 2, lines.size)
                 for (line in lines) {
-                    val laid = mutableListOf<TextLayoutResult>()
-                    line.config[SemanticsActions.GetTextLayoutResult].action!!(laid)
-                    val result = laid.single()
+                    val result = layoutOf(line)
                     val words = result.layoutInput.text.text
-                    assertTrue(
-                        "$case: \"$words\" is cut",
-                        !result.hasVisualOverflow && (0 until result.lineCount).none { result.isLineEllipsized(it) },
-                    )
+                    // The title of the music ends after three rows, our own words never.
+                    val whole = if (words == "Moth Lantern · Static Harbor") result.lineCount == 3 || !result.isCut() else !result.isCut()
+                    assertTrue("$case: \"$words\" is cut", whole)
                 }
                 for (target in listOf(view, hide)) {
                     val box = bounds(target)
@@ -477,11 +573,11 @@ class NotificationsSheetTest {
 
     @Test
     @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
-    fun theCardKeepsItsWordsInGerman() = theCardNeverCutsItsWords()
+    fun theCardKeepsItsWordsInGerman() = theCardNeverCutsOurWords()
 
     @Test
     @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
-    fun theCardKeepsItsWordsInRussian() = theCardNeverCutsItsWords()
+    fun theCardKeepsItsWordsInRussian() = theCardNeverCutsOurWords()
 
     private fun alertSwitch(name: String) {
         var enabled by mutableStateOf(true)

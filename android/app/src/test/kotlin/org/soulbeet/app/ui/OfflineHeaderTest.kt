@@ -7,15 +7,19 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -24,7 +28,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
@@ -44,9 +47,8 @@ import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.media.LocalizedContext
-import java.io.File
-import java.time.Duration
 import org.soulbeet.media.R as MediaR
+import java.time.Duration
 
 /** SOULBEET_SCREENSHOT_DIR saves the header in every language. */
 @RunWith(RobolectricTestRunner::class)
@@ -64,10 +66,12 @@ class OfflineHeaderTest {
     private var connect by mutableStateOf(true)
     private val pressed = mutableListOf<String>()
     private lateinit var words: (Int) -> String
+    private lateinit var input: InputModeManager
 
     private fun show() = compose.setContent {
         val context = LocalizedContext.wrap(LocalContext.current, language)
         words = context::getString
+        input = LocalInputModeManager.current
         CompositionLocalProvider(
             LocalContext provides context,
             LocalConfiguration provides context.resources.configuration,
@@ -108,7 +112,6 @@ class OfflineHeaderTest {
     @Test
     fun nothingMovesWhenTheModeGoesOnOrOff() {
         show()
-        val dir = System.getenv("SOULBEET_SCREENSHOT_DIR")
         for (tag in listOf("en", "de", "es", "fr", "ru")) {
             for (scale in listOf(1f, 2f)) {
                 for (wide in listOf(320, 360, 390, 412, 560)) {
@@ -124,37 +127,30 @@ class OfflineHeaderTest {
                         val title = compose.onNodeWithText(words(page.labelRes()))
                         val settings = compose.onNodeWithContentDescription(words(R.string.android_topbar_settings_cd))
                         val before = title.bounds() to settings.bounds()
-                        if (dir != null && scale == 1f && page == AppTab.LIBRARY) save(dir, "header-$tag-$wide-online")
+                        if (scale == 1f && page == AppTab.LIBRARY) compose.saveScreen("header-$tag-$wide-online")
 
                         shown = OfflineShown.ON
                         compose.waitForIdle()
                         assertEquals(at, before, title.bounds() to settings.bounds())
                         val pill = pill().bounds()
                         val end = title.bounds().right
-                        assertTrue("$at: $end and $pill", end + 8.dp <= pill.left)
+                        // The circle is drawn 32 wide in the middle of its target.
+                        val inside = if (pill.width == 48.dp) 8.dp else 0.dp
+                        assertTrue("$at: $end and $pill", end + 8.dp <= pill.left + inside)
                         assertEquals("$at: ends where the bell starts", (wide - 2 - 3 * 48).toFloat(), pill.right.value, 1f)
                         forms += "${pill.width}"
-                        if (dir != null && page == AppTab.LIBRARY) save(dir, "header-$tag-$wide-${scale.toInt()}x-on")
+                        if (page == AppTab.LIBRARY) compose.saveScreen("header-$tag-$wide-${scale.toInt()}x-on")
 
                         shown = OfflineShown.GOING_ONLINE
                         compose.waitForIdle()
                         assertEquals(at, before, title.bounds() to settings.bounds())
-                        if (dir != null && scale == 1f && page == AppTab.LIBRARY) save(dir, "header-$tag-$wide-going")
+                        if (scale == 1f && page == AppTab.LIBRARY) compose.saveScreen("header-$tag-$wide-going")
                     }
                     assertEquals("$tag $scale $wide: the same on every tab", 1, forms.size)
                     println("header $tag $scale $wide: $forms")
                 }
             }
         }
-    }
-
-    private fun save(dir: String, name: String) {
-        val image = compose.onNodeWithTag("header").captureToImage()
-        val pixels = IntArray(image.width * image.height).also { image.readPixels(it) }
-        val bitmap = android.graphics.Bitmap.createBitmap(
-            pixels, image.width, image.height, android.graphics.Bitmap.Config.ARGB_8888,
-        )
-        File(dir, "android-$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     @Test
@@ -183,9 +179,12 @@ class OfflineHeaderTest {
     }
 
     @Test
+    @OptIn(ExperimentalComposeUiApi::class)
     fun theTitleTakesTheFocusFromTheButtonThatGoes() {
         shown = OfflineShown.ON
         show()
+        // Buttons take focus only from a keyboard.
+        compose.runOnIdle { input.requestInputMode(InputMode.Keyboard) }
         compose.onNodeWithText("Go online").performSemanticsAction(SemanticsActions.RequestFocus)
         compose.onNodeWithText("Go online").assertIsFocused()
         shown = OfflineShown.GOING_ONLINE

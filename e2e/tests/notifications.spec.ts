@@ -1,9 +1,12 @@
 // The messages about shared music on a server that answers as told. Dots, count and rows say what the
 // server confirmed, the header says once what failed, and nothing moves for either.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Locator, Page, Route, WebSocketRoute } from '@playwright/test';
 import { expect, test } from '@playwright/test';
-import { freshSession } from '../helpers/app.js';
+import { freshSession, type TestUser } from '../helpers/app.js';
+import { e2eRoot } from '../helpers/env.js';
 
 type Message = { id: string; read_at?: string; [key: string]: unknown };
 type Answer = 'ok' | 'fail' | 'hold';
@@ -20,7 +23,8 @@ const album = (n: number, title: string, read = false): Message => ({
 
 const busy = { status: 503, json: { message: 'error running server function: database is locked', code: 503, details: null } };
 
-async function withInbox(page: Page, messages: Message[]) {
+/** Answers for the messages. The page is not open yet. */
+async function giveInbox(page: Page, messages: Message[]) {
   const server = { messages, read: 'ok' as Answer, dismiss: 'ok' as Answer, list: 'ok' as Answer, writes: [] as unknown[] };
   const sockets: WebSocketRoute[] = [];
   let rev = 100;
@@ -56,22 +60,47 @@ async function withInbox(page: Page, messages: Message[]) {
     rev += 1;
     for (const socket of sockets) socket.send(Buffer.from(JSON.stringify({ Notification: { notification, rev } })));
   };
-  await page.goto('/');
   const bell = page.getByRole('button', { name: /^(Notifications|Benachrichtigungen|Notificaciones|Уведомления)/ });
+  return { server, sockets, unread, arrive, bell, drawer: page.getByRole('dialog', { name: 'Notifications', exact: true }) };
+}
+
+async function withInbox(page: Page, messages: Message[]) {
+  const { server, sockets, unread, arrive, bell, drawer } = await giveInbox(page, messages);
+  await page.goto('/');
   await expect(bell).toHaveAccessibleName(unread() ? new RegExp(`\\b${unread()}\\b`) : /^\S+$/);
   await expect.poll(() => sockets.length).toBeGreaterThan(0);
-  return { server, arrive, bell, drawer: page.getByRole('dialog', { name: 'Notifications', exact: true }) };
+  return { server, arrive, bell, drawer };
+}
+
+/** The two songs of n-2, once `when` is over. */
+async function giveSongs(page: Page, when = Promise.resolve()) {
+  await page.route('**/api/shares/batch**', async (route) => {
+    await when;
+    await route.fulfill({ json: {
+      batch_id: 'b-2', sender_username: 'Mina', recipient_usernames: [], is_recipient: true, created_at: new Date().toISOString(),
+      is_album: true, album_name: 'Night Garden', album_id: null, cover_art_id: null, already_owned_count: 0, indexing_count: 0,
+      tracks: [1, 2].map((n) => ({
+        share_id: `t-${n}`, song_id: `s-${n}`, title: `Porch Light ${n}`, artist: 'Hollow Pines', album: 'Night Garden', duration_s: 200,
+        album_id: null, cover_art_id: null, status: 'ready',
+      })),
+    } });
+  });
 }
 
 const dots = (drawer: Locator) => drawer.getByTestId('unread-dot');
 const badge = (page: Page) => page.getByTestId('notifications-unread-badge');
 const box = async (target: Locator) => (await target.boundingBox())!;
+/** What the app says in a language. */
+const texts = (locale: string): Record<string, string> =>
+  Object.assign({}, ...['notifications', 'library'].map((file) =>
+    JSON.parse(readFileSync(join(e2eRoot, '..', 'locales', locale, `${file}.json`), 'utf8')) as object));
 /** The list slides in from the right. */
 const atRest = (drawer: Locator) =>
   drawer.evaluate((panel) => Promise.all(panel.getAnimations().map((slide) => slide.finished.catch(() => undefined))).then(() => undefined));
 
 test.use({ viewport: { width: 390, height: 844 } });
-test.beforeEach(async ({ context, page }) => { await freshSession(context, page, 'shared-with-me'); });
+let user: TestUser;
+test.beforeEach(async ({ context, page }) => { ({ user } = await freshSession(context, page, 'shared-with-me')); });
 
 test('a refused Mark all read keeps the dots and the count until the retry is confirmed', async ({ page }) => {
   const { server, bell, drawer } = await withInbox(page, [album(3, 'Night Garden'), album(2, 'Copper Season'), album(1, 'Tin Weather', true)]);
@@ -189,17 +218,7 @@ test('opening shared music marks it read once its songs are there, and a refusal
   const { server, bell, drawer } = await withInbox(page, [album(2, 'Night Garden'), album(1, 'Tin Weather')]);
   let showSongs = () => {};
   const songs = new Promise<void>((resolve) => { showSongs = resolve; });
-  await page.route('**/api/shares/batch**', async (route) => {
-    await songs;
-    await route.fulfill({ json: {
-      batch_id: 'b-2', sender_username: 'Mina', recipient_usernames: [], is_recipient: true, created_at: new Date().toISOString(),
-      is_album: true, album_name: 'Night Garden', album_id: null, cover_art_id: null, already_owned_count: 0, indexing_count: 0,
-      tracks: [1, 2].map((n) => ({
-        share_id: `t-${n}`, song_id: `s-${n}`, title: `Porch Light ${n}`, artist: 'Hollow Pines', album: 'Night Garden', duration_s: 200,
-        album_id: null, cover_art_id: null, status: 'ready',
-      })),
-    } });
-  });
+  await giveSongs(page, songs);
   server.read = 'fail';
   await bell.click();
   await drawer.getByRole('button', { name: /^Unread.*Night Garden/ }).click();
@@ -223,6 +242,55 @@ test('opening shared music marks it read once its songs are there, and a refusal
   await expect(badge(page)).toHaveText('1');
 });
 
+for (const signedIn of [true, false]) {
+  test(`a link to shared music shows its songs ${signedIn ? 'at once' : 'after the sign-in'}`, async ({ context, page }) => {
+    const { server } = await giveInbox(page, [album(2, 'Night Garden'), album(1, 'Tin Weather')]);
+    await giveSongs(page);
+    if (!signedIn) await context.clearCookies();
+    await page.goto('/shared/b-2?notif=n-2');
+    if (!signedIn) {
+      await page.getByPlaceholder('Enter username').fill(user.username);
+      await page.getByPlaceholder('Enter password').fill(user.password);
+      await page.keyboard.press('Enter');
+    }
+    const shared = page.getByRole('dialog').filter({ hasText: 'Mina' });
+    await expect(shared.getByText('Porch Light 2')).toBeVisible();
+    await expect(page).toHaveURL('/');
+    await expect(badge(page)).toHaveText('1');
+    expect(server.writes).toEqual([expect.objectContaining({ ids: ['n-2'], all: false })]);
+    await page.keyboard.press('Escape');
+    await expect(shared).toHaveCount(0);
+  });
+}
+
+test('only the title of the music is ever cut, on the card and after three rows', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const long = 'The Long Way Home Through the Orchard, Past the Mill and Over the Frozen River, Pt. 2 (Live)';
+  const { arrive, bell, drawer } = await withInbox(page, [album(1, 'Tin Weather')]);
+  const from = (message: Message, sender: string) => ({ ...message, payload: { ...(message.payload as object), sender_username: sender } });
+  arrive(from(album(2, long), 'Maximiliana Featherstonehaugh-Cholmondeley of the Upper Orchard'));
+  const lines = page.getByTestId('live-notification-toast').locator('p');
+  await expect(lines).toHaveCount(2);
+  const rows = (line: Locator) => line.evaluate((el) => {
+    const height = parseFloat(getComputedStyle(el).lineHeight);
+    return { shown: Math.round(el.clientHeight / height), said: Math.round(el.scrollHeight / height) };
+  });
+  const [sentence, music] = [await rows(lines.nth(0)), await rows(lines.nth(1))];
+  expect(sentence.said).toBeGreaterThan(2);
+  expect(sentence.shown).toBe(sentence.said);
+  expect(music.shown).toBe(3);
+  expect(music.said).toBeGreaterThan(3);
+
+  await bell.click();
+  await atRest(drawer);
+  const row = (title: string) => drawer.getByRole('listitem').filter({ hasText: title });
+  const title = row(long).getByText(long, { exact: true });
+  expect((await rows(title)).shown).toBeGreaterThan(2);
+  expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect((await box(row(long))).height).toBeGreaterThan(87);
+  expect((await box(row('Tin Weather'))).height).toBe(87);
+});
+
 test('a new message waits above a list that was scrolled', async ({ page }) => {
   const { arrive, bell, drawer } = await withInbox(page, Array.from({ length: 30 }, (_, nth) => album(30 - nth, `Album ${30 - nth}`)));
   await bell.click();
@@ -238,52 +306,65 @@ test('a new message waits above a list that was scrolled', async ({ page }) => {
   expect(await box(row)).toEqual(before);
 });
 
-for (const [locale, view] of [['de', 'Ansehen'], ['ru', 'Открыть'], ['es', 'Ver'], ['fr', 'Voir'], ['en', 'View']] as const) {
-  test(`the card for new messages is as high as its words in ${locale}`, async ({ context, page }) => {
-    await context.addCookies([{ name: 'soulbeet_locale', value: locale, url: page.url() }]);
-    await page.setViewportSize({ width: 320, height: 640 });
-    const { arrive } = await withInbox(page, []);
-    const card = page.getByTestId('live-notification-toast');
-    const uncut = () => card.locator('p').evaluateAll((lines) => lines.map((line) => line.scrollHeight <= line.clientHeight && line.scrollWidth <= line.clientWidth));
-    arrive(album(2, 'Moth Lantern'));
-    await expect(card).toContainText('Moth Lantern');
-    expect(await uncut()).toEqual([true, true]);
-    const open = card.getByRole('button', { name: view, exact: true });
-    expect(await box(open)).toMatchObject({ width: 44, height: 44 });
-    expect(await box(open.locator('span').first())).toMatchObject({ width: 32, height: 32 });
-    arrive(album(3, 'Salt Radio'));
-    await expect(card).toContainText('2');
-    expect(await uncut()).toEqual([true, true]);
-    const around = await box(card);
-    expect([around.x, around.width]).toEqual([16, 288]);
+for (const locale of ['de', 'ru', 'es', 'fr', 'en']) {
+  test.describe(`the card for new messages in ${locale}`, () => {
+    test.use({ locale, viewport: { width: 320, height: 640 } });
+
+    test('is as high as its words', async ({ page }) => {
+      const { arrive } = await withInbox(page, []);
+      const card = page.getByTestId('live-notification-toast');
+      const uncut = () => card.locator('p').evaluateAll((lines) => lines.map((line) => line.scrollHeight <= line.clientHeight && line.scrollWidth <= line.clientWidth));
+      arrive(album(2, 'Moth Lantern'));
+      await expect(card).toContainText('Moth Lantern');
+      expect(await uncut()).toEqual([true, true]);
+      const open = card.getByRole('button', { name: texts(locale)['notifications.view']!, exact: true });
+      expect(await box(open)).toMatchObject({ width: 44, height: 44 });
+      expect(await box(open.locator('span').first())).toMatchObject({ width: 32, height: 32 });
+      arrive(album(3, 'Salt Radio'));
+      await expect(card).toContainText(texts(locale)['notifications.toast.ready_to_preview']!);
+      expect(await uncut()).toEqual([true, true]);
+      const around = await box(card);
+      expect([around.x, around.width]).toEqual([16, 288]);
+    });
   });
 }
 
-for (const [locale, width] of [['de', 320], ['ru', 390], ['en', 320]] as const) {
-  test(`what failed has its room beside the title in ${locale} at ${width}`, async ({ context, page }) => {
-    await context.addCookies([{ name: 'soulbeet_locale', value: locale, url: page.url() }]);
-    await page.setViewportSize({ width, height: 640 });
-    const messages = [album(2, 'Night Garden'), album(1, 'Tin Weather')];
-    const server = { read: 0 };
-    await page.route(/\/api\/notifications(\?|$)/, (route) => route.fulfill({ json: { items: messages, unread_count: 2, newest_id: 'n-2' } }));
-    await page.route('**/api/notifications/read', (route) => { server.read += 1; return route.fulfill(busy); });
-    await page.goto('/');
-    await page.getByRole('button', { name: /^(Notifications|Benachrichtigungen|Уведомления)/ }).click();
-    const drawer = page.getByRole('dialog');
-    const header = drawer.locator('div', { has: page.getByRole('heading') }).first();
-    const [title, close] = [header.getByRole('heading'), header.getByRole('button').last()];
-    await expect(close).toBeFocused();
-    await atRest(drawer);
-    const before = [await box(title), await box(close)];
-    await header.getByRole('button').first().click();
-    await expect.poll(() => server.read).toBe(1);
-    const retry = header.getByRole('button').first();
-    await expect(retry).toHaveAccessibleName(/^(Retry|Erneut versuchen|Повторить)$/);
-    expect([await box(title), await box(close)]).toEqual(before);
-    const at = await box(retry);
-    expect(at.x).toBeGreaterThanOrEqual(before[0]!.x + before[0]!.width + 12);
-    expect(at.x + at.width).toBeLessThanOrEqual(before[1]!.x + 0.5);
-    expect((await box(header)).height).toBe(68);
-    expect(await header.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+for (const [locale, width, shows] of [['de', 320, 'a sign'], ['de', 390, 'a sign'], ['ru', 390, 'its words'], ['en', 320, 'its words']] as const) {
+  test.describe(`what failed in ${locale} at ${width}`, () => {
+    test.use({ locale, viewport: { width, height: 640 } });
+
+    test(`shows ${shows} and a round Retry beside the title`, async ({ page }) => {
+      const say = texts(locale);
+      const { server, bell } = await withInbox(page, [album(2, 'Night Garden'), album(1, 'Tin Weather')]);
+      server.read = 'fail';
+      await bell.click();
+      const drawer = page.getByRole('dialog', { name: say['notifications.title']!, exact: true });
+      const header = drawer.locator('div', { has: page.getByRole('heading') }).first();
+      const [title, close] = [header.getByRole('heading'), header.getByRole('button', { name: say['notifications.close_aria']!, exact: true })];
+      await expect(close).toBeFocused();
+      await atRest(drawer);
+      const before = [await box(title), await box(close)];
+      await header.getByRole('button', { name: say['notifications.mark_all_read']!, exact: true }).click();
+      const retry = header.getByRole('button', { name: say['modal.retry']!, exact: true });
+      await expect(retry).toBeVisible();
+      const failed = say['notifications.mark_all_failed']!;
+      const sign = header.getByRole('img', { name: failed, exact: true });
+      const words = header.locator('.text-beet-gold', { hasText: failed });
+      await expect(shows === 'a sign' ? sign : words).toBeVisible();
+      await expect(shows === 'a sign' ? words : sign).toHaveCount(0);
+
+      expect([await box(title), await box(close)]).toEqual(before);
+      const [at, said] = [await box(retry), await box(shows === 'a sign' ? sign : words)];
+      expect(said.x).toBeGreaterThanOrEqual(before[0]!.x + before[0]!.width + 12);
+      expect(at.x - said.x - said.width).toBeGreaterThanOrEqual(12);
+      expect(at.x + at.width).toBeLessThanOrEqual(before[1]!.x + 0.5);
+      expect((await box(header)).height).toBe(68);
+      expect(await header.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+
+      // The finger has 44 px, 12 more than the circle shows.
+      await page.waitForTimeout(600);
+      await page.mouse.click(at.x + at.width - 43, at.y + 1);
+      await expect.poll(() => server.writes.length).toBe(2);
+    });
   });
 }

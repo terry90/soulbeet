@@ -13,6 +13,8 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.core.view.children
@@ -27,6 +29,19 @@ internal fun ComposeTestRule.focusSheet() {
     runOnIdle { WindowInspector.getGlobalWindowViews().last().dispatchWindowFocusChanged(true) }
     waitForIdle()
 }
+
+internal fun layoutOf(shown: SemanticsNode): TextLayoutResult = mutableListOf<TextLayoutResult>()
+    .also { shown.config[SemanticsActions.GetTextLayoutResult].action?.invoke(it) }.single()
+
+/** The texts on the screen with a line that ends inside a word. */
+internal fun ComposeTestRule.brokenWords(): List<String> =
+    onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true)
+        .fetchSemanticsNodes().map(::layoutOf).flatMap { layout ->
+            val text = layout.layoutInput.text.text
+            (0 until layout.lineCount - 1).map { layout.getLineEnd(it) }
+                .filter { !text[it - 1].isWhitespace() && text[it - 1] != '-' }
+                .map { text.substring(0, it) + "/" + text.substring(it) }
+        }
 
 /** For a window with a text field, which never comes to rest under Robolectric. */
 internal fun ComposeTestRule.passFrames() = repeat(5) {

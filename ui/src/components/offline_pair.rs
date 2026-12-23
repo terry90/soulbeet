@@ -65,24 +65,40 @@ pub(crate) fn OfflineSlot(shown: OfflineShown, on_go_online: Option<EventHandler
                 "{t.player_go_online()}"
             }
             if shown != OfflineShown::Online {
-                div { class: "absolute inset-0 flex items-center", title: says(t, shown),
-                    // The words lie over the icon. Without room they fall to a second line, which
-                    // is cut off, and the icon is seen.
-                    div { class: "relative flex h-[44px] min-w-0 flex-1 flex-wrap justify-end overflow-hidden",
-                        IconCloudOff {
-                            size: 18,
-                            class: "absolute top-[13px] right-[6px] text-beet-gold",
-                        }
-                        span { class: "h-full w-0" }
-                        p {
-                            role: "status",
-                            class: "relative h-full bg-beet-canvas pr-[8px] leading-[44px] whitespace-nowrap {WORDS}",
-                            {says(t, shown)}
-                        }
-                    }
-                    GoOnline { going: shown == OfflineShown::GoingOnline, on_go_online }
+                OfflinePair { shown, on_go_online }
+            }
+        }
+    }
+}
+
+/// Fills a row of 44 px that is `relative`, and ends where it ends.
+#[component]
+pub(crate) fn OfflinePair(
+    shown: OfflineShown,
+    on_go_online: Option<EventHandler<()>>,
+    /// What the row stands on.
+    #[props(default = "bg-beet-canvas")]
+    ground: &'static str,
+    #[props(default = SECTION_TITLE)] then_focus: &'static str,
+) -> Element {
+    let t = use_i18n();
+    rsx! {
+        div { class: "absolute inset-0 flex items-center", title: says(t, shown),
+            // The words lie over the icon. Without room they fall to a second line, which
+            // is cut off, and the icon is seen.
+            div { class: "relative flex h-[44px] min-w-0 flex-1 flex-wrap justify-end overflow-hidden",
+                IconCloudOff {
+                    size: 18,
+                    class: "absolute top-[13px] right-[6px] text-beet-gold",
+                }
+                span { class: "h-full w-0" }
+                p {
+                    role: "status",
+                    class: "relative h-full {ground} pr-[8px] leading-[44px] whitespace-nowrap {WORDS}",
+                    {says(t, shown)}
                 }
             }
+            GoOnline { going: shown == OfflineShown::GoingOnline, on_go_online, then_focus }
         }
     }
 }
@@ -121,14 +137,20 @@ fn says(t: Translator, shown: OfflineShown) -> &'static str {
 
 /// Keeps its size and the focus while the app connects.
 #[component]
-fn GoOnline(going: bool, on_go_online: Option<EventHandler<()>>) -> Element {
+fn GoOnline(
+    going: bool,
+    on_go_online: Option<EventHandler<()>>,
+    /// The id of what takes the keyboard focus from it.
+    #[props(default = SECTION_TITLE)]
+    then_focus: &'static str,
+) -> Element {
     let t = use_i18n();
     let has_focus = use_hook(|| Rc::new(Cell::new(false)));
     use_drop({
         let has_focus = has_focus.clone();
         move || {
             if has_focus.get() {
-                document::eval(&focus_script(SECTION_TITLE));
+                document::eval(&focus_script(then_focus));
             }
         }
     });

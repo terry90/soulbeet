@@ -70,6 +70,8 @@ import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.PinDownloadPhase
 
+private const val OFFLINE = "Offline only is on."
+
 /** The buttons and menus of an album, a playlist and a mix. SOULBEET_SCREENSHOT_DIR saves them. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -257,21 +259,19 @@ class CollectionSheetsTest {
         state.value = AppUiState(config = PersistedAppConfig(offlineOnly = true))
         showContainer()
         open("Album actions", "album-menu-offline")
-        val why = "Offline Only mode is active."
         assertEquals(
-            listOf("Add to Queue", "Add to Playlist", "(Share Album, $why)", "(Editions, $why)", "(Delete Album, $why)"),
+            listOf("Add to Queue", "Add to Playlist", "(Share Album, $OFFLINE)", "(Editions, $OFFLINE)", "(Delete Album, $OFFLINE)"),
             entries(),
         )
     }
 
     @Test
     fun everyEntryOfAPlaylistOrMixThatIsOffSaysWhy() {
-        val why = "Offline Only mode is active."
         state.value = AppUiState(config = PersistedAppConfig(offlineOnly = true))
         detail.value = playlist
         showContainer()
         open("Playlist actions", "playlist-menu-offline")
-        assertEquals(listOf("(Rename / Edit, $why)", "(Duplicate, $why)", "(Delete Playlist, $why)"), entries())
+        assertEquals(listOf("(Rename / Edit, $OFFLINE)", "(Duplicate, $OFFLINE)", "(Delete Playlist, $OFFLINE)"), entries())
     }
 
     @Test
@@ -287,8 +287,7 @@ class CollectionSheetsTest {
         state.value = AppUiState(config = PersistedAppConfig(offlineOnly = true))
         showMix()
         open("Mix actions", "mix-menu-offline")
-        val why = "Offline Only mode is active."
-        assertEquals(listOf("(Refresh Mix, $why)", "(Save as Playlist, $why)"), entries())
+        assertEquals(listOf("(Refresh Mix, $OFFLINE)", "(Save as Playlist, $OFFLINE)"), entries())
     }
 
     @Test

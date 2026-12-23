@@ -67,7 +67,6 @@ data class VibeStudioUiState(
     val portrait: YourSoundPortraitUi? = null,
     val portraitLoading: Boolean = false,
     val portraitError: String? = null,
-    val portraitOffline: Boolean = false,
 ) {
     /** The named mood whose settings are exactly the ones on screen. */
     val selectedPreset: VibePresetUi?
@@ -164,8 +163,12 @@ class VibeStudioController(
     fun onConnectionChanged(config: PersistedAppConfig) {
         val before = connectedTo
         val online = useLibrary(config)
-        if (online && before != connectedTo && _state.value.discoverMode == DiscoverStudioMode.PLAY_A_MOOD) {
-            retryMood(config)
+        if (!online || before == connectedTo) return
+        when (_state.value.discoverMode) {
+            DiscoverStudioMode.FOR_YOU -> Unit
+            DiscoverStudioMode.PLAY_A_MOOD -> retryMood(config)
+            DiscoverStudioMode.LIVING_MIXES -> loadMixDefinitions(config, force = true)
+            DiscoverStudioMode.YOUR_SOUND -> loadYourSoundPortrait(config, force = true)
         }
     }
 
@@ -755,7 +758,6 @@ class VibeStudioController(
             _state.update {
                 it.copy(
                     portraitLoading = false,
-                    portraitOffline = true,
                     portraitError = null,
                 )
             }
@@ -766,7 +768,6 @@ class VibeStudioController(
             _state.update {
                 it.copy(
                     portraitLoading = true,
-                    portraitOffline = false,
                     portraitError = null,
                 )
             }
@@ -776,7 +777,6 @@ class VibeStudioController(
                         it.copy(
                             portrait = portrait,
                             portraitLoading = false,
-                            portraitOffline = false,
                             portraitError = null,
                         )
                     }
@@ -786,7 +786,6 @@ class VibeStudioController(
                     _state.update {
                         it.copy(
                             portraitLoading = false,
-                            portraitOffline = false,
                             portraitError = err.localizedMessage ?: "Could not load Your Sound portrait",
                         )
                     }

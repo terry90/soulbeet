@@ -17,13 +17,17 @@ use super::{
     ShareInbox, SharedSongs, SharedSongsAnswer, SharedSongsRequest, SharedSongsRequests,
     SharedTracks,
 };
-use crate::{settle_and_find, use_player, CoverArtMode, LocalPlayerProvider, PlayerContext};
+use crate::{
+    settle_and_find, use_player, CoverArtMode, LocalPlayerProvider, OfflineShown, PlayerContext,
+};
 
 type Answer<T> = Sender<Result<T, InboxFailure>>;
 
 thread_local! {
     static INBOX: Cell<Option<ShareInbox>> = const { Cell::new(None) };
     static PLAYER: Cell<Option<PlayerContext>> = const { Cell::new(None) };
+    static OFFLINE: Cell<Option<Signal<OfflineShown>>> = const { Cell::new(None) };
+    static WENT_ONLINE: Cell<u32> = const { Cell::new(0) };
     static SONGS: RefCell<VecDeque<Sender<ShareBatchDetailDto>>> = const { RefCell::new(VecDeque::new()) };
     static LISTS: RefCell<VecDeque<Answer<NotificationListPage>>> = const { RefCell::new(VecDeque::new()) };
     static WRITES: RefCell<VecDeque<(InboxAct, Answer<u64>)>> = const { RefCell::new(VecDeque::new()) };
@@ -128,10 +132,13 @@ fn Page() -> Element {
         Box::pin(std::future::ready(wanted.plain(CoverArtMode::Desktop))) as _
     });
     let songs = (inbox.songs)();
+    let offline = use_signal(OfflineShown::default);
+    OFFLINE.set(Some(offline));
+    let went_online = |()| WENT_ONLINE.set(WENT_ONLINE.get() + 1);
     rsx! {
         LocalPlayerProvider {
             Player {}
-            NotificationsDrawer { inbox }
+            NotificationsDrawer { inbox, offline: offline(), on_go_online: went_online }
             LiveShareCard { inbox }
             if let Some(request) = songs {
                 SharedSongs {
@@ -169,6 +176,7 @@ impl Shown {
         LISTS.take();
         WRITES.take();
         SONGS.take();
+        WENT_ONLINE.set(0);
         let mut dom = VirtualDom::new(Page);
         let built = dom.rebuild_to_vec().edits;
         let listen_for = |event: &str| -> Vec<ElementId> {
@@ -199,6 +207,16 @@ impl Shown {
         let mut shown = Self::loading();
         shown.list(Ok(page(titles)));
         shown
+    }
+
+    /// Offline only as the page shows it, and what can be pressed since.
+    pub fn offline(&mut self, shown: OfflineShown) -> Vec<ElementId> {
+        self.act(|_| OFFLINE.get().unwrap().set(shown))
+    }
+
+    /// How often the listener asked to go online.
+    pub fn went_online() -> u32 {
+        WENT_ONLINE.get()
     }
 
     pub fn act(&mut self, act: impl FnOnce(ShareInbox)) -> Vec<ElementId> {

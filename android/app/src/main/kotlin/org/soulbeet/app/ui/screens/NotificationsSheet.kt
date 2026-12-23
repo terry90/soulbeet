@@ -4,10 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -56,6 +58,7 @@ import org.soulbeet.app.InboxList
 import org.soulbeet.app.InboxRow
 import org.soulbeet.app.R
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -65,15 +68,17 @@ import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.ListHint
 import org.soulbeet.app.ui.components.ListMessage
 import org.soulbeet.app.ui.components.MenuEntry
+import org.soulbeet.app.ui.components.OfflinePairOr
 import org.soulbeet.app.ui.components.PressPlace
 import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.WholeLines
+import org.soulbeet.app.ui.components.goOnlineWords
+import org.soulbeet.app.ui.components.pairFormIn
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.shareAge
 import org.soulbeet.app.ui.shareWords
 import org.soulbeet.core.FfiUserNotification
-import org.soulbeet.media.R as MediaR
 
 internal class NotificationActions(
     val close: () -> Unit,
@@ -89,7 +94,7 @@ internal class NotificationActions(
 @Composable
 internal fun NotificationsSheet(
     inbox: Inbox,
-    offlineOnly: Boolean,
+    offline: OfflineShown,
     artAuthority: String,
     notice: UiNotice?,
     onDismissNotice: () -> Unit,
@@ -98,6 +103,10 @@ internal fun NotificationsSheet(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val closeFocus = remember { FocusRequester() }
+    var pairHasFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(offline) {
+        if (offline == OfflineShown.ONLINE && pairHasFocus) closeFocus.requestFocusIfPresent()
+    }
     val window = LocalConfiguration.current.run { screenWidthDp to screenHeightDp }
     // The sheet stands on its lower edge, so its header would move with every row that goes.
     var tallest by remember(window) { mutableIntStateOf(0) }
@@ -126,13 +135,28 @@ internal fun NotificationsSheet(
                     maxLines = 1,
                     modifier = Modifier.semantics { heading() },
                 )
-                InboxStatus(
-                    header = inbox.header,
-                    onMarkAllRead = actions.markAllRead,
-                    onRetry = actions.retry,
-                    thenFocus = closeFocus,
-                    modifier = Modifier.weight(1f).padding(start = 12.dp),
-                )
+                BoxWithConstraints(
+                    contentAlignment = Alignment.CenterEnd,
+                    modifier = Modifier.weight(1f).padding(start = 12.dp).height(48.dp),
+                ) {
+                    // Nothing in the header works without the server, so the way back takes its place.
+                    // A list that never came has it in its own words.
+                    val hasList = inbox.list == InboxList.ROWS || inbox.list == InboxList.EMPTY
+                    OfflinePairOr(
+                        shown = if (hasList) offline else OfflineShown.ONLINE,
+                        form = pairFormIn(maxWidth),
+                        onGoOnline = actions.goOnline,
+                        onFocus = { pairHasFocus = it },
+                    ) { press ->
+                        InboxStatus(
+                            header = inbox.header,
+                            onMarkAllRead = { press(actions.markAllRead) },
+                            onRetry = { press(actions.retry) },
+                            thenFocus = closeFocus,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
                 // The cross, not its target, ends where the dots of the rows do.
                 IconButton(
                     onClick = actions.close,
@@ -147,9 +171,9 @@ internal fun NotificationsSheet(
             }
             HorizontalDivider(color = colors.borderSubtle)
             if (inbox.list == InboxList.ROWS) {
-                Messages(inbox.shown, artAuthority, actions, whenEmpty = closeFocus)
+                Messages(inbox.shown, offline != OfflineShown.ONLINE, artAuthority, actions, whenEmpty = closeFocus)
             } else {
-                NoMessages(inbox.list, offlineOnly, actions)
+                NoMessages(inbox.list, offline, actions)
             }
         }
     }
@@ -157,11 +181,11 @@ internal fun NotificationsSheet(
 
 /** Why the list has nothing to show. */
 @Composable
-private fun NoMessages(list: InboxList, offlineOnly: Boolean, actions: NotificationActions) {
-    val offline = offlineOnly && list != InboxList.EMPTY
+private fun NoMessages(list: InboxList, shown: OfflineShown, actions: NotificationActions) {
+    val offline = shown != OfflineShown.ONLINE && list != InboxList.EMPTY
     val failed = !offline && list == InboxList.FAILED
-    val busy = !offline && list == InboxList.LOADING
-    val offlineTitle = stringResource(R.string.android_common_offline_only_mode)
+    val busy = if (offline) shown == OfflineShown.GOING_ONLINE else list == InboxList.LOADING
+    val offlineTitle = stringResource(R.string.modal_offline_only)
     val offlineHint = stringResource(R.string.android_share_connect_to_view)
     val emptyTitle = stringResource(R.string.notifications_empty_title)
     val emptyHint = stringResource(R.string.notifications_empty_subtitle)
@@ -188,7 +212,7 @@ private fun NoMessages(list: InboxList, offlineOnly: Boolean, actions: Notificat
             else -> emptyHint
         },
         action = when {
-            offline -> stringResource(MediaR.string.player_go_online)
+            offline -> goOnlineWords(shown)
             failed || (busy && hasFailed) -> stringResource(R.string.android_common_retry)
             else -> null
         },
@@ -206,6 +230,7 @@ private fun NoMessages(list: InboxList, offlineOnly: Boolean, actions: Notificat
 @Composable
 private fun Messages(
     rows: List<InboxRow>,
+    isOffline: Boolean,
     artAuthority: String,
     actions: NotificationActions,
     /** Takes the focus when no other message is left. */
@@ -236,6 +261,7 @@ private fun Messages(
             Message(
                 row = row,
                 isLast = index == rows.lastIndex,
+                isOffline = isOffline,
                 artAuthority = artAuthority,
                 opener = remember(id) { openers.getOrPut(id, ::FocusRequester) },
                 onOpen = { if (place.press()) actions.open(row.message) },
@@ -254,6 +280,7 @@ private fun Messages(
 private fun Message(
     row: InboxRow,
     isLast: Boolean,
+    isOffline: Boolean,
     artAuthority: String,
     opener: FocusRequester,
     onOpen: () -> Unit,
@@ -300,8 +327,6 @@ private fun Message(
                             text = words.title,
                             style = type.body.copy(fontWeight = FontWeight.SemiBold, lineHeightStyle = WholeLines),
                             color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Row {
@@ -331,7 +356,11 @@ private fun Message(
                 subtitle = words.sentence,
                 dotsToEnd = 16.dp,
             ) {
-                MenuEntry(Icons.Outlined.Close, stringResource(R.string.notifications_dismiss), onDismiss)
+                MenuEntry(
+                    Icons.Outlined.Close, stringResource(R.string.notifications_dismiss), onDismiss,
+                    hint = stringResource(R.string.discover_offline_only_active).takeIf { isOffline },
+                    enabled = !isOffline,
+                )
             }
         }
         if (row.unread) {

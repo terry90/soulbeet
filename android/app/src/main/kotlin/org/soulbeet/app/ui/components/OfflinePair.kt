@@ -152,13 +152,26 @@ private fun rememberHeaderRoom(width: Dp): HeaderRoom {
         val head = (if (hasLogo) logo else 0.dp) + titles.maxOf { wide(it, style) }
 
         val free = width - HeaderStart - head - 12.dp - HeaderTarget * 3 - HeaderEnd
-        val pill = wide(goOnline, pairStyle) + PillInside * 2
-        val pair = when {
-            words.maxOf { wide(it, pairStyle) } + WordsGap + pill <= free -> PairForm.WORDS
-            IconSize + IconGap + pill <= free -> PairForm.ICON
-            else -> PairForm.CIRCLE
-        }
-        HeaderRoom(hasLogo, style, pair)
+        HeaderRoom(hasLogo, style, pairForm(free, words, goOnline) { wide(it, pairStyle) })
+    }
+}
+
+private fun pairForm(free: Dp, words: List<String>, goOnline: String, wide: (String) -> Dp): PairForm {
+    val pill = wide(goOnline) + PillInside * 2
+    return when {
+        words.maxOf(wide) + WordsGap + pill <= free -> PairForm.WORDS
+        IconSize + IconGap + pill <= free -> PairForm.ICON
+        else -> PairForm.CIRCLE
+    }
+}
+
+@Composable
+internal fun pairFormIn(width: Dp): PairForm {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val style = pairStyle()
+    return pairForm(width, pairWords(), stringResource(MediaR.string.player_go_online)) {
+        with(density) { measurer.measure(it, style, softWrap = false, maxLines = 1).size.width.toDp() }
     }
 }
 

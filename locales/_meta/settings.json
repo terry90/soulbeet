@@ -477,6 +477,11 @@
     "max_chars": 96,
     "context": "Browser alerts for shared music"
   },
+  "settings.notifications.turn_on_failed": {
+    "slot": "setting_description",
+    "max_chars": 80,
+    "context": "Browser alerts for shared music, never longer than the text for a failed check"
+  },
   "settings.notifications.save_failed": {
     "slot": "setting_description",
     "max_chars": 64,
