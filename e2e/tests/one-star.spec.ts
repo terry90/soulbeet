@@ -2,6 +2,7 @@
 // seconds in which it can be taken back. The songs are answered here, so no file is ever at stake.
 
 import { type BrowserContext, expect, type Locator, type Page, type Route, test } from '@playwright/test';
+import { answerSilence } from '../helpers/discover.js';
 import {
   freshSession, loginViaUi, openLibraryTab, openSettings, untilDeletionCanBeTurnedOn, updateSettings,
 } from '../helpers/app.js';
@@ -54,6 +55,8 @@ async function open(context: BrowserContext, page: Page, deletes: boolean) {
   page.on('request', (request) => {
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/settings') saved.push(request.postDataJSON());
   });
+  // The player shows the stars of a song only once it can be heard.
+  await page.route('**/rest/stream*', answerSilence);
   await page.route('**/rest/getSong*', (route) => {
     const song = songs.find(({ id }) => id === new URL(route.request().url()).searchParams.get('id'))!;
     const userRating = rated.findLast(({ song_id }) => song_id === song.id)?.rating ?? song.rating;
@@ -70,7 +73,8 @@ async function open(context: BrowserContext, page: Page, deletes: boolean) {
 const switches = (page: Page) => page.getByRole('switch', { name: 'Delete library songs I rate one star' });
 const player = (page: Page) => page.getByLabel('Audio player');
 const notice = (page: Page) => page.locator('[data-undo]');
-const warning = (page: Page) => page.getByText(/^One star for/);
+// The place of the last notice stays for a moment, unseen and unheard, with its words.
+const warning = (page: Page) => page.getByRole('paragraph').filter({ hasText: /^One star for/ });
 const deletionIs = (page: Page, state: string | RegExp) =>
   page.getByRole('main').getByRole('status').filter({ hasText: state });
 /** The stars that the player shows for its song. */

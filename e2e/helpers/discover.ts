@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { type BrowserContext, expect, type Locator, type Page } from '@playwright/test';
+import { type BrowserContext, expect, type Locator, type Page, type Route } from '@playwright/test';
 import { freshSession } from './app.js';
 import { e2eRoot } from './env.js';
 
@@ -36,6 +36,23 @@ const silence = (() => {
   pcm.writeUInt32LE(pcm.length - 44, 40);
   return pcm;
 })();
+
+/** Answers a question for the sound of a song. */
+export function answerSilence(route: Route): Promise<void> {
+  const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '');
+  const start = Number(range?.[1] ?? 0);
+  const end = range?.[2] ? Math.min(Number(range[2]), silence.length - 1) : silence.length - 1;
+  return route.fulfill({
+    status: range ? 206 : 200,
+    contentType: 'audio/wav',
+    headers: {
+      'accept-ranges': 'bytes',
+      'access-control-allow-origin': '*',
+      ...(range ? { 'content-range': `bytes ${start}-${end}/${silence.length}` } : {}),
+    },
+    body: silence.subarray(start, end + 1),
+  });
+}
 
 export interface Server {
   /** What was asked, as "keep s0". */
@@ -80,20 +97,7 @@ export async function openDiscover(context: BrowserContext, page: Page, choices:
   await page.route('**/rest/**', (route) => {
     const url = new URL(route.request().url());
     const method = url.pathname.split('/').pop()!.replace('.view', '');
-    if (method === 'stream') {
-      const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '');
-      const start = Number(range?.[1] ?? 0);
-      const end = range?.[2] ? Math.min(Number(range[2]), silence.length - 1) : silence.length - 1;
-      return route.fulfill({
-        status: range ? 206 : 200,
-        contentType: 'audio/wav',
-        headers: {
-          'accept-ranges': 'bytes',
-          ...(range ? { 'content-range': `bytes ${start}-${end}/${silence.length}` } : {}),
-        },
-        body: silence.subarray(start, end + 1),
-      });
-    }
+    if (method === 'stream') return answerSilence(route);
     const answers: Record<string, Record<string, unknown>> = {
       getStarred2: { starred2: {} },
       getPlaylists: { playlists: {} },

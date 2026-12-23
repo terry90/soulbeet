@@ -5199,9 +5199,6 @@
   .not-empty\:mt-\[4px\]:not(:empty) {
     margin-top: 4px;
   }
-  .not-empty\:mt-\[8px\]:not(:empty) {
-    margin-top: 8px;
-  }
   :is(:where(.group):is([open], :popover-open, :open) .group-open\:rotate-180) {
     rotate: 180deg;
   }
@@ -6293,6 +6290,9 @@
     content: var(--tw-content);
     --tw-shadow: var(--beet-focus-ring);
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+  .has-\[\[data-undo\]\,\[data-undo-rest\]\]\:mt-\[8px\]:has(:is([data-undo], [data-undo-rest])) {
+    margin-top: 8px;
   }
   .aria-busy\:pointer-events-none[aria-busy="true"] {
     pointer-events: none;
