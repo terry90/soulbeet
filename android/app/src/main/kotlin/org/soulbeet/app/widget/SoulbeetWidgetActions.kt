@@ -169,6 +169,8 @@ class WidgetDropAction : ActionCallback {
         parameters: ActionParameters,
     ) {
         val songId = parameters[WidgetSong.TRACK_ID].orEmpty()
+        // The heart of the song before stood in the same place a moment ago.
+        if (!SoulbeetWidgetUpdater.takesDrop()) return
         decideFromWidget(
             context = context,
             glanceId = glanceId,

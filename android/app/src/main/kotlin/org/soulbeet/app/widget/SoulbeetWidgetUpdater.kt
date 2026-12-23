@@ -3,6 +3,7 @@ package org.soulbeet.app.widget
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -102,8 +103,23 @@ object SoulbeetWidgetUpdater {
 
     const val MAX_WIDGET_ART_EDGE_PX: Int = 256
 
+    /** So long after a widget began to offer Drop for a song, a press there was meant for what stood there. */
+    private const val DROP_WAITS_MS: Long = 1_000L
+
     @Volatile
     private var observerJob: Job? = null
+
+    @Volatile
+    private var dropDrawnAt: Long? = null
+
+    /** Whether a press on Drop in the widget counts now. */
+    fun takesDrop(now: Long = SystemClock.elapsedRealtime()): Boolean =
+        dropDrawnAt?.let { now - it >= DROP_WAITS_MS } ?: true
+
+    internal fun drawn(before: WidgetPlaybackSnapshot, now: WidgetPlaybackSnapshot) {
+        val offered = before.offersDrop && before.isPendingDiscovery && before.trackId == now.trackId
+        if (now.offersDrop && now.isPendingDiscovery && !offered) dropDrawnAt = SystemClock.elapsedRealtime()
+    }
 
     fun mapPlaybackState(
         state: MediaPlaybackUiState,
@@ -232,7 +248,7 @@ object SoulbeetWidgetUpdater {
                 if (ids.isEmpty()) return@runCatching
                 val widget = SoulbeetGlanceWidget()
                 for (id in ids) {
-                    var changed = false
+                    var changed: Pair<WidgetPlaybackSnapshot, WidgetPlaybackSnapshot>? = null
                     updateAppWidgetState(
                         context = appContext,
                         definition = PreferencesGlanceStateDefinition,
@@ -247,7 +263,7 @@ object SoulbeetWidgetUpdater {
                         if (effective == existing && prefs.contains(SoulbeetWidgetPrefs.KEY_IS_SIGNED_IN)) {
                             prefs
                         } else {
-                            changed = true
+                            changed = existing to effective
                             prefs.toMutablePreferences().apply {
                                 this[SoulbeetWidgetPrefs.KEY_IS_SIGNED_IN] = effective.isSignedIn
                                 this[SoulbeetWidgetPrefs.KEY_TRACK_ID] = effective.trackId
@@ -264,8 +280,9 @@ object SoulbeetWidgetUpdater {
                             }
                         }
                     }
-                    if (changed) {
+                    changed?.let { (before, now) ->
                         widget.update(appContext, id)
+                        drawn(before, now)
                     }
                 }
             }
