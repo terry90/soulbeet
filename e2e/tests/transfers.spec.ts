@@ -33,10 +33,11 @@ const missed = (check: unknown = { missed: { at: 1_790_000_000 } }) => ({
   },
 });
 
-/** Opens Activity on a list the test sends and changes. */
+/** Opens Activity, or the page at `path`, on a list the test sends and changes. */
 async function openTransfers(
   context: BrowserContext,
   page: Page,
+  path = '/activity?tab=transfers',
 ): Promise<(rows: Row[]) => void> {
   const sockets: WebSocketRoute[] = [];
   await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
@@ -44,7 +45,7 @@ async function openTransfers(
   });
   await freshSession(context, page, 'transfers');
   sockets.length = 0;
-  await page.goto('/activity?tab=transfers');
+  await page.goto(path);
   await expect.poll(() => sockets.length).toBeGreaterThan(0);
   return (rows) => {
     for (const socket of sockets) {
@@ -329,6 +330,26 @@ test.describe('in German', () => {
     });
     await expect(card.getByText(texts('de')['downloads.refused_moved_on']!)).toBeVisible();
     await expect(page.getByText('Download not found')).toHaveCount(0);
+  });
+
+  test('a missing song leaves its name room in Search on a small phone', async ({ context, page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    const send = await openTransfers(context, page, '/search');
+    send(album('Glass Atlas', [['01 - Northern Line', 'Imported', {
+      ...missed(), batch_label: 'Static Harbor - Glass Atlas',
+    }]]));
+    const main = page.getByRole('main');
+    const search = async (words: string) => {
+      await page.locator('#search-query').fill(words);
+      await page.keyboard.press('Enter');
+      const found = main.locator('li, div.group').filter({ hasText: words })
+        .filter({ has: page.getByRole('button', { name: texts('de')['activity.badge_attention']! }) }).last();
+      await expect(found).toBeVisible({ timeout: 45_000 });
+      return found.getByText(words, { exact: true }).first();
+    };
+    const width = async (name: Locator) => (await name.boundingBox())?.width ?? 0;
+    expect(await width(await search('Northern Line'))).toBeGreaterThan(80);
+    expect(await width(await search('Glass Atlas'))).toBeGreaterThan(40);
   });
 });
 

@@ -5,6 +5,7 @@ use shared::download::AcquireAndPlayStage;
 use shared::transfers::{SongStatus, TransferProblem};
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
+use crate::components::search::ShowTransfersButton;
 use crate::{
     restore_focus_to_trigger, IconCheck, IconChevronDown, IconChevronUp, IconClock, IconDisc3,
     IconHeart, IconInfo, IconListMusic, IconListPlus, IconLoader, IconMoreHorizontal, IconMusic,
@@ -862,21 +863,10 @@ pub fn TrackRow(
                                 }
                             }
                             Some(stage) if stage.opens_transfers() => rsx! {
-                                button {
-                                    r#type: "button",
-                                    class: "inline-flex items-center min-h-[36px] sm:min-h-[32px] px-3 rounded-full border text-[12px] font-medium whitespace-nowrap hover:brightness-110 transition-[filter] duration-150 cursor-pointer",
-                                    class: if *stage == AcquireStageBadge::Imported {
-                                        "bg-beet-surface-high border-beet-border-default text-beet-text-secondary"
-                                    } else {
-                                        "bg-beet-gold-surface border-beet-gold/40 text-beet-gold"
-                                    },
-                                    onclick: move |evt| {
-                                        evt.stop_propagation();
-                                        if let Some(show) = &on_show_transfers {
-                                            show.call(());
-                                        }
-                                    },
-                                    "{stage.badge_label_localized(t)}"
+                                ShowTransfersButton {
+                                    imported: *stage == AcquireStageBadge::Imported,
+                                    on_show: on_show_transfers,
+                                    class: "sm:min-h-[32px]",
                                 }
                             },
                             Some(stage @ AcquireStageBadge::InLibrary) => rsx! {

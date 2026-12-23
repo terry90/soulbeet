@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 use shared::transfers::SongStatus;
 use soulbeet_i18n::use_i18n;
 
-use crate::{IconCheck, IconSlidersHorizontal};
+use crate::{IconAlertTriangle, IconCheck, IconSlidersHorizontal};
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub enum DownloadRowState {
@@ -41,6 +41,46 @@ impl DownloadRowState {
     /// download it a second time.
     pub fn opens_transfers(&self) -> bool {
         matches!(self, Self::NeedsAttention | Self::Imported)
+    }
+}
+
+/// Leads from a song that is there already to the Transfers list.
+#[component]
+pub(crate) fn ShowTransfersButton(
+    imported: bool,
+    on_show: Option<EventHandler<()>>,
+    #[props(default)] class: &'static str,
+) -> Element {
+    let t = use_i18n();
+    let words = if imported {
+        t.downloads_state_imported()
+    } else {
+        t.activity_badge_attention()
+    };
+    rsx! {
+        button {
+            r#type: "button",
+            class: "inline-flex items-center min-h-[36px] py-1.5 px-3 rounded-full border text-[12px] font-medium whitespace-nowrap shrink-0 hover:brightness-110 transition-[filter] cursor-pointer {class}",
+            class: if imported {
+                "bg-beet-surface-high border-beet-border-default text-beet-text-secondary"
+            } else {
+                "bg-beet-gold-surface border-beet-gold/40 text-beet-gold"
+            },
+            aria_label: words,
+            onclick: move |evt: MouseEvent| {
+                evt.stop_propagation();
+                if let Some(show) = on_show {
+                    show.call(());
+                }
+            },
+            if imported {
+                "{words}"
+            } else {
+                // Beside these words a small phone has no room for the name.
+                span { class: "min-[390px]:hidden", IconAlertTriangle { size: 16 } }
+                span { class: "hidden min-[390px]:inline", "{words}" }
+            }
+        }
     }
 }
 
@@ -136,26 +176,7 @@ pub fn DownloadIcon(props: DownloadIconProps) -> Element {
             }
         },
         DownloadRowState::NeedsAttention | DownloadRowState::Imported => rsx! {
-            button {
-                r#type: "button",
-                class: "inline-flex items-center min-h-[36px] py-1.5 px-3 rounded-full border text-[12px] font-medium whitespace-nowrap shrink-0 hover:brightness-110 transition-[filter] cursor-pointer",
-                class: if *state == DownloadRowState::Imported {
-                    "bg-beet-surface-high border-beet-border-default text-beet-text-secondary"
-                } else {
-                    "bg-beet-gold-surface border-beet-gold/40 text-beet-gold"
-                },
-                onclick: move |evt: MouseEvent| {
-                    evt.stop_propagation();
-                    if let Some(show) = on_show_transfers {
-                        show.call(());
-                    }
-                },
-                if *state == DownloadRowState::Imported {
-                    "{t.downloads_state_imported()}"
-                } else {
-                    "{t.activity_badge_attention()}"
-                }
-            }
+            ShowTransfersButton { imported: *state == DownloadRowState::Imported, on_show: on_show_transfers }
         },
         DownloadRowState::InLibrary => rsx! {
             span { class: "inline-flex items-center gap-1 min-h-[36px] px-2 text-beet-leaf-text text-[12px] font-medium whitespace-nowrap shrink-0",
@@ -244,6 +265,23 @@ mod tests {
         assert!(html.contains("aria-label=\"Download\""), "{html}");
         assert!(html.contains(">No results found</span>"), "{html}");
         assert!(html.contains("Pick source"), "{html}");
+    }
+
+    #[test]
+    fn a_missing_song_says_so_also_where_only_its_sign_has_room() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                DownloadIcon { state: DownloadRowState::NeedsAttention, on_download: |_| {} }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("aria-label=\"Needs attention\""), "{html}");
+        assert!(html.contains("min-[390px]:hidden\"><svg"), "{html}");
+        assert!(
+            html.contains("min-[390px]:inline\">Needs attention<"),
+            "{html}"
+        );
     }
 
     #[test]

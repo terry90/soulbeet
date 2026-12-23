@@ -5130,6 +5130,14 @@
       display: inline-flex;
     }
   }
+  @media (width >= 390px) {
+    .min-\[390px\]\:hidden {
+      display: none;
+    }
+    .min-\[390px\]\:inline {
+      display: inline;
+    }
+  }
   @media (width >= 40rem) {
     .sm\:pointer-events-none {
       pointer-events: none;
