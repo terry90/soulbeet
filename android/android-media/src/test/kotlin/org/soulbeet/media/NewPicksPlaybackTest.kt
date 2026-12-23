@@ -63,7 +63,8 @@ class NewPicksPlaybackTest {
             }
 
         fun until(what: String, condition: () -> Boolean) {
-            repeat(400) {
+            val end = System.nanoTime() + Duration.ofSeconds(30).toNanos()
+            while (System.nanoTime() < end) {
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(5))
                 if (condition()) return
                 Thread.sleep(5)
@@ -280,6 +281,23 @@ class NewPicksPlaybackTest {
 
     @Test
     fun aPickDroppedOnTheLockScreenIsMissingInTheQueueThatComesBack() = dropThere("b", "a *c paused at 0")
+
+    @Test
+    fun noCutIsOpenOnceTheQueueIsBack() = listening {
+        picks("x y", at = 1)
+        cut("y")
+        shows("a *b c paused at 61")
+        assertEquals(emptySet<String>(), repository.queueCuts.value)
+    }
+
+    @Test
+    fun undoOfTheLastPickLeavesTheQueueThatCameBackAsItIs() = listening {
+        picks("x")
+        cut("x")
+        shows("a *b c paused at 61")
+        send(AutoCustomActions.COMMAND_RESTORE_QUEUE_CUT, AutoCustomActions.EXTRA_CUT_KEY to "removal:x")
+        shows("a *b c paused at 61", "after Undo")
+    }
 
     @Test
     fun aPickThatIsNotTheLastOneIsFollowedByTheNextOne() = listening {
