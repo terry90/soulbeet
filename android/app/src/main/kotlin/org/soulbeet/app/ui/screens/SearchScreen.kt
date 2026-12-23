@@ -98,6 +98,7 @@ import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.WidePage
 import org.soulbeet.app.ui.components.catalogSpoken
 import org.soulbeet.app.ui.components.gapWords
+import org.soulbeet.app.ui.components.letsGoOfFocus
 import org.soulbeet.app.ui.components.offers
 import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.app.ui.components.requestFocusIfPresent
@@ -168,6 +169,11 @@ internal fun SearchScreen(
     val cardTitle = remember { FocusRequester() }
     // The words and the button that was pressed for them.
     var pressed by remember { mutableStateOf<Pair<String, CatalogPress>?>(null) }
+    val letGo = letsGoOfFocus()
+    val note = { press: CatalogPress ->
+        letGo()
+        pressed = query to press
+    }
     LaunchedEffect(state.catalog, state.searchFilter, query, isAsking) {
         val (words, press) = pressed ?: return@LaunchedEffect
         if (words != query || !isAsking) pressed = null
@@ -354,14 +360,14 @@ internal fun SearchScreen(
                         heading = catalogHeading,
                         cardTitle = cardTitle,
                         onSearchMusicBrainz = {
-                            pressed = query to CatalogPress.MUSICBRAINZ_LINE
+                            note(CatalogPress.MUSICBRAINZ_LINE)
                             onSearchDeepCatalog()
                         },
                         onMissedAgain = {
-                            pressed = query to CatalogPress.MISSED_LINE
+                            note(CatalogPress.MISSED_LINE)
                             noticeActions.onTryAgain()
                         },
-                        noticeActions = noticeActions.pressing { pressed = query to it },
+                        noticeActions = noticeActions.pressing(note),
                     )
                 }
             }

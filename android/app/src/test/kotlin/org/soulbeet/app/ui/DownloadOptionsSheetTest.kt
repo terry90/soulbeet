@@ -651,13 +651,15 @@ class DownloadOptionsSheetTest {
 
     @Test
     fun searchAgainGivesTheFocusToTheCountAndASongKeepsItFromThenOn() {
+        // A button and a song take the focus only from a keyboard.
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         show(pickView())
-        button("Search again").performScrollTo().performClick()
+        button("Search again").performScrollTo().requestFocus().assertIsFocused().performClick()
         assertEquals(listOf("search"), pick.asked)
         turnTo(pickView(searching = true))
         compose.onNode(hasText("Searching", substring = true) and isFocused()).assertExists()
         val song = compose.onNodeWithText("Tidal Memory")
-        song.requestFocus().assertIsFocused().performClick()
+        song.requestFocus().assertIsFocused()
         for (view in listOf(chosen.copy(searching = true), chosen)) {
             turnTo(view)
             song.assertIsFocused()

@@ -118,6 +118,7 @@ import org.soulbeet.app.ui.components.MenuTitle
 import org.soulbeet.app.ui.components.NoticeButton
 import org.soulbeet.app.ui.components.NoticeCard
 import org.soulbeet.app.ui.components.SpokenEnd
+import org.soulbeet.app.ui.components.letsGoOfFocus
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.core.FfiPickBar
 import org.soulbeet.core.FfiPickLeftOut
@@ -269,8 +270,11 @@ internal fun PickPage(
     val cardTitle = remember { FocusRequester() }
     var isFocused by remember { mutableStateOf(false) }
     var askedAgain by remember(key) { mutableStateOf<AskedAgain?>(null) }
+    val input = LocalInputModeManager.current
+    val letGo = letsGoOfFocus()
     val tryAgain = { service: String? ->
         if (shown != null) {
+            letGo()
             askedAgain = AskedAgain(service, shown.view)
             if (service == null) shown.pick.searchAgain() else shown.pick.askAgain(service)
         }
@@ -282,7 +286,8 @@ internal fun PickPage(
             null -> now.noAnswer != null && asked.before.noAnswer != null || now.nothingFound && asked.before.nothingFound
             else -> hasUnavailable && now.unavailable.any { it.id == service }
         }
-        // Only a focus that went away with what had it is brought back.
+        // What the listener went to after the press keeps the focus. With keys the system gives it to
+        // the first button of the page when the pressed one goes away, and nobody chose that.
         if (!isThere) {
             withFrameNanos {}
             val place = when {
@@ -290,7 +295,9 @@ internal fun PickPage(
                 now.noAnswer != null || now.nothingFound -> cardTitle
                 else -> count
             }
-            if (!isFocused) place.requestFocusIfPresent()
+            val isChosen = isFocused && (asked.hasMoved || input.inputMode == InputMode.Touch)
+            if (!isChosen) place.requestFocusIfPresent()
+            asked.hasMoved = true
         }
         if (!now.searching) askedAgain = null
     }
@@ -433,7 +440,9 @@ private class AskedAgain(
     /** Null asks all of them. */
     val service: String?,
     val before: FfiPickView,
-)
+) {
+    var hasMoved = false
+}
 
 /** The sources and the room they leave for a head that scrolls with them. */
 private class SourceList(val state: LazyListState, val headRoom: MutableIntState) {
