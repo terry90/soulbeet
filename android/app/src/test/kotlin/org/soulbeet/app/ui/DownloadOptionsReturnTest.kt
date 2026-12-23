@@ -22,6 +22,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -64,6 +65,14 @@ import java.time.Duration
 class DownloadOptionsReturnTest {
     private var isDrawing = true
 
+    /** What came to the main thread and nobody caught, which ends the app on a phone. */
+    private val faults = mutableListOf<Throwable>()
+
+    @Before
+    fun catchFaults() {
+        Looper.getMainLooper().thread.setUncaughtExceptionHandler { _, fault -> faults += fault }
+    }
+
     @After
     fun stopDrawing() {
         isDrawing = false
@@ -71,6 +80,7 @@ class DownloadOptionsReturnTest {
         // Compose keeps one clock for all tests, and a frame that never came would stop it for good.
         ShadowChoreographer.setPaused(true)
         rest()
+        Looper.getMainLooper().thread.uncaughtExceptionHandler = null
     }
 
     private fun songs(tag: String, missing: Int? = null) = (1..12).map { nth ->
@@ -124,6 +134,7 @@ class DownloadOptionsReturnTest {
     private fun rest() {
         Snapshot.sendApplyNotifications()
         repeat(100) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(FRAME_MS)) }
+        faults.firstOrNull()?.let { throw AssertionError("The app has ended.", it) }
     }
 
     private fun nodes() = sheet().flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
