@@ -15,7 +15,19 @@ use crate::{
 use super::cover_image::{ArtFallbackKind, CoverImage};
 use super::playback_failure::{PlayButton, PlaybackNoticeLine};
 use super::player_bar::{repeat_aria_label, ConnectEqBars, DevicePlatformIcon, PlayerScrubber};
-use super::{DecisionSize, DiscoveryDecision, DrawerTab, StudioMenuButton, StudioMenuItem};
+use super::{
+    DecisionSize, DiscoveryDecision, DrawerTab, MenuTriggerRef, StudioMenuButton, StudioMenuItem,
+};
+
+const SHEET_ID: &str = "now-playing";
+
+/// The box of the cover, and of the lyrics in its place. On its side it is no higher than the cover.
+const COVER_BOX: &str = "flex-initial min-h-0 w-full h-[260px] landscape:h-auto landscape:aspect-square landscape:max-h-[260px]";
+
+/// Lets Back of the phone close the sheet, see `back.js`.
+pub(super) fn close_on_back(sheet_id: &str) {
+    document::eval(&format!("const id = \"{sheet_id}\";\n{}", include_str!("back.js")));
+}
 
 /// "Discovery · 9d left", as far as the time is known.
 fn discovery_line(t: Translator, days_remaining: Option<u32>) -> String {
@@ -41,7 +53,8 @@ pub(super) fn NowPlayingSheet(
     on_album_click: Option<EventHandler<String>>,
     on_claim_active_device: Option<EventHandler<()>>,
     on_control_device: Option<EventHandler<Option<String>>>,
-    on_open_connect: EventHandler<()>,
+    /// With the button that asks, which gets the focus back.
+    on_open_connect: EventHandler<Option<MenuTriggerRef>>,
     on_toggle_drawer: EventHandler<DrawerTab>,
     on_action: EventHandler<FailureAction>,
     /// The list the music comes from.
@@ -50,13 +63,18 @@ pub(super) fn NowPlayingSheet(
     /// The lyrics, which take the place of the cover while `lyrics_open`.
     lyrics: Option<Element>,
     lyrics_open: Signal<bool>,
+    /// The listener closes the player.
     on_close: EventHandler<()>,
+    /// A page, a drawer or the details open in its place.
+    on_leave: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
     let player = use_player();
     let state = player.snapshot();
     let mut lyrics_open = lyrics_open;
     let mut menu_open = use_signal(|| false);
+    let mut devices_button = use_signal(|| None::<MenuTriggerRef>);
+    let mut more_below = use_signal(|| false);
     // The songs that waited for a decision when they came: their line stays until the next one.
     let mut picked = use_hook(|| CopyValue::new(None::<DecisionSong>));
 
@@ -93,12 +111,14 @@ pub(super) fn NowPlayingSheet(
 
     rsx! {
         div {
+            id: SHEET_ID,
             role: "dialog",
             aria_modal: "true",
             aria_label: "{t.player_now_playing_section()}",
             tabindex: "-1",
             class: "fixed inset-0 h-dvh z-50 bg-beet-canvas flex flex-col overflow-hidden sm:hidden safe-top safe-bottom safe-x",
             onmounted: move |evt| {
+                close_on_back(SHEET_ID);
                 spawn(async move {
                     let _ = evt.set_focus(true).await;
                 });
@@ -106,6 +126,7 @@ pub(super) fn NowPlayingSheet(
             onkeydown: move |evt: KeyboardEvent| {
                 if evt.key() == Key::Escape {
                     evt.prevent_default();
+                    evt.stop_propagation();
                     on_close.call(());
                 }
             },
@@ -119,7 +140,7 @@ pub(super) fn NowPlayingSheet(
                     onclick: move |_| on_close.call(()),
                     IconChevronDown { size: 22 }
                 }
-                PlayingFrom { source, on_open_source, on_close }
+                PlayingFrom { source, on_open_source, on_leave }
                 if let Some(track) = current.clone() {
                     More {
                         track,
@@ -128,7 +149,8 @@ pub(super) fn NowPlayingSheet(
                         on_add_to_playlist,
                         on_inspect,
                         on_album_click,
-                        on_close,
+                        on_artist_click,
+                        on_leave,
                     }
                 } else {
                     div { class: "size-[44px] shrink-0" }
@@ -187,7 +209,7 @@ pub(super) fn NowPlayingSheet(
                     // It cuts what stands out at its sides, so it leaves room for the ring of the focus.
                     div { class: "min-h-0 overflow-y-auto overflow-x-clip studio-scrollbar -mx-[6px] px-[6px] flex flex-col gap-[12px] [@media(max-height:360px)]:landscape:gap-[4px] pb-[4px]",
                         if let Some(track) = current.clone() {
-                            Song { track, notice, on_artist_click, on_album_click, on_close }
+                            Song { track, notice, on_artist_click, on_album_click, on_leave }
                         } else {
                             div { class: "shrink-0 text-center",
                                 p { class: "text-[20px] leading-[28px] font-semibold text-beet-text-secondary", "{t.player_sheet_idle_title()}" }
@@ -278,7 +300,8 @@ pub(super) fn NowPlayingSheet(
                             r#type: "button",
                             aria_label: "{t.player_connect_devices_aria()}",
                             class: utility_button(remote.is_some()),
-                            onclick: move |_| on_open_connect.call(()),
+                            onmounted: move |evt| devices_button.set(Some(MenuTriggerRef(evt.data()))),
+                            onclick: move |_| on_open_connect.call(devices_button()),
                             span { class: "relative inline-flex",
                                 if let Some((_, platform, _)) = remote {
                                     DevicePlatformIcon { platform, size: 18 }
@@ -301,7 +324,7 @@ pub(super) fn NowPlayingSheet(
                                 if has_lyrics {
                                     lyrics_open.toggle();
                                 } else {
-                                    on_close.call(());
+                                    on_leave.call(());
                                     on_toggle_drawer.call(DrawerTab::Lyrics);
                                 }
                             },
@@ -313,7 +336,7 @@ pub(super) fn NowPlayingSheet(
                             aria_label: "{t.player_open_queue()}",
                             class: utility_button(false),
                             onclick: move |_| {
-                                on_close.call(());
+                                on_leave.call(());
                                 on_toggle_drawer.call(DrawerTab::Queue);
                             },
                             IconListMusic { size: 18 }
@@ -351,7 +374,7 @@ fn utility_button(on: bool) -> String {
 fn PlayingFrom(
     source: Option<String>,
     on_open_source: Option<EventHandler<()>>,
-    on_close: EventHandler<()>,
+    on_leave: EventHandler<()>,
 ) -> Element {
     const LINE: &str = "max-w-full truncate tabular-nums-mono text-[11px] leading-[14px] font-semibold uppercase";
     let t = use_i18n();
@@ -372,7 +395,7 @@ fn PlayingFrom(
                 r#type: "button",
                 class: "group min-w-0 h-[44px] px-[8px] flex flex-col items-center justify-center gap-[2px] rounded-[8px] cursor-pointer",
                 onclick: move |_| {
-                    on_close.call(());
+                    on_leave.call(());
                     open.call(());
                 },
                 {lines}
@@ -390,7 +413,7 @@ fn Song(
     notice: Option<crate::PlaybackNotice>,
     on_artist_click: Option<EventHandler<String>>,
     on_album_click: Option<EventHandler<String>>,
-    on_close: EventHandler<()>,
+    on_leave: EventHandler<()>,
 ) -> Element {
     let artist = track.artist.clone();
     let album = track.album.clone().filter(|album| !album.trim().is_empty());
@@ -406,7 +429,7 @@ fn Song(
                             r#type: "button",
                             class: "truncate text-left hover:text-beet-text-primary hover:underline cursor-pointer",
                             onclick: move |_| {
-                                on_close.call(());
+                                on_leave.call(());
                                 on_artist.call(artist.clone());
                             },
                             "{track.artist}"
@@ -423,7 +446,7 @@ fn Song(
                                 onclick: {
                                     let album = album.clone();
                                     move |_| {
-                                        on_close.call(());
+                                        on_leave.call(());
                                         on_album.call(album.clone());
                                     }
                                 },
@@ -448,7 +471,8 @@ fn More(
     on_add_to_playlist: Option<EventHandler<PlayerTrack>>,
     on_inspect: Callback<()>,
     on_album_click: Option<EventHandler<String>>,
-    on_close: EventHandler<()>,
+    on_artist_click: Option<EventHandler<String>>,
+    on_leave: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
     let owned = !track.is_discovery && !track.id.is_empty();
@@ -491,7 +515,7 @@ fn More(
                     icon: rsx! { IconDisc3 { size: 16 } },
                     label: t.track_row_go_to_album(),
                     on_pick: move |_| {
-                        on_close.call(());
+                        on_leave.call(());
                         on_album.call(album.clone());
                     },
                 }

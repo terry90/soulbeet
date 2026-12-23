@@ -18,11 +18,15 @@ use crate::{
 };
 
 use super::discovery_decision::DecisionRuler;
-use super::now_playing::NowPlayingSheet;
+use super::now_playing::{close_on_back, NowPlayingSheet};
 use super::playback_failure::{
     PlayButton, PlaybackActionPill, PlaybackFailureAnnouncer, PlaybackNoticeLine,
 };
-use super::{DecisionSize, DiscoveryDecision, DrawerTab};
+use super::{
+    restore_focus_to_trigger, DecisionSize, DiscoveryDecision, DrawerTab, MenuTriggerRef,
+};
+
+const DEVICES_ID: &str = "connect-devices";
 
 pub(super) fn repeat_aria_label(mode: RepeatMode, t: Translator) -> &'static str {
     match mode {
@@ -963,12 +967,26 @@ pub fn StudioPlayerBar(
     let mut connect_open = use_signal(move || initial_connect_open);
     let mut now_playing_open = use_signal(move || initial_mobile_sheet_open);
     let own_lyrics_open = use_signal(|| false);
+    let mut lyrics_open = lyrics_open.unwrap_or(own_lyrics_open);
+    // What opened a sheet gets the focus back when it closes.
+    let mut song_button = use_signal(|| None::<MenuTriggerRef>);
+    let mut devices_button = use_signal(|| None::<MenuTriggerRef>);
+    let mut devices_asked_by = use_signal(|| None::<MenuTriggerRef>);
+    let mut leave_now_playing = move || {
+        now_playing_open.set(false);
+        // Nobody sees them any more, so the next song needs none.
+        lyrics_open.set(false);
+    };
+    let mut close_devices = move || {
+        connect_open.set(false);
+        restore_focus_to_trigger(devices_asked_by.take());
+    };
     let mut rating_popover_open = use_signal(|| false);
     let mut last_route_key = use_signal(|| route_key.clone());
     if *last_route_key.peek() != route_key {
         last_route_key.set(route_key.clone());
         if *now_playing_open.peek() {
-            now_playing_open.set(false);
+            leave_now_playing();
         }
         if *rating_popover_open.peek() {
             rating_popover_open.set(false);
@@ -1148,6 +1166,7 @@ pub fn StudioPlayerBar(
                     aria_label: "{t.player_expand_now_playing()}",
                     aria_expanded: if now_playing_open() { "true" } else { "false" },
                     class: "flex-1 min-w-0 h-[44px] flex items-center gap-[12px] text-left rounded-[8px] hover:bg-beet-surface/60 active:bg-beet-surface transition-colors cursor-pointer",
+                    onmounted: move |evt| song_button.set(Some(MenuTriggerRef(evt.data()))),
                     onclick: move |_| now_playing_open.set(true),
 
                     div {
@@ -1218,7 +1237,11 @@ pub fn StudioPlayerBar(
                         // in the full player. On other narrow ones a message needs it.
                         class: "max-[359px]:hidden",
                         class: if notice.is_some() { "max-[410px]:invisible" },
-                        onclick: move |_| connect_open.toggle(),
+                        onmounted: move |evt| devices_button.set(Some(MenuTriggerRef(evt.data()))),
+                        onclick: move |_| {
+                            devices_asked_by.set(devices_button());
+                            connect_open.toggle();
+                        },
                         if let Some((_, rplatform, _)) = remote_banner_info {
                             DevicePlatformIcon { platform: rplatform, size: 18 }
                         } else {
@@ -1855,21 +1878,28 @@ pub fn StudioPlayerBar(
                 on_share,
                 on_add_to_playlist,
                 on_inspect: move |()| {
-                    now_playing_open.set(false);
+                    leave_now_playing();
                     open_inspector();
                 },
                 on_artist_click,
                 on_album_click,
                 on_claim_active_device,
                 on_control_device,
-                on_open_connect: move |()| connect_open.set(true),
+                on_open_connect: move |button| {
+                    devices_asked_by.set(button);
+                    connect_open.set(true);
+                },
                 on_toggle_drawer,
                 on_action: recover,
                 source,
                 on_open_source,
                 lyrics,
-                lyrics_open: lyrics_open.unwrap_or(own_lyrics_open),
-                on_close: move |()| now_playing_open.set(false),
+                lyrics_open,
+                on_close: move |()| {
+                    leave_now_playing();
+                    restore_focus_to_trigger(song_button());
+                },
+                on_leave: move |()| leave_now_playing(),
             }
         }
         DecisionRuler {}
@@ -1884,17 +1914,25 @@ pub fn StudioPlayerBar(
                 class: "sm:hidden fixed inset-0 z-[60] flex items-end justify-center",
                 div {
                     class: "fixed inset-0 bg-beet-scrim",
-                    onclick: move |_| connect_open.set(false),
+                    onclick: move |_| close_devices(),
                 }
                 div {
+                    id: DEVICES_ID,
                     role: "dialog",
                     aria_modal: "true",
                     aria_label: "{t.player_connect_devices_aria()}",
                     tabindex: "-1",
+                    onmounted: move |evt| {
+                        close_on_back(DEVICES_ID);
+                        spawn(async move {
+                            let _ = evt.set_focus(true).await;
+                        });
+                    },
                     onkeydown: move |evt: KeyboardEvent| {
                         if evt.key() == Key::Escape {
                             evt.prevent_default();
-                            connect_open.set(false);
+                            evt.stop_propagation();
+                            close_devices();
                         }
                     },
                     class: "relative z-10 w-full rounded-t-[16px] bg-beet-surface-high border-t border-beet-border-default shadow-2xl p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] space-y-3",
@@ -1909,7 +1947,7 @@ pub fn StudioPlayerBar(
                         on_transfer_to_device,
                         on_control_device,
                         on_rename_device,
-                        on_close: move |_| connect_open.set(false),
+                        on_close: move |_| close_devices(),
                     }
                 }
             }
