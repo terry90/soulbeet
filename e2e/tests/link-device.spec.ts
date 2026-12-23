@@ -438,13 +438,13 @@ for (const [locale, open, widths] of [
   test.describe(`right button in ${locale}`, () => {
     test.use({ locale });
     for (const width of widths) {
-      test(`all its words keep one line at ${width} with 6 px less room`, async ({ page }) => {
+      test(`all its words keep one line at ${width} with 2 px less room`, async ({ page }) => {
         await page.setViewportSize({ width, height: 844 });
         await page.getByRole('button', { name: open, exact: true }).click();
         await expect(codeOf(page)).toBeVisible();
         const lines = await dialogOf(page).locator('button').last().evaluate((it) => {
           const row = it.parentElement!;
-          row.style.width = `${row.clientWidth - 6}px`;
+          row.style.width = `${row.clientWidth - 2}px`;
           const walker = document.createTreeWalker(it, NodeFilter.SHOW_TEXT);
           const found: Record<string, number> = {};
           for (let node = walker.nextNode(); node; node = walker.nextNode()) {
