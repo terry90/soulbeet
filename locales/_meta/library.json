@@ -201,7 +201,8 @@
     "android": "app"
   },
   "modal.offline_not_saved": {
-    "context": "Offline only could not be turned on or off",
+    "context": "Offline only could not be turned on or off. Stands beside Retry on a phone",
+    "max_chars": 38,
     "android": "app"
   },
   "modal.offline_ask": {

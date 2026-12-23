@@ -42,7 +42,7 @@ impl OfflineQuestion {
     }
 
     pub fn words(&self, t: Translator) -> String {
-        let mut lines = vec![t.modal_offline_ask().to_string()];
+        let mut lines = Vec::new();
         if let Some(device) = &self.device {
             lines.push(t.modal_offline_ask_device(device));
         }
@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(kitchen.clone().needed(), Some(kitchen.clone()));
         assert_eq!(
             kitchen.words(Translator::default()),
-            "Turn on Offline only? You’ll stop controlling Kitchen. Music that is still being \
+            "You’ll stop controlling Kitchen. Music that is still being \
              saved here stops and continues once you’re online again."
         );
 

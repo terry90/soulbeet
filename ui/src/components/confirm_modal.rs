@@ -5,6 +5,8 @@ use crate::{Button, ButtonSize, ButtonVariant, Modal};
 
 #[derive(Props, PartialEq, Clone)]
 pub struct ConfirmModalProps {
+    #[props(into, default)]
+    pub title: Option<String>,
     pub message: String,
     #[props(into, default)]
     pub confirm_label: Option<String>,
@@ -17,6 +19,7 @@ pub struct ConfirmModalProps {
 #[component]
 pub fn ConfirmModal(props: ConfirmModalProps) -> Element {
     let t = use_i18n();
+    let title = props.title.as_deref().unwrap_or_else(|| t.modal_confirm());
     let confirm_label = props
         .confirm_label
         .as_deref()
@@ -31,7 +34,7 @@ pub fn ConfirmModal(props: ConfirmModalProps) -> Element {
         Modal {
             on_close: move |_| props.on_cancel.call(()),
             header: rsx! {
-                h2 { class: "text-base font-semibold text-beet-text-primary font-display", "{t.modal_confirm()}" }
+                h2 { class: "text-base font-semibold text-beet-text-primary font-display", "{title}" }
             },
             footer: rsx! {
                 div { class: "flex justify-end gap-2.5",
@@ -91,5 +94,24 @@ mod tests {
         assert!(danger.contains("bg-beet-crimson-solid"), "{danger}");
         assert!(danger.contains("text-beet-text-primary"), "{danger}");
         assert!(!danger.contains("text-white"), "{danger}");
+    }
+
+    #[test]
+    fn a_question_of_its_own_stands_in_the_title() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                ConfirmModal {
+                    title: "Turn on Offline only?",
+                    message: "You’ll stop controlling Kitchen.",
+                    confirm_label: "Turn on",
+                    on_confirm: |_| {},
+                    on_cancel: |_| {},
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains(">Turn on Offline only?</h2>"), "{html}");
+        assert!(render(false).contains(">Confirm</h2>"));
     }
 }

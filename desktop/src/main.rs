@@ -786,6 +786,7 @@ fn DesktopShell() -> Element {
 
             if let Some(question) = studio.offline.question() {
                 ConfirmModal {
+                    title: t.modal_offline_ask().to_string(),
                     message: question.words(t),
                     confirm_label: t.modal_offline_turn_on().to_string(),
                     on_confirm: move |_| studio.agree_to_offline_only(player),
