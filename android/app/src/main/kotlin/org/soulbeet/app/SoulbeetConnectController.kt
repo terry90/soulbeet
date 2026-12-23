@@ -65,6 +65,7 @@ import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.media.AutoBrowseTree
+import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.QueueTrackMeta
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -258,6 +259,7 @@ class SoulbeetConnectController internal constructor(
         ShareNotificationManager.reconcileActiveNotifications(ctx, unreadIds)
     },
     private val configProvider: (suspend () -> PersistedAppConfig?)? = null,
+    private val words: (Int) -> String = { id -> appContext?.let { LocalizedContext.wrapSaved(it).getString(id) }.orEmpty() },
 ) {
     constructor(
         appContext: Context,
@@ -400,6 +402,14 @@ class SoulbeetConnectController internal constructor(
 
     private fun observeControlledDevice() {
         appScope.launch { _connectState.collect(controlled::heard) }
+        appScope.launch {
+            val context = appContext ?: return@launch
+            combine(ControlledPlayer.current, mediaRepository.localeVersion) { there, _ -> there }.collect { there ->
+                mediaRepository.elsewhere.value = there?.inNotification(LocalizedContext.wrapSaved(context).resources) { act ->
+                    appScope.launch(mainDispatcher) { act() }
+                }
+            }
+        }
         appScope.launch {
             mediaRepository.playbackState.map { it.isPlaying || it.playWhenReady }.distinctUntilChanged()
                 .collect { plays -> if (plays) controlled.playsHere() }
@@ -1008,7 +1018,7 @@ class SoulbeetConnectController internal constructor(
                     if (force) {
                         _events.tryEmit(
                             ConnectControllerEvent.Notice(
-                                "Could not reconnect to Soulbeet Connect",
+                                words(R.string.player_devices_unreachable),
                                 isError = true,
                             ),
                         )
@@ -1285,7 +1295,7 @@ class SoulbeetConnectController internal constructor(
                         startIndex = cmd.startIndex.toInt(),
                         startPositionMs = cmd.startPositionMs.toLong(),
                         autoPlay = cmd.autoplay,
-                        sourceLabel = "Connect",
+                        sourceLabel = null,
                         queued = queued,
                     )
                 }
@@ -1303,7 +1313,7 @@ class SoulbeetConnectController internal constructor(
                         startIndex = startIndex,
                         startPositionMs = startPositionMs,
                         autoPlay = snap.isPlaying,
-                        sourceLabel = "Transferred",
+                        sourceLabel = null,
                         fallbackItems = snap.queueTracks,
                         fallbackSnapshot = snap,
                         activeSongId = snap.songId,
@@ -1431,7 +1441,7 @@ class SoulbeetConnectController internal constructor(
         var applied = false
         withContext(mainDispatcher) {
             if (tvIdle() || commandGeneration.get() != expectedGeneration) return@withContext
-            edit(tracks, offlineIds, "Connect")
+            edit(tracks, offlineIds, null)
             applied = true
         }
         if (!applied || commandGeneration.get() != expectedGeneration) return
@@ -1443,7 +1453,7 @@ class SoulbeetConnectController internal constructor(
         startIndex: Int,
         startPositionMs: Long,
         autoPlay: Boolean,
-        sourceLabel: String,
+        sourceLabel: String?,
         fallbackItems: List<FfiConnectQueueItem> = emptyList(),
         fallbackSnapshot: FfiPlaybackSnapshot? = null,
         activeSongId: String? = null,
@@ -1531,17 +1541,12 @@ class SoulbeetConnectController internal constructor(
                 sourceLabel = sourceLabel,
             ),
         )
-        if (tvConnect == null) {
-            val notice = if (transferredFrom != null) "Playback handed off to this phone" else "Queue loaded from Connect"
-            _events.tryEmit(ConnectControllerEvent.Notice(notice))
-        } else {
-            tvConnect.remoteAction(
-                sender = transferredFrom ?: queued.sender,
-                state = _connectState.value,
-                action = if (transferredFrom != null) TvConnectAction.TRANSFER else TvConnectAction.LOAD_QUEUE,
-                started = queued.tvWasIdle && autoPlay,
-            )
-        }
+        tvConnect?.remoteAction(
+            sender = transferredFrom ?: queued.sender,
+            state = _connectState.value,
+            action = if (transferredFrom != null) TvConnectAction.TRANSFER else TvConnectAction.LOAD_QUEUE,
+            started = queued.tvWasIdle && autoPlay,
+        )
         scheduleSnapshotPublish()
     }
 

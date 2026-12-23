@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import org.soulbeet.app.ControlledPlayer
 import org.soulbeet.app.SoulbeetApplication
 import org.soulbeet.app.data.AppPreferencesStore
+import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.PlaybackFailure
@@ -50,6 +51,9 @@ data class WidgetPlaybackSnapshot(
     val notice: PlaybackNotice? = null,
     /** The device under control that plays the song. Empty for this phone. */
     val deviceName: String = "",
+    val devicePlatform: FfiDevicePlatform = FfiDevicePlatform.WEB,
+    /** The phone looks for the device again. */
+    val deviceAway: Boolean = false,
 )
 
 object SoulbeetWidgetPrefs {
@@ -66,6 +70,8 @@ object SoulbeetWidgetPrefs {
     val KEY_SLEEP_TIMER_BADGE: Preferences.Key<String> = stringPreferencesKey("widget_sleep_timer_badge")
     val KEY_NOTICE: Preferences.Key<String> = stringPreferencesKey("widget_notice")
     val KEY_DEVICE_NAME: Preferences.Key<String> = stringPreferencesKey("widget_device_name")
+    val KEY_DEVICE_PLATFORM: Preferences.Key<String> = stringPreferencesKey("widget_device_platform")
+    val KEY_DEVICE_AWAY: Preferences.Key<Boolean> = booleanPreferencesKey("widget_device_away")
 
     private const val TRYING = "trying"
     private const val RETRYING = "retrying"
@@ -97,6 +103,8 @@ object SoulbeetWidgetPrefs {
         sleepTimerBadge = prefs[KEY_SLEEP_TIMER_BADGE].orEmpty(),
         notice = notice(prefs[KEY_NOTICE]),
         deviceName = prefs[KEY_DEVICE_NAME].orEmpty(),
+        devicePlatform = FfiDevicePlatform.entries.firstOrNull { it.name == prefs[KEY_DEVICE_PLATFORM] } ?: FfiDevicePlatform.WEB,
+        deviceAway = prefs[KEY_DEVICE_AWAY] ?: false,
     )
 }
 
@@ -177,7 +185,7 @@ object SoulbeetWidgetUpdater {
                 ControlledPlayer.current,
             ) { isSignedIn, here, there ->
                 shownPlayback(here, there)?.let {
-                    mapPlaybackState(state = it, isSignedIn = isSignedIn, coverArtPath = coverPath(it, isSignedIn))
+                    mapPlaybackState(state = it, isSignedIn = isSignedIn, coverArtPath = coverPath(it, isSignedIn)).on(there)
                 }
             }
                 .filterNotNull()
@@ -191,6 +199,9 @@ object SoulbeetWidgetUpdater {
                 }
         }
     }
+
+    private fun WidgetPlaybackSnapshot.on(there: ControlledPlayer?) =
+        if (there == null) this else copy(devicePlatform = there.platform, deviceAway = there.away)
 
     /** Null for the moment in which control begins and nobody knows yet what plays there. */
     internal fun shownPlayback(here: MediaPlaybackUiState, there: ControlledPlayer?): MediaPlaybackUiState? =
@@ -219,12 +230,13 @@ object SoulbeetWidgetUpdater {
                 AppPreferencesStore(appContext).getSnapshot().isConfigured
             }
         }.getOrDefault(false)
-        val state = shownPlayback(repository.playbackState.value, ControlledPlayer.current.value) ?: return
+        val there = ControlledPlayer.current.value
+        val state = shownPlayback(repository.playbackState.value, there) ?: return
         val snapshot = mapPlaybackState(
             state = state,
             isSignedIn = isSignedIn,
             coverArtPath = coverPath(state, isSignedIn),
-        )
+        ).on(there)
         pushSnapshot(
             context = appContext,
             snapshot = snapshot,
@@ -275,6 +287,8 @@ object SoulbeetWidgetUpdater {
                                 this[SoulbeetWidgetPrefs.KEY_SLEEP_TIMER_BADGE] = effective.sleepTimerBadge
                                 this[SoulbeetWidgetPrefs.KEY_NOTICE] = SoulbeetWidgetPrefs.noticeKey(effective.notice)
                                 this[SoulbeetWidgetPrefs.KEY_DEVICE_NAME] = effective.deviceName
+                                this[SoulbeetWidgetPrefs.KEY_DEVICE_PLATFORM] = effective.devicePlatform.name
+                                this[SoulbeetWidgetPrefs.KEY_DEVICE_AWAY] = effective.deviceAway
                             }
                         }
                     }

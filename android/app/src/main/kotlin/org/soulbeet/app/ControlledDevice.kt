@@ -1,6 +1,8 @@
 package org.soulbeet.app
 
 import android.content.Context
+import android.content.res.Resources
+import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -11,9 +13,12 @@ import org.soulbeet.app.widget.openPlayerIntent
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
+import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.media.ElsewhereAct
+import org.soulbeet.media.ElsewherePlayback
 import org.soulbeet.media.LibrarySecondaryAction
 import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.MediaPlaybackUiState
@@ -35,6 +40,7 @@ internal class ControlledDevice(
     /** The devices as the server tells them, or null when none of them is as asked for in time. */
     private val room: suspend (ready: (FfiConnectState) -> Boolean) -> FfiConnectState?,
     private val isConnected: () -> Boolean,
+    private val clock: () -> Long = SystemClock::elapsedRealtime,
 ) {
     private val saved = context?.getSharedPreferences("controlled_device", Context.MODE_PRIVATE)
     private val presses = Mutex()
@@ -64,8 +70,14 @@ internal class ControlledDevice(
     fun goOnWithoutScreen() {
         hasScreen = false
         val (deviceId, playback) = read() ?: return end()
+        val platform = FfiDevicePlatform.entries.firstOrNull { it.name == saved?.getString("platform", null) }
         repository.setRemoteControlling(true)
-        show(deviceId, playback)
+        // The app was just closed: the notification goes on with what the screen knew.
+        val known = ControlledPlayer.current.value?.takeIf { it.deviceId == deviceId }?.live
+        show(
+            deviceId, playback, platform ?: FfiDevicePlatform.WEB,
+            known?.let { live(deviceId, it.volume, it.positionMs(), playback.isPlaying) },
+        )
     }
 
     /** Music that starts on this phone ends control, as in the app. */
@@ -93,7 +105,10 @@ internal class ControlledDevice(
                 isPlaying = told.isPlaying,
                 isPendingDiscovery = told.isPendingDiscovery,
                 isStarred = told.starred ?: (before.isStarred && before.currentTrackId == told.songId),
+                durationMs = told.durationMs.toLong(),
             ).withKept(kept),
+            state.devices.firstOrNull { it.deviceId == there.deviceId }?.platform ?: there.platform,
+            live(there.deviceId, told.volume, told.positionMs.toLong(), told.isPlaying),
         )
     }
 
@@ -108,13 +123,29 @@ internal class ControlledDevice(
         )
     }
 
-    private fun show(deviceId: String, playback: MediaPlaybackUiState) {
+    private fun live(deviceId: String, volume: Float, positionMs: Long, playing: Boolean): ControlledPlayer.Live {
+        val since = clock()
+        return ControlledPlayer.Live(
+            volume = volume,
+            positionMs = { if (playing) positionMs + clock() - since else positionMs },
+            send = { act -> press { reach(deviceId) { listOf(act.command()) } } },
+        )
+    }
+
+    private fun show(
+        deviceId: String,
+        playback: MediaPlaybackUiState,
+        platform: FfiDevicePlatform = ControlledPlayer.current.value?.platform ?: FfiDevicePlatform.WEB,
+        live: ControlledPlayer.Live? = ControlledPlayer.current.value?.live,
+    ) {
         val player = ControlledPlayer(
             deviceId = deviceId,
             playback = playback,
             togglePlayPause = { press { playPause(deviceId, playback) } },
             next = { press { next(deviceId, playback) } },
             decide = { song, decision -> press { decide(deviceId, song, decision) } },
+            platform = platform,
+            live = live,
         )
         save(player)
         ControlledPlayer.show(player)
@@ -218,6 +249,7 @@ internal class ControlledDevice(
         player?.playback?.let { shown ->
             edit.putString("id", player.deviceId)
                 .putString("name", shown.sourceLabel)
+                .putString("platform", player.platform.name)
                 .putString("song", shown.currentTrackId)
                 .putString("title", shown.title)
                 .putString("artist", shown.artist)
@@ -247,4 +279,34 @@ internal class ControlledDevice(
             isRemoteControlling = true,
         )
     }
+}
+
+internal fun ElsewhereAct.OnLockScreen.command(): FfiConnectCommand = when (this) {
+    is ElsewhereAct.Play -> if (on) FfiConnectCommand.Play else FfiConnectCommand.Pause
+    ElsewhereAct.Previous -> FfiConnectCommand.Previous
+    is ElsewhereAct.SeekTo -> FfiConnectCommand.Seek(positionMs.coerceAtLeast(0L).toULong())
+    is ElsewhereAct.Volume -> FfiConnectCommand.SetVolume(volume.coerceIn(0f, 1f))
+}
+
+/** What the notification shows of it, null while nobody knows what plays there. */
+internal fun ControlledPlayer.inNotification(res: Resources, run: (suspend () -> Unit) -> Unit): ElsewherePlayback? {
+    val live = live ?: return null
+    val place = res.playsThere(shortName(playback.sourceLabel.orEmpty()), playback.isPlaying, away)
+    return ElsewherePlayback(
+        song = if (away) playback.copy(isPlaying = false) else playback,
+        line = listOf(place, playback.artist).filter { it.isNotBlank() }.joinToString(" · "),
+        volume = live.volume,
+        positionMs = live.positionMs,
+        act = { act ->
+            run {
+                when (act) {
+                    is ElsewhereAct.OnLockScreen -> live.send(act)
+                    ElsewhereAct.Next -> next()
+                    ElsewhereAct.Keep -> decide(DecisionSong.of(playback), SongDecision.KEEP)
+                    ElsewhereAct.Drop -> decide(DecisionSong.of(playback), SongDecision.DROP)
+                    ElsewhereAct.Favorite -> decide(DecisionSong.of(playback), SongDecision.FAVORITE)
+                }
+            }
+        },
+    )
 }

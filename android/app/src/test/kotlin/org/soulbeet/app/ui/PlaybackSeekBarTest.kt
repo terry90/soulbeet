@@ -345,9 +345,7 @@ class PlaybackSeekBarTest {
         val row = compose.onNodeWithTag("playlist").fetchSemanticsNode().boundsInRoot
         val panel = compose.onNodeWithTag("StudioBottomPanel", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertTrue("A full playlist row must fit above the remote player: $row, $panel", row.bottom <= panel.top)
-        compose.onNodeWithText(pc.name, useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithContentDescription("Controlling Studio PC", useUnmergedTree = true).assertIsDisplayed()
-        val device = compose.onNodeWithContentDescription("Controlling Studio PC")
+        val device = compose.onNodeWithText("Paused on Studio PC").assertIsDisplayed()
         val card = compose.onNodeWithTag("MiniPlayerCard", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val target = device.fetchSemanticsNode().boundsInRoot
         assertEquals("Keep the full row tappable", card.width, target.width, 1f)
@@ -362,11 +360,10 @@ class PlaybackSeekBarTest {
         device.performTouchInput { down(center) }
         val pressed = sample()
         val y = target.center.y.toInt()
-        val lit = (target.left.toInt() until target.right.toInt()).filter { x ->
-            pressed.getPixel(x, y) != idle.getPixel(x, y)
-        }
-        assertTrue("The device label should light up on press", lit.isNotEmpty())
-        assertTrue("The empty end of the row should stay clear", lit.last() < target.right - target.width / 8)
+        assertTrue(
+            "The strip lights up on press",
+            (target.left.toInt() until target.right.toInt()).any { x -> pressed.getPixel(x, y) != idle.getPixel(x, y) },
+        )
         device.performTouchInput { cancel() }
         assertLooksLike(idle, sample())
         compose.onRoot().performTouchInput { click(row.center) }

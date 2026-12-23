@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.click
@@ -55,6 +56,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.DeviceMove
+import org.soulbeet.app.MoveEnd
 import org.soulbeet.app.LocalSongDecisions
 import org.soulbeet.app.SongDecisions
 import org.soulbeet.app.buildPlaybackSnapshotFromState
@@ -91,6 +94,7 @@ class MiniPlayerStatesTest {
     private val paused = song.copy(isPlaying = false, playWhenReady = false)
     private val local = AppUiState(isBooting = false, playback = song)
     private val state = mutableStateOf(local)
+    private val move = mutableStateOf<DeviceMove?>(null)
     private val width = mutableStateOf(390.dp)
     private val position = MutableStateFlow(45_000L)
     private val taps = mutableListOf<String>()
@@ -121,6 +125,7 @@ class MiniPlayerStatesTest {
                                 onTogglePlayPause = { taps += "toggle" }, onRecover = { taps += it.name }, onSeekTo = { position.value = it },
                                 onSkipNext = {}, onSkipPrevious = {},
                                 onArtworkTint = { tint(it); tinted = true },
+                                move = move.value,
                             ) }
                         }
                     }
@@ -143,7 +148,10 @@ class MiniPlayerStatesTest {
         File(dir, "mini-$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
     }
 
-    private fun render(name: String, app: AppUiState, control: String, widthDp: Int = 390) {
+    private fun render(name: String, app: AppUiState, control: String, widthDp: Int = 390) =
+        render(name, app, compose.onNodeWithContentDescription(control), widthDp)
+
+    private fun render(name: String, app: AppUiState, control: SemanticsNodeInteraction, widthDp: Int = 390) {
         // The automatic test clock suppresses the infinite buffering sweep.
         val buffering = app.playback.isBuffering
         if (buffering) compose.mainClock.autoAdvance = false
@@ -156,7 +164,7 @@ class MiniPlayerStatesTest {
             compose.mainClock.advanceTimeBy(704)
             compose.mainClock.autoAdvance = true
         }
-        compose.onNodeWithContentDescription(control).assertIsDisplayed()
+        control.assertIsDisplayed()
         capture(name)
     }
 
@@ -207,13 +215,13 @@ class MiniPlayerStatesTest {
         render("local-devices-available", desk.copy(controlledDeviceId = null), "Connect devices")
         render("remote-desktop-playing", desk, "Pause")
         compose.onNodeWithContentDescription("Connect devices").assertIsDisplayed()
-        val device = compose.onNodeWithText("Studio PC", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val device = compose.onNodeWithText("Playing on Studio PC").fetchSemanticsNode().boundsInRoot
         compose.onRoot().performMouseInput { enter(device.center) }
         capture("hover-remote")
         compose.onRoot().performMouseInput { exit(Offset(-1f, -1f)) }
-        press("remote", "Listening on Studio PC")
+        press("remote", compose.onNodeWithText("Playing on Studio PC"))
         render("remote-desktop-paused", remote(FfiDevicePlatform.DESKTOP, "Studio PC", paused), "Play")
-        compose.onNodeWithContentDescription("Controlling Studio PC").assertIsDisplayed()
+        compose.onNodeWithText("Paused on Studio PC").assertIsDisplayed()
         render("remote-missing-artist", remote(FfiDevicePlatform.DESKTOP, "Studio PC", song.copy(artist = "")), "Pause")
         compose.onNodeWithText("Unknown artist").assertIsDisplayed()
         compose.onNodeWithText("Pick a track to begin").assertDoesNotExist()
@@ -226,7 +234,7 @@ class MiniPlayerStatesTest {
         compose.onNodeWithTag("MiniPlayerRail", useUnmergedTree = true).assertDoesNotExist()
         render("remote-phone-idle", remote(FfiDevicePlatform.ANDROID, "Phone", MediaPlaybackUiState()), "Play")
         compose.runOnIdle { input.requestInputMode(InputMode.Keyboard) }
-        compose.onNodeWithContentDescription("Controlling Phone")
+        compose.onNodeWithText("Paused on Phone")
             .performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
         capture("focus-remote")
     }
@@ -272,7 +280,7 @@ class MiniPlayerStatesTest {
         render("layout-landscape-idle", remote(FfiDevicePlatform.DESKTOP, "Studio PC", MediaPlaybackUiState()), "Play", 560)
         assertFits("Nothing playing")
         assertFits("Pick a track to begin")
-        compose.onNodeWithContentDescription("Controlling Studio PC").performTouchInput { click(center) }
+        compose.onNodeWithText("Paused on Studio PC").performTouchInput { click(center) }
         compose.onNodeWithContentDescription("Play").performTouchInput { click(center) }
         compose.onNodeWithText("Library").performTouchInput { click(center) }
         compose.runOnIdle { assertEquals(listOf("FAVORITE", "toggle", "devices", "toggle", "LIBRARY"), taps) }
@@ -286,7 +294,7 @@ class MiniPlayerStatesTest {
         fun places() = names.map { compose.onNodeWithContentDescription(it).getUnclippedBoundsInRoot() }
         fun decide() = names.forEach { compose.onNodeWithContentDescription(it).performTouchInput { click(center) } }
         showPanel()
-        render("remote-decide", there, "Listening on Living room")
+        render("remote-decide", there, compose.onNodeWithText("Playing on Living room"))
         val before = places()
         decide()
         compose.runOnIdle {
@@ -298,18 +306,42 @@ class MiniPlayerStatesTest {
             connectState = FfiConnectState(false, emptyList(), null, emptyMap()),
             awayDevice = there.controlledDevice,
         )
-        render("remote-away", gone, "Reconnecting to Living room…")
+        render("remote-away", gone, compose.onNodeWithText("Reconnecting to Living room…"))
         assertEquals("nothing moves", before, places())
         decide()
-        render("remote-dropped", there.copy(droppedThere = "there"), "Listening on Living room")
+        render("remote-dropped", there.copy(droppedThere = "there"), compose.onNodeWithText("Playing on Living room"))
         assertEquals("nothing moves", before, places())
         decide()
         compose.runOnIdle { assertEquals("a button that is off does nothing", 2, taps.size) }
-        render("remote-away-narrow", gone, "Reconnecting to Living room…", 320)
+        render("remote-away-narrow", gone, compose.onNodeWithText("Reconnecting to Living room…"), 320)
     }
 
-    private fun press(name: String, description: String) {
-        val action = compose.onNodeWithContentDescription(description)
+    @Test
+    fun theStripStaysInItsPlaceWhateverItSays() {
+        showPanel()
+        val there = remote(FfiDevicePlatform.ANDROID, "Recording studio in the upstairs bedroom", song)
+        val playing = "Playing on Recording studio in the…"
+        fun places() = listOf("MusicStrip", "MiniPlayerCard")
+            .map { compose.onNodeWithTag(it, useUnmergedTree = true).getUnclippedBoundsInRoot() }
+        for (widthDp in listOf(390, 320)) {
+            render("strip-playing-$widthDp", there, compose.onNodeWithText(playing), widthDp)
+            val before = places()
+            val waits = there.copy(controlledDeviceId = null, playback = paused)
+            move.value = DeviceMove(
+                "m1", null, MoveEnd("remote", "Recording studio in the upstairs bedroom"), "song", song.title, true, 45_000L, 0L,
+            )
+            render("strip-moving-$widthDp", waits, compose.onNodeWithText("Moving to Recording studio in the…"), widthDp)
+            assertEquals("moving at $widthDp", before, places())
+            move.value = move.value?.copy(isMoving = false)
+            render("strip-no-answer-$widthDp", waits, compose.onNodeWithText("did not answer. Paused here.", substring = true), widthDp)
+            assertEquals("no answer at $widthDp", before, places())
+            move.value = null
+        }
+    }
+
+    private fun press(name: String, description: String) = press(name, compose.onNodeWithContentDescription(description))
+
+    private fun press(name: String, action: SemanticsNodeInteraction) {
         action.performTouchInput { down(center) }
         capture("press-$name")
         action.performTouchInput { cancel() }

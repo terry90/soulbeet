@@ -139,6 +139,9 @@ class SoulbeetMediaRepository {
     /** Keys of what was taken out of the queue and can still return to it. */
     val queueCuts: StateFlow<Set<String>> = _queueCuts.asStateFlow()
 
+    /** Another device that this phone controls. The notification shows it in place of the player here. */
+    val elsewhere = MutableStateFlow<ElsewherePlayback?>(null)
+
     /** Told when somebody chooses what plays in the car, on a headset, the notification or the widget. */
     @Volatile
     var onMusicChosen: (() -> Unit)? = null

@@ -126,7 +126,7 @@ class TurnedDecisionTest {
         onToggleShuffle = {}, onCycleRepeat = {}, onRate = {}, onAddToPlaylist = {}, onShareTrack = {},
         onClickPlayingFrom = {}, onClickTitleOrAlbum = {}, onClickArtist = {}, onToggleLyrics = {}, onFetchLyrics = {},
         onOpenQueue = {}, onDismissQueue = {}, queueActions = QueueActions(), onOpenConnect = {},
-        onClaimActiveDevice = {}, onSetRemoteVolume = {}, onToggleRemoteMute = {},
+        onSetRemoteVolume = {}, onToggleRemoteMute = {},
     )
 
     private fun theDecisionGoesOn(fontScale: Float) {

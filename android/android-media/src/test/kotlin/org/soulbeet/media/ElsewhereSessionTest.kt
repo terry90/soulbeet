@@ -1,0 +1,151 @@
+package org.soulbeet.media
+
+import android.app.NotificationManager
+import android.content.Context
+import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.media3.common.DeviceInfo
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.test.core.app.ApplicationProvider
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.util.concurrent.TimeUnit
+
+/** The notification and the lock screen while the phone controls another device. */
+@OptIn(UnstableApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class ElsewhereSessionTest {
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val acts = mutableListOf<ElsewhereAct>()
+    private var at = 61_000L
+
+    private val song = MediaPlaybackUiState(
+        currentTrackId = "s1", title = "Paper Lanterns", artist = "Static Harbor", isPlaying = true, durationMs = 180_000L,
+    )
+
+    private fun kitchen(song: MediaPlaybackUiState = this.song) =
+        ElsewherePlayback(song, "Playing on Kitchen · Static Harbor", 0.4f, { at }, acts::add)
+
+    private fun looks() = shadowOf(Looper.getMainLooper()).idle()
+
+    private fun waitFor(what: () -> Boolean) {
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        looks()
+        while (!what() && System.nanoTime() < end) {
+            Thread.sleep(5)
+            looks()
+        }
+        assertTrue(what())
+    }
+
+    @After
+    fun reset() = SoulbeetMediaRepository.shared.reset()
+
+    @Test
+    fun itSaysWhereTheMusicPlaysAndEveryPressGoesThere() {
+        val player = ElsewherePlayer(kitchen(), "art")
+        assertEquals("Paper Lanterns", player.mediaMetadata.title)
+        assertEquals("Playing on Kitchen · Static Harbor", player.mediaMetadata.artist)
+        assertTrue(player.isPlaying)
+        assertEquals(61_000L, player.currentPosition)
+        assertEquals("the system must not say that it plays on the phone", DeviceInfo.PLAYBACK_TYPE_REMOTE, player.deviceInfo.playbackType)
+        assertEquals(40, player.deviceVolume)
+
+        player.pause()
+        player.pause()
+        player.seekToNext()
+        player.seekToPrevious()
+        player.seekTo(90_000L)
+        player.increaseDeviceVolume(0)
+        assertEquals(
+            listOf(
+                ElsewhereAct.Play(false), ElsewhereAct.Play(false), ElsewhereAct.Next, ElsewhereAct.Previous,
+                ElsewhereAct.SeekTo(90_000L), ElsewhereAct.Volume(0.45f),
+            ),
+            acts,
+        )
+        assertTrue("it still plays there until the device says otherwise", player.isPlaying)
+        player.show(kitchen(song.copy(isPlaying = false)))
+        assertFalse(player.isPlaying)
+    }
+
+    @Test
+    fun aJumpInsideTheSongMovesThePosition() {
+        val player = ElsewherePlayer(kitchen(), "art")
+        var jumps = 0
+        player.addListener(object : Player.Listener {
+            override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+                jumps++
+            }
+        })
+        player.show(kitchen())
+        looks()
+        assertEquals(0, jumps)
+        at = 120_000L
+        player.show(kitchen())
+        looks()
+        assertEquals(1, jumps)
+        assertEquals(120_000L, player.currentPosition)
+    }
+
+    @Test
+    fun theButtonsAreAboutTheSongThatIsShown() {
+        val there = kitchen(song.copy(isPendingDiscovery = true, librarySecondaryAction = LibrarySecondaryAction.DISLIKE_SKIP))
+        val session = ElsewhereSession(context, there, openApp = null)
+        val controller = MediaController.Builder(context, session.session.token).buildAsync()
+        waitFor { controller.isDone }
+        fun press(name: String) = controller.get().run {
+            sendCustomCommand(checkNotNull(customLayout.first { it.displayName == name }.sessionCommand), android.os.Bundle.EMPTY)
+        }
+        val drop = checkNotNull(controller.get().customLayout.first { it.displayName == "Drop" }.sessionCommand)
+        press("Keep")
+        press("Drop")
+        looks()
+        waitFor { acts == listOf(ElsewhereAct.Keep, ElsewhereAct.Drop) }
+
+        session.show(kitchen(song.copy(currentTrackId = "s2")))
+        waitFor { controller.get().customLayout.map { it.displayName.toString() } == listOf("Add to favorites") }
+        controller.get().sendCustomCommand(drop, android.os.Bundle.EMPTY)
+        press("Add to favorites")
+        waitFor { acts.size == 3 }
+        assertEquals("the earlier Drop is not about this song", ElsewhereAct.Favorite, acts.last())
+        controller.get().release()
+        session.release()
+    }
+
+    @Test
+    fun theNotificationFollowsTheDeviceAndGoesWithIt() {
+        val repository = SoulbeetMediaRepository.shared
+        val service = Robolectric.buildService(SoulbeetMediaLibraryService::class.java).create()
+        val shown = shadowOf(context.getSystemService(NotificationManager::class.java))
+        fun title() = shown.allNotifications.singleOrNull()?.extras?.getCharSequence("android.title")?.toString()
+        try {
+            looks()
+            assertNull(title())
+            repository.elsewhere.value = kitchen()
+            waitFor { title() == "Paper Lanterns" }
+            assertEquals(
+                "Playing on Kitchen · Static Harbor",
+                shown.allNotifications.single().extras.getCharSequence("android.text").toString(),
+            )
+            repository.elsewhere.value = kitchen(song.copy(currentTrackId = "s2", title = "Low Water"))
+            waitFor { title() == "Low Water" }
+            repository.elsewhere.value = null
+            waitFor { title() == null }
+        } finally {
+            service.destroy()
+        }
+    }
+}

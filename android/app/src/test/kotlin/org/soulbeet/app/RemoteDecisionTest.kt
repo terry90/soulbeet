@@ -42,10 +42,12 @@ import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiMoveReceipt
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiOutboxRow
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiTrack
+import org.soulbeet.media.ElsewhereAct
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SongDecisionLock.Companion.NEXT_SONG_LOCK_MS
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -317,6 +319,41 @@ class RemoteDecisionTest {
         undo()
         assertNotEquals(dropped, vm.musicChoice())
         runCurrent()
+    }
+
+    @Test
+    fun aMoveIsAChoiceOfMusicAndOnlyItsAnswerBringsTheControls() = controlling {
+        val music = snapshot(listOf("a", "b"), pending = false)
+        controlTv(music)
+        val before = vm.musicChoice()
+        vm.transferPlaybackToDevice("pc")
+        runCurrent()
+        assertNotEquals(before, vm.musicChoice())
+        val (target, moved, id) = core.moves.single()
+        assertEquals("pc" to listOf("a", "b"), target to moved.queueSongIds)
+
+        val moves = vm.connectController.moves
+        moves.heard("pc", music.copy(receipt = FfiMoveReceipt(checkNotNull(id), settled = false)))
+        passes(5_000)
+        assertEquals("tv", vm.uiState.value.controlledDeviceId)
+        moves.heard("pc", music.copy(receipt = FfiMoveReceipt(id, settled = true)))
+        // The controller lives longer than a screen and counts on a real clock.
+        waitFor { vm.uiState.value.controlledDeviceId == "pc" }
+        assertNull(vm.deviceMove.value)
+    }
+
+    @Test
+    fun aPressAfterTheMoveCountsMoreThanALateAnswer() = controlling {
+        val music = snapshot(listOf("a", "b"), pending = false)
+        controlTv(music)
+        vm.transferPlaybackToDevice("pc")
+        runCurrent()
+        vm.playQueueIndex(1)
+        runCurrent()
+        val id = checkNotNull(core.moves.single().third)
+        vm.connectController.moves.heard("pc", music.copy(receipt = FfiMoveReceipt(id, settled = true)))
+        passes(MOVE_SHOWN_MS)
+        assertEquals("tv", vm.uiState.value.controlledDeviceId)
     }
 
     @Test
@@ -595,6 +632,35 @@ class RemoteDecisionTest {
             "nobody knows yet what plays there",
             SoulbeetWidgetUpdater.shownPlayback(here.copy(isRemoteControlling = true), null),
         )
+    }
+
+    @Test
+    fun theNotificationShowsAndControlsTheTvAndNeverSaysThatItPlaysWhileItIsAway() = controlling {
+        var pressed: (suspend () -> Unit)? = null
+        fun shown() = checkNotNull(ControlledPlayer.current.value?.inNotification(app.resources) { pressed = it })
+        controlTv(snapshot(listOf("a", "b"), pending = false))
+        runCurrent()
+        assertEquals("a", shown().song.currentTrackId)
+        assertTrue(shown().line, shown().line.startsWith("Playing on Living room"))
+        for (act in listOf(ElsewhereAct.Play(false), ElsewhereAct.Previous, ElsewhereAct.Next, ElsewhereAct.SeekTo(9_000L), ElsewhereAct.Volume(0.3f))) {
+            shown().act(act)
+            checkNotNull(pressed)()
+        }
+        runCurrent()
+        assertEquals(
+            listOf(
+                FfiConnectCommand.Pause, FfiConnectCommand.Previous, FfiConnectCommand.Next,
+                FfiConnectCommand.Seek(9_000uL), FfiConnectCommand.SetVolume(0.3f),
+            ),
+            sent.map { it.second },
+        )
+
+        vm.onConnectStateUpdated(FfiConnectState(false, emptyList(), null, emptyMap()))
+        runCurrent()
+        assertEquals("Reconnecting to Living room…", shown().line.substringBefore(" · "))
+        assertFalse(shown().song.isPlaying)
+        val saved = ControlledPlayer("tv", MediaPlaybackUiState(isPlaying = true), {}, {}, { _, _ -> })
+        assertNull("nobody has heard from it yet", saved.inNotification(app.resources) {})
     }
 
     @Test

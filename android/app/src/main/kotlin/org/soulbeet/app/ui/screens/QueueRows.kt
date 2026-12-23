@@ -290,24 +290,32 @@ private fun LengthOrRemove(row: QueueRow, canRemove: Boolean, onRemove: () -> Un
 }
 
 @Composable
-internal fun PlayingBars() {
-    val color = LocalSoulbeetColors.current.leafGlow
-    val beat = rememberInfiniteTransition(label = "playingBars")
-    val heights = listOf(0, 180, 360).map { delay ->
-        beat.animateFloat(
-            initialValue = 1f,
-            targetValue = 0.35f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 520, delayMillis = delay, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "playingBar",
-        )
+internal fun PlayingBars(
+    color: Color = LocalSoulbeetColors.current.leafGlow,
+    /** Nothing can be heard. */
+    still: Boolean = false,
+) {
+    val heights: List<() -> Float> = if (still) {
+        listOf(0.45f, 1f, 0.7f).map { height -> { height } }
+    } else {
+        val beat = rememberInfiniteTransition(label = "playingBars")
+        listOf(0, 180, 360).map { delay ->
+            val height = beat.animateFloat(
+                initialValue = 1f,
+                targetValue = 0.35f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 520, delayMillis = delay, easing = LinearEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "playingBar",
+            );
+            { height.value }
+        }
     }
     Canvas(Modifier.size(width = 13.dp, height = 14.dp)) {
         val bar = 3.dp.toPx()
         heights.forEachIndexed { index, height ->
-            val tall = size.height * height.value
+            val tall = size.height * height()
             drawRoundRect(
                 color = color,
                 topLeft = Offset(index * 5.dp.toPx(), size.height - tall),

@@ -362,24 +362,6 @@
     "context": "Compact pill button to transfer remote playback onto this phone",
     "android": "app"
   },
-  "android_player_local": {
-    "slot": "android_pill_action",
-    "max_chars": 12,
-    "context": "Compact pill button to switch back to local playback",
-    "android": "app"
-  },
-  "android_player_listening_on": {
-    "slot": "android_banner",
-    "max_chars": 40,
-    "context": "Banner text showing active playback on another Connect device",
-    "android": "app"
-  },
-  "android_player_controlling": {
-    "slot": "android_banner",
-    "max_chars": 40,
-    "context": "Banner text showing remote control of a paused Connect device",
-    "android": "app"
-  },
   "android_player_nothing_playing": {
     "slot": "android_label",
     "max_chars": 28,
@@ -426,12 +408,6 @@
     "slot": "android_a11y",
     "max_chars": 36,
     "context": "Accessibility description for collapsing the Now Playing sheet",
-    "android": "app"
-  },
-  "android_player_remote_control": {
-    "slot": "android_eyebrow",
-    "max_chars": 24,
-    "context": "Small uppercase header in Now Playing when controlling a remote device",
     "android": "app"
   },
   "android_player_remove_library_cd": {
@@ -522,24 +498,6 @@
     "slot": "android_sheet_title",
     "max_chars": 20,
     "context": "Up Next queue sheet title",
-    "android": "app"
-  },
-  "android_connect_title": {
-    "slot": "android_sheet_title",
-    "max_chars": 24,
-    "context": "Connect Devices bottom sheet title",
-    "android": "app"
-  },
-  "android_connect_use_local": {
-    "slot": "android_pill_action",
-    "max_chars": 18,
-    "context": "Pill button to switch back to local device control",
-    "android": "app"
-  },
-  "android_connect_play_phone": {
-    "slot": "android_pill_action",
-    "max_chars": 24,
-    "context": "Pill button to transfer playback onto this Android phone",
     "android": "app"
   },
   "android_common_play": {
@@ -4616,42 +4574,6 @@
     "context": "Loading message inside Up Next queue sheet body",
     "android": "app"
   },
-  "android_connect_status_connected": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Connect sheet status pill when WebSocket is connected",
-    "android": "app"
-  },
-  "android_connect_status_connecting": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Connect sheet status pill while WebSocket is connecting",
-    "android": "app"
-  },
-  "android_connect_status_disconnected": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Connect sheet status pill when WebSocket is disconnected",
-    "android": "app"
-  },
-  "android_connect_connecting_msg": {
-    "slot": "android_status",
-    "max_chars": 48,
-    "context": "Connect sheet loading status message",
-    "android": "app",
-    "protected_terms": [
-      "Soulbeet Connect"
-    ]
-  },
-  "android_connect_offline_msg": {
-    "slot": "android_empty_state",
-    "max_chars": 96,
-    "context": "Connect sheet message when Offline Only Mode is enabled",
-    "android": "app",
-    "protected_terms": [
-      "Soulbeet Connect"
-    ]
-  },
   "android_connect_disconnected_msg": {
     "slot": "android_empty_state",
     "max_chars": 48,
@@ -4660,111 +4582,6 @@
     "protected_terms": [
       "Soulbeet Connect"
     ]
-  },
-  "android_connect_only_device_msg": {
-    "slot": "android_empty_state",
-    "max_chars": 96,
-    "context": "Connect sheet message when no other devices are online",
-    "android": "app",
-    "protected_terms": [
-      "Soulbeet Connect"
-    ]
-  },
-  "android_connect_this_device": {
-    "slot": "android_label",
-    "max_chars": 24,
-    "context": "Parenthetical tag next to the current phone name in Connect Devices sheet",
-    "android": "app"
-  },
-  "android_connect_state_playing": {
-    "slot": "android_status",
-    "max_chars": 18,
-    "context": "Playback status label in Connect device row when playing",
-    "android": "app"
-  },
-  "android_connect_state_paused": {
-    "slot": "android_status",
-    "max_chars": 18,
-    "context": "Playback status label in Connect device row when paused",
-    "android": "app"
-  },
-  "android_connect_state_active": {
-    "slot": "android_status",
-    "max_chars": 16,
-    "context": "Device status label in Connect device row when active with no track",
-    "android": "app"
-  },
-  "android_connect_state_idle": {
-    "slot": "android_status",
-    "max_chars": 16,
-    "context": "Device status label in Connect device row when idle",
-    "android": "app"
-  },
-  "android_connect_rename_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for renaming this device in Connect sheet",
-    "android": "app"
-  },
-  "android_connect_device_name_placeholder": {
-    "slot": "android_input",
-    "max_chars": 28,
-    "context": "Placeholder for the inline device rename input field in Connect sheet",
-    "android": "app"
-  },
-  "android_connect_save_name_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for saving the edited device name",
-    "android": "app"
-  },
-  "android_connect_cancel_rename_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for cancelling inline device rename",
-    "android": "app"
-  },
-  "android_connect_badge_active": {
-    "slot": "android_badge",
-    "max_chars": 14,
-    "context": "Uppercase badge on current phone in Connect sheet when active",
-    "android": "app"
-  },
-  "android_connect_badge_this_phone": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Uppercase badge on current phone in Connect sheet when not active",
-    "android": "app"
-  },
-  "android_connect_badge_controlling": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Uppercase pill label on a remote Connect device currently being controlled",
-    "android": "app"
-  },
-  "android_connect_action_control": {
-    "slot": "android_pill_action",
-    "max_chars": 16,
-    "context": "Pill button label to start controlling a remote Connect device",
-    "android": "app"
-  },
-  "android_connect_action_transfer": {
-    "slot": "android_pill_action",
-    "max_chars": 16,
-    "context": "Pill button label to transfer playback to a remote Connect device",
-    "android": "app"
-  },
-  "android_connect_platform_desktop": {
-    "slot": "android_label",
-    "max_chars": 16,
-    "context": "Device platform label for Desktop in Connect sheet",
-    "android": "app"
-  },
-  "android_connect_platform_web": {
-    "slot": "android_label",
-    "max_chars": 12,
-    "context": "Device platform label for Web in Connect sheet",
-    "android": "app"
   },
   "android_settings_search": {
     "slot": "android_title",
@@ -5031,12 +4848,6 @@
     "slot": "android_button",
     "max_chars": 28,
     "context": "Move the active queue and playback position to this TV",
-    "android": "app"
-  },
-  "android_tv_playing_on": {
-    "slot": "android_banner",
-    "max_chars": 36,
-    "context": "Name of the device currently playing music before a transfer to the TV",
     "android": "app"
   },
   "android_tv_control_hint": {

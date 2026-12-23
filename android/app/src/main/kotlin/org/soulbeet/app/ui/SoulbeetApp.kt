@@ -101,6 +101,7 @@ import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerKind
+import org.soulbeet.app.DeviceMove
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.LibraryTracksQueue
 import org.soulbeet.app.MainViewModel
@@ -109,6 +110,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.moodTrouble
 import org.soulbeet.app.isDecisionOff
+import org.soulbeet.app.musicPlace
 import org.soulbeet.app.playingSong
 import org.soulbeet.app.ui.components.DecisionSize
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
@@ -122,10 +124,10 @@ import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.LocalPageEnd
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.components.MiniPlayerMint
+import org.soulbeet.app.ui.components.MusicStrip
 import org.soulbeet.app.ui.components.PickNoticeCard
 import org.soulbeet.app.ui.components.PickNoticePopup
 import org.soulbeet.app.ui.components.PlayControlIcon
-import org.soulbeet.app.ui.components.PlaybackDeviceLabel
 import org.soulbeet.app.ui.components.PlaybackNoticeLine
 import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.SeamLightBar
@@ -138,8 +140,9 @@ import org.soulbeet.app.ui.components.playControl
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
 import org.soulbeet.app.ui.screens.AlbumEditionsSheet
-import org.soulbeet.app.ui.screens.ConnectDevicesSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
+import org.soulbeet.app.ui.screens.DeviceActions
+import org.soulbeet.app.ui.screens.DevicesSheet
 import org.soulbeet.app.ui.screens.DiscoverScreen
 import org.soulbeet.app.ui.screens.DiscoveryMixSettings
 import org.soulbeet.app.ui.screens.DownloadOptionsSheet
@@ -337,6 +340,7 @@ private fun MainStudioShell(
     viewModel: MainViewModel,
 ) {
     val context = LocalContext.current
+    val deviceMove by viewModel.deviceMove.collectAsStateWithLifecycle()
     val hasMiniPlayer = state.effectivePlayback.currentTrackId != null || state.isRemoteControlling
     val sourcePick by viewModel.sourcePicks.shown.collectAsStateWithLifecycle()
     val pickNotice by viewModel.sourcePicks.notice.collectAsStateWithLifecycle()
@@ -455,6 +459,7 @@ private fun MainStudioShell(
                 ) { onArtworkTint ->
                     MiniPlayer(
                         state = state,
+                        move = deviceMove,
                         onArtworkTint = onArtworkTint,
                         playbackPositionMs = viewModel.playbackPositionMs,
                         artAuthority = viewModel.artAuthority,
@@ -694,7 +699,7 @@ private fun MainStudioShell(
                 )
             },
             onOpenConnect = { viewModel.setShowConnectSheet(true) },
-            onClaimActiveDevice = viewModel::claimActiveConnectDevice,
+            move = deviceMove,
             onSetRemoteVolume = viewModel::setRemoteVolume,
             onToggleRemoteMute = viewModel::toggleRemoteMute,
             onDismissNotice = viewModel::dismissNotice,
@@ -707,15 +712,24 @@ private fun MainStudioShell(
     }
 
     if (state.showConnectSheet) {
-        ConnectDevicesSheet(
+        val question by viewModel.moveQuestion.collectAsStateWithLifecycle()
+        DevicesSheet(
             state = state,
+            move = deviceMove,
+            question = question,
+            artAuthority = viewModel.artAuthority,
+            actions = remember(viewModel) {
+                DeviceActions(
+                    moveTo = viewModel::transferPlaybackToDevice,
+                    control = { id -> id?.let(viewModel::selectRemoteDeviceToControl) ?: viewModel.switchToLocalControl() },
+                    closeQuestion = viewModel::closeMoveQuestion,
+                    tryAgain = viewModel::moveMusicAgain,
+                    stay = viewModel::keepMusicHere,
+                    rename = viewModel::renameConnectDevice,
+                    reconnect = { viewModel.reconnectConnect(force = true) },
+                )
+            },
             onDismiss = { viewModel.setShowConnectSheet(false) },
-            onReconnect = { viewModel.reconnectConnect(force = true) },
-            onControlRemote = viewModel::selectRemoteDeviceToControl,
-            onUseLocal = viewModel::switchToLocalControl,
-            onClaimActive = viewModel::claimActiveConnectDevice,
-            onTransferTo = viewModel::transferPlaybackToDevice,
-            onRenameDevice = viewModel::renameConnectDevice,
             onDismissNotice = viewModel::dismissNotice,
         )
     }
@@ -1468,7 +1482,7 @@ private fun Modifier.playerHighlight(alpha: Float, verticalInset: Dp): Modifier 
 }
 
 @Composable
-private fun Modifier.playerFeedback(
+internal fun Modifier.playerFeedback(
     target: MutableInteractionSource,
     rowActive: Boolean,
     verticalInset: Dp = 0.dp,
@@ -1489,7 +1503,7 @@ private fun Modifier.playerFeedback(
 }
 
 /** Can neither be seen nor pressed, and nothing beside it moves. */
-private fun Modifier.leavesItsPlaceEmpty(empty: Boolean): Modifier = if (!empty) this else
+internal fun Modifier.leavesItsPlaceEmpty(empty: Boolean): Modifier = if (!empty) this else
     clearAndSetSemantics {}.focusProperties { canFocus = false }.layout { measurable, constraints ->
         val gone = measurable.measure(constraints)
         layout(gone.width, gone.height) {}
@@ -1550,11 +1564,13 @@ internal fun MiniPlayer(
     onSkipPrevious: () -> Unit,
     modifier: Modifier = Modifier,
     onArtworkTint: ((Color) -> Unit)? = null,
+    move: DeviceMove? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val haptics = LocalHapticFeedback.current
     val pb = state.effectivePlayback
+    val place = state.musicPlace(LocalContext.current.resources, move)
     val controlledDevice = state.controlledDevice
     val isRemote = controlledDevice != null
     val idle = isRemote && pb.currentTrackId == null
@@ -1580,22 +1596,17 @@ internal fun MiniPlayer(
         }
         val compact = maxWidth <= 276.dp
         val trackPadding = if (maxHeight < 480.dp) 6.dp else 8.dp
-        val topPadding = if (isRemote && maxHeight >= 480.dp) 12.dp else 6.dp
+        val stripPadding = if (maxHeight < 480.dp) 0.dp else 2.dp
+        val topPadding = 6.dp
         Column(Modifier.onSizeChanged { playerHeightPx = it.height }) {
-            if (controlledDevice != null) {
-                val devices = remember { MutableInteractionSource() }
-                PlaybackDeviceLabel(
-                    device = controlledDevice,
-                    playing = pb.isPlaying,
-                    away = state.awayDevice != null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(interactionSource = devices, indication = null, role = Role.Button, onClick = onOpenConnect)
-                        .wrapContentWidth(Alignment.Start)
-                        .playerFeedback(devices, rowActive = false)
-                        .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 4.dp),
-                )
-            }
+            MusicStrip(
+                place = place,
+                // Its icon stands on the line of the cover.
+                inside = if (compact) 6.dp else 10.dp,
+                onOpen = onOpenConnect,
+                announce = !state.showNowPlayingSheet && !state.showConnectSheet,
+                modifier = Modifier.padding(top = stripPadding),
+            )
 
             val expand = remember { MutableInteractionSource() }
             val pressing by expand.collectIsPressedAsState()

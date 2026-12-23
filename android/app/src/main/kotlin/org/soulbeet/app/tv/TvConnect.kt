@@ -14,6 +14,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.activeRemoteQueueRow
 import org.soulbeet.app.hasTransferableContent
 import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.media.LocalizedContext
@@ -27,11 +28,12 @@ internal data class TvHandoff(
     val deviceId: String,
     val deviceName: String,
     val snapshot: FfiPlaybackSnapshot,
+    val platform: FfiDevicePlatform = FfiDevicePlatform.ANDROID,
 ) {
     private val item = activeRemoteQueueRow(snapshot)?.let { snapshot.queueTracks.getOrNull(it) }
     val title = snapshot.title.orEmpty().ifBlank { item?.title.orEmpty() }
     val artist = snapshot.artist.orEmpty().ifBlank { item?.artist.orEmpty() }
-    private val songId = snapshot.songId ?: item?.songId ?: snapshot.queueSongIds.getOrNull(snapshot.queueIndex.toInt())
+    val songId = snapshot.songId ?: item?.songId ?: snapshot.queueSongIds.getOrNull(snapshot.queueIndex.toInt())
     val coverArtId = snapshot.coverArtId ?: item?.coverArtId ?: songId
 
     fun matches(other: TvHandoff?) = other != null && deviceId == other.deviceId && songId == other.songId
@@ -47,7 +49,7 @@ private fun AppUiState.handoffFrom(state: FfiConnectState?): TvHandoff? {
     val device = state.devices.firstOrNull { it.deviceId == id } ?: return null
     val snapshot = state.snapshots[id] ?: device.snapshot ?: return null
     if (!snapshot.isPlaying || !snapshot.hasTransferableContent()) return null
-    return TvHandoff(id, device.name, snapshot)
+    return TvHandoff(id, device.name, snapshot, device.platform)
 }
 
 internal enum class TvConnectAction { CONTROL, LOAD_QUEUE, TRANSFER, FAILED }

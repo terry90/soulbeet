@@ -987,7 +987,7 @@ class ConnectRemoteControlTest {
             assertEquals(listOf("b-1", "b-2"), applied.tracks.map { it.id })
             assertEquals(1, applied.startIndex)
             assertEquals(5_000L, applied.startPositionMs)
-            assertEquals(listOf("Queue loaded from Connect"), notices)
+            assertEquals(emptyList<String>(), notices)
         } finally {
             eventsJob.cancel()
             controller.detachAndDisconnect(core)
@@ -1062,7 +1062,7 @@ class ConnectRemoteControlTest {
             assertEquals(1, bridge.playQueueCalls.size)
             assertEquals(listOf("song-a", "song-b", "song-c"), bridge.playQueueCalls[0].tracks.map { it.id })
             assertEquals(1, bridge.playQueueCalls[0].startIndex)
-            assertEquals("Queue loaded from Connect", notices.last())
+            assertEquals("the player on the screen says it", emptyList<String>(), notices)
 
             val transferSnap = sampleSnapshot(
                 songId = "song-c",
@@ -1088,7 +1088,7 @@ class ConnectRemoteControlTest {
             assertEquals(2, bridge.playQueueCalls[1].startIndex)
             assertEquals(listOf(false, false, false, true), bridge.playQueueCalls[1].queueEndless)
             assertEquals(listOf(true), bridge.endlessCalls)
-            assertEquals("Playback handed off to this phone", notices.last())
+            assertEquals("the player on the screen says it", emptyList<String>(), notices)
 
             // Transferring again with endless = false must explicitly disable Endless.
             listener.onConnectEvent(

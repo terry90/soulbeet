@@ -195,6 +195,7 @@ import org.soulbeet.media.PlaybackNotice
 import org.soulbeet.media.R as MediaR
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.DiscoveryPlayWorker
+import org.soulbeet.media.ElsewhereAct
 import org.soulbeet.media.SoulbeetWorkScheduler
 import org.soulbeet.media.endlessFeelToKey
 import org.soulbeet.media.isPlayableOffline
@@ -751,6 +752,8 @@ data class AppUiState(
     val controlledDeviceId: String? = null,
     /** The controlled device as it was last seen, while it cannot be reached. */
     val awayDevice: FfiConnectDevice? = null,
+    /** The devices in the order in which the phone met them, for names that two of them have. */
+    val knownDevices: List<String> = emptyList(),
     val remoteTrackDetails: FfiTrack? = null,
     val remoteDiscoveryInfo: FfiDiscoveryTrack? = null,
     val remoteQueueTracks: List<FfiTrack> = emptyList(),
@@ -1146,7 +1149,7 @@ class MainViewModel @JvmOverloads constructor(
     private val ownsMediaAndConnect: Boolean = soulbeetApp == null
     private val mediaBridge: MediaControllerBridge =
         soulbeetApp?.mediaBridge ?: MediaControllerBridge(appContext)
-    private val connectController: SoulbeetConnectController =
+    internal val connectController: SoulbeetConnectController =
         soulbeetApp?.connectController ?: SoulbeetConnectController(
             appContext = appContext,
             appScope = appScope,
@@ -1562,16 +1565,17 @@ class MainViewModel @JvmOverloads constructor(
             }
         }
 
-        // The widget shows and controls the same device as the player of the app.
+        // Widget and notification show and control the same device as the player of the app.
         viewModelScope.launch {
-            _uiState.map { shown -> shown.controlledDevice?.let { it.deviceId to shown.effectivePlayback.copy(positionMs = 0L) } }
+            _uiState.map { shown ->
+                shown.elsewhere?.let { device ->
+                    val named = device.copy(name = shown.deviceNames().of(device.id, device.name))
+                    Triple(named, shown.effectivePlayback.copy(positionMs = 0L), shown.effectiveRemoteVolume)
+                }
+            }
                 .distinctUntilChanged()
                 .collect { there ->
-                    connectController.controlled.showOnScreen(
-                        there?.let { (deviceId, playback) ->
-                            ControlledPlayer(deviceId, playback, { togglePlayPause() }, { skipNext() }, { song, decision -> decisions.decide(song, decision) })
-                        },
-                    )
+                    connectController.controlled.showOnScreen(there?.let { (device, playback, volume) -> playerOf(device, playback, volume) })
                 }
         }
         viewModelScope.launch {
@@ -2308,6 +2312,7 @@ class MainViewModel @JvmOverloads constructor(
                     showConnectSheet = false,
                     controlledDeviceId = null,
                     awayDevice = null,
+                    knownDevices = emptyList(),
                     remoteTrackDetails = null,
                     remoteDiscoveryInfo = null,
                     remoteQueueTracks = emptyList(),
@@ -4365,6 +4370,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun setShowConnectSheet(show: Boolean) {
+        if (!show) closeMoveQuestion()
         _uiState.update { it.copy(showConnectSheet = show) }
         if (show) {
             reconnectConnect(force = false)
@@ -9526,14 +9532,11 @@ class MainViewModel @JvmOverloads constructor(
             switchToLocalControl()
             return
         }
-        val device = _uiState.value.connectState?.devices?.firstOrNull { it.deviceId == deviceId }
-        if (device == null) return
+        if (_uiState.value.connectState?.devices.orEmpty().none { it.deviceId == deviceId }) return
         if (_uiState.value.playback.isPlaying || _uiState.value.playback.playWhenReady) {
             mediaBridge.pause()
         }
         setControlledDeviceInternal(deviceId, clearDismissed = true)
-        _uiState.update { it.copy(showConnectSheet = false) }
-        showNotice("Controlling ${device.name}")
     }
 
     /**
@@ -9544,7 +9547,6 @@ class MainViewModel @JvmOverloads constructor(
             ?.takeIf { it != _uiState.value.config.deviceId }
         userDismissedRemoteAutoForDeviceId = activeRemoteId ?: _controlledDeviceId.value
         setControlledDeviceInternal(null, clearDismissed = false)
-        _uiState.update { it.copy(showConnectSheet = false) }
     }
 
     internal fun playOnTv(handoff: TvHandoff) {
@@ -9570,20 +9572,35 @@ class MainViewModel @JvmOverloads constructor(
 
     fun closeMoveQuestion() = connectController.moves.askWhich(null)
 
-    /** Brings the music of the controlled device, or of the one that plays, to this phone. */
-    fun claimActiveConnectDevice() = transferPlaybackToDevice(_uiState.value.config.deviceId)
-
     /** Moves what the phone shows to [targetDeviceId], its own music or that of the controlled device. */
     fun transferPlaybackToDevice(targetDeviceId: String, replaces: String? = null) {
         // The listener decides about the music there now, so the list alone ends no control.
         automaticRemote = false
-        _uiState.update { it.copy(showConnectSheet = false) }
         musicMover.moveTo(targetDeviceId, replaces)
     }
 
     fun moveMusicAgain() = musicMover.moveAgain()
 
     fun keepMusicHere() = musicMover.stay()
+
+    /** The device and its buttons for everything outside the screens. */
+    private fun playerOf(device: Elsewhere, playback: MediaPlaybackUiState, volume: Float) = ControlledPlayer(
+        deviceId = device.id,
+        playback = playback.copy(sourceLabel = device.name),
+        togglePlayPause = { togglePlayPause() },
+        next = { skipNext() },
+        decide = { song, decision -> decisions.decide(song, decision) },
+        platform = device.platform,
+        away = device.away,
+        live = ControlledPlayer.Live(volume, { playbackPositionMs.value }) { act ->
+            when (act) {
+                is ElsewhereAct.Play -> sendRemoteCommand(act.command())
+                ElsewhereAct.Previous -> skipPrevious()
+                is ElsewhereAct.SeekTo -> seekTo(act.positionMs)
+                is ElsewhereAct.Volume -> setRemoteVolume(act.volume)
+            }
+        },
+    )
 
     private inner class PhoneMoving : MovingPhone {
         override val deviceId get() = _uiState.value.config.deviceId
@@ -9657,7 +9674,7 @@ class MainViewModel @JvmOverloads constructor(
     fun renameConnectDevice(newName: String) {
         val trimmed = newName.trim()
         if (trimmed.isEmpty()) {
-            showNotice("Device name cannot be empty", isError = true)
+            showNotice(savedLanguageString(R.string.player_devices_name_empty), isError = true)
             return
         }
         viewModelScope.launch {
@@ -9674,7 +9691,7 @@ class MainViewModel @JvmOverloads constructor(
                     }
                 }
             }
-            showNotice("Renamed device to \"$savedName\"")
+            showNotice(savedLanguageString(R.string.player_devices_renamed, savedName))
         }
     }
 
@@ -9688,9 +9705,12 @@ class MainViewModel @JvmOverloads constructor(
     private fun showNotReached(deviceName: String) =
         showNotice(savedLanguageString(R.string.player_connect_not_reached, deviceName), isError = true)
 
+    private fun nameOfDevice(deviceId: String): String = _uiState.value.run {
+        connectState?.devices.orEmpty().firstOrNull { it.deviceId == deviceId }?.name ?: controlledDevice?.name.orEmpty()
+    }
+
     private fun sendRemoteCommand(
         command: FfiConnectCommand,
-        successNotice: String? = null,
         targetOverride: String? = null,
     ): Boolean {
         val targetId = targetOverride ?: _controlledDeviceId.value ?: return false
@@ -9710,15 +9730,14 @@ class MainViewModel @JvmOverloads constructor(
             -> musicChosen()
             else -> Unit
         }
-        val deviceName = _uiState.value.connectState?.devices
-            ?.firstOrNull { it.deviceId == targetId }?.name ?: "remote device"
+        val deviceName = nameOfDevice(targetId)
         val sent = remoteCommands.send(targetId, listOf(command))
         viewModelScope.launch {
             if (!sent.await()) return@launch showNotReached(deviceName)
             when (command) {
                 is FfiConnectCommand.EnqueueNext -> confirmQueueAction(command.songIds.size, playNext = true)
                 is FfiConnectCommand.EnqueueLast -> confirmQueueAction(command.songIds.size, playNext = false)
-                else -> successNotice?.let { showNotice(it.replace("{device}", deviceName)) }
+                else -> Unit
             }
         }
         return true
@@ -9738,8 +9757,7 @@ class MainViewModel @JvmOverloads constructor(
         // An album or a playlist was chosen when it was pressed, before its songs were looked up.
         if (targetOverride == null) musicChosen()
         val safeIdx = startIndex.coerceIn(0, songIds.lastIndex)
-        val deviceName = _uiState.value.connectState?.devices
-            ?.firstOrNull { it.deviceId == targetId }?.name ?: "remote device"
+        val deviceName = nameOfDevice(targetId)
         val loadCommand = FfiConnectCommand.LoadQueue(
             songIds = songIds,
             startIndex = safeIdx.toUInt(),
@@ -9748,7 +9766,7 @@ class MainViewModel @JvmOverloads constructor(
         )
         val sent = remoteCommands.send(targetId, listOfNotNull(shuffle?.let(FfiConnectCommand::SetShuffle), loadCommand))
         viewModelScope.launch {
-            if (sent.await()) showNotice("Playing on $deviceName") else showNotReached(deviceName)
+            if (!sent.await()) showNotReached(deviceName)
         }
         return true
     }
@@ -9825,6 +9843,7 @@ class MainViewModel @JvmOverloads constructor(
                 connectState = state,
                 controlledDeviceId = nextControlled,
                 awayDevice = away,
+                knownDevices = cur.knownDevices + state?.devices.orEmpty().map { it.deviceId }.filterNot(cur.knownDevices::contains),
                 isConnectingConnectWs = if (state?.connected == true) false else cur.isConnectingConnectWs,
                 optimisticRemoteVolume = if (clearOptimistic) null else cur.optimisticRemoteVolume,
                 optimisticRemoteMuted = if (clearOptimistic) null else cur.optimisticRemoteMuted,

@@ -3,6 +3,8 @@ package org.soulbeet.app
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.media.ElsewhereAct
 import org.soulbeet.media.MediaPlaybackUiState
 
 /** What the controlled device plays, and its buttons, for a place outside the screens of the app. */
@@ -13,7 +15,19 @@ internal class ControlledPlayer(
     val togglePlayPause: suspend () -> Unit,
     val next: suspend () -> Unit,
     val decide: suspend (DecisionSong, SongDecision) -> Unit,
+    val platform: FfiDevicePlatform = FfiDevicePlatform.WEB,
+    /** Out of reach for a moment. */
+    val away: Boolean = false,
+    /** Null while the device has not said what it does now. The notification waits for it. */
+    val live: Live? = null,
 ) {
+    /** What only the notification and the lock screen have. */
+    class Live(
+        val volume: Float,
+        val positionMs: () -> Long,
+        val send: suspend (ElsewhereAct.OnLockScreen) -> Unit,
+    )
+
     companion object {
         private val _current = MutableStateFlow<ControlledPlayer?>(null)
 

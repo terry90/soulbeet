@@ -46,6 +46,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -1698,17 +1699,27 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             }
         }
         val sessionBuilder = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
-        packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
+        val openApp = packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            val sessionActivityPendingIntent = PendingIntent.getActivity(
+            PendingIntent.getActivity(
                 this,
                 0,
                 launchIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            sessionBuilder.setSessionActivity(sessionActivityPendingIntent)
         }
+        openApp?.let(sessionBuilder::setSessionActivity)
         mediaLibrarySession = sessionBuilder.build()
+        serviceScope.launch {
+            repository.elsewhere.collectLatest { there ->
+                showElsewhere(there, openApp)
+                // A jump inside the song says nothing by itself.
+                while (there?.song?.isPlaying == true) {
+                    delay(ELSEWHERE_POSITION_MS)
+                    elsewhere?.show(there)
+                }
+            }
+        }
 
         // A head unit can stay connected while setup finishes on the phone.
         serviceScope.launch {
@@ -1871,11 +1882,45 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
         mediaLibrarySession
 
+    private var elsewhere: ElsewhereSession? = null
+
+    private fun showElsewhere(there: ElsewherePlayback?, openApp: PendingIntent?) {
+        val shown = elsewhere
+        if (there != null) {
+            shown?.show(there) ?: ElsewhereSession(this, there, openApp).let {
+                elsewhere = it
+                addSession(it.session)
+            }
+            return
+        }
+        if (shown == null) return
+        endElsewhere()
+        // Shows the paused song of this phone again, or nothing.
+        mediaLibrarySession?.let { onUpdateNotification(it, startInForegroundRequired = false) }
+    }
+
+    private fun endElsewhere() {
+        elsewhere?.let {
+            removeSession(it.session)
+            it.release()
+        }
+        elsewhere = null
+    }
+
+    /** One player in the notification: the one the listener has in the hand. */
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        if (session === (elsewhere?.session ?: mediaLibrarySession)) {
+            super.onUpdateNotification(session, startInForegroundRequired)
+        }
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         val currentPlayer = player
         val snapshot = captureSessionSnapshot(currentPlayer)
         val core = coreOrNull()
-        val shouldStop = currentPlayer == null || !currentPlayer.playWhenReady || currentPlayer.mediaItemCount == 0
+        // The notification goes on to control music that plays on another device.
+        val shouldStop = elsewhere?.isPlaying != true &&
+            (currentPlayer == null || !currentPlayer.playWhenReady || currentPlayer.mediaItemCount == 0)
         persistSessionDetached(core, snapshot)
         if (!shouldStop) return
         serviceScope.launch {
@@ -1910,6 +1955,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         persistSessionDetached(coreOrNull(), snapshot)
 
         trackButtons.retire()
+        endElsewhere()
         // Release MediaLibrarySession BEFORE releasing ExoPlayer per Media3 lifecycle contract.
         mediaLibrarySession?.release()
         mediaLibrarySession = null
@@ -4545,6 +4591,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         private const val BACK_BUFFER_DURATION_MS: Int = 30_000
         private const val UNIFIED_RADIO_LIMIT: UInt = 20u
         private const val PROGRESS_POLL_INTERVAL_MS: Long = 1_000L
+        private const val ELSEWHERE_POSITION_MS: Long = 5_000L
         private const val TASK_REMOVED_SAVE_TIMEOUT_MS: Long = 1_500L
         private const val MAX_COVER_ART_PREFETCH_BATCH: Int = 24
         private const val COVER_ART_PREFETCH_CONCURRENCY: Int = 2
