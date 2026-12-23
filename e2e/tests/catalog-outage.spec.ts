@@ -323,8 +323,9 @@ test('All says which kind of row could not be asked, and asks again', async ({ c
   const line = page.getByText('Tracks couldn’t be loaded.', { exact: true });
   await expect(line).toBeVisible();
   await expect(spoken(page)).toHaveText(/Tracks couldn’t be loaded\./);
-  const row = page.getByText('Glasshouse', { exact: true });
-  const before = await boxOf(row);
+  // The focus may scroll the page, so the place counts from the heading.
+  const place = async () => (await boxOf(page.getByText('Glasshouse', { exact: true }))).y - (await boxOf(heading(page))).y;
+  const before = await place();
 
   // MusicBrainz was not asked for the songs.
   await tab(page, 'Tracks').click();
@@ -335,11 +336,11 @@ test('All says which kind of row could not be asked, and asks again', async ({ c
   await pressEnterOn(button(page, 'Try again'));
   const again = await next();
   await expect(button(page, 'Try again')).toHaveAttribute('aria-busy', 'true');
-  expect(await boxOf(row)).toEqual(before);
+  expect(await place()).toBe(before);
   await answer(again, 'Glasshouse');
   await expect(line).toHaveCount(0);
   await expect(heading(page)).toBeFocused();
-  expect(await boxOf(row)).toEqual(before);
+  expect(await place()).toBe(before);
   expect(asked).toEqual(Array(2).fill({ query: 'glass', provider: null }));
 });
 
@@ -644,7 +645,8 @@ test.describe('Direct search', () => {
       await search.click();
       await expect(search).toHaveAttribute('aria-busy', 'true');
       await expect(search.locator('svg.animate-spin')).toBeVisible();
-      const line = page.getByText('Searching sources…', { exact: true });
+      const line = page.locator('#download-options-count');
+      await expect(line).toContainText('Searching sources…');
       await expect(line).toBeInViewport({ ratio: 1 });
       const bar = page.getByRole('main').getByRole('button', { name: /^Download/ }).last();
       await expect.poll(async () => (await boxOf(line)).y + (await boxOf(line)).height)
@@ -664,7 +666,7 @@ test.describe('Direct search', () => {
       await expect(sourceCards(page, 'Soulseek')).toBeVisible();
       const [filters, head] = [await boxOf(button(page, 'Filters')), await boxOf(title(page))];
       expect(Math.abs(filters.y + filters.height / 2 - head.y - head.height / 2)).toBeLessThanOrEqual(1);
-      const [count, first] = [page.getByText('3 sources', { exact: true }).last(), sourceCards(page, 'Soulseek')];
+      const [count, first] = [page.locator('#download-options-count'), sourceCards(page, 'Soulseek')];
       const [countBox, firstBox] = [await boxOf(count), await boxOf(first)];
       expect(Math.round(firstBox.y - countBox.y - countBox.height)).toBe(12);
     });
