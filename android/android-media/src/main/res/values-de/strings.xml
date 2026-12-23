@@ -18,7 +18,7 @@
     <string name="player_failed_missing">Nicht mehr vorhanden</string>
     <string name="player_failed_missing_detail">Dieser Titel ist nicht mehr in deiner Mediathek.</string>
     <string name="player_failed_no_server">Kein Server verbunden</string>
-    <string name="player_failed_no_server_tv">Verbinde deinen Musikserver am Handy oder Computer, um diesen Titel zu hören.</string>
+    <string name="player_failed_no_server_tv">Verbinde deinen Musikserver auf der Soulbeet-Website.</string>
     <string name="player_failed_offline">Du bist offline</string>
     <string name="player_failed_offline_detail">Dieses Gerät hat keine Verbindung.</string>
     <string name="player_failed_offline_only">Hier nicht gespeichert</string>

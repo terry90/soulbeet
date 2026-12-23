@@ -144,7 +144,7 @@
   "player.failed_offline_only_detail": "Включён режим «Только офлайн», а этот трек не сохранён на устройстве.",
   "player.failed_no_server": "Сервер не подключён",
   "player.failed_no_server_detail": "Подключите музыкальный сервер в настройках, чтобы слушать этот трек.",
-  "player.failed_no_server_tv": "Подключите музыкальный сервер на телефоне или компьютере, чтобы слушать этот трек.",
+  "player.failed_no_server_tv": "Подключите музыкальный сервер на сайте Soulbeet.",
   "player.failed_missing": "Трек удалён",
   "player.failed_missing_detail": "Этого трека больше нет в вашей медиатеке.",
   "player.failed_not_ready": "Ещё не в медиатеке",

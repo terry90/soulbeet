@@ -138,7 +138,7 @@
   "player.failed_offline_only_detail": "„Nur Offline“ ist an und dieser Titel ist nicht auf diesem Gerät gespeichert.",
   "player.failed_no_server": "Kein Server verbunden",
   "player.failed_no_server_detail": "Verbinde deinen Musikserver in den Einstellungen, um diesen Titel zu hören.",
-  "player.failed_no_server_tv": "Verbinde deinen Musikserver am Handy oder Computer, um diesen Titel zu hören.",
+  "player.failed_no_server_tv": "Verbinde deinen Musikserver auf der Soulbeet-Website.",
   "player.failed_missing": "Nicht mehr vorhanden",
   "player.failed_missing_detail": "Dieser Titel ist nicht mehr in deiner Mediathek.",
   "player.failed_not_ready": "Noch nicht importiert",

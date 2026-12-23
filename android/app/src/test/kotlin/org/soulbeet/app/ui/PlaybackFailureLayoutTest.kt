@@ -370,13 +370,34 @@ class PlaybackFailureLayoutTest {
 
     @Test fun nowPlayingStaysStillInEnglish() = checkSheet("en")
 
-    @Test
-    fun nowPlayingSaysWhereAMusicServerIsConnected() {
-        showSheet()
+    private fun checkWhereAMusicServerIsConnected() {
+        showSheet(1.3f)
         play(PlaybackNotice.Failed(PlaybackFailure.NO_SERVER))
-        byText("Connect your music server on your phone or computer to play this song.").assertIsDisplayed()
+        val sentence = byText(text(MediaR.string.player_failed_no_server_tv))
+        sentence.assertIsDisplayed()
+        assertFalse(sentence.cut())
         button(retry).assertIsEnabled()
     }
+
+    @Test
+    @Config(qualifiers = "en-w360dp-h800dp-xhdpi")
+    fun nowPlayingSaysWhereAMusicServerIsConnected() = checkWhereAMusicServerIsConnected()
+
+    @Test
+    @Config(qualifiers = "de-w360dp-h800dp-xhdpi")
+    fun nowPlayingSaysWhereAMusicServerIsConnectedInGerman() = checkWhereAMusicServerIsConnected()
+
+    @Test
+    @Config(qualifiers = "es-w360dp-h800dp-xhdpi")
+    fun nowPlayingSaysWhereAMusicServerIsConnectedInSpanish() = checkWhereAMusicServerIsConnected()
+
+    @Test
+    @Config(qualifiers = "fr-w360dp-h800dp-xhdpi")
+    fun nowPlayingSaysWhereAMusicServerIsConnectedInFrench() = checkWhereAMusicServerIsConnected()
+
+    @Test
+    @Config(qualifiers = "ru-w360dp-h800dp-xhdpi")
+    fun nowPlayingSaysWhereAMusicServerIsConnectedInRussian() = checkWhereAMusicServerIsConnected()
 
     /** Below 390 dp the longest reasons are too long for very large text. They are always spoken. */
     private fun checkLargeText(language: String, fontScale: Float) {

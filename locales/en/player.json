@@ -138,7 +138,7 @@
   "player.failed_offline_only_detail": "Offline Only is on and this song isn't saved on this device.",
   "player.failed_no_server": "No server connected",
   "player.failed_no_server_detail": "Connect your music server in Settings to play this song.",
-  "player.failed_no_server_tv": "Connect your music server on your phone or computer to play this song.",
+  "player.failed_no_server_tv": "Connect your music server on the Soulbeet website.",
   "player.failed_missing": "Removed from library",
   "player.failed_missing_detail": "This song is no longer in your library.",
   "player.failed_not_ready": "Not in your library yet",

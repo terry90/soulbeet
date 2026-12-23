@@ -138,7 +138,7 @@
   "player.failed_offline_only_detail": "Le mode hors ligne est activé et ce titre n'est pas enregistré sur cet appareil.",
   "player.failed_no_server": "Serveur non connecté",
   "player.failed_no_server_detail": "Connectez votre serveur de musique dans les paramètres pour écouter ce titre.",
-  "player.failed_no_server_tv": "Connectez votre serveur de musique sur votre téléphone ou ordinateur pour écouter ce titre.",
+  "player.failed_no_server_tv": "Connectez votre serveur de musique sur le site de Soulbeet.",
   "player.failed_missing": "Titre supprimé",
   "player.failed_missing_detail": "Ce titre n'est plus dans votre bibliothèque.",
   "player.failed_not_ready": "Pas encore importé",

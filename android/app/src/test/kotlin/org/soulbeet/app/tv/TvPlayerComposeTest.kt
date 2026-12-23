@@ -48,6 +48,7 @@ import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.PlaybackFailure
 import org.soulbeet.media.PlaybackNotice
 import java.io.File
+import org.soulbeet.media.R as MediaR
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -169,18 +170,36 @@ class TvPlayerComposeTest {
         }
     }
 
-    @Test
-    fun theTvAsksForTheServerWhereItCanBeConnected() {
+    private fun checkWhereAMusicServerIsConnected() {
         showPlayer()
         compose.runOnIdle {
             state.value = state.value.copy(
                 playback = song.copy(notice = PlaybackNotice.Failed(PlaybackFailure.NO_SERVER), isPlaying = false),
             )
         }
-        val where = "Connect your music server on your phone or computer to play this song."
+        val where = RuntimeEnvironment.getApplication().getString(MediaR.string.player_failed_no_server_tv)
         compose.onNodeWithText(where).assertIsDisplayed()
         compose.onNodeWithContentDescription("Paper Lanterns. $where").assertIsDisplayed()
     }
+
+    @Test
+    fun theTvAsksForTheServerWhereItCanBeConnected() = checkWhereAMusicServerIsConnected()
+
+    @Test
+    @Config(qualifiers = "de-w960dp-h540dp-land-xhdpi")
+    fun theTvAsksForTheServerWhereItCanBeConnectedInGerman() = checkWhereAMusicServerIsConnected()
+
+    @Test
+    @Config(qualifiers = "es-w960dp-h540dp-land-xhdpi")
+    fun theTvAsksForTheServerWhereItCanBeConnectedInSpanish() = checkWhereAMusicServerIsConnected()
+
+    @Test
+    @Config(qualifiers = "fr-w960dp-h540dp-land-xhdpi")
+    fun theTvAsksForTheServerWhereItCanBeConnectedInFrench() = checkWhereAMusicServerIsConnected()
+
+    @Test
+    @Config(qualifiers = "ru-w960dp-h540dp-land-xhdpi")
+    fun theTvAsksForTheServerWhereItCanBeConnectedInRussian() = checkWhereAMusicServerIsConnected()
 
     @Test
     fun aRemovedSongDimsTheWholeButtonAndKeepsTheRing() {

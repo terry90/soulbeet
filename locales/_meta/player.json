@@ -316,8 +316,8 @@
   },
   "player.failed_no_server_tv": {
     "slot": "player_message_detail",
-    "max_chars": 96,
-    "context": "Shown in two lines in Now Playing on Android and on TV, where no music server can be connected, and spoken everywhere there",
+    "max_chars": 60,
+    "context": "Shown in two lines in Now Playing on Android and on TV, and spoken everywhere there. Only the website can connect a music server for them",
     "android": "media"
   },
   "player.failed_missing": {
