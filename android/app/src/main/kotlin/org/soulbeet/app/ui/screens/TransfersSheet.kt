@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.screens
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -169,24 +170,11 @@ fun TransfersSheet(
                     .padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 32.dp),
             ) {
                 if (!hasRows) {
-                    InPlaceOfRows {
+                    InPlaceOfRows(cards = NoRows.entries.map { { EmptyTransfersCard(it) } }) {
                         when {
-                            state.config.offlineOnly -> EmptyTransfersCard(
-                                title = stringResource(R.string.android_common_offline_only_mode),
-                                subtitle = stringResource(R.string.android_transfers_offline_sub),
-                            )
-
-                            // The server refused the session, and asking again would not change that.
-                            freshness == FfiFreshness.OFF -> EmptyTransfersCard(
-                                title = stringResource(R.string.errors_session_expired),
-                                subtitle = null,
-                            )
-
-                            freshness.hasList -> EmptyTransfersCard(
-                                title = stringResource(R.string.downloads_none_active),
-                                subtitle = stringResource(R.string.android_transfers_empty_sub),
-                            )
-
+                            state.config.offlineOnly -> EmptyTransfersCard(NoRows.OFFLINE_ONLY)
+                            freshness == FfiFreshness.OFF -> EmptyTransfersCard(NoRows.SIGNED_OUT)
+                            freshness.hasList -> EmptyTransfersCard(NoRows.NONE)
                             else -> FirstList(isLate = freshness == FfiFreshness.UNANSWERED, retry)
                         }
                     }
@@ -232,11 +220,17 @@ fun TransfersSheet(
     }
 }
 
+/** Why there is no row, once no first list is on its way. */
+private enum class NoRows(@StringRes val title: Int, @StringRes val subtitle: Int?) {
+    OFFLINE_ONLY(R.string.android_common_offline_only_mode, R.string.android_transfers_offline_sub),
+
+    /** The server refused the session, and asking again would not change that. */
+    SIGNED_OUT(R.string.errors_session_expired, null),
+    NONE(R.string.downloads_none_active, R.string.android_transfers_empty_sub),
+}
+
 @Composable
-private fun EmptyTransfersCard(
-    title: String,
-    subtitle: String?,
-) {
+private fun EmptyTransfersCard(why: NoRows) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     Surface(
@@ -252,9 +246,9 @@ private fun EmptyTransfersCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
         ) {
-            Text(text = title, style = type.body, color = colors.textPrimary, textAlign = TextAlign.Center)
-            subtitle?.let {
-                Text(text = it, style = type.bodySm, color = colors.textSecondary, textAlign = TextAlign.Center)
+            Text(stringResource(why.title), color = colors.textPrimary, textAlign = TextAlign.Center, style = type.body)
+            why.subtitle?.let {
+                Text(stringResource(it), color = colors.textSecondary, textAlign = TextAlign.Center, style = type.bodySm)
             }
         }
     }

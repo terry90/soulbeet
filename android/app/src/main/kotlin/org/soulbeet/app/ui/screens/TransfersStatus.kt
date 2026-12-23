@@ -384,15 +384,20 @@ private fun Named(name: String, content: @Composable () -> Unit) {
     ) { content() }
 }
 
-/** What stands here without a row is as high as the largest of it, so that the sheet stays where it is. */
+/**
+ * What stands here without a row is as high as the largest of it, so that the sheet stays where it is.
+ *
+ * @param cards all that can stand here besides the messages about the first list.
+ */
 @Composable
-internal fun InPlaceOfRows(content: @Composable () -> Unit) {
+internal fun InPlaceOfRows(cards: List<@Composable () -> Unit>, content: @Composable () -> Unit) {
     SubcomposeLayout(Modifier.fillMaxWidth()) { constraints ->
-        val largest = subcompose("largest") {
-            Box(Modifier.clearAndSetSemantics {}) { Message(isLate = true) { Spacer(Modifier.height(Target)) } }
-        }.single().measure(constraints)
+        val all = cards + { Message(isLate = true) { Spacer(Modifier.height(Target)) } }
+        val largest = subcompose("all") {
+            all.forEach { Box(Modifier.clearAndSetSemantics {}) { it() } }
+        }.maxOf { it.measure(constraints).height }
         val shown = subcompose("shown", content).single()
-            .measure(constraints.copy(minHeight = maxOf(constraints.minHeight, largest.height)))
+            .measure(constraints.copy(minHeight = maxOf(constraints.minHeight, largest)))
         layout(shown.width, shown.height) { shown.placeRelative(0, 0) }
     }
 }

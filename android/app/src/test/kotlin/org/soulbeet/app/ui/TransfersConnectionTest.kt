@@ -618,6 +618,24 @@ class TransfersConnectionTest {
     fun theSheetKeepsItsHeightInGerman() = assertOneHeight()
 
     @Test
+    @Config(qualifiers = "ru-w320dp-h1200dp-xhdpi")
+    fun theSheetKeepsItsHeightWithTheLargestTextInRussian() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertOneHeight()
+    }
+
+    /**
+     * Here the text about an empty list needs more room than the message about the first one. The
+     * screen is tall, because a sheet that fills it cannot grow.
+     */
+    @Test
+    @Config(qualifiers = "fr-w320dp-h1200dp-xhdpi")
+    fun theSheetKeepsItsHeightWithTheLargestTextInFrench() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertOneHeight()
+    }
+
+    @Test
     fun aScreenReaderHearsThatTheFirstListIsLate() {
         show(AppUiState())
         val said = compose.onNodeWithText("Checking transfers…")
