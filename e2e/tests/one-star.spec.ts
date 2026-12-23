@@ -219,7 +219,7 @@ test('the same star again takes it back, and a double press does not', async ({ 
   expect(rated).toEqual([]);
 });
 
-test('without the line that tells about changes nothing says off, and the setting is read again', async ({ context, page }) => {
+test('without the line that tells about changes a star still waits, and the setting shows what was read', async ({ context, page }) => {
   await page.routeWebSocket('**/api/downloads/updates**', (socket) => socket.close());
   const { rated } = await open(context, page, false);
   await play(page);
@@ -230,7 +230,7 @@ test('without the line that tells about changes nothing says off, and the settin
 
   const stats = page.getByRole('tab', { name: 'Stats' });
   await stats.click();
-  await expect(deletionIs(page, 'Couldn’t check deletion settings')).toBeVisible({ timeout: 30_000 });
+  await expect(deletionIs(page, 'One-star deletion is off')).toBeVisible({ timeout: 30_000 });
   // Turned on somewhere else, of which this page hears nothing.
   await updateSettings(context, { auto_delete_enabled: true });
   await page.getByRole('tab', { name: 'Tracks' }).click();
@@ -238,12 +238,28 @@ test('without the line that tells about changes nothing says off, and the settin
   await expect(deletionIs(page, 'One-star deletion is on')).toBeVisible({ timeout: 30_000 });
   await updateSettings(context, { auto_delete_enabled: false });
   await page.getByRole('main').getByRole('button', { name: 'Manage' }).click();
-  // Neither on nor off, so it is no switch now, but it has the focus.
   const row = page.locator('#one-star-deletion-switch');
   await expect(row).toBeFocused();
-  await expect(page.getByRole('main').getByRole('alert').filter({ hasText: 'Couldn’t check deletion settings' })).toBeVisible();
+  await expect(row).toHaveAttribute('aria-checked', 'false');
+  await page.waitForTimeout(700);
+  await row.click();
+  await expect(row).toHaveAttribute('aria-checked', 'true');
+  await expect(row).toBeEnabled();
+  await page.waitForTimeout(700);
+  await row.click();
+  await expect(row).toHaveAttribute('aria-checked', 'false');
+
+  // Only a read that failed leaves it open. Then it is no switch, but it keeps the focus.
+  await page.route('**/api/settings', (route) => (route.request().method() === 'GET' ? route.abort() : route.continue()));
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  const alert = page.getByRole('main').getByRole('alert').filter({ hasText: 'Couldn’t check deletion settings' });
+  await expect(alert).toBeVisible();
+  await expect(row).toBeFocused();
   await expect(row).not.toHaveAttribute('aria-checked');
   await expect(row).toHaveAttribute('aria-disabled', 'true');
+  await page.unroute('**/api/settings');
+  await page.getByRole('main').getByRole('button', { name: 'Retry' }).click();
+  await expect(row).toHaveAttribute('aria-checked', 'false');
 });
 
 test('signing out forgets what was not sent, also for the one who signs in again', async ({ context, page }) => {

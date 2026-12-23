@@ -81,6 +81,9 @@ fn keep_while_closing(core: &SoulbeetCore, star: OutboxMutation) {
 pub struct OneStar {
     core: Signal<Option<Arc<SoulbeetCore>>>,
     pub(super) ratings: Ratings,
+    /// What a warning goes by.
+    known: Signal<OneStarDeletion>,
+    /// What the switch shows.
     shown: Signal<OneStarDeletion>,
     save: Signal<OneStarSave>,
     /// The newest question to the server, and whether its answer is still out.
@@ -91,6 +94,7 @@ pub(super) fn use_one_star(core: Signal<Option<Arc<SoulbeetCore>>>, undo: UndoHo
     OneStar {
         core,
         ratings: ui::use_ratings(undo),
+        known: use_signal(OneStarDeletion::default),
         shown: use_signal(OneStarDeletion::default),
         save: use_signal(OneStarSave::default),
         question: use_signal(|| (0, false)),
@@ -98,7 +102,13 @@ pub(super) fn use_one_star(core: Signal<Option<Arc<SoulbeetCore>>>, undo: UndoHo
 }
 
 impl OneStar {
+    /// What a warning goes by: off only while a change would be heard of.
     pub fn deletion(self) -> OneStarDeletion {
+        *self.known.read()
+    }
+
+    /// What the switch shows: the last answer of the server.
+    pub fn shown(self) -> OneStarDeletion {
         *self.shown.read()
     }
 
@@ -118,22 +128,29 @@ impl OneStar {
         if *self.save.peek() == OneStarSave::Saving {
             return;
         }
-        let known = core.one_star_deletion();
-        let shown = match known {
-            None if self.question.peek().1 && !core.is_offline_only() => OneStarDeletion::Checking,
-            known => known.into(),
+        let asking = self.question.peek().1 && !core.is_offline_only();
+        let say = |mut signal: Signal<OneStarDeletion>, on: Option<bool>| {
+            let said = match on {
+                None if asking => OneStarDeletion::Checking,
+                on => on.into(),
+            };
+            if *signal.peek() != said {
+                signal.set(said);
+            }
         };
-        if *self.shown.peek() != shown {
-            self.shown.set(shown);
-        }
-        if known.is_some_and(|on| *self.save.peek() == OneStarSave::Refused(on)) {
+        let read = core.one_star_deletion_read();
+        say(self.known, core.one_star_deletion());
+        say(self.shown, read);
+        if read.is_some_and(|on| *self.save.peek() == OneStarSave::Refused(on)) {
             self.save.set(OneStarSave::Idle);
         }
     }
 
-    /// Asks the server again. On stays on until it answers, off does not.
+    /// Asks the server again. The switch keeps its last answer meanwhile. For a warning only on
+    /// stays what it was.
     pub fn check(mut self) {
         let Some(core) = self.core.peek().clone() else {
+            self.known.set(OneStarDeletion::Unknown);
             self.shown.set(OneStarDeletion::Unknown);
             return;
         };
@@ -143,8 +160,13 @@ impl OneStar {
         }
         let number = self.question.peek().0 + 1;
         self.question.set((number, true));
-        if *self.shown.peek() != OneStarDeletion::On && *self.save.peek() != OneStarSave::Saving {
-            self.shown.set(OneStarDeletion::Checking);
+        if *self.save.peek() != OneStarSave::Saving {
+            if *self.known.peek() != OneStarDeletion::On {
+                self.known.set(OneStarDeletion::Checking);
+            }
+            if *self.shown.peek() == OneStarDeletion::Unknown {
+                self.shown.set(OneStarDeletion::Checking);
+            }
         }
         spawn_studio_task(self.core, async move {
             if let Err(err) = core.refresh_one_star_deletion().await {
@@ -191,6 +213,7 @@ impl OneStar {
         self.ratings.forget_all();
         let number = self.question.peek().0 + 1;
         self.question.set((number, false));
+        self.known.set(OneStarDeletion::Checking);
         self.shown.set(OneStarDeletion::Checking);
         self.save.set(OneStarSave::Idle);
     }
@@ -319,6 +342,7 @@ mod tests {
         /// Takes a change, but its answer gets lost.
         LosesAnswers,
         TakesNothing,
+        Silent,
     }
 
     /// A server that knows this one setting. It has no socket for updates.
@@ -333,6 +357,9 @@ mod tests {
             let read = socket.read(&mut asked).await.unwrap_or(0);
             let asked = String::from_utf8_lossy(&asked[..read]).into_owned();
             let mood = *self.mood.lock().unwrap();
+            if mood == Mood::Silent {
+                return;
+            }
             let mut status = "200 OK";
             if asked.starts_with("POST /api/settings") {
                 match mood {
@@ -492,16 +519,27 @@ mod tests {
         let (server, base) = server(true).await;
         let mut window = Window::open(core(&dir, Some(base)).await);
         window.run(OneStar::check);
-        window.until("on", |one_star| one_star.deletion() == OneStarDeletion::On).await;
+        window.until("on", |one_star| one_star.shown() == OneStarDeletion::On).await;
 
         *server.on.lock().unwrap() = false;
         window.run(OneStar::check);
-        assert_eq!(window.run(OneStar::deletion), OneStarDeletion::On, "until it answers");
-        window.until("not on", |one_star| one_star.deletion() != OneStarDeletion::On).await;
-        // Without the socket for updates off is not known.
-        assert_eq!(window.run(OneStar::deletion), OneStarDeletion::Unknown);
+        assert_eq!(window.run(OneStar::shown), OneStarDeletion::On, "until it answers");
+        window.until("off", |one_star| one_star.shown() == OneStarDeletion::Off).await;
+        assert_eq!(
+            window.run(OneStar::deletion),
+            OneStarDeletion::Unknown,
+            "a warning needs the socket for updates"
+        );
         window.run(OneStar::check);
-        assert_eq!(window.run(OneStar::deletion), OneStarDeletion::Checking);
+        assert_eq!(window.run(OneStar::shown), OneStarDeletion::Off, "while it is read again");
+
+        *server.mood.lock().unwrap() = Mood::Silent;
+        window.run(OneStar::check);
+        window.until("not known", |one| one.shown() == OneStarDeletion::Unknown).await;
+        *server.mood.lock().unwrap() = Mood::Fine;
+        window.run(OneStar::check);
+        assert_eq!(window.run(OneStar::shown), OneStarDeletion::Checking, "Retry");
+        window.until("off again", |one| one.shown() == OneStarDeletion::Off).await;
     }
 
     #[tokio::test]
@@ -517,13 +555,13 @@ mod tests {
         assert_eq!(window.run(OneStar::save_state), OneStarSave::Saving);
         window.until("an answer", |one| one.save_state() != OneStarSave::Saving).await;
         assert_eq!(window.run(OneStar::save_state), OneStarSave::Idle);
-        assert_eq!(window.run(OneStar::deletion), OneStarDeletion::On);
+        assert_eq!(window.run(OneStar::shown), OneStarDeletion::On);
 
         *server.mood.lock().unwrap() = Mood::TakesNothing;
         window.run(|one_star| one_star.save(false));
         window.until("an answer", |one| one.save_state() != OneStarSave::Saving).await;
         assert_eq!(window.run(OneStar::save_state), OneStarSave::Refused(false));
-        assert_eq!(window.run(OneStar::deletion), OneStarDeletion::On);
+        assert_eq!(window.run(OneStar::shown), OneStarDeletion::On);
         window.run(OneStar::open);
         assert_eq!(window.run(OneStar::save_state), OneStarSave::Idle, "opened again");
     }
@@ -550,5 +588,6 @@ mod tests {
         window.run(|_| window.undo.leave());
         assert!(core.pending_outbox().await.unwrap().is_empty());
         assert_eq!(window.run(OneStar::deletion), OneStarDeletion::Checking);
+        assert_eq!(window.run(OneStar::shown), OneStarDeletion::Checking);
     }
 }

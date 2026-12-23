@@ -16,6 +16,8 @@ enum History {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum LastRead {
     Pending,
+    /// Asked again after it had failed.
+    Again,
     Confirmed,
     Failed,
 }
@@ -178,9 +180,12 @@ impl Settings {
             let mut loaded = self.loaded;
             loaded.set(false);
         }
-        if *self.last_read.peek() != LastRead::Pending {
-            let mut last_read = self.last_read;
-            last_read.set(LastRead::Pending);
+        let mut last_read = self.last_read;
+        let before = *last_read.peek();
+        match before {
+            LastRead::Pending | LastRead::Again => {}
+            LastRead::Confirmed => last_read.set(LastRead::Pending),
+            LastRead::Failed => last_read.set(LastRead::Again),
         }
         if let Some(requests) = self.requests.peek().as_ref() {
             let _ = requests.unbounded_send(Request::Refresh(self.invalidate_reads()));
@@ -223,20 +228,44 @@ impl Settings {
         !self.is_loaded()
     }
 
-    /// The one answer about the deletion of songs rated one star. On until the server says
-    /// otherwise. Off only while the server would tell about a change, and if it was read since.
+    /// What the server said about the deletion of songs rated one star, unless a change is on
+    /// its way.
+    fn deletion_told(&self) -> Option<bool> {
+        let in_doubt = *self.deletion_in_doubt.read();
+        (self.state.read().as_ref())
+            .filter(|s| s.supports_settings_preconditions && !in_doubt)
+            .map(|s| s.auto_delete_enabled)
+    }
+
+    fn asking(&self) -> bool {
+        matches!(*self.last_read.read(), LastRead::Pending | LastRead::Again)
+    }
+
+    /// What Settings and Stats show: the answer of the last read or save, also while nobody would
+    /// tell about a change. A warning needs `one_star_deletion`.
+    pub fn one_star_shown(&self) -> OneStarDeletion {
+        let known = self.one_star_deletion();
+        if known.is_known() || !self.is_loaded() || *self.offline.read() {
+            return known;
+        }
+        match (self.deletion_told(), *self.last_read.read()) {
+            (Some(on), LastRead::Confirmed | LastRead::Pending) => OneStarDeletion::known(on),
+            _ if self.asking() => OneStarDeletion::Checking,
+            _ => OneStarDeletion::Unknown,
+        }
+    }
+
+    /// Whether a song rated one star is deleted. On until the server says otherwise. Off only
+    /// while the server would tell about a change, and if it was read since.
     pub fn one_star_deletion(&self) -> OneStarDeletion {
         if !self.is_loaded() {
             return OneStarDeletion::Checking;
         }
-        let in_doubt = *self.deletion_in_doubt.read();
-        let told = (self.state.read().as_ref())
-            .filter(|s| s.supports_settings_preconditions && !in_doubt)
-            .map(|s| s.auto_delete_enabled);
+        let told = self.deletion_told();
         let line = *self.line.read();
         let asleep = self.asleep();
         let current = line == Line::Open && !asleep && *self.seen.read() == *self.notices.read();
-        let asking = *self.last_read.read() == LastRead::Pending || line == Line::Opening || asleep;
+        let asking = self.asking() || line == Line::Opening || asleep;
         match told {
             Some(true) => OneStarDeletion::On,
             _ if *self.offline.read() => OneStarDeletion::Unknown,
@@ -825,6 +854,46 @@ mod tests {
             settings.install(&session, user(false), 5).unwrap();
             settings.stay_awake(now + 5_000, false);
             assert_eq!(settings.one_star_deletion(), Off);
+        });
+    }
+
+    #[test]
+    fn what_was_read_last_is_shown_also_while_nobody_tells_of_a_change() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let (mut settings, _, session) = signed_in();
+            settings.loaded.set(false);
+            assert_eq!(settings.one_star_shown(), Checking);
+            settings.loaded.set(true);
+            for line in [Line::Opening, Line::Down] {
+                settings.line.set(line);
+                for on in [false, true] {
+                    settings.check_one_star();
+                    let seen = *settings.notices.peek();
+                    settings.install(&session, user(on), seen).unwrap();
+                    assert_eq!(settings.one_star_shown(), OneStarDeletion::known(on), "{line:?}");
+                }
+                settings.check_one_star();
+                assert_eq!(settings.one_star_shown(), On, "read once more");
+                settings.install(&session, user(false), 0).unwrap();
+                assert_eq!(settings.one_star_shown(), Off, "{line:?}");
+                assert_ne!(settings.one_star_deletion(), Off, "a warning needs more");
+            }
+
+            settings.last_read.set(LastRead::Failed);
+            assert_eq!(settings.one_star_shown(), Unknown, "the last read failed");
+            settings.check_one_star();
+            assert_eq!(settings.one_star_shown(), Checking, "Retry");
+            settings.check_one_star();
+            assert_eq!(settings.one_star_shown(), Checking);
+            settings.install(&session, user(false), 0).unwrap();
+            assert_eq!(settings.one_star_shown(), Off);
+
+            settings.deletion_in_doubt.set(true);
+            assert_ne!(settings.one_star_shown(), Off, "a change is on its way");
+            settings.install(&session, user(false), 0).unwrap();
+            settings.set_offline(true);
+            assert_eq!(settings.one_star_shown(), Unknown, "Offline Only");
         });
     }
 

@@ -5272,6 +5272,11 @@ impl SoulbeetCoreHandle {
         self.core.one_star_deletion()
     }
 
+    /// For the setting itself: the last answer, also while nobody would tell of a change.
+    pub fn one_star_deletion_read(&self) -> Option<bool> {
+        self.core.one_star_deletion_read()
+    }
+
     pub async fn refresh_one_star_deletion(&self) -> Result<Option<bool>, FfiError> {
         let core = self.core.clone();
         self.run_async(async move {

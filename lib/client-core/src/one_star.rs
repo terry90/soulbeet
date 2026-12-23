@@ -124,6 +124,11 @@ impl OneStarRule {
         rule.on.filter(|on| *on || up_to_date)
     }
 
+    /// The last answer, unless a read failed since or a change is on its way.
+    fn said(&self) -> Option<bool> {
+        self.rule().on
+    }
+
     /// The answer to `question` or a later one.
     fn said_since(&self, question: u64) -> Option<bool> {
         let rule = self.rule();
@@ -181,6 +186,13 @@ impl SoulbeetCore {
     pub fn one_star_deletion(&self) -> Option<bool> {
         let known = self.sync.one_star.known();
         known.filter(|on| *on || !self.is_offline_only())
+    }
+
+    /// What the setting itself shows: the last answer, also while nobody would tell of a change.
+    /// None after a failed read. A warning needs `one_star_deletion`.
+    pub fn one_star_deletion_read(&self) -> Option<bool> {
+        let said = self.sync.one_star.said();
+        said.filter(|on| *on || !self.is_offline_only())
     }
 
     /// Asks the server. None when it does not know the setting, or off could not be relied on.
@@ -427,6 +439,28 @@ mod tests {
         server.says(Some(settings(true)));
         core.refresh_one_star_deletion().await.unwrap();
         assert_eq!(core.one_star_deletion(), Some(true), "on needs no line");
+    }
+
+    #[tokio::test]
+    async fn the_setting_shows_what_was_read_last_also_without_the_line() {
+        let (core, server, _dir) = core().await;
+        core.sync.one_star.line_lost(1);
+        assert_eq!(core.one_star_deletion_read(), None, "not read yet");
+        for on in [true, false] {
+            server.says(Some(settings(on)));
+            core.refresh_one_star_deletion().await.unwrap();
+            assert_eq!(core.one_star_deletion_read(), Some(on));
+        }
+        assert_eq!(core.one_star_deletion(), None, "a warning needs more");
+        core.sync.one_star.may_have_changed();
+        assert_eq!(core.one_star_deletion_read(), Some(false), "while it is read again");
+        core.set_offline_only(true);
+        assert_eq!(core.one_star_deletion_read(), None);
+        core.set_offline_only(false);
+
+        server.says(None);
+        core.refresh_one_star_deletion().await.unwrap_err();
+        assert_eq!(core.one_star_deletion_read(), None, "the read failed");
     }
 
     #[tokio::test]

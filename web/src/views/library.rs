@@ -2021,7 +2021,7 @@ fn LibraryStatsPanel() -> Element {
                 on_play_track,
                 on_refresh: move |_| fetch_stats.call(()),
                 refreshing: refreshing(),
-                one_star: settings.one_star_deletion(),
+                one_star: settings.one_star_shown(),
                 on_check_one_star: move |_| settings.check_one_star(),
                 on_manage_one_star: move |_| {
                     if let Some(Ok(stats)) = stats_state.peek().clone() {

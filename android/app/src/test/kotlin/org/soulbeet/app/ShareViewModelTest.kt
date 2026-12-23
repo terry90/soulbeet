@@ -1001,6 +1001,7 @@ class ShareViewModelTest {
         override suspend fun setDiscoveryHistory(expected: FfiDiscoveryHistory, enabled: Boolean) =
             expected.copy(enabled = enabled, generation = expected.generation + 1)
         override fun oneStarDeletion(): Boolean? = null
+        override fun oneStarDeletionRead(): Boolean? = null
         override suspend fun refreshOneStarDeletion(): Boolean? = null
         override suspend fun setOneStarDeletion(on: Boolean): Boolean = on
         override suspend fun enqueueDiscoveryPlay(play: FfiDiscoveryPlay): Boolean = false

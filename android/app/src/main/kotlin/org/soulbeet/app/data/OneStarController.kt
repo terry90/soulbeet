@@ -9,8 +9,10 @@ import org.soulbeet.corebindings.CoreClient
 
 /** What the app knows about the setting that lets a rating sync delete songs rated one star. */
 data class OneStarUi(
-    /** Null while nobody can say. It does not mean off. */
+    /** The last answer of the server. Null after a failed read. It does not mean off. */
     val enabled: Boolean? = null,
+    /** Off, and a change would be heard of. Only then does nothing warn of the deletion. */
+    val surelyOff: Boolean = false,
     val loading: Boolean = false,
     val saving: Boolean = false,
     /** What was asked for when the last change was not saved. */
@@ -27,19 +29,23 @@ internal class OneStarController(
 ) {
     private var account = 0
     private var question = 0
+    private var missed = false
 
-    /** Asks the server again. On stays on until it answers, off does not. */
+    /** Asks the server again. The switch keeps its last answer meanwhile. */
     fun load() {
         val core = coreProvider()
         if (core == null || core.isOfflineOnly()) {
-            update { it.copy(enabled = core?.oneStarDeletion(), loading = false) }
+            update { it.copy(enabled = core?.oneStarDeletionRead(), surelyOff = false, loading = false) }
             return
         }
-        if (read().saving) return
+        if (read().saving) {
+            missed = true
+            return
+        }
         val asked = account
         question += 1
         val number = question
-        update { it.copy(enabled = true.takeIf { _ -> it.enabled == true }, loading = true) }
+        update { it.copy(surelyOff = false, loading = true) }
         scope.launch {
             attempt { core.refreshOneStarDeletion() }
             if (asked != account || coreProvider() !== core || number != question) return@launch
@@ -52,8 +58,9 @@ internal class OneStarController(
     fun adopt() {
         val core = coreProvider() ?: return
         if (read().saving) return
-        val known = core.oneStarDeletion()
-        update { ui -> ui.copy(enabled = known, refused = ui.refused.takeUnless { it == known }) }
+        val said = core.oneStarDeletionRead()
+        val surelyOff = core.oneStarDeletion() == false
+        update { ui -> ui.copy(enabled = said, surelyOff = surelyOff, refused = ui.refused.takeUnless { it == said }) }
     }
 
     fun set(on: Boolean) {
@@ -68,13 +75,17 @@ internal class OneStarController(
             update { it.copy(saving = false, refused = on.takeIf { _ -> has == !on }) }
             adopt()
             // The server told of a change meanwhile, perhaps of this one.
-            if (has != null && core.oneStarDeletion() == null) load()
+            if (missed) {
+                missed = false
+                load()
+            }
         }
     }
 
     /** Another account has a setting of its own. */
     fun forget() {
         account += 1
+        missed = false
         update { OneStarUi() }
     }
 

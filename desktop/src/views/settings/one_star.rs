@@ -28,7 +28,7 @@ pub(super) fn OneStarSetting(offline: bool, highlight: bool) -> Element {
     let t = ui::use_i18n();
     let one_star = use_desktop_studio().one_star;
     use_effect(move || one_star.open());
-    let deletion = one_star.deletion();
+    let deletion = one_star.shown();
 
     let status = match (one_star.save_state(), deletion) {
         _ if offline => Some(rsx! {

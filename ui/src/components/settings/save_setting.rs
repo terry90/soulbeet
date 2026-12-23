@@ -83,7 +83,7 @@ impl SettingSaver {
         if let Some(on) = asked.filter(|_| (self.busy)()) {
             return (OneStarDeletion::known(!on), self.status());
         }
-        let deletion = settings.one_star_deletion();
+        let deletion = settings.one_star_shown();
         let status = if settings.is_offline() {
             Some(rsx! { p { class: DETAIL, "{t.settings_desktop_shares_offline_hint()}" } })
         } else {

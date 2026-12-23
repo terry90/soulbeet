@@ -1115,7 +1115,7 @@ private fun MainStudioShell(
     state.songRemoval?.let { removal ->
         MultiListenerGuardSheet(
             removal = removal,
-            oneStarMayDelete = state.oneStar.enabled != false,
+            oneStarMayDelete = !state.oneStar.surelyOff,
             onDismiss = viewModel::dismissGuardSheet,
             onConfirm = { removal.preview?.let(viewModel::confirmGuardedRemoval) },
         )
@@ -1135,7 +1135,7 @@ private fun MainStudioShell(
     state.albumDeletion?.let { deletion ->
         AlbumDeleteGuardSheet(
             deletion = deletion,
-            oneStarMayDelete = state.oneStar.enabled != false,
+            oneStarMayDelete = !state.oneStar.surelyOff,
             busy = state.albumDeleteInFlight,
             onDismiss = viewModel::dismissAlbumGuardSheet,
             onConfirm = { deletion.preview?.let(viewModel::confirmAlbumDeletion) },

@@ -618,6 +618,8 @@ open class FakeCoreClient : CoreClient {
 
     override fun oneStarDeletion(): Boolean? = oneStarDeletionKnown
 
+    override fun oneStarDeletionRead(): Boolean? = oneStarDeletionKnown
+
     override suspend fun refreshOneStarDeletion(): Boolean? {
         val ask = oneStarDeletionServer ?: return oneStarDeletionKnown
         oneStarDeletionKnown = runCatching { ask() }.onFailure { oneStarDeletionKnown = null }.getOrThrow()

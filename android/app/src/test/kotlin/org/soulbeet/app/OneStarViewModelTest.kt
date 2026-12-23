@@ -295,7 +295,7 @@ class OneStarViewModelTest {
         core.oneStarSave = { it }
         vm.setOneStarDeletion(false)
         elapse(10)
-        assertEquals(OneStarUi(enabled = false), vm.uiState.value.oneStar)
+        assertEquals(OneStarUi(enabled = false, surelyOff = true), vm.uiState.value.oneStar)
     }
 
     @Test
@@ -311,17 +311,56 @@ class OneStarViewModelTest {
     }
 
     @Test
-    fun offIsNotShownWhileItIsReadAgainAndOnIs() = runTest(dispatcher) {
+    fun theLastAnswerStaysWhileItIsReadAgainButOffIsNotSure() = runTest(dispatcher) {
         runCurrent()
         for (on in listOf(false, true)) {
             core.oneStarServer = { on }
             vm.loadOneStarDeletion()
             elapse(10)
-            assertEquals(OneStarUi(enabled = on), vm.uiState.value.oneStar)
+            assertEquals(OneStarUi(enabled = on, surelyOff = !on), vm.uiState.value.oneStar)
             vm.loadOneStarDeletion()
-            assertEquals(OneStarUi(enabled = true.takeIf { on }, loading = true), vm.uiState.value.oneStar)
+            assertEquals(OneStarUi(enabled = on, loading = true), vm.uiState.value.oneStar)
             elapse(10)
         }
+    }
+
+    @Test
+    fun withoutTheLineTheSwitchShowsWhatWasReadAndOneStarStillWaits() = runTest(dispatcher) {
+        runCurrent()
+        core.oneStarLine = false
+        core.oneStarServer = { false }
+        vm.openOneStarSetting()
+        elapse(10)
+        assertEquals("It can be used", OneStarUi(enabled = false), vm.uiState.value.oneStar)
+        playing("lantern")
+        vm.rateTrack("lantern", 1)
+        elapse(100)
+        assertEquals(UndoMessage.OneStar("The lantern", certain = false), notice?.message)
+        vm.undo(checkNotNull(notice).key)
+
+        vm.setOneStarDeletion(true)
+        elapse(10)
+        assertEquals(OneStarUi(enabled = true), vm.uiState.value.oneStar)
+        vm.setOneStarDeletion(false)
+        elapse(10)
+        assertEquals("what was saved is shown", OneStarUi(enabled = false), vm.uiState.value.oneStar)
+        core.oneStarServer = { error("No answer") }
+        vm.loadOneStarDeletion()
+        elapse(10)
+        assertEquals("the read failed", OneStarUi(), vm.uiState.value.oneStar)
+    }
+
+    @Test
+    fun aChangeThatIsToldWhileOneIsSavedIsReadAfterIt() = runTest(dispatcher) {
+        runCurrent()
+        core.oneStarSave = {
+            vm.loadOneStarDeletion()
+            core.oneStarServer = { false }
+            it
+        }
+        vm.setOneStarDeletion(true)
+        elapse(10)
+        assertEquals(OneStarUi(enabled = false, surelyOff = true), vm.uiState.value.oneStar)
     }
 
     @Test

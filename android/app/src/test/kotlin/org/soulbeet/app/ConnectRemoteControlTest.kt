@@ -1560,6 +1560,8 @@ class ConnectRemoteControlTest {
         val deletedTrackIds = mutableListOf<String>()
         val enqueuedMutations = mutableListOf<FfiOutboxMutation>()
         var oneStarKnown: Boolean? = false
+        /** The connection on which the server tells about changes. */
+        var oneStarLine = true
         var oneStarServer: suspend () -> Boolean? = { false }
         var oneStarSave: suspend (Boolean) -> Boolean = { it }
         val oneStarWrites = mutableListOf<Boolean>()
@@ -1734,11 +1736,11 @@ class ConnectRemoteControlTest {
         override suspend fun searchLocal(query: String, limit: UInt): FfiSearchResults = throw UnsupportedOperationException()
         override suspend fun searchRemote(query: String, provider: String?, limit: UInt): FfiRemoteCatalogResults = throw UnsupportedOperationException()
         override suspend fun setAcceptShares(acceptShares: Boolean): Boolean = acceptShares
-        override fun oneStarDeletion(): Boolean? = oneStarKnown
+        override fun oneStarDeletion(): Boolean? = oneStarKnown.takeIf { it == true || oneStarLine }
+        override fun oneStarDeletionRead(): Boolean? = oneStarKnown
         override suspend fun refreshOneStarDeletion(): Boolean? {
-            oneStarKnown = null
-            oneStarKnown = oneStarServer()
-            return oneStarKnown
+            oneStarKnown = runCatching { oneStarServer() }.onFailure { oneStarKnown = null }.getOrThrow()
+            return oneStarDeletion()
         }
         override suspend fun setOneStarDeletion(on: Boolean): Boolean {
             oneStarWrites += on

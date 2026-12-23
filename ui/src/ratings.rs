@@ -43,6 +43,10 @@ impl OneStarDeletion {
         }
     }
 
+    pub fn is_known(self) -> bool {
+        matches!(self, Self::On | Self::Off)
+    }
+
     pub fn may_delete(self) -> bool {
         self != Self::Off
     }
