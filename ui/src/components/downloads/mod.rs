@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -10,8 +10,9 @@ use shared::download::{
     note_checks, undo_check, undo_import, DownloadProgress, DownloadState, ImportChoice,
     KeptImport, LibraryLookAnswer, MatchChoices, MAX_LIBRARY_LOOKS,
 };
+use shared::failure::Failure;
 use shared::transfers::{
-    can_stop, find_card, history_items, transfer_cards, TransferCard, TransferRefusal,
+    can_stop, find_card, history_items, moved_row, transfer_cards, TransferCard, TransferRefusal,
 };
 pub use shared::transfers::{TransferAction, TransferSection};
 use soulbeet_i18n::{use_i18n, Translator};
@@ -38,8 +39,8 @@ pub use rows::{
 };
 
 use crate::{
-    button_classes, friendly_error_in, Auth, ButtonShape, ButtonSize, ButtonVariant,
-    IconArrowRight, IconDownload, IconLoader, IconX, Notices,
+    button_classes, failure_code_message, friendly_error_in, Auth, ButtonShape, ButtonSize,
+    ButtonVariant, IconArrowRight, IconDownload, IconLoader, IconX, Notices,
 };
 
 async fn call_with_auth<T>(
@@ -166,13 +167,23 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
         move |items: Vec<String>| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
             Box::pin(async move {
                 let mut refused = Ok(());
-                for item in items {
-                    // It can end while the songs before it are stopped, or the list itself can go.
-                    let Some(row) = (downloads.try_peek().ok())
-                        .and_then(|rows| rows.get(&item).filter(|row| can_stop(row)).cloned())
-                    else {
+                let asked: Vec<DownloadProgress> = (downloads.try_peek().iter())
+                    .flat_map(|rows| items.iter().filter_map(|item| rows.get(item).cloned()))
+                    .collect();
+                let mut known: HashSet<String> = (downloads.try_peek().iter())
+                    .flat_map(|rows| rows.keys().cloned())
+                    .collect();
+                for row in asked {
+                    // It can end or move to another source while the songs before it are stopped,
+                    // or the list itself can go.
+                    let Some(row) = (downloads.try_peek().ok()).and_then(|rows| {
+                        let now = (rows.get(&row.item)).or_else(|| moved_row(&rows, &row, &known));
+                        now.filter(|row| can_stop(row)).cloned()
+                    }) else {
                         continue;
                     };
+                    let item = row.item.clone();
+                    known.insert(item.clone());
                     let request = CancelDownloadRequest {
                         id: row.id,
                         source: row.source,
@@ -181,7 +192,8 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
                     if let Err(error) = call_with_auth(auth, api::cancel_download(request)).await {
                         refused = Err(transfer_refusal(&error, t));
                     } else if let Ok(mut rows) = downloads.try_write() {
-                        if let Some(row) = rows.get_mut(&item) {
+                        // It can have ended before the answer was here.
+                        if let Some(row) = rows.get_mut(&item).filter(|row| can_stop(row)) {
                             row.state = DownloadState::Cancelled;
                         }
                     }
@@ -290,6 +302,7 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
 
 fn use_discard_requests(mut downloads: Panel) -> DiscardRequests {
     let auth = try_use_context::<Auth>();
+    let t = use_i18n();
     DiscardRequests {
         preview: use_callback(move |item: String| -> DiscardAnswer {
             Box::pin(async move {
@@ -303,8 +316,11 @@ fn use_discard_requests(mut downloads: Panel) -> DiscardRequests {
             Box::pin(async move {
                 let answer =
                     call_with_auth(auth, api::discard_downloads(item.clone(), scope)).await;
-                let reply = read_discard(answer)?;
-                apply_discard(&mut downloads.write(), &item, &reply);
+                let reply = read_discard(answer, t)?;
+                // The list can be gone, as when the answer comes after signing out.
+                if let Ok(mut rows) = downloads.try_write() {
+                    apply_discard(&mut rows, &item, &reply);
+                }
                 Ok(reply)
             })
         }),
@@ -314,10 +330,21 @@ fn use_discard_requests(mut downloads: Panel) -> DiscardRequests {
 /// The list, or `empty` while there is none, with its dialogs beside it: an update of a row does
 /// not take them away.
 #[component]
-pub fn HostedTransfers(hosted: HostedList, empty: Element) -> Element {
+pub fn HostedTransfers(
+    hosted: HostedList,
+    empty: Element,
+    /// Whether its tab is the chosen one. Behind another it stays as it is.
+    shown: bool,
+) -> Element {
+    let mut is_shown = use_signal(|| shown);
+    use_effect(use_reactive((&shown,), move |(shown,)| {
+        if *is_shown.peek() != shown {
+            is_shown.set(shown);
+        }
+    }));
     rsx! {
-        TransfersBody { hosted: hosted.clone(), empty }
-        TransferDialogs { hosted }
+        TransfersBody { hosted: hosted.clone(), empty, is_shown }
+        TransferDialogs { hosted, shown }
     }
 }
 
@@ -325,7 +352,7 @@ pub fn HostedTransfers(hosted: HostedList, empty: Element) -> Element {
 fn TransfersBody(
     hosted: HostedList,
     empty: Element,
-    #[props(default)] is_shown: Option<Signal<bool>>,
+    is_shown: Signal<bool>,
 ) -> Element {
     let t = use_i18n();
     let cards = hosted.cards;
@@ -340,11 +367,17 @@ fn TransfersBody(
     }
 }
 
+/// They go with their list: one that is hidden while it is open leaves a page that takes no press.
 #[component]
-fn TransferDialogs(hosted: HostedList) -> Element {
+fn TransferDialogs(hosted: HostedList, shown: bool) -> Element {
     let t = use_i18n();
     let mut dialog = hosted.dialog;
-    match dialog() {
+    use_effect(use_reactive((&shown,), move |(shown,)| {
+        if !shown && dialog.peek().is_some() {
+            dialog.set(None);
+        }
+    }));
+    match dialog().filter(|_| shown) {
         Some(OpenDialog::Discard(target)) => rsx! {
             DiscardReview { target, requests: hosted.requests.discard, on_close: move |_| dialog.set(None) }
         },
@@ -560,7 +593,7 @@ pub fn TransfersDrawer(
 
           // Content
           div { class: "flex-1 overflow-y-auto studio-scrollbar px-[16px] py-[20px]",
-            TransfersBody { hosted: hosted.clone(), empty, is_shown: Some(is_open) }
+            TransfersBody { hosted: hosted.clone(), empty, is_shown: is_open }
           }
 
           if let Some(open_activity) = on_open_activity {
@@ -583,7 +616,7 @@ pub fn TransfersDrawer(
         }
       }
       // Outside the drawer, whose Escape would close it as well.
-      TransferDialogs { hosted }
+      TransferDialogs { hosted, shown: open }
     }
 }
 
@@ -596,6 +629,7 @@ pub fn InlineTransfers(
     #[props(default)] on_retry_acquire: Option<EventHandler<String>>,
     #[props(default)] on_dismiss_acquire: Option<EventHandler<String>>,
     #[props(default = true)] loaded: bool,
+    shown: bool,
 ) -> Element {
     let t = use_i18n();
     let hosted = use_page_list(
@@ -611,6 +645,7 @@ pub fn InlineTransfers(
         HostedTransfers {
             hosted,
             empty: rsx! { NoTransfers { hint: t.downloads_empty_inline_hint(), loaded } },
+            shown,
         }
     }
 }
@@ -649,13 +684,15 @@ pub fn source_refusal(error: &ServerFnError, t: Translator) -> String {
 
 /// Why an import with `choice` failed. The words a server sends with its refusal are English.
 pub fn import_refusal(error: &ServerFnError, choice: &ImportChoice, t: Translator) -> String {
-    refusal_with(error, t, |refusal| refusal.of_choice(choice))
+    refusal_with(error, t, |details| {
+        TransferRefusal::of(details).of_choice(choice)
+    })
 }
 
 fn refusal_with(
     error: &ServerFnError,
     t: Translator,
-    of_request: impl Fn(TransferRefusal) -> TransferRefusal,
+    read: impl Fn(&serde_json::Value) -> TransferRefusal,
 ) -> String {
     // It also logs the error itself.
     let friendly = friendly_error_in(error, t);
@@ -665,12 +702,47 @@ fn refusal_with(
             details,
             ..
         } => {
-            let refusal = (details.as_ref()).map_or(TransferRefusal::Other, TransferRefusal::of);
-            refusal_text(t, of_request(refusal)).to_string()
+            let refusal = (details.as_ref()).map_or(TransferRefusal::Other, read);
+            refusal_text(t, refusal).to_string()
         }
         ServerFnError::ServerError { code, .. } if *code != 401 => t.errors_try_again().to_string(),
         _ => friendly,
     }
+}
+
+/// Why the server did not start a song that was asked for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AcquireRefusal {
+    pub reason: String,
+    /// The one the server named, whose own words belong in the details.
+    pub failure: Option<Failure>,
+}
+
+pub fn acquire_refusal(error: &ServerFnError, t: Translator) -> AcquireRefusal {
+    let failure: Option<Failure> = match error {
+        ServerFnError::ServerError {
+            details: Some(details),
+            ..
+        } => serde_json::from_value(details.clone()).ok(),
+        _ => None,
+    };
+    let reason = match &failure {
+        Some(failure) => failure_code_message(failure.code, t).to_string(),
+        None => transfer_refusal(error, t),
+    };
+    AcquireRefusal { reason, failure }
+}
+
+/// The error in the answer of a server function, for a client that asks without one.
+pub fn answered_error(status: u16, body: &str) -> ServerFnError {
+    let told = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|mut answer| serde_json::from_value(answer.get_mut("data")?.take()).ok());
+    told.unwrap_or(ServerFnError::ServerError {
+        message: String::new(),
+        code: status,
+        details: None,
+    })
 }
 
 /// The server refused an import of `item`, which offers nothing more once its files are gone.
@@ -696,7 +768,7 @@ mod tests {
     use dioxus::core::ElementId;
     use dioxus::fullstack::RequestError;
     use shared::download::{ImportRefusal, IndexState, LibraryCheck};
-    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+    use shared::failure::{FailureCode, RetryAdvice, Stage};
 
     const T: Translator = Translator(soulbeet_i18n::Locale::En);
 
@@ -892,6 +964,43 @@ mod tests {
         assert!(!html.contains("Could not be added"), "{html}");
     }
 
+    #[test]
+    fn the_reason_and_the_words_of_a_new_try_lie_in_one_cell_and_one_is_read() {
+        let (reason, asking) = ("Could not reach the server.", "Asking for it again…");
+        let failed = AcquireStage::Failed {
+            reason: reason.into(),
+            told: None,
+            can_pick_source: false,
+        };
+        let asked_again = AcquireStage::AskedAgain {
+            reason: reason.into(),
+            told: None,
+        };
+        for (stage, shown, hidden) in [(failed, reason, asking), (asked_again, asking, reason)] {
+            let request = AcquireTransferRow {
+                key: "k1".into(),
+                title: "Roygbiv".into(),
+                artist: "Boards of Canada".into(),
+                stage,
+                service: None,
+                job_id: None,
+            };
+            let html = drawer(Shown {
+                open: true,
+                rows: vec![],
+                requests: vec![request],
+            });
+            for (word, is_hidden) in [(shown, false), (hidden, true)] {
+                assert_eq!(html.matches(word).count(), 1, "{word} in {html}");
+                let before = &html[..html.find(word).unwrap()];
+                let tag = &before[before.rfind("<span").unwrap()..];
+                assert!(tag.contains("col-start-1 row-start-1"), "{word}: {tag}");
+                assert_eq!(tag.contains("aria-hidden=\"true\""), is_hidden, "{word}: {tag}");
+                assert_eq!(tag.contains("invisible"), is_hidden, "{word}: {tag}");
+            }
+        }
+    }
+
     /// A refusal as the client gets it: built by the server's helper and
     /// sent through JSON.
     fn refused(code: FailureCode, message: &str, kept: KeptImport) -> ServerFnError {
@@ -980,6 +1089,42 @@ mod tests {
     }
 
     #[test]
+    fn a_song_that_was_not_started_says_what_is_missing() {
+        use soulbeet_i18n::Locale;
+        let t = Translator(Locale::De);
+        let missing = Failure::new(
+            FailureCode::BackendNotConfigured,
+            Stage::SourceSearch,
+            RetryAdvice::NeedsUser,
+            "No download backend is set up",
+        );
+        let error = api::failure_error(missing.clone());
+        let refused = acquire_refusal(&error, t);
+        assert_eq!(refused.reason, t.errors_code_backend_not_configured());
+        assert_eq!(refused.failure, Some(missing.clone()));
+
+        // The apps read the same answer from its body.
+        let body = serde_json::json!({
+            "message": "error running server function: No download backend is set up (details: ..)",
+            "code": 409,
+            "data": { "ServerError": {
+                "message": missing.message, "code": 409, "details": missing,
+            }},
+        });
+        assert_eq!(
+            acquire_refusal(&answered_error(409, &body.to_string()), t),
+            refused
+        );
+        for (status, body, reason) in [
+            (401, "", t.errors_session_expired()),
+            (502, "<html>Bad gateway</html>", t.errors_try_again()),
+        ] {
+            let refused = acquire_refusal(&answered_error(status, body), t);
+            assert_eq!((refused.reason.as_str(), refused.failure), (reason, None));
+        }
+    }
+
+    #[test]
     fn a_refusal_is_told_in_the_language_of_the_listener() {
         use soulbeet_i18n::Locale;
         let gone = Failure::new(
@@ -1011,17 +1156,62 @@ mod tests {
 
     thread_local! {
         static LIST: std::cell::RefCell<Option<Panel>> = const { std::cell::RefCell::new(None) };
+        /// Whether its tab, and its drawer, are in front.
+        static SHOWN: std::cell::Cell<Option<Signal<bool>>> = const { std::cell::Cell::new(None) };
     }
 
     fn inline(rows: Vec<DownloadProgress>) -> VirtualDom {
         VirtualDom::new_with_props(
             |rows: Vec<DownloadProgress>| {
                 let downloads = use_signal(|| panel(rows));
-                use_hook(|| LIST.with(|list| *list.borrow_mut() = Some(downloads)));
-                rsx! { InlineTransfers { downloads } }
+                let shown = use_signal(|| true);
+                use_hook(|| {
+                    LIST.with(|list| *list.borrow_mut() = Some(downloads));
+                    SHOWN.set(Some(shown));
+                });
+                rsx! { InlineTransfers { downloads, shown: shown() } }
             },
             rows,
         )
+    }
+
+    fn in_drawer(rows: Vec<DownloadProgress>) -> VirtualDom {
+        VirtualDom::new_with_props(
+            |rows: Vec<DownloadProgress>| {
+                let downloads = use_signal(|| panel(rows));
+                let is_open = use_signal(|| true);
+                let return_focus_to = use_signal(|| None);
+                use_hook(|| SHOWN.set(Some(is_open)));
+                rsx! { Downloads { is_open, downloads, return_focus_to } }
+            },
+            rows,
+        )
+    }
+
+    /// One that stays open in a hidden part holds the whole page.
+    #[test]
+    fn details_go_with_the_list_they_were_opened_from() {
+        for (place, page) in [("tab", inline as fn(_) -> _), ("drawer", in_drawer)] {
+            let opened = |dom: &VirtualDom| dioxus_ssr::render(dom).contains("<dialog");
+            let fresh = || {
+                let mut dom = page(vec![row("Low Water.flac", DownloadState::InProgress)]);
+                let clicks = crate::listeners(&mut dom, "click");
+                (dom, clicks)
+            };
+            let mut dom = (0..fresh().1.len())
+                .find_map(|nth| {
+                    let (mut dom, clicks) = fresh();
+                    crate::click(&mut dom, clicks[nth]);
+                    opened(&dom).then_some(dom)
+                })
+                .expect(place);
+            let mut shown = SHOWN.get().unwrap();
+            for is_shown in [false, true] {
+                dom.in_scope(ScopeId::ROOT, || shown.set(is_shown));
+                crate::settle_and_find(&mut dom, "click");
+                assert!(!opened(&dom), "{place} {is_shown}: {}", dioxus_ssr::render(&dom));
+            }
+        }
     }
 
     fn left(dom: &VirtualDom) -> Vec<String> {
@@ -1184,6 +1374,63 @@ mod tests {
     }
 
     #[test]
+    fn details_say_in_the_language_of_the_listener_what_the_server_said_in_its_own() {
+        let failed = |item: &str, said: &str| {
+            let failure = Failure::new(
+                FailureCode::PeerOffline,
+                Stage::Transfer,
+                RetryAdvice::OtherSource,
+                said,
+            );
+            DownloadProgress {
+                failure: Some(failure),
+                batch_id: Some("b".into()),
+                batch_label: Some("Hollow Pines - Night Garden".into()),
+                backend: Some("ytdlp".into()),
+                ..row(item, DownloadState::Failed(said.into()))
+            }
+        };
+        let offline = "Die Quelle ist offline gegangen";
+        for (rows, results) in [
+            (
+                vec![failed("Night Garden/01 Cold Frame.flac", "User offline")],
+                vec![offline, "User offline"],
+            ),
+            (
+                vec![
+                    failed("Night Garden/01 Cold Frame.flac", "User offline"),
+                    failed("Night Garden/02 Wisteria.flac", "Peer left"),
+                ],
+                vec![
+                    "Cold Frame: Die Quelle ist offline gegangen",
+                    "User offline",
+                    "Wisteria: Die Quelle ist offline gegangen",
+                    "Peer left",
+                ],
+            ),
+        ] {
+            let cards = transfer_cards(&rows);
+            let details =
+                details::transfer_details(Translator(soulbeet_i18n::Locale::De), &cards[0]);
+            assert_eq!(details.results, results);
+            let mut dom = VirtualDom::new_with_props(
+                |details: RowDetails| {
+                    use_context_provider(|| Signal::new(soulbeet_i18n::Locale::De));
+                    rsx! { DetailsDialog { details, on_close: |()| {} } }
+                },
+                details,
+            );
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text}: {html}"));
+            assert!(at(offline) < at("User offline"));
+            // Which service it came from, and that it is a lossy one.
+            assert!(at("Dienst") < at("YouTube Music"));
+            assert!(html.to_uppercase().contains("LOSSY"), "{html}");
+        }
+    }
+
+    #[test]
     fn details_stay_until_they_are_closed_while_their_row_comes_and_goes() {
         let song = || {
             row(
@@ -1215,7 +1462,7 @@ mod tests {
             let mut dom = VirtualDom::new_with_props(
                 |(loaded, rows): (bool, Vec<DownloadProgress>)| {
                     let downloads = use_signal(|| panel(rows));
-                    rsx! { InlineTransfers { downloads, loaded } }
+                    rsx! { InlineTransfers { downloads, loaded, shown: true } }
                 },
                 (loaded, rows),
             );

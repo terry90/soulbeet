@@ -327,7 +327,12 @@ pub struct DiagnosticAttempt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
     pub outcome: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// None too for a reason of a later server.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::failure::one_that_is_known"
+    )]
     pub failure: Option<Failure>,
 }
 
@@ -336,10 +341,36 @@ pub struct DiagnosticAttempt {
 pub struct DiagnosticEvent {
     pub seq: u32,
     pub at: i64,
-    pub stage: Stage,
+    /// None for a step of a later server.
+    #[serde(
+        default,
+        deserialize_with = "crate::failure::stage_that_is_known"
+    )]
+    pub stage: Option<Stage>,
     pub event: String,
     #[serde(default)]
     pub facts: serde_json::Map<String, serde_json::Value>,
+}
+
+impl DiagnosticAttempt {
+    pub fn seconds(&self) -> Option<u64> {
+        u64::try_from((self.ended_at? - self.started_at?).max(0)).ok()
+    }
+}
+
+impl DiagnosticEvent {
+    /// Its source and its reason, in the words of the server.
+    pub fn told(&self) -> Vec<&str> {
+        (["source", "code", "message"].iter())
+            .filter_map(|fact| self.facts.get(*fact)?.as_str())
+            .collect()
+    }
+
+    /// How many responses with how many files a search had.
+    pub fn found(&self) -> Option<(u64, u64)> {
+        let count = |fact| self.facts.get(fact).and_then(|n| n.as_u64()).unwrap_or(0);
+        (self.event == "search_diagnostics").then(|| (count("response_count"), count("file_count")))
+    }
 }
 
 /// Full decision audit trail and diagnostics for a single ledger job.
@@ -347,7 +378,12 @@ pub struct DiagnosticEvent {
 pub struct JobDiagnostics {
     pub job_id: String,
     pub state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// None too for a reason of a later server.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::failure::one_that_is_known"
+    )]
     pub failure: Option<Failure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_stats: Option<SearchStats>,
@@ -473,7 +509,7 @@ pub struct DownloadProgress {
     pub retryable: bool,
     /// Why the row failed or was skipped, typed; on an imported row, the step after the import
     /// that failed, which its note also says
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::failure::one_that_is_known")]
     pub failure: Option<Failure>,
     /// Which kind of skip an ImportSkipped row is
     #[serde(default)]
@@ -523,7 +559,7 @@ pub struct DownloadProgress {
 pub enum IndexState {
     Waiting,
     Listed,
-    Failed(Failure),
+    Failed(#[serde(deserialize_with = "crate::failure::why_not_listed")] Failure),
 }
 
 /// Whether an imported row's file can be looked for in the library, beside what `index` says.
@@ -1397,6 +1433,10 @@ pub enum AcquireAndPlayStage {
         backend_name: String,
         source: Option<String>,
         quality: Option<String>,
+        /// The job it downloads as, told with its source. The one the request started with, or
+        /// another when that one came to nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job_id: Option<String>,
     },
     /// Tagging and moving into the library via beets.
     Importing,
@@ -1418,7 +1458,10 @@ pub enum AcquireAndPlayStage {
         threshold: f64,
     },
     /// Pipeline terminated with an error.
-    Failed { failure: Failure },
+    Failed {
+        #[serde(deserialize_with = "crate::failure::why_not_downloaded")]
+        failure: Failure,
+    },
 }
 
 /// WebSocket event pushed on the user's download channel during Acquire & Play.
@@ -1599,7 +1642,11 @@ pub enum AutoDownloadEvent {
         reason: ManualReason,
     },
     /// Auto-download pipeline failed
-    Failed { batch_id: String, failure: Failure },
+    Failed {
+        batch_id: String,
+        #[serde(deserialize_with = "crate::failure::why_not_downloaded")]
+        failure: Failure,
+    },
 }
 
 /// Why an auto download left the pick to the user.

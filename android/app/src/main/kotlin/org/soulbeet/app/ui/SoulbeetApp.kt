@@ -736,6 +736,7 @@ private fun MainStudioShell(
             onCloseMatchPicker = viewModel::closeMatchPicker,
             onResolveImportChoice = viewModel::resolveImportChoice,
             onCheckLibrary = viewModel::checkLibrary,
+            onDiagnose = viewModel::diagnoseTransfer,
             onReconnect = viewModel::reconnectTransfers,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,

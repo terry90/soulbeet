@@ -70,6 +70,8 @@ pub struct ListRow {
     pub artist: String,
     /// Its parts, one behind the other.
     pub note: Vec<String>,
+    /// What the note said before a new try or says during it. Its place has room for both.
+    pub other_note: Option<String>,
     /// The service it comes from, where that has lossy files only.
     pub lossy: Option<&'static BackendMeta>,
     pub end: RowEnd,
@@ -116,6 +118,7 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
         title: card.title.clone(),
         artist: card.artist.clone(),
         note,
+        other_note: None,
         lossy: card.lossy_service(),
         end,
         main: offer.main,
@@ -234,6 +237,11 @@ pub enum AcquireStage {
         told: Option<String>,
         can_pick_source: bool,
     },
+    /// It failed for this reason, and the server has not answered the new try yet.
+    AskedAgain {
+        reason: String,
+        told: Option<String>,
+    },
     Downloading,
     Adding,
 }
@@ -268,8 +276,10 @@ impl AcquireTransferRow {
         RowDetails {
             title: self.title.clone(),
             results: match &self.stage {
-                AcquireStage::Failed { reason, told, .. } => {
-                    vec![told.as_ref().unwrap_or(reason).clone()]
+                AcquireStage::Failed { reason, told, .. }
+                | AcquireStage::AskedAgain { reason, told } => {
+                    let told = told.clone().filter(|told| told != reason);
+                    [Some(reason.clone()), told].into_iter().flatten().collect()
                 }
                 _ => vec![],
             },
@@ -329,6 +339,12 @@ fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
                 menu,
             )
         }
+        AcquireStage::AskedAgain { .. } => (
+            TransferSection::Failed,
+            Some(t.downloads_asking_again().to_string()),
+            Some(Action::TryAgain),
+            vec![Action::Details],
+        ),
         AcquireStage::Downloading => (
             TransferSection::InProgress,
             Some(t.downloads_state_downloading().to_string()),
@@ -352,12 +368,17 @@ fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
         title: item.title.clone(),
         artist: item.artist.clone(),
         note: note.into_iter().collect(),
+        other_note: match &item.stage {
+            AcquireStage::Failed { .. } => Some(t.downloads_asking_again().to_string()),
+            AcquireStage::AskedAgain { reason, .. } => Some(reason.clone()),
+            _ => None,
+        },
         lossy: None,
         main,
         menu,
         songs: vec![],
         import: None,
-        busy: false,
+        busy: matches!(item.stage, AcquireStage::AskedAgain { .. }),
         check: None,
         stoppable: vec![],
         opens_details: section == TransferSection::InProgress,
@@ -562,16 +583,30 @@ mod tests {
                 Some(TryAgain),
                 vec![Details, RemoveFromList],
             ),
+            (
+                AcquireStage::AskedAgain {
+                    reason: "No source has this song".into(),
+                    told: None,
+                },
+                Section::Failed,
+                Some(TryAgain),
+                vec![Details],
+            ),
             (AcquireStage::Adding, Section::InProgress, None, vec![]),
         ];
         for (stage, section, main, menu) in cases {
+            let is_asked = matches!(stage, AcquireStage::AskedAgain { .. });
             let row = acquire_row(T, &request(stage));
+            assert_eq!(row.busy, is_asked);
             assert_eq!((row.section, row.main, row.menu), (section, main, menu));
         }
-        // What the server said is for the details.
+        // What the server said is for the details, after the same words as on the row.
         let failed = request(failed(false));
         assert_eq!(acquire_row(T, &failed).note, ["No source has this song"]);
-        assert_eq!(failed.details().results, ["No peer answered"]);
+        assert_eq!(
+            failed.details().results,
+            ["No source has this song", "No peer answered"]
+        );
     }
 
     #[test]

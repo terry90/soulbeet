@@ -1,12 +1,14 @@
 //! Modal for scanning and importing an existing music library.
 
+use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use shared::library_import::{LibraryImportBatch, LibraryImportMode, LibraryScanPreview};
 use soulbeet_i18n::Translator;
 
 use crate::{
-    friendly_error, use_auth, use_i18n, IconCheck, IconChevronDown, IconChevronUp, IconDisc3,
-    IconInfo, IconLibrary, IconLoader, IconMusic, IconRefreshCw, Modal, TextInput,
+    friendly_error, friendly_error_in, use_auth, use_i18n, IconCheck, IconChevronDown,
+    IconChevronUp, IconDisc3, IconInfo, IconLibrary, IconLoader, IconMusic, IconRefreshCw, Modal,
+    Notices, TextInput,
 };
 
 fn folder_display_name(path: &str) -> String {
@@ -114,6 +116,7 @@ pub fn LibraryImportModal(
 ) -> Element {
     let auth = use_auth();
     let t = use_i18n();
+    let notices = try_use_context::<Notices>();
 
     let session = auth.session_generation();
     let mut open_session = use_signal(|| None::<u64>);
@@ -285,26 +288,39 @@ pub fn LibraryImportModal(
         };
         starting.set(true);
         error.set(None);
-        spawn(async move {
+        let window = *scan_req_id.peek();
+        // Going back closes the window or takes it away with its page.
+        spawn_forever(async move {
             let result = auth
                 .call(api::start_library_import(source, mode, Some(user_id)))
                 .await;
             if auth.peek_session_generation() != session {
                 return;
             }
+            // None once the page is gone, and another number once the window was closed.
+            let now = scan_req_id.try_peek().map(|id| *id).ok();
+            let is_there = now == Some(window) && *open.peek();
+            if is_there {
+                starting.set(false);
+            }
             match result {
-                Ok(batch) => {
-                    starting.set(false);
-                    if let Some(handler) = on_started {
-                        open.set(false);
+                Ok(batch) => match on_started.filter(|_| now.is_some()) {
+                    Some(handler) => {
+                        if is_there {
+                            open.set(false);
+                        }
                         handler.call(batch);
-                    } else {
-                        started_batch.set(Some(batch));
                     }
-                }
+                    None if is_there => started_batch.set(Some(batch)),
+                    None => {}
+                },
                 Err(e) => {
-                    starting.set(false);
-                    error.set(Some(friendly_error(&e)));
+                    let reason = friendly_error_in(&e, t);
+                    if is_there {
+                        error.set(Some(reason));
+                    } else if let Some(notices) = notices {
+                        notices.show(t.activity_err_start_import(reason));
+                    }
                 }
             }
         });

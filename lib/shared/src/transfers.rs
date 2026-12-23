@@ -1,7 +1,7 @@
 //! What the Transfers list shows, worked out once for every client: the section a download is in,
 //! the line under its name and what may be done with it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -166,29 +166,27 @@ pub enum TransferRefusal {
 impl TransferRefusal {
     /// Reads the details a server sends with its refusal.
     pub fn of(details: &serde_json::Value) -> Self {
-        let failure = Failure::deserialize(details)
-            .or_else(|_| ImportRefusal::deserialize(details).map(|refusal| refusal.failure));
-        match failure.map(|failure| (failure.code, failure.stage)) {
-            Ok((FailureCode::UnknownHandle | FailureCode::WrongJobState, _)) => Self::MovedOn,
-            Ok((
+        match refused_for(details) {
+            Some((FailureCode::UnknownHandle | FailureCode::WrongJobState, _)) => Self::MovedOn,
+            Some((
                 FailureCode::ImportFilesGone
                 | FailureCode::SourceFileChanged
                 | FailureCode::ServerRestarted,
                 _,
             )) => Self::FilesGone,
-            Ok((FailureCode::ImportChoiceInvalid, Stage::Input)) => Self::MatchUnusable,
-            Ok((FailureCode::InvalidInput, Stage::Input)) => Self::InputUnusable,
-            Ok((FailureCode::ExpiredHandle, _)) => Self::SourceGone,
+            Some((FailureCode::ImportChoiceInvalid, Stage::Input)) => Self::MatchUnusable,
+            Some((FailureCode::InvalidInput, Stage::Input)) => Self::InputUnusable,
+            Some((FailureCode::ExpiredHandle, _)) => Self::SourceGone,
             _ => Self::Other,
         }
     }
 
-    /// Why a source was refused. The server does not say whether it is the source or the song that
-    /// it does not know, and a list that shows the source has the song.
-    pub fn of_source(self) -> Self {
-        match self {
-            Self::MovedOn => Self::SourceGone,
-            refusal => refusal,
+    /// Reads why a source was refused. The server does not say whether it is the source or the
+    /// song that it does not know, and a list that shows the source has the song.
+    pub fn of_source(details: &serde_json::Value) -> Self {
+        match refused_for(details) {
+            Some((FailureCode::UnknownHandle, _)) => Self::SourceGone,
+            _ => Self::of(details),
         }
     }
 
@@ -199,6 +197,13 @@ impl TransferRefusal {
             _ => self,
         }
     }
+}
+
+fn refused_for(details: &serde_json::Value) -> Option<(FailureCode, Stage)> {
+    Failure::deserialize(details)
+        .or_else(|_| ImportRefusal::deserialize(details).map(|refusal| refusal.failure))
+        .map(|failure| (failure.code, failure.stage))
+        .ok()
 }
 
 /// One part of the line under a download's name. A number is how many songs of an album it is
@@ -395,9 +400,13 @@ pub fn problem(row: &DownloadProgress) -> TransferProblem {
 /// How a song ended.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SongResult<'a> {
-    Failure(&'a Failure),
-    /// In the words of the server.
-    Said(&'a str),
+    Problem {
+        problem: TransferProblem,
+        /// In the words of the server, for the details only.
+        said: &'a str,
+    },
+    /// Imported, and the library does not show it.
+    NotListed(&'a Failure),
     /// Imported, and waiting for the library to show it.
     WaitingForScan,
     InLibrary,
@@ -406,19 +415,17 @@ pub enum SongResult<'a> {
 }
 
 fn song_result(row: &DownloadProgress) -> Option<SongResult<'_>> {
-    let failure = match &row.index {
-        Some(IndexState::Failed(failure)) => Some(failure),
-        _ => row.failure.as_ref(),
-    };
-    if let Some(failure) = failure {
-        return Some(SongResult::Failure(failure));
+    if let Some(IndexState::Failed(failure)) = row.index.as_ref().filter(|_| row.is_missed()) {
+        return Some(SongResult::NotListed(failure));
     }
-    let said = match &row.state {
-        DownloadState::Failed(said) => row.error.as_ref().or(Some(said)),
-        _ => row.error.as_ref().filter(|_| !row.in_flight()),
+    let said = match (&row.failure, &row.state) {
+        (Some(failure), _) => Some(&failure.message),
+        (None, DownloadState::Failed(said)) => row.error.as_ref().or(Some(said)),
+        (None, _) => row.error.as_ref().filter(|_| !row.in_flight()),
     };
     if let Some(said) = said {
-        return Some(SongResult::Said(said));
+        let problem = problem(row);
+        return Some(SongResult::Problem { problem, said });
     }
     match song_status(row) {
         SongStatus::Adding => Some(SongResult::WaitingForScan),
@@ -647,11 +654,11 @@ impl TransferCard {
     /// Every different result as `say` words it, with the songs it is about.
     pub fn results<T: PartialEq>(
         &self,
-        say: impl Fn(&DownloadProgress, SongResult<'_>) -> T,
+        say: impl Fn(SongResult<'_>) -> T,
     ) -> Vec<(T, Vec<String>)> {
         let mut found: Vec<(T, Vec<String>)> = Vec::new();
         for row in &self.rows {
-            let Some(result) = song_result(row).map(|result| say(row, result)) else {
+            let Some(result) = song_result(row).map(&say) else {
                 continue;
             };
             let song = self.song_title(row);
@@ -859,6 +866,19 @@ pub fn is_active(row: &DownloadProgress) -> bool {
 /// Whether the row's download can still be stopped.
 pub fn can_stop(row: &DownloadProgress) -> bool {
     matches!(row.state, DownloadState::Queued | DownloadState::InProgress)
+}
+
+/// The new row of a song that moved to another source, when `gone` was its row. `known` are the
+/// items that are not new.
+pub fn moved_row<'a>(
+    rows: &'a HashMap<String, DownloadProgress>,
+    gone: &DownloadProgress,
+    known: &HashSet<String>,
+) -> Option<&'a DownloadProgress> {
+    let same = |a: &Option<String>, b: &Option<String>| a.is_some() && a == b;
+    (rows.values())
+        .filter(|row| can_stop(row) && !known.contains(&row.item))
+        .find(|row| same(&row.batch_id, &gone.batch_id) || same(&row.job_id, &gone.job_id))
 }
 
 /// The list, in its order.
@@ -1732,11 +1752,16 @@ mod tests {
 
     #[test]
     fn a_source_that_is_not_known_any_more_asks_for_another_search() {
-        assert_eq!(
-            TransferRefusal::MovedOn.of_source(),
-            TransferRefusal::SourceGone
-        );
-        assert_eq!(TransferRefusal::Other.of_source(), TransferRefusal::Other);
+        for (code, reason) in [
+            (FailureCode::UnknownHandle, TransferRefusal::SourceGone),
+            (FailureCode::ExpiredHandle, TransferRefusal::SourceGone),
+            // Another device took one already, so another search would load the song twice.
+            (FailureCode::WrongJobState, TransferRefusal::MovedOn),
+            (FailureCode::BackendUnreachable, TransferRefusal::Other),
+        ] {
+            let details = serde_json::to_value(failure(code, Stage::Input)).unwrap();
+            assert_eq!(TransferRefusal::of_source(&details), reason, "{code:?}");
+        }
     }
 
     #[test]

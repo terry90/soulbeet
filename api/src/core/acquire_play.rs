@@ -402,6 +402,7 @@ async fn try_enqueue_picked(
             backend_name: backend.name().to_string(),
             source: Some(picked_source),
             quality: Some(picked_quality.clone()),
+            job_id: Some(job_id.to_string()),
         },
     )
     .await;
@@ -529,6 +530,7 @@ async fn run_acquire_and_play_pipeline(
             backend_name: first_fast_name,
             source: None,
             quality: None,
+            job_id: None,
         },
     )
     .await;
@@ -682,6 +684,7 @@ async fn run_acquire_and_play_pipeline(
                     backend_name: fb_first.1.name().to_string(),
                     source: None,
                     quality: None,
+                    job_id: None,
                 },
             )
             .await;
@@ -2404,25 +2407,38 @@ mod tests {
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let mut fell_back_to_slskd = false;
-        while tokio::time::Instant::now() < deadline {
+        let (mut told, mut rows) = (vec![], vec![]);
+        while tokio::time::Instant::now() < deadline && rows.is_empty() {
             match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
                 Ok(Ok(DownloadEvent::AcquireAndPlay(ap))) if ap.request_id == resp.request_id => {
                     if let AcquireAndPlayStage::Acquiring {
                         backend_id,
-                        source: Some(src),
+                        source,
+                        job_id,
                         ..
                     } = ap.stage
                     {
-                        if backend_id == DEFAULT_DOWNLOAD_BACKEND && src == "peer_flac" {
-                            fell_back_to_slskd = true;
-                            break;
-                        }
+                        assert_eq!(job_id.is_some(), source.is_some());
+                        told.extend(job_id);
+                        fell_back_to_slskd |= backend_id == DEFAULT_DOWNLOAD_BACKEND
+                            && source.as_deref() == Some("peer_flac");
                     }
+                }
+                Ok(Ok(DownloadEvent::Progress(sent))) => {
+                    rows.extend(sent.into_iter().filter(|row| row.source == "peer_flac"));
                 }
                 Ok(Ok(_)) => continue,
                 _ => break,
             }
         }
+        // Each source is told with the job whose row it gets, so a client knows them as one song.
+        let AcquireAndPlayInitialStatus::Started { job_id, .. } = &resp.status else {
+            panic!("expected Started, got {:?}", resp.status)
+        };
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(&told[0], job_id);
+        assert_ne!(told[0], told[1]);
+        assert_eq!(rows[0].job_id.as_ref(), Some(&told[1]));
         assert!(
             fell_back_to_slskd,
             "expected fallback to Soulseek after fast-tier enqueue failed"

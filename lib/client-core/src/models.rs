@@ -503,6 +503,20 @@ pub struct OutboxRow {
     pub dead_letter: bool,
 }
 
+/// What a dropped song was called, beside the change in its `payload_json`: the library forgets
+/// the song at once. Changes of an earlier version do not have it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+pub struct DroppedSong {
+    pub title: String,
+    pub artist: String,
+}
+
+impl OutboxRow {
+    pub fn dropped_song(&self) -> Option<DroppedSong> {
+        serde_json::from_str(&self.payload_json).ok()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DrainReport {
     pub replayed: usize,

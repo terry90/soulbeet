@@ -814,6 +814,9 @@
     "context": "Asks once more for a failed import or song",
     "android": "app"
   },
+  "downloads.asking_again": {
+    "context": "Beside a failed song, until the server answers the new request for it"
+  },
   "downloads.match_again": {
     "slot": "android_menu_item",
     "max_chars": 40,
@@ -828,6 +831,173 @@
     "slot": "android_menu_item",
     "max_chars": 40,
     "context": "Opens the technical side of a download",
+    "android": "app"
+  },
+  "downloads.diag_reason_version": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_duration": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_artist": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_title": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_not_close": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_format": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_bitrate": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_queue": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_locked": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_excluded": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_stage_request": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_library": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_metadata": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_search": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_queueing": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_download": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_locating": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_verifying": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_organizing": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_scan": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_delete": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_playlist": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_share": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_tags": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_advice_later": {
+    "context": "What helps after a download failed",
+    "android": "app"
+  },
+  "downloads.diag_advice_source": {
+    "context": "What helps after a download failed",
+    "android": "app"
+  },
+  "downloads.diag_advice_query": {
+    "context": "What helps after a download failed",
+    "android": "app"
+  },
+  "downloads.diag_advice_manual": {
+    "context": "What helps after a download failed",
+    "android": "app"
+  },
+  "downloads.diag_advice_config": {
+    "context": "What helps after a download failed",
+    "android": "app"
+  },
+  "downloads.diag_advice_no_retry": {
+    "context": "What helps after a download failed",
+    "android": "app"
+  },
+  "downloads.diag_advice_items": {
+    "context": "What helps after a download failed",
+    "android": "app"
+  },
+  "downloads.diag_loading": {
+    "android": "app"
+  },
+  "downloads.diag_empty": {
+    "android": "app"
+  },
+  "downloads.diag_action": {
+    "android": "app"
+  },
+  "downloads.diag_tried_sources": {
+    "android": "app"
+  },
+  "downloads.diag_unknown_source": {
+    "android": "app"
+  },
+  "downloads.diag_search_heading": {
+    "android": "app"
+  },
+  "downloads.diag_responses": {
+    "android": "app"
+  },
+  "downloads.diag_files": {
+    "android": "app"
+  },
+  "downloads.diag_locked": {
+    "android": "app"
+  },
+  "downloads.diag_below_floor": {
+    "android": "app"
+  },
+  "downloads.diag_non_audio": {
+    "android": "app"
+  },
+  "downloads.diag_query": {
+    "android": "app"
+  },
+  "downloads.diag_closest_skipped": {
+    "android": "app"
+  },
+  "downloads.diag_stage_timeline": {
+    "context": "Opens the list of the steps",
     "android": "app"
   },
   "downloads.details_for": {
@@ -1007,6 +1177,12 @@
   },
   "downloads.state_in_library": {
     "context": "The library lists the song",
+    "android": "app"
+  },
+  "downloads.state_downloaded": {
+    "android": "app"
+  },
+  "downloads.state_downloading": {
     "android": "app"
   },
   "downloads.state_already_in_library": {

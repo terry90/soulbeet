@@ -1061,6 +1061,7 @@ mod tests {
             backend_name: "Soulseek".into(),
             source: None,
             quality: Some("FLAC".into()),
+            job_id: None,
         })
         .unwrap();
         assert!(acq.is_in_flight());

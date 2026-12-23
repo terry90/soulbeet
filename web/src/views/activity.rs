@@ -595,6 +595,7 @@ fn import_job_row(t: Translator, job: &ImportJobSummary, is_asked: bool) -> List
         title: job.title.clone(),
         artist: job.artist.clone(),
         note: note.into_iter().collect(),
+        other_note: None,
         lossy: None,
         end,
         main,
@@ -617,10 +618,16 @@ fn import_problem(t: Translator, job: &ImportJobSummary) -> &'static str {
     problem_text(t, problem)
 }
 
-fn import_details(job: &ImportJobSummary) -> RowDetails {
+fn import_details(t: Translator, job: &ImportJobSummary) -> RowDetails {
+    let problem = match job.state.as_str() {
+        "failed" => Some(import_problem(t, job)),
+        "needs_decision" => Some(problem_text(t, TransferProblem::NotAdded)),
+        _ => None,
+    };
+    let problem = problem.map(String::from);
     RowDetails {
         title: job.title.clone(),
-        results: job.error.clone().into_iter().collect(),
+        results: problem.into_iter().chain(job.error.clone()).collect(),
         job_id: Some(job.job_id.clone()),
         ..RowDetails::default()
     }
@@ -1133,12 +1140,28 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                     candidate_index,
                 ));
                 if let Some(Err(e)) = ask_for_job(&job_id, request).await {
-                    studio.show_toast(t.activity_err_update_job(source_refusal(&e, t)));
+                    let reason = match candidate_index {
+                        Some(_) => source_refusal(&e, t),
+                        None => transfer_refusal(&e, t),
+                    };
+                    studio.show_toast(t.activity_err_update_job(reason));
                 }
             });
         });
 
     let mut shown_job = use_signal(|| None::<String>);
+    // The windows of Imports go with it.
+    use_effect(move || {
+        if active_tab() == ActivityTab::Imports {
+            return;
+        }
+        if shown_job.peek().is_some() {
+            shown_job.set(None);
+        }
+        if *import_modal_open.peek() {
+            import_modal_open.set(false);
+        }
+    });
     let on_import_action =
         use_callback(
             move |(job_id, action): (String, TransferAction)| match action {
@@ -1305,26 +1328,28 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                 role: "tabpanel",
                 aria_labelledby: "activity-tab-{current_tab.id()}",
                 class: "space-y-6 md:space-y-8",
+                // What is open in it stays open behind the other tabs.
+                section {
+                    hidden: current_tab != ActivityTab::Transfers,
+                    h2 { class: "sr-only", "{t.activity_tab_transfers()}" }
+                    InlineTransfers {
+                        downloads: studio.downloads,
+                        acquire_items: acquire_transfer_rows(&studio.acquire_states.read(), t),
+                        on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
+                            studio.open_acquire_picker(&key);
+                        })),
+                        on_retry_acquire: Some(EventHandler::new(move |key: String| {
+                            studio.retry_acquire(auth, player, &key);
+                        })),
+                        on_dismiss_acquire: Some(EventHandler::new(move |key: String| {
+                            studio.dismiss_acquire_state(&key);
+                        })),
+                        loaded: (studio.downloads_loaded)(),
+                        shown: current_tab == ActivityTab::Transfers,
+                    }
+                }
                 match current_tab {
-                    ActivityTab::Transfers => rsx! {
-                        section {
-                            h2 { class: "sr-only", "{t.activity_tab_transfers()}" }
-                            InlineTransfers {
-                                downloads: studio.downloads,
-                                acquire_items: acquire_transfer_rows(&studio.acquire_states.read(), t),
-                                on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
-                                    studio.open_acquire_picker(&key);
-                                })),
-                                on_retry_acquire: Some(EventHandler::new(move |key: String| {
-                                    studio.retry_acquire(auth, player, &key);
-                                })),
-                                on_dismiss_acquire: Some(EventHandler::new(move |key: String| {
-                                    studio.dismiss_acquire_state(&key);
-                                })),
-                                loaded: (studio.downloads_loaded)(),
-                            }
-                        }
-                    },
+                    ActivityTab::Transfers => rsx! {},
 
                     ActivityTab::Imports => rsx! {
                         // 1. Existing Library Imports
@@ -2226,7 +2251,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                     key: "{job_id}",
                     details: (import_job_list.iter())
                         .find(|job| job.job_id == job_id)
-                        .map(import_details),
+                        .map(|job| import_details(t, job)),
                     load_diagnostics: None,
                     on_close: move |_| shown_job.set(None),
                 }
@@ -2484,7 +2509,10 @@ mod tests {
             import_job_row(t, &job, false).note,
             [t.downloads_problem_download_failed()]
         );
-        assert_eq!(import_details(&job).results, ["raw words"]);
+        assert_eq!(
+            import_details(t, &job).results,
+            [t.downloads_problem_download_failed(), "raw words"]
+        );
         job.failure = Some(Failure::new(
             FailureCode::SearchNoResults,
             Stage::SourceSearch,
@@ -2493,6 +2521,24 @@ mod tests {
         ));
         let row = import_job_row(t, &job, false);
         assert_eq!(row.note, [t.downloads_problem_not_found()]);
+        assert_eq!(
+            import_details(t, &job).results,
+            [t.downloads_problem_not_found(), "raw words"]
+        );
+        // One that needs a match reads as on Transfers. The others did not fail.
+        for (state, results) in [
+            (
+                "needs_decision",
+                vec![t.downloads_problem_not_added(), "raw words"],
+            ),
+            ("needs_source_choice", vec!["raw words"]),
+        ] {
+            let waits = ImportJobSummary {
+                state: state.into(),
+                ..job.clone()
+            };
+            assert_eq!(import_details(t, &waits).results, results, "{state}");
+        }
         assert!(!row.busy);
         // Only the song that was asked for waits.
         assert!(import_job_row(t, &job, true).busy);

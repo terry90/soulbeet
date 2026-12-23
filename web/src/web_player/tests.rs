@@ -16,8 +16,8 @@ use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::navidrome::DiscoveryTrack;
 use shared::replaygain::{ReplayGainInfo, ReplayGainMode};
 use ui::{
-    AcquireStageBadge, ConnectHubStatus, PendingDropQueue, PlaybackStatus, PlayerState,
-    PlayerTrack, RepeatMode,
+    AcquireRefusal, AcquireStageBadge, ConnectHubStatus, PendingDropQueue, PlaybackStatus,
+    PlayerState, PlayerTrack, RepeatMode,
 };
 
 #[test]
@@ -209,6 +209,13 @@ fn pending_acquire(catalog: &str, play: bool, device: Option<&str>) -> AcquireTr
     )
 }
 
+fn refused(reason: &str) -> AcquireRefusal {
+    AcquireRefusal {
+        reason: reason.into(),
+        failure: None,
+    }
+}
+
 fn acquire_event(id: &str, stage: AcquireAndPlayStage) -> AcquireAndPlayEvent {
     AcquireAndPlayEvent {
         request_id: id.into(),
@@ -326,7 +333,7 @@ fn only_the_current_submission_on_the_original_device_may_play_an_owned_track() 
         let new = pending_acquire("id", true, Some("car"));
         let request = new.request.clone();
         let mut states = HashMap::from([("track".into(), new)]);
-        for response in [Ok(owned.clone()), Err("Stale response".into())] {
+        for response in [Ok(owned.clone()), Err(refused("Stale response"))] {
             assert!(
                 apply_acquire_response(&mut states, "track", &old.request, response, device)
                     .is_none()
@@ -345,6 +352,31 @@ fn only_the_current_submission_on_the_original_device_may_play_an_owned_track() 
         );
         assert!(states.is_empty());
         assert!(apply_acquire_event(&mut states, ready, device).is_none());
+    }
+}
+
+#[test]
+fn a_song_that_is_downloaded_from_another_source_after_all_has_the_job_of_that_download() {
+    let add = pending_acquire("id", true, None);
+    let request = add.request.clone();
+    let mut states = HashMap::from([("track".into(), add)]);
+    let started = Ok(started_acquire("first"));
+    assert!(apply_acquire_response(&mut states, "track", &request, started, None).is_none());
+    let first = states["track"].job_id.clone();
+    assert!(first.is_some());
+    for (source, job_id, known) in [
+        (None, None, first),
+        (Some("peer"), Some("next"), Some("next".to_string())),
+    ] {
+        let stage = AcquireAndPlayStage::Acquiring {
+            backend_id: "slskd".into(),
+            backend_name: "Soulseek".into(),
+            source: source.map(String::from),
+            quality: None,
+            job_id: job_id.map(String::from),
+        };
+        assert!(apply_acquire_event(&mut states, acquire_event("first", stage), None).is_none());
+        assert_eq!(states["track"].job_id, known);
     }
 }
 
@@ -423,12 +455,39 @@ fn retry_keeps_the_original_library_request_and_quality_choice_without_playback(
 }
 
 #[test]
+fn a_song_the_server_did_not_start_says_why_and_keeps_its_words_for_the_details() {
+    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+    let t = ui::Translator(ui::Locale::De);
+
+    let state = pending_acquire("id", true, None);
+    let request = state.request.clone();
+    let mut states = HashMap::from([("track".into(), state)]);
+    let missing = Failure::new(
+        FailureCode::FolderRequired,
+        Stage::Input,
+        RetryAdvice::NeedsUser,
+        "Add a library folder first",
+    );
+    let answer = Err(ui::acquire_refusal(&api::failure_error(missing), t));
+    assert!(apply_acquire_response(&mut states, "track", &request, answer, None).is_none());
+    let row = crate::views::acquire_transfer_rows(&states, t).remove(0);
+    assert_eq!(
+        row.stage,
+        ui::AcquireStage::Failed {
+            reason: t.errors_code_folder_required().into(),
+            told: Some("Add a library folder first".into()),
+            can_pick_source: false,
+        }
+    );
+}
+
+#[test]
 fn failed_or_dismissed_submissions_cannot_replay_an_early_ready() {
     let state = pending_acquire("id", true, None);
     let request = state.request.clone();
     let mut states = HashMap::from([("track".into(), state)]);
     assert!(apply_acquire_event(&mut states, ready_event("old"), None).is_none());
-    let error = Err("Could not start the download.".into());
+    let error = Err(refused("Could not start the download."));
     assert!(apply_acquire_response(&mut states, "track", &request, error, None).is_none());
     assert!(states["track"].early_stages.is_empty());
     let retry = states["track"].retry().unwrap();

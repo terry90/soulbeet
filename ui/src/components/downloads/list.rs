@@ -134,6 +134,17 @@ fn section_id(section: TransferSection) -> &'static str {
 static STOPPING: GlobalSignal<HashSet<String>> = Signal::global(HashSet::new);
 /// What the server refused, by the key of the row.
 static REFUSED: GlobalSignal<HashMap<String, Refusal>> = Signal::global(HashMap::new);
+/// The rows of every list. Those of a list that is gone cannot be read any more.
+static LISTS: GlobalSignal<Vec<CopyValue<Vec<ListRow>>>> = Signal::global(Vec::new);
+
+fn list_has(list: CopyValue<Vec<ListRow>>, has: impl Fn(&[ListRow]) -> bool) -> bool {
+    list.try_peek().is_ok_and(|rows| has(&rows))
+}
+
+/// Whether one of these is the row, or the song of an album, with this key.
+fn has_key(rows: &[ListRow], key: &str) -> bool {
+    (rows.iter()).any(|row| row.key == key || row.songs.iter().any(|song| song.key == key))
+}
 
 #[derive(Clone, PartialEq)]
 struct Refusal {
@@ -226,19 +237,29 @@ impl FocusOn<'_> {
 struct Shared {
     /// Tells it from another list on the page.
     list: usize,
+    /// The rows it shows.
+    rows: CopyValue<Vec<ListRow>>,
     /// The rows whose songs are shown, by key.
     open: Signal<HashSet<String>>,
     /// The row with the keyboard focus.
     focused: CopyValue<Option<Place>>,
     /// Asks something of the server for the row with this key.
     ask: Callback<(String, Asked, Request)>,
+    /// None for a list that is in sight as long as it is there.
+    is_shown: Option<Signal<bool>>,
 }
 
 /// Resolves to why the server refused, if it did.
 type Request = Pin<Box<dyn Future<Output = Result<(), String>>>>;
 
-/// `is_shown` is None for a list that is in sight as long as it is there.
 fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
+    let rows = use_hook(|| {
+        let rows = CopyValue::new(Vec::new());
+        let mut lists = LISTS.write();
+        lists.retain(|list| list.try_peek().is_ok());
+        lists.push(rows);
+        rows
+    });
     let open = use_signal(HashSet::<String>::new);
     let notices = try_use_context::<Notices>();
     let ask = use_callback(move |(key, asked, request): (String, Asked, Request)| {
@@ -248,19 +269,23 @@ fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
             let Err(reason) = request.await else {
                 return;
             };
-            let in_sight = open.try_peek().is_ok()
-                && is_shown.is_none_or(|shown| shown.try_peek().is_ok_and(|shown| *shown));
-            if let Some(notices) = notices.filter(|_| !in_sight) {
+            let offers = |list| list_has(list, |rows| asked.is_offered_by(&key, rows));
+            let in_sight = is_shown.is_none_or(|shown| shown.try_peek().is_ok_and(|shown| *shown));
+            if let Some(notices) = notices.filter(|_| !(in_sight && offers(rows))) {
                 notices.show(reason.clone());
             }
-            REFUSED.write().insert(key, Refusal { asked, reason });
+            if LISTS.peek().iter().any(|list| offers(*list)) {
+                REFUSED.write().insert(key, Refusal { asked, reason });
+            }
         });
     });
     Shared {
+        rows,
         open,
         list: use_hook(|| NEXT_LIST_ID.fetch_add(1, Ordering::Relaxed)),
         focused: use_hook(|| CopyValue::new(None)),
         ask,
+        is_shown,
     }
 }
 
@@ -328,14 +353,23 @@ pub fn TransferList(
             None => told.refusal.is_some() || told.under_button().is_some(),
         }
     });
-    // A download that starts over starts without the reasons of the last one.
+    // A download that starts over starts without the reasons of the last one. A list knows only
+    // the rows it has had: Imports has others than the drawer.
+    let mut listed = shared.rows;
     use_effect(use_reactive((&rows,), move |(rows,)| {
-        let is_over = |key: &String, refusal: &Refusal| !refusal.asked.is_offered_by(key, &rows);
-        if handlers.stop.is_some() && REFUSED.peek().iter().any(|(key, r)| is_over(key, r)) {
+        let is_over = |key: &String, refusal: &Refusal| match has_key(&rows, key) {
+            true => {
+                !refusal.asked.is_offered_by(key, &rows)
+                    || !LISTS.peek().iter().any(|list| list_has(*list, |rows| has_key(rows, key)))
+            }
+            false => list_has(listed, |rows| has_key(rows, key)),
+        };
+        if REFUSED.peek().iter().any(|(key, r)| is_over(key, r)) {
             REFUSED
                 .write()
                 .retain(|key, refusal| !is_over(key, refusal));
         }
+        listed.set(rows);
     }));
     let sections: Vec<Vec<ListRow>> = (rows.chunk_by(|a, b| a.section == b.section))
         .map(<[ListRow]>::to_vec)
@@ -355,9 +389,10 @@ pub fn TransferList(
             tabindex: "-1",
             "data-focus-list": "",
             onresize: move |e: Event<ResizeData>| {
-                let is_wide = e.get_border_box_size().is_ok_and(|size| size.width >= WIDE_LIST_PX);
-                if *wide.peek() != Some(is_wide) {
-                    wide.set(Some(is_wide));
+                let width = e.get_border_box_size().map_or(0.0, |size| size.width);
+                // Behind another tab it has none, and keeps the look it comes back with.
+                if width > 0.0 && *wide.peek() != Some(width >= WIDE_LIST_PX) {
+                    wide.set(Some(width >= WIDE_LIST_PX));
                 }
             },
             if sections.is_empty() {
@@ -745,15 +780,23 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
             }
             if !row.note.is_empty() {
                 span { class: "block text-[13px] leading-[1.5] text-beet-text-primary [overflow-wrap:anywhere]",
-                    // A part that does not fit goes to the next line as a whole.
-                    for (nth, part) in row.note.iter().enumerate() {
-                        if nth > 0 {
-                            " "
+                    if let Some(other) = &row.other_note {
+                        ChangingWords {
+                            words: vec![other.clone()],
+                            showing: row.note.join(" · "),
+                            align: "justify-items-start",
                         }
-                        span { class: "inline-block max-w-full",
-                            "{part}"
-                            if nth + 1 < row.note.len() {
-                                "\u{a0}·"
+                    } else {
+                        // A part that does not fit goes to the next line as a whole.
+                        for (nth , part) in row.note.iter().enumerate() {
+                            if nth > 0 {
+                                " "
+                            }
+                            span { class: "inline-block max-w-full",
+                                "{part}"
+                                if nth + 1 < row.note.len() {
+                                    "\u{a0}·"
+                                }
                             }
                         }
                     }
@@ -818,7 +861,11 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
                     RowEnd::Stop(percent) => rsx! {
                         StopButton {
                             percent,
-                            label: if has_songs { t.downloads_cancel_album() } else { t.downloads_cancel_download() },
+                            label: format!(
+                                "{}: {}",
+                                if has_songs { t.downloads_cancel_album() } else { t.downloads_cancel_download() },
+                                row.title,
+                            ),
                             busy: stops_all,
                             onclick: move |()| act.call(Action::StopDownloads),
                         }
@@ -839,6 +886,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
                     artist: row.artist.clone(),
                     actions: menu,
                     is_held,
+                    is_shown: shared.is_shown,
                     held: if stops_all { vec![Action::StopDownloads] } else { vec![] },
                     on_action: act,
                 }
@@ -875,6 +923,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
                             stopping: is_stopping(&song.item),
                             told: told.of_song(&song, &REFUSED.read()),
                             is_held: held.has(Spot::Song(song.item.clone())),
+                            is_shown: shared.is_shown,
                             list: shared.list,
                             song,
                             on_stop: move |item| stop.call(vec![item]),
@@ -1210,6 +1259,7 @@ fn Song(
     list: usize,
     stopping: bool,
     is_held: bool,
+    is_shown: Option<Signal<bool>>,
     told: Option<Told>,
     on_stop: EventHandler<String>,
     on_action: Callback<(SongRow, TransferAction)>,
@@ -1287,6 +1337,7 @@ fn Song(
                 title,
                 actions: menu,
                 is_held,
+                is_shown,
                 held,
                 on_action: move |action| on_action.call((own.clone(), action)),
                 on_gone,
@@ -1321,6 +1372,7 @@ fn RowMenu(
     actions: Vec<TransferAction>,
     /// Its row cannot be pressed. The open menu stays in front, and takes the press for nothing.
     is_held: bool,
+    is_shown: Option<Signal<bool>>,
     /// What the server was asked for already.
     held: Vec<TransferAction>,
     on_action: Callback<TransferAction>,
@@ -1328,7 +1380,13 @@ fn RowMenu(
     on_gone: Option<EventHandler>,
 ) -> Element {
     let t = use_i18n();
-    let open = use_signal(|| false);
+    let mut open = use_signal(|| false);
+    // It goes with its list.
+    use_effect(move || {
+        if is_shown.is_some_and(|shown| !shown()) {
+            open.set(false);
+        }
+    });
     // The actions it was opened with.
     let mut opened = use_hook(|| CopyValue::new(None::<Vec<TransferAction>>));
     let mut focused = use_hook(|| CopyValue::new(false));
@@ -1674,6 +1732,7 @@ mod tests {
     fn waiting(rows: Vec<DownloadProgress>) -> (VirtualDom, Vec<ElementId>) {
         let mut dom = list(rows);
         let mut clicks = crate::listeners(&mut dom, "click");
+        crate::settle_and_find(&mut dom, "click");
         // Elements that depend on state are built from the last one on.
         clicks.swap(0, 1);
         (dom, clicks)
@@ -1766,6 +1825,23 @@ mod tests {
         crate::click(&mut dom, *items.last().unwrap());
         assert_eq!(asked(), ["Discard item:Unsure.flac"]);
         assert!(!html(&dom).contains("role=\"menu\""));
+    }
+
+    #[test]
+    fn an_open_menu_goes_with_its_list() {
+        let (mut dom, clicks) = waiting(vec![kept(song("Unsure.flac", State::ImportSkipped))]);
+        crate::click(&mut dom, clicks[1]);
+        assert!(html(&dom).contains("role=\"menu\""), "{}", html(&dom));
+        let [_, mut is_shown] = PAGE.with(|page| page.borrow().unwrap());
+        for shown in [false, true] {
+            dom.in_scope(ScopeId::ROOT, || is_shown.set(shown));
+            crate::settle_and_find(&mut dom, "click");
+            assert!(
+                !html(&dom).contains("role=\"menu\""),
+                "{shown} {}",
+                html(&dom)
+            );
+        }
     }
 
     fn choose(answer: Option<Result<MatchChoices, String>>) -> (VirtualDom, ElementId) {
@@ -1885,6 +1961,41 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_song_that_ended_and_starts_again_has_no_reason_of_the_last_time() {
+        const REASON: &str = "The source is busy.";
+        let moves = || vec![song("Low Water.flac", State::InProgress)];
+        let ended = || vec![song("Low Water.flac", State::Imported)];
+        let is_told = |dom: &VirtualDom| {
+            let page = html(dom);
+            let (list, notice) = page.split_at(page.find("beet-notice").unwrap_or(page.len()));
+            (list.contains(REASON), notice.contains(REASON))
+        };
+
+        let mut dom = list(moves());
+        let ring = crate::listeners(&mut dom, "click")[0];
+        crate::click(&mut dom, ring);
+        assert_eq!(asked(), ["stop Low Water.flac"]);
+        change(&mut dom, ended());
+        answer(&mut dom);
+        assert_eq!(is_told(&dom), (false, true), "{}", html(&dom));
+        change(&mut dom, moves());
+        assert_eq!(is_told(&dom), (false, true), "{}", html(&dom));
+
+        // The list was left, and is opened again.
+        let mut dom = list(moves());
+        let ring = crate::listeners(&mut dom, "click")[0];
+        crate::click(&mut dom, ring);
+        answer(&mut dom);
+        assert_eq!(is_told(&dom), (true, false), "{}", html(&dom));
+        let [mut is_there, _] = PAGE.with(|page| page.borrow().unwrap());
+        for there in [false, true] {
+            dom.in_scope(ScopeId::ROOT, || is_there.set(there));
+            crate::settle_and_find(&mut dom, "click");
+        }
+        assert_eq!(is_told(&dom), (false, false), "{}", html(&dom));
+    }
+
     #[test]
     fn why_an_import_was_refused_stands_under_the_buttons_that_asked() {
         let found = MatchChoices {
@@ -1963,7 +2074,7 @@ mod tests {
         };
         let page = html(&dom);
         assert!(
-            page.contains("aria-label=\"Cancel album downloads\""),
+            page.contains("aria-label=\"Cancel album downloads: Night Garden\""),
             "{page}"
         );
         crate::click(&mut dom, ring);

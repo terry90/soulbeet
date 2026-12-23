@@ -654,9 +654,6 @@
   .-my-\[2px\] {
     margin-block: calc(2px * -1);
   }
-  .-my-\[7px\] {
-    margin-block: calc(7px * -1);
-  }
   .-my-\[10px\] {
     margin-block: calc(10px * -1);
   }
@@ -2269,6 +2266,9 @@
   }
   .place-items-start {
     place-items: start;
+  }
+  .content-end {
+    align-content: flex-end;
   }
   .items-baseline {
     align-items: baseline;
@@ -7497,6 +7497,12 @@
   }
   .\[\&\>\*\]\:pointer-events-none > * {
     pointer-events: none;
+  }
+  .\[\&\>\*\]\:col-start-1 > * {
+    grid-column-start: 1;
+  }
+  .\[\&\>\*\]\:row-start-1 > * {
+    grid-row-start: 1;
   }
   @media (width < 40rem) {
     .max-sm\:\[\&\>\*\]\:grow > * {

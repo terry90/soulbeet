@@ -14,6 +14,7 @@ import org.junit.Test
 import org.soulbeet.app.data.TransferImportController
 import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.TransferRequest
+import org.soulbeet.app.data.withTransfers
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchChoices
@@ -39,12 +40,16 @@ class TransferImportControllerTest {
         R.string.errors_try_again to "again",
     )
 
+    private val songs = listOf(kept, other).map { song(it.removeSuffix(".flac")) }.toTypedArray()
+    private val connected = listed(*songs, kept = setOf(kept, other))
+
     private inner class Harness(scope: TestScope) {
         val asked = mutableListOf<String>()
         val refused = mutableListOf<String>()
         val finds = ArrayDeque<suspend () -> FfiMatchChoices>()
         val imports = ArrayDeque<suspend () -> Unit>()
-        val state = MutableStateFlow(AppUiState(showTransfersSheet = true))
+        var session = 0L
+        val state = MutableStateFlow(AppUiState(showTransfersSheet = true, transferSnapshot = connected))
         val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
             override suspend fun fetchImportChoices(item: String): FfiMatchChoices {
                 asked += "find $item"
@@ -61,6 +66,7 @@ class TransferImportControllerTest {
             readState = { state.value },
             updateState = { transform -> state.update(transform) },
             coreProvider = { core },
+            session = { session },
             text = { reasons.getValue(it) },
             onRefused = { refused += it },
             ioDispatcher = StandardTestDispatcher(scope.testScheduler),
@@ -172,15 +178,69 @@ class TransferImportControllerTest {
     }
 
     @Test
-    fun aRefusedImportIsANoticeOnceTheListIsClosed() = runTest {
-        val h = Harness(this)
-        h.imports += suspend {
-            h.state.update { it.copy(showTransfersSheet = false) }
-            throw FfiException.TransferRefused(FfiTransferRefusal.OTHER, gone = false)
+    fun aRefusedImportIsANoticeWhileNoCardCanSayIt() = runTest {
+        for (hide in listOf<(AppUiState) -> AppUiState>(
+            { it.copy(showTransfersSheet = false) },
+            { it.copy(transferSnapshot = connected.copy(connected = false)) },
+        )) {
+            val h = Harness(this)
+            h.imports += suspend {
+                h.state.update(hide)
+                throw FfiException.TransferRefused(FfiTransferRefusal.OTHER, gone = false)
+            }
+            h.controller.import(kept, FfiImportChoice.AsIs)
+            advanceUntilIdle()
+            assertEquals(listOf("again"), h.refused)
         }
-        h.controller.import(kept, FfiImportChoice.AsIs)
-        advanceUntilIdle()
-        assertEquals(listOf("again"), h.refused)
+    }
+
+    @Test
+    fun aRefusalOfWhatNoCardOffersAnyMoreIsANoticeAndStaysWithNoDownload() = runTest {
+        for (asks in listOf("matches", "an import")) {
+            val h = Harness(this)
+            val refuse = suspend {
+                // Another device took care of it.
+                h.state.update { it.withTransfers(listed(*songs, kept = setOf(other))) }
+                throw FfiException.TransferRefused(FfiTransferRefusal.MOVED_ON, gone = false)
+            }
+            if (asks == "matches") {
+                h.finds += refuse
+                h.controller.findMatches(kept)
+            } else {
+                h.imports += refuse
+                h.controller.import(kept, FfiImportChoice.AsIs)
+            }
+            advanceUntilIdle()
+            assertEquals(listOf("moved on"), h.refused)
+            assertEquals(emptyMap<String, TransferRefusal>(), h.refusals)
+            // The same file is kept again.
+            h.state.update { it.withTransfers(connected) }
+            assertEquals(emptyMap<String, TransferRefusal>(), h.refusals)
+        }
+    }
+
+    @Test
+    fun anAnswerAfterSigningOutDoesNothing() = runTest {
+        for (refused in listOf(false, true)) {
+            val h = Harness(this)
+            val signedOut = AppUiState()
+            suspend fun signOut() {
+                h.session += 1
+                h.state.value = signedOut
+                if (refused) throw FfiException.ServerHttp(401u, "Unauthorized")
+            }
+            h.finds += suspend { signOut(); choices }
+            h.controller.findMatches(kept)
+            advanceUntilIdle()
+            assertEquals(signedOut, h.state.value)
+
+            h.state.value = AppUiState(showTransfersSheet = true, transferSnapshot = connected)
+            h.imports += suspend { signOut() }
+            h.controller.import(kept, FfiImportChoice.AsIs)
+            advanceUntilIdle()
+            assertEquals(signedOut, h.state.value)
+            assertEquals(emptyList<String>(), h.refused)
+        }
     }
 
     @Test

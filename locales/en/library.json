@@ -969,6 +969,7 @@
   "downloads.importing": "Importing…",
   "downloads.hide_matches": "Hide matches",
   "downloads.try_again": "Try again",
+  "downloads.asking_again": "Asking for it again…",
   "downloads.match_again": "Try matching again",
   "downloads.match_again_hint": "Looks for the right release again.",
   "downloads.current_tags": "Import with current tags",
@@ -1130,7 +1131,7 @@
   "downloads.diag_non_audio": "{count} non-audio",
   "downloads.diag_query": "Query: {query}",
   "downloads.diag_closest_skipped": "Closest skipped results",
-  "downloads.diag_stage_timeline": "stage timeline ({count})",
+  "downloads.diag_stage_timeline": "Stage timeline ({count})",
   "downloads.picker_matched_of": {
     "one": "{matched} of {count} track",
     "other": "{matched} of {count} tracks"
@@ -1500,6 +1501,7 @@
   "activity.trigger_auto": "Auto-upgrade",
   "activity.trigger_manual": "Manual retry",
   "activity.err_load_more_items": "Could not load more items: {err}",
+  "activity.err_start_import": "Could not start library import: {err}",
   "activity.err_pause_import": "Could not pause library import: {err}",
   "activity.err_resume_import": "Could not resume library import: {err}",
   "activity.err_cancel_import": "Could not cancel library import: {err}",

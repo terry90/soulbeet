@@ -19,6 +19,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
@@ -72,6 +73,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ConnectRemoteControlTest
 import org.soulbeet.app.MatchPickerUiState
@@ -87,6 +89,12 @@ import org.soulbeet.app.theme.BeetSurface
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.TransfersSheet
 import org.soulbeet.core.FfiCheckOffer
+import org.soulbeet.core.FfiDiagnosis
+import org.soulbeet.core.FfiDiagnosisAttempt
+import org.soulbeet.core.FfiDiagnosisEvent
+import org.soulbeet.core.FfiDiagnosisFailure
+import org.soulbeet.core.FfiDiagnosisSearch
+import org.soulbeet.core.FfiDiagnosisStage
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiLibraryCheck
@@ -95,6 +103,9 @@ import org.soulbeet.core.FfiMatchCandidate
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
 import org.soulbeet.core.FfiNotListed
+import org.soulbeet.core.FfiRejectedFile
+import org.soulbeet.core.FfiRejectedFor
+import org.soulbeet.core.FfiRetryAdvice
 import org.soulbeet.core.FfiSongResult
 import org.soulbeet.core.FfiTrackFit
 import org.soulbeet.core.FfiTransferAction
@@ -109,6 +120,7 @@ import org.soulbeet.core.FfiTransferSection
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.corebindings.CoreClient
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -117,7 +129,7 @@ import kotlin.math.abs
 
 internal val noTransferDetails = FfiTransferDetails(
     results = emptyList(), service = null, sources = emptyList(), sizeBytes = 0uL, speedBps = 0.0,
-    file = null, keptIn = null, output = null, lastCheck = null,
+    file = null, keptIn = null, output = null, lastCheck = null, jobId = null,
 )
 
 /** SOULBEET_SCREENSHOT_DIR saves the sheet and its review. */
@@ -130,6 +142,7 @@ class TransfersSheetTest {
     private val state = mutableStateOf(AppUiState())
     private val asked = mutableListOf<String>()
     private var imports: TransferImportController? = null
+    private val diagnosis = CompletableDeferred<Result<FfiDiagnosis>>()
     private val names = listOf("Cold Frame", "Greenhouse Radio", "Moth Lantern", "Wisteria")
     private val files = names.mapIndexed { nth, name -> "0${nth + 1} $name.flac" }
 
@@ -309,6 +322,10 @@ class TransfersSheetTest {
                 onResolveImportChoice = { item, choice ->
                     asked += "import $item $choice"
                     imports?.import(item, choice)
+                },
+                onDiagnose = { jobId ->
+                    asked += "diagnose $jobId"
+                    diagnosis.await()
                 },
             )
         }
@@ -1335,6 +1352,7 @@ class TransfersSheetTest {
             readState = { state.value },
             updateState = { transform -> state.value = transform(state.value) },
             coreProvider = { core },
+            session = { 0L },
             text = context::getString,
             onRefused = { state.value = state.value.copy(notice = UiNotice(it, isError = true)) },
             ioDispatcher = Dispatchers.Unconfined,
@@ -1479,7 +1497,7 @@ class TransfersSheetTest {
                     FfiTransferResult(FfiSongResult.InLibrary, listOf(names[1])),
                 ),
                 service = "Soulseek", sources = listOf("vinyl_attic"), sizeBytes = 64_000_000uL, speedBps = 0.0,
-                file = null, keptIn = "/downloads/Night Garden", output = "Skipping.", lastCheck = null,
+                file = null, keptIn = "/downloads/Night Garden", output = "Skipping.", lastCheck = null, jobId = null,
             ),
         )
         show(failed)
@@ -1503,6 +1521,95 @@ class TransfersSheetTest {
         compose.onNodeWithText("File").assertDoesNotExist()
         compose.onNodeWithText("Close").assertHeightIsAtLeast(48.dp).performClick()
         compose.onNodeWithText("Details for Night Garden").assertDoesNotExist()
+    }
+
+    private val unmatched = "No file is close enough"
+    private val hollowLake = group(
+        "Hollow Lake", FfiTransferSection.FAILED, item("Hollow Lake", "Tidal Glass", FfiTransferState.FAILED),
+        notes = listOf(FfiTransferNote.Problem(FfiTransferProblem.NOT_FOUND)), lossyService = "YouTube Music",
+        details = noTransferDetails.copy(
+            results = listOf(
+                FfiTransferResult(FfiSongResult.Problem(FfiTransferProblem.NOT_FOUND, unmatched), listOf("Hollow Lake")),
+            ),
+            service = "YouTube Music", jobId = "j1",
+        ),
+    )
+
+    private fun showDetails(of: FfiTransferGroup) {
+        show(of)
+        compose.onNodeWithContentDescription("More options for ${of.title}").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details").performClick()
+        compose.focusSheet()
+    }
+
+    @Test
+    fun theDetailsSayWhatTheServerRecordedAboutASearch() {
+        val searched = FfiDiagnosis(
+            failure = FfiDiagnosisFailure(
+                stage = FfiDiagnosisStage.SOURCE_SEARCH, code = "search_all_filtered", said = unmatched,
+                advice = FfiRetryAdvice.OTHER_QUERY, action = "Allow lossy files", actionPlace = "Settings",
+            ),
+            attempts = listOf(
+                FfiDiagnosisAttempt(
+                    attempt = 1u, source = "vinyl_attic", service = "Soulseek", seconds = 125u,
+                    outcome = "failed", said = "Remote file error",
+                ),
+            ),
+            search = FfiDiagnosisSearch(
+                query = "tidal glass hollow lake", responses = 1u, files = 9u, locked = 2u, belowFloor = 0u,
+                notAudio = 3u, rejected = listOf(FfiRejectedFor("version_veto", 4u)),
+                closest = listOf(FfiRejectedFile("Hollow Lake (live).mp3", "tapehead", "duration_delta")),
+            ),
+            timeline = listOf(
+                FfiDiagnosisEvent(
+                    FfiDiagnosisStage.SOURCE_SEARCH, "search_diagnostics", told = listOf("slskd"),
+                    responses = 1uL, files = 9uL,
+                ),
+                // A step of a later server.
+                FfiDiagnosisEvent(null, "shelved", told = listOf("The shelf is full"), responses = null, files = null),
+            ),
+        )
+        showDetails(hollowLake)
+        // On the row, and beside the service.
+        compose.onAllNodesWithText("LOSSY · YOUTUBE MUSIC").assertCountEquals(2)
+        compose.onNodeWithText("Loading diagnostics...").assertExists()
+        compose.runOnIdle { assertEquals(listOf("diagnose j1"), asked) }
+        diagnosis.complete(Result.success(searched))
+        compose.focusSheet()
+        compose.saveScreen("transfers-details-search")
+        for (text in listOf(
+            "Source search · Try another search query", "search_all_filtered", "Action: Allow lossy files (Settings)",
+            "Tried sources (1)", "#1 vinyl_attic · Soulseek", "Failed · 2m 05s", "Remote file error",
+            "Search diagnostics", "1 response, 9 files · 2 locked · 3 non-audio", "Query: tidal glass hollow lake",
+            "Different version (live/remix): 4", "Closest skipped results", "Hollow Lake (live).mp3",
+            "Duration mismatch · tapehead",
+        )) {
+            compose.onNodeWithText(text).assertExists()
+        }
+        // The result above it says that already.
+        compose.onAllNodesWithText(unmatched).assertCountEquals(1)
+        val steps = "Source search · search_diagnostics · slskd · 1 response, 9 files"
+        compose.onNodeWithText(steps).assertDoesNotExist()
+        compose.onNodeWithText("Stage timeline (2)").performScrollTo().performClick()
+        compose.onNodeWithText(steps).assertExists()
+        compose.onNodeWithText("shelved · The shelf is full").assertExists()
+    }
+
+    @Test
+    fun theDetailsSayWhenTheServerDoesNotAnswer() {
+        diagnosis.complete(Result.failure(FfiException.Http("no route to music.example")))
+        showDetails(hollowLake)
+        compose.onNodeWithText("Could not reach the server", substring = true).assertExists()
+        compose.onNodeWithText("music.example", substring = true).assertDoesNotExist()
+        compose.onNodeWithText(unmatched).assertExists()
+    }
+
+    @Test
+    fun theDetailsSayWhenTheServerRecordedNothing() {
+        diagnosis.complete(Result.success(FfiDiagnosis(null, emptyList(), null, emptyList())))
+        showDetails(hollowLake)
+        compose.onNodeWithText("No additional diagnostics recorded for this job.").assertExists()
     }
 
     @Test
@@ -1799,6 +1906,110 @@ class TransfersSheetTest {
     @Test
     fun aTurnedPhoneWithLargeTextKeepsTheSheet() = assertTurnsWithoutHarm(2f)
 
+    @Test
+    fun detailsOpenNothingByThemselvesAfterThePhoneIsTurned() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        state.value = listing(quietAntenna, nightGarden)
+        val turned = StateRestorationTester(compose)
+        turned.setContent { Sheet() }
+        compose.focusSheet()
+        compose.onNodeWithText("Quiet Antenna").performClick()
+        compose.focusSheet()
+        turned.emulateSavedInstanceStateRestore()
+        compose.focusSheet()
+        compose.onNodeWithText("Details for Quiet Antenna").assertExists()
+
+        compose.runOnIdle { state.value = listing(nightGarden) }
+        turned.emulateSavedInstanceStateRestore()
+        compose.focusSheet()
+        compose.onNodeWithText("Details for Quiet Antenna").assertDoesNotExist()
+        compose.runOnIdle { state.value = listing(quietAntenna, nightGarden) }
+        compose.focusSheet()
+        compose.onNodeWithText("Details for Quiet Antenna").assertDoesNotExist()
+    }
+
+    /** To its side and back. The activity is made anew, as on a phone. */
+    private fun turnThePhone(check: () -> Unit) {
+        val scale = compose.activity.resources.configuration.fontScale
+        for (side in sides) {
+            turnTo(side)
+            assertEquals(scale, compose.activity.resources.configuration.fontScale)
+            check()
+        }
+    }
+
+    private fun assertTurningKeepsTheSheet() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        state.value = listing(nightGarden, hollowLake, copperSeason, quietAntenna, paperLanterns)
+        openInActivity()
+        compose.onNodeWithText("Copper Season").performScrollTo().performClick()
+        compose.onNodeWithText("Paper Lanterns").performScrollTo()
+        turnThePhone {
+            compose.onNodeWithText("Kiln Weather").assertExists()
+            compose.onNodeWithText("Paper Lanterns").performScrollTo().assertIsDisplayed()
+        }
+        compose.onNodeWithContentDescription("More options for Hollow Lake").performScrollTo().performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details").performClick()
+        compose.focusSheet()
+        turnThePhone { compose.onNodeWithText("Details for Hollow Lake").assertExists() }
+        assertEquals(emptyList<String>(), asked.filterNot { it == "diagnose j1" })
+    }
+
+    @Test
+    fun theSheetStaysOpenWhenThePhoneIsTurned() = assertTurningKeepsTheSheet()
+
+    @Test
+    fun theSheetStaysOpenWhenThePhoneIsTurnedInLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertTurningKeepsTheSheet()
+    }
+
+    /** A turned phone deletes nothing, and its red button waits as in a review that just opened. */
+    private fun assertTurningDeletesNothing() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        state.value = listing(nightGarden, hollowLake, copperSeason, quietAntenna, paperLanterns)
+        openInActivity()
+        review(DiscardStep.Review("s", files))
+        val red = compose.onNodeWithText("Delete 4 files")
+        turnThePhone {
+            compose.onNodeWithText(files.last()).assertExists()
+            compose.onNodeWithText("Keep files").assertIsFocused()
+            ShadowSystemClock.advanceBy(Duration.ofMillis(100))
+            red.performClick()
+            assertEquals(emptyList<String>(), asked)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(600))
+            red.performClick()
+            assertEquals(listOf("confirm"), asked)
+            asked.clear()
+        }
+        review(DiscardStep.Deleting(files))
+        turnThePhone {
+            compose.onNodeWithText("Keep files").assertIsNotEnabled()
+            red.assertDoesNotExist()
+        }
+        review(DiscardStep.Left(3, files.take(1)))
+        turnThePhone {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(100))
+            compose.onNodeWithText("Close").performClick()
+            assertEquals(emptyList<String>(), asked)
+        }
+        ShadowSystemClock.advanceBy(Duration.ofMillis(600))
+        compose.onNodeWithText("Close").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Night Garden").assertExists()
+        assertEquals(listOf("keep"), asked)
+    }
+
+    @Test
+    fun turningThePhoneDeletesNothing() = assertTurningDeletesNothing()
+
+    @Test
+    fun turningThePhoneDeletesNothingInLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertTurningDeletesNothing()
+    }
+
     /** With letters of twice their size, every word keeps to the lines of the list. */
     private fun assertLargeTextKeepsItsMargin(name: String, clear: String, cancelled: String) {
         RuntimeEnvironment.setFontScale(2f)
@@ -1839,6 +2050,7 @@ class TransfersSheetTest {
         compose.onNodeWithText("Delete 4 downloaded files for Night Garden?").assertIsDisplayed()
         files.forEach { compose.onNodeWithText(it).performScrollTo().assertIsDisplayed() }
         compose.onNodeWithText("Keep files").assertIsFocused().assertHeightIsAtLeast(48.dp)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
         compose.onNodeWithText("Delete 4 files").assertHeightIsAtLeast(48.dp).performClick()
         review(DiscardStep.Deleting(files))
         compose.onNodeWithText("Keep files").assertIsNotEnabled()

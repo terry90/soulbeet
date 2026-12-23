@@ -5,8 +5,9 @@ use std::sync::Arc;
 use chrono::DateTime;
 use reqwest::header::HeaderMap;
 use reqwest::Client;
+use serde::Serialize;
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use tokio::sync::{Mutex as TokioMutex, RwLock};
 use uuid::Uuid;
 
@@ -15,7 +16,8 @@ use crate::db::{clear_dropped_song_tombstones_tx, delete_tracks_local_tx, now_un
 use crate::discovery_play::classify_song;
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
-    DrainReport, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary, SoulbeetAuth,
+    DrainReport, DroppedSong, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary,
+    SoulbeetAuth,
 };
 use crate::subsonic::SubsonicClient;
 use crate::sync::{SyncEngine, CURSOR_LAST_FULL_SYNC};
@@ -31,6 +33,40 @@ enum DispatchError {
         retry_after_secs: Option<i64>,
     },
     Permanent(CoreError),
+}
+
+/// The change as it is kept, a dropped song with what it was called.
+async fn payload(tx: &mut SqliteConnection, mutation: &OutboxMutation) -> CoreResult<String> {
+    let OutboxMutation::Drop {
+        song_id,
+        discovery_track_id,
+        ..
+    } = mutation
+    else {
+        return Ok(serde_json::to_string(mutation)?);
+    };
+    let song: Option<DroppedSong> = sqlx::query_as(
+        r#"
+        SELECT title, artist FROM (
+            SELECT title, artist_name AS artist, 0 AS place FROM tracks WHERE id = ?1
+            UNION ALL
+            SELECT title, artist, 1 FROM discovery_tracks WHERE song_id = ?1 OR id = ?2
+        )
+        WHERE title <> '' ORDER BY place LIMIT 1
+        "#,
+    )
+    .bind(song_id)
+    .bind(discovery_track_id)
+    .fetch_optional(tx)
+    .await?;
+    #[derive(Serialize)]
+    struct Named<'a> {
+        #[serde(flatten)]
+        mutation: &'a OutboxMutation,
+        #[serde(flatten)]
+        song: Option<DroppedSong>,
+    }
+    Ok(serde_json::to_string(&Named { mutation, song })?)
 }
 
 #[derive(Clone)]
@@ -135,11 +171,11 @@ impl MutationOutbox {
             }
         }
         let now = now_unix();
-        let payload_json = serde_json::to_string(&mutation)?;
+        let is_drop = matches!(mutation, OutboxMutation::Drop { .. });
         let kind = mutation.kind_name();
         let song_id = mutation.song_id().to_string();
 
-        let _cache_guard = if matches!(mutation, OutboxMutation::Drop { .. }) {
+        let _cache_guard = if is_drop {
             match &self.cache {
                 Some(cache) => Some(cache.lock_cache().await),
                 None => None,
@@ -153,7 +189,8 @@ impl MutationOutbox {
         } else {
             None
         };
-        let mut tx = if auth.is_some() {
+        // These read before they write.
+        let mut tx = if auth.is_some() || is_drop {
             self.pool.begin_with("BEGIN IMMEDIATE").await?
         } else {
             self.pool.begin().await?
@@ -185,6 +222,7 @@ impl MutationOutbox {
             }
         }
 
+        let payload_json = payload(&mut tx, &mutation).await?;
         let res = sqlx::query(
             r#"
             INSERT OR IGNORE INTO mutation_outbox (

@@ -969,6 +969,7 @@
   "downloads.importing": "Importation…",
   "downloads.hide_matches": "Masquer les éditions",
   "downloads.try_again": "Réessayer",
+  "downloads.asking_again": "Nouvelle demande en cours…",
   "downloads.match_again": "Relancer l'association",
   "downloads.match_again_hint": "Cherche à nouveau la bonne édition.",
   "downloads.current_tags": "Importer avec les tags actuels",
@@ -1130,7 +1131,7 @@
   "downloads.diag_non_audio": "{count} non audio",
   "downloads.diag_query": "Requête : {query}",
   "downloads.diag_closest_skipped": "Résultats ignorés les plus proches",
-  "downloads.diag_stage_timeline": "chronologie ({count})",
+  "downloads.diag_stage_timeline": "Chronologie ({count})",
   "downloads.picker_matched_of": {
     "one": "{matched} sur {count} titre",
     "other": "{matched} sur {count} titres"
@@ -1500,6 +1501,7 @@
   "activity.trigger_auto": "Mise à niveau auto",
   "activity.trigger_manual": "Relance manuelle",
   "activity.err_load_more_items": "Impossible de charger plus d'éléments : {err}",
+  "activity.err_start_import": "Impossible de démarrer l'importation : {err}",
   "activity.err_pause_import": "Impossible de mettre l'importation en pause : {err}",
   "activity.err_resume_import": "Impossible de reprendre l'importation : {err}",
   "activity.err_cancel_import": "Impossible d'annuler l'importation : {err}",

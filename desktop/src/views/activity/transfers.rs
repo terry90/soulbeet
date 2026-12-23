@@ -76,7 +76,27 @@ fn use_desktop_transfers() -> DesktopTransfers {
             }
         })),
     };
-    let list = use_hosted_list(cards, vec![], AcquireHandlers::default(), requests);
+    let asked = match is_listed() {
+        true => studio.acquire_rows(),
+        false => vec![],
+    };
+    let ask_again = use_callback(move |key: String| {
+        let mut studio = studio;
+        let refused = studio.refused_acquires.peek().get(&key).cloned();
+        if let Some(refused) = refused {
+            studio.acquire_and_play_remote(player, refused.remote);
+        }
+    });
+    let dismiss = use_callback(move |key: String| {
+        let mut studio = studio;
+        studio.dismiss_refused_acquire(&key);
+    });
+    let handlers = AcquireHandlers {
+        on_retry: Some(ask_again),
+        on_dismiss: Some(dismiss),
+        ..AcquireHandlers::default()
+    };
+    let list = use_hosted_list(cards, asked, handlers, requests);
     let missing = if !studio.has_soulbeet_server() {
         Some(t.settings_desktop_activity_connect_transfers_hint())
     } else if player.offline_only() {
@@ -96,12 +116,12 @@ fn use_desktop_transfers() -> DesktopTransfers {
 }
 
 #[component]
-pub(super) fn ServerTransfers() -> Element {
+pub(super) fn ServerTransfers(shown: bool) -> Element {
     let t = use_i18n();
     let DesktopTransfers { list, empty } = use_desktop_transfers();
     rsx! {
-        section { aria_label: t.activity_tab_transfers(),
-            HostedTransfers { hosted: list, empty }
+        section { aria_label: t.activity_tab_transfers(), hidden: !shown,
+            HostedTransfers { hosted: list, empty, shown }
         }
     }
 }
@@ -312,7 +332,7 @@ mod tests {
                     Box::pin(std::future::pending()) as Pin<Box<dyn Future<Output = String>>>
                 });
                 let hosted = use_list(downloads, answer);
-                rsx! { HostedTransfers { hosted, empty: rsx! {} } }
+                rsx! { HostedTransfers { hosted, empty: rsx! {}, shown: true } }
             },
             rows,
         )
@@ -357,7 +377,7 @@ mod tests {
             });
             let hosted = use_list(downloads, answer);
             rsx! {
-                HostedTransfers { hosted, empty: rsx! {} }
+                HostedTransfers { hosted, empty: rsx! {}, shown: true }
                 ui::FloatingNotice { notices }
             }
         })

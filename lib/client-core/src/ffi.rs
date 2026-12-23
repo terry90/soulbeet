@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 
 use crate::cache::PendingPin;
 use crate::connect::ConnectState;
+use crate::diagnosis::FfiDiagnosis;
 use crate::endless::{EndlessSettings, FfiEndlessSync};
 use crate::error::CoreError;
 pub use crate::mixes::{FfiDiscoveryMix, FfiDiscoveryMixSettings};
@@ -2747,35 +2748,33 @@ pub struct FfiTransferDetails {
     pub kept_in: Option<String>,
     /// What the importer wrote.
     pub output: Option<String>,
+    /// What the server recorded is asked for by it.
+    pub job_id: Option<String>,
 }
 
 impl From<&TransferCard> for FfiTransferDetails {
     fn from(card: &TransferCard) -> Self {
-        let results = card.results(|row, result| {
-            let problem = |said: &str| FfiSongResult::Problem {
-                problem: problem(row).into(),
+        let results = card.results(|result| match result {
+            SongResult::Problem { problem, said } => FfiSongResult::Problem {
+                problem: problem.into(),
                 said: said.to_string(),
-            };
-            match result {
-                SongResult::Failure(failure) if row.is_missed() => FfiSongResult::NotListed {
-                    why: match failure.code {
-                        FailureCode::IndexNoScanPossible => FfiNotListed::NoScan,
-                        FailureCode::ScanFailed => FfiNotListed::ScanFailed,
-                        FailureCode::NavidromeUnreachable => FfiNotListed::Unreachable,
-                        FailureCode::NavidromeCircuitOpen => FfiNotListed::Paused,
-                        FailureCode::NavidromeAuthFailed => FfiNotListed::SignIn,
-                        FailureCode::NavidromeNotLinked => FfiNotListed::NotLinked,
-                        FailureCode::NavidromeRefused => FfiNotListed::Refused,
-                        _ => FfiNotListed::NotThere,
-                    },
+            },
+            SongResult::NotListed(failure) => FfiSongResult::NotListed {
+                why: match failure.code {
+                    FailureCode::IndexNoScanPossible => FfiNotListed::NoScan,
+                    FailureCode::ScanFailed => FfiNotListed::ScanFailed,
+                    FailureCode::NavidromeUnreachable => FfiNotListed::Unreachable,
+                    FailureCode::NavidromeCircuitOpen => FfiNotListed::Paused,
+                    FailureCode::NavidromeAuthFailed => FfiNotListed::SignIn,
+                    FailureCode::NavidromeNotLinked => FfiNotListed::NotLinked,
+                    FailureCode::NavidromeRefused => FfiNotListed::Refused,
+                    _ => FfiNotListed::NotThere,
                 },
-                SongResult::Failure(failure) => problem(&failure.message),
-                SongResult::Said(said) => problem(said),
-                SongResult::WaitingForScan => FfiSongResult::WaitingForScan,
-                SongResult::InLibrary => FfiSongResult::InLibrary,
-                SongResult::Imported => FfiSongResult::Imported,
-                SongResult::Cancelled => FfiSongResult::Cancelled,
-            }
+            },
+            SongResult::WaitingForScan => FfiSongResult::WaitingForScan,
+            SongResult::InLibrary => FfiSongResult::InLibrary,
+            SongResult::Imported => FfiSongResult::Imported,
+            SongResult::Cancelled => FfiSongResult::Cancelled,
         });
         let known = card.details();
         Self {
@@ -2790,6 +2789,7 @@ impl From<&TransferCard> for FfiTransferDetails {
             file: known.file,
             kept_in: known.kept_in,
             output: known.output,
+            job_id: known.job_id,
         }
     }
 }
@@ -3371,6 +3371,7 @@ impl From<AcquireAndPlayStage> for FfiAcquireAndPlayStage {
                 backend_name,
                 source,
                 quality,
+                ..
             } => Self::Acquiring {
                 backend_id,
                 backend_name,
@@ -5746,6 +5747,18 @@ impl SoulbeetCoreHandle {
         let core = self.core.clone();
         self.run_async(async move { Ok(core.dismiss_transfers(&items).await) })
             .await
+    }
+
+    /// What the server recorded about a download.
+    pub async fn job_diagnosis(&self, job_id: String) -> Result<FfiDiagnosis, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            core.job_diagnostics(&job_id)
+                .await
+                .map(Into::into)
+                .map_err(FfiError::from)
+        })
+        .await
     }
 
     /// What discarding the download kept for `item` would delete.

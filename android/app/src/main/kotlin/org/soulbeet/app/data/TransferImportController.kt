@@ -1,5 +1,6 @@
 package org.soulbeet.app.data
 
+import androidx.annotation.StringRes
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,8 +20,10 @@ class TransferImportController(
     private val readState: () -> AppUiState,
     private val updateState: ((AppUiState) -> AppUiState) -> Unit,
     private val coreProvider: () -> CoreClient?,
+    /** Another one from the moment the listener signs out. */
+    private val session: () -> Long,
     private val text: (Int) -> String,
-    /** Told why, when the card that asked is out of sight or has nothing kept any more. */
+    /** Told why, when no card in sight says it. */
     private val onRefused: (reason: String) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -31,7 +34,8 @@ class TransferImportController(
         val finding = MatchPickerUiState(itemKey = item)
         updateState { it.copy(matchPickerState = finding, transferRefusals = it.transferRefusals - item) }
         scope.launch {
-            ask { it.fetchImportChoices(item) }.fold(
+            val answer = ask { it.fetchImportChoices(item) } ?: return@launch
+            answer.fold(
                 onSuccess = { advance(finding, finding.copy(choices = it)) },
                 onFailure = {
                     advance(finding, null)
@@ -54,7 +58,7 @@ class TransferImportController(
         scope.launch {
             val answer = ask { it.resolveImportChoice(item, choice) }
             importing -= item
-            answer.fold(
+            answer?.fold(
                 onSuccess = { closeMatchesOf(item) },
                 onFailure = { refuse(item, TransferRequest.IMPORT, it) },
             )
@@ -62,14 +66,13 @@ class TransferImportController(
     }
 
     private fun refuse(item: String, asked: TransferRequest, error: Throwable) {
-        val refusal = TransferRefusal(asked, transferRefusal(error, text))
-        val isGone = error is FfiException.TransferRefused && error.gone
-        if (isGone) {
+        val refusal = TransferRefusal(asked, text(refusalText(error)))
+        if (error is FfiException.TransferRefused && error.gone) {
             closeMatchesOf(item)
         } else {
-            updateState { it.copy(transferRefusals = it.transferRefusals + (item to refusal)) }
+            updateState { it.withRefusal(listOf(item), refusal) }
         }
-        if (isGone || !readState().showTransfersSheet) onRefused(refusal.reason)
+        if (!readState().says(listOf(item), refusal)) onRefused(refusal.reason)
     }
 
     private fun closeMatchesOf(item: String) {
@@ -83,27 +86,29 @@ class TransferImportController(
         updateState { if (it.matchPickerState == from) it.copy(matchPickerState = to) else it }
     }
 
-    private suspend fun <T> ask(request: suspend (CoreClient) -> T): Result<T> {
+    /** Null once the listener who asked has signed out. */
+    private suspend fun <T> ask(request: suspend (CoreClient) -> T): Result<T>? {
         val core = coreProvider() ?: return Result.failure(FfiException.Offline(""))
-        return withContext(ioDispatcher) { runCatching { request(core) } }
+        val asked = session()
+        val answer = withContext(ioDispatcher) { runCatching { request(core) } }
+        return answer.takeIf { session() == asked }
     }
 }
 
 /** Why a request about a download failed. The words a server sends with its refusal are English. */
-internal fun transferRefusal(error: Throwable, text: (Int) -> String): String = text(
-    when (error) {
-        is FfiException.TransferRefused -> when (error.reason) {
-            FfiTransferRefusal.MOVED_ON -> R.string.downloads_refused_moved_on
-            FfiTransferRefusal.FILES_GONE -> R.string.downloads_refused_files_gone
-            FfiTransferRefusal.MATCH_UNUSABLE -> R.string.downloads_refused_match
-            FfiTransferRefusal.LINK_UNUSABLE -> R.string.downloads_refused_link
-            FfiTransferRefusal.INPUT_UNUSABLE -> R.string.downloads_refused_input
-            FfiTransferRefusal.SOURCE_GONE -> R.string.downloads_refused_source_gone
-            FfiTransferRefusal.OTHER -> R.string.errors_try_again
-        }
-        is FfiException.ServerHttp ->
-            if (error.status.toInt() == 401) R.string.errors_session_expired else R.string.errors_try_again
-        is FfiException.Http, is FfiException.Offline -> R.string.errors_server_unreachable
-        else -> R.string.errors_try_again
-    },
-)
+@StringRes
+internal fun refusalText(error: Throwable): Int = when (error) {
+    is FfiException.TransferRefused -> when (error.reason) {
+        FfiTransferRefusal.MOVED_ON -> R.string.downloads_refused_moved_on
+        FfiTransferRefusal.FILES_GONE -> R.string.downloads_refused_files_gone
+        FfiTransferRefusal.MATCH_UNUSABLE -> R.string.downloads_refused_match
+        FfiTransferRefusal.LINK_UNUSABLE -> R.string.downloads_refused_link
+        FfiTransferRefusal.INPUT_UNUSABLE -> R.string.downloads_refused_input
+        FfiTransferRefusal.SOURCE_GONE -> R.string.downloads_refused_source_gone
+        FfiTransferRefusal.OTHER -> R.string.errors_try_again
+    }
+    is FfiException.ServerHttp ->
+        if (error.status.toInt() == 401) R.string.errors_session_expired else R.string.errors_try_again
+    is FfiException.Http, is FfiException.Offline -> R.string.errors_server_unreachable
+    else -> R.string.errors_try_again
+}

@@ -16,6 +16,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -36,6 +38,7 @@ import org.soulbeet.app.data.FormattingUtils.formatBytes
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.core.FfiDiagnosis
 import org.soulbeet.core.FfiNotListed
 import org.soulbeet.core.FfiSongResult
 import org.soulbeet.core.FfiTransferDetails
@@ -43,7 +46,13 @@ import org.soulbeet.core.FfiTransferResult
 
 /** The technical side of a download, which the list itself leaves out. What is not known is left out here. */
 @Composable
-internal fun TransferDetailsDialog(title: String, details: FfiTransferDetails, onClose: () -> Unit) {
+internal fun TransferDetailsDialog(
+    title: String,
+    details: FfiTransferDetails,
+    lossyService: String?,
+    onDiagnose: suspend (jobId: String) -> Result<FfiDiagnosis>,
+    onClose: () -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val bytes = { bytes: Long -> listOf(formatBytes(bytes)).takeIf { bytes > 0 }.orEmpty() }
@@ -56,7 +65,7 @@ internal fun TransferDetailsDialog(title: String, details: FfiTransferDetails, o
         R.string.downloads_label_speed to bytes(details.speedBps.toLong()).map { "$it/s" },
         R.string.downloads_label_file to listOfNotNull(details.file),
         R.string.downloads_label_kept_in to listOfNotNull(details.keptIn),
-    ).filter { (_, values) -> values.isNotEmpty() }.map { (label, values) -> stringResource(label) to values }
+    ).filter { (_, values) -> values.isNotEmpty() }
 
     AlertDialog(
         onDismissRequest = onClose,
@@ -72,14 +81,14 @@ internal fun TransferDetailsDialog(title: String, details: FfiTransferDetails, o
             BoxWithConstraints(Modifier.verticalScroll(rememberScrollState())) {
                 val measurer = rememberTextMeasurer()
                 val widest = lines.maxOfOrNull { (label, _) ->
-                    measurer.measure(label, type.bodySm, softWrap = false).size.width
+                    measurer.measure(stringResource(label), type.bodySm, softWrap = false).size.width
                 } ?: 0
                 val labels = with(LocalDensity.current) { widest.toDp() }.coerceAtMost(maxWidth * 2 / 5)
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     lines.forEach { (label, values) ->
                         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             Text(
-                                text = label,
+                                text = stringResource(label),
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                                 modifier = Modifier.width(labels),
@@ -91,6 +100,9 @@ internal fun TransferDetailsDialog(title: String, details: FfiTransferDetails, o
                                         style = type.bodySm.copy(fontWeight = FontWeight.Medium),
                                         color = colors.textPrimary,
                                     )
+                                }
+                                if (label == R.string.downloads_label_service) {
+                                    lossyService?.takeIf { it == details.service }?.let { LossyMark(it) }
                                 }
                             }
                         }
@@ -122,6 +134,11 @@ internal fun TransferDetailsDialog(title: String, details: FfiTransferDetails, o
                                 )
                             }
                         }
+                    }
+                    details.jobId?.let { jobId ->
+                        val diagnosis by produceState<Result<FfiDiagnosis>?>(null, jobId) { value = onDiagnose(jobId) }
+                        val said = details.results.mapNotNull { (it.result as? FfiSongResult.Problem)?.said }
+                        TransferDiagnosis(diagnosis, said)
                     }
                 }
             }

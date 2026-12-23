@@ -4,6 +4,7 @@ pub mod cache;
 mod collections;
 pub mod connect;
 pub mod db;
+mod diagnosis;
 mod discovery_play;
 pub mod endless;
 pub mod error;
