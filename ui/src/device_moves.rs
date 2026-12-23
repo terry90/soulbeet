@@ -60,6 +60,8 @@ pub struct DeviceMoves {
     asked: Signal<Option<Asked>>,
     question: Signal<Option<MoveQuestion>>,
     arrivals: Signal<MoveArrivals>,
+    /// The devices this app met, in that order.
+    known: Signal<Vec<String>>,
 }
 
 /// For a component that lives as long as the player.
@@ -73,6 +75,28 @@ impl DeviceMoves {
             asked: Signal::new(None),
             question: Signal::new(None),
             arrivals: Signal::new(MoveArrivals::default()),
+            known: Signal::new(Vec::new()),
+        }
+    }
+
+    /// The devices in the order in which this app met them.
+    pub fn known(&self) -> Vec<String> {
+        self.known.try_peek().map(|known| known.clone()).unwrap_or_default()
+    }
+
+    fn meets(&self, devices: &[ConnectDevice]) {
+        let mut met = self.known();
+        let before = met.len();
+        for device in devices {
+            if !met.contains(&device.device_id) {
+                met.push(device.device_id.clone());
+            }
+        }
+        let mut known = self.known;
+        if met.len() > before {
+            if let Ok(mut known) = known.try_write() {
+                *known = met;
+            }
         }
     }
 
@@ -162,6 +186,10 @@ impl DeviceMoves {
         let mut arrivals = self.arrivals;
         if let Ok(mut arrivals) = arrivals.try_write() {
             *arrivals = MoveArrivals::default();
+        }
+        let mut known = self.known;
+        if let Ok(mut known) = known.try_write() {
+            known.clear();
         };
     }
 
@@ -180,6 +208,7 @@ impl DeviceMoves {
     /// The server tells who is there. The move that is confirmed by a receipt in it. A device that
     /// is gone will not answer any more.
     pub fn listed(&self, devices: &[ConnectDevice]) -> Option<DeviceMove> {
+        self.meets(devices);
         let music = self.peek()?;
         match music.in_list(devices) {
             MoveInList::Confirmed => Some(music),

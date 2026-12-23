@@ -138,11 +138,11 @@ impl Notices {
         }
     }
 
-    pub(super) fn open_dialog(mut self, id: String) {
+    pub(crate) fn open_dialog(mut self, id: String) {
         self.dialogs.write().push(id);
     }
 
-    pub(super) fn close_dialog(mut self, id: &str) {
+    pub(crate) fn close_dialog(mut self, id: &str) {
         self.dialogs.write().retain(|open| open != id);
     }
 

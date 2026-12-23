@@ -1309,7 +1309,6 @@ pub(super) fn dispatch_remote_player_command(
                         autoplay: true,
                     },
                 });
-                studio.show_toast(format!("Playing on {target_name}"));
             }
         }
         PlayerCommand::PlayQueue {
@@ -1352,7 +1351,6 @@ pub(super) fn dispatch_remote_player_command(
                             autoplay: true,
                         },
                     });
-                    studio.show_toast(format!("Playing on {target_name}"));
                 }
             }
         }
@@ -1374,9 +1372,6 @@ pub(super) fn dispatch_remote_player_command(
                         autoplay,
                     },
                 });
-                if autoplay {
-                    studio.show_toast(format!("Playing on {target_name}"));
-                }
             }
         }
         PlayerCommand::SelectQueueIndex(idx) => {
@@ -1415,8 +1410,6 @@ pub(super) fn dispatch_remote_player_command(
                         autoplay: true,
                     },
                 });
-                let action = if shuffle { "Shuffling" } else { "Playing" };
-                studio.show_toast(format!("{action} on {target_name}"));
             }
         }
         PlayerCommand::ReplaceUpcoming { tracks } => {
@@ -1430,7 +1423,7 @@ pub(super) fn dispatch_remote_player_command(
                     target_device_id: target_id,
                     command: ConnectCommand::ReplaceUpcoming { song_ids },
                 });
-                studio.show_toast(format!("Radio queued on {target_name}"));
+                studio.show_toast(ui::current_translator().player_devices_radio_queued(&target_name));
             }
         }
         PlayerCommand::SetOfflineOnly(enabled) => {

@@ -10,9 +10,9 @@ use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, DesktopContext, LogicalSize, WindowBuilder};
 use ui::{
-    ConnectEqBars, DecisionSize, DecisionSong, DevicePlatformIcon, DiscoveryDecision, IconDiscover,
-    IconPictureInPicture2, IconSkipBack, IconSkipForward, IconX, PendingDropItem, PlayButton,
-    PlaybackNoticeLine, SongDecision,
+    ConnectEqBars, DecisionSize, DecisionSong, DevicePlatformIcon, DiscoveryDecision,
+    IconAlertTriangle, IconDiscover, IconPictureInPicture2, IconSkipBack, IconSkipForward, IconX,
+    PendingDropItem, PlaceMark, PlayButton, PlaybackNoticeLine, SongDecision,
 };
 
 mod cover;
@@ -368,7 +368,7 @@ fn MiniPlayerView(
     }
 }
 
-/// The artist or the device that plays, with what the song is at the right.
+/// The artist or the place where the music is, with what the song is at the right.
 #[component]
 fn SecondLine(snap: MiniPlayerSnapshot, on_action: EventHandler<MiniPlayerAction>) -> Element {
     let t = ui::use_i18n();
@@ -380,38 +380,33 @@ fn SecondLine(snap: MiniPlayerSnapshot, on_action: EventHandler<MiniPlayerAction
             }
         };
     };
-    let notice = snap.notice.filter(|_| snap.device.is_none());
+    let notice = snap.notice.filter(|_| snap.place.is_none());
     let preview_hint = ui::i18n::discovery_preview_badge_tooltip(t, snap.preview_can_count);
     let quality = track
         .codec_badge
         .as_deref()
-        .filter(|_| snap.device.is_none())
+        .filter(|_| snap.place.is_none())
         .map(|badge| if track.is_discovery { (short_quality(badge), badge) } else { (badge, badge) });
 
     rsx! {
         div { class: row,
-            if let Some(ref device) = snap.device {
-                {
-                    let plays = snap.status.is_playing() && !snap.away;
-                    let line = if snap.away {
-                        t.player_connect_reconnecting(&device.name)
-                    } else if plays {
-                        t.player_playing_on(&device.name)
-                    } else {
-                        t.player_controlling(&device.name)
-                    };
-                    rsx! {
-                        button {
-                            r#type: "button",
-                            title: "{line}",
-                            class: "flex items-center gap-1.5 min-w-0 -ms-0.5 pe-0.5 -my-1 py-1 rounded-[6px] text-[11px] leading-4 font-semibold text-beet-leaf-text focus-visible:shadow-[0_0_0_2px_var(--beet-leaf-solid)] cursor-pointer",
-                            onmousedown: move |evt| evt.stop_propagation(),
-                            onclick: move |_| on_action.call(MiniPlayerAction::ShowDevices),
-                            DevicePlatformIcon { platform: device.platform, size: 12 }
-                            ConnectEqBars { height: "h-2", still: !plays }
-                            span { class: "truncate", "{line}" }
-                        }
+            if let Some(place) = snap.place {
+                button {
+                    r#type: "button",
+                    title: "{place.line}",
+                    class: "flex items-center gap-1.5 min-w-0 -ms-0.5 pe-0.5 -my-1 py-1 rounded-[6px] text-[11px] leading-4 font-semibold focus-visible:shadow-[0_0_0_2px_var(--beet-leaf-solid)] cursor-pointer",
+                    class: if place.mark == PlaceMark::Warning { "text-beet-gold" } else { "text-beet-leaf-text" },
+                    onmousedown: move |evt| evt.stop_propagation(),
+                    onclick: move |_| on_action.call(MiniPlayerAction::ShowDevices),
+                    match place.mark {
+                        PlaceMark::Device { platform, playing } => rsx! {
+                            DevicePlatformIcon { platform, size: 12 }
+                            ConnectEqBars { height: "h-2", still: !playing }
+                        },
+                        PlaceMark::Warning => rsx! { IconAlertTriangle { size: 12 } },
+                        PlaceMark::Quiet(platform) => rsx! { DevicePlatformIcon { platform, size: 12 } },
                     }
+                    span { class: "truncate", "{place.line}" }
                 }
             } else {
                 div { class: "flex-1 min-w-0",
@@ -454,9 +449,11 @@ mod tests {
     use std::{any::Any, cell::RefCell, rc::Rc};
 
     use super::*;
-    use crate::desktop_state::{MiniDevice, MiniUndo};
+    use crate::desktop_state::MiniUndo;
     use dioxus::core::{AttributeValue, ElementId, Mutation};
     use dioxus::html::{PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData};
+    use shared::client::PlaybackSnapshot;
+    use shared::device_move::{DeviceMove, MoveEnd, MovePhase};
     use ui::{Locale, PlaybackFailure, PlaybackNotice, PlaybackStatus, PlayerTrack, UndoNotice};
 
     #[derive(Clone, Default)]
@@ -529,12 +526,45 @@ mod tests {
         }
     }
 
-    fn on_kitchen(mut snap: MiniPlayerSnapshot) -> MiniPlayerSnapshot {
-        snap.device = Some(MiniDevice {
+    fn on_kitchen(snap: MiniPlayerSnapshot) -> MiniPlayerSnapshot {
+        let there = ui::Elsewhere {
+            id: "k".into(),
             name: "Kitchen".into(),
             platform: shared::client::DevicePlatform::Android,
-        });
-        snap
+            playing: snap.status.is_playing(),
+            away: snap.away,
+        };
+        placed(snap, Some(&there), None)
+    }
+
+    fn placed(
+        snap: MiniPlayerSnapshot,
+        elsewhere: Option<&ui::Elsewhere>,
+        open: Option<&DeviceMove>,
+    ) -> MiniPlayerSnapshot {
+        let place = ui::Shown {
+            this: ui::ThisDevice::Computer,
+            own_name: "Studio desk",
+            names: &ui::DeviceNames::default(),
+            elsewhere,
+            open,
+            has_music: true,
+            playing: snap.status.is_playing(),
+        }
+        .place(ui::Translator(snap.locale), &[]);
+        MiniPlayerSnapshot { place: Some(place), ..snap }
+    }
+
+    fn sent_to_kitchen(snap: MiniPlayerSnapshot, phase: MovePhase) -> MiniPlayerSnapshot {
+        let kitchen = MoveEnd { device_id: "k".into(), name: "Kitchen".into() };
+        let song: PlaybackSnapshot = serde_json::from_value(serde_json::json!({
+            "song_id": "s1", "is_playing": true, "position_ms": 61_000, "duration_ms": 200_000,
+            "queue_song_ids": ["s1"], "queue_index": 0, "volume": 0.5, "updated_at_unix": 1
+        }))
+        .unwrap();
+        let mut sent = DeviceMove::new("m1".into(), None, Some(kitchen), &song, 0);
+        sent.phase = phase;
+        placed(MiniPlayerSnapshot { status: PlaybackStatus::Paused, ..snap }, None, Some(&sent))
     }
 
     fn dropped(mut snap: MiniPlayerSnapshot, title: &str) -> MiniPlayerSnapshot {
@@ -567,7 +597,9 @@ mod tests {
             on_kitchen(playing(false, "FLAC")),
             on_kitchen(playing(true, "FLAC")),
             MiniPlayerSnapshot { off: true, ..on_kitchen(playing(true, "FLAC")) },
-            MiniPlayerSnapshot { off: true, away: true, ..on_kitchen(playing(true, "FLAC")) },
+            on_kitchen(MiniPlayerSnapshot { off: true, away: true, ..playing(true, "FLAC") }),
+            sent_to_kitchen(playing(true, "FLAC"), MovePhase::Moving),
+            sent_to_kitchen(playing(true, "FLAC"), MovePhase::Unanswered),
             failed,
             loading,
             MiniPlayerSnapshot::default(),
@@ -676,7 +708,7 @@ mod tests {
         let still = "beet-eq-bar [animation-play-state:paused]";
         assert!(!page.contains(still));
         let away = Shown {
-            snap: MiniPlayerSnapshot { off: true, away: true, ..shown.snap.clone() },
+            snap: on_kitchen(MiniPlayerSnapshot { off: true, away: true, ..shown.snap.clone() }),
             ..Default::default()
         };
         let page = html(&away.snap);
@@ -688,9 +720,27 @@ mod tests {
         assert!(next.contains("disabled=true"), "{next}");
 
         for status in [PlaybackStatus::Paused, PlaybackStatus::Loading] {
-            let paused = html(&MiniPlayerSnapshot { status, ..shown.snap.clone() });
-            assert!(paused.contains(">Controlling Kitchen</span>"), "{paused}");
+            let paused = html(&on_kitchen(MiniPlayerSnapshot { status, ..shown.snap.clone() }));
+            assert!(paused.contains(">Paused on Kitchen</span>"), "{paused}");
             assert_eq!(paused.matches(still).count(), 3, "the words stay where they are: {paused}");
+        }
+    }
+
+    #[test]
+    fn a_move_says_where_the_music_goes_and_who_did_not_answer() {
+        for (phase, words) in [
+            (MovePhase::Moving, "Moving to Kitchen…"),
+            (MovePhase::Unanswered, "Kitchen did not answer"),
+        ] {
+            let shown = Shown {
+                snap: sent_to_kitchen(playing(false, "FLAC"), phase),
+                ..Default::default()
+            };
+            let page = html(&shown.snap);
+            assert!(page.contains(&format!(">{words}</span>")), "{page}");
+            assert!(!page.contains("Playing on Kitchen"), "nobody has said so: {page}");
+            press(&shown, "click", words);
+            assert_eq!(*shown.sent.borrow(), [MiniPlayerAction::ShowDevices]);
         }
     }
 }

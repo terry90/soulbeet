@@ -670,20 +670,14 @@ pub struct MiniPlayerSnapshot {
     pub away: bool,
     pub status: PlaybackStatus,
     pub notice: Option<ui::PlaybackNotice>,
-    pub device: Option<MiniDevice>,
+    /// Where the music is, when it is not simply on this computer.
+    pub place: Option<ui::MusicPlace>,
     pub undo: Option<MiniUndo>,
     pub position_secs: f64,
     pub duration_secs: f64,
     pub oled_mode: bool,
     pub offline_only: bool,
     pub locale: ui::Locale,
-}
-
-/// Another device that plays while this computer controls it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MiniDevice {
-    pub name: String,
-    pub platform: SharedDevicePlatform,
 }
 
 /// The Drop that can still be taken back, with the deadline of the one Undo host.
@@ -3481,15 +3475,7 @@ impl DesktopStudio {
             current_track: st.current_track.clone(),
             status: st.status.clone(),
             notice: st.playback_notice(),
-            device: st
-                .remote_device_id
-                .is_some()
-                .then(|| st.remote_device_name.clone())
-                .flatten()
-                .map(|name| MiniDevice {
-                    name,
-                    platform: st.remote_device_platform.unwrap_or(SharedDevicePlatform::Web),
-                }),
+            place: Some(self.music_place(&st, locale)).filter(|place| place.alone.is_some()),
             undo: self.pending_drops.peek().open_drop(self.undo).map(|(notice, title)| MiniUndo {
                 notice,
                 title: title.to_string(),
@@ -3782,7 +3768,6 @@ impl DesktopStudio {
                         autoplay: true,
                     },
                 );
-                self.show_notice(format!("Playing on {remote_name}"));
             }
             PlayerCommand::PlayQueue {
                 tracks,
@@ -3820,7 +3805,6 @@ impl DesktopStudio {
                             autoplay: true,
                         },
                     );
-                    self.show_notice(format!("Playing on {remote_name}"));
                 }
             }
             PlayerCommand::LoadQueue {
@@ -3842,9 +3826,6 @@ impl DesktopStudio {
                         autoplay,
                     },
                 );
-                if autoplay {
-                    self.show_notice(format!("Playing on {remote_name}"));
-                }
             }
             PlayerCommand::SelectQueueIndex(idx) => {
                 let queue_len = player.state_signal().peek().queue.len();
@@ -3877,8 +3858,6 @@ impl DesktopStudio {
                         autoplay: true,
                     },
                 );
-                let action = if shuffle { "Shuffling" } else { "Playing" };
-                self.show_notice(format!("{action} on {remote_name}"));
             }
             PlayerCommand::ReplaceUpcoming { tracks } => {
                 let song_ids: Vec<String> = tracks
@@ -3893,7 +3872,7 @@ impl DesktopStudio {
                     target_id,
                     ConnectCommandDto::ReplaceUpcoming { song_ids },
                 );
-                self.show_notice(format!("Radio queued on {remote_name}"));
+                self.show_notice(self.settings_translator().player_devices_radio_queued(&remote_name));
             }
             PlayerCommand::TogglePlayPause => {
                 let was_playing = player.state_signal().peek().status.is_playing();
@@ -7607,10 +7586,8 @@ impl DesktopStudio {
             Some(target_id) => {
                 self.auto_control_dismissed_for.set(None);
                 let devices = self.connect_devices.peek().clone();
-                if let Some(dev) = devices.iter().find(|d| d.device_id == target_id) {
-                    let dev_name = dev.name.clone();
+                if devices.iter().any(|d| d.device_id == target_id) {
                     self.enter_remote_control_mode(player, target_id, &devices);
-                    self.show_notice(format!("Controlling {dev_name}"));
                 }
             }
         }
@@ -7729,7 +7706,7 @@ impl DesktopStudio {
                 }
             });
         }
-        self.show_notice(format!("Renamed device to \"{clean}\""));
+        self.show_notice(self.settings_translator().player_devices_renamed(&clean));
     }
 
     async fn restore_local_session(
@@ -9904,6 +9881,12 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
 
     use_effect(move || {
         let _ = (studio.preview_can_count)();
+        studio.push_mini_snapshot(player_ctx);
+    });
+
+    // A move of the music to another device changes the second line of the mini player.
+    use_effect(move || {
+        let _ = studio.device_moves.open();
         studio.push_mini_snapshot(player_ctx);
     });
 

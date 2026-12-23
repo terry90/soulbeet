@@ -51,7 +51,7 @@ pub use mix_context::{
     fetch_browser_coarse_coords, fetch_contextual_mixes_at, fetch_contextual_mixes_with_context,
     BrowserGeoResult,
 };
-pub use session::{clear_persisted_web_session, is_remote_connect_device_active};
+pub use session::clear_persisted_web_session;
 pub use studio_context::{use_studio, WebStudioContext};
 #[cfg(test)]
 pub(crate) use types::{count_acquire_needs_attention, count_total_needs_attention};

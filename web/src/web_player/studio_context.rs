@@ -1177,7 +1177,7 @@ impl WebStudioContext {
         self.send_connect(ConnectClientMessage::RenameDevice {
             name: trimmed.clone(),
         });
-        self.show_toast(format!("Renamed device to {trimmed}"));
+        self.show_toast(ui::current_translator().player_devices_renamed(&trimmed));
     }
 
     pub fn toggle_drawer(&mut self, tab: DrawerTab) {

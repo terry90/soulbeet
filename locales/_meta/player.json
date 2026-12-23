@@ -46,12 +46,8 @@
   "player.play_here": {
     "slot": "device_action",
     "max_chars": 24,
-    "context": "Action to transfer remote playback back to this device"
-  },
-  "player.local": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Badge indicating audio is playing locally on this device"
+    "context": "Action to transfer remote playback back to this device",
+    "android": "app"
   },
   "player.lossless": {
     "slot": "compact_pill",
@@ -99,7 +95,8 @@
   "player.playing_on": {
     "slot": "status_banner",
     "max_chars": 40,
-    "context": "Banner showing which remote Connect device is currently playing"
+    "context": "Banner showing which remote Connect device is currently playing",
+    "android": "app"
   },
   "player.track_count": {
     "slot": "metadata_count",
@@ -123,42 +120,6 @@
     "context": "Rich-text audio pipeline notice showing quality and backend",
     "tags": ["strong", "code"]
   },
-  "player.connect_brand": {
-    "slot": "panel_title",
-    "max_chars": 24,
-    "context": "Brand heading for multi-device Connect popover",
-    "protected_terms": ["Soulbeet"]
-  },
-  "player.connect_offline_badge": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Uppercase badge when Connect hub is offline"
-  },
-  "player.connect_online_count": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Uppercase badge showing count of online Connect devices"
-  },
-  "player.connect_this_device": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Parenthetical badge indicating the current device in Connect list"
-  },
-  "player.connect_active_badge": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Uppercase badge for active Connect playback device"
-  },
-  "player.connect_controlling_badge": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Uppercase badge for remotely controlled Connect device"
-  },
-  "player.connect_transfer": {
-    "slot": "compact_pill",
-    "max_chars": 18,
-    "context": "Compact button to transfer playback to another Connect device"
-  },
   "player.connect_reconnecting": {
     "slot": "status",
     "context": "In place of the name of the controlled device while the connection to it is gone for a moment",
@@ -173,6 +134,262 @@
     "slot": "android_toast",
     "context": "The controlled device stayed away, and control ends",
     "android": "app"
+  },
+  "player.devices_title": {
+    "context": "Title of the sheet with the devices of this account",
+    "android": "app"
+  },
+  "player.devices_move_to": {
+    "context": "Above a list of devices. A tap on one moves the music there",
+    "android": "app"
+  },
+  "player.devices_control_another": {
+    "context": "Above a list of devices when nothing plays here. A tap on one controls it",
+    "android": "app"
+  },
+  "player.devices_paused_on": {
+    "context": "The music is paused on another device",
+    "android": "app"
+  },
+  "player.devices_moving_to": {
+    "context": "The music is on its way to another device",
+    "android": "app"
+  },
+  "player.devices_moving_here": {
+    "context": "The music is on its way from another device to this one",
+    "android": "app"
+  },
+  "player.devices_paused_moment": {
+    "context": "Under \"Moving to Kitchen…\"",
+    "android": "app"
+  },
+  "player.devices_paused_moment_on": {
+    "context": "Under \"Moving to Kitchen…\", {device} is where the music was",
+    "android": "app"
+  },
+  "player.devices_stays_paused": {
+    "context": "Under \"Moving to Kitchen…\" when the song was paused before",
+    "android": "app"
+  },
+  "player.devices_control_from_here": {
+    "context": "Under \"Playing on Kitchen\"",
+    "android": "app"
+  },
+  "player.devices_no_answer": {
+    "context": "The music did not arrive on another device",
+    "android": "app"
+  },
+  "player.devices_no_answer_here": {
+    "context": "One line above the player",
+    "android": "app"
+  },
+  "player.devices_paused_on_at": {
+    "context": "{time} is the place in the song, such as 01:44",
+    "android": "app"
+  },
+  "player.devices_try_again": {
+    "context": "Button beside \"Play here\"",
+    "android": "app"
+  },
+  "player.devices_play_on": {
+    "context": "Button: the music goes on where it was",
+    "android": "app"
+  },
+  "player.devices_playing_this_browser": {
+    "context": "The music plays on the device of the listener"
+  },
+  "player.devices_paused_this_browser": {
+    "context": "The music is paused on the device of the listener"
+  },
+  "player.devices_paused_at_this_browser": {
+    "context": "Under \"Kitchen did not answer\". {time} is the place in the song, such as 01:44"
+  },
+  "player.devices_this_browser": {
+    "context": "The device of the listener in the list of devices"
+  },
+  "player.devices_rename_this_browser": {
+    "context": "Menu entry of that device"
+  },
+  "player.devices_leaves_this_browser": {
+    "context": "First sentence about a song in \"What should play there?\""
+  },
+  "player.devices_pauses_this_browser": {
+    "context": "Second sentence about the song that is there already in \"What should play there?\""
+  },
+  "player.devices_comes_this_browser": {
+    "context": "Command palette, while another device is controlled"
+  },
+  "player.devices_playing_this_computer": {
+    "context": "The music plays on the device of the listener"
+  },
+  "player.devices_paused_this_computer": {
+    "context": "The music is paused on the device of the listener"
+  },
+  "player.devices_paused_at_this_computer": {
+    "context": "Under \"Kitchen did not answer\". {time} is the place in the song, such as 01:44"
+  },
+  "player.devices_this_computer": {
+    "context": "The device of the listener in the list of devices"
+  },
+  "player.devices_rename_this_computer": {
+    "context": "Menu entry of that device"
+  },
+  "player.devices_leaves_this_computer": {
+    "context": "First sentence about a song in \"What should play there?\""
+  },
+  "player.devices_pauses_this_computer": {
+    "context": "Second sentence about the song that is there already in \"What should play there?\""
+  },
+  "player.devices_comes_this_computer": {
+    "context": "Command palette, while another device is controlled"
+  },
+  "player.devices_playing_this_phone": {
+    "context": "The music plays on the device of the listener",
+    "android": "app"
+  },
+  "player.devices_paused_this_phone": {
+    "context": "The music is paused on the device of the listener",
+    "android": "app"
+  },
+  "player.devices_paused_at_this_phone": {
+    "context": "Under \"Kitchen did not answer\". {time} is the place in the song, such as 01:44",
+    "android": "app"
+  },
+  "player.devices_this_phone": {
+    "context": "The device of the listener in the list of devices",
+    "android": "app"
+  },
+  "player.devices_rename_this_phone": {
+    "context": "Menu entry of that device",
+    "android": "app"
+  },
+  "player.devices_leaves_this_phone": {
+    "context": "First sentence about a song in \"What should play there?\"",
+    "android": "app"
+  },
+  "player.devices_pauses_this_phone": {
+    "context": "Second sentence about the song that is there already in \"What should play there?\"",
+    "android": "app"
+  },
+  "player.devices_nothing_here": {
+    "context": "The device of the listener has no music",
+    "android": "app"
+  },
+  "player.devices_nothing": {
+    "context": "A device in the list has no music",
+    "android": "app"
+  },
+  "player.devices_leaves": {
+    "context": "First sentence about a song in \"What should play there?\"",
+    "android": "app"
+  },
+  "player.devices_comes_from": {
+    "context": "First sentence about a song in \"What should play here?\"",
+    "android": "app"
+  },
+  "player.devices_replaces": {
+    "context": "Second sentence about a song that moves",
+    "android": "app"
+  },
+  "player.devices_replaces_queue": {
+    "context": "Second sentence about a song that moves, when no song is known there",
+    "android": "app"
+  },
+  "player.devices_already_there": {
+    "context": "First sentence about the song another device holds",
+    "android": "app"
+  },
+  "player.devices_already_here": {
+    "context": "First sentence about the song this device holds",
+    "android": "app"
+  },
+  "player.devices_you_control": {
+    "context": "Second sentence about the song that is there already",
+    "android": "app"
+  },
+  "player.devices_keeps_playing": {
+    "context": "Second sentence about the song that is here already",
+    "android": "app"
+  },
+  "player.devices_own_queue": {
+    "context": "In place of a song that is not known",
+    "android": "app"
+  },
+  "player.devices_what_there": {
+    "context": "Under the name of a device that has music of its own",
+    "android": "app"
+  },
+  "player.devices_what_here": {
+    "context": "Under the name of this device when it has music of its own",
+    "android": "app"
+  },
+  "player.devices_another_browser": {
+    "context": "Before what a device does, when it is a browser like this one"
+  },
+  "player.devices_gone": {
+    "context": "A device left while the list is open",
+    "android": "app"
+  },
+  "player.devices_looking": {
+    "context": "In the place of the list",
+    "android": "app"
+  },
+  "player.devices_unreachable": {
+    "context": "In the place of the list",
+    "android": "app"
+  },
+  "player.devices_music_stays": {
+    "context": "Under \"Devices can’t be reached\"",
+    "android": "app"
+  },
+  "player.devices_tries_again": {
+    "context": "Under \"Devices can’t be reached\" when nothing plays here",
+    "android": "app"
+  },
+  "player.devices_none": {
+    "context": "In the place of the list",
+    "android": "app"
+  },
+  "player.devices_none_hint": {
+    "context": "Under \"No other device is online\"",
+    "android": "app"
+  },
+  "player.devices_control_only": {
+    "context": "Menu entry of a device",
+    "android": "app"
+  },
+  "player.devices_stop_controlling": {
+    "context": "Menu entry of this device and command",
+    "android": "app"
+  },
+  "player.devices_more": {
+    "context": "Label of the menu button of a device",
+    "android": "app"
+  },
+  "player.devices_renamed": {
+    "context": "After renaming",
+    "android": "app"
+  },
+  "player.devices_name_empty": {
+    "context": "After an empty name",
+    "android": "app"
+  },
+  "player.devices_move_to_device": {
+    "context": "Command palette"
+  },
+  "player.devices_control_device": {
+    "context": "Command palette"
+  },
+  "player.devices_offline": {
+    "context": "In the place of the list of devices",
+    "android": "app"
+  },
+  "player.devices_offline_hint": {
+    "context": "Under \"Offline mode is on\"",
+    "android": "app"
+  },
+  "player.devices_radio_queued": {
+    "context": "After \"Start Radio\" while another device is controlled"
   },
   "player.keep": {
     "slot": "compact_pill",
@@ -500,6 +717,26 @@
   },
   "player.expires_today": {
     "context": "The song leaves Discovery today if nobody keeps it",
+    "android": "app"
+  },
+  "player.connect_playing": {
+    "context": "State of another device in Devices, followed by the title of its song",
+    "android": "app"
+  },
+  "player.connect_paused": {
+    "context": "State of another device in Devices, followed by the title of its song",
+    "android": "app"
+  },
+  "player.connect_rename_aria": {
+    "context": "Screen reader label of the pencil and the field that give this device another name",
+    "android": "app"
+  },
+  "player.connect_save_name_aria": {
+    "context": "Screen reader label of the check that saves the new name of this device",
+    "android": "app"
+  },
+  "player.connect_cancel_rename_aria": {
+    "context": "Screen reader label of the cross that keeps the old name of this device",
     "android": "app"
   }
 }

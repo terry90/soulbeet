@@ -6,9 +6,9 @@ use std::sync::atomic::Ordering;
 use chrono::Utc;
 use client_core::models::ConnectCommandDto;
 use dioxus::prelude::*;
-use shared::client::{ConnectClientMessage, ConnectDevice, PlaybackSnapshot};
+use shared::client::{ConnectClientMessage, ConnectDevice, DevicePlatform, PlaybackSnapshot};
 use shared::device_move::MoveEnd;
-use ui::{DeviceMoves, MoveHost, PlaybackStatus, PlayerContext};
+use ui::{DeviceMoves, MoveHost, PlaybackStatus, PlayerContext, PlayerState};
 
 use super::{
     apply_connect_command, core_snapshot_to_shared, resolve_transfer_snapshot,
@@ -23,6 +23,30 @@ pub struct App {
 }
 
 impl DesktopStudio {
+    /// The same words as in the big window.
+    pub(super) fn music_place(&self, state: &PlayerState, locale: ui::Locale) -> ui::MusicPlace {
+        let devices = self.connect_devices.peek();
+        let config = self.config.peek();
+        let names = ui::DeviceNames::new(&self.device_moves.known(), &devices, &config.device_id);
+        let elsewhere = state.remote_device_id.clone().map(|id| ui::Elsewhere {
+            name: names.of(&id, state.remote_device_name.as_deref().unwrap_or_default()),
+            id,
+            platform: state.remote_device_platform.unwrap_or(DevicePlatform::Web),
+            playing: state.status.is_playing(),
+            away: state.remote_away,
+        });
+        ui::Shown {
+            this: ui::ThisDevice::Computer,
+            own_name: &config.device_name,
+            names: &names,
+            elsewhere: elsewhere.as_ref(),
+            open: self.device_moves.peek().as_ref(),
+            has_music: state.current_track.is_some(),
+            playing: state.status.is_playing(),
+        }
+        .place(ui::Translator(locale), &devices)
+    }
+
     /// This app as one end of a move.
     pub fn moving(self, player: PlayerContext) -> App {
         App { studio: self, player }
