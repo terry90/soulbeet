@@ -2505,3 +2505,25 @@ fn a_native_app_gets_an_old_list_as_an_old_one() {
     assert!(album.contains(&Action::TryAgain), "of one of its songs");
     assert!(!album.contains(&Action::Details));
 }
+
+#[test]
+fn a_manual_source_that_mixes_flac_and_mp3_names_both() {
+    let item = |ext: &str| {
+        json!({
+            "id": format!("1.{ext}"), "backend": "slskd", "source": "peer", "title": "Washer",
+            "artist": "Slint", "album": "Spiderland", "size": null, "duration": null,
+            "quality": ext, "quality_score": 0.8, "facts": { "extension": ext },
+        })
+    };
+    let quality = |extensions: [&str; 3]| {
+        let group: shared::download::DownloadableGroup = serde_json::from_value(json!({
+            "source": "peer", "group_id": "Spiderland", "title": "Spiderland", "artist": "Slint",
+            "item_count": 3, "expected_count": 3, "total_size": 0, "quality": "flac", "score": 0.9,
+            "items": extensions.map(item),
+        }))
+        .unwrap();
+        client_core::ffi::FfiAcquireChoiceCandidate::from(group).quality
+    };
+    assert_eq!(quality(["mp3", "flac", "flac"]), "flac + mp3");
+    assert_eq!(quality(["flac"; 3]), "flac");
+}

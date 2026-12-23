@@ -16,9 +16,31 @@ pub fn group_score(mean_match: f64, completeness: f64, mean_quality: f64) -> f64
     base * completeness
 }
 
+/// The quality score `group_score` takes for a group: the mean of its files' `(is_lossless,
+/// quality_score)`. A group that mixes lossless and lossy files is worth only its lossy ones, so
+/// a few FLAC files cannot lift it over an all-lossless copy from a slower peer.
+pub fn group_quality(files: impl IntoIterator<Item = (bool, f64)>) -> f64 {
+    let (lossless, lossy): (Vec<_>, Vec<_>) = files.into_iter().partition(|(l, _)| *l);
+    let counted = if lossy.is_empty() { lossless } else { lossy };
+    if counted.is_empty() {
+        return 0.0;
+    }
+    counted.iter().map(|(_, score)| score).sum::<f64>() / counted.len() as f64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mixed_group_is_worth_its_lossy_files() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        assert!(close(group_quality([(true, 0.9), (true, 0.8)]), 0.85));
+        assert!(close(group_quality([(false, 0.7), (false, 0.5)]), 0.6));
+        let mixed = group_quality([(true, 1.0), (false, 0.7), (true, 1.0)]);
+        assert!(close(mixed, 0.7));
+        assert!(close(group_quality([]), 0.0));
+    }
 
     #[test]
     fn complete_groups_and_singletons_preserve_weighted_scale() {

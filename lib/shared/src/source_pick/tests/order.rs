@@ -82,3 +82,42 @@ fn another_source_with_more_of_the_missing_songs_comes_below_too() {
     finds(&mut pick, SearchFor::OtherSource, "better", 0.99);
     assert_eq!(cards(&pick), [ITEM, third, BETTER]);
 }
+
+#[test]
+fn a_folder_that_mixes_flac_and_mp3_comes_between_all_flac_and_all_mp3() {
+    let folder = |owner: &str, formats: [&str; 3], score| {
+        let files = ["1", "2", "3"].iter().zip(formats).map(|(id, format)| {
+            let mut item = song(owner, id);
+            item.quality = format.into();
+            item.facts.extension = Some(format.into());
+            item.facts.bitrate_kbps = (format == "mp3").then_some(320);
+            item
+        });
+        source(score, files.collect())
+    };
+    let found = vec![
+        folder("mp3", ["mp3"; 3], 0.99),
+        folder("mixed", ["flac", "mp3", "flac"], 0.98),
+        folder("mostly_mp3", ["flac", "mp3", "mp3"], 0.97),
+        folder("flac", ["flac"; 3], 0.6),
+    ];
+    let about = source_about(&found[1]);
+    assert_eq!(about, "Soulseek · FLAC + MP3");
+    let mut pick = Page::default();
+    pick.search_started(SearchFor::Page, [SOULSEEK]);
+    pick.search_found(SearchFor::Page, SOULSEEK, "s", found, true);
+    pick.set_sort(SourceSort::Lossless);
+    let cards = pick.view(0).cards;
+    let shown: Vec<(&str, &str)> = (cards.iter())
+        .map(|card| (card.owner.as_deref().unwrap(), &*card.quality))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("flac", "FLAC"),
+            ("mixed", "FLAC + MP3"),
+            ("mostly_mp3", "MP3 + FLAC"),
+            ("mp3", "MP3 320"),
+        ]
+    );
+}

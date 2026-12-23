@@ -632,6 +632,35 @@ async fn sources_the_server_found_need_no_search() {
 }
 
 #[tokio::test]
+async fn a_folder_that_mixes_flac_and_mp3_names_both_and_comes_after_all_flac() {
+    let found = |service: &str, extensions: [&str; 3]| {
+        let mut group = group(service);
+        for (at, extension) in extensions.iter().enumerate() {
+            group["items"][at]["facts"] = json!({ "extension": extension });
+        }
+        let group: DownloadableGroup = serde_json::from_value(group).unwrap();
+        FfiAcquireChoiceCandidate::from(group)
+    };
+    let known = ffi::known_from(Some(FfiPickFound {
+        search_id: "s".into(),
+        candidates: vec![
+            found("slskd", ["mp3", "flac", "flac"]),
+            found("archive", ["flac"; 3]),
+        ],
+    }));
+    let opened = open(known.sources, &[]).await;
+    (opened.page).change(|pick, record| pick.set_sort(record, FfiPickSort::Lossless.into()));
+    let cards = FfiPickView::from(opened.page.view()).cards;
+    let shown: Vec<(&str, &str)> = (cards.iter())
+        .map(|card| (&*card.service, &*card.quality))
+        .collect();
+    assert_eq!(
+        shown,
+        [("Internet Archive", "FLAC"), ("Soulseek", "FLAC + MP3")]
+    );
+}
+
+#[tokio::test]
 async fn a_source_without_its_files_is_searched_for_in_its_own_service() {
     let known = ffi::known_from(Some(FfiPickFound {
         search_id: "s".into(),

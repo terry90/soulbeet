@@ -1289,6 +1289,19 @@ async fn sources_that_are_shown_already_leave_a_running_search_alone() {
 }
 
 #[tokio::test]
+async fn a_folder_that_mixes_flac_and_mp3_names_both() {
+    let mut dom = page(false);
+    let mut mixed = group(SOULSEEK, "prism", 0.9);
+    mixed.items[1].facts.extension = Some("mp3".into());
+    with_pick(&mut dom, |pick| {
+        pick.open_found("s1", vec![mixed], album("Driftwood Codes"))
+    });
+    let texts = texts(&dom);
+    let names_both = |text: &String| text.contains("FLAC + MP3");
+    assert!(texts.iter().any(names_both), "{texts:?}");
+}
+
+#[tokio::test]
 async fn a_page_opened_for_given_sources_shows_them() {
     let mut dom = page(false);
     let given = |pick: PickHandle, search: &str, service: &str| {

@@ -496,7 +496,7 @@ pub(crate) async fn run_search(
             batch_id: run.batch_id.clone(),
             source: picked.source.clone(),
             score: picked.score,
-            quality: picked.quality.clone(),
+            quality: picked.format_label(),
             track_count: picked.items.len(),
         }),
     )
@@ -894,6 +894,53 @@ mod tests {
             .map(|row| (row.batch_id, row.backend))
             .collect();
         assert_eq!(watched, vec![(Some("b1".into()), Some("b".into()))]);
+    }
+
+    #[tokio::test]
+    async fn an_auto_download_names_each_format_of_a_mixed_source() {
+        let (ledger, _recorded) = Ledger::recording();
+        let ctx = test_ctx("auto-mixed");
+        let mut rx = crate::globals::get_or_create_user_channel(&ctx.id())
+            .await
+            .subscribe();
+        let dir = tempfile::tempdir().unwrap();
+        let file = |title: &str, ext: &str| {
+            let mut item = item_on("a", "peer_a", title, &format!("{title}.{ext}"));
+            item.facts.extension = Some(ext.into());
+            item
+        };
+        let items = vec![
+            file("Wake Up", "flac"),
+            file("Come Over", "mp3"),
+            file("Night Bus", "flac"),
+        ];
+        let a = StubBackend::new(vec![ScriptedOutcome::Enqueued]);
+        let run = AutoRun {
+            batch_id: "b1".into(),
+            job: "j1".into(),
+            search_id: "s1".into(),
+            import_mode: ImportMode::Singleton,
+            found: Some(vec![group("peer_a", items, 0.9)]),
+        };
+
+        run_search(
+            ledger,
+            ctx.clone(),
+            folder_at(&dir, &ctx),
+            DownloadQuery::new(vec![]),
+            usable(vec![("a".into(), a.clone() as Arc<dyn DownloadBackend>)]),
+            &StubBackends::default().with("a", a.clone()),
+            run,
+        )
+        .await;
+
+        let quality = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|e| match e {
+            DownloadEvent::AutoDownload(AutoDownloadEvent::PickedSource { quality, .. }) => {
+                Some(quality)
+            }
+            _ => None,
+        });
+        assert_eq!(quality.as_deref(), Some("flac + mp3"));
     }
 
     #[tokio::test]

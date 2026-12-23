@@ -47,7 +47,7 @@ pub(super) fn compare(a: &DownloadableGroup, b: &DownloadableGroup, sort: Source
             .then_with(|| queue(a).cmp(&queue(b)))
             .then_with(speed)
             .then_with(score),
-        SourceSort::Lossless => (is_lossless(b).cmp(&is_lossless(a)))
+        SourceSort::Lossless => (lossless_rank(a).cmp(&lossless_rank(b)))
             .then_with(|| lossy_only(a).cmp(&lossy_only(b)))
             .then_with(score),
     }
@@ -62,24 +62,23 @@ pub(super) fn is_lossy_only(group: &DownloadableGroup) -> bool {
     delivery(backend_id(group)) == Delivery::LossyOnly
 }
 
-fn is_lossless(group: &DownloadableGroup) -> bool {
-    let names_one = |text: &str| {
-        let first = text.split_whitespace().next().unwrap_or_default();
-        crate::metadata::is_lossless_format(first)
-            || ["dsf", "dff"]
-                .iter()
-                .any(|known| first.eq_ignore_ascii_case(known))
-            || text.to_lowercase().contains("lossless")
-    };
-    !is_lossy_only(group)
-        && (names_one(&group.quality)
-            || group.items.first().is_some_and(|item| {
-                item.facts.extension.as_deref().is_some_and(names_one) || names_one(&item.quality)
-            }))
+/// Every file lossless, then mixed with lossy ones, then all lossy or from a service that only has
+/// those.
+fn lossless_rank(group: &DownloadableGroup) -> u8 {
+    match group.all_lossless() {
+        _ if is_lossy_only(group) => 2,
+        Some(true) => 0,
+        None => 1,
+        Some(false) => 2,
+    }
 }
 
-/// The format most of the group's files have, as in "FLAC 16/44.1" or "MP3 320".
+/// The format most of the group's files have, as in "FLAC 16/44.1" or "MP3 320". Each format, as
+/// in "FLAC + MP3", when the group mixes lossless and lossy files.
 pub(super) fn quality(group: &DownloadableGroup) -> String {
+    if group.all_lossless().is_none() {
+        return named_quality(&group.format_label());
+    }
     let labels: Vec<String> = group.items.iter().map(song_quality).collect();
     let uses = |label: &String| labels.iter().filter(|other| *other == label).count();
     let most = labels.iter().rev().max_by_key(|label| uses(label));

@@ -8,11 +8,13 @@ use crate::matching::direct::{
     direct_text_score, direct_tokens, file_display_name, folder_display_name,
 };
 use crate::matching::path::{rank_match, release_folder, remote_folder, Ranked, WantedTrack};
-use crate::matching::score::{group_score, MIN_SCORE_THRESHOLD};
+use crate::matching::score::{group_quality, group_score, MIN_SCORE_THRESHOLD};
 use crate::matching::version::path_version_veto;
 use crate::slskd::models::SearchResponse;
 use itertools::Itertools;
-use shared::download::{format_score, DirectSearchScope, RejectedCandidateSummary};
+use shared::download::{
+    format_score, is_lossless_format, DirectSearchScope, RejectedCandidateSummary,
+};
 use shared::slskd::{declared_extension, AlbumResult, MatchResult, SearchResult, TrackResult};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -256,13 +258,12 @@ fn find_best_albums(
 
             let avg_score: f64 =
                 final_tracks.iter().map(|t| t.match_score).sum::<f64>() / final_tracks.len() as f64;
-            let avg_format_score = final_tracks
-                .iter()
-                .map(|t| t.base.quality_score())
-                .sum::<f64>()
-                / final_tracks.len() as f64;
+            let quality_score = group_quality(final_tracks.iter().map(|t| {
+                let lossless = is_lossless_format(&t.base.quality());
+                (lossless, t.base.quality_score())
+            }));
 
-            let album_quality_score = group_score(avg_score, completeness, avg_format_score);
+            let album_quality_score = group_score(avg_score, completeness, quality_score);
 
             // Every file of a release folder guesses the same album.
             let album_title = final_tracks[0].album.clone();
@@ -332,20 +333,20 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// Group score for catalog-free direct search results on a `0.0..=1.0+` scale.
-/// Combines text match relevance and dominant audio format quality with small
+/// Combines text match relevance and audio format quality with small
 /// bonuses for a free upload slot (+0.08), multi-track folders in `Folders`
 /// scope, and fast peer upload speed.
 fn direct_group_score(
     best_match_score: f64,
-    dominant_quality_score: f64,
+    format_quality_score: f64,
     has_free_upload_slot: bool,
     upload_speed: i32,
     queue_length: i64,
     track_count: usize,
     scope: DirectSearchScope,
 ) -> f64 {
-    let mut score = (best_match_score.clamp(0.0, 1.0) * 0.60)
-        + (dominant_quality_score.clamp(0.0, 1.0) * 0.30);
+    let mut score =
+        (best_match_score.clamp(0.0, 1.0) * 0.60) + (format_quality_score.clamp(0.0, 1.0) * 0.30);
     if has_free_upload_slot {
         score += 0.08;
     }
@@ -537,18 +538,18 @@ pub fn process_direct_search_responses(
             .map(|(val, _)| val)
             .unwrap_or_default();
 
-        let (dom_score_sum, dom_count) = final_tracks
-            .iter()
-            .filter(|t| t.base.quality() == dominant_quality)
-            .fold((0.0_f64, 0usize), |(sum, count), t| {
-                let bitrate = t.base.bitrate.and_then(|br| u32::try_from(br).ok());
-                (sum + format_score(&t.base.quality(), bitrate), count + 1)
-            });
-        let dominant_quality_score = if dom_count > 0 {
-            dom_score_sum / dom_count as f64
-        } else {
-            format_score(&dominant_quality, None)
-        };
+        // One format counts, or a folder's lossy files when it mixes them with lossless ones.
+        let is_lossless = |t: &TrackResult| is_lossless_format(&t.base.quality());
+        let mixed = final_tracks.iter().any(is_lossless) && !final_tracks.iter().all(is_lossless);
+        let format_quality_score = group_quality(
+            final_tracks
+                .iter()
+                .filter(|t| mixed || t.base.quality() == dominant_quality)
+                .map(|t| {
+                    let bitrate = t.base.bitrate.and_then(|br| u32::try_from(br).ok());
+                    (is_lossless(t), format_score(&t.base.quality(), bitrate))
+                }),
+        );
 
         let best_match_score = final_tracks
             .iter()
@@ -564,7 +565,7 @@ pub fn process_direct_search_responses(
 
         let score = direct_group_score(
             best_match_score,
-            dominant_quality_score,
+            format_quality_score,
             first_track.has_free_upload_slot,
             first_track.upload_speed,
             first_track.queue_length,
@@ -782,6 +783,75 @@ mod tests {
             assert_eq!(album_files(album), both_discs, "{title}");
             assert_eq!(album.album_title, "Above & Beyond - Bigger Than All of Us");
         }
+    }
+
+    /// Three tracks shared by `username`, one extension per track.
+    fn album_share(
+        username: &str,
+        extensions: [&str; 3],
+        has_free_upload_slot: bool,
+        upload_speed: i32,
+    ) -> SearchResponse {
+        let titles = ["Grinding", "Humid", "Clap Back"];
+        SearchResponse {
+            username: username.into(),
+            files: titles
+                .iter()
+                .zip(extensions)
+                .map(|(title, ext)| SearchResponseFile {
+                    filename: format!(r"{username}\Moody Good - SPEEEDBUMP 01\{title}.{ext}"),
+                    size: 1,
+                    bit_rate: (ext == "mp3").then_some(320),
+                    bit_depth: None,
+                    length: Some(240),
+                    sample_rate: None,
+                    extension: None,
+                    is_variable_bit_rate: None,
+                })
+                .collect(),
+            has_free_upload_slot,
+            upload_speed,
+            queue_length: 0,
+            locked_file_count: 0,
+        }
+    }
+
+    #[test]
+    fn a_folder_mixing_flac_and_mp3_ranks_below_a_slower_all_flac_folder() {
+        let responses = [
+            album_share("mixed", ["flac", "mp3", "flac"], true, 720 * 1024),
+            album_share("flac", ["flac"; 3], false, 50 * 1024),
+        ];
+        let score = |albums: &[AlbumResult], username: &str| {
+            albums
+                .iter()
+                .find(|a| a.username == username)
+                .unwrap_or_else(|| panic!("no album from {username}"))
+                .score
+        };
+
+        let expected = wanted(&[("Grinding", 240), ("Humid", 240), ("Clap Back", 240)]);
+        let albums = process_search_responses(
+            &responses,
+            "Moody Good",
+            Some("SPEEEDBUMP 01"),
+            &expected,
+            false,
+            false,
+        )
+        .albums;
+        assert!(score(&albums, "flac") > score(&albums, "mixed"));
+
+        let direct = process_direct_search_responses(
+            &[
+                album_share("mixed", ["flac", "mp3", "flac"], true, 720 * 1024),
+                album_share("flac", ["flac"; 3], true, 720 * 1024),
+            ],
+            "Moody Good SPEEEDBUMP 01",
+            DirectSearchScope::Folders,
+        )
+        .albums;
+        assert!(score(&direct, "flac") > score(&direct, "mixed"));
     }
 
     #[test]
