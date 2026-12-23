@@ -9,12 +9,12 @@ use shared::metadata::{ArtistCatalog, CatalogAlbum, CatalogArtist, CatalogProvid
 use shared::search_norm::fold_search_text;
 use soulbeet_i18n::{use_i18n, Translator};
 
-use super::download_options::focus;
 use super::{
-    catalog_spoken, use_focus_after_notice, use_folder_answer, use_said_once, CatalogDetailHead,
-    CatalogKind, CatalogLegend, CatalogNotice, CatalogPageNotice, CatalogRow, CatalogSearcher,
-    CatalogSlot, CatalogSubheading, FolderCheck, PageMiss, SearchBack, SearchHeading,
-    SearchMusicBrainz, SpokenEnd, CATALOG_HEADING_ID,
+    catalog_spoken, gap_words, use_focus_after_press, use_folder_answer, use_said_once,
+    CatalogDetailHead, CatalogKind, CatalogLegend, CatalogNotice, CatalogPageNotice, CatalogRow,
+    CatalogSearcher, CatalogSlot, CatalogSubheading, FolderCheck, MissedLine, PageMiss, SearchBack,
+    SearchHeading, SearchMusicBrainz, SpokenEnd, CATALOG_HEADING_ID, CATALOG_PAGE_TITLE_ID,
+    NOTICE_TITLE_ID,
 };
 use crate::{
     AcquireStageBadge, IconActivity, IconCloudPlay, IconDisc3, IconDownload, IconMusic,
@@ -533,6 +533,9 @@ pub fn CatalogResults(
     search: CatalogSearcher<CatalogAnswer>,
     /// The library stands above it and has not answered yet.
     waiting: bool,
+    /// The library could not be searched, which is said together with the end of the search.
+    #[props(default)]
+    library_missed: bool,
     /// Without what the library has already.
     songs: Vec<CatalogTrack>,
     albums: Vec<CatalogAlbum>,
@@ -547,45 +550,71 @@ pub fn CatalogResults(
     let tab = filter.catalog_section();
     let answer = state.answer().filter(|_| !waiting);
     let rows = answer.map(|answer| answer.rows(songs.len(), albums.len()));
-    let end = state.end(rows.as_ref(), tab).filter(|_| !waiting);
+    let card = state.end(rows.as_ref(), tab).filter(|_| !waiting);
+    // One line under all kinds together. A tab of its own has the card.
+    let gap = state.gap(rows.as_ref()).filter(|_| tab.is_none());
     let searching = waiting || state.is_running();
     let query = state.ask().map(|ask| ask.query.clone()).unwrap_or_default();
     let has_rows = rows.as_ref().is_some_and(|rows| rows.of(tab) > 0);
     let provider = answer.map(|answer| answer.found.provider);
+    let offers_musicbrainz = has_rows
+        && card.is_none()
+        && (!searching || gap.is_some())
+        && provider != Some(CatalogProvider::Musicbrainz);
     let note = if searching {
         Some(t.search_searching().to_string())
     } else {
         provider.map(|provider| provider.display_name().to_string())
     };
-    let spoken = catalog_spoken(searching, end, rows.as_ref(), tab, &query, t);
+    let end = card.map(|card| card.end);
+    let spoken = catalog_spoken(
+        searching,
+        library_missed,
+        end,
+        rows.as_ref(),
+        tab,
+        &query,
+        t,
+    );
     let spoken = use_said_once((state.round(), tab), spoken);
-    use_focus_after_notice(end.is_some());
+    let buttons = (end.map(|end| end.why), gap, offers_musicbrainz);
+    let title = if card.is_some() {
+        NOTICE_TITLE_ID
+    } else {
+        CATALOG_HEADING_ID
+    };
+    let pressed = use_focus_after_press(query.clone(), buttons, title);
 
     let words = query.clone();
     let ask = move |provider| search.search(&words, provider, 0);
     let (ask_musicbrainz, ask_default) = (ask.clone(), ask);
 
     rsx! {
-        section {
+        section { onclick: move |_| pressed.call(()),
             SpokenEnd { words: spoken }
-            if has_rows || (searching && end.is_none()) {
+            if has_rows || (searching && card.is_none()) {
                 SearchHeading { title: t.search_catalog_heading(), id: CATALOG_HEADING_ID, note }
             }
             if let Some(answer) = answer.filter(|_| has_rows) {
                 CatalogMatches { filter, artists: answer.found.artists.clone(), songs, albums }
-                if !searching && end.is_none() && provider != Some(CatalogProvider::Musicbrainz) {
+                if let Some(gap) = gap {
+                    MissedLine {
+                        id: "catalog-missed",
+                        words: gap_words(gap, t),
+                        working: searching,
+                        on_try_again: move |()| search.try_again(),
+                    }
+                }
+                if offers_musicbrainz {
                     SearchMusicBrainz {
-                        on_search: move |()| {
-                            ask_musicbrainz(Some(CatalogProvider::Musicbrainz));
-                            focus::on_id_if_lost(CATALOG_HEADING_ID);
-                        },
+                        on_search: move |()| ask_musicbrainz(Some(CatalogProvider::Musicbrainz)),
                     }
                 }
             }
-            if let Some(end) = end {
+            if let Some(card) = card {
                 div { class: if has_rows { "mt-[24px] sm:mt-[32px]" },
                     CatalogNotice {
-                        end,
+                        card,
                         tab,
                         query,
                         on_try_again: move |()| search.try_again(),
@@ -700,7 +729,10 @@ pub fn CatalogArtistPage(
                     class: "w-[64px] h-[64px] sm:w-[96px] sm:h-[96px] text-[18px]",
                 }
                 div { class: "flex-1 min-w-0",
-                    h2 { class: "text-[18px] leading-[24px] sm:text-[20px] sm:leading-[28px] font-semibold text-beet-text-primary [overflow-wrap:anywhere]",
+                    h2 {
+                        id: CATALOG_PAGE_TITLE_ID,
+                        tabindex: "-1",
+                        class: "outline-none text-[18px] leading-[24px] sm:text-[20px] sm:leading-[28px] font-semibold text-beet-text-primary [overflow-wrap:anywhere]",
                         "{name}"
                     }
                     p { class: "min-h-[18px] text-[13px] leading-[18px] text-beet-text-secondary",

@@ -18,6 +18,9 @@ use crate::Route;
 /// Artists and albums keep their tiles and start and end with the rows below them.
 const TILES: &str = "grid gap-[12px] sm:gap-[16px]";
 
+/// The heading of what was found, which can take the focus.
+pub(super) const LIBRARY_HEADING_ID: &str = "library-heading";
+
 /// A song of the library. Playing it plays the list it stands in from there.
 #[component]
 pub(super) fn LibrarySong(songs: Rc<[PlayerTrack]>, at: usize) -> Element {
@@ -214,6 +217,7 @@ pub(super) fn LibraryResults(
         section {
             SearchHeading {
                 title: t.search_in_your_library(),
+                id: LIBRARY_HEADING_ID,
                 note: offline_only.then(|| t.modal_offline_only().to_string()),
             }
             if kinds == 0 {

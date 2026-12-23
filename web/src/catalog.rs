@@ -48,6 +48,13 @@ mod tests {
         assert_eq!(of(refused(504, None)), (CatalogTrouble::TimedOut, false));
         let gone = refused(500, Some(FailureCode::MetadataNotFound));
         assert_eq!(of(gone).0, CatalogTrouble::NotThere);
+        let ended = ServerFnError::Request(RequestError::Status("ended".into(), 401));
+        assert_eq!(of(ended).0, CatalogTrouble::SignedOut);
+        assert_eq!(
+            of(refused(403, None)).0,
+            CatalogTrouble::Failed,
+            "a proxy in front of it"
+        );
         let away = ServerFnError::Request(RequestError::Connect("no route".into()));
         assert_eq!(of(away), (CatalogTrouble::Failed, false));
     }

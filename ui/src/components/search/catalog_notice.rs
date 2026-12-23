@@ -2,7 +2,8 @@
 
 use dioxus::prelude::*;
 use shared::catalog_search::{
-    CatalogEnd, CatalogOutcome, CatalogRows, CatalogSection, CatalogTrouble, CatalogWhy,
+    short_words, CatalogCard, CatalogEnd, CatalogGap, CatalogOutcome, CatalogRows, CatalogSection,
+    CatalogTrouble, CatalogWhy,
 };
 use soulbeet_i18n::{use_i18n, Translator};
 
@@ -48,11 +49,14 @@ impl NoticeLink {
     }
 }
 
+/// The title of the card, which can take the focus.
+pub const NOTICE_TITLE_ID: &str = "notice-title";
+
 /// Stays as it is while one of its buttons works.
 #[component]
 pub fn NoticeCard(
     title: &'static str,
-    #[props(into)] detail: String,
+    #[props(default, into)] detail: Option<String>,
     /// Something could not be reached.
     #[props(default)]
     away: bool,
@@ -82,11 +86,14 @@ pub fn NoticeCard(
                     }
                 }
                 div { class: "col-start-2 row-start-1 min-w-0 [overflow-wrap:anywhere]",
-                    h2 { class: "text-[16px] leading-[24px] font-semibold text-beet-text-primary",
+                    h2 {
+                        id: NOTICE_TITLE_ID,
+                        tabindex: "-1",
+                        class: "outline-none text-[16px] leading-[24px] font-semibold text-beet-text-primary",
                         "{title}"
                     }
-                    p { class: "text-[13px] leading-[20px] text-beet-text-secondary line-clamp-3",
-                        "{detail}"
+                    if let Some(detail) = detail {
+                        p { class: "text-[13px] leading-[20px] text-beet-text-secondary", "{detail}" }
                     }
                     if let Some(held) = held {
                         p { class: "text-[13px] leading-[20px] text-beet-text-secondary", "{held}" }
@@ -156,33 +163,91 @@ pub fn NoticeCard(
     }
 }
 
-/// Title and sentence of the card, and what a screen reader hears.
+/// Below the rows, or in the place of some, when a part of the page could not be asked for.
+#[component]
+pub fn MissedLine(
+    id: &'static str,
+    /// What is missing.
+    words: &'static str,
+    /// It is asked for again, and this stays until the answer is there.
+    working: bool,
+    on_try_again: Callback,
+) -> Element {
+    let t = use_i18n();
+    rsx! {
+        div { class: "flex flex-wrap items-center gap-x-[12px] text-[14px] leading-[20px]",
+            p { id, class: "font-medium text-beet-text-secondary", "{words}" }
+            button {
+                r#type: "button",
+                class: "relative inline-flex items-center min-h-[44px] rounded-[4px] font-semibold text-beet-leaf-text hover:underline cursor-pointer {FOCUS_RING}",
+                aria_describedby: id,
+                aria_busy: working,
+                aria_disabled: working,
+                onclick: move |_| {
+                    if !working {
+                        on_try_again.call(());
+                    }
+                },
+                "{t.downloads_try_again()}"
+                if working {
+                    span { class: "absolute left-full ml-[4px]", IconLoader { size: 16 } }
+                }
+            }
+        }
+    }
+}
+
+pub fn gap_words(gap: CatalogGap, t: Translator) -> &'static str {
+    match gap {
+        CatalogGap::Tracks => t.search_gap_tracks(),
+        CatalogGap::Albums => t.search_gap_albums(),
+        CatalogGap::Artists => t.search_gap_artists(),
+        CatalogGap::TracksAlbums => t.search_gap_tracks_albums(),
+        CatalogGap::TracksArtists => t.search_gap_tracks_artists(),
+        CatalogGap::AlbumsArtists => t.search_gap_albums_artists(),
+    }
+}
+
+/// The title of a card, and the sentence under it.
+type Words = (&'static str, Option<String>);
+
+fn says((title, detail): Words) -> String {
+    match detail {
+        Some(detail) => format!("{title}. {detail}"),
+        None => title.to_string(),
+    }
+}
+
+fn missed_words(trouble: CatalogTrouble, words: &str, t: Translator) -> Words {
+    let retry = || Some(t.search_catalog_retry_or_other(words));
+    match trouble {
+        CatalogTrouble::TimedOut => (t.search_catalog_too_long(), retry()),
+        CatalogTrouble::Failed | CatalogTrouble::Offline => (t.search_catalog_failed(), retry()),
+        CatalogTrouble::SignedOut => (t.errors_session_expired(), None),
+        CatalogTrouble::NotConnected => (
+            t.player_failed_no_server(),
+            Some(t.search_catalog_connect().to_string()),
+        ),
+        CatalogTrouble::NotThere => (
+            t.search_catalog_not_there(),
+            Some(t.search_catalog_not_there_detail(words)),
+        ),
+    }
+}
+
+/// What the card says and a screen reader hears.
 pub fn catalog_words(
-    why: CatalogWhy,
+    end: CatalogEnd,
     tab: Option<CatalogSection>,
     query: &str,
     t: Translator,
-) -> (&'static str, String) {
-    match why {
-        CatalogWhy::Missed(CatalogTrouble::TimedOut) => (
-            t.search_catalog_too_long(),
-            t.search_catalog_retry_or_other(query),
-        ),
-        CatalogWhy::Missed(CatalogTrouble::Failed | CatalogTrouble::Offline) => (
-            t.search_catalog_failed(),
-            t.search_catalog_retry_or_other(query),
-        ),
-        CatalogWhy::Missed(CatalogTrouble::NotConnected) => (
-            t.player_failed_no_server(),
-            t.search_catalog_connect().to_string(),
-        ),
-        CatalogWhy::Missed(CatalogTrouble::NotThere) => (
-            t.search_catalog_not_there(),
-            t.search_catalog_not_there_detail(query),
-        ),
+) -> Words {
+    let words = &short_words(query);
+    match end.why {
+        CatalogWhy::Missed(trouble) => missed_words(trouble, words, t),
         CatalogWhy::Empty(CatalogOutcome::AllOwned) => (
             t.search_catalog_owned(),
-            t.search_catalog_owned_detail(query),
+            (!end.offers_all).then(|| t.search_catalog_owned_detail(words)),
         ),
         CatalogWhy::Empty(CatalogOutcome::OtherTab) => {
             let title = match tab {
@@ -191,16 +256,19 @@ pub fn catalog_words(
                 Some(CatalogSection::Artists) => t.search_catalog_none_artists(),
                 None => t.search_catalog_none(),
             };
-            (title, t.search_catalog_other_tab(query))
+            (title, Some(t.search_catalog_other_tab(words)))
         }
-        CatalogWhy::Empty(_) => (t.search_catalog_none(), t.search_catalog_none_detail(query)),
+        CatalogWhy::Empty(_) => (
+            t.search_catalog_none(),
+            Some(t.search_catalog_none_detail(words)),
+        ),
     }
 }
 
 /// Stands where the catalog's rows would, below what the library has.
 #[component]
 pub fn CatalogNotice(
-    end: CatalogEnd,
+    card: CatalogCard,
     tab: Option<CatalogSection>,
     query: String,
     on_try_again: Callback,
@@ -213,31 +281,38 @@ pub fn CatalogNotice(
     on_show_all: Callback,
 ) -> Element {
     let t = use_i18n();
-    let (title, detail) = catalog_words(end.why, tab, &query, t);
+    let CatalogCard {
+        end,
+        asking,
+        asking_musicbrainz,
+    } = card;
+    let (title, detail) = catalog_words(end, tab, &query, t);
     let choose = NoticeLink::new(t.search_choose_a_source(), on_choose_source);
+    let show_all = NoticeLink::new(t.search_catalog_show_all(), on_show_all);
     let (button, links) = match end.why {
-        CatalogWhy::Missed(CatalogTrouble::NotConnected) => {
+        CatalogWhy::Missed(CatalogTrouble::NotConnected | CatalogTrouble::SignedOut) => {
             (Some(NoticeButton::OpenSettings(on_settings)), vec![])
         }
         CatalogWhy::Missed(_) => {
             let again = NoticeButton::TryAgain {
-                working: end.asking && !end.asking_musicbrainz,
+                working: asking && !asking_musicbrainz,
                 onclick: on_try_again,
             };
-            let working = end.asking_musicbrainz;
-            let musicbrainz = NoticeLink::asking(t.search_musicbrainz(), on_musicbrainz, working);
+            let word = t.search_musicbrainz();
+            let musicbrainz = NoticeLink::asking(word, on_musicbrainz, asking_musicbrainz);
             let links = (end.offers_musicbrainz.then_some(musicbrainz)).into_iter();
             (Some(again), links.chain([choose]).collect())
         }
-        CatalogWhy::Empty(CatalogOutcome::OtherTab) => {
-            let show_all = NoticeLink::new(t.search_catalog_show_all(), on_show_all);
-            (None, vec![show_all])
-        }
+        CatalogWhy::Empty(CatalogOutcome::OtherTab) => (None, vec![show_all]),
         CatalogWhy::Empty(_) => {
             let word = t.search_desktop_return_default();
             let back = NoticeLink::asking(word, on_default, false);
-            let links = (end.was_musicbrainz.then_some(back)).into_iter();
-            (None, links.chain([choose]).collect())
+            let links = [
+                end.offers_all.then_some(show_all),
+                end.was_musicbrainz.then_some(back),
+                Some(choose),
+            ];
+            (None, links.into_iter().flatten().collect())
         }
     };
     let away = matches!(end.why, CatalogWhy::Missed(_));
@@ -246,16 +321,14 @@ pub fn CatalogNotice(
     }
 }
 
-/// The same words for an album or artist of the catalog that did not open.
-pub fn catalog_page_words(
-    trouble: CatalogTrouble,
-    name: &str,
-    t: Translator,
-) -> (&'static str, String) {
-    let (title, detail) = catalog_words(CatalogWhy::Missed(trouble), None, name, t);
+/// The same for an album or artist of the catalog that did not open. Its page has its whole name.
+fn catalog_page_words(trouble: CatalogTrouble, name: &str, t: Translator) -> Words {
+    let (title, detail) = missed_words(trouble, name, t);
     match trouble {
-        CatalogTrouble::NotThere | CatalogTrouble::NotConnected => (title, detail),
-        _ => (title, t.search_catalog_retry(name)),
+        CatalogTrouble::TimedOut | CatalogTrouble::Failed | CatalogTrouble::Offline => {
+            (title, Some(t.search_catalog_retry(name)))
+        }
+        _ => (title, detail),
     }
 }
 
@@ -285,18 +358,30 @@ pub fn CatalogPageNotice(
 ) -> Element {
     let t = use_i18n();
     let words = miss.map(|miss| catalog_page_words(miss.trouble, &name, t));
+    let trouble = miss.map(|miss| miss.trouble);
+    let title = match trouble {
+        Some(_) => NOTICE_TITLE_ID,
+        None => CATALOG_PAGE_TITLE_ID,
+    };
+    let pressed = use_focus_after_press(name, trouble, title);
+    let try_again = use_callback(move |()| {
+        pressed.call(());
+        on_try_again.call(());
+    });
     let button = miss.and_then(|miss| match miss.trouble {
         CatalogTrouble::NotThere => None,
-        CatalogTrouble::NotConnected => Some(NoticeButton::OpenSettings(on_settings)),
+        CatalogTrouble::NotConnected | CatalogTrouble::SignedOut => {
+            Some(NoticeButton::OpenSettings(on_settings))
+        }
         _ => Some(NoticeButton::TryAgain {
             working: miss.asking,
-            onclick: on_try_again,
+            onclick: try_again,
         }),
     });
     let away = miss.is_some_and(|miss| miss.trouble != CatalogTrouble::NotThere);
-    let spoken = words
-        .clone()
-        .filter(|_| miss.is_some_and(|miss| !miss.asking));
+    let spoken = (words.clone())
+        .filter(|_| miss.is_some_and(|miss| !miss.asking))
+        .map(says);
     rsx! {
         SpokenEnd { words: spoken }
         if let Some((title, detail)) = words {
@@ -308,23 +393,32 @@ pub fn CatalogPageNotice(
 /// How a search ended, for `SpokenEnd`. None while the listener still waits for it.
 pub fn catalog_spoken(
     is_waiting: bool,
+    library_missed: bool,
     end: Option<CatalogEnd>,
     rows: Option<&CatalogRows>,
     tab: Option<CatalogSection>,
     query: &str,
     t: Translator,
-) -> Option<(&'static str, String)> {
+) -> Option<String> {
     if is_waiting {
         return None;
     }
-    if let Some(end) = end {
-        return Some(catalog_words(end.why, tab, query, t));
+    let mut said = match (end, rows) {
+        (Some(end), _) => says(catalog_words(end, tab, query, t)),
+        (None, Some(rows)) => {
+            let matches = t.search_catalog_matches(rows.of(tab) as u64);
+            let mut said = format!("{}. {matches}", t.search_catalog_heading());
+            if let Some(gap) = rows.gap().filter(|_| tab.is_none()) {
+                said = format!("{said}. {}", gap_words(gap, t));
+            }
+            said
+        }
+        (None, None) => return None,
+    };
+    if library_missed {
+        said = format!("{} {said}", t.search_library_failed());
     }
-    let found = rows?.of(tab);
-    Some((
-        t.search_catalog_heading(),
-        t.search_catalog_matches(found as u64),
-    ))
+    Some(said)
 }
 
 /// The first words about an answer stay until another question or another tab. A song that comes
@@ -346,25 +440,37 @@ pub fn use_said_once<Q: PartialEq + 'static, W: Clone + 'static>(
 /// Says once what `words` are. Always on the page, since a reader hears only what changes in it, and
 /// empty while something is asked, so that the same words are heard again.
 #[component]
-pub fn SpokenEnd(words: Option<(&'static str, String)>) -> Element {
-    let says = words.map(|(title, detail)| format!("{title}. {detail}"));
+pub fn SpokenEnd(words: Option<String>) -> Element {
     rsx! {
-        div { role: "status", class: "sr-only", {says} }
+        div { role: "status", class: "sr-only", {words} }
     }
 }
 
 /// The heading above the rows of the catalog, which can take the focus.
 pub const CATALOG_HEADING_ID: &str = "catalog-heading";
+/// The name on the page of an album or artist, which can take it too.
+pub const CATALOG_PAGE_TITLE_ID: &str = "catalog-page-title";
 
-/// The focus goes away with the card it was in. It goes on above the rows, or in the search field.
-pub fn use_focus_after_notice(is_shown: bool) {
-    let mut was_shown = use_hook(|| CopyValue::new(false));
-    use_effect(use_reactive!(|is_shown| {
-        let before = was_shown.replace(is_shown);
-        if before && !is_shown {
-            focus::on_id_if_lost(CATALOG_HEADING_ID);
+/// The focus goes away with the button that was pressed. It goes on at `title`, which is what stands
+/// there now. Only for the same question `of` the press, so never while the listener types.
+/// `buttons` is another one when the buttons are. Gives what a press has to call.
+pub fn use_focus_after_press<Q, B>(of: Q, buttons: B, title: &'static str) -> Callback
+where
+    Q: PartialEq + Clone + 'static,
+    B: PartialEq + Clone + 'static,
+{
+    let mut pressed = use_hook(|| CopyValue::new(None::<Q>));
+    let now = of.clone();
+    let press = use_callback(move |()| pressed.set(Some(now.clone())));
+    use_effect(use_reactive!(|(of, buttons, title)| {
+        let _ = buttons;
+        if pressed.peek().as_ref() == Some(&of) {
+            focus::on_id_if_lost(&[title]);
+        } else {
+            pressed.set(None);
         }
     }));
+    press
 }
 
 #[cfg(test)]
@@ -381,13 +487,13 @@ mod tests {
     }
 
     #[component]
-    fn Page(end: CatalogEnd, tab: Option<CatalogSection>) -> Element {
+    fn Page(card: CatalogCard, tab: Option<CatalogSection>) -> Element {
         let note = |name: &'static str| {
             use_callback(move |()| PRESSED.with(|pressed| pressed.borrow_mut().push(name)))
         };
         rsx! {
             CatalogNotice {
-                end,
+                card,
                 tab,
                 query: "driftwood",
                 on_try_again: note("again"),
@@ -400,9 +506,17 @@ mod tests {
         }
     }
 
-    fn page(end: CatalogEnd, tab: Option<CatalogSection>) -> VirtualDom {
+    fn page(card: CatalogCard, tab: Option<CatalogSection>) -> VirtualDom {
         PRESSED.with(|pressed| pressed.borrow_mut().clear());
-        VirtualDom::new_with_props(Page, PageProps { end, tab })
+        VirtualDom::new_with_props(Page, PageProps { card, tab })
+    }
+
+    fn still(end: CatalogEnd) -> CatalogCard {
+        CatalogCard {
+            end,
+            asking: false,
+            asking_musicbrainz: false,
+        }
     }
 
     fn missed(trouble: CatalogTrouble) -> CatalogEnd {
@@ -410,8 +524,7 @@ mod tests {
             why: CatalogWhy::Missed(trouble),
             offers_musicbrainz: true,
             was_musicbrainz: false,
-            asking: false,
-            asking_musicbrainz: false,
+            offers_all: false,
         }
     }
 
@@ -425,7 +538,11 @@ mod tests {
 
     /// Everything written on the card, in its order.
     fn texts(end: CatalogEnd, tab: Option<CatalogSection>) -> Vec<String> {
-        let mut dom = page(end, tab);
+        texts_of(still(end), tab)
+    }
+
+    fn texts_of(card: CatalogCard, tab: Option<CatalogSection>) -> Vec<String> {
+        let mut dom = page(card, tab);
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         let pieces = html.split('<').filter_map(|part| part.split_once('>'));
@@ -434,8 +551,8 @@ mod tests {
     }
 
     /// Presses every button. The tests get them in the order they were made, which is no order.
-    fn pressed(end: CatalogEnd) -> Vec<&'static str> {
-        let mut dom = page(end, None);
+    fn pressed(card: CatalogCard) -> Vec<&'static str> {
+        let mut dom = page(card, None);
         for button in listeners(&mut dom, "click") {
             click(&mut dom, button);
         }
@@ -466,6 +583,8 @@ mod tests {
                 "Open Settings",
             ]
         );
+        let signed_out = ["Session expired. Please log in again.", "Open Settings"];
+        assert_eq!(texts(missed(CatalogTrouble::SignedOut), None), signed_out);
     }
 
     #[test]
@@ -477,8 +596,20 @@ mod tests {
             "Choose a source",
         ];
         assert_eq!(texts(empty(Nothing), None), nothing);
-        let owned = texts(empty(AllOwned), None);
-        assert_eq!(owned[0], "Already in your library");
+        let owned = [
+            "Already in your library",
+            "The catalog has nothing else for “driftwood”.",
+            "Choose a source",
+        ];
+        assert_eq!(texts(empty(AllOwned), None), owned);
+        let more_elsewhere = CatalogEnd {
+            offers_all: true,
+            ..empty(AllOwned)
+        };
+        assert_eq!(
+            texts(more_elsewhere, Some(CatalogSection::Tracks)),
+            ["Already in your library", "Show all", "Choose a source"]
+        );
         let albums = Some(CatalogSection::Albums);
         assert_eq!(
             texts(empty(OtherTab), albums),
@@ -504,11 +635,13 @@ mod tests {
 
     #[test]
     fn each_button_does_its_one_thing() {
+        let pressed = |end| pressed(still(end));
         assert_eq!(
             pressed(missed(CatalogTrouble::Failed)),
             ["again", "choose", "musicbrainz"]
         );
         assert_eq!(pressed(missed(CatalogTrouble::NotConnected)), ["settings"]);
+        assert_eq!(pressed(missed(CatalogTrouble::SignedOut)), ["settings"]);
         assert_eq!(pressed(empty(CatalogOutcome::Nothing)), ["choose"]);
         let deeper = CatalogEnd {
             was_musicbrainz: true,
@@ -520,19 +653,19 @@ mod tests {
 
     #[test]
     fn a_second_press_while_it_is_asked_does_nothing() {
-        let end = CatalogEnd {
+        let card = CatalogCard {
             asking: true,
-            ..missed(CatalogTrouble::Failed)
+            ..still(missed(CatalogTrouble::Failed))
         };
-        assert_eq!(pressed(end), ["choose"], "it asks nobody");
-        let mut dom = page(end, None);
+        assert_eq!(pressed(card), ["choose"], "it asks nobody");
+        let mut dom = page(card, None);
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         let again = opening_tag(&html, "aria-busy=true");
         assert!(again.contains("aria-disabled=true"), "{again}");
         assert!(!again.contains(" disabled="), "it keeps the focus: {again}");
         assert_eq!(
-            texts(end, None),
+            texts_of(card, None),
             texts(missed(CatalogTrouble::Failed), None),
             "not a word changes"
         );
@@ -540,12 +673,12 @@ mod tests {
 
     #[test]
     fn the_link_that_works_is_the_one_that_was_pressed() {
-        let end = CatalogEnd {
+        let card = CatalogCard {
             asking: true,
             asking_musicbrainz: true,
-            ..missed(CatalogTrouble::TimedOut)
+            ..still(missed(CatalogTrouble::TimedOut))
         };
-        let mut dom = page(end, None);
+        let mut dom = page(card, None);
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         let (before, after) = html.split_once("aria-busy=true").unwrap();
@@ -563,8 +696,8 @@ mod tests {
         };
         let round = search.begin(words.clone());
         search.settle(round, Err(CatalogMiss::new(CatalogTrouble::Failed)));
-        let end = search.end(None, None).unwrap();
-        assert_eq!(texts(end, None)[2], "Try again");
+        let card = search.end(None, None).unwrap();
+        assert_eq!(texts_of(card, None)[2], "Try again");
         assert_eq!(search.again().unwrap().1, words);
         assert!(search.again().is_none(), "one question for one press");
     }
@@ -662,8 +795,7 @@ mod tests {
             ..Default::default()
         };
         let says = |is_waiting, end, rows, tab| {
-            let words = catalog_spoken(is_waiting, end, rows, tab, "driftwood", t);
-            words.map(|(title, detail)| format!("{title}. {detail}"))
+            catalog_spoken(is_waiting, false, end, rows, tab, "driftwood", t)
         };
         let failed = Some(missed(CatalogTrouble::Failed));
         assert_eq!(says(true, failed, Some(&rows), None), None);
@@ -682,6 +814,65 @@ mod tests {
             .unwrap()
             .ends_with(&t.search_catalog_matches(1)));
         assert_eq!(says(false, None, None, None), None, "nothing was asked");
+        let partly = CatalogRows {
+            unanswered: vec![CatalogSection::Artists],
+            ..rows.clone()
+        };
+        let heard = says(false, None, Some(&partly), None).unwrap();
+        assert_eq!(heard, "Catalog. 3 matches. Artists couldn’t be loaded.");
+        let heard = says(false, None, Some(&partly), albums).unwrap();
+        assert!(heard.ends_with(&t.search_catalog_matches(1)), "{heard}");
+    }
+
+    #[test]
+    fn a_line_says_what_is_missing_and_asks_once() {
+        #[component]
+        fn Line(working: bool) -> Element {
+            let on_try_again =
+                use_callback(|()| PRESSED.with(|pressed| pressed.borrow_mut().push("again")));
+            let t = use_i18n();
+            rsx! {
+                MissedLine {
+                    id: "missed-line",
+                    words: gap_words(CatalogGap::Albums, t),
+                    working,
+                    on_try_again,
+                }
+            }
+        }
+        for (working, expected) in [(false, 1), (true, 0)] {
+            PRESSED.with(|pressed| pressed.borrow_mut().clear());
+            let mut dom = VirtualDom::new_with_props(Line, LineProps { working });
+            for button in listeners(&mut dom, "click") {
+                click(&mut dom, button);
+            }
+            let html = dioxus_ssr::render(&dom);
+            assert!(html.contains("Albums couldn’t be loaded."), "{html}");
+            let button = opening_tag(&html, &format!("aria-busy={working}"));
+            assert!(
+                button.contains("aria-describedby=\"missed-line\""),
+                "{button}"
+            );
+            assert_eq!(PRESSED.with(|pressed| pressed.borrow().len()), expected);
+        }
+    }
+
+    #[test]
+    fn long_words_stand_shortened_in_a_sentence_and_never_cut_it() {
+        let t = Translator(soulbeet_i18n::Locale::ALL[0]);
+        let typed = "driftwood ".repeat(20);
+        for end in [
+            missed(CatalogTrouble::Failed),
+            empty(CatalogOutcome::Nothing),
+            empty(CatalogOutcome::AllOwned),
+        ] {
+            let (_, detail) = catalog_words(end, None, typed.trim(), t);
+            let detail = detail.unwrap();
+            assert!(detail.contains(&short_words(typed.trim())), "{detail}");
+            assert!(detail.chars().count() < 120, "{detail}");
+        }
+        let (_, detail) = catalog_page_words(CatalogTrouble::Failed, &typed, t);
+        assert!(detail.unwrap().contains(&typed), "a name is whole");
     }
 
     #[test]
@@ -691,6 +882,7 @@ mod tests {
         let ends = [
             CatalogWhy::Missed(TimedOut),
             CatalogWhy::Missed(Failed),
+            CatalogWhy::Missed(SignedOut),
             CatalogWhy::Missed(NotConnected),
             CatalogWhy::Missed(NotThere),
             CatalogWhy::Empty(Nothing),
@@ -701,10 +893,16 @@ mod tests {
             let t = Translator(*locale);
             let tab = Some(CatalogSection::Artists);
             let said: Vec<_> = (ends.iter())
-                .map(|why| catalog_words(*why, tab, "driftwood", t))
+                .map(|why| CatalogEnd {
+                    why: *why,
+                    ..empty(Nothing)
+                })
+                .map(|end| catalog_words(end, tab, "driftwood", t))
                 .collect();
             for (n, (title, detail)) in said.iter().enumerate() {
-                assert!(!title.is_empty() && !detail.is_empty());
+                assert!(
+                    !title.is_empty() && detail.as_ref().is_none_or(|detail| !detail.is_empty())
+                );
                 let others = said[..n].iter().map(|other| other.0);
                 assert!(!others.into_iter().any(|other| other == *title), "{title}");
             }

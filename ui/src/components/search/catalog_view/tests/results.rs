@@ -20,6 +20,7 @@ struct Page {
     waiting: Signal<bool>,
     /// How many of the songs the library has.
     owned: Signal<usize>,
+    library_missed: Signal<bool>,
 }
 
 thread_local! {
@@ -40,6 +41,7 @@ fn page() -> Element {
         tab: use_signal(|| SearchFilter::All),
         waiting: use_signal(|| false),
         owned: use_signal(|| 0),
+        library_missed: use_signal(|| false),
     };
     use_hook(|| PAGE.set(Some(page)));
     let songs = (search.state().read().answer())
@@ -50,6 +52,7 @@ fn page() -> Element {
             filter: (page.tab)(),
             search,
             waiting: (page.waiting)(),
+            library_missed: (page.library_missed)(),
             songs: songs.into_iter().skip((page.owned)()).collect::<Vec<_>>(),
             albums: vec![],
             on_choose_source: |()| {},
@@ -145,7 +148,7 @@ async fn each_end_of_a_search_is_heard_once_and_nothing_while_the_listener_types
     let ends = [
         ("Catalog. 2 matches", SearchFilter::All, found(&two, &[])),
         (
-            "Catalog. 2 matches",
+            "Catalog. 2 matches. Albums couldn’t be loaded.",
             SearchFilter::All,
             found(&two, &[Albums]),
         ),
@@ -174,6 +177,11 @@ async fn each_end_of_a_search_is_heard_once_and_nothing_while_the_listener_types
             "No server connected. ",
             SearchFilter::All,
             missed(CatalogTrouble::NotConnected),
+        ),
+        (
+            "Session expired. Please log in again.",
+            SearchFilter::All,
+            missed(CatalogTrouble::SignedOut),
         ),
     ];
     for (words, tab, end) in ends {
@@ -297,4 +305,66 @@ async fn what_the_library_has_already_is_not_called_nothing() {
         "{heard:?}"
     );
     assert!(!reader.html().contains(HEADING));
+}
+
+#[tokio::test]
+async fn a_tab_with_only_owned_songs_leads_to_the_rest() {
+    let mut reader = Reader::new();
+    reader.after(|mut page| {
+        page.owned.set(1);
+        page.tab.set(SearchFilter::Tracks);
+    });
+    reader.types("tidal");
+    let Ok(mut answer) = found(&["Tidal Memory"], &[]) else {
+        unreachable!()
+    };
+    answer.found.artists = vec![CatalogArtist {
+        id: "deezer:artist:2".into(),
+        name: "Low Tide".into(),
+        disambiguation: None,
+        picture_url: None,
+        fan_count: None,
+        mbid: None,
+        provider: CatalogProvider::Deezer,
+    }];
+    let heard = reader.answers(Ok(answer)).unwrap();
+    assert_eq!(heard, ["Already in your library"]);
+    let html = reader.html();
+    assert!(html.contains("Show all"), "{html}");
+    assert!(!html.contains("nothing else"), "{html}");
+}
+
+#[tokio::test]
+async fn a_part_that_could_not_be_asked_is_named_below_the_rows_until_it_answers() {
+    let mut reader = Reader::new();
+    reader.types("tidal");
+    let gap = [CatalogSection::Albums];
+    reader.answers(found(&["Tidal Memory"], &gap));
+    let line = |reader: &Reader| {
+        let html = reader.html();
+        let row = html.find(GET).expect("the song stays");
+        let line = html.rfind("id=\"catalog-missed\"");
+        assert!(line.is_none_or(|line| row < line), "{html}");
+        line.map(|line| html[line..].contains("aria-busy=true"))
+    };
+    assert_eq!(line(&reader), Some(false));
+    reader.after(|page| page.search.try_again());
+    assert_eq!(line(&reader), Some(true));
+    reader.after(|page| page.search.try_again());
+    let asked = QUESTIONS.with_borrow(|questions| questions.len());
+    assert_eq!(asked, 1, "a second press asks nobody");
+    reader.answers(found(&["Tidal Memory"], &[]));
+    assert_eq!(line(&reader), None);
+}
+
+#[tokio::test]
+async fn a_library_that_was_not_searched_is_told_with_the_end() {
+    let mut reader = Reader::new();
+    reader.after(|mut page| page.library_missed.set(true));
+    reader.types("tidal");
+    let heard = reader.answers(found(&["Tidal Memory"], &[])).unwrap();
+    assert_eq!(
+        heard,
+        ["Your library couldn’t be searched. Catalog. 1 match"]
+    );
 }

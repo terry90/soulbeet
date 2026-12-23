@@ -6,10 +6,10 @@ pub use catalog::{CatalogSlot, CatalogSubheading, SearchBack, SearchHeading};
 use catalog::{CatalogDetailHead, CatalogKind, CatalogLegend, CatalogRow, SearchMusicBrainz};
 
 mod catalog_notice;
-pub use catalog_notice::PageMiss;
+pub use catalog_notice::{use_focus_after_press, MissedLine, NoticeCard, PageMiss};
 use catalog_notice::{
-    catalog_spoken, use_focus_after_notice, use_said_once, CatalogNotice, CatalogPageNotice,
-    NoticeButton, NoticeCard, SpokenEnd, CATALOG_HEADING_ID,
+    catalog_spoken, gap_words, use_said_once, CatalogNotice, CatalogPageNotice, NoticeButton,
+    SpokenEnd, CATALOG_HEADING_ID, CATALOG_PAGE_TITLE_ID, NOTICE_TITLE_ID,
 };
 
 mod catalog_search;
