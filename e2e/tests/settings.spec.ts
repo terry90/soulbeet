@@ -8,6 +8,7 @@ import {
   registerUser,
   shellPositions,
   uniqueUser,
+  untilDeletionCanBeTurnedOn,
   updateSettings,
   type TestUser,
 } from '../helpers/app.js';
@@ -340,6 +341,7 @@ test('one-star deletion stays visible and independent in all four ratings states
     [deletion, true, true],
     [ratings, false, true],
   ] as const) {
+    if (control === deletion) await untilDeletionCanBeTurnedOn(deletion);
     expect(await save(control)).toMatchObject({
       external_rating_sync_enabled: sync,
       auto_delete_enabled: remove,

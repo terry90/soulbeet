@@ -20,6 +20,9 @@ pub fn SettingStatus(
     #[props(default)]
     reason: String,
     #[props(default)] on_retry: Option<EventHandler<()>>,
+    /// What Retry asks for again, if it switches the deletion of files. See `deletion_press`.
+    #[props(default)]
+    starts_deletion: Option<bool>,
     #[props(default = "justify-end")] align: &'static str,
 ) -> Element {
     let t = use_i18n();
@@ -55,6 +58,7 @@ pub fn SettingStatus(
                     if let Some(retry) = on_retry {
                         button {
                             r#type: "button",
+                            "data-starts-deletion": starts_deletion.map(|on| on.to_string()),
                             // 32 high for the eye, 44 for the finger, upwards where nothing is.
                             class: "relative shrink-0 h-[32px] px-[12px] rounded-full bg-beet-surface-high border border-beet-border-default text-[13px] font-semibold text-beet-text-primary hover:bg-beet-surface-highest transition-colors duration-150 cursor-pointer before:absolute before:inset-x-0 before:-bottom-px before:h-[44px]",
                             onclick: move |_| retry.call(()),

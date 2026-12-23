@@ -1,8 +1,10 @@
 // One star, for which a rating sync may delete the file: the switch, the line in Stats and the five
 // seconds in which it can be taken back. The songs are answered here, so no file is ever at stake.
 
-import { type BrowserContext, expect, type Page, type Route, test } from '@playwright/test';
-import { freshSession, loginViaUi, openLibraryTab, openSettings, updateSettings } from '../helpers/app.js';
+import { type BrowserContext, expect, type Locator, type Page, type Route, test } from '@playwright/test';
+import {
+  freshSession, loginViaUi, openLibraryTab, openSettings, untilDeletionCanBeTurnedOn, updateSettings,
+} from '../helpers/app.js';
 
 const songs = [
   { id: 'moth', title: 'Moth Lantern', artist: 'Hollow Pines', album: 'Night Garden', rating: 4 },
@@ -246,6 +248,7 @@ test('a refused change shows what is saved, says so in its place and can be trie
     await new Promise<void>((resolve) => { refuse = resolve; });
     return route.fulfill({ status: 503 });
   });
+  await untilDeletionCanBeTurnedOn(row);
   await row.click();
   await expect(page.getByRole('status').filter({ hasText: 'Saving...' })).toHaveCount(1);
   await expect(row).not.toBeChecked();
@@ -259,11 +262,84 @@ test('a refused change shows what is saved, says so in its place and can be trie
   expect(saved).toHaveLength(1);
 
   await page.unroute('**/api/settings');
-  await page.getByRole('button', { name: 'Retry' }).click();
+  const retry = page.getByRole('button', { name: 'Retry' });
+  await untilDeletionCanBeTurnedOn(retry);
+  await retry.click();
   await expect(row).toBeChecked();
   await expect(alert).toHaveCount(0);
   expect(saved).toHaveLength(2);
   expect(saved[1]).toMatchObject({ update: { auto_delete_enabled: true } });
+});
+
+/** Presses without waiting for the page to come to rest, as a listener does. */
+async function pressAtOnce(page: Page, control: Locator, times = 1) {
+  const box = (await control.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { clickCount: times, delay: 30 });
+}
+
+test('only a press that was meant for the switch turns deletion on', async ({ context, page }) => {
+  const { saved } = await open(context, page, false);
+  saved.length = 0;
+  await page.goto('/settings?tab=library');
+  const row = switches(page);
+  const nothing = async (why: string) => {
+    await page.waitForTimeout(700);
+    expect(saved, why).toEqual([]);
+  };
+  await expect(row).not.toBeChecked({ timeout: 30_000 });
+  await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  await pressAtOnce(page, row);
+  await nothing('the page has only just moved');
+  await page.getByRole('heading', { name: 'Sharing and ratings' }).click();
+  await pressAtOnce(page, row);
+  await nothing('something else was pressed just before');
+  await page.getByRole('heading', { name: 'Sharing and ratings' }).evaluate((el) => { el.style.paddingTop = '30px'; });
+  await pressAtOnce(page, row);
+  await nothing('what stands above it has changed');
+  await page.getByRole('tab', { name: 'Discovery' }).click();
+  await openLibraryTab(page);
+  await row.evaluate((el: HTMLElement) => { el.focus(); el.click(); });
+  await nothing('the page has only just opened');
+
+  // A key held down counts once, and the second half of a double press does not take it back.
+  await row.focus();
+  for (let n = 0; n < 6; n += 1) await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  await expect(row).toBeChecked();
+  expect(saved).toHaveLength(1);
+  await untilDeletionCanBeTurnedOn(row);
+  await page.getByRole('heading', { name: 'Sharing and ratings' }).click();
+  await pressAtOnce(page, row, 2);
+  await expect(row).not.toBeChecked();
+  await page.waitForTimeout(700);
+  expect(saved.map((body) => (body as { update: { auto_delete_enabled: boolean } }).update.auto_delete_enabled)).toEqual([true, false]);
+  await pressAtOnce(page, row, 2);
+  await expect(row).toBeChecked();
+  await page.waitForTimeout(700);
+  expect(saved).toHaveLength(3);
+});
+
+test('Retry of a refused change turns deletion on only once it has stood there', async ({ context, page }) => {
+  const { saved } = await open(context, page, false);
+  await page.goto('/settings?tab=library');
+  const row = switches(page);
+  await expect(row).not.toBeChecked({ timeout: 30_000 });
+  await untilDeletionCanBeTurnedOn(row);
+  saved.length = 0;
+  const refuse = (route: Route) => (route.request().method() === 'POST' ? route.fulfill({ status: 503 }) : route.fallback());
+  await page.route('**/api/settings', refuse);
+  await row.click();
+  const retry = page.getByRole('button', { name: 'Retry' });
+  await expect(retry).toBeVisible();
+  await pressAtOnce(page, retry);
+  await page.waitForTimeout(700);
+  expect(saved).toHaveLength(1);
+  await page.unroute('**/api/settings', refuse);
+  await pressAtOnce(page, retry, 2);
+  await expect(row).toBeChecked();
+  await page.waitForTimeout(700);
+  expect(saved).toHaveLength(2);
+  await expect(row).toBeChecked();
 });
 
 test.describe('on a phone', () => {
@@ -302,6 +378,7 @@ test.describe('on a phone', () => {
     const place = await row.boundingBox();
     await page.route('**/api/settings', (route) =>
       route.request().method() === 'POST' ? route.fulfill({ status: 503 }) : route.fallback());
+    await untilDeletionCanBeTurnedOn(row);
     await row.tap();
     await expect(page.getByText('Couldn’t save.')).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole('button', { name: 'Retry' })).toBeInViewport({ ratio: 1 });

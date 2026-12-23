@@ -3,14 +3,12 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
+use super::deletion_press::use_deletion_press;
 use super::folder_manager::{DETAIL, TITLE};
-use crate::{monotonic_ms, OneStarDeletion, Toggle};
+use crate::{OneStarDeletion, Toggle};
 
 /// Opening the setting from somewhere else puts the focus here.
 pub const ONE_STAR_SWITCH_ID: &str = "one-star-deletion-switch";
-
-/// A second press on whatever opened the setting may land on the switch. It does not count.
-const SETTLE_MS: u64 = 500;
 
 /// A full row of a list of settings. The warning is always there, on and off, and a state that is
 /// not known is shown as neither.
@@ -31,11 +29,8 @@ pub fn OneStarRow(
 ) -> Element {
     let t = use_i18n();
     let mut lit = use_signal(|| highlight);
-    let mut opened = use_signal(|| highlight.then(monotonic_ms));
-    use_effect(use_reactive(&highlight, move |highlight| {
-        lit.set(highlight);
-        opened.set(highlight.then(monotonic_ms));
-    }));
+    use_effect(use_reactive(&highlight, move |highlight| lit.set(highlight)));
+    use_deletion_press();
     let outline = if lit() {
         "outline-2 outline-offset-[3px] outline-beet-text-primary"
     } else {
@@ -51,27 +46,19 @@ pub fn OneStarRow(
         div {
             class: "relative z-[1] -mt-px min-w-0 grid grid-cols-[minmax(0,1fr)_auto] gap-x-[16px] px-4 sm:px-5 py-4 border-t border-beet-crimson-solid bg-beet-crimson-surface {outline} {class}",
             onfocusout: move |_| lit.set(false),
-            // A key held down presses once.
-            onkeydown: move |event| {
-                if event.is_auto_repeating() {
-                    event.prevent_default();
-                }
-            },
             p { class: "{TITLE} self-center sm:self-end", "{t.settings_sharing_auto_delete_title()}" }
             div { class: "col-start-2 row-start-1 sm:row-span-2 self-center -my-[12px] sm:my-0",
                 Toggle {
                     id: ONE_STAR_SWITCH_ID,
                     on: on == Some(true),
                     unknown: on.is_none(),
+                    starts_deletion: on.map(|on| !on),
                     on_class: "bg-beet-crimson-solid",
                     disabled: disabled || on.is_none(),
                     aria_label: t.settings_sharing_auto_delete_title(),
                     aria_describedby: "one-star-warning one-star-protection",
                     onclick: move |_| {
-                        let early = opened
-                            .peek()
-                            .is_some_and(|at| monotonic_ms().saturating_sub(at) < SETTLE_MS);
-                        if let Some(on) = on.filter(|_| !early) {
+                        if let Some(on) = on {
                             on_change.call(!on);
                         }
                     },
@@ -99,7 +86,6 @@ pub fn OneStarRow(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::simple::{click, listeners, settle};
 
     fn html(props: OneStarRowProps) -> String {
         let mut dom = VirtualDom::new_with_props(OneStarRow, props);
@@ -157,31 +143,16 @@ mod tests {
         assert!(html.contains("while another listener has it"), "it keeps the height");
     }
 
-    #[derive(Clone, Default)]
-    struct Asked(std::rc::Rc<std::cell::RefCell<Vec<bool>>>);
-
-    fn opened_from_elsewhere() -> Element {
-        let asked = use_context::<Asked>();
-        rsx! {
-            OneStarRow {
-                deletion: OneStarDeletion::Off,
-                highlight: true,
-                on_change: move |on| asked.0.borrow_mut().push(on),
-            }
+    #[test]
+    fn the_switch_says_what_a_press_on_it_would_do() {
+        for (deletion, starts) in [
+            (OneStarDeletion::Off, Some("true")),
+            (OneStarDeletion::On, Some("false")),
+            (OneStarDeletion::Unknown, None),
+        ] {
+            let html = row(deletion, false, None);
+            let said = html.split("data-starts-deletion=\"").nth(1).map(|rest| rest.split('"').next().unwrap());
+            assert_eq!(said, starts, "{html}");
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_second_press_on_what_opened_the_setting_does_not_reach_the_switch() {
-        let asked = Asked::default();
-        let mut dom = VirtualDom::new(opened_from_elsewhere).with_root_context(asked.clone());
-        let switch = listeners(&mut dom, "click")[0];
-        settle(&mut dom);
-        tokio::time::advance(std::time::Duration::from_millis(400)).await;
-        click(&mut dom, switch);
-        assert!(asked.0.borrow().is_empty());
-        tokio::time::advance(std::time::Duration::from_millis(200)).await;
-        click(&mut dom, switch);
-        assert_eq!(*asked.0.borrow(), [true]);
     }
 }

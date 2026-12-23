@@ -54,8 +54,10 @@ impl SettingSaver {
             (None, String::new())
         };
         let last = (self.last)().filter(|_| !(self.error)().is_empty());
+        let starts_deletion = last.as_ref().and_then(|change| change.auto_delete_enabled);
         rsx! {
             SettingStatus {
+                starts_deletion,
                 saving: (self.busy)(),
                 saved: (self.saved)(),
                 problem: problem.map(str::to_string),

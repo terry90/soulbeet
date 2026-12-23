@@ -57,6 +57,7 @@ pub(super) fn OneStarSetting(offline: bool, highlight: bool) -> Element {
                     problem: t.settings_common_not_saved(),
                     reason: t.settings_history_save_failed(),
                     on_retry: move |()| studio.save_one_star(on),
+                    starts_deletion: on,
                     align: "justify-start",
                 }
             }),

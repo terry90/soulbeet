@@ -130,6 +130,7 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SheetContent
+import org.soulbeet.app.ui.components.rememberPagePresses
 import org.soulbeet.app.ui.localizedDescription
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.core.FfiEndlessSync
@@ -322,8 +323,9 @@ fun SettingsSheet(
         BackHandler(onBack = back)
         SheetContent {
             val title = stringResource(page.title)
+            val presses = rememberPagePresses()
             Column(
-                modifier = Modifier.fillMaxWidth().semantics { paneTitle = title },
+                modifier = Modifier.fillMaxWidth().then(presses.listener).semantics { paneTitle = title },
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
@@ -427,6 +429,7 @@ fun SettingsSheet(
                                     OneStarSetting(
                                         ui = state.oneStar,
                                         offline = state.config.offlineOnly,
+                                        presses = presses,
                                         onChange = onChangeOneStar,
                                         onRetry = onRetryOneStar,
                                         highlight = state.settingsAtOneStar,

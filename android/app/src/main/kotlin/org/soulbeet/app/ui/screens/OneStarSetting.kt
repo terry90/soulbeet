@@ -48,19 +48,17 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import org.soulbeet.app.R
 import org.soulbeet.app.data.OneStarUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.PagePresses
+import org.soulbeet.app.ui.components.rememberDeletionPress
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 
 /** The tint reaches further out than the text, which stays on the line of the page. */
 private val TintBeyondText = 12.dp
-
-/** A second press on whatever opened the setting may land on the switch. It does not count. */
-private const val SETTLE_MS = 500L
 
 /**
  * The red switch that lets a rating sync delete the songs the listener rates one star. The warning
@@ -70,6 +68,7 @@ private const val SETTLE_MS = 500L
 internal fun OneStarSetting(
     ui: OneStarUi,
     offline: Boolean,
+    presses: PagePresses,
     onChange: (Boolean) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
@@ -85,11 +84,7 @@ internal fun OneStarSetting(
     LaunchedEffect(ready) {
         if (ready && !focused) focused = focus.requestFocusIfPresent()
     }
-    var settled by remember { mutableStateOf(!highlight) }
-    LaunchedEffect(Unit) {
-        delay(SETTLE_MS)
-        settled = true
-    }
+    val press = rememberDeletionPress(presses, turnsOn = known?.not())
     Column(
         modifier = modifier
             .beyondText(TintBeyondText)
@@ -112,8 +107,8 @@ internal fun OneStarSetting(
             title = stringResource(R.string.settings_sharing_auto_delete_title),
             subtitle = null,
             checked = known,
-            onCheckedChange = { if (settled) onChange(it) },
-            modifier = Modifier.focusRequester(focus),
+            onCheckedChange = { if (press.counts(turnsOn = it)) onChange(it) },
+            modifier = press.modifier.focusRequester(focus),
             enabled = !offline,
             danger = true,
         )
@@ -125,7 +120,10 @@ internal fun OneStarSetting(
                     offline -> ({ SettingsDetail(stringResource(R.string.settings_desktop_shares_offline_hint)) })
                     ui.saving -> ({ SettingStatus(saving = true) })
                     ui.refused != null -> ({
-                        SettingStatus(stringResource(R.string.settings_common_not_saved)) { onChange(ui.refused) }
+                        val again = rememberDeletionPress(presses, turnsOn = ui.refused)
+                        SettingStatus(stringResource(R.string.settings_common_not_saved), retryModifier = again.modifier) {
+                            if (again.counts(turnsOn = ui.refused)) onChange(ui.refused)
+                        }
                     })
                     known == null && ui.loading -> ({
                         SettingsDetail(stringResource(R.string.dashboard_one_star_checking))
@@ -169,7 +167,12 @@ internal fun CarOneStarWarning() {
 
 /** What became of a changed setting. One line, so that it fits where a sentence was. */
 @Composable
-internal fun SettingStatus(problem: String = "", saving: Boolean = false, onRetry: (() -> Unit)? = null) {
+internal fun SettingStatus(
+    problem: String = "",
+    saving: Boolean = false,
+    retryModifier: Modifier = Modifier,
+    onRetry: (() -> Unit)? = null,
+) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     Row(
@@ -195,7 +198,7 @@ internal fun SettingStatus(problem: String = "", saving: Boolean = false, onRetr
                     shape = SoulbeetShapes.full,
                     border = BorderStroke(1.dp, colors.borderDefault),
                     contentPadding = PaddingValues(horizontal = 12.dp),
-                    modifier = Modifier.height(32.dp),
+                    modifier = retryModifier.height(32.dp),
                 ) {
                     Text(
                         text = stringResource(R.string.android_common_retry),
