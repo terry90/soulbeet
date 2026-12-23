@@ -275,6 +275,29 @@ class MovedMusicTest {
         assertNull(open)
     }
 
+    /** The app was closed while this phone controlled the studio, and is opened without a server. */
+    @Test
+    fun signingOutForgetsTheStudioAndItsSongAlsoWhileTheServerIsAway() = withPhone {
+        holds("a", "b", playing = true)
+        val (sent, id) = leaves()
+        ViewModelStore().apply { put("screen", vm) }.clear()
+        settles()
+        hears(device(phone, own), device("pc", sent.answers(id), active = true))
+        waitFor { ControlledPlayer.current.value?.deviceId == "pc" }
+        val saved = app.getSharedPreferences("controlled_device", Context.MODE_PRIVATE)
+        waitFor { saved.getString("id", null) == "pc" }
+        checkNotNull(core.capturedEventListener)
+            .onConnectStateChanged(FfiConnectState(false, emptyList(), null, emptyMap()))
+
+        vm = open()
+        settles()
+        assertEquals("the phone waits for the studio", "pc", ControlledPlayer.current.value?.deviceId)
+        vm.disconnectSession()
+        waitFor { vm.disconnectSessionJob?.isCompleted == true }
+        waitFor { ControlledPlayer.current.value == null }
+        assertEquals(emptyMap<String, Any>(), saved.all)
+    }
+
     @Test
     fun theQuestionClosesWhenTheListenerChoosesOtherMusic() = withPhone {
         holds("a", "b", playing = true)
