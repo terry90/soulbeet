@@ -904,6 +904,7 @@
     <string name="discover_new_picks_heading">New picks</string>
     <string name="discover_pick_of">%1$s of %2$d</string>
     <string name="discover_preview_pending">This pick isn\'t ready yet.</string>
+    <string name="discover_preview_stop">Stop preview</string>
     <string name="discover_saved_living_mix_toast">Saved Living Mix \"%1$s\"</string>
     <string name="downloads_adding_to_library">Adding to library</string>
     <string name="downloads_already_in">%1$d already in your library</string>

@@ -710,6 +710,7 @@ fun DiscoverScreen(
                         ),
                         artAuthority = artAuthority,
                         isPlaying = isPlayingCard,
+                        queueWaits = state.playback.queueWaits,
                         isActionInFlight = isCardBusy,
                         canSkip = state.triageDeck.size > 1,
                         onPreview = { onPreviewTriageCard(topTriageCard) },
@@ -984,6 +985,7 @@ internal fun CompactTriageStrip(
     item: TriageCardItem,
     artAuthority: String,
     isPlaying: Boolean,
+    queueWaits: Boolean,
     isActionInFlight: Boolean,
     canSkip: Boolean,
     onPreview: () -> Unit,
@@ -1058,7 +1060,11 @@ internal fun CompactTriageStrip(
                             Icon(
                                 imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                 contentDescription = stringResource(
-                                    if (isPlaying) R.string.android_discover_pause_preview_cd else R.string.android_discover_play_preview_cd,
+                                    when {
+                                        isPlaying && queueWaits -> R.string.discover_preview_stop
+                                        isPlaying -> R.string.android_discover_pause_preview_cd
+                                        else -> R.string.android_discover_play_preview_cd
+                                    },
                                 ),
                                 tint = if (isPlaying) colors.leafGlow else colors.textPrimary,
                                 modifier = Modifier.size(22.dp),

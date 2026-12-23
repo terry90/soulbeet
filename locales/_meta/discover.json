@@ -560,6 +560,12 @@
     "context": "Notice on Discover",
     "android": "app"
   },
+  "discover.preview_stop": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Name of the button on the New pick that plays while the queue from before waits. A press brings that queue back",
+    "android": "app"
+  },
   "vibe.energy.quiet": {
     "slot": "android_chip",
     "max_chars": 13,

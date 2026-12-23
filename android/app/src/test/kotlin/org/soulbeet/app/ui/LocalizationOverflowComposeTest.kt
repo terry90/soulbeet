@@ -568,39 +568,40 @@ class LocalizationOverflowComposeTest {
         }
     }
 
+    private val samplePick = TriageCardItem(
+        discovery = FfiDiscoveryTrack(
+            id = "disc-1",
+            songId = "song-1",
+            artist = "Khruangbin",
+            title = "Time (You and I)",
+            album = "Mordechai",
+            folderPath = null,
+            profileSlug = "fresh_picks",
+            mixSlug = "weekly_radar",
+            status = "pending",
+            createdAt = "2026-12-01T12:00:00Z",
+            expiresAt = null,
+            reasonJson = null,
+            excludeFromCoreTaste = false,
+            updatedAt = 1_700_000_000L,
+        ),
+        track = null,
+        isOfflineCached = false,
+    )
+
     @Test
     fun compactTriageStripFitsWithoutOverflowAcrossAllLocalesAndFontScales() {
         var activeLocale by mutableStateOf("en")
         var activeScale by mutableFloatStateOf(1.0f)
 
-        val sampleItem = TriageCardItem(
-            discovery = FfiDiscoveryTrack(
-                id = "disc-1",
-                songId = "song-1",
-                artist = "Khruangbin",
-                title = "Time (You and I)",
-                album = "Mordechai",
-                folderPath = null,
-                profileSlug = "fresh_picks",
-                mixSlug = "weekly_radar",
-                status = "pending",
-                createdAt = "2026-12-01T12:00:00Z",
-                expiresAt = null,
-                reasonJson = null,
-                excludeFromCoreTaste = false,
-                updatedAt = 1_700_000_000L,
-            ),
-            track = null,
-            isOfflineCached = false,
-        )
-
         composeRule.setContent {
             LocalizedViewport(localeTag = activeLocale, fontScale = activeScale) {
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                     CompactTriageStrip(
-                        item = sampleItem,
+                        item = samplePick,
                         artAuthority = "org.soulbeet.app.art",
                         isPlaying = false,
+                        queueWaits = false,
                         isActionInFlight = false,
                         canSkip = true,
                         onPreview = {},
@@ -631,6 +632,30 @@ class LocalizationOverflowComposeTest {
                 composeRule.onNodeWithContentDescription(skipCd, useUnmergedTree = true).assertIsDisplayed()
             }
         }
+    }
+
+    @Test
+    fun theButtonOfThePickThatPlaysSaysWhatAPressDoes() {
+        var waits by mutableStateOf(false)
+        composeRule.setContent {
+            LocalizedViewport(localeTag = "en", fontScale = 1f) {
+                CompactTriageStrip(
+                    item = samplePick,
+                    artAuthority = "org.soulbeet.app.art",
+                    isPlaying = true,
+                    queueWaits = waits,
+                    isActionInFlight = false,
+                    canSkip = true,
+                    onPreview = {},
+                    onDrop = {},
+                    onKeep = {},
+                    onSkip = {},
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("Pause preview", useUnmergedTree = true).assertIsDisplayed()
+        waits = true
+        composeRule.onNodeWithContentDescription("Stop preview", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test

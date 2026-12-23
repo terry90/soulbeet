@@ -10,6 +10,7 @@
   },
   "discover.preview_badge": "Vorschau",
   "discover.preview_tooltip": "Noch offen, ob du den Titel behältst oder verwirfst",
+  "discover.preview_stop": "Vorschau beenden",
   "discover.autoplay_resume_label": "Wiedergabe fortsetzen",
   "discover.autoplay_resume_tooltip": "Der Browser hat die automatische Wiedergabe nach dem Neuladen pausiert. Klicke zum Fortsetzen an deiner gespeicherten Stelle.",
   "mix.title.winter_holiday": "Weihnachts-Mix",
