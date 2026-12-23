@@ -493,10 +493,10 @@ impl Controls {
                 div { class: "grid grid-cols-1 @2xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-end gap-3",
                     div { class: "min-w-0 space-y-1",
                         label { r#for: "mix-count-{key}", class: DETAIL, "{t.settings_discovery_track_count_label()}" }
-                        input {
+                        ui::KeptInput {
                             id: "mix-count-{key}", class: INPUT, r#type: "number", inputmode: "numeric",
                             required: true, min: draft.count.is_some().then_some(1), max: draft.count.is_some().then_some(50), value: count, disabled: busy, aria_invalid: invalid_count,
-                            oninput: move |e| {
+                            oninput: move |e: FormEvent| {
                                 let value = e.value();
                                 screen.write().drafts[i].count = (value != saved_count).then_some(value);
                             },
@@ -504,10 +504,10 @@ impl Controls {
                     }
                     div { class: "min-w-0 space-y-1",
                         label { r#for: "mix-name-{key}", class: DETAIL, "{t.settings_discovery_playlist_name_label()}" }
-                        input {
+                        ui::KeptInput {
                             id: "mix-name-{key}", class: INPUT, r#type: "text", required: true,
                             value: name, disabled: busy, aria_invalid: !draft.valid_name(),
-                            oninput: move |e| {
+                            oninput: move |e: FormEvent| {
                                 let value = e.value();
                                 screen.write().drafts[i].name = (value != saved_name).then_some(value);
                             },
@@ -515,10 +515,10 @@ impl Controls {
                     }
                     div { class: "min-w-0 space-y-1",
                         label { r#for: "mix-days-{key}", class: DETAIL, "{t.settings_discovery_expires_after_label()}" }
-                        input {
+                        ui::KeptInput {
                             id: "mix-days-{key}", class: INPUT, r#type: "number", inputmode: "numeric",
                             required: true, min: draft.days.is_some().then_some(1), max: draft.days.is_some().then_some(90), value: days, disabled: busy, aria_invalid: review_days.is_none(),
-                            oninput: move |e| {
+                            oninput: move |e: FormEvent| {
                                 let value = e.value();
                                 screen.write().drafts[i].days = (value != saved_days).then_some(value);
                             },

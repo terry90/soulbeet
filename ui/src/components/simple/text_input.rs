@@ -1,5 +1,7 @@
 use dioxus::prelude::*;
 
+use super::{use_own_text, OwnText};
+
 /// The look of the app's form fields, text inputs and selects alike.
 pub const FIELD_CLASS: &str = "w-full min-h-[40px] h-[40px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors";
 
@@ -95,9 +97,9 @@ pub fn submitted_text(form: &FormData, name: &str) -> String {
 
 #[derive(Props, Clone, PartialEq)]
 pub struct TextInputProps {
-    /// The field's text, which `oninput` keeps up to date. Leave both out
-    /// for a field its form reads when submitted: the field then keeps
-    /// whatever is typed or filled in, and no render writes over it.
+    /// The field's text, which `oninput` keeps up to date. It is written into the field only when
+    /// somebody else changed it. Leave both out for a field its form reads when submitted: the
+    /// field then keeps whatever is typed or filled in, and no render writes over it.
     #[props(default, into)]
     pub value: Option<String>,
     #[props(default)]
@@ -160,10 +162,7 @@ pub fn TextInput(props: TextInputProps) -> Element {
         true => props.look.class().to_string(),
         false => format!("{} {}", props.look.class(), props.class),
     };
-    // Every render writes a `value` that is there again, and one of None empties the field.
-    let value: Vec<Attribute> = (props.value.into_iter())
-        .map(|text| Attribute::new("value", text, None, true))
-        .collect();
+    let OwnText { value, typed } = use_own_text(props.value);
     let disable_autocorrect =
         props.no_autocorrect || props.kind == FieldKind::Password || props.autofill.is_some();
     rsx! {
@@ -185,6 +184,7 @@ pub fn TextInput(props: TextInputProps) -> Element {
             aria_describedby: props.described_by,
             initial_value: props.starts_with,
             oninput: move |evt: Event<FormData>| {
+                typed.call(evt.value());
                 if let Some(oninput) = oninput {
                     oninput.call(evt.value());
                 }

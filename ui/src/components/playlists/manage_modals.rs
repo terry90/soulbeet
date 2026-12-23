@@ -197,7 +197,7 @@ pub fn CreateEditPlaylistModal(
                         class: "block text-[12px] font-medium text-beet-text-secondary",
                         "{t.playlists_field_name()}"
                     }
-                    input {
+                    crate::KeptInput {
                         id: "{name_input_id}",
                         r#type: "text",
                         value: "{name}",
@@ -205,7 +205,7 @@ pub fn CreateEditPlaylistModal(
                         maxlength: "255",
                         autofocus: true,
                         class: "w-full h-10 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary",
-                        oninput: move |evt| name.set(evt.value()),
+                        oninput: move |evt: FormEvent| name.set(evt.value()),
                     }
                 }
                 div { class: "space-y-1.5",
@@ -214,14 +214,14 @@ pub fn CreateEditPlaylistModal(
                         class: "block text-[12px] font-medium text-beet-text-secondary",
                         "{t.playlists_field_desc()}"
                     }
-                    textarea {
+                    crate::KeptTextarea {
                         id: "{desc_input_id}",
                         rows: 3,
                         value: "{comment}",
                         placeholder: "{t.playlists_field_desc_placeholder()}",
                         maxlength: "2000",
                         class: "w-full p-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary resize-none",
-                        oninput: move |evt| comment.set(evt.value()),
+                        oninput: move |evt: FormEvent| comment.set(evt.value()),
                     }
                 }
                 label { class: "flex items-center justify-between gap-3 p-3 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle cursor-pointer",
@@ -324,13 +324,13 @@ pub fn AddToPlaylistModal(
                 // Filter input
                 div { class: "flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default focus-within:border-beet-leaf-solid/60",
                     IconSearch { size: 14, class: "text-beet-text-tertiary".to_string() }
-                    input {
+                    crate::KeptInput {
                         r#type: "text",
                         aria_label: "{t.playlists_filter_aria()}",
                         value: "{filter}",
                         placeholder: "{t.playlists_filter_placeholder()}",
                         class: "flex-1 bg-transparent text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary focus:outline-none",
-                        oninput: move |evt| filter.set(evt.value()),
+                        oninput: move |evt: FormEvent| filter.set(evt.value()),
                     }
                 }
 
@@ -342,14 +342,14 @@ pub fn AddToPlaylistModal(
                             evt.prevent_default();
                             create_and_add();
                         },
-                        input {
+                        crate::KeptInput {
                             r#type: "text",
                             aria_label: "{t.playlists_new_name_aria()}",
                             value: "{new_name}",
                             placeholder: "{t.playlists_new_name_placeholder()}",
                             autofocus: true,
                             class: "flex-1 min-w-0 h-9 px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-subtle focus:border-beet-leaf-solid/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary",
-                            oninput: move |evt| new_name.set(evt.value()),
+                            oninput: move |evt: FormEvent| new_name.set(evt.value()),
                         }
                         button {
                             r#type: "submit",

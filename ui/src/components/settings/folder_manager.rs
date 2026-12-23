@@ -185,18 +185,18 @@ pub fn LibrarySettingsPanel(
                                 div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
                                     div {
                                         label { r#for: "library-folder-name", class: LABEL_CLASS, "{t.settings_library_name_label()}" }
-                                        input {
+                                        crate::KeptInput {
                                             id: "library-folder-name",
                                             r#type: "text",
                                             class: SETTINGS_INPUT_CLASS,
                                             value: "{folder_name}",
-                                            oninput: move |e| folder_name.set(e.value()),
+                                            oninput: move |e: FormEvent| folder_name.set(e.value()),
                                             placeholder: t.settings_library_name_placeholder(),
                                         }
                                     }
                                     div {
                                         label { r#for: "library-folder-path", class: LABEL_CLASS, "{t.settings_library_path_label()}" }
-                                        input {
+                                        crate::KeptInput {
                                             id: "library-folder-path",
                                             r#type: "text",
                                             autocapitalize: "none",
@@ -204,7 +204,7 @@ pub fn LibrarySettingsPanel(
                                             spellcheck: "false",
                                             class: "{SETTINGS_INPUT_CLASS} tabular-nums-mono",
                                             value: "{folder_path}",
-                                            oninput: move |e| folder_path.set(e.value()),
+                                            oninput: move |e: FormEvent| folder_path.set(e.value()),
                                             placeholder: "/music/alice",
                                         }
                                     }

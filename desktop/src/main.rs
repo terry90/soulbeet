@@ -1203,13 +1203,13 @@ fn AddToPlaylistModal(songs: PlaylistAddition, on_close: EventHandler<()>) -> El
                         "{t.playlists_quick_create()}"
                     }
                     div { class: "flex items-center gap-2",
-                        input {
+                        ui::KeptInput {
                             r#type: "text",
                             value: "{new_name}",
                             placeholder: t.playlists_new_name_placeholder(),
                             disabled: !can_edit,
                             class: "flex-1 h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none disabled:opacity-50",
-                            oninput: move |evt| new_name.set(evt.value()),
+                            oninput: move |evt: FormEvent| new_name.set(evt.value()),
                         }
                         button {
                             r#type: "button",
@@ -1244,12 +1244,12 @@ fn AddToPlaylistModal(songs: PlaylistAddition, on_close: EventHandler<()>) -> El
                     }
 
                     if editable_playlists.len() > 5 {
-                        input {
+                        ui::KeptInput {
                             r#type: "text",
                             value: "{filter_text}",
                             placeholder: t.playlists_filter_placeholder(),
                             class: "w-full h-8 px-3 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-[12px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none",
-                            oninput: move |evt| filter_text.set(evt.value()),
+                            oninput: move |evt: FormEvent| filter_text.set(evt.value()),
                         }
                     }
 

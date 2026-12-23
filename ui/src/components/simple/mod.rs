@@ -26,7 +26,7 @@ pub use disclosure::{use_open_handler, Disclosure, DisclosureLook};
 pub(crate) use list_message::{focus_script, ListRoom};
 pub use list_message::{ListHint, ListMessage};
 pub(crate) use moved::{use_moved, HELD};
-pub use own_text::{use_own_text, OwnText};
+pub use own_text::{use_own_text, KeptInput, KeptTextarea, OwnText};
 pub(crate) use own_width::own_width;
 #[cfg(test)]
 pub(crate) use press_place::later;

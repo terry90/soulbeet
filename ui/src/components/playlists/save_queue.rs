@@ -81,7 +81,7 @@ pub fn SaveQueueDialog(
                         on_save.call(name.read().trim().to_string());
                     }
                 },
-                input {
+                crate::KeptInput {
                     r#type: "text",
                     aria_label: "{t.playlists_name_label()}",
                     value: "{name}",
@@ -89,7 +89,7 @@ pub fn SaveQueueDialog(
                     autofocus: true,
                     readonly: saving,
                     class: "{FIELD_CLASS} min-h-[44px]",
-                    oninput: move |evt| name.set(evt.value()),
+                    oninput: move |evt: FormEvent| name.set(evt.value()),
                 }
                 // Always as high as two lines, so that the buttons stay where they are.
                 div { role: "alert", class: "mt-[8px] min-h-[36px] text-[13px] leading-[18px] text-beet-crimson-text",

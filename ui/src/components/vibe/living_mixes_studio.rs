@@ -885,13 +885,13 @@ fn EditLivingMixModal(
                         class: "block text-[12px] font-semibold text-beet-text-primary",
                         "{t.vibe_modal_mix_name()}"
                     }
-                    input {
+                    crate::KeptInput {
                         id: "edit-living-mix-name",
                         r#type: "text",
                         maxlength: "80",
                         value: "{title}",
                         class: "w-full h-10 px-3 rounded-[9px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary",
-                        oninput: move |evt| title.set(evt.value()),
+                        oninput: move |evt: FormEvent| title.set(evt.value()),
                     }
                 }
 
@@ -901,14 +901,14 @@ fn EditLivingMixModal(
                         class: "block text-[12px] font-semibold text-beet-text-primary",
                         "{t.vibe_modal_short_note()}"
                     }
-                    input {
+                    crate::KeptInput {
                         id: "edit-living-mix-note",
                         r#type: "text",
                         maxlength: "160",
                         value: "{subtitle}",
                         placeholder: "{t.vibe_modal_short_note_placeholder()}",
                         class: "w-full h-10 px-3 rounded-[9px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary",
-                        oninput: move |evt| subtitle.set(evt.value()),
+                        oninput: move |evt: FormEvent| subtitle.set(evt.value()),
                     }
                 }
 
@@ -984,14 +984,14 @@ fn EditLivingMixModal(
                                                 class: "block text-[11px] text-beet-text-tertiary mb-1",
                                                 "{t.vibe_modal_start_hour()}"
                                             }
-                                            input {
+                                            crate::KeptInput {
                                                 id: "edit-mix-start-hour",
                                                 r#type: "number",
                                                 min: "0",
                                                 max: "23",
                                                 value: "{custom_start}",
                                                 class: "w-full h-8 px-2.5 rounded-[7px] bg-beet-surface border border-beet-border-default tabular-nums-mono text-[12px] text-beet-text-primary",
-                                                oninput: move |evt| {
+                                                oninput: move |evt: FormEvent| {
                                                     if let Ok(v) = evt.value().parse::<u8>() {
                                                         custom_start.set(v.min(23));
                                                     }
@@ -1004,14 +1004,14 @@ fn EditLivingMixModal(
                                                 class: "block text-[11px] text-beet-text-tertiary mb-1",
                                                 "{t.vibe_modal_end_hour()}"
                                             }
-                                            input {
+                                            crate::KeptInput {
                                                 id: "edit-mix-end-hour",
                                                 r#type: "number",
                                                 min: "0",
                                                 max: "23",
                                                 value: "{custom_end}",
                                                 class: "w-full h-8 px-2.5 rounded-[7px] bg-beet-surface border border-beet-border-default tabular-nums-mono text-[12px] text-beet-text-primary",
-                                                oninput: move |evt| {
+                                                oninput: move |evt: FormEvent| {
                                                     if let Ok(v) = evt.value().parse::<u8>() {
                                                         custom_end.set(v.min(23));
                                                     }

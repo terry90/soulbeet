@@ -230,7 +230,7 @@ pub fn DirectSearchPage(
 #[component]
 fn Field(direct: DirectSearch, mut words: Signal<String>) -> Element {
     let t = use_i18n();
-    let OwnText { value, typed } = use_own_text(words.into());
+    let OwnText { value, typed } = use_own_text(Some(words()));
     let is_searching = direct.pick.is_searching();
     let mut clear = move || {
         words.set(String::new());

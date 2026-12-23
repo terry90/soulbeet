@@ -255,13 +255,13 @@ pub(super) fn AssistantPanel(
                         }
                     }
                 }
-                textarea {
+                crate::KeptTextarea {
                     id: "onboarding-mcp-prompt",
                     rows: "4",
                     aria_label: "{t.home_onboarding_mcp_prompt_aria()}",
                     value: "{text}",
                     class: "w-full min-w-0 rounded-[8px] bg-beet-surface-low border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none px-[14px] py-[10px] text-[13px] leading-[19.5px] text-beet-text-primary studio-scrollbar resize-y transition-colors",
-                    oninput: move |event| {
+                    oninput: move |event: FormEvent| {
                         prompt.set(Some(event.value()));
                         forget_copy();
                     },
