@@ -4849,19 +4849,22 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    fun playSharedTrackNow(track: ResolvedShareUrlUi.Track) {
-        shareCaptureController.dismiss()
-        val ownedId = track.alreadyOwnedSongId?.takeIf { it.isNotBlank() }
-        if (ownedId != null) {
-            val asked = musicChoice()
-            viewModelScope.launch { playAcquiredSongById(ownedId, track.title, asked) }
-            return
-        }
+    fun playSharedTrackNow(track: ResolvedShareUrlUi.Track) = askForShared(track, play = true)
+
+    fun addSharedTrackToLibrary(track: ResolvedShareUrlUi.Track) = askForShared(track, play = false)
+
+    /** Its sheet stays and says why when nothing came of the press. */
+    private fun askForShared(track: ResolvedShareUrlUi.Track, play: Boolean) {
         viewModelScope.launch {
             val match = track.asMatch()
-            if (!opensTransfersFor(match)) {
-                getRemoteTrack(match, play = true)
-                showNotice("Getting \"${track.title}\" ready to play...")
+            val listed = askTransfersList(listOf(match))
+            when (val answer = askForTrack(match, play, track.alreadyOwnedSongId?.takeIf(String::isNotBlank), listed)) {
+                is TrackAnswer.Nothing -> shareCaptureController.refuse(track, answer.why)
+                TrackAnswer.Opened -> shareCaptureController.dismiss()
+                TrackAnswer.Asked -> {
+                    shareCaptureController.dismiss()
+                    if (play) showNotice(localized(R.string.android_share_getting_ready, track.title))
+                }
             }
         }
     }
@@ -4882,17 +4885,6 @@ class MainViewModel @JvmOverloads constructor(
         provider = platform,
     )
 
-    /** Leads to a shared song that is on the list already, so that it is not downloaded once more. */
-    private suspend fun opensTransfersFor(match: FfiOnlineTrackMatch): Boolean {
-        val listed = askTransfersList(listOf(match))
-        val opens = _uiState.value.copy(listedSongs = listed).catalogStates.of(match) is CatalogSlot.InTransfers
-        if (opens) {
-            shareCaptureController.dismiss()
-            setShowTransfersSheet(true)
-        }
-        return opens
-    }
-
     fun addOwnedSharedTrackToQueue(songId: String) {
         shareCaptureController.dismiss()
         viewModelScope.launch {
@@ -4906,14 +4898,6 @@ class MainViewModel @JvmOverloads constructor(
             } else {
                 showNotice("Could not find track in local library", isError = true)
             }
-        }
-    }
-
-    fun addSharedTrackToLibrary(track: ResolvedShareUrlUi.Track) {
-        viewModelScope.launch {
-            shareCaptureController
-                .addTrackToLibrary(_uiState.value.config, track) { opensTransfersFor(track.asMatch()) }
-                ?.onSuccess { message -> showNotice(message) }
         }
     }
 
@@ -8108,19 +8092,22 @@ class MainViewModel @JvmOverloads constructor(
         return isHeld
     }
 
-    /** Whether nothing can be downloaded with [cfg], which is told then. */
-    private fun isCatalogClosed(cfg: PersistedAppConfig): Boolean {
-        if (isHeldOffline()) return true
-        if (!cfg.isConfigured) showNotice(localized(R.string.errors_server_unreachable), isError = true)
-        return !cfg.isConfigured
+    /** Why nothing can be downloaded with [cfg]. */
+    private fun whyCatalogIsClosed(cfg: PersistedAppConfig): String? = when {
+        cfg.offlineOnly -> localized(R.string.modal_offline_refused)
+        !cfg.isConfigured -> localized(R.string.errors_server_unreachable)
+        else -> null
     }
 
-    /** Says so while the list of transfers is old. What is asked for may be on its way already. */
-    private fun isHeldByOldList(): Boolean {
-        val isHeld = _uiState.value.holdsRequests
-        if (isHeld) showNotice(localized(R.string.search_held_no_connection), isError = true)
-        return isHeld
-    }
+    /** Whether nothing can be downloaded with [cfg], which is told then. */
+    private fun isCatalogClosed(cfg: PersistedAppConfig): Boolean =
+        whyCatalogIsClosed(cfg)?.also { showNotice(it, isError = true) } != null
+
+    /** While the list of transfers is old, what is asked for may be on its way already. */
+    private fun whyListHolds(): String? =
+        if (_uiState.value.holdsRequests) localized(R.string.search_held_no_connection) else null
+
+    private fun isHeldByOldList(): Boolean = whyListHolds()?.also { showNotice(it, isError = true) } != null
 
     private fun setAlbumDownload(key: String, download: AlbumDownloadState) {
         _uiState.update { it.copy(albumDownloadStates = it.albumDownloadStates + (key to download)) }
@@ -8280,31 +8267,60 @@ class MainViewModel @JvmOverloads constructor(
         )
     }
 
-    /** Asks the server for a song once, however often it is pressed, and plays it only with [play]. */
+    /** Gets a song of the catalog. Its row says by itself that it is here or on its way. */
     fun getRemoteTrack(match: FfiOnlineTrackMatch, play: Boolean) {
-        val state = _uiState.value
+        val answer = askForTrack(match, play) as? TrackAnswer.Nothing ?: return
+        if (!answer.isInRow) showNotice(answer.why, isError = true)
+    }
+
+    /** What came of asking for a song. */
+    private sealed interface TrackAnswer {
+        data object Asked : TrackAnswer
+
+        /** It plays from the library, or its sources or Transfers opened. */
+        data object Opened : TrackAnswer
+
+        data class Nothing(val why: String, val isInRow: Boolean = false) : TrackAnswer
+    }
+
+    /**
+     * The one way to ask the server for a song: once, however often it is pressed. It plays only with [play].
+     * [ownedId] and [listed] tell of a song that has no row whether it is here or on its way.
+     */
+    private fun askForTrack(
+        match: FfiOnlineTrackMatch,
+        play: Boolean,
+        ownedId: String? = null,
+        listed: Map<String, FfiTransferState>? = null,
+    ): TrackAnswer {
+        val state = _uiState.value.let { if (listed == null) it else it.copy(listedSongs = listed) }
         val cfg = state.config
-        if (isCatalogClosed(cfg)) return
+        if (ownedId == null) whyCatalogIsClosed(cfg)?.let { return TrackAnswer.Nothing(it) }
         val key = acquireTrackKey(match)
-        when (state.catalogStates.of(match)) {
-            is CatalogSlot.Getting -> return
+        val slot = if (ownedId != null) CatalogSlot.Ready else state.catalogStates.of(match)
+        when (slot) {
+            is CatalogSlot.Getting -> return isOnItsWay
             CatalogSlot.Ready -> {
-                val asked = musicChoice().takeIf { play } ?: return
-                val songId = state.catalogStates.songId(match) ?: return
+                val songId = ownedId ?: state.catalogStates.songId(match)
+                if (!play || songId == null) {
+                    return TrackAnswer.Nothing(localized(R.string.search_already_in_library, match.title), isInRow = true)
+                }
+                val asked = musicChoice()
                 viewModelScope.launch { playAcquiredSongById(songId, match.title, asked) }
-                return
+                return TrackAnswer.Opened
             }
             CatalogSlot.Choose -> {
                 (state.trackAcquireStates[key] as? TrackAcquireState.NeedsManualChoice)?.let { openDownloadOptions(key, it) }
-                return
+                return TrackAnswer.Opened
             }
             is CatalogSlot.InTransfers -> {
                 setShowTransfersSheet(true)
-                return
+                return TrackAnswer.Opened
             }
             is CatalogSlot.Failed, CatalogSlot.Get -> Unit
         }
-        if (isHeldByOldList()) return
+        if (listed?.get(key) in RUNNING_TRANSFERS) return isOnItsWay
+        whyListHolds()?.let { return TrackAnswer.Nothing(it) }
 
         val core = coreClientProvider()
         if (core != null && state.transferSnapshot?.connected != true) {
@@ -8389,7 +8405,11 @@ class MainViewModel @JvmOverloads constructor(
                 acquireRequestJobs.remove(key)
             }
         }
+        return TrackAnswer.Asked
     }
+
+    private val isOnItsWay: TrackAnswer
+        get() = TrackAnswer.Nothing(localized(R.string.search_state_already_downloading), isInRow = true)
 
     /**
      * The song [asked] for is in the library, where it may always have been. It plays unless other music
@@ -11990,6 +12010,14 @@ internal fun acquireTrackKey(
     val normAlbum = album?.trim().orEmpty().lowercase(java.util.Locale.ROOT)
     return "$normArtist::$normTitle::$normAlbum"
 }
+
+private val RUNNING_TRANSFERS = setOf(
+    FfiTransferState.QUEUED,
+    FfiTransferState.DOWNLOADING,
+    FfiTransferState.WAITING,
+    FfiTransferState.ORGANIZING,
+    FfiTransferState.ADDING,
+)
 
 internal fun acquireTrackKey(match: FfiOnlineTrackMatch): String = acquireTrackKey(
     mbid = match.mbid,

@@ -19,6 +19,9 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -26,7 +29,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.soulbeet.app.data.FolderCheck
+import org.soulbeet.app.data.IncomingRoute
 import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.data.ResolvedShareUrlUi
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.core.FfiAcquireAndPlayEvent
@@ -37,10 +42,13 @@ import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiDownloadRefusal
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiOnlineTrackMatch
 import org.soulbeet.core.FfiStanding
 import org.soulbeet.core.FfiTransferProblem
 import org.soulbeet.core.FfiTransferSnapshot
+import org.soulbeet.core.FfiTransferState
+import org.soulbeet.corebindings.CoreClient
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -163,6 +171,99 @@ class CatalogDownloadsViewModelTest {
         vm.downloadRemoteAlbum(album)
         testScheduler.advanceUntilIdle()
         assertEquals(listOf(album.id), core.askedAlbums)
+    }
+
+    private val sharedLink = "https://deezer.example/track/7"
+    private val sharedKey = acquireTrackKey(mbid = "rec-7", artist = song.artist, title = song.title)
+
+    /** The sheet for a song that was shared from another app. */
+    private suspend fun TestScope.shares(vm: MainViewModel, ownedAs: String? = null): ResolvedShareUrlUi.Track {
+        val owned = ownedAs?.let { ""","already_owned_song_id": "$it"""" }.orEmpty()
+        answers["/api/share/resolve"] =
+            """{"kind": "track", "platform": "deezer", "source_url": "$sharedLink", "artist": "${song.artist}", "title": "${song.title}", "recording_mbid": "rec-7"$owned}"""
+        vm.handleIncomingRoute(IncomingRoute.SharedText(sharedLink))
+        waitFor("the shared song") { vm.shareCaptureState.value.resolved != null }
+        return vm.shareCaptureState.value.resolved as ResolvedShareUrlUi.Track
+    }
+
+    private fun MainViewModel.sharePresses() = listOf(::playSharedTrackNow, ::addSharedTrackToLibrary)
+
+    @Test
+    fun aSharedSongThatIsNotAskedForKeepsItsSheetWhichSaysWhy() = runTest(main) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val onItsWay = object : CoreClient by core {
+            override suspend fun listedSongs(songs: List<FfiOnlineTrackMatch>) = songs.map { FfiTransferState.DOWNLOADING }
+        }
+        val asking = TrackAcquireState.InFlight(artist = song.artist, title = song.title, plays = null)
+        val reasons = listOf<Triple<String, Int, (MainViewModel) -> Unit>>(
+            Triple("Offline only", R.string.modal_offline_refused) { vm ->
+                vm.updateUiStateForTest { it.copy(config = it.config.copy(offlineOnly = true)) }
+            },
+            Triple("an old list", R.string.search_held_no_connection) { vm ->
+                val old = transferList().copy(freshness = FfiFreshness.STALE, holdsRequests = true)
+                vm.updateUiStateForTest { it.copy(transferSnapshot = old) }
+            },
+            Triple("a download of the household", R.string.search_state_already_downloading) { vm -> vm.coreClientProvider = { onItsWay } },
+            Triple("a request of its own", R.string.search_state_already_downloading) { vm ->
+                vm.updateUiStateForTest { it.copy(trackAcquireStates = mapOf(sharedKey to asking)) }
+            },
+        )
+        for ((what, why, arrange) in reasons) {
+            for (press in 0..1) {
+                val vm = viewModel()
+                val shared = shares(vm)
+                arrange(vm)
+                vm.sharePresses()[press](shared)
+                testScheduler.advanceUntilIdle()
+                val sheet = vm.shareCaptureState.value
+                assertTrue("$what, press $press", sheet.isOpen)
+                assertEquals("$what, press $press", app.getString(why), sheet.errorMessage)
+                assertNull("$what, press $press", vm.uiState.value.notice)
+                assertEquals("$what, press $press", 0, downloads())
+            }
+        }
+    }
+
+    @Test
+    fun aSharedSongOfTheLibraryPlaysAndIsNeverAddedAgain() = runTest(main) {
+        val vm = viewModel()
+        val before = vm.musicChoice()
+        vm.addSharedTrackToLibrary(shares(vm, ownedAs = "s-1"))
+        testScheduler.advanceUntilIdle()
+        assertTrue(vm.shareCaptureState.value.isOpen)
+        assertEquals("${song.title} is already in your library", vm.shareCaptureState.value.errorMessage)
+        assertEquals(before, vm.musicChoice())
+
+        vm.playSharedTrackNow(shares(vm, ownedAs = "s-1"))
+        waitFor("it never played") { vm.musicChoice() != before }
+        assertFalse(vm.shareCaptureState.value.isOpen)
+        assertEquals(0, downloads())
+    }
+
+    @Test
+    fun aSharedSongIsAskedForLikeOneOfSearchAndLeadsToItsSources() = runTest(main) {
+        for (press in 0..1) {
+            val vm = viewModel()
+            requests.clear()
+            vm.sharePresses()[press](shares(vm))
+            waitFor("the answer") { (vm.uiState.value.trackAcquireStates[sharedKey] as? TrackAcquireState.InFlight)?.requestId == "req-1" }
+            assertFalse(vm.shareCaptureState.value.isOpen)
+            assertEquals(listOf(press == 0), requests.map { it.opt("play_now") })
+            assertNotNull("the listener hears of it", vm.uiState.value.notice)
+
+            val sources = TrackAcquireState.NeedsManualChoice(
+                "search-1", emptyList(), bestScore = 0.4, threshold = 0.8,
+                request = TrackAcquireState.InFlight(artist = song.artist, title = song.title, plays = null),
+            )
+            val shared = shares(vm)
+            vm.updateUiStateForTest { it.copy(trackAcquireStates = mapOf(sharedKey to sources), notice = null) }
+            vm.sharePresses()[press](shared)
+            testScheduler.advanceUntilIdle()
+            assertFalse(vm.shareCaptureState.value.isOpen)
+            assertNotNull("its sources open", vm.sourcePicks.shown.value)
+            assertNull(vm.uiState.value.notice)
+            assertEquals(1, requests.size)
+        }
     }
 
     @Test

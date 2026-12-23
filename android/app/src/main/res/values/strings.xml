@@ -735,6 +735,7 @@
     <string name="android_share_everyone_has_track">Everyone already has this track in their library.</string>
     <string name="android_share_finishing_library">Finishing up in your library...</string>
     <string name="android_share_from_user">From %1$s</string>
+    <string name="android_share_getting_ready">“%1$s” plays as soon as it is here.</string>
     <string name="android_share_has_of_total">Has %1$s of %2$s</string>
     <string name="android_share_ineligible_fallback">This item is not eligible for sharing from your personal library.</string>
     <string name="android_share_load_error">Could not load shared music.</string>
@@ -764,7 +765,6 @@
     <string name="android_share_single_track_title">Shared Track</string>
     <string name="android_share_skipped_fallback">Some tracks cannot be shared and will be skipped.</string>
     <string name="android_share_someone">Someone</string>
-    <string name="android_share_starting_playback">Starting playback...</string>
     <string name="android_share_status_failed">FAILED</string>
     <string name="android_share_status_partial">PARTIAL</string>
     <string name="android_share_status_shared">SHARED</string>
