@@ -1,7 +1,8 @@
 // The Download options page after the server answered: each song says what became of it, the bar
 // offers only what still helps, and a second request holds only the songs that are left. The
 // sources are the ones the slskd double finds; the answers to the queue request are made up here,
-// so that every reason can be shown.
+// so that every reason can be shown. So is the album the catalog finds: the server asks MusicBrainz
+// once a second at most, and with several tests at a time the page would give up waiting.
 
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
@@ -75,8 +76,38 @@ async function answerQueue(
   return sent;
 }
 
+/** Answers every search of the catalog with the album. */
+async function answerCatalog(page: Page): Promise<void> {
+  const { releaseMbid, title, artist, artistMbid, date, primaryType } = glassAtlas;
+  const found = {
+    id: releaseMbid,
+    title,
+    artist,
+    artist_id: artistMbid,
+    release_date: date,
+    first_release_date: date,
+    cover_url: null,
+    mbid: releaseMbid,
+    release_types: [primaryType],
+    provider: 'musicbrainz',
+  };
+  await page.route('**/api/metadata/search/unified', (route) =>
+    route.fulfill({
+      json: {
+        query: title,
+        provider: 'musicbrainz',
+        fallback_used: true,
+        tracks: [],
+        albums: [found],
+        artists: [],
+      },
+    }),
+  );
+}
+
 /** Searches the album and opens its sources, with the one that has FLAC files first. */
 async function openSources(page: Page): Promise<Locator> {
+  await answerCatalog(page);
   await performSearch(page, glassAtlas.title, 'ALBUM');
   const row = catalogRow(page, glassAtlas.title);
   await searchTrackSources(row);
