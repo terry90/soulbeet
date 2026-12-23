@@ -34,7 +34,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -181,9 +180,14 @@ internal fun CarButtonWords(oneStar: Boolean) {
     }
 }
 
-/** Keeps its room when it is not shown, and nobody hears of it. What is shown lies in front and takes the press. */
+/** Keeps its room when it is not shown. It is not placed then, so it takes no press and nobody hears of it. */
 internal fun Modifier.shownIf(shown: Boolean): Modifier =
-    if (shown) zIndex(1f) else alpha(0f).clearAndSetSemantics {}
+    if (shown) zIndex(1f) else keepsRoomOnly().clearAndSetSemantics {}
+
+private fun Modifier.keepsRoomOnly(): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    layout(placeable.width, placeable.height) {}
+}
 
 @Composable
 private fun CarOneStarWarning() {
