@@ -5,13 +5,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -41,6 +44,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -49,9 +53,14 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.R
@@ -197,7 +206,11 @@ private fun CarOneStarWarning() {
     }
 }
 
-/** What became of a changed setting, with short words for the [problem] and why there is one. */
+/**
+ * What became of a changed setting, with short words for the [problem] and why there is one. Retry
+ * gets a line of its own where the longest word does not fit beside it. A [reason] that needs more
+ * room than there is keeps its first sentence.
+ */
 @Composable
 internal fun SettingStatus(
     problem: String = "",
@@ -207,44 +220,106 @@ internal fun SettingStatus(
     onRetry: (() -> Unit)? = null,
 ) {
     val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val words = if (saving) AnnotatedString(stringResource(R.string.android_settings_saving)) else buildAnnotatedString {
-        withStyle(SpanStyle(color = colors.crimsonText)) { append(problem) }
-        if (reason.isNotEmpty()) append(" $reason")
-    }
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (saving) {
-            CircularProgressIndicator(Modifier.size(16.dp), color = colors.textSecondary, strokeWidth = 2.dp)
-        } else {
-            Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp), tint = colors.crimsonText)
+    val style = LocalSoulbeetTypography.current.bodySm
+    if (saving) {
+        StatusLine(AnnotatedString(stringResource(R.string.android_settings_saving))) {
+            CircularProgressIndicator(Modifier.size(StatusIcon), color = colors.textSecondary, strokeWidth = 2.dp)
         }
-        Text(
-            text = words,
-            style = type.bodySm,
-            color = colors.textSecondary,
-            modifier = Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite },
-        )
-        if (!saving && onRetry != null) {
+        return
+    }
+    val texts = listOf(reason, reason.substringBefore(". ") + ".", "").map { why ->
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = colors.crimsonText)) { append(problem) }
+            if (reason.isNotEmpty() && why.isNotEmpty()) append(" $why")
+        }
+    }.distinct()
+    val icon = @Composable { Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(StatusIcon), tint = colors.crimsonText) }
+    if (onRetry == null) {
+        StatusLine(texts.first(), icon = icon)
+        return
+    }
+    val again = stringResource(R.string.android_common_retry)
+    val bold = style.copy(fontWeight = FontWeight.SemiBold)
+    BoxWithConstraints {
+        val measurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        val way = remember(texts, again, constraints, density, style) {
+            density.statusWay(measurer, texts, again, style, bold, constraints)
+        }
+        val retry = @Composable {
             // 32 high for the eye. The finger still gets 48.
             CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
                 OutlinedButton(
                     onClick = onRetry,
                     shape = SoulbeetShapes.full,
                     border = BorderStroke(1.dp, colors.borderDefault),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    modifier = retryModifier.height(32.dp),
+                    contentPadding = PaddingValues(horizontal = RetrySides),
+                    modifier = retryModifier.heightIn(min = RetryHeight),
                 ) {
-                    Text(
-                        text = stringResource(R.string.android_common_retry),
-                        style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.textPrimary,
-                    )
+                    Text(text = again, style = bold, color = colors.textPrimary)
                 }
             }
         }
+        // What is higher than its room lies over the middle of it.
+        Column(Modifier.wrapContentHeight(unbounded = true), verticalArrangement = Arrangement.spacedBy(AboveRetry)) {
+            StatusLine(way.words, icon = icon, retry = retry.takeIf { way.beside })
+            if (!way.beside) Box(Modifier.padding(start = StatusIcon + StatusGap)) { retry() }
+        }
+    }
+}
+
+private val StatusIcon = 16.dp
+private val StatusGap = 8.dp
+private val RetryHeight = 32.dp
+private val RetrySides = 12.dp
+private val AboveRetry = 4.dp
+
+/** One way to show a status with Retry, which stands [beside] the words or under them. */
+private class StatusWay(val words: AnnotatedString, val beside: Boolean, val height: Int)
+
+/** The first of [texts] that fits into [room]. No word is broken for the button beside it. */
+private fun Density.statusWay(
+    measurer: TextMeasurer,
+    texts: List<AnnotatedString>,
+    again: String,
+    style: TextStyle,
+    bold: TextStyle,
+    room: Constraints,
+): StatusWay {
+    val retry = measurer.measure(again, bold).size
+    val button = maxOf(retry.height, RetryHeight.roundToPx())
+    val whole = room.maxWidth - (StatusIcon + StatusGap).roundToPx()
+    val part = whole - retry.width - (RetrySides * 2 + StatusGap).roundToPx()
+    val high = { words: AnnotatedString, width: Int ->
+        measurer.measure(words, style, constraints = Constraints(maxWidth = width.coerceAtLeast(0))).size.height
+    }
+    val ways = texts.map { words ->
+        val under = StatusWay(words, beside = false, high(words, whole) + AboveRetry.roundToPx() + button)
+        if (measurer.measure(words, style).multiParagraph.minIntrinsicWidth > part) listOf(under)
+        else listOf(StatusWay(words, beside = true, maxOf(high(words, part), button)), under)
+    }
+    // A sentence of one line is lower than the button.
+    return ways.flatten().firstOrNull { it.height <= maxOf(room.maxHeight, button) } ?: ways.last().minBy { it.height }
+}
+
+@Composable
+private fun StatusLine(words: AnnotatedString, retry: (@Composable () -> Unit)? = null, icon: @Composable () -> Unit) {
+    val style = LocalSoulbeetTypography.current.bodySm
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(StatusGap),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(Modifier.weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(StatusGap)) {
+            // In the middle of the first line.
+            Box(Modifier.height(with(LocalDensity.current) { style.lineHeight.toDp() }), Alignment.Center) { icon() }
+            Text(
+                text = words,
+                style = style,
+                color = LocalSoulbeetColors.current.textSecondary,
+                modifier = Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        retry?.invoke()
     }
 }
 
@@ -260,11 +335,10 @@ internal fun InPlaceOf(sentence: String, status: (@Composable () -> Unit)?) {
     ) { (below, above), constraints ->
         val free = constraints.copy(minWidth = 0, minHeight = 0)
         val room = below.measure(free)
-        val shown = above.measure(free)
+        val shown = above.measure(free.copy(maxHeight = room.height))
         layout(constraints.maxWidth, room.height) {
             room.placeRelative(0, 0)
-            // A sentence of one line is lower than the button beside a status.
-            shown.placeRelative(0, if (shown.height > room.height) (room.height - shown.height) / 2 else 0)
+            shown.placeRelative(0, 0)
         }
     }
 }

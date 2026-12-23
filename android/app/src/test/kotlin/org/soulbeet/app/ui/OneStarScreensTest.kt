@@ -291,20 +291,46 @@ class OneStarScreensTest {
     @Test
     @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
     fun theLongestWordsFitOnTheSmallestPhone() {
+        whyItWasNotSavedFits()
+        compose.saveScreen("settings-de-320")
+    }
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun retryGetsALineOfItsOwnBeforeAWordIsBroken() {
+        RuntimeEnvironment.setFontScale(2f)
+        whyItWasNotSavedFits()
+        assertTrue("Under the words", retry.getUnclippedBoundsInRoot().top >= notSaved.getUnclippedBoundsInRoot().bottom)
+        compose.saveScreen("settings-de-320-large")
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun whyItWasNotSavedFitsInRussianToo() {
+        RuntimeEnvironment.setFontScale(1.3f)
+        // There is no room for more than the first sentence of the reason.
+        whyItWasNotSavedFits(text(R.string.errors_server_unreachable).substringBefore(". ") + ".")
+    }
+
+    private val retry get() = compose.onNodeWithText(text(R.string.android_common_retry), useUnmergedTree = true)
+
+    private fun whyItWasNotSavedFits(why: String = text(R.string.errors_server_unreachable)) {
+        val said = text(R.string.settings_common_not_saved) + " " + why
+        val notSaved = compose.onNodeWithText(said, useUnmergedTree = true)
         state = state.copy(oneStar = OneStarUi(enabled = true, refused = OneStarUi.Refusal(false, NotSaved.NoAnswer)))
         showSettings()
         compose.focusSheet()
-        switch.performScrollTo()
-        val reason = notSaved
-        val retry = compose.onNodeWithText(text(R.string.android_common_retry), useUnmergedTree = true)
+        notSaved.performScrollTo()
         val warning = compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_desc), useUnmergedTree = true)
         val title = compose.onNodeWithText(text(R.string.settings_sharing_auto_delete_title), useUnmergedTree = true)
-        for (words in listOf(title, warning, reason, retry)) words.assertWhole()
+        for (words in listOf(title, warning, notSaved, retry)) words.assertWhole()
+        val lineEnds = notSaved.layout().run { (0 until lineCount - 1).map { said[getLineEnd(it) - 1] } }
+        assertTrue("Lines end where words do: $lineEnds", lineEnds.all { it == ' ' })
         val button = retry.getUnclippedBoundsInRoot()
-        assertTrue("Beside each other", reason.getUnclippedBoundsInRoot().right <= button.left)
         assertTrue("On the screen", button.right <= 320.dp - 20.dp)
-        assertTrue("Under the warning", reason.getUnclippedBoundsInRoot().top >= warning.getUnclippedBoundsInRoot().bottom)
-        compose.saveScreen("settings-de-320")
+        assertTrue("Under the warning", notSaved.getUnclippedBoundsInRoot().top >= warning.getUnclippedBoundsInRoot().bottom)
+        // 12 in the card and 12 below it.
+        assertTrue("In the card", button.bottom <= top(R.string.android_settings_share_history) - 24.dp)
     }
 
     @Test

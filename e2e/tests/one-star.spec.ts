@@ -520,9 +520,9 @@ test.describe('on a phone', () => {
   });
 });
 
-for (const { language, saving, failed } of [
-  { language: 'de', saving: 'Wird gespeichert', failed: 'Nicht gespeichert.' },
-  { language: 'ru', saving: 'Сохран', failed: 'Не сохранено.' },
+for (const { language, saving, failed, reason, again } of [
+  { language: 'de', saving: 'Wird gespeichert', failed: 'Nicht gespeichert.', reason: 'Der Server ist nicht erreichbar.', again: 'Erneut versuchen' },
+  { language: 'ru', saving: 'Сохран', failed: 'Не сохранено.', reason: 'Не удалось подключиться к серверу.', again: 'Повторить' },
 ]) {
   test.describe(`on the smallest phone in ${language}`, () => {
     test.use({ hasTouch: true, viewport: { width: 320, height: 640 }, locale: language });
@@ -563,6 +563,34 @@ for (const { language, saving, failed } of [
         return top !== null && !el.contains(top) && y > 0 && y < innerHeight;
       }).length);
       expect(covered).toBe(0);
+    });
+
+    test('a long reason under shared music needs no more lines than what stood there', async ({ context, page, baseURL }) => {
+      await context.addCookies([{ name: 'soulbeet_locale', value: language, url: baseURL! }]);
+      await open(context, page, false);
+      await page.goto('/settings?tab=library');
+      const words = page.locator('#accept-shares-description');
+      const shares = page.locator('[aria-describedby="accept-shares-description"]');
+      const below = page.locator('#external-ratings-description');
+      await expect(shares).toBeEnabled({ timeout: 30_000 });
+      await shares.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      const place = async () => [await shares.boundingBox(), await words.boundingBox(), await below.boundingBox()];
+      const before = await place();
+      await page.route('**/api/settings', (route) => (route.request().method() === 'POST' ? route.abort() : route.fallback()));
+      await shares.tap();
+      const said = page.getByRole('alert').filter({ hasText: failed });
+      await expect(said).toBeVisible();
+      await page.waitForTimeout(300);
+      expect(await place()).toEqual(before);
+      const retry = page.getByRole('main').getByRole('button', { name: again });
+      const room = before[1]!;
+      for (const part of [said, retry]) {
+        const box = (await part.boundingBox())!;
+        expect(box.y).toBeGreaterThanOrEqual(room.y - 2);
+        expect(box.y + box.height).toBeLessThanOrEqual(room.y + room.height + 2);
+      }
+      // The first sentence of the reason stays. The second, which says what to do, needs a line more.
+      await expect(said).toContainText(reason);
     });
   });
 }

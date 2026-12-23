@@ -6,7 +6,16 @@ use soulbeet_i18n::use_i18n;
 use super::folder_manager::DETAIL;
 use crate::{IconAlertCircle, IconLoader};
 
-/// Runs like the text it covers, so that it needs no more lines, with Retry as its last word.
+const RETRY: &str = "whitespace-nowrap font-semibold";
+
+/// The reason, its first sentence, and nothing: the first that fits into `room` is shown.
+fn shorter(reason: &str) -> [String; 2] {
+    let first = reason.split_once(". ").map_or(reason.to_string(), |(first, _)| format!("{first}."));
+    [reason.to_string(), first]
+}
+
+/// Runs like the text it covers, with Retry as its last word. A `reason` that would need more lines
+/// than that text is shortened.
 #[component]
 pub fn SettingStatus(
     #[props(default)] saving: bool,
@@ -20,6 +29,8 @@ pub fn SettingStatus(
     starts_deletion: Option<bool>,
 ) -> Element {
     let t = use_i18n();
+    let mut room = use_signal(|| None::<f64>);
+    let mut needed = use_signal(|| [0.0_f64; 2]);
     if saving {
         return rsx! {
             p { role: "status", class: "{DETAIL} flex items-center gap-[8px]",
@@ -28,20 +39,53 @@ pub fn SettingStatus(
             }
         };
     }
+    let reasons = shorter(&reason);
+    let height = |e: Event<ResizeData>| e.get_border_box_size().ok().map(|size| size.height);
+    // Sizes are rounded to fractions of a pixel.
+    let fits = |n: usize| room().is_none_or(|room| needed()[n] <= room + 0.5);
+    let said = (0..reasons.len()).find(|n| fits(*n)).map(|n| reasons[n].clone()).unwrap_or_default();
+    let has_reason = !reason.is_empty();
+    let words = |reason: &str| {
+        rsx! {
+            IconAlertCircle { size: 16, class: "inline-block align-[-3px] mr-[6px] text-beet-crimson-text" }
+            span { class: "text-beet-crimson-text", "{problem}" }
+            if !reason.is_empty() { " {reason}" }
+        }
+    };
     rsx! {
-        div { class: DETAIL,
-            span { role: "alert",
-                IconAlertCircle { size: 16, class: "inline-block align-[-3px] mr-[6px] text-beet-crimson-text" }
-                span { class: "text-beet-crimson-text", "{problem}" }
-                if !reason.is_empty() { " {reason}" }
+        div {
+            // With a reason it is as high as what it covers, whatever is written in it.
+            class: if has_reason { "{DETAIL} relative self-stretch [contain:size]" } else { "{DETAIL}" },
+            onresize: move |e| {
+                if let Some(height) = height(e) {
+                    room.set(Some(height));
+                }
+            },
+            // What each needs, measured and never shown.
+            if has_reason {
+                for (n, reason) in reasons.iter().enumerate() {
+                    p { key: "{n}", aria_hidden: "true", class: "absolute inset-x-0 top-0 invisible",
+                        onresize: move |e| {
+                            if let Some(height) = height(e) {
+                                needed.write()[n] = height;
+                            }
+                        },
+                        {words(reason)}
+                        if on_retry.is_some() {
+                            " "
+                            span { class: RETRY, "{t.errors_retry()}" }
+                        }
+                    }
+                }
             }
+            span { role: "alert", {words(&said)} }
             if let Some(retry) = on_retry {
                 " "
                 button {
                     r#type: "button",
                     "data-starts-deletion": starts_deletion.map(|on| on.to_string()),
                     // One word for the eye, 44 high for the finger.
-                    class: "relative whitespace-nowrap font-semibold text-beet-leaf-text underline underline-offset-4 cursor-pointer before:absolute before:-inset-x-[8px] before:top-1/2 before:h-[44px] before:-translate-y-1/2",
+                    class: "relative {RETRY} text-beet-leaf-text underline underline-offset-4 cursor-pointer before:absolute before:-inset-x-[8px] before:top-1/2 before:h-[44px] before:-translate-y-1/2",
                     onclick: move |_| retry.call(()),
                     "{t.errors_retry()}"
                 }
@@ -70,7 +114,9 @@ pub fn InPlaceOf(
         div { class: "grid",
             p { id, class: "{DETAIL} col-start-1 row-start-1 {below}", "{sentence}" }
             if let Some(status) = status {
-                div { class: "col-start-1 row-start-1 min-w-0 {above}", {status} }
+                div { class: "col-start-1 row-start-1 min-w-0 grid grid-cols-[minmax(0,1fr)] items-start {above}",
+                    {status}
+                }
             }
         }
     }
@@ -106,6 +152,14 @@ mod tests {
     }
 
     #[test]
+    fn a_long_reason_is_shortened_to_its_first_sentence() {
+        let whole = "Could not reach the server. Check your connection.";
+        assert_eq!(shorter(whole), [whole, "Could not reach the server."]);
+        assert_eq!(shorter("Busy"), ["Busy", "Busy"]);
+        assert_eq!(shorter(""), ["", ""]);
+    }
+
+    #[test]
     fn a_status_says_what_went_wrong_once_and_offers_retry() {
         let html = |props: SettingStatusProps| {
             let mut dom = VirtualDom::new_with_props(SettingStatus, props);
@@ -122,7 +176,8 @@ mod tests {
             starts_deletion: Some(true),
         };
         let refused = html(status.clone());
-        assert_eq!(refused.matches("The server is busy.").count(), 1, "{refused}");
+        let heard = refused.split("role=\"alert\"").nth(1).unwrap();
+        assert_eq!(heard.matches("The server is busy.").count(), 1, "{refused}");
         assert!(refused.contains("Retry") && refused.contains("data-starts-deletion=\"true\""));
         let saving = html(SettingStatusProps { saving: true, ..status });
         assert!(saving.contains("Saving...") && !saving.contains("Retry"), "{saving}");
