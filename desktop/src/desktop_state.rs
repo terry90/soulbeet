@@ -2818,6 +2818,17 @@ fn send_last_removal(
     }
 }
 
+/// Sends what the outbox holds and starts nothing new after `end`. A play that is on its way then
+/// has another second, because without its answer it would go out again.
+async fn drain_until(core: &SoulbeetCore, end: tokio::time::Instant) {
+    let is_over = AtomicBool::new(false);
+    let mut drain = std::pin::pin!(core.drain_outbox_last(&is_over));
+    if tokio::time::timeout_at(end, &mut drain).await.is_err() {
+        is_over.store(true, Ordering::SeqCst);
+        let _ = tokio::time::timeout(Duration::from_secs(1), drain).await;
+    }
+}
+
 /// What signing out gave up.
 struct GivenUp {
     known: Vec<(PendingDropItem, Removal)>,
@@ -2835,8 +2846,7 @@ async fn end_removals(
     account: &str,
 ) -> GivenUp {
     let end = tokio::time::Instant::now() + LEAVE_LIMIT;
-    let never = AtomicBool::new(false);
-    let _ = tokio::join!(leaving, tokio::time::timeout_at(end, core.drain_outbox_last(&never)));
+    tokio::join!(leaving, drain_until(core, end));
     core.set_soulbeet_auth(None).await;
     let waited = core.discard_removals().await.unwrap_or_else(|err| {
         tracing::warn!("Failed to give up the waiting removals: {err}");
@@ -13510,6 +13520,33 @@ mod tests {
             "genres": {}, "searchResult3": {},
         });
         (200, serde_json::json!({ "subsonic-response": library }))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_play_that_is_on_its_way_at_the_limit_is_not_sent_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, seen) = curation_server(|_| {
+            std::thread::sleep(Duration::from_millis(400));
+            Some(empty_library())
+        })
+        .await;
+        let mut cfg = test_client_config(tmp.path());
+        cfg.offline_only = false;
+        cfg.navidrome = Some(music_sign_in(&base));
+        let core = SoulbeetCore::init(cfg).await.unwrap();
+        for song_id in ["first", "second"] {
+            let play = OutboxMutation::Scrobble {
+                song_id: song_id.into(),
+                submission: true,
+                played_at_unix: Utc::now().timestamp(),
+            };
+            core.enqueue_mutation(play).await.unwrap();
+        }
+        drain_until(&core, tokio::time::Instant::now() + Duration::from_millis(100)).await;
+
+        assert_eq!(seen.lock().unwrap().len(), 1, "nothing new starts after the limit");
+        let waiting = core.pending_outbox().await.unwrap();
+        assert_eq!(waiting.iter().map(|row| row.song_id.as_str()).collect::<Vec<_>>(), ["second"]);
     }
 
     #[tokio::test]
