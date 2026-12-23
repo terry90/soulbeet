@@ -73,8 +73,19 @@ async function openCare(context: BrowserContext, page: Page) {
   return { replies, waiting };
 }
 
-const box = async (page: Page, name: string) =>
-  (await page.getByRole('dialog').getByRole('button', { name, exact: true }).boundingBox())!;
+/** Where Cancel and Replace of the open window are. Replace has its place before it is seen. */
+const buttons = (page: Page) =>
+  page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).evaluate((cancel) =>
+    Array.from(cancel.parentElement!.children, (button) => {
+      const { left, top, right, bottom } = button.getBoundingClientRect();
+      return { left, top, right, bottom };
+    }));
+
+/** What can be scrolled in the open window. */
+const scrollers = (page: Page) =>
+  page.getByRole('dialog').evaluate((dialog) =>
+    [dialog, ...Array.from(dialog.querySelectorAll('*'))].filter((part) =>
+      part.scrollHeight > part.clientHeight && /auto|scroll/.test(getComputedStyle(part).overflowY)).length);
 
 const outdated = {
   message: 'These files changed after the review.', code: 409,
@@ -87,6 +98,14 @@ const outdated = {
   } },
 };
 
+/** A run that added everything that was missing. */
+const complete = {
+  job_id: 'run-1', state: 'completed', total: 17, processed: 17, artwork_written: 3, lyrics_written: 14,
+  skipped: 0, not_found: 0, errors: 0, current_label: null, scan_status: null, error_message: null, recent_entries: [],
+  artwork: true, lyrics: true, replacing: false, stopping: false, artwork_not_found: 0, lyrics_not_found: 0,
+  waiting: 0, kept_changed: 0, kept_better: 0, missed: [],
+};
+
 /** Opens the window that lists the existing files. */
 async function reviewFiles(page: Page) {
   const main = page.getByRole('main');
@@ -96,8 +115,8 @@ async function reviewFiles(page: Page) {
   return page.getByRole('dialog');
 }
 
-for (const [width, height] of [[390, 844], [1440, 900]] as const) {
-  test.describe(`${width} px wide`, () => {
+for (const [width, height] of [[390, 844], [844, 390], [1440, 900]] as const) {
+  test.describe(`replace window at ${width} x ${height}`, () => {
     test.use({ viewport: { width, height } });
 
     test('a file far down the replace list is ticked without moving the window', async ({ context, page }) => {
@@ -105,18 +124,18 @@ for (const [width, height] of [[390, 844], [1440, 900]] as const) {
       const dialog = await reviewFiles(page);
       const last = dialog.getByRole('checkbox').last();
       await expect(last).toBeEnabled();
-      const cancel = await box(page, 'Cancel');
+      const places = await buttons(page);
 
       await dialog.getByText(`Night Garden ${FILES - 1}`, { exact: true }).click();
       await expect(last).toBeChecked();
-      expect(await box(page, 'Cancel')).toEqual(cancel);
+      expect(await buttons(page)).toEqual(places);
 
       await dialog.getByRole('checkbox').first().focus();
       await dialog.getByRole('button', { name: 'Cancel', exact: true }).focus();
       await page.keyboard.press('Shift+Tab');
       await expect(last).toBeFocused();
       await expect(dialog.getByText(`Night Garden ${FILES - 1}`, { exact: true })).toBeInViewport();
-      expect(await box(page, 'Cancel')).toEqual(cancel);
+      expect(await buttons(page)).toEqual(places);
       expect(await dialog.evaluate((dialog) => dialog.scrollTop)).toBe(0);
     });
 
@@ -130,21 +149,21 @@ for (const [width, height] of [[390, 844], [1440, 900]] as const) {
       replies['replace/review'] = undefined;
       const dialog = await reviewFiles(page);
       await expect(dialog.getByText('Looking for your covers and lyrics...')).toBeVisible();
-      const cancel = await box(page, 'Cancel');
+      const places = await buttons(page);
       await release('replace/review', { json: review });
       await expect(dialog.getByRole('checkbox').first()).toBeEnabled();
-      expect(await box(page, 'Cancel')).toEqual(cancel);
+      expect(await buttons(page)).toEqual(places);
 
       await dialog.getByText('Night Garden 0', { exact: true }).click();
-      expect(await box(page, 'Cancel')).toEqual(cancel);
+      expect(await buttons(page)).toEqual(places);
       await dialog.getByRole('button', { name: 'Replace 1 cover', exact: true }).click();
-      expect(await box(page, 'Cancel')).toEqual(cancel);
+      expect(await buttons(page)).toEqual(places);
       await release('replace/start', { status: 409, json: outdated });
       await expect(dialog.getByText(/^Your files changed/)).toBeVisible();
-      expect(await box(page, 'Cancel')).toEqual(cancel);
+      expect(await buttons(page)).toEqual(places);
       await release('replace/review', { json: review });
       await expect(dialog.getByRole('checkbox').first()).toBeEnabled();
-      expect(await box(page, 'Cancel')).toEqual(cancel);
+      expect(await buttons(page)).toEqual(places);
       await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(0);
 
       // A new list starts at its top, however fast it arrives.
@@ -158,6 +177,57 @@ for (const [width, height] of [[390, 844], [1440, 900]] as const) {
       await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
       await expect(dialog).toHaveCount(0);
       await expect(page.getByRole('main').getByRole('button', { name: 'Review files', exact: true })).toBeFocused();
+    });
+
+    test('one thing scrolls, and Check again is in sight when the list could not be read', async ({ context, page }) => {
+      const { replies } = await openCare(context, page);
+      const dialog = await reviewFiles(page);
+      await expect(dialog.getByRole('checkbox').last()).toBeEnabled();
+      const places = await buttons(page);
+      expect(await scrollers(page)).toBe(1);
+      await dialog.getByText(`Night Garden ${FILES - 1}`, { exact: true }).scrollIntoViewIfNeeded();
+      await expect(dialog.getByText(`Night Garden ${FILES - 1}`, { exact: true })).toBeInViewport({ ratio: 1 });
+
+      replies['replace/start'] = { status: 409, json: outdated };
+      replies['replace/review'] = { status: 500, json: { message: 'no', code: 500 } };
+      await dialog.getByText(`Night Garden ${FILES - 1}`, { exact: true }).click();
+      await dialog.getByRole('button', { name: 'Replace lyrics for 1 song', exact: true }).click();
+      const again = dialog.getByRole('button', { name: 'Check again', exact: true });
+      await expect(again).toBeInViewport({ ratio: 1 });
+      expect(await scrollers(page)).toBeLessThanOrEqual(1);
+      replies['replace/review'] = { json: review };
+      await again.click();
+      await expect(dialog.getByRole('checkbox').last()).toBeEnabled();
+      expect(await buttons(page)).toEqual(places);
+    });
+  });
+}
+
+for (const [width, height] of [[390, 844], [1440, 900]] as const) {
+  test.describe(`${width} px wide`, () => {
+    test.use({ viewport: { width, height } });
+
+    test('Cancel gives the focus back to the menu it came from', async ({ context, page }) => {
+      await openCare(context, page);
+      const main = page.getByRole('main');
+      await main.getByRole('button', { name: /^More options/ }).click();
+      await page.getByRole('menuitem', { name: /^Replace existing files/ }).click();
+      await main.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(main.getByRole('button', { name: /^More options/ })).toBeFocused();
+    });
+
+    test('the focus stays in the box when its button is no longer needed', async ({ context, page }) => {
+      const { replies } = await openCare(context, page);
+      const add = page.getByRole('main').getByRole('button', { name: 'Find & add', exact: true });
+      await expect(add).toBeEnabled();
+      const nothing = { ...audit.summary, missing_cover_art: 0, missing_lyrics: 0 };
+      replies.audit = { json: { ...audit, summary: nothing } };
+      replies['backfill/start'] = { json: complete };
+      replies['backfill/status'] = { json: complete };
+      await add.click();
+      const done = page.getByRole('main').getByRole('heading', { name: 'Added 3 covers and lyrics for 14 songs' });
+      await expect(done).toBeFocused();
+      await expect(add).toHaveCount(0);
     });
 
     test('closing a review without files gives the focus to the menu', async ({ context, page }) => {
