@@ -1622,6 +1622,11 @@ pub struct FfiPlaybackSnapshot {
     pub endless: bool,
     #[uniffi(default = None)]
     pub active_play: Option<FfiActiveDiscoveryPlay>,
+    /// The favorite and the rating of the current song, if the device tells them.
+    #[uniffi(default = None)]
+    pub starred: Option<bool>,
+    #[uniffi(default = None)]
+    pub rating: Option<u8>,
 }
 
 fn validate_volume(volume: f32) -> Result<f32, FfiError> {
@@ -1653,6 +1658,8 @@ impl TryFrom<FfiPlaybackSnapshot> for PlaybackSnapshotDto {
             queue_window_start: v.queue_window_start as usize,
             volume,
             is_pending_discovery: v.is_pending_discovery,
+            starred: v.starred,
+            rating: v.rating,
             updated_at_unix: v.updated_at_unix,
             updated_at_ms: v.updated_at_ms,
             shuffle: v.shuffle,
@@ -1685,6 +1692,8 @@ impl From<PlaybackSnapshotDto> for FfiPlaybackSnapshot {
             queue_window_start: u32::try_from(v.queue_window_start).unwrap_or(u32::MAX),
             volume: v.volume,
             is_pending_discovery: v.is_pending_discovery,
+            starred: v.starred,
+            rating: v.rating,
             updated_at_unix: v.updated_at_unix,
             updated_at_ms: v.updated_at_ms,
             shuffle: v.shuffle,

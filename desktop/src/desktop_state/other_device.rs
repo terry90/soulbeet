@@ -5,9 +5,64 @@ use std::sync::Arc;
 use client_core::models::ConnectCommandDto;
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
-use ui::{DeviceBreak, OtherDevice, PlayerContext, PlayerTrack};
+use shared::client::PlaybackSnapshot;
+use ui::{DeviceBreak, OtherDevice, PlayerContext, PlayerState, PlayerTrack};
 
 use super::DesktopStudio;
+
+/// What the controlled device last said about the favorite and the rating of its current song.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToldCuration {
+    song_id: String,
+    starred: Option<bool>,
+    rating: Option<u8>,
+}
+
+impl From<&PlaybackSnapshot> for ToldCuration {
+    fn from(snap: &PlaybackSnapshot) -> Self {
+        Self {
+            song_id: snap.song_id.clone().unwrap_or_default(),
+            starred: snap.starred,
+            rating: snap.rating.map(|rating| rating.min(5)),
+        }
+    }
+}
+
+impl ToldCuration {
+    /// The device may repeat an old state after a decision here, so only news from it change what
+    /// is known. Gives back the songs nobody has told about yet.
+    pub(super) fn fill<'a>(
+        &self,
+        before: &Self,
+        known: &PlayerState,
+        tracks: impl Iterator<Item = &'a mut PlayerTrack>,
+    ) -> Vec<String> {
+        let same_song = before.song_id == self.song_id;
+        let mut unknown = Vec::new();
+        for track in tracks {
+            let seen = known.queue.iter().chain(&known.current_track).find(|t| t.id == track.id);
+            if let Some(seen) = seen {
+                track.starred = seen.starred;
+                track.rating = seen.rating;
+            }
+            let told = track.id == self.song_id;
+            if let Some(starred) = self.starred.filter(|_| told) {
+                if seen.is_none() || !same_song || before.starred != self.starred {
+                    track.starred = starred;
+                }
+            }
+            if let Some(rating) = self.rating.filter(|_| told) {
+                if seen.is_none() || !same_song || before.rating != self.rating {
+                    track.rating = rating;
+                }
+            }
+            if seen.is_none() && !(told && self.starred.is_some()) && !unknown.contains(&track.id) {
+                unknown.push(track.id.clone());
+            }
+        }
+        unknown
+    }
+}
 
 impl DesktopStudio {
     /// The device is there to get a command.
@@ -93,6 +148,28 @@ impl DesktopStudio {
         self.push_mini_snapshot(player);
     }
 
+    /// Favorites and ratings of songs the device does not tell about, from the library here.
+    pub(super) fn look_up_curation(self, player: PlayerContext, song_ids: Vec<String>) {
+        let Some(core) = self.core.peek().clone().filter(|_| !song_ids.is_empty()) else {
+            return;
+        };
+        spawn(async move {
+            let songs = core.get_tracks_by_ids(&song_ids).await.unwrap_or_default();
+            if self.is_current_core(&core) && player.state_signal().peek().remote_device_id.is_some() {
+                let mut state = player.state_signal();
+                let mut state = state.write();
+                for song in songs {
+                    state.apply_curation_update(
+                        &song.id,
+                        Some(song.starred),
+                        Some(song.user_rating.clamp(0, 5) as u8),
+                        false,
+                    );
+                }
+            }
+        });
+    }
+
     /// Undo brings a song back as the next one on the device it left.
     pub(super) fn bring_back(
         self,
@@ -114,5 +191,62 @@ impl DesktopStudio {
                 t.undo_restore_failed(&track.title, &device.name)
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn told(song_id: &str, starred: Option<bool>, rating: Option<u8>) -> ToldCuration {
+        ToldCuration { song_id: song_id.into(), starred, rating }
+    }
+
+    /// What the player shows after the device told something: id, favorite, rating and the songs
+    /// to look up here.
+    fn mirror(known: &mut PlayerState, before: &ToldCuration, now: &ToldCuration) -> (String, Vec<String>) {
+        let mut queue: Vec<PlayerTrack> = ["a", "b"]
+            .map(|id| PlayerTrack { id: id.into(), ..Default::default() })
+            .into();
+        let unknown = now.fill(before, known, queue.iter_mut());
+        let shown = queue
+            .iter()
+            .map(|t| format!("{} {} {}", t.id, t.starred, t.rating))
+            .collect::<Vec<_>>()
+            .join(", ");
+        known.current_track = queue.first().cloned();
+        known.queue = queue;
+        (shown, unknown)
+    }
+
+    #[test]
+    fn a_favorite_of_another_device_is_shown_and_stays_whatever_it_repeats() {
+        let nothing = ToldCuration::default();
+        let favorite = told("a", Some(true), Some(4));
+        let mut known = PlayerState::default();
+        let (shown, unknown) = mirror(&mut known, &nothing, &favorite);
+        assert_eq!((shown.as_str(), unknown), ("a true 4, b false 0", vec!["b".to_string()]));
+
+        // The listener takes the heart away and rates here. The device repeats its old state.
+        known.apply_curation_update("a", Some(false), Some(2), false);
+        known.apply_curation_update("b", Some(true), Some(5), false);
+        for _ in 0..2 {
+            let (shown, unknown) = mirror(&mut known, &favorite, &favorite);
+            assert_eq!((shown.as_str(), unknown.len()), ("a false 2, b true 5", 0));
+        }
+        // Somebody rated the song there.
+        let (shown, _) = mirror(&mut known, &favorite, &told("a", Some(true), Some(1)));
+        assert_eq!(shown, "a false 1, b true 5");
+    }
+
+    #[test]
+    fn an_older_device_tells_nothing_and_the_library_here_is_asked_once() {
+        let silent = told("a", None, None);
+        let mut known = PlayerState::default();
+        let (_, unknown) = mirror(&mut known, &ToldCuration::default(), &silent);
+        assert_eq!(unknown, ["a", "b"]);
+        known.apply_curation_update("a", Some(true), Some(4), false);
+        let (shown, unknown) = mirror(&mut known, &silent, &silent);
+        assert_eq!((shown.as_str(), unknown.len()), ("a true 4, b false 0", 0));
     }
 }

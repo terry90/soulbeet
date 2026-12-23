@@ -78,6 +78,7 @@ mod silent_sync;
 pub use collections::{Collections, OfflineCopy, PlaylistAddition};
 use collections::OfflineWork;
 use history::ScrobbleTracker;
+use other_device::ToldCuration;
 pub use playlist_imports::use_import_service;
 
 /// Authentication scheme persisted for Soulbeet server calls.
@@ -1645,6 +1646,8 @@ fn core_snapshot_to_shared(s: &PlaybackSnapshotDto) -> PlaybackSnapshot {
         queue_window_start: s.queue_window_start,
         volume: s.volume,
         is_pending_discovery: s.is_pending_discovery,
+        starred: s.starred,
+        rating: s.rating,
         active_play: s.active_play.clone(),
         updated_at_unix: s.updated_at_unix,
         updated_at_ms: s.updated_at_ms,
@@ -1688,6 +1691,8 @@ fn shared_snapshot_to_core(s: &PlaybackSnapshot) -> PlaybackSnapshotDto {
         queue_window_start: s.queue_window_start,
         volume: s.volume,
         is_pending_discovery: s.is_pending_discovery,
+        starred: s.starred,
+        rating: s.rating,
         active_play: s.active_play.clone(),
         updated_at_unix: s.updated_at_unix,
         updated_at_ms: s.updated_at_ms,
@@ -1801,6 +1806,8 @@ pub fn build_connect_snapshot_from_state(
         },
         active_play: None,
         is_pending_discovery: st.current_track.as_ref().is_some_and(|t| t.is_discovery),
+        starred: st.current_track.as_ref().map(|t| t.starred),
+        rating: st.current_track.as_ref().map(|t| t.rating),
         updated_at_unix: now_ms / 1000,
         updated_at_ms: now_ms,
         shuffle: st.shuffle,
@@ -2117,6 +2124,8 @@ pub fn connect_devices_visibly_equal(a: &[ConnectDevice], b: &[ConnectDevice]) -
                             && sx.queue_window_start == sy.queue_window_start
                             && sx.volume.to_bits() == sy.volume.to_bits()
                             && sx.is_pending_discovery == sy.is_pending_discovery
+                            && sx.starred == sy.starred
+                            && sx.rating == sy.rating
                             && sx.active_play == sy.active_play
                             && sx.shuffle == sy.shuffle
                             && sx.repeat_mode == sy.repeat_mode
@@ -2538,6 +2547,7 @@ pub struct DesktopStudio {
     pub controlled_device_id: Signal<Option<String>>,
     pub saved_local_player: Signal<Option<SavedLocalPlayerState>>,
     pub remote_queue_offset: Signal<usize>,
+    told_curation: Signal<ToldCuration>,
     pub auto_control_dismissed_for: Signal<Option<String>>,
     pub last_seen_active_device_id: Signal<Option<String>>,
     pub guard_modal_track: Signal<Option<PlayerTrack>>,
@@ -7554,6 +7564,14 @@ impl DesktopStudio {
         if let Some(ref snap) = device.snapshot {
             let (mut queue, queue_index, mut current_track, offset) =
                 build_mirrored_remote_queue(snap);
+            let told = ToldCuration::from(snap);
+            let unknown = told.fill(
+                &self.told_curation.peek(),
+                &player.state_signal().peek(),
+                queue.iter_mut().chain(&mut current_track),
+            );
+            self.told_curation.set(told);
+            self.look_up_curation(player, unknown);
             for track in queue.iter_mut().chain(&mut current_track) {
                 self.decisions.settle(track);
             }
@@ -9639,6 +9657,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let controlled_device_id = use_signal(|| None::<String>);
     let saved_local_player = use_signal(|| None::<SavedLocalPlayerState>);
     let remote_queue_offset = use_signal(|| 0usize);
+    let told_curation = use_signal(ToldCuration::default);
     let auto_control_dismissed_for = use_signal(|| None::<String>);
     let last_seen_active_device_id = use_signal(|| None::<String>);
     let guard_modal_track = use_signal(|| None::<PlayerTrack>);
@@ -9822,6 +9841,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         controlled_device_id,
         saved_local_player,
         remote_queue_offset,
+        told_curation,
         auto_control_dismissed_for,
         last_seen_active_device_id,
         guard_modal_track,
@@ -10863,6 +10883,8 @@ mod tests {
                 queue_window_start: 0,
                 volume: 0.85,
                 is_pending_discovery: false,
+                starred: None,
+                rating: None,
                 active_play: None,
                 updated_at_unix: 1_000,
                 updated_at_ms: 1_000_000,
@@ -11088,6 +11110,8 @@ mod tests {
                 queue_window_start: 0,
                 volume: 1.0,
                 is_pending_discovery: false,
+                starred: None,
+                rating: None,
                 active_play: None,
                 updated_at_unix: 100,
                 updated_at_ms: 100_000,
@@ -11203,6 +11227,8 @@ mod tests {
             queue_window_start: 0,
             volume: 0.9,
             is_pending_discovery: true,
+            starred: None,
+            rating: None,
             active_play: None,
             updated_at_unix: 1_700_000_000,
             updated_at_ms: 0,

@@ -2332,6 +2332,8 @@ mod tests {
                                 queue_window_start: 0,
                                 volume: 0.9,
                                 is_pending_discovery: false,
+                                starred: None,
+                                rating: None,
                                 updated_at_unix: 100,
                                 updated_at_ms: 100_000,
                                 shuffle: false,

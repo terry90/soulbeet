@@ -42,6 +42,8 @@ fn connect_device_visible_equality_ignores_keepalive_timestamps() {
             queue_window_start: 0,
             volume: 1.0,
             is_pending_discovery: false,
+            starred: None,
+            rating: None,
             active_play: None,
             updated_at_unix: 100,
             updated_at_ms: 100_000,
@@ -1268,6 +1270,8 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
         queue_window_start: 0,
         volume: 1.0,
         is_pending_discovery: false,
+        starred: None,
+        rating: None,
         active_play: None,
         updated_at_unix: 1_700_000_000,
         updated_at_ms: 1_700_000_000_000,
@@ -1613,6 +1617,8 @@ fn snapshots_visibly_equal_detects_queue_window_offset_changes() {
         queue_window_start: 100,
         volume: 1.0,
         is_pending_discovery: false,
+        starred: None,
+        rating: None,
         active_play: None,
         updated_at_unix: 1_700_000_000,
         updated_at_ms: 1_700_000_000_000,
@@ -2291,5 +2297,59 @@ fn a_named_remove_command_during_a_transfer_finds_the_song_or_does_nothing() {
         assert!(PendingConnectTransfer::defer_remote_index(&mut edits, 1, &snapshot, &command));
         let waiting: Vec<_> = removed.map(PlayerCommand::RemoveFromQueue).into_iter().collect();
         assert_eq!(edits.finish_load(1, 1), waiting, "{song} at {index}");
+    }
+}
+
+#[test]
+fn the_real_favorite_and_rating_of_a_song_on_another_device_are_shown() {
+    let mut favorites = songs("a c");
+    for favorite in &mut favorites {
+        favorite.starred = true;
+        favorite.rating = 4;
+    }
+    let shown = |snapshot: PlaybackSnapshot| {
+        let told = snapshot.clone();
+        let (mut mirrored, _, _, _) = build_mirrored_player_state(&device_with(snapshot), None, 0);
+        fill_favorites(&mut mirrored, Some(&told), &favorites);
+        let current = mirrored.current_track.clone().unwrap();
+        assert_eq!((mirrored.queue[0].starred, mirrored.queue[0].rating), (current.starred, current.rating));
+        let marks: Vec<_> = mirrored.queue.iter().map(|t| (t.starred, t.rating)).collect();
+        marks
+    };
+
+    let mut newer = playing_there("a b c");
+    (newer.starred, newer.rating) = (Some(true), Some(4));
+    assert_eq!(shown(newer.clone()), [(true, 4), (false, 0), (true, 4)]);
+
+    // The heart was just taken away there, and the list of favorites here is a little behind.
+    (newer.starred, newer.rating) = (Some(false), Some(2));
+    assert_eq!(shown(newer), [(false, 2), (false, 0), (true, 4)]);
+
+    let mut older = playing_there("a b c");
+    (older.starred, older.rating) = (None, None);
+    assert_eq!(shown(older.clone()), [(true, 4), (false, 0), (true, 4)]);
+
+    // Before the queue was sent with it, a device only told about its current song.
+    older.queue_tracks.clear();
+    (older.starred, older.rating) = (Some(true), Some(9));
+    assert_eq!(shown(older)[0], (true, 5));
+}
+
+#[test]
+fn this_player_tells_other_devices_about_the_heart_and_the_stars() {
+    let mut song = songs("a").remove(0);
+    (song.starred, song.rating) = (true, 4);
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(vec![song], 0, PlaybackStatus::Paused);
+    let told = build_connect_snapshot_from_parts(&state, 0.0, 0.0, 0);
+    assert_eq!((told.starred, told.rating), (Some(true), Some(4)));
+
+    let device = device_with(told);
+    let mut heart_gone = device.clone();
+    heart_gone.snapshot.as_mut().unwrap().starred = Some(false);
+    let mut stars_changed = device.clone();
+    stars_changed.snapshot.as_mut().unwrap().rating = Some(1);
+    for changed in [heart_gone, stars_changed] {
+        assert!(!connect_devices_visibly_equal(std::slice::from_ref(&device), &[changed]));
     }
 }

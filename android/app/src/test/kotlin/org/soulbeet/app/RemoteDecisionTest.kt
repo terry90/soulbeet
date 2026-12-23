@@ -18,6 +18,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -35,6 +36,7 @@ import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiOutboxRow
 import org.soulbeet.core.FfiPlaybackSnapshot
+import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SongDecisionLock.Companion.NEXT_SONG_LOCK_MS
 
@@ -468,5 +470,59 @@ class RemoteDecisionTest {
         assertEquals("Couldn’t reach Living room. Nothing was changed.", notice?.message)
         passes(20_000)
         assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
+    }
+
+    @Test
+    fun aSongThisPhoneDoesNotKnowShowsTheHeartAndTheStarsOfTheTv() = controlling {
+        controlTv(snapshot(listOf("a"), pending = false).copy(starred = true, rating = 4u))
+        runCurrent()
+        assertTrue(vm.uiState.value.effectivePlayback.isStarred)
+        assertEquals(4, vm.uiState.value.effectivePlayback.userRating)
+
+        press(SongDecision.FAVORITE)
+        runCurrent()
+        assertFalse(vm.uiState.value.effectivePlayback.isStarred)
+        assertEquals("the stars stay", 4, vm.uiState.value.effectivePlayback.userRating)
+        assertEquals(listOf<FfiOutboxMutation>(FfiOutboxMutation.Unstar("a", null)), core.enqueuedMutations)
+
+        controlTv(snapshot(listOf("b"), pending = false).copy(starred = true, rating = 2u))
+        runCurrent()
+        vm.rateTrack("b", 5)
+        runCurrent()
+        assertTrue("the heart stays", vm.uiState.value.effectivePlayback.isStarred)
+        assertEquals(5, vm.uiState.value.effectivePlayback.userRating)
+
+        // An older device does not say.
+        controlTv(snapshot(listOf("c"), pending = false))
+        runCurrent()
+        assertFalse(vm.uiState.value.effectivePlayback.isStarred)
+    }
+
+    @Test
+    fun theStarsStayWhenTheLibraryHereAnswersLateThatItDoesNotKnowTheSong() = controlling {
+        controlTv(snapshot(listOf("b"), pending = false).copy(starred = true, rating = 2u))
+        runCurrent()
+        vm.rateTrack("b", 5)
+        runCurrent()
+        fun shown(answer: FfiTrack?) = vm.uiState.value.withLibraryAnswer(answer, null, emptyList()).effectivePlayback
+        assertEquals(5, shown(null).userRating)
+        assertTrue(shown(null).isStarred)
+        assertEquals("the library knows it", 3, shown(sampleTrack("b", "b", "Artist").copy(userRating = 3L)).userRating)
+
+        tvShows(snapshot(listOf("c"), pending = false))
+        assertNull("the details of the song before", vm.uiState.value.withLibraryAnswer(null, null, emptyList()).remoteTrackDetails)
+    }
+
+    @Test
+    fun thisPhoneTellsOtherDevicesAboutTheHeartAndTheStars() {
+        fun told(playback: MediaPlaybackUiState) =
+            buildPlaybackSnapshotFromState(playback, 0L, emptyList(), 1f, false, false, FfiConnectRepeatMode.OFF)
+        val loved = told(MediaPlaybackUiState(currentTrackId = "a", isStarred = true, userRating = 3))
+        assertEquals(true, loved.starred)
+        assertEquals(3u.toUByte(), loved.rating)
+        val plain = told(MediaPlaybackUiState(currentTrackId = "a"))
+        assertEquals(false, plain.starred)
+        assertEquals(0u.toUByte(), plain.rating)
+        assertEquals("nothing plays", null, told(MediaPlaybackUiState()).starred)
     }
 }

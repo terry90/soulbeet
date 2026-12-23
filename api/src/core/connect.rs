@@ -61,6 +61,7 @@ fn sanitize_snapshot(mut snapshot: PlaybackSnapshot, user: &UserId) -> PlaybackS
                 || (play.expected_user_id.is_empty() && play.generation.is_none()))
     });
     snapshot.volume = sanitize_volume(snapshot.volume);
+    snapshot.rating = snapshot.rating.map(|rating| rating.min(5));
     snapshot.suffix = snapshot
         .suffix
         .take()
@@ -1217,6 +1218,8 @@ mod tests {
             queue_window_start: 0,
             volume: 0.85,
             is_pending_discovery: false,
+            starred: None,
+            rating: None,
             active_play: None,
             updated_at_unix: 1_732_560_000,
             updated_at_ms: 1_732_560_000_250,
@@ -2208,6 +2211,11 @@ mod tests {
         let mut high = sample_snapshot("s1", false);
         high.volume = 2.5;
         assert_eq!(sanitize_snapshot(high, &UserId::new("alice")).volume, 1.0);
+
+        let mut favorite = sample_snapshot("s1", false);
+        (favorite.starred, favorite.rating) = (Some(true), Some(200));
+        let favorite = sanitize_snapshot(favorite, &UserId::new("alice"));
+        assert_eq!((favorite.starred, favorite.rating), (Some(true), Some(5)));
 
         let mut low = sample_snapshot("s1", false);
         low.volume = -0.3;

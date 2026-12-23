@@ -1682,6 +1682,8 @@ internal fun buildPlaybackSnapshotFromState(
         queueWindowStart = idWindow.offset.toUInt(),
         volume = volume.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1.0f,
         isPendingDiscovery = pb.isPendingDiscovery,
+        starred = pb.isStarred.takeIf { !pb.currentTrackId.isNullOrBlank() },
+        rating = pb.userRating.coerceIn(0, 5).toUByte().takeIf { !pb.currentTrackId.isNullOrBlank() },
         activePlay = pb.activePlay?.takeIf { it.songId == pb.currentTrackId },
         updatedAtUnix = nowMs / 1_000L,
         updatedAtMs = nowMs,

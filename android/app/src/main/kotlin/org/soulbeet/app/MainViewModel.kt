@@ -872,8 +872,8 @@ data class AppUiState(
                 currentIndex = activeRow,
                 isPendingDiscovery = snap?.isPendingDiscovery ?: (discInfo != null),
                 activePlay = snap?.activePlay?.takeIf { it.songId == snap.songId },
-                isStarred = details?.starred ?: false,
-                userRating = details?.userRating?.toInt() ?: 0,
+                isStarred = details?.starred ?: snap?.starred ?: false,
+                userRating = details?.userRating?.toInt() ?: snap?.rating?.toInt() ?: 0,
                 isOfflineCached = false,
                 sourceLabel = dev.name,
                 offlineOnly = config.offlineOnly,
@@ -1330,13 +1330,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         },
         onApplyHydrated = { trackDetail, discoveryInfo, enrichedQueue ->
-            _uiState.update {
-                it.copy(
-                    remoteTrackDetails = trackDetail,
-                    remoteDiscoveryInfo = discoveryInfo,
-                    remoteQueueTracks = enrichedQueue.withKept(it.keptSongs),
-                )
-            }
+            _uiState.update { it.withLibraryAnswer(trackDetail, discoveryInfo, enrichedQueue) }
         },
     )
     private var transferSyncJob: Job? = null
@@ -6689,7 +6683,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             discoveryTrackId = discoveryTrackId,
                         ),
                     )
-                    SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext)
                 }
             }
             if (enqueueResult.isFailure) {
@@ -6720,6 +6713,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 return@launch
+            }
+            withContext(ioDispatcher) {
+                runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
             }
             if (_uiState.value.playback.currentTrackId == trackId) {
                 _uiState.value.playback.toTrackActionContext()?.let { ctx ->
@@ -12054,9 +12050,8 @@ internal fun applyOptimisticStarToRemoteState(
             starred = starred,
             isDiscovery = if (starred) false else state.remoteTrackDetails.isDiscovery,
         )
-        state.remoteTrackDetails == null &&
-            state.isRemoteControlling &&
-            state.controlledSnapshot?.songId == trackId -> {
+        // Nothing is known about the song yet, or only about the one before it.
+        state.isRemoteControlling && state.controlledSnapshot?.songId == trackId -> {
             val snap = state.controlledSnapshot!!
             buildFallbackFfiTrack(
                 songId = trackId,
@@ -12066,7 +12061,7 @@ internal fun applyOptimisticStarToRemoteState(
                 coverArtId = snap.coverArtId,
                 durationMs = snap.durationMs,
                 isDiscovery = if (starred) false else snap.isPendingDiscovery,
-            ).copy(starred = starred)
+            ).copy(starred = starred, userRating = snap.rating?.toLong() ?: 0L)
         }
         else -> state.remoteTrackDetails
     }
@@ -12114,9 +12109,7 @@ internal fun applyOptimisticRatingToRemoteState(
         state.remoteTrackDetails?.id == trackId -> state.remoteTrackDetails.copy(
             userRating = clamped,
         )
-        state.remoteTrackDetails == null &&
-            state.isRemoteControlling &&
-            state.controlledSnapshot?.songId == trackId -> {
+        state.isRemoteControlling && state.controlledSnapshot?.songId == trackId -> {
             val snap = state.controlledSnapshot!!
             buildFallbackFfiTrack(
                 songId = trackId,
@@ -12126,7 +12119,7 @@ internal fun applyOptimisticRatingToRemoteState(
                 coverArtId = snap.coverArtId,
                 durationMs = snap.durationMs,
                 isDiscovery = snap.isPendingDiscovery,
-            ).copy(userRating = clamped)
+            ).copy(userRating = clamped, starred = snap.starred ?: false)
         }
         else -> state.remoteTrackDetails
     }

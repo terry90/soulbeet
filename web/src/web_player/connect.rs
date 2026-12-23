@@ -1,7 +1,6 @@
 //! Soulbeet Connect multi-device remote control, state mirroring, playback transfer,
 //! queue hydration, and `/api/ws/connect` WebSocket client.
 
-#[cfg(any(feature = "web", test))]
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "web")]
 use std::rc::Rc;
@@ -431,6 +430,12 @@ pub fn build_mirrored_player_state(
         if snap.is_pending_discovery {
             cur.is_discovery = true;
         }
+        if let Some(starred) = snap.starred {
+            cur.starred = starred;
+        }
+        if let Some(rating) = snap.rating {
+            cur.rating = rating.min(5);
+        }
         if snap.duration_ms > 0 {
             cur.duration_secs = Some((snap.duration_ms / 1000) as u32);
         }
@@ -470,6 +475,8 @@ pub fn build_mirrored_player_state(
                 .or_else(|| Some(sid.to_string())),
             duration_secs: (snap.duration_ms > 0).then_some((snap.duration_ms / 1000) as u32),
             is_discovery: snap.is_pending_discovery,
+            starred: snap.starred.unwrap_or_default(),
+            rating: snap.rating.unwrap_or_default().min(5),
             origin: ui::connect_queue_origin(&snap.queue_endless, snap.queue_index),
             suffix: snap.suffix.clone(),
             content_type: snap.content_type.clone(),
@@ -555,6 +562,8 @@ pub fn build_connect_snapshot_from_parts(
         queue_window_start,
         volume: sanitize_volume(s.volume),
         is_pending_discovery: s.current_track.as_ref().is_some_and(|t| t.is_discovery),
+        starred: s.current_track.as_ref().map(|t| t.starred),
+        rating: s.current_track.as_ref().map(|t| t.rating),
         active_play: None,
         updated_at_unix: now_ms / 1000,
         updated_at_ms: now_ms,
@@ -2241,6 +2250,28 @@ pub(super) fn collect_playable_song_ids(tracks: &[PlayerTrack], start_index: usi
     (ids, resolved_start)
 }
 
+/// The device only tells about its current song, and an older one not even that. The rest comes
+/// from the favorites of this listener.
+pub(super) fn fill_favorites(
+    mirrored: &mut PlayerState,
+    told: Option<&PlaybackSnapshot>,
+    favorites: &[PlayerTrack],
+) {
+    let told = told.filter(|snap| snap.starred.is_some()).and_then(|snap| snap.song_id.as_deref());
+    let rows: HashSet<String> = mirrored.queue.iter().map(|t| t.id.clone()).collect();
+    let known: HashMap<&str, u8> = favorites
+        .iter()
+        .filter(|t| told != Some(t.id.as_str()) && rows.contains(&t.id))
+        .map(|t| (t.id.as_str(), t.rating))
+        .collect();
+    for track in mirrored.queue.iter_mut().chain(mirrored.current_track.as_mut()) {
+        if let Some(rating) = known.get(track.id.as_str()) {
+            track.starred = true;
+            track.rating = *rating;
+        }
+    }
+}
+
 /// Mirrors a remote `ConnectDevice` into the reactive UI `PlayerState`, `position_secs`,
 /// `duration_secs`, and `remote_queue_window_offset` signals.
 fn mirror_remote_device_into_ui(
@@ -2261,6 +2292,7 @@ fn mirror_remote_device_into_ui(
     mirrored.offline_only = offline_only;
     mirrored.replay_gain_mode = rg_mode;
     mirrored.replay_gain_preamp_db = rg_preamp;
+    fill_favorites(&mut mirrored, dev.snapshot.as_ref(), &studio.starred_tracks.peek());
     if let Some(ref mut cur) = mirrored.current_track {
         studio.normalize_pending_discovery_track(cur);
         studio.apply_curation_overrides(cur);
@@ -2453,6 +2485,8 @@ pub(super) fn snapshots_visibly_equal(a: Option<&PlaybackSnapshot>, b: Option<&P
                 && x.queue_window_start == y.queue_window_start
                 && x.volume.to_bits() == y.volume.to_bits()
                 && x.is_pending_discovery == y.is_pending_discovery
+                && x.starred == y.starred
+                && x.rating == y.rating
                 && x.active_play == y.active_play
                 && x.shuffle == y.shuffle
                 && x.repeat_mode == y.repeat_mode

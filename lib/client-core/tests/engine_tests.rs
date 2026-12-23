@@ -2940,6 +2940,8 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
         queue_window_start: 0,
         volume: 0.85,
         is_pending_discovery: false,
+        starred: None,
+        rating: None,
         updated_at_unix: now_unix(),
         updated_at_ms: now_unix() * 1000,
         shuffle: false,

@@ -5,6 +5,7 @@ import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
+import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -38,6 +39,17 @@ internal fun MediaPlaybackUiState.withKept(kept: Set<String>): MediaPlaybackUiSt
 
 internal fun List<FfiTrack>.withKept(kept: Set<String>): List<FfiTrack> =
     if (kept.isEmpty()) this else map { if (it.isDiscovery && it.id in kept) it.copy(isDiscovery = false) else it }
+
+/** The library here does not know every song that another device plays. What was pressed for such a song stays. */
+internal fun AppUiState.withLibraryAnswer(
+    details: FfiTrack?,
+    discovery: FfiDiscoveryTrack?,
+    queue: List<FfiTrack>,
+): AppUiState = copy(
+    remoteTrackDetails = details ?: remoteTrackDetails?.takeIf { it.id == controlledSnapshot?.songId },
+    remoteDiscoveryInfo = discovery,
+    remoteQueueTracks = queue.withKept(keptSongs),
+)
 
 /**
  * Takes every copy of the songs out of the queue of the controlled device, the last row first. Each

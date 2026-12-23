@@ -427,6 +427,11 @@ pub struct PlaybackSnapshot {
     pub volume: f32,
     #[serde(default)]
     pub is_pending_discovery: bool,
+    /// The favorite and the rating of the current song. Older senders leave them out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starred: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<u8>,
     #[serde(
         default,
         deserialize_with = "ActiveDiscoveryPlay::deserialize_optional",
@@ -654,6 +659,8 @@ mod tests {
             queue_window_start: 0,
             volume: 0.8,
             is_pending_discovery: false,
+            starred: None,
+            rating: None,
             active_play: None,
             updated_at_unix: 1_700_000_000,
             updated_at_ms: 1_700_000_000_500,
@@ -666,6 +673,21 @@ mod tests {
             suffix: None,
             content_type: None,
         }
+    }
+
+    #[test]
+    fn a_snapshot_with_and_without_the_favorite_of_its_song_can_be_read() {
+        let old = serde_json::to_value(base_snapshot(true)).unwrap();
+        assert!(old.get("starred").is_none() && old.get("rating").is_none(), "nothing new is sent");
+        let read: PlaybackSnapshot = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!((read.starred, read.rating), (None, None));
+
+        let mut told = old;
+        told["starred"] = false.into();
+        told["rating"] = 4.into();
+        let read: PlaybackSnapshot = serde_json::from_value(told.clone()).unwrap();
+        assert_eq!((read.starred, read.rating), (Some(false), Some(4)));
+        assert_eq!(serde_json::to_value(read).unwrap(), told);
     }
 
     #[test]
