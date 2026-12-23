@@ -52,8 +52,10 @@ import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.HeartRefusal
+import org.soulbeet.core.RatingRefusal
 import org.soulbeet.core.RefusedDeletion
 import org.soulbeet.core.RefusedHeart
+import org.soulbeet.core.RefusedRating
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -71,6 +73,7 @@ class FavoritesTest {
         var save: suspend () -> Unit = {}
         val refused = mutableListOf<RefusedHeart>()
         val undeleted = mutableListOf<RefusedDeletion>()
+        val unsent = mutableListOf<RefusedRating>()
         val sent: MutableList<String> = Collections.synchronizedList(mutableListOf())
         val commands = LinkedBlockingQueue<FfiConnectCommand.LoadQueue>()
         var reads = 0
@@ -108,6 +111,7 @@ class FavoritesTest {
         }
         override suspend fun takeRefusedHearts() = refused.toList().also { refused.clear() }
         override suspend fun takeRefusedDeletions() = undeleted.toList().also { undeleted.clear() }
+        override suspend fun takeRefusedRatings() = unsent.toList().also { unsent.clear() }
     }
 
     private val core = Core(ConnectRemoteControlTest.StubCoreClient(songs.associateBy { it.id }))
@@ -533,6 +537,38 @@ class FavoritesTest {
         core.undeleted += listOf(kept("a", DeletionRefusal.NOT_REMOVED), kept("b", DeletionRefusal.UNSENT))
         vm.refreshLibrarySnapshot()
         assertEquals("Couldn’t delete 2 songs: Your server didn’t accept the change.", vm.uiState.value.notice?.message)
+    }
+
+    @Test
+    fun aStarThatWaitedLeavesTheNewerRatingAndSaysSoOnce() = runTest(dispatcher) {
+        fun kept(id: String, reason: RatingRefusal) = RefusedRating(id, "Song $id", 1.toUByte(), 5.toUByte(), reason)
+        fun MainViewModel.stars() = uiState.value.starredTracks.first { it.id == "a" }.userRating?.toInt()
+        val vm = viewModel()
+        vm.rateTrack("a", 2)
+        assertEquals(2, vm.stars())
+        core.unsent += kept("a", RatingRefusal.NEWER)
+        vm.showRefusedChanges(core)
+        assertEquals(5, vm.stars())
+        assertEquals(
+            "“Song a” got a newer rating elsewhere, and that one was kept.",
+            vm.uiState.value.notice?.message,
+        )
+        vm.dismissNotice()
+        vm.showRefusedChanges(core)
+        assertNull("once is enough", vm.uiState.value.notice)
+
+        core.unsent += kept("b", RatingRefusal.UNSURE)
+        vm.showRefusedChanges(core)
+        assertEquals(
+            "One star given earlier to “Song b” wasn’t sent, because its file could be deleted for it.",
+            vm.uiState.value.notice?.message,
+        )
+        core.unsent += listOf(kept("b", RatingRefusal.UNSURE), kept("c", RatingRefusal.NEWER))
+        vm.showRefusedChanges(core)
+        assertEquals(
+            "2 older ratings weren’t sent. The songs keep the ones they have.",
+            vm.uiState.value.notice?.message,
+        )
     }
 
     @Test

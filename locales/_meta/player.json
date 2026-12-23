@@ -37,6 +37,18 @@
     "context": "The server refused several Keeps or hearts at once, often from a time without a connection. The songs wait for a decision again or have their old heart",
     "android": "app"
   },
+  "player.rating_newer_kept": {
+    "context": "A rating given without a connection was not sent, because the song got another one on another device or in Navidrome since",
+    "android": "app"
+  },
+  "player.rating_old_star_not_sent": {
+    "context": "After an update. One star from the version before was not sent, because songs with one star may be deleted and nobody knows whether the song was rated again since",
+    "android": "app"
+  },
+  "player.ratings_not_sent": {
+    "context": "Like player.rating_newer_kept or player.rating_old_star_not_sent, for several songs at once",
+    "android": "app"
+  },
   "player.change_not_saved": {
     "context": "A button on the lock screen or in the car did nothing, because the change could not be written down on the phone",
     "android": "media"

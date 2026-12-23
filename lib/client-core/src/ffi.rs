@@ -16,6 +16,7 @@ use crate::connect::ConnectState;
 use crate::endless::{EndlessSettings, FfiEndlessSync};
 use crate::deletions::RefusedDeletion;
 use crate::hearts::RefusedHeart;
+use crate::ratings::RefusedRating;
 use crate::insights::FfiLibraryInsights;
 use crate::error::{CoreError, CoreResult};
 pub use crate::mixes::{FfiDiscoveryMix, FfiDiscoveryMixSettings};
@@ -5008,6 +5009,13 @@ impl SoulbeetCoreHandle {
     pub async fn take_refused_deletions(&self) -> Result<Vec<RefusedDeletion>, FfiError> {
         let core = self.core.clone();
         self.run_async(async move { core.take_refused_deletions().await.map_err(FfiError::from) })
+            .await
+    }
+
+    /// The ratings that waited and were not sent, each told once. The songs keep what they have.
+    pub async fn take_refused_ratings(&self) -> Result<Vec<RefusedRating>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.take_refused_ratings().await.map_err(FfiError::from) })
             .await
     }
 

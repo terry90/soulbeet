@@ -639,6 +639,7 @@
   "settings.sharing.auto_delete_title": "Titel aus meiner Mediathek löschen, die ich mit einem Stern bewerte",
   "settings.sharing.auto_delete_desc": "Beim Abgleich der Bewertungen können Dateien endgültig gelöscht werden, auch von Titeln, die schon einen Stern von dir haben. Es kann auch deine eigenen Favoriten treffen.",
   "settings.sharing.auto_delete_protected": "Ein Titel bleibt, solange ihn jemand anderes als Favorit oder in einer normalen Playlist hat oder mit mehr als einem Stern bewertet hat.",
+  "settings.sharing.auto_delete_offline": "Offline wartet ein einzelner Stern und wird nur gesendet, wenn der Titel keine neuere Bewertung hat.",
   "settings.discovery.title": "Musik-Entdeckung",
   "settings.discovery.weekly_title": "Entdecken-Mixe",
   "settings.discovery.weekly_desc": "Neue Titel automatisch zum Reinhören laden. Titel, die du nicht behältst, können nach Ablauf der Frist gelöscht werden.",

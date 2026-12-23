@@ -25,10 +25,15 @@ async fn rate(State(server): State<Arc<Server>>, Json(body): Json<Value>) -> imp
     }
 }
 
+async fn unrated() -> impl IntoResponse {
+    Json(json!({"subsonic-response": {"status": "ok", "song": {"id": "song", "title": "Song"}}}))
+}
+
 async fn setup() -> (Arc<SoulbeetCore>, Arc<Server>, TempDir) {
     let server = Arc::new(Server::default());
     let app = Router::new()
         .route("/api/curation/rate", post(rate))
+        .route("/rest/getSong", get(unrated))
         .with_state(server.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());

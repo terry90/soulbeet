@@ -23,7 +23,8 @@ async fn seed_library(mut conn: SqliteConnection) {
             VALUES ('t', 'saved.flac', 'flac', 100, 1, 1);
          INSERT INTO offline_pins (target_kind, target_id, pinned_at) VALUES ('track', 't', 1);
          INSERT INTO mutation_outbox (idempotency_key, kind, song_id, payload_json, created_at)
-            VALUES ('pending', 'star', 't', '{}', 1);",
+            VALUES ('pending', 'star', 't', '{}', 1),
+                   ('rating', 'rate', 'r', '{\"kind\":\"rate\",\"song_id\":\"r\",\"rating\":1}', 1);",
     )
     .execute(&mut conn)
     .await
@@ -71,6 +72,20 @@ async fn verify_library(path: &Path) {
         .await
         .unwrap();
         assert_eq!(saved, ("saved.flac".into(), 1, "pending".into()));
+        let rating: crate::models::OutboxRow =
+            sqlx::query_as("SELECT * FROM mutation_outbox WHERE idempotency_key = 'rating' AND dead_letter = 0")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::from_str::<crate::OutboxMutation>(&rating.payload_json).unwrap(),
+            crate::OutboxMutation::Rate {
+                song_id: "r".into(),
+                rating: 1,
+                discovery_track_id: None,
+            }
+        );
+        assert_eq!(crate::ratings::replaces(&pool, &rating).await.unwrap(), None);
         pool.close().await;
     }
 }

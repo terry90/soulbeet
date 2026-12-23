@@ -639,6 +639,7 @@
   "settings.sharing.auto_delete_title": "Delete library songs I rate one star",
   "settings.sharing.auto_delete_desc": "Rating sync can permanently delete files, including songs you already rated one star. Your own favorites can be affected.",
   "settings.sharing.auto_delete_protected": "A song stays while another listener has it in their favorites or a regular playlist, or rated it above one star.",
+  "settings.sharing.auto_delete_offline": "While you are offline, one star waits and is only sent if the song has no newer rating.",
   "settings.discovery.title": "Music Discovery",
   "settings.discovery.weekly_title": "Discovery mixes",
   "settings.discovery.weekly_desc": "Automatically download new songs for you to try. Picks you don’t keep can be deleted after the review period.",

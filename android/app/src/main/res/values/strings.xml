@@ -1299,6 +1299,12 @@
     <string name="player_queue_place">%1$s of %2$d</string>
     <string name="player_radio">Radio</string>
     <string name="player_rating_failed">Couldn’t rate “%1$s”: %2$s</string>
+    <string name="player_rating_newer_kept">“%1$s” got a newer rating elsewhere, and that one was kept.</string>
+    <string name="player_rating_old_star_not_sent">One star given earlier to “%1$s” wasn’t sent, because its file could be deleted for it.</string>
+    <plurals name="player_ratings_not_sent">
+        <item quantity="one">%1$d older rating wasn’t sent. The song keeps the one it has.</item>
+        <item quantity="other">%1$d older ratings weren’t sent. The songs keep the ones they have.</item>
+    </plurals>
     <string name="player_refresh_songs">Refresh songs</string>
     <string name="player_remove">Remove</string>
     <string name="player_remove_from_queue">Remove from queue</string>
@@ -1654,7 +1660,6 @@
     <string name="settings_common_copy">Copy</string>
     <string name="settings_common_not_saved">Couldn’t save.</string>
     <string name="settings_desktop_offline">Go online to make changes to your account.</string>
-    <string name="settings_desktop_shares_offline_hint">Go online to change this setting.</string>
     <string name="settings_discovery_expires_after_label">Days to review</string>
     <string name="settings_discovery_invalid_name">Enter a playlist name of 1 to 255 characters.</string>
     <string name="settings_discovery_last_mix">To stop all mixes, turn off Discovery mixes.</string>
@@ -1722,6 +1727,7 @@
     <string name="settings_scope_account">Your account</string>
     <string name="settings_scope_device">This device</string>
     <string name="settings_sharing_auto_delete_desc">Rating sync can permanently delete files, including songs you already rated one star. Your own favorites can be affected.</string>
+    <string name="settings_sharing_auto_delete_offline">While you are offline, one star waits and is only sent if the song has no newer rating.</string>
     <string name="settings_sharing_auto_delete_protected">A song stays while another listener has it in their favorites or a regular playlist, or rated it above one star.</string>
     <string name="settings_sharing_auto_delete_title">Delete library songs I rate one star</string>
     <string name="settings_tab_account">Account</string>

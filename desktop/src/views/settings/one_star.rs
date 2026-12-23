@@ -32,7 +32,7 @@ pub(super) fn OneStarSetting(offline: bool, highlight: bool) -> Element {
 
     let status = match (one_star.save_state(), deletion) {
         _ if offline => Some(rsx! {
-            p { class: DETAIL, "{t.settings_desktop_shares_offline_hint()}" }
+            p { class: DETAIL, "{t.settings_sharing_auto_delete_offline()}" }
         }),
         (OneStarSave::Saving, _) => Some(rsx! { SettingStatus { saving: true } }),
         (_, OneStarDeletion::Checking) => Some(rsx! {

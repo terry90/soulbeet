@@ -1383,6 +1383,14 @@
     <string name="player_queue_place">%1$s из %2$d</string>
     <string name="player_radio">Радио</string>
     <string name="player_rating_failed">Не удалось оценить «%1$s»: %2$s</string>
+    <string name="player_rating_newer_kept">Трек «%1$s» получил более новую оценку в другом месте, она и осталась.</string>
+    <string name="player_rating_old_star_not_sent">Одна звезда, поставленная раньше треку «%1$s», не отправлена: из-за неё файл могли удалить.</string>
+    <plurals name="player_ratings_not_sent">
+        <item quantity="one">%1$d старая оценка не отправлена. У трека осталась нынешняя.</item>
+        <item quantity="few">%1$d старые оценки не отправлены. У треков остались нынешние.</item>
+        <item quantity="many">%1$d старых оценок не отправлено. У треков остались нынешние.</item>
+        <item quantity="other">%1$d старой оценки не отправлено. У треков остались нынешние.</item>
+    </plurals>
     <string name="player_refresh_songs">Подобрать другие</string>
     <string name="player_remove">Удалить</string>
     <string name="player_remove_from_queue">Убрать из очереди</string>
@@ -1814,7 +1822,6 @@
     <string name="settings_common_copy">Копировать</string>
     <string name="settings_common_not_saved">Не сохранено.</string>
     <string name="settings_desktop_offline">Чтобы изменить настройки аккаунта, выйдите в сеть.</string>
-    <string name="settings_desktop_shares_offline_hint">Чтобы изменить эту настройку, выйдите в сеть.</string>
     <string name="settings_discovery_expires_after_label">Дней на прослушивание</string>
     <string name="settings_discovery_invalid_name">Введите название плейлиста длиной от 1 до 255 символов.</string>
     <string name="settings_discovery_last_mix">Чтобы остановить все миксы, выключите «Миксы Обзора».</string>
@@ -1886,6 +1893,7 @@
     <string name="settings_scope_account">Ваш аккаунт</string>
     <string name="settings_scope_device">Это устройство</string>
     <string name="settings_sharing_auto_delete_desc">При синхронизации оценок файлы могут удаляться навсегда, в том числе у треков, которым вы уже поставили одну звезду. Это может коснуться и вашего избранного.</string>
+    <string name="settings_sharing_auto_delete_offline">Без сети одна звезда ждёт и отправится, только если у трека нет более новой оценки.</string>
     <string name="settings_sharing_auto_delete_protected">Трек останется, пока он есть у другого слушателя в избранном или в обычном плейлисте либо оценён им выше одной звезды.</string>
     <string name="settings_sharing_auto_delete_title">Удалять из медиатеки треки, которым я ставлю одну звезду</string>
     <string name="settings_tab_account">Аккаунт</string>

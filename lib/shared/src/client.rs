@@ -151,6 +151,10 @@ pub struct RateTrackRequest {
     pub rating: u8,
     #[serde(default)]
     pub discovery_track_id: Option<String>,
+    /// For a rating that waited: what the listener saw. Any other rating the song has is newer and
+    /// stays. `None` replaces whatever is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +181,9 @@ pub enum CurationAction {
     Unstarred,
     /// Track rating updated (and promoted if >= threshold on pending discovery).
     Rated,
+    /// Nothing changed: the song has a newer rating than the one that waited. Only for a request
+    /// with `replaces`.
+    NewerRatingKept,
     /// Pending discovery track removed from staging and recorded as rejected.
     DroppedDiscovery,
     /// Permanent library track deleted from disk (sole owner confirmed).

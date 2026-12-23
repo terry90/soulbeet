@@ -145,7 +145,7 @@ internal fun OneStarSetting(
         InPlaceOf(
             sentence = stringResource(R.string.settings_sharing_auto_delete_protected),
             status = when {
-                offline -> ({ SettingsDetail(stringResource(R.string.settings_desktop_shares_offline_hint)) })
+                offline -> ({ SettingsDetail(stringResource(R.string.settings_sharing_auto_delete_offline)) })
                 ui.saving -> ({ SettingStatus(saving = true) })
                 ui.refused != null -> ({
                     val asked = ui.refused.asked

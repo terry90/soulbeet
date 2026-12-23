@@ -1299,6 +1299,12 @@
     <string name="player_queue_place">%1$s sur %2$d</string>
     <string name="player_radio">Radio</string>
     <string name="player_rating_failed">Impossible de noter « %1$s » : %2$s</string>
+    <string name="player_rating_newer_kept">« %1$s » a reçu une note plus récente ailleurs, et c’est elle qui est gardée.</string>
+    <string name="player_rating_old_star_not_sent">L’étoile donnée plus tôt à « %1$s » n’a pas été envoyée, car le fichier pourrait être supprimé.</string>
+    <plurals name="player_ratings_not_sent">
+        <item quantity="one">%1$d ancienne note n’a pas été envoyée. Le titre garde celle qu’il a.</item>
+        <item quantity="other">%1$d anciennes notes n’ont pas été envoyées. Les titres gardent celles qu’ils ont.</item>
+    </plurals>
     <string name="player_refresh_songs">Changer les titres</string>
     <string name="player_remove">Retirer</string>
     <string name="player_remove_from_queue">Retirer de la file</string>
@@ -1654,7 +1660,6 @@
     <string name="settings_common_copy">Copier</string>
     <string name="settings_common_not_saved">Non enregistré.</string>
     <string name="settings_desktop_offline">Repassez en ligne pour modifier votre compte.</string>
-    <string name="settings_desktop_shares_offline_hint">Repassez en ligne pour modifier ce paramètre.</string>
     <string name="settings_discovery_expires_after_label">Jours pour choisir</string>
     <string name="settings_discovery_invalid_name">Saisissez un nom de playlist de 1 à 255 caractères.</string>
     <string name="settings_discovery_last_mix">Pour arrêter tous les mix, désactivez les mix Découverte.</string>
@@ -1722,6 +1727,7 @@
     <string name="settings_scope_account">Votre compte</string>
     <string name="settings_scope_device">Cet appareil</string>
     <string name="settings_sharing_auto_delete_desc">La synchronisation des notes peut supprimer définitivement des fichiers, y compris les titres que vous avez déjà notés une étoile. Vos propres favoris peuvent être concernés.</string>
+    <string name="settings_sharing_auto_delete_offline">Hors ligne, une étoile seule attend et n’est envoyée que si le titre n’a pas de note plus récente.</string>
     <string name="settings_sharing_auto_delete_protected">Un titre est gardé tant qu’un autre auditeur l’a dans ses favoris ou dans une playlist classique, ou l’a noté plus d’une étoile.</string>
     <string name="settings_sharing_auto_delete_title">Supprimer les titres de ma bibliothèque que je note une étoile</string>
     <string name="settings_tab_account">Compte</string>

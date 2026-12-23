@@ -1299,6 +1299,12 @@
     <string name="player_queue_place">%1$s de %2$d</string>
     <string name="player_radio">Radio</string>
     <string name="player_rating_failed">No se pudo valorar «%1$s»: %2$s</string>
+    <string name="player_rating_newer_kept">«%1$s» recibió una valoración más reciente en otro sitio, y se ha conservado esa.</string>
+    <string name="player_rating_old_star_not_sent">La estrella que diste antes a «%1$s» no se ha enviado, porque el archivo podría borrarse por ella.</string>
+    <plurals name="player_ratings_not_sent">
+        <item quantity="one">No se ha enviado %1$d valoración antigua. La canción conserva la que tiene.</item>
+        <item quantity="other">No se han enviado %1$d valoraciones antiguas. Las canciones conservan las que tienen.</item>
+    </plurals>
     <string name="player_refresh_songs">Buscar otras canciones</string>
     <string name="player_remove">Quitar</string>
     <string name="player_remove_from_queue">Quitar de la cola</string>
@@ -1654,7 +1660,6 @@
     <string name="settings_common_copy">Copiar</string>
     <string name="settings_common_not_saved">No se guardó.</string>
     <string name="settings_desktop_offline">Conéctate para hacer cambios en tu cuenta.</string>
-    <string name="settings_desktop_shares_offline_hint">Conéctate para cambiar este ajuste.</string>
     <string name="settings_discovery_expires_after_label">Días para revisar</string>
     <string name="settings_discovery_invalid_name">Escribe un nombre de entre 1 y 255 caracteres para la playlist.</string>
     <string name="settings_discovery_last_mix">Para detener todos los mixes, desactiva «Mixes de Descubrimiento».</string>
@@ -1722,6 +1727,7 @@
     <string name="settings_scope_account">Tu cuenta</string>
     <string name="settings_scope_device">Este dispositivo</string>
     <string name="settings_sharing_auto_delete_desc">La sincronización de valoraciones puede borrar archivos para siempre, incluidas las canciones a las que ya diste una estrella. También puede afectar a tus propios favoritos.</string>
+    <string name="settings_sharing_auto_delete_offline">Sin conexión, una sola estrella espera y solo se envía si la canción no tiene una valoración más reciente.</string>
     <string name="settings_sharing_auto_delete_protected">Una canción se conserva mientras otro oyente la tenga en sus favoritos o en una playlist normal, o le haya dado más de una estrella.</string>
     <string name="settings_sharing_auto_delete_title">Borrar de mi biblioteca las canciones a las que doy una estrella</string>
     <string name="settings_tab_account">Cuenta</string>

@@ -639,6 +639,7 @@
   "settings.sharing.auto_delete_title": "Borrar de mi biblioteca las canciones a las que doy una estrella",
   "settings.sharing.auto_delete_desc": "La sincronización de valoraciones puede borrar archivos para siempre, incluidas las canciones a las que ya diste una estrella. También puede afectar a tus propios favoritos.",
   "settings.sharing.auto_delete_protected": "Una canción se conserva mientras otro oyente la tenga en sus favoritos o en una playlist normal, o le haya dado más de una estrella.",
+  "settings.sharing.auto_delete_offline": "Sin conexión, una sola estrella espera y solo se envía si la canción no tiene una valoración más reciente.",
   "settings.discovery.title": "Descubrimiento musical",
   "settings.discovery.weekly_title": "Mixes de Descubrimiento",
   "settings.discovery.weekly_desc": "Descarga automáticamente canciones nuevas para que las escuches. Al vencer el plazo de revisión, se pueden borrar las que no hayas guardado.",

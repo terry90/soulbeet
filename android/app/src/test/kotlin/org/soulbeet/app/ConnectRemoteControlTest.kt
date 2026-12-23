@@ -1868,6 +1868,8 @@ class ConnectRemoteControlTest {
         override suspend fun takeRefusedHearts(): List<org.soulbeet.core.RefusedHeart> =
             refusedHearts.also { refusedHearts = emptyList() }
         var refusedDeletions: List<org.soulbeet.core.RefusedDeletion> = emptyList()
+        override suspend fun takeRefusedRatings(): List<org.soulbeet.core.RefusedRating> = emptyList()
+
         override suspend fun takeRefusedDeletions(): List<org.soulbeet.core.RefusedDeletion> =
             refusedDeletions.also { refusedDeletions = emptyList() }
         override suspend fun takeHeartOffWithUndo(songId: String) = Unit
