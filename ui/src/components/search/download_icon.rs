@@ -84,6 +84,22 @@ pub(crate) fn ShowTransfersButton(
     }
 }
 
+/// The word for a song in the library, or its check alone where a small phone has no room for both
+/// the word and the name.
+#[component]
+pub(crate) fn InLibraryMark(#[props(default)] class: &'static str) -> Element {
+    let words = use_i18n().downloads_state_in_library();
+    rsx! {
+        span {
+            role: "img",
+            aria_label: words,
+            class: "inline-flex items-center gap-1 min-h-[36px] px-2 text-beet-leaf-text text-[12px] font-medium whitespace-nowrap shrink-0 {class}",
+            IconCheck { size: 14 }
+            span { class: "hidden min-[390px]:inline", "{words}" }
+        }
+    }
+}
+
 #[derive(Props, PartialEq, Clone)]
 pub struct DownloadIconProps {
     pub state: DownloadRowState,
@@ -179,10 +195,7 @@ pub fn DownloadIcon(props: DownloadIconProps) -> Element {
             ShowTransfersButton { imported: *state == DownloadRowState::Imported, on_show: on_show_transfers }
         },
         DownloadRowState::InLibrary => rsx! {
-            span { class: "inline-flex items-center gap-1 min-h-[36px] px-2 text-beet-leaf-text text-[12px] font-medium whitespace-nowrap shrink-0",
-                IconCheck { size: 14 }
-                "{t.downloads_state_in_library()}"
-            }
+            InLibraryMark {}
         },
         _ => rsx! {
             div { class: "relative shrink-0",
@@ -268,10 +281,11 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_song_says_so_also_where_only_its_sign_has_room() {
+    fn a_song_says_where_it_is_also_where_only_its_sign_has_room() {
         let mut dom = VirtualDom::new(|| {
             rsx! {
                 DownloadIcon { state: DownloadRowState::NeedsAttention, on_download: |_| {} }
+                DownloadIcon { state: DownloadRowState::InLibrary, on_download: |_| {} }
             }
         });
         dom.rebuild_in_place();
@@ -282,6 +296,11 @@ mod tests {
             html.contains("min-[390px]:inline\">Needs attention<"),
             "{html}"
         );
+        assert!(
+            html.contains("role=\"img\" aria-label=\"In library\""),
+            "{html}"
+        );
+        assert!(html.contains("min-[390px]:inline\">In library<"), "{html}");
     }
 
     #[test]

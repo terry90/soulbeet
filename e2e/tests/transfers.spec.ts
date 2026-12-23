@@ -332,12 +332,14 @@ test.describe('in German', () => {
     await expect(page.getByText('Download not found')).toHaveCount(0);
   });
 
-  test('a missing song leaves its name room in Search on a small phone', async ({ context, page }) => {
+  test('what a song says of itself leaves its name room in Search on a small phone', async ({ context, page }) => {
     await page.setViewportSize({ width: 320, height: 640 });
     const send = await openTransfers(context, page, '/search');
-    send(album('Glass Atlas', [['01 - Northern Line', 'Imported', {
-      ...missed(), batch_label: 'Static Harbor - Glass Atlas',
-    }]]));
+    const over = { batch_label: 'Static Harbor - Glass Atlas' };
+    send(album('Glass Atlas', [
+      ['01 - Northern Line', 'Imported', { ...missed(), ...over }],
+      ['02 - Paper Lanterns', 'Imported', { ...listed, ...over }],
+    ]));
     const main = page.getByRole('main');
     const search = async (words: string) => {
       await page.locator('#search-query').fill(words);
@@ -349,7 +351,13 @@ test.describe('in German', () => {
     };
     const width = async (name: Locator) => (await name.boundingBox())?.width ?? 0;
     expect(await width(await search('Northern Line'))).toBeGreaterThan(80);
-    expect(await width(await search('Glass Atlas'))).toBeGreaterThan(40);
+    const name = await search('Glass Atlas');
+    expect(await width(name)).toBeGreaterThan(40);
+    await name.click();
+    const song = main.getByText('Paper Lanterns', { exact: true });
+    await expect(song).toBeVisible({ timeout: 45_000 });
+    expect(await width(song)).toBeGreaterThan(60);
+    await expect(main.getByRole('img', { name: texts('de')['downloads.state_in_library']! })).toBeVisible();
   });
 });
 

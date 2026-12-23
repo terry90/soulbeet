@@ -5,7 +5,7 @@ use shared::download::AcquireAndPlayStage;
 use shared::transfers::{SongStatus, TransferProblem};
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
-use crate::components::search::ShowTransfersButton;
+use crate::components::search::{InLibraryMark, ShowTransfersButton};
 use crate::{
     restore_focus_to_trigger, IconCheck, IconChevronDown, IconChevronUp, IconClock, IconDisc3,
     IconHeart, IconInfo, IconListMusic, IconListPlus, IconLoader, IconMoreHorizontal, IconMusic,
@@ -869,11 +869,8 @@ pub fn TrackRow(
                                     class: "sm:min-h-[32px]",
                                 }
                             },
-                            Some(stage @ AcquireStageBadge::InLibrary) => rsx! {
-                                span { class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-2 text-beet-leaf-text text-[12px] font-medium whitespace-nowrap",
-                                    IconCheck { size: 14 }
-                                    "{stage.badge_label_localized(t)}"
-                                }
+                            Some(AcquireStageBadge::InLibrary) => rsx! {
+                                InLibraryMark { class: "sm:min-h-[32px]" }
                             },
                             _ => {
                                 rsx! {
