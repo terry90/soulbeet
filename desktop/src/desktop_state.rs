@@ -5781,15 +5781,21 @@ impl DesktopStudio {
                         if first_answer {
                             let missed = silent_sync::missed_the_start(&studio.sync_status.peek());
                             first_answer = missed.is_none();
-                            if missed == Some(true) {
-                                trigger_silent_domain_sync(
+                            match missed {
+                                Some(true) => trigger_silent_domain_sync(
                                     &domain_sync_gen,
                                     &core,
                                     &gen_arc,
                                     my_gen,
                                     studio,
                                     player,
-                                );
+                                ),
+                                // That sync may have needed Navidrome only.
+                                Some(false) => {
+                                    let core = core.clone();
+                                    spawn(async move { studio.tell_lost_removals(&core).await });
+                                }
+                                None => {}
                             }
                         }
                     }
