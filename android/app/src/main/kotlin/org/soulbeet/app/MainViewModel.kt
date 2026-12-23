@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -4674,13 +4675,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             is IncomingRoute.DevicePairingUri -> {
                 viewModelScope.launch {
+                    // A phone that is just being disconnected is signed out in a moment.
+                    disconnectSessionJob?.join()
                     val cfg = if (_uiState.value.isBooting) prefsStore.getSnapshot() else _uiState.value.config
                     if (!cfg.isConfigured) {
                         devicePairingController.openSheet()
                         onQrScanned(route.rawUri)
                     } else {
                         val name = cfg.username.ifBlank { savedLanguageString(R.string.android_settings_connected_account) }
-                        showNotice(savedLanguageString(R.string.android_qr_already_signed_in, name))
+                        // Until then only the logo is drawn.
+                        _uiState.first { !it.isBooting }
+                        showNotice(savedLanguageString(R.string.android_qr_already_signed_in, name), isError = true)
                     }
                 }
             }
