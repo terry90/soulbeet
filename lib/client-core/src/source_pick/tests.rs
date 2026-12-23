@@ -488,19 +488,21 @@ async fn a_new_page_asks_what_became_of_the_songs_of_the_others() {
 async fn a_change_in_transfers_asks_again_while_a_page_is_in_sight() {
     let mut opened = open(None, &[]).await;
     opened.queues_all().await;
-    let questions = opened.server.questions.clone();
+    let record = || locked(&opened.page.session.record).clone();
     let changes = |ms| {
         opened.transfers.send_replace(TransferSnapshot::default());
         opened.ahead(ms);
         opened.page.look();
-        tokio::time::sleep(Duration::from_millis(100))
     };
     opened.page.comes_into_sight(false);
-    changes(20_000).await;
-    assert_eq!(*questions.lock().unwrap(), 0);
+    let before = record();
+    changes(20_000);
+    assert!(record() == before, "nobody sees it, so nothing is asked");
     opened.page.in_sight.store(true, Ordering::Relaxed);
-    changes(40_000).await;
-    assert_eq!(*questions.lock().unwrap(), 1);
+    changes(40_000);
+    assert!(record() != before);
+    let questions = opened.server.questions.clone();
+    opened.until(|_| *questions.lock().unwrap() == 1).await;
 }
 
 #[tokio::test]

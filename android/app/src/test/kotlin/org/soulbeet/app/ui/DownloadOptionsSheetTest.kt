@@ -807,6 +807,16 @@ class DownloadOptionsSheetTest {
     }
 
     @Test
+    fun aSongThatIsBeingSentSaysSoAndCannotBeTaken() {
+        val songs = pickSongs(FfiPickSongState.OPEN, FfiPickSongState.SENDING, FfiPickSongState.OPEN)
+        show(pickView(listOf(pickCard(songs = songs, best = true))))
+        compose.saveScreen("options-sent-by-another-page")
+        compose.onNodeWithText("Starting…").assertIsDisplayed()
+        compose.onNode(hasText("Rust and Salt") and hasClickAction()).assertDoesNotExist()
+        compose.onNode(hasText("Tidal Memory") and hasClickAction()).assertIsOff()
+    }
+
+    @Test
     fun songsFromTwoSourcesAreSentTogether() {
         val cards = listOf(
             pickCard(songs = pickSongs(FfiPickSongState.TICKED, FfiPickSongState.TICKED, FfiPickSongState.OPEN), best = true),

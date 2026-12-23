@@ -10,7 +10,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -48,6 +51,13 @@ class TransfersOverDownloadOptionsTest {
         compose.waitForIdle()
     }
 
+    private val store = ViewModelStore()
+
+    @After
+    fun endTheApp() {
+        compose.runOnUiThread { store.clear() }
+    }
+
     private val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
     private val album = SourcePickFor("driftwood", driftwoodCodes)
 
@@ -55,7 +65,7 @@ class TransfersOverDownloadOptionsTest {
     private fun appWithDownloadOptions(showTransfers: Boolean): MainViewModel {
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).setComponentNameAndServiceForBindService(ComponentName(app, "none"), Binder())
-        val model = MainViewModel(app)
+        val model = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java]
         compose.waitUntil(20_000) {
             shadowOf(Looper.getMainLooper()).idle()
             !model.uiState.value.isBooting
