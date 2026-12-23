@@ -124,6 +124,7 @@ android {
             isReturnDefaultValues = true
             // The whole suite runs in one process and fills 1 GB.
             all { it.maxHeapSize = "2g" }
+            all { it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
             // The cleaner of the objects from the core needs it under Robolectric.
             all { it.jvmArgs("--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED") }
             // The rules shared with the server run in the core that the bindings were made from.

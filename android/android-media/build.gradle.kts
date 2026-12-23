@@ -26,6 +26,7 @@ android {
             isIncludeAndroidResources = true
             isReturnDefaultValues = true
             all {
+                it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
                 it.inputs.file(rootProject.file("../lib/client-core/src/fixtures/soulbeet_proxy_url_cases.tsv"))
                     .withPathSensitivity(PathSensitivity.RELATIVE)
             }
