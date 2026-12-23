@@ -817,7 +817,7 @@
   "android_player_bitrate_variable": "Variable",
   "android_player_bitrate_kbps": "{kbps} kbps",
   "android_player_signal_chain": "SEÑAL: {codec} · Fuente {format} ({bitrate}) · {source}",
-  "android_player_pick_track": "Elige una canción para empezar",
+  "android_player_pick_track": "Elige una canción",
   "android_player_mute_remote_cd": "Silenciar dispositivo remoto",
   "android_player_unmute_remote_cd": "Activar sonido en dispositivo remoto",
   "android_player_mute_upper": "SILENCIO",

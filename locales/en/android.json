@@ -817,7 +817,7 @@
   "android_player_bitrate_variable": "Variable",
   "android_player_bitrate_kbps": "{kbps} kbps",
   "android_player_signal_chain": "SIGNAL CHAIN: {codec} · Source {format} ({bitrate}) · {source}",
-  "android_player_pick_track": "Pick a track to begin",
+  "android_player_pick_track": "Pick a track",
   "android_player_mute_remote_cd": "Mute remote device",
   "android_player_unmute_remote_cd": "Unmute remote device",
   "android_player_mute_upper": "MUTE",

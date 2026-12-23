@@ -46,7 +46,7 @@
   "player.collapse_now_playing": "Contraer reproductor",
   "player.ready_to_listen": "Listo para escuchar",
   "player.ready_to_play": "Listo para reproducir",
-  "player.mobile_idle_hint": "Toca Buscar o elige una canción",
+  "player.mobile_idle_hint": "Elige una canción",
   "player.desktop_idle_hint": "Elige una canción, un mix o pulsa Ctrl+K",
   "player.sheet_idle_title": "Nada reproduciéndose",
   "player.sheet_idle_hint": "Elige una canción desde Inicio, Biblioteca o Buscar",

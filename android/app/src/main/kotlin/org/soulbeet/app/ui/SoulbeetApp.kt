@@ -1573,7 +1573,7 @@ internal fun MiniPlayer(
 
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("MiniPlayerCard")) {
         // The name of the song keeps at least 80 dp. The button is in the full player as well.
-        val showConnect = !state.config.offlineOnly && maxWidth >= 335.dp
+        val showConnect = !state.config.offlineOnly && maxWidth >= 336.dp
         val nameEnds = if (showConnect && maxWidth < 344.dp) 4.dp else 12.dp
         val song = state.playingSong
         // On a narrow phone a message reaches into the places beside it. Their buttons go, nothing moves.

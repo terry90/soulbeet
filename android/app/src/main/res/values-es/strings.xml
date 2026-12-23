@@ -415,7 +415,7 @@
     <string name="android_player_next_cd">Canción siguiente</string>
     <string name="android_player_nothing_playing">Nada en reproducción</string>
     <string name="android_player_pause_cd">Pausar</string>
-    <string name="android_player_pick_track">Elige una canción para empezar</string>
+    <string name="android_player_pick_track">Elige una canción</string>
     <string name="android_player_play_cd">Reproducir</string>
     <string name="android_player_play_here">Reproducir aquí</string>
     <string name="android_player_prev_cd">Canción anterior</string>

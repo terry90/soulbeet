@@ -415,7 +415,7 @@
     <string name="android_player_next_cd">Titre suivant</string>
     <string name="android_player_nothing_playing">Aucune lecture</string>
     <string name="android_player_pause_cd">Pause</string>
-    <string name="android_player_pick_track">Choisissez un titre pour commencer</string>
+    <string name="android_player_pick_track">Choisissez un titre</string>
     <string name="android_player_play_cd">Lecture</string>
     <string name="android_player_play_here">Lire ici</string>
     <string name="android_player_prev_cd">Titre précédent</string>

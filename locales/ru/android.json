@@ -861,7 +861,7 @@
   "android_player_bitrate_variable": "Переменный",
   "android_player_bitrate_kbps": "{kbps} кбит/с",
   "android_player_signal_chain": "ТРАКТ: {codec} · Источник {format} ({bitrate}) · {source}",
-  "android_player_pick_track": "Выберите трек, чтобы начать",
+  "android_player_pick_track": "Выберите трек",
   "android_player_mute_remote_cd": "Выключить звук на устройстве",
   "android_player_unmute_remote_cd": "Включить звук на устройстве",
   "android_player_mute_upper": "БЕЗ ЗВУКА",

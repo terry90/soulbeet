@@ -817,7 +817,7 @@
   "android_player_bitrate_variable": "Variabel",
   "android_player_bitrate_kbps": "{kbps} kbps",
   "android_player_signal_chain": "SIGNALWEG: {codec} · Quelle {format} ({bitrate}) · {source}",
-  "android_player_pick_track": "Wähle einen Titel zum Starten",
+  "android_player_pick_track": "Wähle einen Titel",
   "android_player_mute_remote_cd": "Entferntes Gerät stummschalten",
   "android_player_unmute_remote_cd": "Stummschaltung aufheben",
   "android_player_mute_upper": "STUMM",

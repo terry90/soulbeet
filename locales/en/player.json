@@ -46,7 +46,7 @@
   "player.collapse_now_playing": "Collapse Now Playing",
   "player.ready_to_listen": "Ready to listen",
   "player.ready_to_play": "Ready to play",
-  "player.mobile_idle_hint": "Tap Search or pick a track",
+  "player.mobile_idle_hint": "Pick a track",
   "player.desktop_idle_hint": "Pick a track, mix, or press Ctrl+K",
   "player.sheet_idle_title": "Nothing playing",
   "player.sheet_idle_hint": "Pick a track from Home, Library, or Search",

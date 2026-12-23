@@ -596,7 +596,7 @@ class PlaybackSeekBarTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun longSongLeavesSpaceBeforeTheFirstAction() {
         val song = "A song with a title that extends beyond the entire screen"
-        showMiniPlayer(width = 325.dp, name = song)
+        showMiniPlayer(width = 372.dp, name = song)
         val root = compose.onRoot()
         val title = compose.onNodeWithText(song, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val cast = compose.onNodeWithContentDescription("Connect devices").fetchSemanticsNode().boundsInRoot

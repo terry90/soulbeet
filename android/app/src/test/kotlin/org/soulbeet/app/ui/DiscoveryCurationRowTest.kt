@@ -1,6 +1,8 @@
 package org.soulbeet.app.ui
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.inspector.WindowInspector
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,7 +16,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -27,7 +28,6 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -282,9 +282,11 @@ class DiscoveryCurationRowTest {
         assertEquals("circles of 40 stand 8 apart in targets of 48", 48f, (keep.left - drop.left).value, 0.1f)
         assertEquals("the heart stands under Keep", keep.left, heart.left)
         System.getenv("SOULBEET_SCREENSHOT_DIR")?.let { dir ->
-            File(dir, "rows.png").outputStream().use {
-                compose.onNodeWithTag("Rows").captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)
-            }
+            val rows = compose.onNodeWithTag("Rows").fetchSemanticsNode().boundsInRoot
+            val picture = Bitmap.createBitmap(rows.width.toInt(), rows.height.toInt(), Bitmap.Config.ARGB_8888)
+            val view = WindowInspector.getGlobalWindowViews().last()
+            compose.runOnUiThread { view.draw(Canvas(picture).apply { translate(-rows.left, -rows.top) }) }
+            File(dir, "rows.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
         compose.onAllNodesWithContentDescription("Keep")[1].performClick()
         compose.runOnIdle { assertEquals(listOf("KEEP song-b"), asked) }

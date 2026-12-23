@@ -24,12 +24,14 @@ import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -56,6 +58,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.LocalSongDecisions
+import org.soulbeet.app.R
 import org.soulbeet.app.SongDecisions
 import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -189,18 +192,20 @@ class MiniPlayerStatesTest {
     }
 
     /** Drop and Keep of a Discovery song stand where an own song leaves the bar empty or has its heart. */
+    private fun word(id: Int): String = RuntimeEnvironment.getApplication().getString(id)
+
     private fun assertPlacesHold(name: String, first: AppUiState, widthDp: Int) {
         fun show(app: AppUiState) = compose.runOnIdle { state.value = app; width.value = widthDp.dp }.also { compose.waitForIdle() }
-        fun box(name: String) = compose.onNodeWithContentDescription(name).getUnclippedBoundsInRoot()
+        fun box(id: Int) = compose.onNodeWithContentDescription(word(id)).getUnclippedBoundsInRoot()
         fun words() = compose.onNodeWithText(checkNotNull(first.playback.title), useUnmergedTree = true).getUnclippedBoundsInRoot()
             .also { assertTrue("$name: the name has ${it.right - it.left}", it.right - it.left >= 80.dp) }.right
         fun playing(discovery: Boolean) = first.copy(playback = first.playback.copy(isPendingDiscovery = discovery))
         show(playing(discovery = true))
-        val (drop, keep, pause) = listOf(box("Drop"), box("Keep"), box("Pause"))
+        val (drop, keep, pause) = listOf(box(R.string.player_drop), box(R.string.player_keep), box(R.string.android_player_pause_cd))
         assertTrue("$name: no word reaches under Drop", words() <= drop.left)
         show(playing(discovery = false))
-        assertEquals("$name: the heart has the place of Keep", keep, box("Favorite"))
-        assertEquals("$name: Play stays", pause, box("Pause"))
+        assertEquals("$name: the heart has the place of Keep", keep, box(R.string.player_favorite_short))
+        assertEquals("$name: Play stays", pause, box(R.string.android_player_pause_cd))
         assertTrue("$name: nothing of the title stands where Drop comes", words() <= drop.left)
     }
 
@@ -218,7 +223,7 @@ class MiniPlayerStatesTest {
         compose.waitForIdle()
         fun devices() = compose.onNodeWithContentDescription("Connect devices").getUnclippedBoundsInRoot()
         val devices = devices()
-        for (words in listOf("Nothing playing", "Pick a track to begin")) {
+        for (words in listOf("Nothing playing", "Pick a track")) {
             val laid = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(words, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(laid) }
             assertFalse("$words is cut", laid.single().isLineEllipsized(0))
@@ -231,6 +236,34 @@ class MiniPlayerStatesTest {
         ShadowSystemClock.advanceBy(Duration.ofMillis(700))
         compose.onNodeWithContentDescription("Drop").performTouchInput { click(center) }
         compose.runOnIdle { assertEquals(listOf("DROP"), taps) }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w390dp-h844dp-xhdpi")
+    fun theNameHasRoomOnNarrowPhonesInGerman() = assertNarrowPhones("de")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ru-w390dp-h844dp-xhdpi")
+    fun theNameHasRoomOnNarrowPhonesInRussian() = assertNarrowPhones("ru")
+
+    private fun assertNarrowPhones(language: String) {
+        showPanel()
+        val connect = word(R.string.android_topbar_connect_cd)
+        for (widthDp in listOf(320, 360)) {
+            assertPlacesHold("$language at $widthDp", local, widthDp)
+            compose.onAllNodesWithContentDescription(connect).assertCountEquals(if (widthDp < 360) 0 else 1)
+            capture("$language-$widthDp-own")
+            compose.runOnIdle { state.value = local.copy(playback = song.copy(isPendingDiscovery = true)) }
+            capture("$language-$widthDp-waiting")
+            compose.runOnIdle { state.value = remote(FfiDevicePlatform.DESKTOP, "Studio PC", MediaPlaybackUiState()) }
+            compose.waitForIdle()
+            capture("$language-$widthDp-idle")
+            for (id in listOf(R.string.android_player_nothing_playing, R.string.android_player_pick_track)) {
+                val laid = mutableListOf<TextLayoutResult>()
+                compose.onNodeWithText(word(id), useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(laid) }
+                assertFalse("${word(id)} is cut at $widthDp", laid.single().isLineEllipsized(0))
+            }
+        }
     }
 
     @Test
@@ -277,13 +310,13 @@ class MiniPlayerStatesTest {
         compose.onNodeWithContentDescription("Controlling Studio PC").assertIsDisplayed()
         render("remote-missing-artist", remote(FfiDevicePlatform.DESKTOP, "Studio PC", song.copy(artist = "")), "Pause")
         compose.onNodeWithText("Unknown artist").assertIsDisplayed()
-        compose.onNodeWithText("Pick a track to begin").assertDoesNotExist()
+        compose.onNodeWithText("Pick a track").assertDoesNotExist()
         render("remote-web-paused", remote(FfiDevicePlatform.WEB, "Kitchen", paused), "Play")
         render("remote-car-compact", remote(FfiDevicePlatform.ANDROID_AUTO, "Family car", song), "Pause", 320)
         compose.onNodeWithContentDescription("Connect devices").assertDoesNotExist()
         render("remote-long-name", remote(FfiDevicePlatform.DESKTOP, "Recording studio in the upstairs bedroom", paused), "Play", 320)
         render("remote-desktop-idle", remote(FfiDevicePlatform.DESKTOP, "Studio PC", MediaPlaybackUiState()), "Play")
-        compose.onNodeWithText("Pick a track to begin").assertIsDisplayed()
+        compose.onNodeWithText("Pick a track").assertIsDisplayed()
         compose.onNodeWithTag("MiniPlayerRail", useUnmergedTree = true).assertDoesNotExist()
         render("remote-phone-idle", remote(FfiDevicePlatform.ANDROID, "Phone", MediaPlaybackUiState()), "Play")
         compose.runOnIdle { input.requestInputMode(InputMode.Keyboard) }
@@ -332,7 +365,7 @@ class MiniPlayerStatesTest {
         compose.onNodeWithContentDescription("Pause").performTouchInput { click(center) }
         render("layout-landscape-idle", remote(FfiDevicePlatform.DESKTOP, "Studio PC", MediaPlaybackUiState()), "Play", 560)
         assertFits("Nothing playing")
-        assertFits("Pick a track to begin")
+        assertFits("Pick a track")
         compose.onNodeWithContentDescription("Controlling Studio PC").performTouchInput { click(center) }
         compose.onNodeWithContentDescription("Play").performTouchInput { click(center) }
         compose.onNodeWithText("Library").performTouchInput { click(center) }
