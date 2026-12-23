@@ -902,12 +902,6 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
   }
-  .line-clamp-3 {
-    overflow: hidden;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-  }
   .\!hidden {
     display: none !important;
   }
@@ -3523,6 +3517,9 @@
   }
   .pt-\[6px\] {
     padding-top: 6px;
+  }
+  .pt-\[8px\] {
+    padding-top: 8px;
   }
   .pt-\[10px\] {
     padding-top: 10px;
