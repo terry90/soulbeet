@@ -632,6 +632,18 @@ test("6c. A song that waits or failed before it was loaded stays in the system p
   engine._audioElement().simulatePlaying(4);
   engine.syncMediaSession({ track: makeTrack("t1"), active: false });
   assert.equal(mediaSession.playbackState, "playing");
+
+  // A stream that fails has nothing loaded either.
+  engine._audioElement().simulateError(4);
+  engine._audioElement().simulateError(4);
+  assert.equal(mediaSession.playbackState, "paused");
+  engine.syncMediaSession({ track: song, active: true });
+  assert.equal(mediaSession.playbackState, "playing", "while it is tried again");
+  engine.syncMediaSession({ track: song, active: false });
+  assert.equal(mediaSession.playbackState, "paused");
+  engine.loadTrack(makeTrack("t1"));
+  engine._audioElement().simulatePlaying(4);
+  assert.equal(mediaSession.playbackState, "playing");
 });
 
 // =============================================================================
