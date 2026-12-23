@@ -2,8 +2,6 @@
 //! (download progress, library imports, discovery progress, and reactive domain invalidation).
 
 use std::collections::HashMap;
-#[cfg(feature = "web")]
-use std::collections::HashSet;
 use std::rc::Rc;
 
 #[cfg(feature = "web")]

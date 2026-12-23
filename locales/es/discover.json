@@ -675,7 +675,7 @@
   "home.onboarding.opens_website": "{name} (abre el sitio web)",
   "home.onboarding.website_unopened": "Abre {address} en tu navegador.",
   "home.onboarding.unread": "No se pudieron cargar tus canciones. Comprueba la conexión e inténtalo de nuevo.",
-  "home.onboarding.unread_offline": "El modo Solo sin conexión está activo. Conéctate para ver tus canciones.",
+  "home.onboarding.unread_offline": "Solo sin conexión está activado. Conéctate para ver tus canciones.",
   "home.onboarding.disk_lead": "Elige una carpeta del servidor. Comprueba dónde se guardará tu música antes de empezar.",
   "home.onboarding.disk_folder_unset": "Aún no hay una carpeta de música personal configurada",
   "home.onboarding.disk_configure_folder": "Elegir carpeta en Ajustes",

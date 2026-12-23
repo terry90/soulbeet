@@ -26,10 +26,6 @@ impl ListFreshness {
         (self.shown)()
     }
 
-    pub fn peek(self) -> Freshness {
-        *self.shown.peek()
-    }
-
     pub fn shown(self) -> ReadSignal<Freshness> {
         self.shown.into()
     }

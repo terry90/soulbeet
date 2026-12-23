@@ -675,7 +675,7 @@
   "home.onboarding.opens_website": "{name} (ouvre le site web)",
   "home.onboarding.website_unopened": "Ouvrez {address} dans votre navigateur.",
   "home.onboarding.unread": "Impossible de charger vos titres. Vérifiez la connexion et réessayez.",
-  "home.onboarding.unread_offline": "Le mode Hors ligne uniquement est actif. Repassez en ligne pour voir vos titres.",
+  "home.onboarding.unread_offline": "Hors ligne uniquement est activé. Repassez en ligne pour voir vos titres.",
   "home.onboarding.disk_lead": "Choisissez un dossier sur le serveur. Vérifiez où vos morceaux seront enregistrés avant de commencer.",
   "home.onboarding.disk_folder_unset": "Aucun dossier musical personnel configuré",
   "home.onboarding.disk_configure_folder": "Choisir un dossier dans Paramètres",

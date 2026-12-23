@@ -6,7 +6,8 @@ use std::pin::Pin;
 use dioxus::prelude::*;
 use shared::download::JobDiagnostics;
 use ui::{
-    use_i18n, use_player, ImportWindow, LibraryImports, PlaylistImports, PlaylistImportsSection,
+    use_i18n, use_player, ImportWindow, LibraryImports, OfflineMessage, PlaylistImports,
+    PlaylistImportsSection,
 };
 
 use super::{CARD, HINT};
@@ -29,16 +30,18 @@ pub(super) fn ServerImports(playlists: PlaylistImports) -> Element {
     let is_offline = use_memo(move || imports.view().read().is_offline);
     use_effect(move || imports.show(true));
     use_drop(move || imports.show(false));
-    let missing = if !studio.has_soulbeet_server() {
-        Some(t.settings_desktop_activity_connect_imports_hint())
-    } else if use_player().offline_only() {
-        Some(t.settings_desktop_activity_offline_imports_hint())
-    } else {
-        None
-    };
-    if let Some(hint) = missing {
+    let player = use_player();
+    if !studio.has_soulbeet_server() {
         return rsx! {
-            p { class: "{CARD} p-[20px] {HINT}", "{hint}" }
+            p { class: "{CARD} p-[20px] {HINT}", {t.settings_desktop_activity_connect_imports_hint()} }
+        };
+    }
+    if player.offline_only() {
+        return rsx! {
+            OfflineMessage {
+                line: t.settings_desktop_activity_offline_imports_hint(),
+                on_go_online: move |()| player.set_offline_only(false),
+            }
         };
     }
     rsx! {

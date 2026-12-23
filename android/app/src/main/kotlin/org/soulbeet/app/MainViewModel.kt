@@ -4415,9 +4415,7 @@ class MainViewModel @JvmOverloads constructor(
         }
         if (cfg.offlineOnly) {
             _uiState.update { it.copy(isConnectingConnectWs = false) }
-            if (force) {
-                showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.android_connect_offline_msg))
-            }
+            if (force) showNotice(needsServer(cfg))
             return
         }
         val willCheckConnect = force || _uiState.value.connectState?.connected != true
@@ -5094,7 +5092,7 @@ class MainViewModel @JvmOverloads constructor(
     fun goOnlineForSongs() {
         if (!_uiState.value.config.offlineOnly) return
         viewModelScope.launch {
-            toggleOfflineOnly().join()
+            setOfflineOnly(false).join()
             if (!_uiState.value.config.offlineOnly) triggerManualSync()
         }
     }

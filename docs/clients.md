@@ -41,7 +41,7 @@ While your library has no songs, Home on the website, desktop and Android shows 
 
 **Find a song** opens Search. **New import** brings in a folder from disk on the website and in the desktop app. The website also sets up an AI assistant right there, and the desktop app opens the website for that. **Skip for now** folds the guide away on the website until you choose **Show getting started**.
 
-The guide stays away while the library is still loading, cannot be read, or is hidden by Offline Only. Home gives the reason instead. Once you use the guide, it stays: a link or a folder path in its field, or the keyboard focus, keeps it on the page while the library is read and when the first songs arrive. It makes way once you are done with it. If you link your Navidrome account on the website, the desktop and Android apps notice it when you come back to them.
+The guide stays away while the library is still loading, cannot be read, or is hidden by Offline only. Home gives the reason instead. Once you use the guide, it stays: a link or a folder path in its field, or the keyboard focus, keeps it on the page while the library is read and when the first songs arrive. It makes way once you are done with it. If you link your Navidrome account on the website, the desktop and Android apps notice it when you come back to them.
 
 ## Tracks
 
@@ -119,7 +119,7 @@ When the connection to the server is gone for more than a second, Transfers says
 
 You can still open albums, read **Details** and close open matches. Buttons that change something on the server wait until a new list has arrived. A press on one of them is never sent later. The server goes on downloading in the meantime.
 
-The apps try again by themselves, with longer pauses after each failure, and without a pause after the device slept or found another network. **Retry now** ends such a pause. While an attempt is running, it waits for that one, and another follows at once if it fails. In **Offline Only** and after signing out, no attempts are made.
+The apps try again by themselves, with longer pauses after each failure, and without a pause after the device slept or found another network. **Retry now** ends such a pause. While an attempt is running, it waits for that one, and another follows at once if it fails. In **Offline only** and after signing out, no attempts are made.
 
 ## Web Studio Player
 

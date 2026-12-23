@@ -675,7 +675,7 @@
   "home.onboarding.opens_website": "{name} (opens the website)",
   "home.onboarding.website_unopened": "Open {address} in your browser.",
   "home.onboarding.unread": "Your songs could not be loaded. Check the connection and try again.",
-  "home.onboarding.unread_offline": "Offline Only is on. Go online to see your songs.",
+  "home.onboarding.unread_offline": "Offline only is on. Go online to see your songs.",
   "home.onboarding.disk_lead": "Choose a folder on your server. Review where your music will go before you start.",
   "home.onboarding.disk_folder_unset": "No personal music folder set yet",
   "home.onboarding.disk_configure_folder": "Choose folder in Settings",

@@ -1207,7 +1207,7 @@
     </plurals>
     <string name="home_onboarding_tab_playlist_title">Importar una playlist</string>
     <string name="home_onboarding_unread">No se pudieron cargar tus canciones. Comprueba la conexión e inténtalo de nuevo.</string>
-    <string name="home_onboarding_unread_offline">El modo Solo sin conexión está activo. Conéctate para ver tus canciones.</string>
+    <string name="home_onboarding_unread_offline">Solo sin conexión está activado. Conéctate para ver tus canciones.</string>
     <string name="home_onboarding_warming_view_activity">Ver actividad</string>
     <string name="home_onboarding_website_unopened">Abre %1$s en tu navegador.</string>
     <string name="home_open_library">Abrir biblioteca</string>

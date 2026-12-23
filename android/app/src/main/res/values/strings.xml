@@ -1207,7 +1207,7 @@
     </plurals>
     <string name="home_onboarding_tab_playlist_title">Import a playlist</string>
     <string name="home_onboarding_unread">Your songs could not be loaded. Check the connection and try again.</string>
-    <string name="home_onboarding_unread_offline">Offline Only is on. Go online to see your songs.</string>
+    <string name="home_onboarding_unread_offline">Offline only is on. Go online to see your songs.</string>
     <string name="home_onboarding_warming_view_activity">View Activity</string>
     <string name="home_onboarding_website_unopened">Open %1$s in your browser.</string>
     <string name="home_open_library">Open Library</string>

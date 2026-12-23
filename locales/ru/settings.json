@@ -141,7 +141,7 @@
   "settings.desktop.activity.connect_transfers_hint": "Подключите сервер Soulbeet в Настройках, чтобы отслеживать загрузки и выбирать релизы.",
   "settings.desktop.activity.offline_transfers_hint": "Выйдите в сеть, чтобы увидеть свои загрузки.",
   "settings.desktop.activity.connect_imports_hint": "Подключите сервер Soulbeet в Настройках, чтобы импортировать музыку в его медиатеку.",
-  "settings.desktop.activity.offline_imports_hint": "Включён режим «Только офлайн». Вернитесь в сеть, чтобы видеть импорт.",
+  "settings.desktop.activity.offline_imports_hint": "Выйдите в сеть, чтобы увидеть свой импорт.",
   "settings.desktop.activity.no_playlist_imports": "Импортов плейлистов ещё нет. Импортируйте плейлист на сайте, и его треки появятся здесь.",
   "settings.desktop.activity.pending_offline_title": "Ожидающие офлайн-изменения",
   "settings.desktop.activity.pending_offline_desc": "То, что вы сделали без подключения. Позже это отправится на ваш сервер.",

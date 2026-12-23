@@ -24,6 +24,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.AskedOfImports
 import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.OfflineChange
 import org.soulbeet.app.data.OfflineChange.Step
@@ -65,7 +66,8 @@ class OfflineBlocksTest {
                     state = state.value, onDismiss = {}, onCheckLibrary = {}, onStopTransfers = {}, onClearHistory = {},
                     onDismissTransfers = {}, onReviewDiscard = { _, _ -> }, onCheckDiscardAgain = {},
                     onConfirmDiscard = {}, onCloseDiscardReview = {}, onFindMatches = {},
-                    onCloseMatchPicker = {}, onResolveImportChoice = { _, _ -> },
+                    onCloseMatchPicker = {}, onEditMatchDraft = { _, _ -> }, onResolveImportChoice = { _, _ -> },
+                    importActions = AskedOfImports(mutableListOf()), onDiagnose = { Result.failure(IllegalStateException()) },
                     onGoOnline = { asked += "go online" },
                 )
             }

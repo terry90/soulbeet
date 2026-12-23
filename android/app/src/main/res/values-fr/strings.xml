@@ -1207,7 +1207,7 @@
     </plurals>
     <string name="home_onboarding_tab_playlist_title">Importer une playlist</string>
     <string name="home_onboarding_unread">Impossible de charger vos titres. Vérifiez la connexion et réessayez.</string>
-    <string name="home_onboarding_unread_offline">Le mode Hors ligne uniquement est actif. Repassez en ligne pour voir vos titres.</string>
+    <string name="home_onboarding_unread_offline">Hors ligne uniquement est activé. Repassez en ligne pour voir vos titres.</string>
     <string name="home_onboarding_warming_view_activity">Voir l\'activité</string>
     <string name="home_onboarding_website_unopened">Ouvrez %1$s dans votre navigateur.</string>
     <string name="home_open_library">Ouvrir la bibliothèque</string>

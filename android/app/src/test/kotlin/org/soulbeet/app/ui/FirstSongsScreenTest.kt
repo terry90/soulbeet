@@ -165,10 +165,10 @@ class FirstSongsScreenTest {
             StudioScaffold(
                 topBar = {
                     SoulbeetTopAppBar(
-                        title = if (tab == AppTab.HOME) "Home" else "Library", offlineOnly = now.config.offlineOnly,
+                        title = if (tab == AppTab.HOME) "Home" else "Library", offline = now.offlineShown,
                         unreadNotifications = 0, activeTransfers = now.activeTransfersCount, needsAttentionTransfers = 0,
                         showConnectAction = false, isRemoteControlling = false, onOpenConnect = {},
-                        onOpenNotifications = {}, onOpenTransfers = {}, onToggleOffline = {}, onOpenSettings = {},
+                        onOpenNotifications = {}, onOpenTransfers = {}, onGoOnline = {}, onOpenSettings = {},
                     )
                 },
                 bottomBar = {
@@ -197,7 +197,7 @@ class FirstSongsScreenTest {
                     } else {
                         LibraryScreen(
                             state = now, artAuthority = "test.art", bottomContentPadding = padding,
-                            onToggleOfflineOnly = {}, onSelectCategory = {}, onOpenPlaylist = {}, onOpenAlbum = {},
+                            onSetOffline = {}, onSelectCategory = {}, onOpenPlaylist = {}, onOpenAlbum = {},
                             onOpenArtist = {}, onTogglePin = { _, _ -> }, onPlayQueue = { _, _, _ -> },
                             onPlayTriageCard = {}, onRemoveTrack = {}, onAddToPlaylist = {},
                             onShareTrack = {}, onCreatePlaylist = { _, _ -> },
@@ -253,7 +253,7 @@ class FirstSongsScreenTest {
         compose.onNodeWithText("Your songs could not be loaded. Check the connection and try again.").assertExists()
         compose.onNodeWithText("Retry").performClick()
         show(states.getValue("offline"))
-        compose.onNodeWithText("Offline Only is on. Go online to see your songs.").assertExists()
+        compose.onNodeWithText("Offline only is on. Go online to see your songs.").assertExists()
         compose.onNodeWithText("Go online", ignoreCase = true).performClick()
         show(states.getValue("not-played"))
         compose.onNodeWithText("Open Library").performClick()

@@ -464,7 +464,8 @@ mod tests {
                 resume_on_endless_append endless_settings_gen radio_req_gen media_controls
                 scrobbler live_source_gen automatic_attempts discovery_history history_saving
                 history_loaded history_fetch_failed history_drain_id preview_can_count taken_out
-                telling heart_bumps pressed_hearts refreshing_favorites;
+                telling heart_bumps pressed_hearts refreshing_favorites first_songs_link
+                refused_acquires acquire_session transfers_refused;
                 removal_file: Signal::new(RemovalFile::beside(Path::new("/dev/null/config.json"))),
                 kept_imports: kept_imports,
                 config: config,

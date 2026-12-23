@@ -141,7 +141,7 @@
   "settings.desktop.activity.connect_transfers_hint": "Connectez un serveur Soulbeet dans Paramètres pour suivre les téléchargements et choisir les éditions.",
   "settings.desktop.activity.offline_transfers_hint": "Repassez en ligne pour voir vos téléchargements.",
   "settings.desktop.activity.connect_imports_hint": "Connectez un serveur Soulbeet dans Paramètres pour importer de la musique dans sa bibliothèque.",
-  "settings.desktop.activity.offline_imports_hint": "Le mode hors ligne est actif. Revenez en ligne pour voir vos imports.",
+  "settings.desktop.activity.offline_imports_hint": "Repassez en ligne pour voir vos imports.",
   "settings.desktop.activity.no_playlist_imports": "Aucune importation de playlist. Importez une playlist sur le site web et ses titres s'afficheront ici.",
   "settings.desktop.activity.pending_offline_title": "Modifications hors ligne en attente",
   "settings.desktop.activity.pending_offline_desc": "Ce que vous avez fait sans connexion. Ce sera envoyé plus tard à votre serveur.",
