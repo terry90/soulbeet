@@ -187,11 +187,13 @@ for (const { width, height } of [
       await expect(filtersOf(page)).toHaveCount(0);
       await expect(page.getByRole('checkbox')).toHaveCount(1);
       await expect(page.getByRole('checkbox', { name: second })).toBeChecked();
+      await letDoubleTapPass(page);
       await bar.getByRole('button', { name: 'Cancel' }).click();
       await expect(stateOf(source, second)).toBeFocused();
       await expect(bar).toContainText(`${titles.length - 1} queued, 1 needs a source`);
       expect(sent).toHaveLength(1);
 
+      await letDoubleTapPass(page);
       await other.click();
       await letDoubleTapPass(page);
       await bar.getByRole('button', { name: 'Download (1)' }).click();
@@ -282,6 +284,7 @@ test('a page left before the answer says so elsewhere and comes back as it was',
   await expect(stateOf(source, first)).toContainText('Queued');
   await expect(source.getByRole('checkbox')).toHaveCount(0);
 
+  await letDoubleTapPass(page);
   await barOf(page).getByRole('button', { name: 'Choose another source' }).click();
   await page.getByRole('link', { name: 'Library', exact: true }).click();
   await page.getByRole('link', { name: 'Search', exact: true }).click();

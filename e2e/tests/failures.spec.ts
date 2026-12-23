@@ -63,6 +63,7 @@ test('a song its source does not take is fetched from another one', async ({ con
   const bar = page.getByTestId('download-bar');
   const [refused, ...others] = glassAtlas.tracks;
   await expect(bar).toContainText(`${others.length} queued, 1 needs a source`, { timeout: 30_000 });
+  await letDoubleTapPass(page);
   await bar.getByRole('button', { name: 'Choose another source' }).click();
   await expect(page.getByRole('checkbox', { name: refused!.title })).toBeChecked();
   await expect(page.getByRole('checkbox', { name: others[0]!.title })).toHaveCount(0);
