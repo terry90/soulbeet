@@ -4197,6 +4197,9 @@
   .\[ar\:Artist\] {
     ar: Artist;
   }
+  .\[mm\:ss\,xx\] {
+    mm: ss,xx;
+  }
   .\[mm\:ss\.xx\] {
     mm: ss.xx;
   }
@@ -6288,6 +6291,50 @@
     }
     .\[\@media\(hover\:none\)\]\:opacity-100 {
       opacity: 100%;
+    }
+  }
+  @media (max-height:560px) {
+    .\[\@media\(max-height\:560px\)\]\:sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border-width: 0;
+    }
+    .\[\@media\(max-height\:560px\)\]\:row-start-1 {
+      grid-row-start: 1;
+    }
+    .\[\@media\(max-height\:560px\)\]\:row-end-3 {
+      grid-row-end: 3;
+    }
+    .\[\@media\(max-height\:560px\)\]\:h-\[85dvh\] {
+      height: 85dvh;
+    }
+    .\[\@media\(max-height\:560px\)\]\:min-h-full {
+      min-height: 100%;
+    }
+    .\[\@media\(max-height\:560px\)\]\:grid-rows-\[auto_1fr\] {
+      grid-template-rows: auto 1fr;
+    }
+    .\[\@media\(max-height\:560px\)\]\:overflow-visible {
+      overflow: visible;
+    }
+    .\[\@media\(max-height\:560px\)\]\:\[\&\>div\]\:py-0 > div {
+      padding-block: 0px;
+    }
+    .\[\@media\(max-height\:560px\)\]\:\[\&\>div\>div\>\:first-child\]\:size-\[32px\] > div > div > :first-child {
+      width: 32px;
+      height: 32px;
+    }
+    .\[\@media\(max-height\:560px\)\]\:\[\&\>div\>div\>\[role\]\]\:mt-\[4px\] > div > div > [role] {
+      margin-top: 4px;
+    }
+    .\[\@media\(max-height\:560px\)\]\:\[\&\>div\>div\>button\]\:mt-\[8px\] > div > div > button {
+      margin-top: 8px;
     }
   }
   @media (pointer:coarse) {

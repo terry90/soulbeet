@@ -618,6 +618,9 @@ pub fn LibraryCarePage(
                     on_replace: move |on| {
                         leave_result();
                         replacing.set(on);
+                        if !on {
+                            box_guard.start();
+                        }
                     },
                     on_songs: move |()| see_songs(),
                 }
@@ -699,6 +702,7 @@ pub fn LibraryCarePage(
                         reviewing.set(None);
                         replacing.set(had_files);
                         if !had_files {
+                            box_guard.start();
                             focus_soon(DOTS_ID);
                         }
                     },

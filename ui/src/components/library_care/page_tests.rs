@@ -560,6 +560,29 @@ fn the_second_tap_of_a_double_tap_does_not_stop_the_run() {
 }
 
 #[test]
+fn the_second_tap_on_cancel_does_not_start_a_run() {
+    for nothing_to_replace in [false, true] {
+        let mut page = Page::ready(3, 12);
+        page.press("More options");
+        page.press("Replace existing files");
+        if nothing_to_replace {
+            page.press("Review files");
+            page.told(|server| server.reviews.give(Ok(review("review-1", Vec::new()))));
+            page.press("Close");
+        } else {
+            page.press("Cancel");
+        }
+        page.wait(100);
+        page.press("Find & add");
+        assert!(page.server.added.borrow().is_empty());
+
+        page.wait(500);
+        page.press("Find & add");
+        assert_eq!(page.server.added.borrow().len(), 1);
+    }
+}
+
+#[test]
 fn late_and_old_answers_change_nothing() {
     let mut page = Page::ready(3, 12);
     page.press("Find & add");

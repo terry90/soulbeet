@@ -8,7 +8,7 @@ use shared::library_care::{
 };
 use soulbeet_i18n::{use_i18n, Translator};
 
-use super::focus::catch_focus;
+use super::focus::{catch_focus, element};
 use super::loaded::{failure_in, reason};
 use super::press_guard::use_press_guard;
 use super::server::{is_older, CareApi};
@@ -18,6 +18,11 @@ use crate::{
 };
 
 const CANCEL_ID: &str = "care-replace-cancel";
+const CONTENT_ID: &str = "care-replace-content";
+const SCROLLS: &str =
+    "h-full overflow-y-auto studio-scrollbar [@media(max-height:560px)]:overflow-visible";
+/// Brings the parts of a `ListMessage` together on a low window, so that its button is in sight.
+const CLOSER: &str = "[@media(max-height:560px)]:[&>div]:py-0 [@media(max-height:560px)]:[&>div>div>:first-child]:size-[32px] [@media(max-height:560px)]:[&>div>div>[role]]:mt-[4px] [@media(max-height:560px)]:[&>div>div>button]:mt-[8px]";
 
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
@@ -83,6 +88,11 @@ pub(super) fn ReplaceDialog(
         let server = server.clone();
         move |()| {
             step.set(Step::Checking);
+            // On a low window the whole content scrolls, and a new list starts at its top.
+            document::eval(&format!(
+                "{}?.parentElement.scrollTo(0, 0)",
+                element(CONTENT_ID)
+            ));
             picked.write().clear();
             guard.start();
             let answer = server.review_files(ReplacementReviewRequest {
@@ -184,6 +194,8 @@ pub(super) fn ReplaceDialog(
     rsx! {
         Modal {
             on_close: close,
+            // On a low window it has one height, whatever it shows.
+            max_width_class: Some("max-w-lg [@media(max-height:560px)]:h-[85dvh]".to_string()),
             header: rsx! {
                 h2 { class: "text-base font-semibold text-beet-text-primary font-display leading-snug [overflow-wrap:anywhere]",
                     "{t.care_replace_title()}"
@@ -224,10 +236,14 @@ pub(super) fn ReplaceDialog(
                     }
                 }
             },
-            // On a low window the list gives way, so that it is the only thing that scrolls.
-            div { class: "grid grid-rows-[auto_clamp(112px,85dvh_-_370px,38dvh)] gap-y-[12px] text-[14px] leading-[20px] text-beet-text-secondary",
+            // The list gives way to a smaller window, so that it is the only thing that scrolls. On a
+            // low one it has no room of its own: the whole content scrolls, the sentence with the list.
+            div {
+                id: CONTENT_ID,
+                class: "relative grid grid-rows-[auto_clamp(112px,85dvh_-_370px,38dvh)] gap-y-[12px] text-[14px] leading-[20px] text-beet-text-secondary [@media(max-height:560px)]:min-h-full [@media(max-height:560px)]:grid-rows-[auto_1fr]",
                 p {
                     class: "col-start-1 row-start-1",
+                    class: if listed.is_none() { "[@media(max-height:560px)]:sr-only" },
                     class: if changed() { "text-beet-gold" },
                     aria_live: "polite",
                     ChangingWords {
@@ -240,9 +256,10 @@ pub(super) fn ReplaceDialog(
                     class: "col-start-1 min-h-0 overflow-hidden rounded-[10px] bg-beet-surface border border-beet-border-subtle",
                     // Where there is nothing to choose it takes the place of the sentence too.
                     class: if hint.is_empty() { "row-start-1 row-end-3" } else { "row-start-2" },
+                    class: if listed.is_none() { "[@media(max-height:560px)]:row-start-1 [@media(max-height:560px)]:row-end-3" },
                     if let Some(review) = listed {
                         // Its own element, so that a new list starts at its top.
-                        div { class: "h-full overflow-y-auto studio-scrollbar",
+                        div { class: SCROLLS,
                             FileList {
                                 review: review.clone(),
                                 picked: picked(),
@@ -261,8 +278,8 @@ pub(super) fn ReplaceDialog(
                             }
                         }
                     } else {
-                        div { class: "h-full overflow-y-auto studio-scrollbar",
-                            div { class: "grid min-h-full items-center",
+                        div { class: SCROLLS,
+                            div { class: "grid min-h-full items-center {CLOSER}",
                                 ListMessage {
                                     icon,
                                     title: instead,
