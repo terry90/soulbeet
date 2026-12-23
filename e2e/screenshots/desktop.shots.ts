@@ -120,7 +120,6 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
 
   // 7. search.png: Unified Search showing Catalog cover art & Acquire & Play.
   await openSoulseekSearch(page);
-  await expect(page.getByText('All services online')).toBeVisible({ timeout: 60_000 });
   await performSearch(page, 'Driftwood Codes', 'ALL');
   await expect(page.getByRole('heading', { name: 'Catalog', exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByText('Static Harbor').first()).toBeVisible({ timeout: 15_000 });

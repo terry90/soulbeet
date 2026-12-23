@@ -16,28 +16,26 @@ pub enum LeftOut {
     Lossy,
     /// None of them can look for a text.
     NoDirectSearch,
+    /// None is switched on.
+    NoneOn,
 }
 
-/// The services to ask among those that are on. `on` is empty when nobody could say which are.
-pub fn services_to_ask<'a>(
-    on: impl IntoIterator<Item = &'a str>,
-    takes_lossy: bool,
-    direct: bool,
-) -> Asked {
-    let on: Vec<&str> = on.into_iter().collect();
-    if on.is_empty() {
+/// The services to ask among those that are on. `on` is None when nobody could say which are.
+pub fn services_to_ask<S: AsRef<str>>(on: Option<&[S]>, takes_lossy: bool, direct: bool) -> Asked {
+    let Some(on) = on else {
         return Asked {
             services: vec![crate::slskd::BACKEND_ID.to_string()],
             left_out: None,
         };
-    }
-    let able: Vec<&str> = (on.into_iter())
+    };
+    let able: Vec<&str> = (on.iter().map(AsRef::as_ref))
         .filter(|id| !direct || supports_direct_search(id))
         .collect();
     let taken = |id: &&str| takes_lossy || delivery(id) != Delivery::LossyOnly;
     let services: Vec<&str> = able.iter().copied().filter(taken).collect();
     Asked {
         left_out: match (able.len(), services.len()) {
+            _ if on.is_empty() => Some(LeftOut::NoneOn),
             (0, _) => Some(LeftOut::NoDirectSearch),
             (able, asked) if asked < able => Some(LeftOut::Lossy),
             _ => None,
@@ -55,7 +53,7 @@ mod tests {
     const YOUTUBE: &str = crate::ytdlp::BACKEND_ID;
 
     fn asked(on: &[&str], takes_lossy: bool, direct: bool) -> (Vec<String>, Option<LeftOut>) {
-        let asked = services_to_ask(on.iter().copied(), takes_lossy, direct);
+        let asked = services_to_ask(Some(on), takes_lossy, direct);
         (asked.services, asked.left_out)
     }
 
@@ -87,6 +85,14 @@ mod tests {
 
     #[test]
     fn soulseek_is_asked_when_nobody_can_say_what_is_on() {
-        assert_eq!(asked(&[], false, false), (vec![SOULSEEK.to_string()], None));
+        let asked = services_to_ask::<String>(None, false, false);
+        assert_eq!(asked.services, [SOULSEEK]);
+        assert_eq!(asked.left_out, None);
+    }
+
+    #[test]
+    fn nobody_is_asked_when_no_service_is_on() {
+        assert_eq!(asked(&[], true, false), (vec![], Some(LeftOut::NoneOn)));
+        assert_eq!(asked(&[], true, true), (vec![], Some(LeftOut::NoneOn)));
     }
 }

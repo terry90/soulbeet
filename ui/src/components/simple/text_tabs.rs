@@ -17,8 +17,14 @@ pub fn tab_after_key(key: &Key, at: usize, count: usize) -> Option<usize> {
     }
 }
 
+/// The hairline is painted, so the row can scroll sideways without cutting the line of its tab off.
+const SPREAD: &str = "flex items-stretch justify-between gap-[20px] sm:justify-start sm:gap-[36px] -mx-[14px] px-[14px] overflow-x-auto no-scrollbar bg-[linear-gradient(var(--color-beet-border-subtle),var(--color-beet-border-subtle))] bg-no-repeat bg-[position:14px_100%] bg-[size:calc(100%-28px)_1px]";
+
 /// Tabs as plain words. The chosen one has a line as wide as its word, on the lower edge of the
 /// row, so give the row its hairline and let the tabs reach down to it.
+///
+/// With `spread` the tabs are a row of their own, with its hairline: from the left to the right line
+/// of the page on a phone, 36 px apart where there is room, and sideways when the words need more.
 #[component]
 pub fn TextTabs(
     /// Names the group for screen readers.
@@ -28,6 +34,7 @@ pub fn TextTabs(
     tabs: Vec<(String, String)>,
     selected: usize,
     on_select: EventHandler<usize>,
+    #[props(default)] spread: bool,
     #[props(default, into)] class: String,
 ) -> Element {
     let elements = use_hook(|| Rc::new(RefCell::new(vec![None::<Rc<MountedData>>; tabs.len()])));
@@ -37,7 +44,11 @@ pub fn TextTabs(
         div {
             role: "tablist",
             aria_label: "{label}",
-            class: "flex flex-wrap items-stretch -mx-[14px] {class}",
+            class: if spread {
+                "{SPREAD} {class}"
+            } else {
+                "flex flex-wrap items-stretch -mx-[14px] {class}"
+            },
             for (at , (id , word)) in tabs.into_iter().enumerate() {
                 button {
                     key: "{id}",
@@ -48,11 +59,12 @@ pub fn TextTabs(
                     aria_selected: if at == selected { "true" } else { "false" },
                     aria_controls: (at == selected).then(|| format!("{id}-panel")),
                     class: format!(
-                        "group inline-flex items-stretch min-h-[44px] px-[14px] text-[14px] leading-[20px] font-medium whitespace-nowrap transition-colors duration-150 cursor-pointer {}",
+                        "group inline-flex items-stretch min-h-[44px] px-[14px] text-[14px] leading-[20px] font-medium whitespace-nowrap transition-colors duration-150 cursor-pointer {} {}",
+                        if spread { "shrink-0 -mx-[14px]" } else { "" },
                         if at == selected {
                             "text-beet-text-primary"
                         } else {
-                            "text-beet-text-tertiary hover:text-beet-text-primary"
+                            "text-beet-text-secondary hover:text-beet-text-primary"
                         },
                     ),
                     onmounted: {
@@ -80,7 +92,11 @@ pub fn TextTabs(
                         class: format!(
                             "relative inline-flex items-center {}",
                             if at == selected {
-                                "after:absolute after:inset-x-0 after:-bottom-px after:h-[2px] after:bg-beet-accent-solid"
+                                if spread {
+                                    "after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-beet-accent-solid"
+                                } else {
+                                    "after:absolute after:inset-x-0 after:-bottom-px after:h-[2px] after:bg-beet-accent-solid"
+                                }
                             } else {
                                 ""
                             },
@@ -129,5 +145,26 @@ mod tests {
         assert!(!tabs[0].contains("aria-controls"), "{html}");
         assert!(tabs[1].contains("tabindex=\"0\"") && tabs[1].contains("aria-selected=\"true\""));
         assert!(tabs[1].contains("aria-controls=\"lyrics-panel\""), "{html}");
+    }
+
+    #[test]
+    fn spread_tabs_scroll_instead_of_wrapping_and_keep_their_line_inside() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                TextTabs {
+                    label: "Results",
+                    tabs: vec![("all".into(), "All".into()), ("songs".into(), "Tracks".into())],
+                    selected: 0,
+                    on_select: |_| {},
+                    spread: true,
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let row = crate::opening_tag(&html, "tablist");
+        assert!(row.contains("overflow-x-auto") && !row.contains("flex-wrap"), "{row}");
+        // What hangs below the row would be cut off by its scrolling.
+        assert!(html.contains("after:bottom-0") && !html.contains("-bottom-px"), "{html}");
     }
 }

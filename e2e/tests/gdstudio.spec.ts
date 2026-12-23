@@ -6,7 +6,9 @@
 
 import { expect, test } from '@playwright/test';
 import {
+  catalogRow,
   detail,
+  downloadAlbumRow,
   downloadTrackRow,
   freshSession,
   openDownloadsPanel,
@@ -57,7 +59,7 @@ async function soulseekDownload(
 ): Promise<void> {
   const { folder } = await freshSession(context, page, folderName);
   await performSearch(page, 'Northern Line', 'TRACK');
-  const row = page.locator('li').filter({ hasText: 'Northern Line' }).first();
+  const row = catalogRow(page, 'Northern Line');
   await downloadTrackRow(row);
   await expectFileAppears(
     importedTrackPath(folder.name, glassAtlas.artist, glassAtlas.title, 'Northern Line', 'flac'),
@@ -87,8 +89,8 @@ test('auto-download fetches an album only NetEase has and imports it', async ({
   const { folder } = await freshSession(context, page, 'gdstudio-album');
 
   await performSearch(page, semaphoreGardens.title, 'ALBUM');
-  const card = page.locator('li').filter({ hasText: semaphoreGardens.title }).first();
-  await card.getByRole('button', { name: 'Download', exact: true }).click();
+  const card = catalogRow(page, semaphoreGardens.title);
+  await downloadAlbumRow(card);
 
   await openDownloadsPanel(page);
   for (const track of semaphoreGardensTracks) {
@@ -116,7 +118,7 @@ test('a file that does not match the MD5 it is named by fails and is not kept', 
   try {
     await freshSession(context, page, 'gdstudio-md5');
     await performSearch(page, morseBloom.tracks[0]!.title, 'TRACK');
-    const row = page.locator('li').filter({ hasText: track.name }).first();
+    const row = catalogRow(page, track.name);
     await downloadTrackRow(row);
 
     await openDownloadsPanel(page);

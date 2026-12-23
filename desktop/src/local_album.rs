@@ -41,6 +41,9 @@ pub fn LocalAlbumCard(
     album: LocalAlbum,
     on_open: EventHandler<()>,
     on_play: EventHandler<()>,
+    /// The listener comes back from it, so it gets the focus.
+    #[props(default)]
+    returned: bool,
     #[props(default)] action: Option<Element>,
 ) -> Element {
     let t = use_i18n();
@@ -75,6 +78,7 @@ pub fn LocalAlbumCard(
                 div { class: "min-w-0",
                     button {
                         r#type: "button",
+                        onmounted: move |evt: MountedEvent| ui::focus_if(returned, evt),
                         class: "block w-full text-left text-[13px] font-semibold text-beet-text-primary truncate rounded-[4px] cursor-pointer after:absolute after:inset-0 after:content-[''] after:rounded-[12px]",
                         onclick: move |_| on_open.call(()),
                         "{album.name}"

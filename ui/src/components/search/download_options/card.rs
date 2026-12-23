@@ -21,11 +21,7 @@ pub(super) fn SourceCard(
     on_details: EventHandler<RowDetails>,
 ) -> Element {
     let t = use_i18n();
-    let facts = words::facts(t, &card);
-    let last = facts.len().saturating_sub(1);
     let side = if wide { "px-[16px]" } else { "px-[14px]" };
-    let artist = card.artist.iter().map(String::as_str);
-    let from: Vec<&str> = artist.chain([card.service.name.as_str()]).collect();
     let toggle = card.key.clone();
     rsx! {
         div {
@@ -39,28 +35,11 @@ pub(super) fn SourceCard(
                 span { class: "w-[44px] h-[44px] rounded-[8px] bg-beet-surface-high inline-flex items-center justify-center text-beet-text-secondary",
                     IconDisc3 { size: 20 }
                 }
-                span { class: "min-w-0 [overflow-wrap:anywhere]",
-                    span { class: "flex flex-wrap items-center gap-x-[8px] text-[15px] font-semibold leading-[20.25px] text-beet-text-primary",
-                        span { class: "min-w-0", "{card.title}" }
-                        if card.best {
-                            span { class: "px-[8px] rounded-full bg-beet-accent-surface text-[11px] leading-[20px] whitespace-nowrap text-beet-accent-text",
-                                "{t.search_best_match()}"
-                            }
-                        }
-                    }
-                    span { class: "block text-[13px] leading-[19.5px] text-beet-text-secondary", {from.join(" · ")} }
-                    if !facts.is_empty() {
-                        span { class: "block text-[13px] leading-[19.5px] text-beet-text-primary",
-                            for (nth, fact) in facts.into_iter().enumerate() {
-                                span { key: "{nth}", class: "whitespace-nowrap",
-                                    {if nth < last { format!("{fact} ·") } else { fact }}
-                                }
-                                " "
-                            }
-                        }
-                    }
-                    if let Some(credit) = card.credit {
-                        span { class: "block text-[12px] leading-[18px] text-beet-text-tertiary", "{credit}" }
+                span { class: "min-w-0 grid items-center",
+                    CardText { card: card.clone(), best: card.best }
+                    // The label may still come, and nothing below may move then.
+                    if !card.best {
+                        CardText { card: card.clone(), best: true, ghost: true }
                     }
                 }
                 span { class: "-mr-[4px] text-beet-text-secondary",
@@ -97,6 +76,53 @@ pub(super) fn SourceCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// What a source says of itself. A `ghost` only takes the room, and no reader finds its words.
+#[component]
+fn CardText(card: PickCard, best: bool, #[props(default)] ghost: bool) -> Element {
+    let t = use_i18n();
+    let facts = words::facts(t, &card);
+    let last = facts.len().saturating_sub(1);
+    let artist = card.artist.iter().map(String::as_str);
+    let from: Vec<&str> = artist.chain([card.service.name.as_str()]).collect();
+    let said = |text: String| match ghost {
+        true => rsx! {
+            span { class: "before:content-[attr(data-ghost)]", "data-ghost": text }
+        },
+        false => rsx! { "{text}" },
+    };
+    rsx! {
+        span {
+            class: "col-start-1 row-start-1 min-w-0 [overflow-wrap:anywhere]",
+            class: if ghost { "invisible" },
+            aria_hidden: ghost.then_some("true"),
+            span { class: "block text-[15px] font-semibold leading-[20.25px] text-beet-text-primary",
+                {said(card.title.clone())}
+                if best {
+                    // The gap goes away with the end of a line.
+                    span { class: "[word-spacing:4px]", " " }
+                    span { class: "inline-block align-top px-[8px] rounded-full bg-beet-accent-surface text-[11px] leading-[20px] whitespace-nowrap text-beet-accent-text",
+                        {said(t.search_best_match().to_string())}
+                    }
+                }
+            }
+            span { class: "block text-[13px] leading-[19.5px] text-beet-text-secondary", {said(from.join(" · "))} }
+            if !facts.is_empty() {
+                span { class: "block text-[13px] leading-[19.5px] text-beet-text-primary",
+                    for (nth, fact) in facts.into_iter().enumerate() {
+                        span { key: "{nth}", class: "whitespace-nowrap",
+                            {said(if nth < last { format!("{fact} ·") } else { fact })}
+                        }
+                        " "
+                    }
+                }
+            }
+            if let Some(credit) = card.credit {
+                span { class: "block text-[12px] leading-[18px] text-beet-text-tertiary", {said(credit.to_string())} }
             }
         }
     }
@@ -166,17 +192,28 @@ fn Song(pick: PickHandle, song: PickSong, sending: bool) -> Element {
                         {name}
                     }
                 },
-                SongState::Answered(answer) => rsx! {
-                    div { class: "{COLUMNS} min-h-[52px]",
-                        span {}
-                        {name}
-                        span {
-                            class: "max-w-[132px] text-[13px] leading-[18px] text-right",
-                            class: if answer.is_accepted() { "text-beet-text-secondary" } else { "text-beet-gold" },
-                            "{words::state(t, answer)}"
-                        }
-                    }
+                SongState::Sending => rsx! {
+                    Told { name, text: t.care_starting(), is_fine: true }
                 },
+                SongState::Answered(answer) => rsx! {
+                    Told { name, text: words::state(t, answer), is_fine: answer.is_accepted() }
+                },
+            }
+        }
+    }
+}
+
+/// The row of a song that has no box.
+#[component]
+fn Told(name: Element, text: &'static str, is_fine: bool) -> Element {
+    rsx! {
+        div { class: "{COLUMNS} min-h-[52px]",
+            span {}
+            {name}
+            span {
+                class: "max-w-[132px] text-[13px] leading-[18px] text-right",
+                class: if is_fine { "text-beet-text-secondary" } else { "text-beet-gold" },
+                "{text}"
             }
         }
     }

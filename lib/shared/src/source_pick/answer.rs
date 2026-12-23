@@ -40,8 +40,8 @@ pub enum RefusalReason {
     Problem(TransferProblem),
     /// Told with the text for its code.
     Code(FailureCode),
-    /// The server never answered, and Transfers does not have it.
-    NotInTransfers,
+    /// The server never got the request for it.
+    NeverArrived,
 }
 
 /// What gets a refused song.
@@ -54,6 +54,11 @@ pub enum Help {
 impl SongAnswer {
     pub fn is_accepted(self) -> bool {
         matches!(self, Self::Queued | Self::AlreadyRunning)
+    }
+
+    /// It is on its way, or may be: nothing may send the same song again.
+    pub fn is_spoken_for(self) -> bool {
+        self.is_accepted() || self == Self::Unconfirmed(Doubt::NoAnswer)
     }
 
     fn of(status: &EnqueueStatus) -> Self {

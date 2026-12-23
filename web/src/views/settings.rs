@@ -14,7 +14,7 @@ use ui::settings::{
 use ui::{
     friendly_error, use_player, use_settings, use_system_health, IconDiscover, IconLibrary,
     IconLoader, IconLogOut, IconRefreshCw, IconSettings, IconSlidersHorizontal,
-    SystemReadinessPanel, Toggle,
+    SystemReadinessPanel, SystemStatus, Toggle,
 };
 
 use crate::views::{set_web_oled_mode, OledMode};
@@ -245,6 +245,8 @@ fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
 
 #[component]
 fn ServiceStatus(is_admin: bool) -> Element {
+    let auth = crate::auth::use_auth();
+    let health = use_system_health();
     let nav = use_navigator();
     let t = ui::use_i18n();
     rsx! {
@@ -261,6 +263,11 @@ fn ServiceStatus(is_admin: bool) -> Element {
                         nav.push(target);
                     }
                 },
+            }
+            SystemStatus {
+                health: health.get(),
+                navidrome_status: auth.navidrome_status(),
+                loaded: health.is_loaded(),
             }
         }
     }

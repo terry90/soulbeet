@@ -209,9 +209,29 @@ While you control another device, on every client:
 - If the connection breaks, the player shows **Reconnecting to** with the name of the device, and the buttons for that song wait. Control ends when the device stays away for a minute, and a message says so. From then on **Play** starts the music on the device you are using, even if another one is active.
 - If a **Drop** cannot reach the device, nothing is dropped and a message says so.
 
+### When the catalog does not answer
+
+Search asks Deezer, and MusicBrainz when Deezer has nothing or is down. One card says how that ended, on the web, in the desktop app and on Android: the catalog could not be reached, it took longer than 12 seconds, the server does not know this device any more, no server is connected, it has no matches, or you already own them all. Songs from your library stay above it and play as usual. When only one kind of result is missing, one line below the others says which one.
+
+- **Try again** sends the same words to the same catalog once. An answer that came late is kept, so this can be quick.
+- **Search MusicBrainz** appears only when the last search did not reach MusicBrainz.
+- **Choose a source** opens **Direct search** with your words. It looks for files by artist, album, track or filename without the catalog, in the services you tick, once you press **Search sources**. When some services do not answer, the files of the others stay, and **Try again** asks only the missing ones.
+
 ### 1-Tap Acquire & Play and quality upgrades
 
-From Studio Search, clicking play on a track you do not yet own runs the 1-tap Acquire & Play flow:
+**Search** shows your own music under **In your library** and everything you can download under **Catalog**. The button at the end of a row says what a press does:
+
+| Button | What it does |
+|---|---|
+| Play triangle | Plays a song from your library. |
+| Cloud with a triangle | Downloads the song and plays it once it is there. |
+| Arrow | Downloads the album without playing it. |
+
+Nothing else in Search downloads. A cover, a title or an artist only opens a page with more about it. The three dots offer **Download & play**, **Download only**, which never starts music, and **Choose a source**. While a song is on its way, the same button shows how far it is, and pressing it again does not download the song twice. If you play something else in the meantime, your music keeps playing and the new song just waits in your library.
+
+Downloads need a music folder. If you have none yet, **Open Settings** stands above the songs, and Search looks again when you come back. With **Offline Only** on, Search shows only your library.
+
+The cloud runs the 1-tap Acquire & Play flow:
 
 1. Soulbeet checks your Navidrome library first. If the track is already owned, playback starts immediately with zero downloads.
 2. Otherwise Soulbeet searches enabled backends, prioritizing fast `Delivery::LossyOnly` sources when enabled and falling back to archival backends (such as Soulseek or Internet Archive).
@@ -270,7 +290,7 @@ The desktop client (`desktop/`) is a native offline-first studio player built wi
 
 ### Browsing albums and listening offline
 
-In Search, click a library album title to see its tracks without changing the queue. The play button on the cover starts playback. Select the artist to explore more releases. Going back restores your search and lets an album download continue.
+In Search, click an album to see its tracks without changing the queue. Select the artist to explore more releases. **Back** restores your search, and a download goes on while you look around.
 
 In **Offline Only** mode, album and artist playback skips missing or incomplete downloads. If a track is missing, reconnect and finish downloading it. The lyrics panel follows the current song when you seek or change position on a connected device.
 

@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -47,10 +46,12 @@ import org.soulbeet.core.FfiOnlineTrackMatch
 import org.soulbeet.core.FfiPickTarget
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiSearchResults
+import org.soulbeet.core.FfiStanding
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
 import org.soulbeet.core.FfiTransferNote
+import org.soulbeet.core.FfiTransferProblem
 import org.soulbeet.core.FfiTransferSection
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
@@ -155,6 +156,8 @@ class AcquireAndSyncLifecycleTest {
         releaseTypes = listOf("Album"),
         trackCount = 14u,
         provider = "deezer",
+        nameKey = nameKey(artist, title),
+        libraryKey = nameKey(artist, title),
     )
 
     private fun sampleSnapshot(
@@ -228,10 +231,10 @@ class AcquireAndSyncLifecycleTest {
     fun resolveAcquireEventKeyCorrelatesByRequestIdThenMbidThenInFlightArtistTitle() {
         val deezerKey = acquireTrackKey(sampleOnlineTrack(id = "deezer:track:99", mbid = ""))
         val inFlightWithoutReqId = TrackAcquireState.InFlight(
-            stageLabel = "Acquiring…",
             requestId = null,
             artist = "Daft Punk",
             title = "Instant Crush",
+            plays = null,
         )
         val inFlightWithReqId = inFlightWithoutReqId.copy(requestId = "req-777")
 
@@ -247,6 +250,16 @@ class AcquireAndSyncLifecycleTest {
             ),
         )
         assertEquals(deezerKey, byReq.key)
+        // Its file was lost, and the server went on with another source.
+        val lost = TrackAcquireState.Failed("Lost", inFlightWithReqId)
+        val later = resolveAcquireEventKey(
+            states = mapOf(deezerKey to lost),
+            event = FfiAcquireAndPlayEvent(
+                requestId = "req-777", artist = "Daft Punk", title = "Instant Crush", recordingMbid = null,
+                stage = FfiAcquireAndPlayStage.Importing,
+            ),
+        )
+        assertEquals(deezerKey, later.key)
 
         // 2. Race fallback: WS event arrives before HTTP Started attaches requestId on provider-ID row
         val byRace = resolveAcquireEventKey(
@@ -510,6 +523,7 @@ class AcquireAndSyncLifecycleTest {
             starred = false,
             createdAt = null,
             updatedAt = 1L,
+            libraryKey = onlineAlbum.libraryKey,
         )
         val activeGroup = FfiTransferGroup(
             groupId = "g1",
@@ -567,9 +581,7 @@ class AcquireAndSyncLifecycleTest {
             ownedRemoteTrackIds = mapOf(key to "local-song-99"),
             albumDownloadStates = mapOf(
                 albumDownloadKey(onlineAlbum) to AlbumDownloadState.InFlight(
-                    stageLabel = "Downloading 50%",
                     batchId = "batch-shared",
-                    progress = 50.0,
                     albumTitle = "Discovery",
                     artist = "Daft Punk",
                     albumId = onlineAlbum.id,
@@ -585,44 +597,15 @@ class AcquireAndSyncLifecycleTest {
             ),
         )
 
-        assertEquals(TrackAcquireState.InLibrary("local-song-99"), state.effectiveTrackAcquireState(match))
+        assertEquals("local-song-99", state.catalogStates.songId(match))
+        assertEquals(CatalogSlot.Ready, state.catalogStates.of(match))
         // Tracked album batch already in transferSnapshot must not double-count activeTransfersCount
         assertEquals(1, state.activeTransfersCount)
         assertEquals(1, state.activeAcquisitionsCount)
 
-        // Once album download state is cleared, local album ownership resolves to InLibrary
-        val ownedState = state.copy(albumDownloadStates = emptyMap())
-        assertEquals(
-            AlbumDownloadState.InLibrary(albumId = "local-alb-1"),
-            ownedState.effectiveAlbumDownloadState(onlineAlbum),
-        )
-    }
-
-    /** Job 1, and the song of batch 1. */
-    private fun listed(state: FfiTransferState?, isChecking: Boolean = false): FfiTransferSnapshot {
-        val items = if (state == null) emptyList() else listOf(null to "job-1", "batch-1" to "job-2").map { (batch, id) ->
-            FfiTransferItem(
-                id = id, item = "$id.flac", source = "peer", backend = "slskd", batchId = batch, batchLabel = null,
-                title = "Song", artist = "Someone", state = state, progress = 100.0, speedBps = 0.0,
-                sizeBytes = 1uL, transferredBytes = 1uL, error = null, skipReason = null, candidateCount = null,
-                canCancel = false, needsAttention = state == FfiTransferState.NEEDS_ATTENTION,
-                isActive = state == FfiTransferState.ADDING, problem = null, menu = emptyList(),
-                importSent = false, isChecking = isChecking, details = null,
-            )
-        }
-        return FfiTransferSnapshot(
-            connected = true, items = items, history = emptyList(), activeCount = 0u, needsAttentionCount = 0u,
-            groups = items.map { item ->
-                FfiTransferGroup(
-                    groupId = item.id, batchId = item.batchId, isAlbum = false, title = "Song", artist = "Someone",
-                    section = FfiTransferSection.NEEDS_ATTENTION, notes = emptyList(), ending = null, check = null,
-                    percent = 100u, items = listOf(item), activeCount = if (item.isActive) 1u else 0u,
-                    needsAttentionCount = if (item.needsAttention) 1u else 0u, completedCount = 0u,
-                    keptItem = null, importSent = false, lossyService = null, main = null, menu = emptyList(),
-                    opensDetails = false, details = noTransferDetails, removable = emptyList(),
-                )
-            },
-        )
+        // Once nothing of it is on its way, the album of the library counts.
+        assertEquals(CatalogSlot.Getting(), state.catalogStates.of(onlineAlbum))
+        assertEquals(CatalogSlot.Ready, state.copy(albumDownloadStates = emptyMap()).catalogStates.of(onlineAlbum))
     }
 
     @Test
@@ -637,32 +620,31 @@ class AcquireAndSyncLifecycleTest {
         }
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
+        vm.hasStarted()
         val track = sampleOnlineTrack()
         val album = sampleOnlineAlbum()
-        val songOnItsWay = TrackAcquireState.InFlight(stageLabel = "Importing…", jobId = "job-1", title = track.title, artist = track.artist)
-        val albumOnItsWay = AlbumDownloadState.InFlight(stageLabel = "Importing…", batchId = "batch-1", albumTitle = album.title, artist = album.artist, albumId = album.id)
+        val songOnItsWay = TrackAcquireState.InFlight(jobId = "job-1", title = track.title, artist = track.artist, plays = null)
+        val albumOnItsWay = AlbumDownloadState.InFlight(batchId = "batch-1", albumTitle = album.title, artist = album.artist, albumId = album.id)
         vm.updateUiStateForTest {
             it.copy(
                 trackAcquireStates = mapOf(acquireTrackKey(track) to songOnItsWay),
                 albumDownloadStates = mapOf(albumDownloadKey(album) to albumOnItsWay),
             )
         }
-        fun arrives(state: FfiTransferState?, isChecking: Boolean = false) {
-            val snapshot = listed(state, isChecking)
+        fun arrives(standing: FfiStanding?) {
+            val snapshot = transferList(requests = listOf("job-1", "batch-1").mapNotNull { id -> standing?.let { id to it } }.toMap())
             vm.updateUiStateForTest { it.copy(transferSnapshot = snapshot) }
             vm.reconcileAcquisitionsFromTransferSnapshot(snapshot, nowMs = 5_000L)
         }
+        fun slots() = vm.uiState.value.catalogStates.let { listOf(it.of(track), it.of(album)) }
 
-        arrives(FfiTransferState.ADDING)
-        assertEquals(songOnItsWay, vm.uiState.value.effectiveTrackAcquireState(track))
-        arrives(FfiTransferState.NEEDS_ATTENTION)
-        assertEquals(TrackAcquireState.NeedsAttention(songOnItsWay), vm.uiState.value.effectiveTrackAcquireState(track))
-        assertTrue(vm.uiState.value.effectiveAlbumDownloadState(album) is AlbumDownloadState.NeedsAttention)
-        // Also while the library is looked through once more.
-        for (isChecking in listOf(false, true)) {
-            arrives(FfiTransferState.NEEDS_ATTENTION, isChecking)
-            for (press in listOf({ vm.acquireAndPlayTrack(track) }, { vm.downloadRemoteAlbum(album) })) {
-                // The stored sign-in of a new model, none, comes in while it is idle.
+        arrives(FfiStanding.Getting(null))
+        assertEquals(listOf(CatalogSlot.Getting(), CatalogSlot.Getting()), slots())
+        for (standing in listOf(FfiStanding.NotShown, FfiStanding.NeedsMatch)) {
+            arrives(standing)
+            assertEquals("job-1", (vm.uiState.value.trackAcquireStates[acquireTrackKey(track)] as TrackAcquireState.NeedsAttention).request.jobId)
+            val waits = CatalogSlot.InTransfers(needsAttention = true)
+            for (press in listOf({ vm.getRemoteTrack(track, play = true) }, { vm.downloadRemoteAlbum(album) })) {
                 vm.signIn()
                 vm.updateUiStateForTest { it.copy(showTransfersSheet = false) }
                 press()
@@ -670,13 +652,16 @@ class AcquireAndSyncLifecycleTest {
                 assertTrue(vm.uiState.value.showTransfersSheet)
             }
             assertEquals(emptyList<String>(), asked)
-            assertTrue(vm.uiState.value.effectiveTrackAcquireState(track) is TrackAcquireState.NeedsAttention)
+            assertEquals(listOf(waits, waits), slots())
         }
+        // The library is looked through once more and has it now.
+        arrives(FfiStanding.Ready)
+        assertTrue(vm.uiState.value.trackAcquireStates[acquireTrackKey(track)] is TrackAcquireState.InFlight)
+        arrives(FfiStanding.NotShown)
 
         // They were taken off the list.
         arrives(null)
-        assertNull(vm.uiState.value.effectiveTrackAcquireState(track))
-        assertNull(vm.uiState.value.effectiveAlbumDownloadState(album))
+        assertEquals(listOf(CatalogSlot.Get, CatalogSlot.Get), slots())
         vm.signIn()
         vm.downloadRemoteAlbum(album)
         advanceUntilIdle()
@@ -709,9 +694,14 @@ class AcquireAndSyncLifecycleTest {
         vm.signIn()
         vm.updateUiStateForTest {
             it.copy(
-                remoteAlbumDetail = RemoteAlbumDetailUi(album = album, tracks = listOf(missed, other), isLoading = false),
+                catalogPages = listOf(RemoteAlbumDetailUi(album = album, tracks = listOf(missed, other), isLoading = false)),
                 // The request failed when the library did not show its song.
-                trackAcquireStates = mapOf(acquireTrackKey(missed) to TrackAcquireState.Failed("Try again")),
+                trackAcquireStates = mapOf(
+                    acquireTrackKey(missed) to TrackAcquireState.Failed(
+                        "Try again",
+                        TrackAcquireState.InFlight(artist = missed.artist, title = missed.title, plays = null),
+                    ),
+                ),
             )
         }
         advanceUntilIdle()
@@ -723,10 +713,10 @@ class AcquireAndSyncLifecycleTest {
         for (snapshot in listOf(null, connected, null)) {
             vm.updateUiStateForTest { it.copy(transferSnapshot = snapshot) }
             advanceUntilIdle()
-            assertEquals(TrackAcquireState.NeedsAttention(), vm.uiState.value.effectiveTrackAcquireState(missed))
-            assertNull(vm.uiState.value.effectiveTrackAcquireState(other))
-            assertEquals(AlbumDownloadState.NeedsAttention(), vm.uiState.value.effectiveAlbumDownloadState(album))
-            for (press in listOf({ vm.acquireAndPlayTrack(missed) }, { vm.downloadRemoteAlbum(album) })) {
+            val waits = CatalogSlot.InTransfers(needsAttention = true)
+            val states = vm.uiState.value.catalogStates
+            assertEquals(listOf(waits, CatalogSlot.Get, waits), listOf(states.of(missed), states.of(other), states.of(album)))
+            for (press in listOf({ vm.getRemoteTrack(missed, play = true) }, { vm.downloadRemoteAlbum(album) })) {
                 vm.signIn()
                 vm.updateUiStateForTest { it.copy(showTransfersSheet = false) }
                 press()
@@ -738,9 +728,11 @@ class AcquireAndSyncLifecycleTest {
 
         // A server that does not say whether the library shows it.
         listed = FfiTransferState.IMPORTED
-        vm.updateUiStateForTest { it.copy(remoteAlbumDetail = it.remoteAlbumDetail?.copy(tracks = listOf(missed))) }
+        vm.updateUiStateForTest {
+            it.copy(catalogPages = listOf(RemoteAlbumDetailUi(album = album, tracks = listOf(missed), isLoading = false)))
+        }
         advanceUntilIdle()
-        assertEquals(TrackAcquireState.Imported, vm.uiState.value.effectiveTrackAcquireState(missed))
+        assertEquals(CatalogSlot.InTransfers(needsAttention = false), vm.uiState.value.catalogStates.of(missed))
     }
 
     @Test
@@ -758,27 +750,33 @@ class AcquireAndSyncLifecycleTest {
         vm.ioDispatcher = testDispatcher
         val track = sampleOnlineTrack(mbid = mbid)
         val asked = TrackAcquireState.InFlight(
-            stageLabel = "Saving…", requestId = "req-1", batchId = "batch-1", artist = track.artist, title = track.title,
-            recordingMbid = mbid.ifEmpty { null },
+            requestId = "req-1", batchId = "batch-1", artist = track.artist, title = track.title,
+            recordingMbid = mbid.ifEmpty { null }, plays = null,
         )
         vm.updateUiStateForTest { it.copy(trackAcquireStates = mapOf(acquireTrackKey(track) to asked)) }
         val missed = FfiAcquireAndPlayStage.Failed(
             code = "index_not_found_after_scan", message = "raw words", missesInLibrary = true,
+            problem = FfiTransferProblem.NOT_ADDED,
         )
         fun says(stage: FfiAcquireAndPlayStage) =
             vm.onAcquireAndPlayEvent(FfiAcquireAndPlayEvent("req-1", track.artist, track.title, mbid.ifEmpty { null }, stage))
         // The phone knows the request as its own by now.
         says(FfiAcquireAndPlayStage.Indexing)
-        if (listFirst) vm.reconcileAcquisitionsFromTransferSnapshot(listed(FfiTransferState.NEEDS_ATTENTION), nowMs = 5_000L)
+        val list = transferList(requests = mapOf("batch-1" to FfiStanding.NotShown))
+        vm.updateUiStateForTest { it.copy(transferSnapshot = list) }
+        if (listFirst) vm.reconcileAcquisitionsFromTransferSnapshot(list, nowMs = 5_000L)
         says(missed)
-        val shown = TrackAcquireState.NeedsAttention(asked)
-        assertEquals(shown, vm.uiState.value.effectiveTrackAcquireState(track))
-        advanceUntilIdle()
+        val shown = CatalogSlot.InTransfers(needsAttention = true)
+        assertEquals(shown, vm.uiState.value.catalogStates.of(track))
+        assertNull(vm.uiState.value.notice)
+        // The connection of the transfers may never have been there.
+        vm.hasStarted()
         vm.signIn()
-        vm.acquireAndPlayTrack(track)
+        vm.updateUiStateForTest { it.copy(transferSnapshot = null) }
+        vm.getRemoteTrack(track, play = true)
         advanceUntilIdle()
         assertTrue(vm.uiState.value.showTransfersSheet)
-        assertEquals(shown, vm.uiState.value.effectiveTrackAcquireState(track))
+        assertEquals(shown, vm.uiState.value.catalogStates.of(track))
     }
 
     @Test
@@ -791,8 +789,7 @@ class AcquireAndSyncLifecycleTest {
         }
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
-        // What is stored would take the place of the account below.
-        vm.uiState.first { !it.isBooting }
+        vm.hasStarted()
         val shared = ResolvedShareUrlUi.Track(
             platform = "deezer", sourceUrl = "https://deezer.example/track/7", artist = "Fen", title = "Tin Roof",
         )
@@ -829,33 +826,15 @@ class AcquireAndSyncLifecycleTest {
     fun anAlbumThatIsOnlyImportedIsNotInTheLibrary() {
         val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>()))
         val album = sampleOnlineAlbum()
-        val asked = AlbumDownloadState.InFlight(stageLabel = "Importing…", batchId = "batch-1", albumTitle = album.title, artist = album.artist, albumId = album.id)
-        fun ends(state: FfiTransferState): AlbumDownloadState? {
-            val song = FfiTransferItem(
-                id = "job-1", item = "a.flac", source = "peer", backend = "slskd", batchId = "batch-1", batchLabel = null,
-                title = "Song", artist = "Someone", state = state, progress = 100.0, speedBps = 0.0,
-                sizeBytes = 1uL, transferredBytes = 1uL, error = null, skipReason = null, candidateCount = null,
-                canCancel = false, needsAttention = false, isActive = false, problem = null, menu = emptyList(),
-                importSent = false, isChecking = false, details = null,
-            )
-            val group = FfiTransferGroup(
-                groupId = "batch-1", batchId = "batch-1", isAlbum = true, title = album.title, artist = album.artist,
-                section = FfiTransferSection.COMPLETED, notes = emptyList(), ending = state, check = null,
-                percent = 100u, items = listOf(song), activeCount = 0u, needsAttentionCount = 0u, completedCount = 1u,
-                keptItem = null, importSent = false, lossyService = null, main = null, menu = emptyList(),
-                opensDetails = false, details = noTransferDetails, removable = emptyList(),
-            )
-            val snapshot = FfiTransferSnapshot(
-                connected = true, items = listOf(song), groups = listOf(group), history = emptyList(),
-                activeCount = 0u, needsAttentionCount = 0u,
-            )
+        val asked = AlbumDownloadState.InFlight(batchId = "batch-1", albumTitle = album.title, artist = album.artist, albumId = album.id)
+        fun ends(standing: FfiStanding): CatalogSlot {
+            val snapshot = transferList(requests = mapOf("batch-1" to standing))
             vm.updateUiStateForTest { it.copy(albumDownloadStates = mapOf(albumDownloadKey(album) to asked), transferSnapshot = snapshot) }
             vm.reconcileAcquisitionsFromTransferSnapshot(snapshot, nowMs = 5_000L)
-            return vm.uiState.value.effectiveAlbumDownloadState(album)
+            return vm.uiState.value.catalogStates.of(album)
         }
-        assertEquals(AlbumDownloadState.Imported(asked), ends(FfiTransferState.IMPORTED))
-        assertTrue(ends(FfiTransferState.IN_LIBRARY) is AlbumDownloadState.InLibrary)
-        assertTrue(ends(FfiTransferState.ALREADY_IN_LIBRARY) is AlbumDownloadState.InLibrary)
+        assertEquals(CatalogSlot.InTransfers(needsAttention = false), ends(FfiStanding.Imported))
+        assertEquals(CatalogSlot.Ready, ends(FfiStanding.Ready))
     }
 
     @Test
@@ -886,13 +865,12 @@ class AcquireAndSyncLifecycleTest {
             st.copy(
                 albumDownloadStates = mapOf(
                     albumDownloadKey(album) to AlbumDownloadState.NeedsManualChoice(
-                        batchId = "b-1",
                         searchId = "s-1",
                         candidates = listOf(candidate),
                         reason = incomplete,
-                        albumTitle = "Discovery",
-                        artist = "Daft Punk",
-                        albumId = album.id,
+                        request = AlbumDownloadState.InFlight(
+                            batchId = "b-1", albumTitle = "Discovery", artist = "Daft Punk", albumId = album.id,
+                        ),
                     ),
                 ),
             )
@@ -920,8 +898,7 @@ class AcquireAndSyncLifecycleTest {
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
-        // What is stored would take the place of the account below.
-        vm.uiState.first { !it.isBooting }
+        vm.hasStarted()
         // Every test reads the same preferences, so offline mode is not saved.
         vm.setOfflineOnlyPrefAction = {}
         vm.signIn()
@@ -935,7 +912,7 @@ class AcquireAndSyncLifecycleTest {
             assertTrue(core.picks.opened.single().isClosed)
             vm.openDownloadOptions(sampleOnlineAlbum())
             assertNull(vm.sourcePicks.shown.value)
-            assertEquals("Connect online to download", vm.uiState.value.notice?.message)
+            assertEquals("Offline Only is on. Turn it off to download.", vm.uiState.value.notice?.message)
         } finally {
             SoulbeetMediaRepository.shared.setOfflineOnly(false)
         }
@@ -992,6 +969,7 @@ class AcquireAndSyncLifecycleTest {
                     code = "timeout",
                     message = "Backend timeout",
                     missesInLibrary = false,
+                    problem = FfiTransferProblem.TOOK_TOO_LONG,
                 ),
             ),
         )
@@ -1021,268 +999,64 @@ class AcquireAndSyncLifecycleTest {
     }
 
     @Test
-    fun reconcileAcquisitionsScalesProgress0To100AndHandlesCancelledNeedsMatchAndManualKeys() = runTest(testDispatcher) {
-        val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = models.own(MainViewModel(app))
-        val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
-        vm.coreClientProvider = { core }
+    fun theTransfersSayWhatBecomesOfARequest() = runTest(testDispatcher) {
+        val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>()))
+        vm.coreClientProvider = { ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap()) }
         vm.ioDispatcher = testDispatcher
 
-        val tProgressKey = "trk:prog"
-        val tCancelKey = "trk:cancel"
-        val tNeedsMatchKey = "trk:match"
-        val aProgressKey = "alb:prog"
-        val aCancelKey = "alb:cancel"
-        val aMatchKey = "alb:match"
-
-        vm.updateUiStateForTest { st ->
-            st.copy(
-                trackAcquireStates = mapOf(
-                    tProgressKey to TrackAcquireState.InFlight(
-                        stageLabel = "Downloading…",
-                        trackedTransferKeys = setOf("manual-file-1.flac"),
-                        artist = "Daft Punk",
-                        title = "Digital Love",
-                        startedAtMs = 1_000L,
-                    ),
-                    tCancelKey to TrackAcquireState.InFlight(
-                        stageLabel = "Downloading…",
-                        jobId = "job-cancel",
-                        artist = "Daft Punk",
-                        title = "Aerodynamic",
-                        startedAtMs = 1_000L,
-                    ),
-                    tNeedsMatchKey to TrackAcquireState.InFlight(
-                        stageLabel = "Downloading…",
-                        jobId = "job-match",
-                        artist = "Daft Punk",
-                        title = "Harder Better",
-                        startedAtMs = 1_000L,
-                    ),
-                ),
-                albumDownloadStates = mapOf(
-                    aProgressKey to AlbumDownloadState.InFlight(
-                        stageLabel = "Downloading…",
-                        batchId = "batch-prog",
-                        albumTitle = "Discovery",
-                        artist = "Daft Punk",
-                        albumId = "deezer:album:123",
-                        startedAtMs = 1_000L,
-                    ),
-                    aCancelKey to AlbumDownloadState.InFlight(
-                        stageLabel = "Downloading…",
-                        batchId = "batch-cancel",
-                        albumTitle = "Homework",
-                        artist = "Daft Punk",
-                        albumId = "deezer:album:124",
-                        startedAtMs = 1_000L,
-                    ),
-                    aMatchKey to AlbumDownloadState.InFlight(
-                        stageLabel = "Downloading…",
-                        batchId = "batch-match",
-                        albumTitle = "Human After All",
-                        artist = "Daft Punk",
-                        albumId = "deezer:album:125",
-                        startedAtMs = 1_000L,
-                    ),
-                ),
+        fun song(job: String?, files: Set<String> = emptySet()) = TrackAcquireState.InFlight(
+            jobId = job, trackedTransferKeys = files, artist = "Daft Punk", title = "Aerodynamic", startedAtMs = 1_000L,
+            plays = null,
+        )
+        fun album(batch: String) = AlbumDownloadState.InFlight(
+            batchId = batch, albumTitle = "Homework", artist = "Daft Punk", albumId = batch, startedAtMs = 1_000L,
+        )
+        val ends = listOf("coming", "stopped", "match", "lost")
+        vm.updateUiStateForTest { state ->
+            state.copy(
+                trackAcquireStates = ends.associateWith(::song) + ("picked" to song(null, setOf("picked.flac"))),
+                albumDownloadStates = ends.associateWith(::album),
             )
         }
-
-        fun makeItem(
-            id: String,
-            item: String = id,
-            batchId: String? = null,
-            state: FfiTransferState,
-            progress: Double = 0.0,
-            isActive: Boolean = false,
-            needsAttention: Boolean = false,
-        ) = FfiTransferItem(
-            id = id,
-            item = item,
-            source = "peer",
-            backend = "slskd",
-            batchId = batchId,
-            batchLabel = null,
-            title = "Track",
-            artist = "Daft Punk",
-            state = state,
-            progress = progress,
-            speedBps = 0.0,
-            sizeBytes = 1000uL,
-            transferredBytes = 0uL,
-            error = null,
-            skipReason = null,
-            candidateCount = null,
-            canCancel = isActive,
-            needsAttention = needsAttention,
-            isActive = isActive,
-            problem = null,
-            menu = emptyList(),
-            importSent = false,
-            isChecking = false,
-            details = null,
+        val files = mapOf(
+            "coming" to FfiStanding.Getting(63u),
+            "picked.flac" to FfiStanding.Getting(47u),
+            "stopped" to FfiStanding.Free,
+            "match" to FfiStanding.NeedsMatch,
+            "lost" to FfiStanding.Failed(FfiTransferProblem.SOURCE_OFFLINE),
         )
-
-        val progAlbumItem = makeItem(
-            id = "alb-1",
-            batchId = "batch-prog",
-            state = FfiTransferState.DOWNLOADING,
-            progress = 63.4,
-            isActive = true,
-        )
-        val cancelAlbumItem = makeItem(
-            id = "alb-2",
-            batchId = "batch-cancel",
-            state = FfiTransferState.CANCELLED,
-            isActive = false,
-        )
-        val matchAlbumItem = makeItem(
-            id = "alb-3",
-            batchId = "batch-match",
-            state = FfiTransferState.NEEDS_MATCH,
-            isActive = false,
-            needsAttention = true,
-        )
-        val snapshot = FfiTransferSnapshot(
-            connected = true,
-            items = listOf(
-                makeItem(
-                    id = "t-1",
-                    item = "manual-file-1.flac",
-                    state = FfiTransferState.DOWNLOADING,
-                    progress = 47.2,
-                    isActive = true,
-                ),
-                makeItem(
-                    id = "job-cancel",
-                    state = FfiTransferState.CANCELLED,
-                    isActive = false,
-                ),
-                makeItem(
-                    id = "job-match",
-                    state = FfiTransferState.NEEDS_MATCH,
-                    isActive = false,
-                    needsAttention = true,
-                ),
-                progAlbumItem,
-                cancelAlbumItem,
-                matchAlbumItem,
-            ),
-            groups = listOf(
-                FfiTransferGroup(
-                    groupId = "g-prog",
-                    batchId = "batch-prog",
-                    isAlbum = false,
-                    title = "Discovery",
-                    artist = "Daft Punk",
-                    section = FfiTransferSection.IN_PROGRESS,
-                    notes = listOf(FfiTransferNote.Downloading(63u)),
-                    percent = 63u,
-                    items = listOf(progAlbumItem),
-                    activeCount = 1u,
-                    needsAttentionCount = 0u,
-                    completedCount = 0u,
-                    keptItem = null,
-                    importSent = false,
-                    lossyService = null,
-                    main = null,
-                    menu = emptyList(),
-                    opensDetails = true,
-                    details = noTransferDetails,
-                    removable = emptyList(),
-                    ending = null,
-                    check = null,
-                ),
-                FfiTransferGroup(
-                    groupId = "g-cancel",
-                    batchId = "batch-cancel",
-                    isAlbum = false,
-                    title = "Homework",
-                    artist = "Daft Punk",
-                    section = FfiTransferSection.COMPLETED,
-                    notes = emptyList(),
-                    percent = 0u,
-                    items = listOf(cancelAlbumItem),
-                    activeCount = 0u,
-                    needsAttentionCount = 0u,
-                    completedCount = 0u,
-                    keptItem = null,
-                    importSent = false,
-                    lossyService = null,
-                    main = null,
-                    menu = emptyList(),
-                    opensDetails = true,
-                    details = noTransferDetails,
-                    removable = emptyList(),
-                    ending = null,
-                    check = null,
-                ),
-                FfiTransferGroup(
-                    groupId = "g-match",
-                    batchId = "batch-match",
-                    isAlbum = false,
-                    title = "Human After All",
-                    artist = "Daft Punk",
-                    section = FfiTransferSection.NEEDS_MATCH,
-                    notes = emptyList(),
-                    percent = 100u,
-                    items = listOf(matchAlbumItem),
-                    activeCount = 0u,
-                    needsAttentionCount = 1u,
-                    completedCount = 0u,
-                    keptItem = "alb-3",
-                    importSent = false,
-                    lossyService = null,
-                    main = FfiTransferAction.CHOOSE_MATCH,
-                    menu = emptyList(),
-                    opensDetails = false,
-                    details = noTransferDetails,
-                    removable = emptyList(),
-                    ending = null,
-                    check = null,
-                ),
-            ),
-            history = listOf("job-cancel", cancelAlbumItem.item),
-            activeCount = 2u,
-            needsAttentionCount = 2u,
-        )
-
-        vm.reconcileAcquisitionsFromTransferSnapshot(snapshot, nowMs = 5_000L)
-        val after = vm.uiState.value
-
-        // 0..100 progress scaling (NEVER multiplied by 100!) + manual transfer key match
-        val trackProg = after.trackAcquireStates[tProgressKey] as? TrackAcquireState.InFlight
-        assertEquals("47%", trackProg?.stageLabel)
-
-        val albumProg = after.albumDownloadStates[aProgressKey] as? AlbumDownloadState.InFlight
-        assertEquals("Downloading 63%", albumProg?.stageLabel)
-
-        // CANCELLED removes InFlight so user can request again
-        assertNull(after.trackAcquireStates[tCancelKey])
-        assertNull(after.albumDownloadStates[aCancelKey])
-
-        // What is left to do is on the Transfers list. Another download is not the way on.
-        val waitingTrack = vm.uiState.value.trackAcquireStates[tNeedsMatchKey]
-        assertEquals("job-match", (waitingTrack as? TrackAcquireState.NeedsAttention)?.download?.jobId)
-        val waitingAlbum = vm.uiState.value.albumDownloadStates[aMatchKey]
-        assertEquals("batch-match", (waitingAlbum as? AlbumDownloadState.NeedsAttention)?.download?.batchId)
-
-        // Orphaned manual InFlight expires cleanly once absent from connected snapshot for > 20s
+        val picked = transferItem("picked.flac")
         vm.reconcileAcquisitionsFromTransferSnapshot(
-            FfiTransferSnapshot(
-                connected = true,
-                items = emptyList(),
-                groups = emptyList(),
-                history = emptyList(),
-                activeCount = 0u,
-                needsAttentionCount = 0u,
-            ),
-            nowMs = 25_000L,
+            transferList(requests = files).copy(items = listOf(picked)),
+            nowMs = 5_000L,
         )
-        assertNull(vm.uiState.value.trackAcquireStates[tProgressKey])
-        assertNull(vm.uiState.value.albumDownloadStates[aProgressKey])
+        val after = vm.uiState.value
+        assertTrue((after.trackAcquireStates["coming"] as TrackAcquireState.InFlight).hasFiles)
+        assertTrue("a file that was picked by hand", (after.trackAcquireStates["picked"] as TrackAcquireState.InFlight).hasFiles)
+        assertTrue((after.albumDownloadStates["coming"] as AlbumDownloadState.InFlight).hasFiles)
+        // It can be asked for again.
+        assertNull(after.trackAcquireStates["stopped"])
+        assertNull(after.albumDownloadStates["stopped"])
+        val why = "The source went offline"
+        assertEquals(why, (after.trackAcquireStates["lost"] as TrackAcquireState.Failed).message)
+        assertEquals(why, (after.albumDownloadStates["lost"] as AlbumDownloadState.Failed).message)
+        // What is left to do is on the Transfers list. Another download is not the way on.
+        assertEquals("match", (after.trackAcquireStates["match"] as TrackAcquireState.NeedsAttention).request.jobId)
+        assertTrue((after.albumDownloadStates["match"] as AlbumDownloadState.InFlight).isSettled)
+
+        // What the list no longer has is given up after a while.
+        vm.reconcileAcquisitionsFromTransferSnapshot(transferList(), nowMs = 25_000L)
+        assertNull(vm.uiState.value.trackAcquireStates["picked"])
+        assertTrue((vm.uiState.value.albumDownloadStates["coming"] as AlbumDownloadState.InFlight).isSettled)
     }
+
+    private fun transferItem(item: String) = FfiTransferItem(
+        id = item, item = item, source = "peer", backend = "slskd", batchId = null, batchLabel = null, title = "Track",
+        artist = "Daft Punk", state = FfiTransferState.DOWNLOADING, progress = 47.0, speedBps = 0.0, sizeBytes = 1000uL,
+        transferredBytes = 0uL, error = null, skipReason = null, candidateCount = null, canCancel = true,
+        needsAttention = false, isActive = true, problem = null, menu = emptyList(), importSent = false,
+        isChecking = false, details = null,
+    )
 
     @Test
     fun autoDownloadEventsBufferAndReplayOnceBatchIdArrives() = runTest(testDispatcher) {
@@ -1332,7 +1106,6 @@ class AcquireAndSyncLifecycleTest {
             st.copy(
                 albumDownloadStates = mapOf(
                     key to AlbumDownloadState.InFlight(
-                        stageLabel = "Searching…",
                         batchId = "batch-race",
                         albumTitle = album.title,
                         artist = album.artist,
@@ -1367,13 +1140,12 @@ class AcquireAndSyncLifecycleTest {
         assertFalse(afterDrop.ownedRemoteTrackIds.containsKey(remoteKey))
         assertFalse(afterDrop.trackAcquireStates.containsKey(remoteKey))
 
-        // refreshLibrarySnapshot also prunes stale InLibrary tracks & albums missing from SQLite
+        // refreshLibrarySnapshot also prunes stale InLibrary tracks missing from SQLite
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = models.own(MainViewModel(app))
         val emptyCore = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { emptyCore }
         vm.ioDispatcher = testDispatcher
-        val albumKey = albumDownloadKey(sampleOnlineAlbum())
         vm.updateUiStateForTest { st ->
             st.copy(
                 config = PersistedAppConfig(
@@ -1387,22 +1159,11 @@ class AcquireAndSyncLifecycleTest {
                 ),
                 ownedRemoteTrackIds = mapOf(remoteKey to "deleted-song-id"),
                 trackAcquireStates = mapOf(remoteKey to TrackAcquireState.InLibrary("deleted-song-id")),
-                albumDownloadStates = mapOf(albumKey to AlbumDownloadState.InLibrary(albumId = "deleted-alb-id")),
             )
         }
         vm.refreshLibrarySnapshot(refreshTracks = false)
         advanceUntilIdle()
         assertFalse(vm.uiState.value.ownedRemoteTrackIds.containsKey(remoteKey))
         assertFalse(vm.uiState.value.trackAcquireStates.containsKey(remoteKey))
-        assertFalse(vm.uiState.value.albumDownloadStates.containsKey(albumKey))
-    }
-
-    @Test
-    fun friendlyCopyStripsTechnicalJargon() {
-        assertEquals("Couldn't reach the server right now. Try again.", friendlyAcquireFailureMessage("Search start HTTP 502"))
-        assertEquals("Couldn't start this download right now. Try again.", friendlyAcquireFailureMessage("Queue download HTTP 500"))
-        assertEquals("Couldn't start this download right now. Try again.", friendlyAcquireFailureMessage("slskd connection dropped"))
-        assertEquals("Timed out waiting for a source. Try again.", friendlyAcquireFailureMessage("SocketTimeoutException"))
-        assertFalse(friendlyAcquireFailureMessage("ytdlp failed").contains("ytdlp", ignoreCase = true))
     }
 }

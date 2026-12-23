@@ -33,6 +33,7 @@ import org.soulbeet.core.FfiCacheStats
 import org.soulbeet.core.FfiClientBootstrap
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDirectService
 import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
@@ -1029,8 +1030,8 @@ class ShareViewModelTest {
         override suspend fun getAlbum(albumId: String): FfiAlbum? = null
         override suspend fun getArtist(artistId: String): FfiArtist? = null
         override suspend fun getOrFetchCoverArt(coverArtId: String, size: UInt?): String = ""
-        override suspend fun getRemoteAlbum(albumId: String): FfiRemoteAlbumDetail = throw UnsupportedOperationException()
-        override suspend fun getRemoteArtist(artistId: String, name: String?): FfiRemoteArtistDetail? = null
+        override suspend fun getRemoteAlbum(albumId: String, title: String): FfiRemoteAlbumDetail = throw UnsupportedOperationException()
+        override suspend fun getRemoteArtist(artistId: String, name: String?): FfiRemoteArtistDetail = throw UnsupportedOperationException()
         override suspend fun getTrack(trackId: String): FfiTrack? = null
         override suspend fun getTracksByIds(ids: List<String>): List<FfiTrack> = emptyList()
         override suspend fun libraryStats(): FfiLibraryStats = throw UnsupportedOperationException()
@@ -1061,6 +1062,7 @@ class ShareViewModelTest {
             found: FfiPickFound?,
             listener: SourcePickListener,
         ): SourcePickHandle = throw UnsupportedOperationException()
+        override suspend fun directSearchServices(): List<FfiDirectService> = emptyList()
 
         override suspend fun outboxSummary(): FfiOutboxSummary = FfiOutboxSummary(0uL, 0uL, null, null)
         override suspend fun pendingOutbox(): List<FfiOutboxRow> = emptyList()

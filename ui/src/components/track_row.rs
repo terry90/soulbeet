@@ -1,26 +1,21 @@
 use dioxus::prelude::*;
 use shared::download::AcquireAndPlayStage;
-use shared::transfers::{SongStatus, TransferProblem};
+use shared::transfers::SongStatus;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use super::album_row::{use_row_presses, AlbumHeart, AlbumRow, ALBUM_ROW_BUTTON};
-use crate::components::search::{InLibraryMark, ShowTransfersButton, SignPill};
 use crate::{
-    use_close_menu, AlbumFacts, DecisionSize, DecisionSong, DiscoveryDecision, IconAlertCircle,
-    IconChevronDown, IconChevronUp, IconClock, IconDisc3, IconHeart, IconInfo, IconListMusic,
-    IconListPlus, IconLoader, IconMusic, IconPlay, IconPlus, IconRefreshCw, IconShare2,
-    IconSlidersHorizontal, IconStar, IconTrash2, IconUser, IconWifiOff, MenuTone, PlayerTrack,
-    SongDecision, StarStrip, StarStripSize, StudioMenuButton, StudioMenuDivider, StudioMenuItem,
-    WaitingSongs,
+    use_close_menu, AlbumFacts, DecisionSize, DecisionSong, DiscoveryDecision, IconChevronDown,
+    IconChevronUp, IconClock, IconDisc3, IconHeart, IconInfo, IconListMusic, IconListPlus,
+    IconMusic, IconPlay, IconShare2, IconStar, IconTrash2, IconUser, IconWifiOff, MenuTone,
+    PlayerTrack, SongDecision, StarStrip, StarStripSize, StudioMenuButton, StudioMenuDivider,
+    StudioMenuItem, WaitingSongs,
 };
 
 use super::song_rows::SONG_ROW;
 
-/// What a song says that is not in the library, beside its tone.
-const CATALOG_PILL: &str = "sm:h-[32px] gap-1.5 sm:px-3 tabular-nums-mono text-[11px] font-semibold tracking-wider";
-
 /// The heart and the dots. On a phone their icons stand 8 px from the right end of the target.
-const ROW_BUTTON: &str = "w-[44px] h-[44px] pl-[20px] pr-[8px] md:w-[32px] md:h-[32px] md:px-0 rounded-[8px]";
+pub(crate) const ROW_BUTTON: &str = "w-[44px] h-[44px] pl-[20px] pr-[8px] md:w-[32px] md:h-[32px] md:px-0 rounded-[8px]";
 
 /// Mount one more page as scrolling reaches the end. Playback always uses the full list.
 #[component]
@@ -109,7 +104,7 @@ impl AcquireStageBadge {
                 message: Some(t.track_row_ambiguous_match().to_string()),
             }),
             AcquireAndPlayStage::Failed { failure } => Some(Self::Failed {
-                message: Some(crate::problem_text(t, TransferProblem::of(failure)).to_string()),
+                message: Some(crate::download_failure(failure, t).to_string()),
             }),
             AcquireAndPlayStage::Ready { .. } => None,
         }
@@ -155,7 +150,7 @@ impl AcquireStageBadge {
     }
 }
 
-/// The 4 unified track states in Soulbeet's Refined Midnight Studio UI.
+/// The track states in Soulbeet's Refined Midnight Studio UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrackRowState {
     /// Permanent library track owned by the user.
@@ -169,10 +164,6 @@ pub enum TrackRowState {
         days_remaining: Option<u32>,
         reason_label: Option<String>,
         rating: u8,
-    },
-    /// Global catalog track not yet in the library; tappable for `Acquire & Play`.
-    UnownedCatalog {
-        acquiring_stage: Option<AcquireStageBadge>,
     },
     /// Uncached library track while global `Offline Only` mode is active.
     OfflineUnavailable,
@@ -206,27 +197,6 @@ impl Default for TrackRowState {
             starred: false,
             rating: 0,
         }
-    }
-}
-
-/// Computes whether the row's primary click surface is interactive for `state` and callbacks.
-pub fn is_primary_action_enabled(
-    state: &TrackRowState,
-    has_play: bool,
-    has_acquire: bool,
-    has_pick_source: bool,
-) -> bool {
-    match state {
-        TrackRowState::OfflineUnavailable => false,
-        TrackRowState::UnownedCatalog { acquiring_stage } => match acquiring_stage {
-            Some(stage) if stage.is_in_flight() => false,
-            Some(AcquireStageBadge::NeedsManualChoice { .. }) => has_pick_source,
-            None | Some(AcquireStageBadge::Failed { .. } | AcquireStageBadge::InLibrary) => {
-                has_acquire
-            }
-            Some(_) => false,
-        },
-        TrackRowState::Owned { .. } | TrackRowState::PendingDiscovery { .. } => has_play,
     }
 }
 
@@ -335,9 +305,7 @@ pub fn PlayingBars(
     }
 }
 
-/// Unified Refined Midnight Studio track row supporting Owned, Pending Discovery,
-/// Unowned Catalog (with `seam-light` acquisition sweep & manual source choice),
-/// and Offline Unavailable states.
+/// A song of the library: owned, waiting for a decision, or not on this device while offline.
 #[component]
 pub fn TrackRow(
     title: String,
@@ -357,11 +325,6 @@ pub fn TrackRow(
     #[props(default)] on_drop: Option<EventHandler<()>>,
     #[props(default)] on_star: Option<EventHandler<bool>>,
     #[props(default)] on_rate: Option<EventHandler<u8>>,
-    #[props(default)] on_acquire: Option<EventHandler<()>>,
-    #[props(default)] on_pick_source: Option<EventHandler<()>>,
-    /// Shows the Transfers list, for a song that only it can help.
-    #[props(default)]
-    on_show_transfers: Option<EventHandler<()>>,
     #[props(default)] on_share: Option<EventHandler<()>>,
     #[props(default)] on_inspect: Option<EventHandler<()>>,
     #[props(default)] on_artist_click: Option<EventHandler<String>>,
@@ -381,6 +344,10 @@ pub fn TrackRow(
     /// The song of the player, also while it is paused. Shown on the page of an album.
     #[props(default)]
     is_current: bool,
+    /// A play triangle where the rows of the catalog have their cloud. On a phone it takes the place
+    /// of the heart, which is in the menu then.
+    #[props(default)]
+    play_slot: bool,
     #[props(default)] class: String,
 ) -> Element {
     let t = use_i18n();
@@ -399,30 +366,9 @@ pub fn TrackRow(
     });
 
     let is_offline_unavailable = matches!(state, TrackRowState::OfflineUnavailable);
-    let is_acquiring = matches!(
-        state,
-        TrackRowState::UnownedCatalog {
-            acquiring_stage: Some(ref stage)
-        } if stage.is_in_flight()
-    );
-    let is_unowned_idle = matches!(
-        state,
-        TrackRowState::UnownedCatalog {
-            acquiring_stage: None
-        }
-    );
-
-    let opens_transfers = matches!(
-        &state,
-        TrackRowState::UnownedCatalog { acquiring_stage: Some(stage) } if stage.opens_transfers()
-    );
     let can_primary_click = !held
-        && (is_primary_action_enabled(
-            &state,
-            on_play.is_some(),
-            on_acquire.is_some(),
-            on_pick_source.is_some(),
-        ) || (opens_transfers && on_show_transfers.is_some()));
+        && on_play.is_some()
+        && !is_offline_unavailable;
 
     // Put `border-transparent` exclusively in non-playing branches so Tailwind cascade never
     // overrides `border-beet-leaf-solid/25` on the playing row.
@@ -430,8 +376,6 @@ pub fn TrackRow(
         "opacity-[0.42] bg-transparent border-transparent cursor-not-allowed"
     } else if is_playing {
         "bg-beet-surface-low border-beet-leaf-solid/25 hover:bg-beet-surface-high/60"
-    } else if is_unowned_idle {
-        "opacity-[0.78] border-transparent hover:opacity-100 hover:bg-beet-surface-low"
     } else {
         "border-transparent hover:bg-beet-surface-low"
     };
@@ -477,52 +421,13 @@ pub fn TrackRow(
 
     let play_aria_label = match &state {
         TrackRowState::OfflineUnavailable => t.track_row_play_not_cached_aria(&title, &artist),
-        TrackRowState::UnownedCatalog {
-            acquiring_stage: Some(AcquireStageBadge::NeedsManualChoice { .. }),
-        } => t.track_row_pick_source_aria(&title, &artist),
-        TrackRowState::UnownedCatalog {
-            acquiring_stage: Some(stage),
-        } if stage.opens_transfers() => {
-            format!("{title}, {artist}: {}", stage.badge_label_localized(t))
-        }
-        TrackRowState::UnownedCatalog { .. } => {
-            t.track_row_acquire_play_artist_aria(&title, &artist)
-        }
         _ if is_playing => t.track_row_now_playing_aria(&title, &artist),
         _ => t.track_row_play_by_artist_aria(&title, &artist),
     };
 
-    let state_for_art = state.clone();
-    let state_for_title = state.clone();
-    let trigger_primary = move |st: &TrackRowState| {
-        if !can_primary_click {
-            return;
-        }
-        match st {
-            TrackRowState::UnownedCatalog { acquiring_stage } => match acquiring_stage {
-                Some(AcquireStageBadge::NeedsManualChoice { .. }) => {
-                    if let Some(handler) = &on_pick_source {
-                        handler.call(());
-                    }
-                }
-                Some(stage) if stage.opens_transfers() => {
-                    if let Some(handler) = &on_show_transfers {
-                        handler.call(());
-                    }
-                }
-                None | Some(AcquireStageBadge::Failed { .. } | AcquireStageBadge::InLibrary) => {
-                    if let Some(handler) = &on_acquire {
-                        handler.call(());
-                    }
-                }
-                Some(_) => {}
-            },
-            TrackRowState::Owned { .. } | TrackRowState::PendingDiscovery { .. } => {
-                if let Some(handler) = &on_play {
-                    handler.call(());
-                }
-            }
-            TrackRowState::OfflineUnavailable => {}
+    let trigger_primary = move || {
+        if let Some(handler) = on_play.filter(|_| can_primary_click) {
+            handler.call(());
         }
     };
 
@@ -573,6 +478,18 @@ pub fn TrackRow(
                             icon: rsx! { IconListMusic { size: 16 } },
                             label: t.player_add_to_queue(),
                             on_pick: move |()| add_q_cb.call(()),
+                        }
+                    }
+                    if let (true, Some(star_cb), TrackRowState::Owned { starred, .. }) = (play_slot, on_star, &state) {
+                        {
+                            let starred = *starred;
+                            rsx! {
+                                StudioMenuItem {
+                                    icon: rsx! { IconHeart { size: 16, filled: starred } },
+                                    label: if starred { t.player_unfavorite_track() } else { t.player_favorite_track() },
+                                    on_pick: move |()| star_cb.call(!starred),
+                                }
+                            }
                         }
                     }
                     if let Some(add_pl_cb) = on_add_to_playlist {
@@ -681,7 +598,7 @@ pub fn TrackRow(
                 is_waiting: matches!(state, TrackRowState::PendingDiscovery { .. }),
                 presses,
                 can_play: can_primary_click,
-                on_play: move |()| trigger_primary(&state_for_title),
+                on_play: move |()| trigger_primary(),
                 on_artist_click,
                 choice: match decision {
                     Some((song, on_decide)) => rsx! {
@@ -724,7 +641,7 @@ pub fn TrackRow(
                     "border-beet-border-subtle"
                 },
                 class: if held { "opacity-70" },
-                onclick: move |_| trigger_primary(&state_for_art),
+                onclick: move |_| trigger_primary(),
                 if let Some(url) = show_art {
                     img {
                         src: "{url}",
@@ -772,7 +689,7 @@ pub fn TrackRow(
                         } else {
                             "text-[15px] font-semibold leading-[20px] truncate text-left cursor-default {title_class}"
                         },
-                        onclick: move |_| trigger_primary(&state_for_title),
+                        onclick: move |_| trigger_primary(),
                         "{title}"
                     }
                     // Owned offline-cached status dot
@@ -861,7 +778,9 @@ pub fn TrackRow(
             }
 
             // Right-side state actions & telemetry (calm Spotify-grade density)
-            div { class: "flex items-center md:gap-[8px] shrink-0",
+            div {
+                class: "flex items-center md:gap-[8px] shrink-0",
+                class: if play_slot { "-ml-[4px] sm:ml-0" },
                 // Optional codec/bitrate telemetry badge
                 if let Some(badge) = codec_badge.as_deref().filter(|b| !b.trim().is_empty()) {
                     span { class: "hidden md:inline-flex items-center px-2 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold tracking-wider",
@@ -901,6 +820,7 @@ pub fn TrackRow(
                                         t.track_row_favorite_track_aria(&title)
                                     },
                                     title: if is_starred { t.player_unfavorite_track() } else { t.player_favorite_track() },
+                                    class: if play_slot { "max-sm:hidden" },
                                     class: if is_starred {
                                         "{ROW_BUTTON} inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface transition-colors duration-150 cursor-pointer"
                                     } else {
@@ -916,75 +836,6 @@ pub fn TrackRow(
                         }
                     }
                     TrackRowState::PendingDiscovery { .. } => rsx! {},
-                    TrackRowState::UnownedCatalog { acquiring_stage } => {
-                        match acquiring_stage {
-                            Some(stage) if stage.is_in_flight() => {
-                                rsx! {
-                                    SignPill {
-                                        sign: rsx! { IconLoader { size: 13 } },
-                                        words: stage.badge_label_localized(t),
-                                        class: "{CATALOG_PILL} bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text",
-                                    }
-                                }
-                            }
-                            Some(AcquireStageBadge::NeedsManualChoice { message }) => rsx! {
-                                SignPill {
-                                    sign: rsx! { IconSlidersHorizontal { size: 13 } },
-                                    words: t.track_row_pick_source_upper(),
-                                    name: t.track_row_pick_source_track_aria(&title),
-                                    tip: (message.clone()).unwrap_or_else(|| t.track_row_pick_source_manual().to_string()),
-                                    class: "{CATALOG_PILL} bg-beet-gold-surface border border-beet-gold/40 text-beet-gold hover:brightness-110 transition-[filter] duration-150",
-                                    onclick: on_pick_source,
-                                }
-                            },
-                            Some(AcquireStageBadge::Failed { message }) => {
-                                let (sign, words, name) = match on_acquire {
-                                    Some(_) => (
-                                        rsx! { IconRefreshCw { size: 13 } },
-                                        t.track_row_retry_upper(),
-                                        t.track_row_retry_acquiring_aria(&title),
-                                    ),
-                                    None => (
-                                        rsx! { IconAlertCircle { size: 13 } },
-                                        t.track_row_failed_upper(),
-                                        t.downloads_state_failed().to_string(),
-                                    ),
-                                };
-                                rsx! {
-                                    SignPill {
-                                        sign,
-                                        words,
-                                        name,
-                                        tip: (message.clone()).unwrap_or_else(|| t.track_row_acquire_failed_retry().to_string()),
-                                        class: "{CATALOG_PILL} bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary transition-colors duration-150",
-                                        onclick: on_acquire,
-                                    }
-                                }
-                            }
-                            Some(stage) if stage.opens_transfers() => rsx! {
-                                ShowTransfersButton {
-                                    imported: *stage == AcquireStageBadge::Imported,
-                                    on_show: on_show_transfers,
-                                    class: "sm:h-[32px]",
-                                }
-                            },
-                            Some(AcquireStageBadge::InLibrary) => rsx! {
-                                InLibraryMark { class: "sm:h-[32px]" }
-                            },
-                            _ => rsx! {
-                                if let Some(acquire) = on_acquire {
-                                    SignPill {
-                                        sign: rsx! { IconPlus { size: 14 } },
-                                        words: t.track_row_acquire_and_play(),
-                                        name: t.track_row_acquire_play_track_aria(&title),
-                                        tip: t.track_row_acquire_and_play_lower().to_string(),
-                                        class: "sm:h-[32px] gap-1.5 sm:px-3 bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-accent-surface hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium transition-colors duration-150",
-                                        onclick: acquire,
-                                    }
-                                }
-                            },
-                        }
-                    }
                     TrackRowState::OfflineUnavailable => {
                         rsx! {
                             span { class: "inline-flex items-center gap-1 text-[11px] tabular-nums-mono text-beet-text-disabled",
@@ -1002,16 +853,22 @@ pub fn TrackRow(
                     }
                 }
 
-                {menu}
-            }
-
-            // Signature Soulbeet seam-light sweep while acquiring / importing / indexing
-            if is_acquiring {
-                div {
-                    class: "beet-seam-light absolute inset-x-2 bottom-0 rounded-full pointer-events-none",
-                    aria_hidden: "true",
+                div { class: "flex items-center shrink-0",
+                    if play_slot && on_play.is_some() {
+                        button {
+                            r#type: "button",
+                            aria_label: "{play_aria_label}",
+                            title: "{play_aria_label}",
+                            disabled: !can_primary_click,
+                            class: "w-[44px] h-[44px] md:ml-[4px] rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer disabled:opacity-40 disabled:cursor-default",
+                            onclick: move |_| trigger_primary(),
+                            IconPlay { size: 22, filled: true }
+                        }
+                    }
+                    {menu}
                 }
             }
+
         }
     }
 }
@@ -1130,63 +987,14 @@ mod tests {
     }
 
     #[test]
-    fn computes_primary_action_enabled_strictly_per_state() {
-        // UnownedCatalog never falls back to on_play
-        assert!(!is_primary_action_enabled(
-            &TrackRowState::UnownedCatalog {
-                acquiring_stage: None
-            },
-            true,
-            false,
-            false
-        ));
-        // Acquiring disables primary click even if callbacks exist
-        assert!(!is_primary_action_enabled(
-            &TrackRowState::UnownedCatalog {
-                acquiring_stage: Some(AcquireStageBadge::Importing)
-            },
-            true,
-            true,
-            true
-        ));
-        // NeedsManualChoice enables primary click only with on_pick_source
-        assert!(!is_primary_action_enabled(
-            &TrackRowState::UnownedCatalog {
-                acquiring_stage: Some(AcquireStageBadge::NeedsManualChoice { message: None })
-            },
-            true,
-            true,
-            false
-        ));
-        assert!(is_primary_action_enabled(
-            &TrackRowState::UnownedCatalog {
-                acquiring_stage: Some(AcquireStageBadge::NeedsManualChoice { message: None })
-            },
-            false,
-            false,
-            true
-        ));
-        // OfflineUnavailable is always disabled
-        assert!(!is_primary_action_enabled(
-            &TrackRowState::OfflineUnavailable,
-            true,
-            true,
-            true
-        ));
-    }
-
-    #[test]
-    fn renders_valid_listitem_markup_and_non_interactive_status_fallbacks() {
+    fn a_song_that_is_not_on_the_device_plays_nothing_while_offline() {
         let mut dom = VirtualDom::new(|| {
             rsx! {
                 TrackRow {
-                    title: "Rare Track".to_string(),
-                    artist: "Artist".to_string(),
-                    state: TrackRowState::UnownedCatalog {
-                        acquiring_stage: Some(AcquireStageBadge::Failed {
-                            message: Some("Timed out".to_string()),
-                        }),
-                    },
+                    title: "Rare Track",
+                    artist: "Artist",
+                    state: TrackRowState::OfflineUnavailable,
+                    on_play: |_| {},
                 }
             }
         });
@@ -1194,28 +1002,11 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("role=\"listitem\""), "{html}");
         assert!(!html.contains("title=\"\""), "{html}");
-        assert!(html.contains(">FAILED</span>"), "{html}");
-        // Verify no <div> nested inside the primary <button>
+        assert_eq!(html.matches("disabled=true").count(), 2, "cover and title: {html}");
+        // No <div> inside a <button>.
         let btn_start = html.find("<button").unwrap();
         let btn_end = html[btn_start..].find("</button>").unwrap() + btn_start;
         assert!(!html[btn_start..btn_end].contains("<div"), "{html}");
-
-        let mut dom_pick = VirtualDom::new(|| {
-            rsx! {
-                TrackRow {
-                    title: "Ambiguous Track".to_string(),
-                    artist: "Artist".to_string(),
-                    state: TrackRowState::UnownedCatalog {
-                        acquiring_stage: Some(AcquireStageBadge::NeedsManualChoice {
-                            message: None,
-                        }),
-                    },
-                }
-            }
-        });
-        dom_pick.rebuild_in_place();
-        let html_pick = dioxus_ssr::render(&dom_pick);
-        assert!(html_pick.contains("PICK SOURCE</span>"), "{html_pick}");
     }
 
     #[test]

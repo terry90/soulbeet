@@ -1442,8 +1442,202 @@
     "context": "Below the sources, when a setting hides some",
     "android": "app"
   },
+  "search.catalog_failed": {
+    "context": "Title of the card that stands where the catalog matches would be",
+    "android": "app"
+  },
+  "search.catalog_too_long": {
+    "context": "Title of the same card: no answer in time",
+    "android": "app"
+  },
+  "search.catalog_retry_or_other": {
+    "context": "Under both titles, with what was typed",
+    "android": "app"
+  },
+  "search.catalog_retry": {
+    "context": "The same on the page of one album or artist, with its name",
+    "android": "app"
+  },
+  "search.catalog_none": {
+    "context": "Title: the catalog answered and has nothing",
+    "android": "app"
+  },
+  "search.catalog_none_detail": {
+    "context": "Under it, with what was typed",
+    "android": "app"
+  },
+  "search.catalog_none_tracks": {
+    "context": "Title under the tab Tracks when another tab has matches",
+    "android": "app"
+  },
+  "search.catalog_none_albums": {
+    "context": "Title under the tab Albums when another tab has matches",
+    "android": "app"
+  },
+  "search.catalog_none_artists": {
+    "context": "Title under the tab Artists when another tab has matches",
+    "android": "app"
+  },
+  "search.catalog_other_tab": {
+    "context": "Under the three titles",
+    "android": "app"
+  },
+  "search.catalog_show_all": {
+    "context": "Link that opens the tab All",
+    "android": "app"
+  },
+  "search.sources_btn": {
+    "slot": "button",
+    "context": "Starts the search on the page Direct search. Only an icon on a narrow phone",
+    "android": "app"
+  },
+  "search.placeholder_direct": {
+    "slot": "placeholder",
+    "context": "In the empty field of Direct search",
+    "android": "app"
+  },
+  "search.direct_input_aria": {
+    "context": "Spoken name of the field of Direct search",
+    "android": "app"
+  },
+  "search.clear_search": {
+    "context": "Spoken name of the cross in the field",
+    "android": "app"
+  },
+  "search.direct_scope_aria": {
+    "context": "Spoken name of the choice between folders and files",
+    "android": "app"
+  },
+  "search.scope_folders": {
+    "slot": "button",
+    "context": "Left half of that choice",
+    "android": "app"
+  },
+  "search.scope_files": {
+    "slot": "button",
+    "context": "Right half of that choice",
+    "android": "app"
+  },
+  "search.direct_sources_aria": {
+    "context": "Spoken name of the row of services that can be ticked",
+    "android": "app"
+  },
+  "search.dc_rate_note": {
+    "slot": "status",
+    "context": "Below the services when Direct Connect is among them",
+    "android": "app"
+  },
+  "search.direct_empty_title": {
+    "context": "Title on Direct search before anything was searched for",
+    "android": "app"
+  },
+  "search.direct_empty_body": {
+    "context": "Under it",
+    "android": "app"
+  },
+  "search.select_one_source": {
+    "slot": "status",
+    "context": "After Search sources with no service ticked",
+    "android": "app"
+  },
+  "search.desktop_return_default": {
+    "slot": "button",
+    "context": "Link on the card after only MusicBrainz was asked: asks the usual catalog again",
+    "android": "app"
+  },
+  "search.catalog_owned": {
+    "context": "Title: everything the catalog has is in the library",
+    "android": "app"
+  },
+  "search.catalog_owned_detail": {
+    "context": "Under it, with what was typed",
+    "android": "app"
+  },
+  "search.catalog_connect": {
+    "context": "Under the title No server connected",
+    "android": "app"
+  },
+  "search.catalog_not_there": {
+    "context": "Title on the page of an album or artist the catalog no longer has",
+    "android": "app"
+  },
+  "search.catalog_not_there_detail": {
+    "context": "Under it, with the name of the album or artist",
+    "android": "app"
+  },
+  "search.gap_tracks": {
+    "context": "Line below the catalog matches under the tab All when songs could not be asked for",
+    "android": "app"
+  },
+  "search.gap_albums": {
+    "context": "The same line for other kinds",
+    "android": "app"
+  },
+  "search.gap_artists": {
+    "context": "The same line for other kinds",
+    "android": "app"
+  },
+  "search.gap_tracks_albums": {
+    "context": "The same line for other kinds",
+    "android": "app"
+  },
+  "search.gap_tracks_artists": {
+    "context": "The same line for other kinds",
+    "android": "app"
+  },
+  "search.gap_albums_artists": {
+    "context": "The same line for other kinds",
+    "android": "app"
+  },
+  "search.choose_a_source": {
+    "context": "Link: opens Direct search with what was typed",
+    "android": "app"
+  },
+  "search.direct_failed": {
+    "context": "Title of the card in Download options and Direct search: no service answered",
+    "android": "app"
+  },
+  "search.direct_too_long": {
+    "context": "Title of the same card: no service answered in time",
+    "android": "app"
+  },
+  "search.direct_retry": {
+    "context": "Under both titles",
+    "android": "app"
+  },
+  "search.no_source_on": {
+    "context": "Title of the same card: every download service is switched off",
+    "android": "app"
+  },
+  "search.no_source_on_detail": {
+    "context": "Under it",
+    "android": "app"
+  },
+  "search.no_source_on_admin": {
+    "context": "The same for a listener who is an admin. The settings are one press away",
+    "android": "app"
+  },
+  "search.no_source_fits": {
+    "context": "Title when sources are switched on, but none of them can be asked. A sentence below says why.",
+    "android": "app"
+  },
+  "search.catalog_matches": {
+    "context": "Said by a screen reader when the catalog answered. {count} is the number of rows found.",
+    "android": "app"
+  },
   "search.no_direct_source": {
     "context": "No service that is on can search for a text",
+    "android": "app"
+  },
+  "search.held_offline": {
+    "context": "Why the buttons that need the server wait",
+    "android": "app"
+  },
+  "search.held_no_connection": {
+    "context": "Why the buttons that need the server wait",
+    "android": "app"
+  },
+  "search.held_connecting": {
     "android": "app"
   },
   "search.searching_sources": {
@@ -1454,8 +1648,12 @@
     "context": "Ticks every song of a source",
     "android": "app"
   },
-  "search.sources_unavailable": {
-    "context": "Behind the number of sources: the services that did not answer. {count} is how many are named",
+  "search.service_unavailable": {
+    "context": "Behind the number of sources: the only service that did not answer",
+    "android": "app"
+  },
+  "search.services_unavailable": {
+    "context": "Behind the number of sources: how many services did not answer",
     "android": "app"
   },
   "search.source_no_answer": {
@@ -1548,10 +1746,10 @@
   "search.reason_on_its_way_n": {
     "android": "app"
   },
-  "search.reason_not_in_transfers": {
+  "search.reason_never_arrived": {
     "android": "app"
   },
-  "search.reason_not_in_transfers_n": {
+  "search.reason_never_arrived_n": {
     "android": "app"
   },
   "search.reason_other": {
@@ -1581,16 +1779,6 @@
   "search.editions_btn": {
     "android": "app"
   },
-  "search.deeper_mb_active": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
-  "search.deeper_mb_btn": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
   "search.loading_editions": {
     "android": "app"
   },
@@ -1598,11 +1786,6 @@
     "android": "app"
   },
   "search.no_editions_body": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
-  "search.desktop_niche_btn": {
     "protected_terms": [
       "MusicBrainz"
     ]
@@ -2226,6 +2409,215 @@
     "slot": "button",
     "max_chars": 10,
     "context": "Beside an arrow in the button that turns the order",
+    "android": "app"
+  },
+  "search.bar_aria": {
+    "slot": "input_placeholder",
+    "max_chars": 24,
+    "context": "In the empty search field, and its spoken name",
+    "android": "app"
+  },
+  "search.placeholder_offline": {
+    "slot": "input_placeholder",
+    "max_chars": 24,
+    "context": "In the empty search field in Offline Only",
+    "android": "app"
+  },
+  "search.download_play": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Legend over the songs of the catalog and entry of their menu: downloads the song and plays it",
+    "android": "app"
+  },
+  "search.download_play_song": {
+    "context": "Spoken name of the cloud beside a song of the catalog",
+    "android": "app"
+  },
+  "search.download_only": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Downloads a song without playing it",
+    "android": "app"
+  },
+  "search.download_named": {
+    "context": "Spoken name of the arrow beside an album of the catalog. It never starts music",
+    "android": "app"
+  },
+  "search.downloading_named": {
+    "context": "Spoken in the place of the cloud while a song or an album is on its way",
+    "android": "app"
+  },
+  "search.added_named": {
+    "context": "Message when a song that was downloaded without playing it is in the library",
+    "android": "app"
+  },
+  "search.already_in_library": {
+    "context": "Message when a song that was asked for turned out to be in the library",
+    "android": "app"
+  },
+  "search.choose_source_named": {
+    "context": "Spoken name of the button when several sources were found",
+    "android": "app"
+  },
+  "search.retry_named": {
+    "context": "Spoken name of the button after a download failed",
+    "android": "app"
+  },
+  "search.downloading_named_percent": {
+    "context": "Spoken in the place of the cloud while a song or an album is on its way",
+    "android": "app"
+  },
+  "search.not_downloaded_named": {
+    "context": "Spoken when the download of a song or an album failed",
+    "android": "app"
+  },
+  "search.releases_incomplete": {
+    "context": "Beside the heading of the releases of an artist when the catalog left some out",
+    "android": "app"
+  },
+  "search.release_album": {
+    "context": "Kind of a release of the catalog",
+    "android": "app"
+  },
+  "search.release_ep": {
+    "context": "Kind of a release of the catalog",
+    "android": "app"
+  },
+  "search.release_single": {
+    "context": "Kind of a release of the catalog",
+    "android": "app"
+  },
+  "search.release_compilation": {
+    "context": "Kind of a release of the catalog",
+    "android": "app"
+  },
+  "search.release_live": {
+    "context": "Kind of a release of the catalog",
+    "android": "app"
+  },
+  "search.release_remix": {
+    "context": "Kind of a release of the catalog",
+    "android": "app"
+  },
+  "search.release_soundtrack": {
+    "context": "Kind of a release of the catalog",
+    "android": "app"
+  },
+  "search.queued_item_download": {
+    "context": "Message when an album was asked for",
+    "android": "app"
+  },
+  "search.choose_edition_aria": {
+    "context": "Entry of the menu of an album of the catalog",
+    "android": "app"
+  },
+  "search.desktop_eps": {
+    "context": "Tab over the releases of an artist",
+    "android": "app"
+  },
+  "search.desktop_singles": {
+    "context": "Tab over the releases of an artist",
+    "android": "app"
+  },
+  "search.playing_named": {
+    "context": "Message when a downloaded song starts to play",
+    "android": "app"
+  },
+  "search.other_artists_named": {
+    "slot": "label",
+    "context": "Above buttons with other artists of the same name",
+    "android": "app"
+  },
+  "search.see_album": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Opens the page of the album. Downloads nothing",
+    "android": "app"
+  },
+  "search.searching": {
+    "slot": "status",
+    "max_chars": 24,
+    "context": "Beside the heading Catalog until its answer is there",
+    "android": "app"
+  },
+  "search.albums_eps_singles": {
+    "slot": "heading",
+    "max_chars": 32,
+    "context": "Over the albums on the page of an artist",
+    "android": "app"
+  },
+  "search.checking_folder": {
+    "slot": "status",
+    "max_chars": 24,
+    "context": "While Soulbeet looks whether there is a folder to download to",
+    "android": "app"
+  },
+  "search.folder_missing_short": {
+    "slot": "status",
+    "max_chars": 32,
+    "context": "Beside the heading Tracks, above Open Settings. One line at 320 px",
+    "android": "app"
+  },
+  "search.back_to_search": {
+    "slot": "label",
+    "context": "Name for screen readers of the row that leaves Direct search. Begins with the words of search.direct_search, which the row shows",
+    "android": "app"
+  },
+  "search.folder_unknown_short": {
+    "slot": "status",
+    "max_chars": 32,
+    "context": "Beside the heading Tracks, above Try Again, when the server did not answer. One line at 320 px",
+    "android": "app"
+  },
+  "search.download_failed": {
+    "slot": "status",
+    "max_chars": 24,
+    "context": "In the line of the artist, below 150 px in 13 px text. Retry may follow it",
+    "android": "app"
+  },
+  "search.musicbrainz": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Searches the larger catalog of MusicBrainz",
+    "android": "app",
+    "protected_terms": [
+      "MusicBrainz"
+    ]
+  },
+  "search.view_transfer": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Opens Transfers for the song or album that is on its way",
+    "android": "app"
+  },
+  "search.pick_a_source": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Opens Download options for a song or an album",
+    "android": "app"
+  },
+  "search.catalog_heading": {
+    "slot": "heading",
+    "max_chars": 24,
+    "context": "Over the results that are not in the library",
+    "android": "app"
+  },
+  "search.in_your_library": {
+    "slot": "heading",
+    "max_chars": 28,
+    "context": "Over the results the listener has",
+    "android": "app"
+  },
+  "search.direct_search": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Asks the download services without the catalog",
+    "android": "app"
+  },
+  "search.desktop_downloading": {
+    "slot": "status",
+    "max_chars": 24,
+    "context": "In the line of the artist while a song or an album is on its way",
     "android": "app"
   },
   "dashboard.one_star_checking": {

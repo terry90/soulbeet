@@ -7,7 +7,9 @@ use reqwest::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use shared::download::{DownloadQuery, DownloadableItem, QueuedDownload, SearchResult};
+use shared::download::{
+    DownloadQuery, DownloadableItem, QueuedDownload, SearchResult, SentFile, SentFileState,
+};
 use shared::failure::Failure;
 use shared::source_pick::request_failure;
 use tokio::sync::RwLock;
@@ -114,6 +116,16 @@ impl SourcesClient {
             }
             _ => None,
         })
+    }
+
+    /// What became of files that were sent before, when the answer never came.
+    pub async fn sent(
+        &self,
+        search_id: &str,
+        files: &[SentFile],
+    ) -> CoreResult<Vec<SentFileState>> {
+        let body = json!({ "req": { "search_id": search_id, "files": files } });
+        self.post("/api/downloads/sent", body).await
     }
 }
 

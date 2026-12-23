@@ -7,12 +7,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.rules.ExternalResource
+import org.soulbeet.app.data.AppPreferencesStore
 
 /**
  * Main for tests with a [MainViewModel]. Its start reads settings on a real thread and comes back to
@@ -43,4 +45,14 @@ class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResour
     }
 
     private suspend fun CoroutineScope.end() = coroutineContext.job.cancelAndJoin()
+}
+
+/**
+ * Waits for the start of a new model. What is stored comes in twice, and the later one would take the
+ * place of what a test sets, so a changed setting follows it.
+ */
+internal suspend fun MainViewModel.hasStarted() {
+    val stored = uiState.first { !it.isBooting }.config.oledMode
+    AppPreferencesStore(ApplicationProvider.getApplicationContext()).setOledMode(!stored)
+    uiState.first { it.config.oledMode != stored }
 }

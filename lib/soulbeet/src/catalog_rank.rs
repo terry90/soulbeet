@@ -790,6 +790,34 @@ pub fn rank_and_dedup_deezer_albums(
         .collect()
 }
 
+/// Dates `albums` from the discography of `artist_id`, by id or else by the same title. Editions of
+/// one title that came out in different years tell nothing.
+pub(crate) fn date_albums(
+    albums: &mut [CatalogAlbum],
+    artist_id: &str,
+    discography: &[DeezerArtistAlbum],
+) {
+    for album in albums {
+        if album.release_date.is_some() || album.artist_id.as_deref() != Some(artist_id) {
+            continue;
+        }
+        let key = canonical_album_key(&album.title);
+        let date_of = |known: &DeezerArtistAlbum| clean_release_date(known.release_date.clone());
+        let same = (discography.iter())
+            .find(|known| format!("deezer:album:{}", known.id) == album.id);
+        let date = same.and_then(date_of).or_else(|| {
+            let mut dates = (discography.iter())
+                .filter(|known| canonical_album_key(&known.title) == key)
+                .map(date_of);
+            let first = dates.next()??;
+            let year = |date: &str| date.get(..4).map(str::to_string);
+            dates.all(|date| date.is_some_and(|date| year(&date) == year(&first))).then_some(first)
+        });
+        album.release_date.clone_from(&date);
+        album.first_release_date = date;
+    }
+}
+
 /// Deduplicates and sorts an artist's discography albums (Albums & EPs first, then Singles,
 /// then Compilations, newest first within each group).
 pub fn dedup_and_order_artist_albums(

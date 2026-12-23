@@ -45,7 +45,7 @@ YouTube limits what one address may fetch without an account, and it asks some s
 
 ## Status line
 
-The status line reads what YouTube answered Soulbeet's last search or download in the last 30 minutes. Only when there was none does Soulbeet check on its own: it fetches the first 10 KB of a Creative Commons track (Kevin MacLeod, "Monkeys Spinning Monkeys", CC BY 4.0), about 6 requests. It can say:
+The status line in **Settings > Account > Service status** reads what YouTube answered Soulbeet's last search or download in the last 30 minutes. Only when there was none does Soulbeet check on its own: it fetches the first 10 KB of a Creative Commons track (Kevin MacLeod, "Monkeys Spinning Monkeys", CC BY 4.0), about 6 requests. It can say:
 
 - "Not in this image: use the :full image (… missing)": yt-dlp, yt-dlp-ejs, ytmusicapi, deno or ffmpeg is not there or does not run. Nothing is asked of YouTube.
 - "YouTube rate-limited this server until …", shown as RATE-LIMITED.

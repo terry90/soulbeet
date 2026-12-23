@@ -1,4 +1,3 @@
-pub mod album;
 pub mod album_editions;
 pub mod album_facts;
 mod album_row;
@@ -22,6 +21,7 @@ pub mod modal;
 pub mod multi_listener_guard_modal;
 pub mod offline_toggle_pill;
 pub mod onboarding;
+pub mod page_notices;
 pub mod playlists;
 pub mod search;
 pub mod seasonal_hero_card;
@@ -43,7 +43,6 @@ pub mod undo_warning;
 pub mod vibe;
 pub mod whats_new;
 
-pub use album::{Album, AlbumHeader};
 pub use album_editions::*;
 pub use album_facts::*;
 pub use album_row::{AlbumRowsLoading, RowPresses};
@@ -68,6 +67,7 @@ pub use modal::*;
 pub use multi_listener_guard_modal::*;
 pub use offline_toggle_pill::*;
 pub use onboarding::*;
+pub use page_notices::*;
 pub use playlists::*;
 pub use search::*;
 pub use seasonal_hero_card::*;

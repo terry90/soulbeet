@@ -60,7 +60,6 @@ export async function startSeededPlayback(page: Page): Promise<void> {
 export async function showSearch(page: Page): Promise<string[]> {
   const outside = await openSeededStudio(page);
   await openSoulseekSearch(page);
-  await expect(page.getByText('All services online')).toBeVisible({ timeout: 60_000 });
   await performSearch(page, DEFAULT_SEARCH_QUERY, 'ALL');
   return outside;
 }

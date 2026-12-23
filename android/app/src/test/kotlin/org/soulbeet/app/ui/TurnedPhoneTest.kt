@@ -560,12 +560,12 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
                 stays("Similar 0")
             },
             Opened("an album to download") {
-                signedIn { copy(remoteAlbumDetail = RemoteAlbumDetailUi(album, found, isLoading = false)) }
+                signedIn { copy(catalogPages = listOf(RemoteAlbumDetailUi(album, found, isLoading = false))) }
                 stays("Song 19")
             },
             Opened("an artist to download from") {
                 val detail = FfiRemoteArtistDetail(artist, "musicbrainz", emptyList(), found, listOf(album))
-                signedIn { copy(remoteArtistDetail = RemoteArtistDetailUi(artist, detail, isLoading = false)) }
+                signedIn { copy(catalogPages = listOf(RemoteArtistDetailUi(artist, detail, isLoading = false))) }
                 stays("Hollow Pines")
             },
             Opened("the details of a source") {

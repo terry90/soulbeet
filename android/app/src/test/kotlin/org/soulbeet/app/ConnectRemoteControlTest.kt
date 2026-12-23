@@ -41,6 +41,7 @@ import org.soulbeet.core.FfiConnectQueueItem
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiDirectService
 import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
@@ -48,6 +49,7 @@ import org.soulbeet.core.FfiActiveDiscoveryPlay
 import org.soulbeet.core.FfiDiscoveryHistory
 import org.soulbeet.core.FfiDiscoveryMixSettings
 import org.soulbeet.core.FfiDiscoveryPlay
+import org.soulbeet.core.FfiDownloadRefusal
 import org.soulbeet.core.FfiDrainReport
 import org.soulbeet.core.FfiEndlessFeel
 import org.soulbeet.core.FfiEndlessRequest
@@ -56,6 +58,7 @@ import org.soulbeet.core.FfiEndlessSettings
 import org.soulbeet.core.FfiEndlessState
 import org.soulbeet.core.FfiEndlessSync
 import org.soulbeet.core.FfiEndlessTrack
+import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiLibraryStats
@@ -1689,7 +1692,15 @@ class ConnectRemoteControlTest {
         override suspend fun previewDiscard(item: String): FfiDiscardReply = throw UnsupportedOperationException()
         override suspend fun disconnectTransfersWs() = Unit
         override suspend fun disconnectWs() = Unit
-        override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String = throw UnsupportedOperationException()
+        val askedAlbums = mutableListOf<String>()
+        var albumRefusal: FfiException? = null
+        var songRefusal: FfiDownloadRefusal? = null
+        override fun refusal(body: String): FfiDownloadRefusal? = songRefusal
+        override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String {
+            askedAlbums.add(album.id)
+            albumRefusal?.let { throw it }
+            return "batch-${album.id}"
+        }
         override suspend fun downloadTrack(trackId: String, profile: FfiAudioQualityProfile, pinned: Boolean, pinSource: String?): FfiDownloadOutcome = throw UnsupportedOperationException()
         override suspend fun classifyDiscovery(trackId: String): Boolean? = getTrack(trackId)?.isDiscovery
         override suspend fun discoveryMixSettings(): FfiDiscoveryMixSettings? = null
@@ -1751,8 +1762,8 @@ class ConnectRemoteControlTest {
         override suspend fun getAlbum(albumId: String): FfiAlbum? = null
         override suspend fun getArtist(artistId: String): FfiArtist? = null
         override suspend fun getOrFetchCoverArt(coverArtId: String, size: UInt?): String = ""
-        override suspend fun getRemoteAlbum(albumId: String): FfiRemoteAlbumDetail = throw UnsupportedOperationException()
-        override suspend fun getRemoteArtist(artistId: String, name: String?): FfiRemoteArtistDetail? = null
+        override suspend fun getRemoteAlbum(albumId: String, title: String): FfiRemoteAlbumDetail = throw UnsupportedOperationException()
+        override suspend fun getRemoteArtist(artistId: String, name: String?): FfiRemoteArtistDetail = throw UnsupportedOperationException()
         override suspend fun getShareHistory(direction: FfiShareDirection, limit: UInt?, offset: UInt?): FfiShareHistoryPage = throw UnsupportedOperationException()
         override fun isOfflineOnly(): Boolean = false
         override suspend fun libraryStats(): FfiLibraryStats = throw UnsupportedOperationException()
@@ -1789,6 +1800,7 @@ class ConnectRemoteControlTest {
             found: FfiPickFound?,
             listener: SourcePickListener,
         ): SourcePickHandle = picks.open(target, found, listener)
+        override suspend fun directSearchServices(): List<FfiDirectService> = emptyList()
 
         override suspend fun outboxSummary(): FfiOutboxSummary = throw UnsupportedOperationException()
         override suspend fun pendingOutbox(): List<FfiOutboxRow> = emptyList()

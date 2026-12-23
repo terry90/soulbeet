@@ -122,6 +122,8 @@ pub struct TransferItem {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TransferSnapshot {
     pub connected: bool,
+    /// How many complete lists came. What was said before the last one may be lost.
+    pub lists: u32,
     pub items: Vec<TransferItem>,
     /// The same downloads as the list shows them, in its order.
     pub cards: Vec<TransferCard>,
@@ -173,6 +175,7 @@ struct TransfersInner {
     connected: bool,
     /// Asked to stay away from the server. Its rows are kept, but nobody sees them.
     is_offline: bool,
+    lists: u32,
     raw_rows: HashMap<String, DownloadProgress>,
     reported_imported: HashSet<String>,
     looks: LooksSeen,
@@ -206,6 +209,7 @@ impl TransfersInner {
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         TransferSnapshot {
             connected: self.connected,
+            lists: self.lists,
             active_count: count(items.iter().filter(|item| item.is_active).count()),
             needs_attention_count: count(attention_count(&cards)),
             items,
@@ -1065,6 +1069,7 @@ async fn handle_download_event(
                     return;
                 }
                 apply_snapshot(&mut st.raw_rows, rows);
+                st.lists = st.lists.wrapping_add(1);
                 let imported = collect_newly_imported(&mut st);
                 let snap = st.snapshot();
                 (snap, imported)
@@ -1394,6 +1399,75 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_catalog_finds_what_is_on_its_way_by_the_keys_the_core_gives_it() {
+        use crate::ffi::{keyed_album, FfiOnlineAlbumMatch, FfiStanding, FfiTransferSnapshot};
+        let row = DownloadProgress {
+            percent: 42.0,
+            asked_album: Some(shared::download::AskedAlbum {
+                artist: "Björn Åkers".into(),
+                title: "Salt Lines".into(),
+            }),
+            ..DownloadProgress::queued("t-1".into(), "peer".into(), "x/01 Tide.flac".into(), 10)
+                .with_batch("b1".into(), "Björn Åkers - Salt Lines".into())
+                .with_state(DownloadState::InProgress)
+        };
+        let mut list = TransfersInner {
+            connected: true,
+            lists: 3,
+            raw_rows: HashMap::from([(row.item.clone(), row)]),
+            ..Default::default()
+        };
+        let shown = FfiTransferSnapshot::from(list.snapshot());
+        assert_eq!(shown.lists, 3);
+        let known = shown.on_its_way.unwrap();
+        let getting = Some(&FfiStanding::Getting { percent: Some(42) });
+        assert_eq!(known.requests.get("b1"), getting);
+        let album = |artist: &str, title: &str| {
+            keyed_album(FfiOnlineAlbumMatch {
+                id: "7".into(),
+                title: title.into(),
+                artist: artist.into(),
+                artist_id: None,
+                release_date: None,
+                cover_url: None,
+                mbid: None,
+                release_types: Vec::new(),
+                track_count: None,
+                provider: "deezer".into(),
+                name_key: None,
+                library_key: None,
+            })
+        };
+        let found = |album: &FfiOnlineAlbumMatch| known.albums.get(album.name_key.as_ref()?);
+        assert_eq!(found(&album("Bjorn Akers", "Salt lines")), getting);
+        assert_eq!(found(&album("Hollow Pines", "Salt Lines")), None);
+        assert_eq!(found(&album("", "Salt Lines")), None);
+        assert_eq!(
+            album("Björn Åkers", "Salt Lines (Deluxe Edition)").library_key,
+            album("Bjorn Akers", "Salt Lines").library_key
+        );
+    }
+
+    #[test]
+    fn a_refused_song_keeps_the_reason_of_the_server() {
+        use crate::ffi::{download_refusal, FfiTransferProblem};
+        use shared::failure::{FailureCode, RetryAdvice, Stage};
+        let why = shared::failure::Failure::new(
+            FailureCode::TransferTimedOut,
+            Stage::Transfer,
+            RetryAdvice::OtherSource,
+            "raw words",
+        );
+        let body = json!({ "data": { "ServerError": { "details": why } } }).to_string();
+        let read = download_refusal(body).unwrap();
+        assert_eq!(read.code, FailureCode::TransferTimedOut.as_str());
+        assert_eq!(read.problem, FfiTransferProblem::TookTooLong);
+        for other in ["<html>Bad gateway</html>", "{}", ""] {
+            assert_eq!(download_refusal(other.into()), None, "{other}");
+        }
+    }
+
     #[tokio::test]
     async fn ws_receives_snapshot_and_imported_event_and_http_actions_work() {
         async fn ws_handler(ws: WebSocketUpgrade) -> impl IntoResponse {
@@ -1511,6 +1585,7 @@ mod tests {
             }
         }
         assert!(saw_imported, "expected Imported event from WS stream");
+        assert_eq!(client.snapshot().await.lists, 1, "a change is no new list");
 
         client
             .cancel_download("dl-1", "peer1", Some("slskd"))

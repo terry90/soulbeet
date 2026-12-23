@@ -16,6 +16,6 @@ pub use discover::DiscoverView;
 pub use home::HomeView;
 pub use library::LibraryView;
 pub use library_care::care_command;
-pub use search::SearchView;
+pub use search::{CatalogEditions, SearchView};
 pub use settings::SettingsView;
 pub use setup::SetupView;

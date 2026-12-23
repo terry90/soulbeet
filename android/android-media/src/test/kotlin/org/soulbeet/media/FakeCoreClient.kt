@@ -11,6 +11,7 @@ import org.soulbeet.core.FfiCacheStats
 import org.soulbeet.core.FfiClientBootstrap
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDirectService
 import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
@@ -477,6 +478,7 @@ open class FakeCoreClient : CoreClient {
         found: FfiPickFound?,
         listener: SourcePickListener,
     ): SourcePickHandle = throw UnsupportedOperationException()
+    override suspend fun directSearchServices(): List<FfiDirectService> = emptyList()
 
     override suspend fun outboxSummary(): FfiOutboxSummary = FfiOutboxSummary(0uL, 0uL, null, null)
     override suspend fun pendingOutbox(): List<FfiOutboxRow> = emptyList()
@@ -505,12 +507,12 @@ open class FakeCoreClient : CoreClient {
         provider: String?,
         limit: UInt,
     ): FfiRemoteCatalogResults = throw UnsupportedOperationException()
-    override suspend fun getRemoteAlbum(albumId: String): FfiRemoteAlbumDetail =
+    override suspend fun getRemoteAlbum(albumId: String, title: String): FfiRemoteAlbumDetail =
         throw UnsupportedOperationException()
     override suspend fun getRemoteArtist(
         artistId: String,
         name: String?,
-    ): FfiRemoteArtistDetail? = null
+    ): FfiRemoteArtistDetail = throw UnsupportedOperationException()
     override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String =
         throw UnsupportedOperationException()
     override suspend fun setCachePolicy(policy: FfiCachePolicy) = Unit

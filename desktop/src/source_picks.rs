@@ -1,34 +1,32 @@
 //! Lets the Download options page reach the server, and keeps it while another section is shown.
 
+use client_core::error::CoreError;
 use client_core::models::RemoteCatalogAlbum;
 use client_core::sources::SourcesClient;
 use dioxus::prelude::*;
 use shared::download::DownloadQuery;
-use shared::source_pick::SendRequest;
+use shared::metadata::CatalogAlbum;
+use shared::source_pick::{SendRequest, Unanswered};
 use ui::{
-    use_pick_notice, use_source_pick, Pending, PickHandle, PickMessage, PickNotice, PickServer,
-    Transfers,
+    album_failure, use_album_asks_provider, use_direct_search, use_folder_answer_provider,
+    use_pick_held, use_pick_notice, use_pick_session, use_player, use_source_pick, DirectSearch,
+    FolderAnswer, LibraryAlbum, Pending,
+    PickHandle, PickHeld, PickNotice, PickServer,
 };
 
-use crate::desktop_state::{use_desktop_studio, DesktopStudio};
+use crate::desktop_state::{discard_error, use_desktop_studio, DesktopStudio};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct SourcePicks {
+    /// The page for an album of the catalog.
     pub pick: PickHandle,
+    pub direct: DirectSearch,
     pub notice: PickNotice,
-    /// What the page was opened for.
-    album: Signal<Option<RemoteCatalogAlbum>>,
+    pub held: Memo<Option<PickHeld>>,
     transfers_open: Signal<bool>,
 }
 
 impl SourcePicks {
-    pub fn open_album(self, album: RemoteCatalogAlbum) {
-        let query = DownloadQuery::new(Vec::new()).album((&album).into());
-        let mut opened_for = self.album;
-        opened_for.set(Some(album));
-        self.pick.open(query, Vec::new());
-    }
-
     /// Shows the transfers over the page that is open.
     pub fn view_transfers(self) {
         let mut transfers_open = self.transfers_open;
@@ -39,22 +37,83 @@ impl SourcePicks {
 /// Belongs to the shell, so the page is as it was left when Search is shown again.
 pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
     let mut studio = use_desktop_studio();
+    let player = use_player();
     let notice = use_pick_notice();
-    let album = use_signal(|| None::<RemoteCatalogAlbum>);
-    let server = pick_server(studio);
-    let on_message = use_callback(move |message: PickMessage| {
-        if message.all_queued {
-            if let Some(album) = album.peek().as_ref() {
-                studio.show_album_queued(album);
-            }
-        }
-        notice.show(message);
+    let folder = use_folder_answer_provider(use_callback(move |()| -> Pending<Option<bool>> {
+        Box::pin(ask(studio, |sources| async move { sources.has_folder().await }))
+    }));
+    let server = use_pick_server(studio, folder);
+    let send = use_callback(move |album: CatalogAlbum| -> Pending<Result<String, String>> {
+        let t = studio.settings_translator();
+        Box::pin(async move {
+            let Some(core) = studio.core.peek().clone() else {
+                return Err(t.errors_server_unreachable().to_string());
+            };
+            let album = RemoteCatalogAlbum::from(album);
+            let batch = core.download_remote_album(&album).await;
+            batch.map_err(|error| match error {
+                CoreError::DownloadRefused(failure) => album_failure(&failure, t).to_string(),
+                error => discard_error(t, &error),
+            })
+        })
     });
-    let pick = use_source_pick(server, false, on_message);
+    let look = use_callback(move |text: String| -> Pending<Option<Vec<LibraryAlbum>>> {
+        let core = studio.core.peek().clone();
+        Box::pin(async move {
+            let found = core?.search_local(&text, 100).await.ok()?;
+            let albums = found.local_albums.into_iter().map(|album| LibraryAlbum {
+                artist: album.artist_name,
+                title: album.name,
+                songs: u32::try_from(album.song_count).unwrap_or(0),
+            });
+            Some(albums.collect())
+        })
+    });
+    let albums = use_album_asks_provider(notice, send, look, studio.auto_downloads);
+    let lists = use_memo(move || studio.transfers_snapshot.read().lists);
+    use_effect(move || {
+        if lists() > 0 {
+            albums.listed();
+        }
+    });
+    let on_queued = use_callback(move |query: DownloadQuery| {
+        for track in &query.tracks {
+            studio.song_was_sent(track);
+        }
+        if let Some(album) = query.album {
+            albums.sent(&album.id);
+        }
+    });
+    let session = use_pick_session(server, notice, on_queued);
+    let pick = use_source_pick(session, false);
+    let direct = use_direct_search(use_source_pick(session, true), server.services);
+    let held = use_pick_held(
+        move || player.offline_only(),
+        move || studio.transfers_snapshot.read().connected,
+    );
+    // The pages of one server mean nothing to another.
+    let address = use_memo(move || studio.config.read().soulbeet_base_url.clone());
+    use_effect(move || {
+        address.read();
+        session.forget();
+        direct.forget();
+        folder.forget();
+        albums.forget();
+    });
+    // The window is there before the connection is, and nobody can be asked in Offline Only.
+    let online = use_memo(move || studio.core.read().is_some() && !player.offline_only());
+    use_effect(move || {
+        if online() {
+            folder.check();
+        } else {
+            albums.forget();
+        }
+    });
     use_context_provider(|| SourcePicks {
         pick,
+        direct,
         notice,
-        album,
+        held,
         transfers_open,
     })
 }
@@ -73,13 +132,18 @@ where
     answer.ok()
 }
 
-fn pick_server(studio: DesktopStudio) -> PickServer {
+fn use_pick_server(studio: DesktopStudio, folder: FolderAnswer) -> PickServer {
+    let mut changes = use_hook(|| CopyValue::new(0));
+    use_effect(move || {
+        studio.transfers_snapshot.read();
+        *changes.write() += 1;
+    });
     PickServer {
-        services: use_callback(move |()| -> Pending<Vec<String>> {
-            Box::pin(async move {
-                let on = ask(studio, |sources| async move { sources.services().await });
-                on.await.unwrap_or_default()
-            })
+        services: use_callback(move |()| -> Pending<Option<Vec<String>>> {
+            Box::pin(ask(
+                studio,
+                |sources| async move { sources.services().await },
+            ))
         }),
         takes_lossy: use_callback(move |()| -> Pending<bool> {
             Box::pin(async move {
@@ -87,11 +151,8 @@ fn pick_server(studio: DesktopStudio) -> PickServer {
                 takes.await.unwrap_or(true)
             })
         }),
-        has_folder: use_callback(move |()| -> Pending<bool> {
-            Box::pin(async move {
-                let has = ask(studio, |sources| async move { sources.has_folder().await });
-                has.await.unwrap_or(true)
-            })
+        has_folder: use_callback(move |()| -> Pending<Option<bool>> {
+            Box::pin(async move { folder.ask().await.known() })
         }),
         start: use_callback(move |query: DownloadQuery| -> Pending<Option<String>> {
             Box::pin(ask(studio, |sources| async move {
@@ -110,14 +171,16 @@ fn pick_server(studio: DesktopStudio) -> PickServer {
                 sources.queue(&request.search_id, &request.items).await
             })
         }),
+        sent: use_callback(move |asked: Unanswered| -> Pending<_> {
+            Box::pin(ask(studio, |sources| async move {
+                sources.sent(&asked.search_id, &asked.files).await
+            }))
+        }),
         transfers: use_callback(move |()| {
             let snapshot = studio.transfers_snapshot.peek();
-            Transfers {
-                rows: (snapshot.cards.iter())
-                    .flat_map(|card| card.rows.iter().cloned())
-                    .collect(),
-                loaded: snapshot.connected,
-            }
+            let rows = snapshot.cards.iter().flat_map(|card| card.rows.iter());
+            rows.cloned().collect()
         }),
+        transfers_change: use_callback(move |()| changes()),
     }
 }

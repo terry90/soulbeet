@@ -8,9 +8,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.core.FfiClientConfig
+import org.soulbeet.core.FfiDownloadRefusal
+import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.SharedAudioStorage
 import org.soulbeet.core.SoulbeetCoreHandle
 import org.soulbeet.core.SoulbeetCoreHandleInterface
+import org.soulbeet.core.downloadRefusal
+import org.soulbeet.core.keyedAlbum
 
 /**
  * Idiomatic Kotlin facade over UniFFI's [SoulbeetCoreHandleInterface].
@@ -19,7 +23,13 @@ import org.soulbeet.core.SoulbeetCoreHandleInterface
  * JVM unit tests in `:android-media` and `:app` can supply a lightweight fake implementing
  * [CoreClient] without loading native `.so` libraries.
  */
-interface CoreClient : SoulbeetCoreHandleInterface, AutoCloseable
+interface CoreClient : SoulbeetCoreHandleInterface, AutoCloseable {
+    /** [album] with the keys the core finds it by, for one that was put together outside the core. */
+    fun keyed(album: FfiOnlineAlbumMatch): FfiOnlineAlbumMatch = album
+
+    /** Why the server does not get a song, from the [body] of its answer. Null when it does not say. */
+    fun refusal(body: String): FfiDownloadRefusal? = null
+}
 
 /**
  * Production [CoreClient] backed by a live Rust [SoulbeetCoreHandle].
@@ -27,6 +37,10 @@ interface CoreClient : SoulbeetCoreHandleInterface, AutoCloseable
 class UniFFiCoreClient(
     val handle: SoulbeetCoreHandle,
 ) : CoreClient, SoulbeetCoreHandleInterface by handle {
+    override fun keyed(album: FfiOnlineAlbumMatch) = keyedAlbum(album)
+
+    override fun refusal(body: String) = downloadRefusal(body)
+
     override fun close() {
         handle.close()
     }

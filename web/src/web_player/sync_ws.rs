@@ -20,6 +20,7 @@ use shared::events::StateDomain;
 #[cfg(feature = "web")]
 use shared::navidrome::{GenerationStatus, ProfilePhase};
 use shared::transfers::misses_in_library;
+use ui::i18n::active_translator;
 use ui::AcquireStageBadge;
 #[cfg(feature = "web")]
 use ui::{Auth, PlayerContext};
@@ -31,7 +32,7 @@ use crate::navidrome_web::{fetch_playlists, fetch_recent_albums};
 use super::mix_context::fetch_contextual_mixes_with_context;
 #[cfg(feature = "web")]
 use super::studio_context::WebStudioContext;
-use super::types::AcquireTrackState;
+use super::types::{AcquireTrackState, MusicChoice};
 #[cfg(feature = "web")]
 use super::{ConnectSignals, PlaybackSignals};
 
@@ -39,9 +40,22 @@ use super::{ConnectSignals, PlaybackSignals};
 #[derive(Debug)]
 pub(super) enum AcquireEffect {
     Play {
+        key: String,
         request: Rc<AcquireAndPlayRequest>,
         song_id: String,
         codec: Option<String>,
+        /// None when nothing speaks against it.
+        music_choice: Option<MusicChoice>,
+        /// It was there before it was asked for.
+        already_owned: bool,
+    },
+    /// It is in the library and nobody waits to hear it.
+    Added {
+        key: String,
+        request: Rc<AcquireAndPlayRequest>,
+        song_id: Option<String>,
+        codec: Option<String>,
+        already_owned: bool,
     },
     Toast(String),
 }
@@ -89,8 +103,10 @@ pub(super) fn apply_acquire_response(
             state.request_id = Some(response.request_id);
             state.job_id = Some(job_id);
             let Some(stage) = stage else {
-                return (!state.auto_play)
-                    .then(|| AcquireEffect::Toast("Downloading to your library.".to_string()));
+                return (!state.auto_play).then(|| {
+                    let title = &state.request.title;
+                    AcquireEffect::Toast(active_translator().search_queued_item_download(title))
+                });
             };
             Rc::unwrap_or_clone(stage)
         }
@@ -156,21 +172,25 @@ fn apply_acquire_stage(
         } => {
             // Consume the local intent before dispatching any command, including to Connect.
             let state = states.remove(key)?;
-            let request = state.request;
-            if state.auto_play && state.playback_device_id.as_deref() == device {
-                if let Some(song_id) = navidrome_song_id.filter(|id| !id.trim().is_empty()) {
-                    return Some(AcquireEffect::Play {
-                        request,
-                        song_id,
-                        codec,
-                    });
-                }
-            }
-            Some(AcquireEffect::Toast(if already_owned {
-                format!("“{}” is already in your library.", request.title)
-            } else {
-                format!("Added “{}” to your library.", request.title)
-            }))
+            let (key, request) = (key.to_string(), state.request);
+            let plays = state.auto_play && state.playback_device_id.as_deref() == device;
+            Some(match navidrome_song_id.filter(|id| !id.trim().is_empty()) {
+                Some(song_id) if plays => AcquireEffect::Play {
+                    key,
+                    request,
+                    song_id,
+                    codec,
+                    music_choice: state.music_choice,
+                    already_owned,
+                },
+                song_id => AcquireEffect::Added {
+                    key,
+                    request,
+                    song_id,
+                    codec,
+                    already_owned,
+                },
+            })
         }
         AcquireAndPlayStage::NeedsManualChoice {
             search_id, results, ..
@@ -213,7 +233,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
     playback: PlaybackSignals,
     connect: ConnectSignals,
     player_ctx: PlayerContext,
-    auto_download_signal: Signal<Option<shared::download::AutoDownloadEvent>>,
+    auto_download_signal: Signal<Vec<shared::download::AutoDownloadEvent>>,
 ) {
     let player_state = playback.player_state;
     let mut local_backup = connect.local_backup;
@@ -532,6 +552,8 @@ pub(super) fn use_downloads_and_state_sync_ws(
                 }
                 DownloadEvent::Snapshot(rows) => {
                     shared::download::apply_snapshot(&mut dl_sig.write(), rows);
+                    let mut lists = studio.download_lists;
+                    lists += 1;
                     if !*dl_loaded_sig.peek() {
                         dl_loaded_sig.set(true);
                     }
@@ -548,7 +570,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     }
                 }
                 DownloadEvent::AutoDownload(auto_event) => {
-                    auto_download_signal.set(Some(auto_event));
+                    auto_download_signal.write().push(auto_event);
                 }
                 DownloadEvent::AcquireAndPlay(acquire_event) => {
                     let mut studio = studio;

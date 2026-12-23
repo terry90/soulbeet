@@ -44,7 +44,6 @@ pub(super) fn count_active_acquires<'a>(
         .count()
 }
 
-
 /// Counts total items needing attention across downloads and Acquire & Play requests.
 #[cfg(test)]
 pub(crate) fn count_total_needs_attention(
@@ -55,6 +54,9 @@ pub(crate) fn count_total_needs_attention(
     shared::transfers::attention_count(&cards)
         + count_acquire_needs_attention(acquire_states.values(), downloads)
 }
+
+/// See [`ui::PlayerContext::music_choice`].
+pub(super) type MusicChoice = (u64, Option<String>);
 
 /// In-flight or terminal state for an `Acquire & Play` request.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +72,8 @@ pub struct AcquireTrackState {
     pub manual_choice: Option<(String, Vec<DownloadableGroup>)>,
     pub auto_play: bool,
     pub(super) playback_device_id: Option<String>,
+    /// What was chosen to play when it was asked for. It never replaces a later choice.
+    pub(super) music_choice: Option<MusicChoice>,
     /// Events can precede the HTTP response. Only its request ID can confirm a match.
     pub(super) early_stages: HashMap<String, Rc<AcquireAndPlayStage>>,
 }
@@ -91,6 +95,7 @@ impl AcquireTrackState {
             manual_choice: None,
             auto_play,
             playback_device_id,
+            music_choice: None,
             early_stages: HashMap::new(),
         }
     }

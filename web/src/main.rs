@@ -18,6 +18,7 @@ use views::{
 mod audio_bridge;
 mod auth;
 mod beacon;
+mod catalog;
 #[cfg(feature = "server")]
 mod compression;
 mod fonts;
