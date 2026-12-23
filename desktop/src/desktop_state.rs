@@ -4934,7 +4934,7 @@ impl DesktopStudio {
         } else {
             self.drain_outbox_bg();
             if self.sync_status.peek().last_sync_unix.is_none() {
-                self.sync_now(false);
+                self.read_library(player);
             }
             self.retry_endless_settings(player);
             if let Some(core) = core_opt {
@@ -5268,13 +5268,7 @@ impl DesktopStudio {
                         gen_arc_sync.load(Ordering::SeqCst) == my_gen
                             && !core_sync.is_offline_only()
                     };
-                    let status = studio_sync.sync_status;
-                    if silent_sync::sync_silently(&core_sync, status, current).await {
-                        studio_sync.adopt_history(&core_sync);
-                        studio_sync.sync_locale_from_core(&core_sync, Some(player));
-                        studio_sync.refresh_cache_and_playlists().await;
-                        studio_sync.bump_library();
-                    }
+                    studio_sync.sync_in_silence(&core_sync, player, current).await;
                 });
             };
 
@@ -10214,6 +10208,13 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         st.undo.leave();
         st.close_mini_player();
         st.finish_session(player_ctx);
+    });
+
+    dioxus_desktop::use_wry_event_handler(move |event, _| {
+        use dioxus_desktop::tao::event::{Event, WindowEvent};
+        if matches!(event, Event::WindowEvent { event: WindowEvent::Focused(true), .. }) {
+            studio.check_link(player_ctx);
+        }
     });
 
     // AppKit termination via the Dock or logout emits LoopDestroyed without dropping the window.
