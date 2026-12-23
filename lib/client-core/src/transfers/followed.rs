@@ -7,10 +7,10 @@ use std::time::Duration;
 use reqwest::Client;
 use serde_json::json;
 use shared::download::{
-    asks_again_after_ms, is_of_a_gateway, is_out_of_sight, AcquireAndPlayEvent,
-    AcquireAndPlayStage, JobDiagnostics, RequestEnd, LIVE_NEWS_MS,
+    asks_again_after_ms, is_out_of_sight, AcquireAndPlayEvent, AcquireAndPlayStage, JobDiagnostics,
+    RequestEnd, LIVE_NEWS_MS,
 };
-use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+use shared::failure::{is_from_a_proxy, Failure, FailureCode, RetryAdvice, Stage};
 use shared::freshness::Freshness;
 use shared::transfers::misses_in_library;
 use tokio::sync::{watch, RwLock};
@@ -130,7 +130,7 @@ async fn pause(ms: u32) {
 fn is_answer(error: &CoreError) -> bool {
     match error {
         CoreError::Http(_) => false,
-        CoreError::ServerHttp { status, .. } => !is_of_a_gateway(*status),
+        CoreError::ServerHttp { status, .. } => !is_from_a_proxy(*status),
         _ => true,
     }
 }

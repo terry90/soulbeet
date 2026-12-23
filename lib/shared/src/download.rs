@@ -446,11 +446,6 @@ impl JobDiagnostics {
     }
 }
 
-/// Whether a proxy answered with `status`, because it did not reach the server behind it.
-pub fn is_of_a_gateway(status: u16) -> bool {
-    matches!(status, 502..=504)
-}
-
 /// How long the live news of a song, which can be played with it, may take once its end is on
 /// record.
 pub const LIVE_NEWS_MS: u32 = 3_000;

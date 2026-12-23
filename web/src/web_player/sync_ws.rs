@@ -18,9 +18,10 @@ use futures::future::join_all;
 use shared::download::{asks_again_after_ms, DownloadEvent, LIVE_NEWS_MS};
 #[cfg(any(feature = "web", test))]
 use shared::download::{
-    is_of_a_gateway, is_out_of_sight, AcquireAndPlayEvent, DownloadProgress, JobDiagnostics,
-    RequestEnd,
+    is_out_of_sight, AcquireAndPlayEvent, DownloadProgress, JobDiagnostics, RequestEnd,
 };
+#[cfg(any(feature = "web", test))]
+use shared::failure::is_from_a_proxy;
 use shared::download::{
     AcquireAndPlayInitialStatus, AcquireAndPlayRequest, AcquireAndPlayResponse, AcquireAndPlayStage,
 };
@@ -310,8 +311,8 @@ pub(super) fn apply_missed_end(
 pub(super) fn is_answered(recorded: &Result<JobDiagnostics, ServerFnError>) -> bool {
     match recorded {
         Ok(_) => true,
-        Err(ServerFnError::ServerError { code, .. }) => !is_of_a_gateway(*code),
-        Err(ServerFnError::Request(RequestError::Status(_, code))) => !is_of_a_gateway(*code),
+        Err(ServerFnError::ServerError { code, .. }) => !is_from_a_proxy(*code),
+        Err(ServerFnError::Request(RequestError::Status(_, code))) => !is_from_a_proxy(*code),
         Err(ServerFnError::Request(_)) => false,
         Err(_) => true,
     }

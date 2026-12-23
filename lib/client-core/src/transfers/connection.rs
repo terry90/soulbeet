@@ -1150,7 +1150,12 @@ mod tests {
         assert_eq!(server.take_asked(), [""; 0], "there is no list yet");
 
         // It breaks again during the question.
-        for breaks in [Answer::BreaksOff, Answer::Hangs, Answer::Refuses(502)] {
+        for breaks in [
+            Answer::BreaksOff,
+            Answer::Hangs,
+            Answer::Refuses(502),
+            Answer::Refuses(524),
+        ] {
             server.answers("searching", breaks);
             say(&mut socket, list(&[])).await;
             server.is_asked_for("searching").await;

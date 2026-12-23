@@ -57,7 +57,7 @@ impl CoreError {
     pub fn server_is_away(&self) -> bool {
         match self {
             Self::Http(err) => err.is_request() || err.is_connect() || err.is_timeout(),
-            Self::ServerHttp { status, .. } => shared::download::is_of_a_gateway(*status),
+            Self::ServerHttp { status, .. } => shared::failure::is_from_a_proxy(*status),
             _ => false,
         }
     }
@@ -101,6 +101,15 @@ impl From<reqwest::Error> for CoreError {
 #[cfg(test)]
 mod tests {
     use super::CoreError;
+
+    #[test]
+    fn a_server_behind_a_proxy_is_away_whatever_the_proxy_calls_it() {
+        let away = |status| {
+            CoreError::ServerHttp { status, body: String::new() }.server_is_away()
+        };
+        assert_eq!([502, 504, 408, 524].map(away), [true; 4]);
+        assert_eq!([401, 404, 500].map(away), [false; 3]);
+    }
 
     #[test]
     fn the_kind_of_an_error_names_no_address_and_no_song() {

@@ -4,6 +4,7 @@ use client_core::error::{CoreError, CoreResult};
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use shared::client::ClientBootstrap;
+use shared::failure::is_from_a_proxy;
 use tokio::sync::Mutex;
 use ui::PlayerContext;
 
@@ -25,10 +26,7 @@ impl SyncProblem {
             CoreError::Http(error) if error.is_decode() => Self::Unknown,
             CoreError::Http(_) | CoreError::Offline(_) => Self::Unreachable,
             CoreError::ServerHttp { status: 401, .. } => Self::SignedOut,
-            // A proxy says this for a server that is not there.
-            CoreError::ServerHttp {
-                status: 502..=504, ..
-            } => Self::Unreachable,
+            CoreError::ServerHttp { status, .. } if is_from_a_proxy(*status) => Self::Unreachable,
             CoreError::Subsonic { code: 40, .. } => Self::NavidromeRefused,
             CoreError::Db(_) | CoreError::Migrate(_) | CoreError::Io(_) => Self::OwnFiles,
             _ => Self::Unknown,
@@ -405,6 +403,7 @@ mod tests {
             (db, SyncProblem::OwnFiles),
             (server(401), SyncProblem::SignedOut),
             (server(502), SyncProblem::Unreachable),
+            (server(524), SyncProblem::Unreachable),
             (server(500), SyncProblem::Unknown),
             (navidrome(40), SyncProblem::NavidromeRefused),
             (navidrome(0), SyncProblem::Unknown),

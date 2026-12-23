@@ -8,6 +8,7 @@ use shared::client::{
     CurationAction, DropAlbumRequest, DropTrackRequest, KeepTrackRequest,
     RateTrackRequest, StarTrackRequest,
 };
+use shared::failure::is_from_a_proxy;
 use ui::{
     album_deletion_words, classify_album_guard_mode, classify_guard_mode, current_translator,
     deletion_error, deletion_failure_words, deletion_looks, deletion_progress, friendly_error,
@@ -48,7 +49,9 @@ fn hide_requests(item: &PendingDropItem) -> (StarTrackRequest, RateTrackRequest)
 fn may_still_arrive(error: &ServerFnError) -> bool {
     match error {
         ServerFnError::Request(_) => true,
-        ServerFnError::ServerError { code, .. } => matches!(code, 401 | 429 | 502 | 503 | 504),
+        ServerFnError::ServerError { code, .. } => {
+            matches!(code, 401 | 429) || is_from_a_proxy(*code)
+        }
         _ => false,
     }
 }

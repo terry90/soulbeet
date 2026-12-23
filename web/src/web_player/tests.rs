@@ -403,7 +403,7 @@ fn only_the_server_itself_can_say_that_it_does_not_know() {
     }
     let broke = RequestError::Request("the line broke".into());
     let broke = Err(ServerFnError::Request(broke));
-    for silence in [of_a_proxy(502), of_a_proxy(504), refused(503), broke] {
+    for silence in [of_a_proxy(502), of_a_proxy(524), refused(503), broke] {
         assert!(!is_answered(&silence), "{silence:?}");
     }
 }
