@@ -28,7 +28,7 @@ pub struct RefusedDeletion {
     pub reason: DeletionRefusal,
 }
 
-const CONFIRMED: &str =
+pub(crate) const CONFIRMED: &str =
     "kind = 'drop' AND json_valid(payload_json) AND json_extract(payload_json, '$.confirm_delete')";
 
 /// Whether the server tried to remove the file and could not.

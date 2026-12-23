@@ -61,6 +61,8 @@ mod playlist_mixes;
 mod newest_rating;
 #[path = "engine/waiting_rating.rs"]
 mod waiting_rating;
+#[path = "engine/waiting_keep.rs"]
+mod waiting_keep;
 
 #[derive(Default)]
 struct StubState {
@@ -79,6 +81,8 @@ struct StubState {
     drop_asks_first: AtomicBool,
     drop_not_pending: AtomicBool,
     curation_log: Mutex<Vec<String>>,
+    /// The songs of every Keep and heart, with what it said about their rating.
+    kept: Mutex<Vec<(String, Value)>>,
     new_album_enabled: AtomicBool,
     bootstrap_hits: AtomicUsize,
     bootstrap_entered: Notify,
@@ -648,6 +652,7 @@ async fn handle_curation_star(
     }
     let id = req["song_id"].as_str().unwrap_or_default();
     let starred = req["starred"].as_bool().unwrap_or(false);
+    st.kept.lock().await.push((id.into(), req["leaves_rating"].clone()));
     st.curation_log
         .lock()
         .await
@@ -699,6 +704,7 @@ async fn handle_curation_keep(
         );
     };
     let id = req["song_id"].as_str().unwrap_or_default();
+    st.kept.lock().await.push((id.into(), req["leaves_rating"].clone()));
     st.curation_log.lock().await.push(format!("keep:{id}"));
     (StatusCode::OK, Json(json!({ "ok": true })))
 }
@@ -2230,6 +2236,28 @@ async fn signing_out_gives_up_only_drops_and_deletions() {
     assert_eq!(*state.curation_log.lock().await, ["star:s1:true"]);
     core.sync_now(false).await.unwrap();
     assert!(get_track(core.pool(), "s3").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_drop_that_failed_is_still_there_to_retry_after_signing_out() {
+    let state = Arc::new(StubState::default());
+    state.fail_drop_409_permanent.store(true, Ordering::SeqCst);
+    let dir = TempDir::new().unwrap();
+    let core = synced_core(&dir, &state).await;
+
+    core.enqueue_mutation(removal_of("s3", false)).await.unwrap();
+    core.enqueue_mutation(removal_of("s2", true)).await.unwrap();
+    core.drain_outbox().await.unwrap();
+    assert_eq!(core.outbox_summary().await.unwrap().dead_letter_count, 2);
+
+    assert!(core.discard_removals().await.unwrap().is_empty());
+    let failed = core.dead_letter_outbox().await.unwrap();
+    assert_eq!(failed.iter().map(|row| row.song_id.as_str()).collect::<Vec<_>>(), ["s3"]);
+
+    state.fail_drop_409_permanent.store(false, Ordering::SeqCst);
+    assert_eq!(core.retry_dead_letters().await.unwrap(), 1);
+    core.drain_outbox().await.unwrap();
+    assert_eq!(*state.curation_log.lock().await, ["drop:s3"], "the refused deletion is over");
 }
 
 #[tokio::test]

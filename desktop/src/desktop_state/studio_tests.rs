@@ -1441,6 +1441,39 @@ async fn a_playlist_of_the_listener_named_like_a_mix_keeps_its_name_and_its_menu
     }
 }
 
+fn catalog_song() -> RemoteCatalogTrack {
+    RemoteCatalogTrack {
+        id: "deezer:track:1".into(), mbid: String::new(), release_mbid: None, title: "Song".into(),
+        artist: "Band".into(), artist_id: None, album: "LP".into(), album_id: None, duration_secs: 60,
+        year: None, cover_url: None, variant_label: None, provider: "deezer".into(),
+    }
+}
+
+#[tokio::test]
+async fn a_song_the_library_has_already_can_be_asked_for_again() {
+    let path = "/api/acquire-and-play";
+    let owned = json!({ "request_id": "r1", "status": {
+        "kind": "already_owned", "navidrome_song_id": "a", "codec": null, "is_lossy": false
+    } });
+    let mut app = App::new(Library { replies: [(path, (200, owned))].into(), ..Default::default() }).await;
+    let (player, song) = (app.player, catalog_song());
+    let key = remote_track_acquire_key(&song);
+    for press in 1..=2 {
+        app.on_page(|mut studio| {
+            studio.transfers_snapshot.write().freshness = Freshness::Live;
+            studio.acquired_tracks.write().clear();
+            studio.acquire_remote(player, song.clone(), false);
+            assert!(studio.acquiring_tracks.peek().contains_key(&key), "press {press}");
+        });
+        app.until("the song is found", |app| {
+            app.studio.acquired_tracks.peek().get(&key).is_some_and(|track| track.id == "a")
+        })
+        .await;
+        assert_eq!(app.server.was_asked(path), press);
+        assert!(app.on_page(|studio| studio.acquiring_tracks.peek().is_empty()), "press {press}");
+    }
+}
+
 #[tokio::test]
 async fn no_song_is_asked_for_while_the_list_of_transfers_is_old() {
     let mut app = App::new(Library::default()).await;
@@ -1448,12 +1481,7 @@ async fn no_song_is_asked_for_while_the_list_of_transfers_is_old() {
     let press = |app: &mut App, freshness| {
         app.on_page(|mut studio| {
             studio.transfers_snapshot.write().freshness = freshness;
-            let song = RemoteCatalogTrack {
-                id: "deezer:track:1".into(), mbid: String::new(), release_mbid: None, title: "Song".into(),
-                artist: "Band".into(), artist_id: None, album: "LP".into(), album_id: None, duration_secs: 60,
-                year: None, cover_url: None, variant_label: None, provider: "deezer".into(),
-            };
-            studio.acquire_remote(player, song, true);
+            studio.acquire_remote(player, catalog_song(), true);
         });
     };
     let path = "/api/acquire-and-play";

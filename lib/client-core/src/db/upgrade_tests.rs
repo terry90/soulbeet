@@ -24,7 +24,8 @@ async fn seed_library(mut conn: SqliteConnection) {
          INSERT INTO offline_pins (target_kind, target_id, pinned_at) VALUES ('track', 't', 1);
          INSERT INTO mutation_outbox (idempotency_key, kind, song_id, payload_json, created_at)
             VALUES ('pending', 'star', 't', '{}', 1),
-                   ('rating', 'rate', 'r', '{\"kind\":\"rate\",\"song_id\":\"r\",\"rating\":1}', 1);",
+                   ('rating', 'rate', 'r', '{\"kind\":\"rate\",\"song_id\":\"r\",\"rating\":1}', 1),
+                   ('keep', 'keep', 'k', '{\"kind\":\"keep\",\"song_id\":\"k\",\"discovery_track_id\":null,\"target_folder_id\":null}', 1);",
     )
     .execute(&mut conn)
     .await
@@ -86,6 +87,20 @@ async fn verify_library(path: &Path) {
             }
         );
         assert_eq!(crate::ratings::replaces(&pool, &rating).await.unwrap(), None);
+        let keep: crate::models::OutboxRow =
+            sqlx::query_as("SELECT * FROM mutation_outbox WHERE idempotency_key = 'keep' AND dead_letter = 0")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::from_str::<crate::OutboxMutation>(&keep.payload_json).unwrap(),
+            crate::OutboxMutation::Keep {
+                song_id: "k".into(),
+                discovery_track_id: None,
+                target_folder_id: None,
+            }
+        );
+        assert!(!crate::ratings::saw_no_one_star(&keep), "it takes one star away, as it did");
         pool.close().await;
     }
 }

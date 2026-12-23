@@ -20,6 +20,7 @@ use shared::download::{
     MatchChoices, MatchKind,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Service, Stage};
+use soulbeet::playlist_import::MAX_PLAYLIST_TRACKS;
 use soulbeet::tags::{read_tags, write_tags_checked, WantedTags};
 use soulbeet::{DriverChoice, ImportMode, ImportOutcome, ImportPlacement, SkipReason};
 use std::collections::{HashMap, HashSet};
@@ -28,10 +29,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tracing::{info, warn};
 
-/// Maximum number of distinct kept import jobs retained per user. When exceeded,
-/// the oldest complete job is evicted as a whole (never slicing an album in half)
-/// and its staged files are deleted from disk.
-const MAX_JOBS_PER_USER: usize = 50;
+/// Maximum number of distinct kept import jobs retained per user, far above what the largest
+/// playlist can leave to decide. When exceeded, the oldest complete job is evicted as a whole (never
+/// slicing an album in half), its staged files are deleted from disk and its rows say so.
+const MAX_JOBS_PER_USER: usize = 4 * MAX_PLAYLIST_TRACKS;
 
 /// Whether a job of `duplicates` that ended with `outcome` is kept for a retry.
 /// Not when it imported, when nothing was left to import, or when it skipped
@@ -89,6 +90,26 @@ fn not_deleted(cause: &str) -> Failure {
     .with_cause(Service::Filesystem, None, cause.to_string())
 }
 
+/// Why a kept import ended that had to make room for a newer one.
+fn made_room() -> Failure {
+    Failure::new(
+        FailureCode::ImportFilesGone,
+        Stage::Import,
+        RetryAdvice::NotRetryable,
+        "Too many downloads were waiting for a decision, so Soulbeet deleted the one that had \
+         waited longest. Download the music again",
+    )
+}
+
+/// A row whose kept import is gone: there is nothing left to decide.
+fn let_go(row: DownloadProgress) -> DownloadProgress {
+    DownloadProgress {
+        retryable: false,
+        local_path: None,
+        ..row.without_failure().with_state(DownloadState::Cancelled)
+    }
+}
+
 struct Kept {
     /// Order of recording, for dropping the oldest complete job.
     seq: u64,
@@ -103,6 +124,8 @@ pub(super) struct Recorded {
     pub(super) dropped: Vec<JobSlot>,
     /// Whole jobs evicted due to `MAX_JOBS_PER_USER` whose staged files should be deleted.
     pub(super) evicted: Vec<Arc<ImportJob>>,
+    /// The rows that were still kept for the evicted jobs, as they end now.
+    pub(super) ended: Vec<DownloadProgress>,
 }
 
 #[derive(Clone, Copy)]
@@ -307,6 +330,7 @@ impl RetryStore {
         };
         let mut dropped = vec![];
         let mut evicted = vec![];
+        let mut ended = vec![];
         let mut store = self.store();
         let seq = store.next_seq;
         store.next_seq += 1;
@@ -327,7 +351,8 @@ impl RetryStore {
                     .filter(|slot| !job.has_slot(slot)),
             );
         }
-        loop {
+        // No user has more jobs than rows, so the jobs are only counted when it can matter.
+        while user.len() > MAX_JOBS_PER_USER {
             let mut distinct_jobs: HashMap<usize, (u64, Arc<ImportJob>)> = HashMap::new();
             for kept in user.values() {
                 let ptr = Arc::as_ptr(&kept.job) as usize;
@@ -353,6 +378,8 @@ impl RetryStore {
                     return true;
                 }
                 dropped.extend(kept.slot(item).filter(|slot| !job.has_slot(slot)));
+                let row = kept.row(item).cloned();
+                ended.extend(row.map(|row| let_go(row).with_failure(made_room())));
                 false
             });
             evicted.push(oldest_job);
@@ -360,7 +387,7 @@ impl RetryStore {
         if user.is_empty() {
             store.users.remove(&owner.user_id);
         }
-        Recorded { dropped, evicted }
+        Recorded { dropped, evicted, ended }
     }
 
     /// Every staged file and source path currently referenced by any kept job
@@ -725,7 +752,7 @@ impl ImportQueue {
                 Arc::make_mut(&mut kept_original).stamps = job.stamps;
                 let evicted = {
                     let _emit = self.shared.emit_lock.lock().await;
-                    self.shared.retries.record(&kept_original, true).evicted
+                    self.shared.keep(&kept_original, true).await
                 };
                 self.shared.cleanup_evicted(evicted).await;
                 return Err(ImportRefusal {
@@ -760,14 +787,13 @@ impl ImportQueue {
         let job = Arc::new(job);
         let evicted = {
             let _emit = self.shared.emit_lock.lock().await;
-            let recorded = self.shared.retries.record(&job, true);
-            self.shared.dismiss(recorded.dropped);
+            let evicted = self.shared.keep(&job, true).await;
             let wait = self.shared.lock_waits.get(job.lock_retries).copied();
             if let Some(wait) = wait.filter(|_| promises_lock_retry(shown)) {
                 // The Arc the store keeps, which `retry_locked` looks for.
                 self.clone().retry_later(job, wait);
             }
-            recorded.evicted
+            evicted
         };
         self.shared.cleanup_evicted(evicted).await;
         Ok(())
@@ -916,13 +942,7 @@ impl ImportQueue {
         let mut slots: Vec<JobSlot> = own.filter_map(|row| row.job.clone()).collect();
         slots.extend(dropped);
         self.shared.dismiss(slots);
-        let cancelled: Vec<DownloadProgress> = (held.rows.iter().cloned())
-            .map(|row| DownloadProgress {
-                retryable: false,
-                local_path: None,
-                ..row.without_failure().with_state(DownloadState::Cancelled)
-            })
-            .collect();
+        let cancelled: Vec<DownloadProgress> = held.rows.iter().cloned().map(let_go).collect();
         self.shared
             .deps
             .emit(user, DownloadEvent::Progress(cancelled))
@@ -2309,6 +2329,53 @@ mod tests {
             assert!(take(&alice(), &format!("{i}")).is_ok(), "job {i}");
         }
         assert!(take(&bob(), "0").is_ok());
+    }
+
+    #[test]
+    fn every_song_of_the_longest_playlist_can_wait_for_a_decision() {
+        let store = super::RetryStore::default();
+        let songs = soulbeet::playlist_import::MAX_PLAYLIST_TRACKS;
+        for i in 0..songs {
+            let item = i.to_string();
+            let recorded = store.record(&single(&alice(), &item, first(&item)), true);
+            assert!(recorded.evicted.is_empty(), "song {i} pushed another one out");
+        }
+        let kept = |i: &usize| store.peek(&alice(), super::RetryKey::Item(&i.to_string())).is_some();
+        assert_eq!((0..songs).filter(kept).count(), songs);
+    }
+
+    #[tokio::test]
+    async fn an_import_that_makes_room_for_a_newer_one_tells_its_listener() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (queue, stub, deps) = queue(StubImporter::new());
+        let lib = tmp.path().join("lib");
+        let source = file(tmp.path(), "dl/oldest/a.flac");
+        let mut oldest = under(owned(job(source.clone(), &lib), &alice(), &["oldest"]), "j-oldest");
+        oldest.cleanup_root = Some(tmp.path().join("dl"));
+        stub.script(no_match(1));
+        finish(queue.submit(oldest).await).await;
+        for i in 1..super::MAX_JOBS_PER_USER {
+            let item = i.to_string();
+            let recorded = (queue.shared.retries).record(&single(&alice(), &item, first(&item)), true);
+            assert!(recorded.evicted.is_empty());
+        }
+        assert!(queue.kept(&alice(), "oldest").is_ok() && source.exists());
+
+        stub.script(no_match(1));
+        let newest = job(file(tmp.path(), "dl/newest/a.flac"), &lib);
+        finish(queue.submit(under(owned(newest, &alice(), &["newest"]), "j-newest")).await).await;
+
+        assert_eq!(queue.kept(&alice(), "oldest").unwrap_err(), nothing_to_retry());
+        assert!(!source.exists());
+        assert_eq!(dismissed(&deps), [first("j-oldest")]);
+        let rows = deps.rows_for(&alice()).concat();
+        let last = rows.iter().rfind(|row| row.item == "oldest").unwrap();
+        assert_eq!(last.state, DownloadState::Cancelled);
+        assert!(!last.retryable && last.local_path.is_none());
+        let why = last.failure.as_ref().unwrap();
+        assert_eq!(why.code, FailureCode::ImportFilesGone);
+        assert_eq!(why.retry, shared::failure::RetryAdvice::NotRetryable);
+        assert!(why.message.starts_with("Too many downloads were waiting"), "{}", why.message);
     }
 
     #[tokio::test]

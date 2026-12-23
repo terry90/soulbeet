@@ -137,6 +137,9 @@ pub struct KeepTrackRequest {
     pub discovery_track_id: Option<String>,
     #[serde(default)]
     pub target_folder_id: Option<String>,
+    /// For a Keep that waited: a song that was kept before keeps the rating it has, which is newer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leaves_rating: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +148,9 @@ pub struct StarTrackRequest {
     pub starred: bool,
     #[serde(default)]
     pub discovery_track_id: Option<String>,
+    /// As in [`KeepTrackRequest`], for a heart that waited.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leaves_rating: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

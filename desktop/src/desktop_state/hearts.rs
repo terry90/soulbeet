@@ -363,7 +363,7 @@ impl DesktopStudio {
         if !self.is_current_core(core) {
             return false;
         }
-        let account = self.account();
+        let notes = self.notes();
         let taken = take_refused(core, self.sync_status, || self.is_current_core(core)).await;
         let Refused { keeps, hearts, deletions, ratings } = match taken {
             Ok(refused) => refused,
@@ -397,7 +397,7 @@ impl DesktopStudio {
             }
         }
         for song in &deletions {
-            self.removal_file.peek().forget_deletion(&account, &song.song_id);
+            notes.forget_deletion(&song.song_id);
             player.song_is_back(&song.song_id);
             let cut = self.taken_out.write().remove(&song.song_id);
             if let Some(cut) = cut {

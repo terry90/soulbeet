@@ -509,6 +509,7 @@ fn star_request(heart: &Heart) -> StarTrackRequest {
         song_id: heart.track.id.clone(),
         starred: heart.wished,
         discovery_track_id: heart.track.discovery_track_id.clone(),
+        leaves_rating: false,
     }
 }
 

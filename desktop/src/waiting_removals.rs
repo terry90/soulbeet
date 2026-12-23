@@ -16,27 +16,9 @@ impl RemovalFile {
         Self(config.with_file_name("waiting-removals.json").into())
     }
 
-    pub fn remember(&self, account: &str, item: &PendingDropItem, removal: Removal) {
-        let now = chrono::Utc::now().timestamp_millis();
-        self.update(|waiting| waiting.remember(account, item, removal, now));
-    }
-
-    /// False if nothing was written down.
-    pub fn forget(&self, account: &str, item: &PendingDropItem) -> bool {
-        self.update(|waiting| waiting.forget(account, item))
-    }
-
-    /// The server did not delete the song, and the listener hears it.
-    pub fn forget_deletion(&self, account: &str, song_id: &str) {
-        for (item, removal) in self.of_account(account) {
-            if removal == Removal::Delete && item.song_id == song_id {
-                self.forget(account, &item);
-            }
-        }
-    }
-
-    pub fn of_account(&self, account: &str) -> Vec<(PendingDropItem, Removal)> {
-        self.load().of_listener(account, 0).0
+    /// The notes of the account with these names, see [`DesktopConfig::names`].
+    pub fn of(&self, names: Vec<String>) -> AccountNotes {
+        AccountNotes { file: self.clone(), names }
     }
 
     fn load(&self) -> WaitingRemovals {
@@ -67,6 +49,50 @@ impl RemovalFile {
     }
 }
 
+/// What one account wrote down.
+#[derive(Clone)]
+pub(crate) struct AccountNotes {
+    file: RemovalFile,
+    /// The first one is for new notes.
+    names: Vec<String>,
+}
+
+impl AccountNotes {
+    pub fn remember(&self, item: &PendingDropItem, removal: Removal) {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.file.update(|waiting| {
+            self.names.iter().for_each(|name| {
+                waiting.forget(name, item);
+            });
+            if let Some(name) = self.names.first() {
+                waiting.remember(name, item, removal, now);
+            }
+        });
+    }
+
+    /// False if nothing was written down.
+    pub fn forget(&self, item: &PendingDropItem) -> bool {
+        self.file.update(|waiting| {
+            let forgotten = self.names.iter().filter(|name| waiting.forget(name, item));
+            forgotten.count() > 0
+        })
+    }
+
+    /// The server did not delete the song, and the listener hears it.
+    pub fn forget_deletion(&self, song_id: &str) {
+        for (item, removal) in self.all() {
+            if removal == Removal::Delete && item.song_id == song_id {
+                self.forget(&item);
+            }
+        }
+    }
+
+    pub fn all(&self) -> Vec<(PendingDropItem, Removal)> {
+        let waiting = self.file.load();
+        self.names.iter().flat_map(|name| waiting.of_listener(name, 0).0).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,13 +110,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.json");
         let file = RemovalFile::beside(&config);
-        file.remember("one", &item("a"), Removal::Drop);
-        file.remember("one", &item("b"), Removal::Delete);
+        let one = file.of(vec!["one".into()]);
+        one.remember(&item("a"), Removal::Drop);
+        one.remember(&item("b"), Removal::Delete);
 
         let next_start = RemovalFile::beside(&config);
         let waiting = [(item("a"), Removal::Drop), (item("b"), Removal::Delete)];
-        assert_eq!(next_start.of_account("one"), waiting);
-        assert!(next_start.of_account("two").is_empty());
+        assert!(next_start.of(vec!["two".into()]).all().is_empty());
+        let next_start = next_start.of(vec!["one".into()]);
+        assert_eq!(next_start.all(), waiting);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -98,11 +126,11 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
 
-        assert!(next_start.forget("one", &item("a")));
-        assert_eq!(next_start.of_account("one"), [(item("b"), Removal::Delete)]);
-        assert!(next_start.forget("one", &item("b")));
+        assert!(next_start.forget(&item("a")));
+        assert_eq!(next_start.all(), [(item("b"), Removal::Delete)]);
+        assert!(next_start.forget(&item("b")));
         assert!(!file.0.exists());
-        assert!(!next_start.forget("one", &item("b")));
+        assert!(!next_start.forget(&item("b")));
     }
 
     #[test]
@@ -110,8 +138,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = RemovalFile::beside(&dir.path().join("config.json"));
         std::fs::write(&*file.0, "{ not json").unwrap();
-        assert!(file.of_account("one").is_empty());
-        file.remember("one", &item("a"), Removal::Drop);
-        assert_eq!(file.of_account("one").len(), 1);
+        let notes = file.of(vec!["one".into()]);
+        assert!(notes.all().is_empty());
+        notes.remember(&item("a"), Removal::Drop);
+        assert_eq!(notes.all().len(), 1);
     }
 }
