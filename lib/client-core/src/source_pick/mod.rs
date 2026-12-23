@@ -87,7 +87,7 @@ impl Session {
         let (pages, is_seen) = (self.pages(), self.is_any_in_sight());
         let record = locked(&self.record);
         record.waits(now_ms)
-            || is_seen && record.is_any_on_its_way()
+            || is_seen && !record.is_empty()
             || (pages.iter()).any(|page| page.page().pick.counts_down(&record, now_ms))
     }
 }

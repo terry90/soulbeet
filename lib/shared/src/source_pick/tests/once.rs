@@ -1,76 +1,205 @@
 //! Whatever the listener does, in whatever order, a song the server took is never sent again.
 
-use std::collections::BTreeSet;
-
 use super::*;
+use crate::download::{IndexState, SkipKind};
+
+type Becomes = fn(DownloadProgress) -> DownloadProgress;
+
+/// What can become of a file the server took, and whether its song comes or is there.
+const BECOMES: [(Becomes, bool); 12] = [
+    (|row| row.with_state(DownloadState::Importing), true),
+    (|row| row.with_state(DownloadState::Imported), true),
+    // Navidrome does not list it in time.
+    (
+        |row| DownloadProgress {
+            index: Some(IndexState::Failed(not_added())),
+            ..row.with_state(DownloadState::Imported)
+        },
+        true,
+    ),
+    (|row| skipped(row, SkipKind::AlreadyInLibrary), true),
+    // The files are kept, so the listener can still add them.
+    (
+        |row| DownloadProgress {
+            retryable: true,
+            ..skipped(row, SkipKind::NoMatch { candidates: None })
+        },
+        true,
+    ),
+    (
+        |row| DownloadProgress {
+            retryable: true,
+            ..row.failed_with(not_added())
+        },
+        true,
+    ),
+    (|row| skipped(row, SkipKind::NothingToImport), false),
+    (
+        |row| skipped(row, SkipKind::NoMatch { candidates: None }),
+        false,
+    ),
+    (|row| row.failed_with(not_added()), false),
+    (|row| row.failed_with(offline()), false),
+    (
+        |row| row.with_state(DownloadState::Failed("Per-track timeout".into())),
+        false,
+    ),
+    (|row| row.with_state(DownloadState::Cancelled), false),
+];
+
+fn is_moving(row: &DownloadProgress) -> bool {
+    row.in_flight() || row.retryable
+}
+
+fn skipped(row: DownloadProgress, skip: SkipKind) -> DownloadProgress {
+    DownloadProgress {
+        skip: Some(skip),
+        ..row.with_state(DownloadState::ImportSkipped)
+    }
+}
+
+fn not_added() -> Failure {
+    Failure::new(
+        FailureCode::ImportBeetsFailed,
+        Stage::Import,
+        RetryAdvice::SameSourceLater,
+        "beets failed",
+    )
+}
+
+fn offline() -> Failure {
+    Failure::new(
+        FailureCode::PeerOffline,
+        Stage::Transfer,
+        RetryAdvice::OtherSource,
+        "peer is offline",
+    )
+}
+
+/// A file the server was asked for.
+struct Slot {
+    title: String,
+    row: DownloadProgress,
+    /// Its song comes or is there.
+    comes: bool,
+}
 
 /// The server, which knows what it took also when its answer is lost.
 #[derive(Default)]
 struct Server {
-    /// The titles of the songs it took.
-    taken: BTreeSet<String>,
+    /// The newest of a file only.
+    slots: Vec<Slot>,
+    /// What Transfers lists.
     rows: Vec<DownloadProgress>,
-    states: HashMap<(String, String), SentFileState>,
+    transfers: usize,
 }
 
 impl Server {
+    fn comes(&self, title: &str) -> bool {
+        (self.slots.iter()).any(|slot| slot.comes && slot.title == title)
+    }
+
     fn gets(&mut self, request: &SendRequest, statuses: &[EnqueueStatus]) -> Vec<QueuedDownload> {
         for (item, status) in request.items.iter().zip(statuses) {
             assert!(
-                !self.taken.contains(&item.title),
+                !self.comes(&item.title),
                 "{} is sent again, from {}",
                 item.title,
                 item.backend
             );
-            let id = format!("t{}", self.rows.len());
-            let state = match status {
+            let row = match status {
                 EnqueueStatus::Failed(failure) => {
-                    self.rows.push(
-                        row(item, &item.id, DownloadState::Queued).failed_with(failure.clone()),
-                    );
-                    SentFileState::Refused(failure.clone())
+                    row(item, &item.id, DownloadState::Queued).failed_with(failure.clone())
                 }
-                _ => {
-                    self.taken.insert(item.title.clone());
-                    self.rows.push(row(item, &id, DownloadState::InProgress));
-                    SentFileState::Queued
-                }
+                _ => row(item, &self.new_transfer(), DownloadState::InProgress),
             };
-            self.states
-                .insert((item.source.clone(), item.id.clone()), state);
+            let is_other =
+                |known: &DownloadProgress| (&known.source, &known.item) != (&item.source, &item.id);
+            self.slots.retain(|slot| is_other(&slot.row));
+            self.rows.retain(is_other);
+            self.rows.push(row.clone());
+            self.slots.push(Slot {
+                title: item.title.clone(),
+                row,
+                comes: !matches!(status, EnqueueStatus::Failed(_)),
+            });
         }
         lines(request, statuses.to_vec())
     }
 
-    /// One of the songs it took does not come after all.
-    fn fails(&mut self, title: &str) {
-        let failure = Failure::new(
-            FailureCode::PeerOffline,
-            Stage::Transfer,
-            RetryAdvice::OtherSource,
-            "peer is offline",
-        );
-        self.taken.remove(title);
-        let id = title.trim_start_matches("Song ");
-        for row in self.rows.iter_mut().filter(|row| row.item == id) {
-            *row = row.clone().failed_with(failure.clone());
-        }
-        for ((_, item), state) in &mut self.states {
-            if item == id {
-                *state = SentFileState::Refused(failure.clone());
+    fn new_transfer(&mut self) -> String {
+        self.transfers += 1;
+        format!("t{}", self.transfers)
+    }
+
+    fn changes(&mut self, at: usize, row: DownloadProgress, comes: bool) {
+        for listed in &mut self.rows {
+            if (&listed.source, &listed.item) == (&row.source, &row.item) {
+                listed.clone_from(&row);
             }
+        }
+        (self.slots[at].row, self.slots[at].comes) = (row, comes);
+    }
+
+    /// One of the songs that are on their way goes on or ends, also one whose files are kept.
+    fn goes_on(&mut self, dice: &mut Dice) {
+        let moving: Vec<usize> = (0..self.slots.len())
+            .filter(|&at| is_moving(&self.slots[at].row))
+            .collect();
+        if !moving.is_empty() {
+            let at = moving[dice.roll(moving.len())];
+            let (becomes, comes) = BECOMES[dice.roll(BECOMES.len())];
+            let row = DownloadProgress {
+                retryable: false,
+                index: None,
+                ..self.slots[at].row.clone().without_failure()
+            };
+            self.changes(at, becomes(row), comes);
         }
     }
 
-    /// Everything it took is downloaded, so its list is empty.
+    /// Another device of the listener sends a file again that did not come.
+    fn is_asked_elsewhere(&mut self, dice: &mut Dice, on_the_way: &[SendRequest]) {
+        let is_free = |slot: &Slot| {
+            let is_it = |item: &DownloadableItem| item.title == slot.title;
+            !self.comes(&slot.title)
+                && !(on_the_way.iter()).any(|request| request.items.iter().any(is_it))
+                && self.rows.contains(&slot.row)
+        };
+        let over: Vec<usize> = (0..self.slots.len())
+            .filter(|&at| is_free(&self.slots[at]))
+            .collect();
+        if !over.is_empty() {
+            let at = over[dice.roll(over.len())];
+            let id = self.new_transfer();
+            let row = DownloadProgress {
+                id,
+                ..(self.slots[at].row.clone().without_failure())
+                    .with_state(DownloadState::InProgress)
+            };
+            self.changes(at, row, true);
+        }
+    }
+
+    /// The listener clears what is over.
+    fn clears(&mut self) {
+        self.rows.retain(is_moving);
+    }
+
+    /// Everything it took is downloaded, and its list is empty.
     fn finishes(&mut self) {
         self.rows.clear();
     }
 
     fn says_of(&self, asked: &Unanswered) -> Vec<SentFileState> {
         let state = |file: &SentFile| {
-            let key = (file.source.clone(), file.item.clone());
-            self.states.get(&key).cloned()
+            let slot = (self.slots.iter())
+                .find(|slot| (&slot.row.source, &slot.row.item) == (&file.source, &file.item))?;
+            let failure = || slot.row.failure.clone().unwrap_or_else(offline);
+            Some(match slot.comes {
+                true => SentFileState::Queued,
+                false => SentFileState::Refused(failure()),
+            })
         };
         (asked.files.iter())
             .map(|file| state(file).unwrap_or(SentFileState::Unknown))
@@ -212,20 +341,20 @@ fn answers(
 }
 
 #[test]
-fn accepted_in_any_order_of_what_a_listener_can_do_on_any_page() {
-    for seed in 0..1_500 {
+fn whatever_happens_in_whatever_order_every_page_tells_the_truth() {
+    for seed in 0..3_000 {
         let mut dice = Dice(seed);
         let mut server = Server::default();
         let first = page();
         let mut pages = vec![first.beside(page()), first.beside(page()), first];
         let mut on_the_way: Vec<SendRequest> = Vec::new();
-        let mut asked: Vec<Unanswered> = Vec::new();
+        let mut asked: Vec<(Unanswered, Vec<SentFileState>)> = Vec::new();
         for step in 0..80 {
             let now_ms = step * 3_000;
             let at = dice.roll(pages.len());
             let pick = &mut pages[at];
             let cards = pick.view(now_ms).cards;
-            match dice.roll(17) {
+            match dice.roll(21) {
                 0..=2 if !cards.is_empty() => {
                     let card = &cards[dice.roll(cards.len())];
                     pick.toggle_song(&card.songs[dice.roll(card.songs.len())].key);
@@ -236,23 +365,27 @@ fn accepted_in_any_order_of_what_a_listener_can_do_on_any_page() {
                 7 => _ = pick.choose_other_source(),
                 8 => _ = pick.leave_other_source(),
                 9 => _ = pick.compare_with_transfers(&server.rows, now_ms),
-                10 => server.finishes(),
-                11 => asked.extend(pick.ask(now_ms)),
+                // It takes the listener longer than an answer of the server.
+                10 if asked.is_empty() => {
+                    pick.compare_with_transfers(&server.rows, now_ms);
+                    server.clears();
+                }
+                // What the server said may be old when it is heard.
+                11 => asked.extend((pick.ask(now_ms).into_iter()).map(|asked| {
+                    let says = server.says_of(&asked);
+                    (asked, says)
+                })),
                 // Closed, and opened again or for something else.
                 12 if !pick.view(now_ms).sending => {
                     *pick = pick.beside(page());
                     pick.check(now_ms);
                 }
                 13 => pick.transfers_changed(now_ms),
-                14 => {
-                    let taken: Vec<String> = server.taken.iter().cloned().collect();
-                    if !taken.is_empty() {
-                        server.fails(&taken[dice.roll(taken.len())]);
-                    }
-                }
+                14..=16 => server.goes_on(&mut dice),
+                17 => server.is_asked_elsewhere(&mut dice, &on_the_way),
                 _ if !asked.is_empty() => {
-                    let asked = asked.remove(0);
-                    pick.told(&asked, &server.says_of(&asked), now_ms);
+                    let (asked, says) = asked.remove(0);
+                    pick.told(&asked, &says, now_ms);
                 }
                 _ => {}
             }
@@ -265,34 +398,71 @@ fn accepted_in_any_order_of_what_a_listener_can_do_on_any_page() {
                 assert!(!pick.has_open_songs());
             }
         }
-        knows_the_truth(&mut pages, &mut server, on_the_way);
+        for request in on_the_way {
+            let answer = answers(&mut dice, &mut server, &request);
+            pages[0].answered(&request, answer, 240_000);
+        }
+        for _ in 0..20 {
+            server.goes_on(&mut dice);
+        }
+        knows_the_truth(seed, &mut pages, &server);
     }
 }
 
-/// Once every answer is there, no page shows anything the server would not say.
-fn knows_the_truth(pages: &mut Vec<Page>, server: &mut Server, on_the_way: Vec<SendRequest>) {
+/// Once everything is over, every page says what the server says, and goes on saying it.
+fn knows_the_truth(seed: u64, pages: &mut Vec<Page>, server: &Server) {
     const LATER: i64 = 1_000_000;
-    let mut new = pages[0].beside(page());
-    for request in on_the_way {
-        let answer = server.gets(
-            &request,
-            &vec![EnqueueStatus::Enqueued; request.items.len()],
-        );
-        new.answered(&request, Ok(answer), LATER);
-    }
-    new.check(LATER);
-    for asked in new.ask(LATER) {
-        new.told(&asked, &server.says_of(&asked), LATER);
-    }
-    let is_taken = |song: &PickSong| server.taken.contains(&song.title);
-    for song in new.view(LATER).cards.iter().flat_map(|card| &card.songs) {
-        let state = if is_taken(song) { QUEUED } else { EMPTY };
-        assert_eq!(song.state, state, "{}", song.title);
-    }
-    for page in pages {
+    pages.push(pages[0].beside(page()));
+    for page in &mut *pages {
         page.leave_other_source();
-        for song in page.view(LATER).cards.iter().flat_map(|card| &card.songs) {
-            assert_eq!(song.state == QUEUED, is_taken(song), "{song:?}");
+    }
+    let shown = |pages: &[Page]| -> Vec<Vec<PickSong>> {
+        let songs = |page: &Page| {
+            let cards = page.view(LATER).cards;
+            cards.into_iter().flat_map(|card| card.songs).collect()
+        };
+        pages.iter().map(songs).collect()
+    };
+    let mut settled: Option<Vec<Vec<PickSong>>> = None;
+    for round in 0..4 {
+        let now_ms = LATER + round * 60_000;
+        pages[0].check(now_ms);
+        let stays = |pages: &[Page], when: &str| {
+            if let Some(settled) = &settled {
+                assert_eq!(&shown(pages), settled, "seed {seed}, round {round}: {when}");
+            }
+        };
+        stays(pages, "a page is opened");
+        for asked in pages[0].ask(now_ms) {
+            pages[0].told(&asked, &server.says_of(&asked), now_ms);
+            stays(pages, "the server says what it knows");
+        }
+        pages[0].compare_with_transfers(&server.rows, now_ms);
+        stays(pages, "Transfers is read");
+        settled = Some(shown(pages));
+    }
+    let shown = settled.unwrap();
+    let (new, kept) = shown.split_last().unwrap();
+    for song in new {
+        let state = if server.comes(&song.title) {
+            QUEUED
+        } else {
+            EMPTY
+        };
+        assert_eq!(song.state, state, "seed {seed}: {}", song.title);
+    }
+    for (page, songs) in pages.iter_mut().zip(kept) {
+        for song in songs {
+            let is_offered = match song.state {
+                SongState::Box { .. } => true,
+                SongState::Answered(answer) => !answer.is_spoken_for(),
+                SongState::Sending => false,
+            };
+            assert_ne!(
+                is_offered,
+                server.comes(&song.title),
+                "seed {seed}: {song:?}"
+            );
         }
         assert!(page.has_open_songs() || page.retry(LATER, []).is_empty());
     }

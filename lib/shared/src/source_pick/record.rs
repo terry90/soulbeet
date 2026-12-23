@@ -1,18 +1,20 @@
 //! What became of every file the listener sent in this session, whichever page sent it. Pages
 //! read it and keep no answer of their own.
 //!
-//! Where an answer never came, Transfers may show the song, and the server is asked. Only its
-//! word makes one "not sent": Transfers lists nothing that is over, so a song missing there may
-//! have been downloaded meanwhile.
+//! A song is on its way, it is here, or it will not come (`RequestEnd`). One that will not come
+//! stays so until a newer try, or until a row in Transfers is on its way or here. That a song
+//! which was queued will not come is only for the server to say, as it may go on to another source.
+//! A song missing in Transfers may have been downloaded meanwhile.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use super::answer::{read_answers, Doubt, Help, Refusal, RefusalReason, SongAnswer};
 use super::same::Identity;
 use super::{song_key, File, SendRequest};
 use crate::download::{
-    DownloadProgress, DownloadableItem, QueuedDownload, SentFile, SentFileState, MAX_SENT_FILES,
+    DownloadProgress, DownloadableItem, QueuedDownload, RequestEnd, SentFile, SentFileState,
+    MAX_SENT_FILES,
 };
 use crate::failure::{Failure, FailureCode};
 use crate::transfers::song_name;
@@ -35,6 +37,9 @@ const NEVER_ARRIVED: SongAnswer = SongAnswer::Refused(Refusal {
 /// Which try it is. A later one has a greater number.
 pub(super) type TryId = usize;
 
+/// The key of a file, and its song.
+pub(super) type Named<'a> = (&'a str, &'a Identity);
+
 /// One file in one request.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Try {
@@ -47,10 +52,6 @@ pub(super) struct Try {
     pub answered_at_ms: i64,
     /// Its place among all answers, the last one first of all to be told.
     pub answered_nth: u64,
-    /// The newest try of the same song, from any page.
-    pub newest: TryId,
-    /// The answer did not come with the reply, so what Transfers shows later counts more.
-    learnt: bool,
     /// The transfers there were before it.
     listed_before: Arc<HashSet<String>>,
     /// When the server is asked what became of it, if it is.
@@ -86,21 +87,23 @@ impl Try {
         self.answer == Some(NO_ANSWER)
     }
 
-    /// The listener was never told by the server itself, so Transfers may know better.
+    /// It was answered, and Transfers may show that it comes after all.
     fn is_unsure(&self) -> bool {
-        self.is_unanswered() || self.learnt && matches!(self.answer, Some(SongAnswer::Refused(_)))
+        self.answer.is_some_and(|answer| !answer.is_accepted())
     }
 
-    fn is_refused_for_good(&self) -> bool {
-        !self.learnt && matches!(self.answer, Some(SongAnswer::Refused(_)))
+    /// It is being sent, on its way or here, so nothing may send the same song again.
+    fn is_coming(&self) -> bool {
+        self.answer.is_none_or(SongAnswer::is_spoken_for)
     }
 
     fn is_file_of(&self, row: &DownloadProgress) -> bool {
         self.item.id == row.item && self.item.source == row.source
     }
 
-    fn is_the_song_of(&self, key: &str, identity: &Identity) -> bool {
-        self.key == key || self.identity.is_surely(identity)
+    /// What tells its song from another one.
+    pub fn named(&self) -> Named<'_> {
+        (&self.key, &self.identity)
     }
 
     /// The time of the next question grows with the time it was asked for already.
@@ -135,14 +138,14 @@ impl SentRecord {
         (self.tries.iter().enumerate()).map(|(at, tried)| (at + self.forgotten, tried))
     }
 
-    /// The tries of this very file or of surely the same song, the newest first.
-    pub(super) fn tries_of<'a>(
-        &'a self,
-        key: &'a str,
-        identity: &'a Identity,
-    ) -> impl Iterator<Item = (TryId, &'a Try)> {
-        let is_it = move |(_, tried): &(TryId, &Try)| tried.is_the_song_of(key, identity);
-        self.all().rev().filter(is_it)
+    /// The tries of any of `files`, or of surely the same song, the newest first.
+    pub(super) fn tries_of(&self, files: &[Named]) -> Vec<(TryId, &Try)> {
+        let is_it = |tried: &Try| {
+            (files.iter()).any(|(key, identity)| {
+                tried.key == *key || tried.identity.is_surely(identity)
+            })
+        };
+        (self.all().rev().filter(|(_, tried)| is_it(tried))).collect()
     }
 
     // Sending
@@ -175,29 +178,21 @@ impl SentRecord {
         identity: Identity,
         listed: &Arc<HashSet<String>>,
     ) -> TryId {
-        let (id, key) = (self.forgotten + self.tries.len(), song_key(&item));
-        for tried in &mut self.tries {
-            if tried.is_the_song_of(&key, &identity) {
-                tried.newest = id;
-            }
-        }
         self.tries.push(Try {
-            key,
+            key: song_key(&item),
             search_id,
             item,
             identity,
             answer: None,
             answered_at_ms: 0,
             answered_nth: 0,
-            newest: id,
-            learnt: false,
             listed_before: listed.clone(),
             ask_at_ms: None,
             asked_since_ms: 0,
             asked_last_ms: 0,
             heard: false,
         });
-        id
+        self.forgotten + self.tries.len() - 1
     }
 
     /// The server's answer to a request: a line for each song it says something of, its refusal
@@ -222,21 +217,18 @@ impl SentRecord {
             Err(None) => vec![NO_ANSWER; request.items.len()],
         };
         for (&id, answer) in request.tries.iter().zip(answers) {
-            self.is_answered(id, answer, false, now_ms);
+            self.is_answered(id, answer, now_ms);
         }
     }
 
-    fn is_answered(&mut self, id: TryId, answer: SongAnswer, learnt: bool, now_ms: i64) {
+    fn is_answered(&mut self, id: TryId, answer: SongAnswer, now_ms: i64) {
         self.answers += 1;
         let nth = self.answers;
         let Some(tried) = self.at_mut(id) else { return };
-        (tried.answer, tried.learnt) = (Some(answer), learnt);
+        tried.answer = Some(answer);
         (tried.answered_at_ms, tried.answered_nth) = (now_ms, nth);
-        tried.ask_at_ms = None;
-        if !learnt {
-            (tried.asked_since_ms, tried.asked_last_ms) = (now_ms, now_ms);
-            tried.ask_at_ms = tried.is_unanswered().then_some(tried.next_question_ms());
-        }
+        (tried.asked_since_ms, tried.asked_last_ms) = (now_ms, now_ms);
+        tried.ask_at_ms = tried.is_unanswered().then_some(tried.next_question_ms());
     }
 
     // What Transfers shows
@@ -246,7 +238,7 @@ impl SentRecord {
         self.tries.iter().any(Try::is_unsure)
     }
 
-    /// Takes over what `rows`, the transfers, say of songs nobody is sure of. Says whether
+    /// Takes over what `rows`, the transfers, say of songs that are not queued. Says whether
     /// anything changed.
     pub fn compare_with_transfers<'a>(
         &mut self,
@@ -255,7 +247,7 @@ impl SentRecord {
     ) -> bool {
         let news = self.news_in(rows);
         for (id, answer) in &news {
-            self.is_answered(*id, *answer, true, now_ms);
+            self.is_answered(*id, *answer, now_ms);
         }
         !news.is_empty()
     }
@@ -263,67 +255,55 @@ impl SentRecord {
     fn news_in<'a>(
         &self,
         rows: impl IntoIterator<Item = &'a DownloadProgress>,
-    ) -> Vec<(TryId, SongAnswer)> {
-        let unsure: Vec<(TryId, &Try)> =
-            self.all().filter(|(_, tried)| tried.is_unsure()).collect();
-        if unsure.is_empty() {
-            return Vec::new();
+    ) -> BTreeMap<TryId, SongAnswer> {
+        let mut news = BTreeMap::new();
+        if !self.is_unsure() {
+            return news;
         }
-        // Each row is read once, as Transfers can be long and each of its names has to be taken
-        // apart. The first that did not fail decides, else the last one.
-        let mut answers: HashMap<TryId, Option<Failure>> = HashMap::new();
         for row in rows {
-            if let Some(id) = self.song_of(row, &unsure) {
-                let failure = row.never_came();
-                (answers.entry(id))
-                    .and_modify(|known| {
-                        if known.is_some() {
-                            known.clone_from(&failure);
-                        }
-                    })
-                    .or_insert(failure);
+            let Some(id) = self.try_of(row) else { continue };
+            match row.request_end() {
+                RequestEnd::OnItsWay | RequestEnd::Here => _ = news.insert(id, SongAnswer::Queued),
+                RequestEnd::WontCome(failure) if self.at(id).is_unanswered() => {
+                    let known = news.entry(id).or_insert(NO_ANSWER);
+                    if *known != SongAnswer::Queued {
+                        *known = SongAnswer::of_refusal(&failure);
+                    }
+                }
+                RequestEnd::WontCome(_) => {}
             }
         }
-        let mut news: Vec<(TryId, SongAnswer)> = (answers.into_iter())
-            .map(|(id, failure)| {
-                let refusal = failure.as_ref().map(SongAnswer::of_refusal);
-                (id, refusal.unwrap_or(SongAnswer::Queued))
-            })
-            .filter(|(id, answer)| self.at(*id).answer != Some(*answer))
-            .collect();
-        news.sort_by_key(|(id, _)| *id);
         news
     }
 
-    /// The song nobody is sure of that a transfer stands for.
-    fn song_of(&self, row: &DownloadProgress, unsure: &[(TryId, &Try)]) -> Option<TryId> {
+    /// The try that is not known to come and that a transfer stands for.
+    fn try_of(&self, row: &DownloadProgress) -> Option<TryId> {
         let is_new = |tried: &Try| !tried.listed_before.contains(&row.id);
-        let own = (unsure.iter().rev()).find(|(_, tried)| tried.is_file_of(row));
+        let own = self.all().rev().find(|(_, tried)| tried.is_file_of(row));
         if let Some((id, tried)) = own {
-            return (is_new(tried) || row.in_flight()).then_some(*id);
-        }
-        let is_of_another = || self.tries.iter().any(|tried| tried.is_file_of(row));
-        if !unsure.iter().any(|(_, tried)| is_new(tried)) || is_of_another() {
-            return None;
+            // An old row that is over tells of an earlier try.
+            return (tried.is_unsure() && (is_new(tried) || !row.is_over())).then_some(id);
         }
         // The server may have gone on to another source, whose file has another name.
+        let is_lost = |tried: &Try| tried.is_unanswered() && is_new(tried);
+        if !self.tries.iter().any(is_lost) {
+            return None;
+        }
         let (artist, title) = song_name(row, true);
         let named = Identity::named(&artist, &title);
-        let mut alike = (self.tries.iter())
-            .filter(|tried| !tried.is_refused_for_good() && tried.identity.has_names_of(&named))
-            .map(|tried| tried.newest);
-        let only = alike.next()?;
-        let is_it = |(id, tried): &(TryId, &Try)| *id == only && is_new(tried);
-        (alike.all(|id| id == only) && unsure.iter().any(is_it)).then_some(only)
+        let mut alike = (self.all())
+            .filter(|(_, tried)| tried.is_coming() && tried.identity.has_names_of(&named));
+        let (id, only) = alike.next()?;
+        (is_lost(only) && alike.next().is_none()).then_some(id)
     }
 
     // What the server knows
 
-    /// Whether anybody may still say something new on their own.
+    /// Whether anybody may still say what became of a song nobody answered for.
     pub fn waits(&self, now_ms: i64) -> bool {
         self.tries.iter().any(|tried| {
             let is_recent = now_ms - tried.answered_at_ms < GIVE_UP_AFTER_MS;
-            tried.ask_at_ms.is_some() || tried.is_unsure() && is_recent
+            tried.ask_at_ms.is_some() || tried.is_unanswered() && is_recent
         })
     }
 
@@ -332,18 +312,16 @@ impl SentRecord {
         self.tries.iter().filter_map(|tried| tried.ask_at_ms).min()
     }
 
-    /// The songs that have no box, and for each of them only the try that counts.
+    /// The tries of songs that have no box.
     fn spoken_for(&mut self) -> impl Iterator<Item = &mut Try> {
-        let forgotten = self.forgotten;
-        (self.tries.iter_mut().enumerate())
-            .filter(move |(at, tried)| tried.newest == at + forgotten)
-            .map(|(_, tried)| tried)
-            .filter(|tried| tried.answer.is_some_and(SongAnswer::is_spoken_for))
+        let is_it = |tried: &&mut Try| tried.answer.is_some_and(SongAnswer::is_spoken_for);
+        self.tries.iter_mut().filter(is_it)
     }
 
-    /// Whether a song is on its way, which may still fail.
-    pub fn is_any_on_its_way(&self) -> bool {
-        (self.tries.iter()).any(|tried| tried.answer.is_some_and(SongAnswer::is_spoken_for))
+    /// Whether nothing was sent yet. Else a song on its way may fail, and one that failed may
+    /// come after all.
+    pub fn is_empty(&self) -> bool {
+        self.tries.is_empty()
     }
 
     /// A page is opened. A song that failed meanwhile gets its box back, which only the server
@@ -416,9 +394,16 @@ impl SentRecord {
                 SentFileState::Queued => SongAnswer::Queued,
                 SentFileState::AlreadyRunning => SongAnswer::AlreadyRunning,
             };
-            self.is_answered(id, answer, true, now_ms);
+            self.is_answered(id, answer, now_ms);
             changed = true;
         }
         changed
     }
+}
+
+/// Where a song stands, as its `tries` say, the newest first: one of them that is being sent, on
+/// its way or here, else the newest.
+pub(super) fn decisive<'a>(tries: &[(TryId, &'a Try)]) -> Option<(TryId, &'a Try)> {
+    let coming = tries.iter().find(|(_, tried)| tried.is_coming());
+    coming.or(tries.first()).copied()
 }

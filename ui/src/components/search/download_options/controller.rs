@@ -217,7 +217,7 @@ impl PickSession {
             let (shown, now) = (*this.now_ms.peek(), clock());
             let record = this.record.peek();
             record.waits(now)
-                || record.is_any_on_its_way() && this.is_any_in_sight()
+                || !record.is_empty() && this.is_any_in_sight()
                 || this.any_page(|page, record| page.pick.counts_down(record, shown))
         };
         let mut watching = self.watching;

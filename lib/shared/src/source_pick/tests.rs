@@ -5,6 +5,7 @@ use crate::download::{
 };
 use crate::transfers::TransferProblem;
 
+mod ended;
 mod once;
 mod order;
 mod page;
@@ -734,14 +735,17 @@ fn a_failed_or_cancelled_transfer_does_not_prove_that_a_song_is_queued() {
     let kind = ReasonKind::Code(FailureCode::TransferCancelled);
     assert_eq!(result(&pick, 1_000).reasons, [reason(kind, "Song 3")]);
 
-    // One that was downloaded and not added is there.
+    // One that was downloaded and not added is there while its files are kept.
     let not_added = Failure::new(
         FailureCode::ImportBeetsFailed,
         Stage::Import,
         RetryAdvice::NeedsUser,
         "beets failed",
     );
-    let kept = row(&file, "t3", DownloadState::Queued).failed_with(not_added);
+    let kept = DownloadProgress {
+        retryable: true,
+        ..row(&file, "t3", DownloadState::Queued).failed_with(not_added)
+    };
     let mut pick = unanswered();
     assert!(pick.compare_with_transfers([&kept], 1_000));
     assert_eq!(states(&pick, PEER), [QUEUED; 3]);

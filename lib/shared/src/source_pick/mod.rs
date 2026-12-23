@@ -32,7 +32,7 @@ pub use view::{
     AllTicked, Filters, Missing, PickBar, PickCard, PickSong, PickView, Service, SongState,
 };
 
-use record::{Try, TryId};
+use record::{decisive, Named, Try, TryId};
 use result::{result_of, Answered};
 use same::{bare_title, Identity};
 
@@ -99,34 +99,32 @@ impl AskedSong {
         record.at(self.tries[0])
     }
 
-    /// The newest try of the song, from whichever page.
-    fn newest<'a>(&self, record: &'a SentRecord) -> (TryId, &'a Try) {
-        let newest = self.tries.iter().map(|&id| record.at(id).newest).max();
-        let id = newest.unwrap_or(self.tries[0]);
-        (id, record.at(id))
+    /// Every try of the song, from whichever page, the newest first.
+    fn all_tries<'a>(&self, record: &'a SentRecord) -> Vec<(TryId, &'a Try)> {
+        let own: Vec<Named> = (self.tries.iter())
+            .map(|&id| record.at(id).named())
+            .collect();
+        record.tries_of(&own)
     }
 
     fn pending<'a>(&self, record: &'a SentRecord) -> Option<&'a Try> {
         (self.tries.last().map(|&id| record.at(id))).filter(|tried| tried.answer.is_none())
     }
 
-    /// The try whose answer counts. While this page sends the song again it is the one before,
-    /// and there is none while the song is sent for the first time or from another page.
-    fn counts<'a>(&self, record: &'a SentRecord) -> Option<&'a Try> {
-        let (id, newest) = self.newest(record);
-        if newest.answer.is_some() {
-            return Some(newest);
-        }
-        let mut own = self.tries.iter().rev().map(|&id| record.at(id));
-        (self.tries.contains(&id)).then(|| own.find(|tried| tried.answer.is_some()))?
+    /// The try that says where the song stands. While this page sends the song again it is one
+    /// before, and there is none while the song is sent for the first time or from another page.
+    fn counts<'a>(&self, record: &'a SentRecord) -> Option<(TryId, &'a Try)> {
+        let mut tries = self.all_tries(record);
+        tries.retain(|(id, tried)| tried.answer.is_some() || !self.tries.contains(id));
+        decisive(&tries).filter(|(_, tried)| tried.answer.is_some())
     }
 
     fn answer(&self, record: &SentRecord) -> Option<SongAnswer> {
-        self.counts(record)?.answer
+        self.counts(record)?.1.answer
     }
 
     fn is_accepted(&self, record: &SentRecord) -> bool {
-        (self.newest(record).1.answer).is_some_and(SongAnswer::is_accepted)
+        (self.answer(record)).is_some_and(SongAnswer::is_accepted)
     }
 
     /// It can be sent again, from its source or from another one.
@@ -143,7 +141,7 @@ impl AskedSong {
 
     fn wait(&self, record: &SentRecord, now_ms: i64) -> Option<u32> {
         let seconds = self.refusal(record)?.retry_after_seconds?;
-        let until = self.counts(record)?.answered_at_ms + i64::from(seconds) * 1000;
+        let until = self.counts(record)?.1.answered_at_ms + i64::from(seconds) * 1000;
         u32::try_from((until - now_ms + 999) / 1000)
             .ok()
             .filter(|&seconds| seconds > 0)
@@ -619,8 +617,10 @@ impl SourcePick {
         let mut tries = Vec::new();
         for asked in &mut self.asked {
             let helps = |refusal: Refusal| refusal.help == Help::Retry;
-            if asked.refusal(record).is_some_and(helps) && asked.wait(record, now_ms).is_none() {
-                let id = record.starts_again(asked.newest(record).0, &listed);
+            let is_ready =
+                asked.refusal(record).is_some_and(helps) && asked.wait(record, now_ms).is_none();
+            if let Some((last, _)) = asked.counts(record).filter(|_| is_ready) {
+                let id = record.starts_again(last, &listed);
                 asked.tries.push(id);
                 tries.push(id);
             }
@@ -631,27 +631,31 @@ impl SourcePick {
     /// Something, once, when no song is left to do something about and this page was the last to
     /// hear of one.
     pub fn take_all_queued(&mut self, record: &SentRecord) -> Option<AllQueued> {
-        let open = || self.asked.iter().filter(|song| !song.settled);
+        let open: Vec<(&AskedSong, (TryId, &Try))> = (self.asked.iter())
+            .filter(|song| !song.settled)
+            .filter_map(|song| Some((song, song.counts(record)?)))
+            .collect();
+        let is_queued = |song: &AskedSong| song.settled || song.is_accepted(record);
         if self.is_sending(record)
             || self.other(record).is_some()
             || self.ticks(record).next().is_some()
-            || !open().all(|song| song.is_accepted(record))
+            || !self.asked.iter().all(is_queued)
         {
             return None;
         }
-        let last = open().max_by_key(|song| song.newest(record).1.answered_nth)?;
-        let is_told_here = last.tries.contains(&last.newest(record).0);
-        let queued: Vec<&DownloadableItem> = open()
-            .map(|song| song.newest(record).1)
-            .filter(|tried| tried.answer == Some(SongAnswer::Queued))
-            .map(|tried| &tried.item)
+        let (last, (last_try, _)) =
+            (open.iter()).max_by_key(|(_, (_, tried))| tried.answered_nth)?;
+        let is_told_here = last.tries.contains(last_try);
+        let queued: Vec<&DownloadableItem> = (open.iter())
+            .filter(|(_, (_, tried))| tried.answer == Some(SongAnswer::Queued))
+            .map(|(_, (_, tried))| &tried.item)
             .collect();
         let album = queued.first().map(|first| first.album.trim());
         let same_album =
             |name: &&str| (queued.iter()).all(|item| item.album.trim().eq_ignore_ascii_case(name));
         let done = AllQueued {
             queued: queued.len(),
-            already_running: open().count() - queued.len(),
+            already_running: open.len() - queued.len(),
             album: album
                 .filter(|name| !name.is_empty())
                 .filter(same_album)
@@ -754,19 +758,15 @@ impl SourcePick {
         (other.into_iter())
             .flat_map(|other| self.songs_of(record, other))
             .filter_map(move |song| {
-                let asked = &self.asked[song];
-                let first = &asked.first(record).identity;
+                let first = &self.asked[song].first(record).identity;
                 // The one on its way stays on the page until it is answered. What was asked for under
                 // a search the server forgot was never asked of its source.
-                let newest = asked.newest(record).0;
-                let tried = (asked.tries.iter().chain([&newest]))
-                    .map(|&id| record.at(id))
-                    .filter(|tried| {
-                        tried.answer.is_some() && !record.expired.contains(&tried.search_id)
-                    });
+                let tried = self.asked[song].all_tries(record);
                 let was_tried = |file: &File| {
-                    (tried.clone()).any(|known| {
-                        known.item.backend == file.item.backend
+                    (tried.iter().map(|(_, known)| known)).any(|known| {
+                        known.answer.is_some()
+                            && !record.expired.contains(&known.search_id)
+                            && known.item.backend == file.item.backend
                             && known.item.source == file.item.source
                     })
                 };
@@ -811,19 +811,23 @@ impl SourcePick {
         self.asked.iter().any(|song| song.tries.contains(&id))
     }
 
-    /// Where the song of a file stands. Only the newest try of the song counts, from whichever
-    /// page. When that failed the song has its box again, but for the files this page tried:
-    /// those say why, until the song fails after the listener was told that it is queued.
+    /// Where the song of a file stands. When it will not come it has its box again, but for the
+    /// files this page tried: those say why, until the song fails after the listener was told that
+    /// it is queued.
     fn state_of(&self, record: &SentRecord, file: &File) -> SongState {
         let key = song_key(file.item);
+        // What this page sent for the song is known from every page by the files it sent.
+        let own = (self.asked.iter().flat_map(|song| &song.tries))
+            .map(|&id| record.at(id).named())
+            .filter(|(sent, identity)| *sent == key || identity.is_surely(file.identity));
+        let files: Vec<Named> = own.chain([(&*key, file.identity)]).collect();
+        let mut tries = record.tries_of(&files);
         // What this page sends stays as it was until the answer is there.
-        let mut is_sent_here = false;
-        let newest = (record.tries_of(&key, file.identity)).find(|(id, tried)| {
-            let is_mine = tried.answer.is_none() && self.started(*id);
-            is_sent_here |= is_mine && tried.key == key;
-            !is_mine
-        });
-        match newest.map(|(_, tried)| tried.answer) {
+        let is_mine = |id: TryId, tried: &Try| tried.answer.is_none() && self.started(id);
+        let is_sent_here =
+            (tries.iter()).any(|(id, tried)| is_mine(*id, tried) && tried.key == key);
+        tries.retain(|(id, tried)| !is_mine(*id, tried));
+        match decisive(&tries).map(|(_, tried)| tried.answer) {
             Some(None) => return SongState::Sending,
             Some(Some(answer)) if answer.is_spoken_for() => return SongState::Answered(answer),
             _ => {}
@@ -837,14 +841,12 @@ impl SourcePick {
         let is_tried_here = (self.asked.iter().filter(is_open))
             .flat_map(|song| song.tries.iter().map(|&id| record.at(id)))
             .any(|tried| tried.key == key && !is_sent_anew(tried));
-        let said_last = || {
-            (record.tries_of(&key, file.identity).map(|(_, tried)| tried))
-                .filter(|tried| tried.key == key)
-                .find_map(|tried| tried.answer)
-        };
-        match is_tried_here.then(said_last).flatten() {
-            Some(answer) if !answer.is_spoken_for() => SongState::Answered(answer),
-            _ => SongState::Box {
+        let said_last = (tries.iter().find(|(_, tried)| tried.key == key))
+            .and_then(|(_, tried)| tried.answer)
+            .filter(|_| is_tried_here);
+        match said_last {
+            Some(answer) => SongState::Answered(answer),
+            None => SongState::Box {
                 ticked: is_sent_here || self.ticked.contains(&key),
             },
         }
@@ -1046,7 +1048,8 @@ impl SourcePick {
                 // Files sent for the first time stay ticked until the answer is there.
                 let on_the_way = self.asked.iter().filter_map(|song| {
                     let key = &song.pending(record)?.key;
-                    let is_sent_again = (song.counts(record)).is_some_and(|last| last.key == *key);
+                    let is_sent_again =
+                        (song.counts(record)).is_some_and(|(_, last)| last.key == *key);
                     (!is_sent_again).then(|| key.clone())
                 });
                 let ticks = self.ticks(record).map(|file| song_key(file.item));
