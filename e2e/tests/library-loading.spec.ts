@@ -1,7 +1,8 @@
-// Library while its albums are on their way and the library changes meanwhile.
+// Library while its albums are on their way and the library changes meanwhile, and windows that
+// work while Escape is pressed.
 
 import { type BrowserContext, expect, type Page, type Route, test } from '@playwright/test';
-import { main, openLibrary } from '../helpers/library.js';
+import { main, openLibrary, refusal } from '../helpers/library.js';
 import { answerUpdates } from '../helpers/updates.js';
 
 /** The albums of the library, answered one request at a time. */
@@ -60,4 +61,26 @@ test('albums that did not come say so, also when the library changed meanwhile',
   await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(before + held.length);
   for (const { route } of held) await answer(route);
   await expect(main(page).getByRole('button', { name: /Retry|Try again/ })).toBeVisible({ timeout: 10_000 });
+});
+
+test('a window that is still working stays open however often Escape is pressed, and tells why it failed', async ({ context, page }) => {
+  await openLibrary(context, page);
+  await page.goto('/library?tab=playlists');
+  const held: Route[] = [];
+  await page.route('**/api/playlists/create', (route) => { held.push(route); });
+  await main(page).getByRole('button', { name: /^New playlist$/i }).first().click();
+  const dialog = page.getByRole('dialog').filter({ has: page.getByRole('textbox') });
+  await dialog.getByRole('textbox').first().fill('Rain');
+  await dialog.getByRole('button', { name: /^Create/ }).click();
+  await expect.poll(() => held.length).toBe(1);
+  for (let press = 0; press < 3; press += 1) {
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    await expect(dialog).toBeVisible();
+  }
+  await held[0]!.fulfill(refusal('No space left on device'));
+  await expect(dialog.getByText(/Something went wrong/)).toBeVisible();
+  // Now it closes, and its button opens it again.
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
 });

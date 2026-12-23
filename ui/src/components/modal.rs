@@ -49,6 +49,12 @@ fn modal_open_script(id: &str) -> String {
             const at = list ? [...list.querySelectorAll("[data-focus-row]")].findIndex((row) => row.contains(back)) : -1;
             window["{id}-return"] = {{ back, list, at, held }};
             dialog.showModal();
+            // The browser closes it at the second Escape, also while its work goes on.
+            dialog.addEventListener("close", () => {{
+                if (!dialog.isConnected || held.signal.aborted) return;
+                dialog.showModal();
+                document.getElementById(`${{dialog.id}}-body`)?.focus({{ preventScroll: true }});
+            }}, {{ signal: held.signal }});
             const panel = document.getElementById("{id}-panel");
             const area = panel.parentElement;
             if ("grows" in panel.dataset) {{
