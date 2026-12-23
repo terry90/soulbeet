@@ -122,6 +122,8 @@ android {
         unitTests {
             isIncludeAndroidResources = true
             isReturnDefaultValues = true
+            // The whole suite runs in one process and fills Gradle's 512 MB.
+            all { it.maxHeapSize = "1g" }
             // The cleaner of the objects from the core needs it under Robolectric.
             all { it.jvmArgs("--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED") }
             // The rules shared with the server run in the core that the bindings were made from.
