@@ -1449,7 +1449,7 @@ mod tests {
             let dots = *listeners(&mut dom, "click").last().unwrap();
             let entries = click_and_find(&mut dom, dots, "click");
             let html = dioxus_ssr::render(&dom);
-            assert_eq!(html.matches("aria-disabled=\"true\"").count(), off, "{html}");
+            assert_eq!(html.matches("aria-disabled=true").count(), off, "{html}");
             click(&mut dom, *entries.last().unwrap());
             assert_eq!(PRESSED.get(), 1, "the answer says why nothing is deleted");
         }

@@ -687,7 +687,10 @@ mod tests {
         press(&away, "click", "Reconnecting to Kitchen…");
         assert_eq!(*away.sent.borrow(), [MiniPlayerAction::ShowDevices]);
         let next = page.split("<button").find(|button| button.contains("Next track")).unwrap();
-        assert!(next.contains("disabled=true"), "{next}");
+        assert!(next.contains("aria-disabled=\"true\"") && !next.contains(" disabled="), "{next}");
+        press(&away, "click", "Next track");
+        let sent = [MiniPlayerAction::ShowDevices, MiniPlayerAction::Next];
+        assert_eq!(*away.sent.borrow(), sent, "the studio says that Kitchen is not reached");
 
         let paused = MiniPlayerSnapshot { status: PlaybackStatus::Paused, ..shown.snap };
         let paused = html(&paused);
