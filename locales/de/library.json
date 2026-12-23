@@ -1693,7 +1693,7 @@
   "library.offline_later_toast": "„{name}“ wird geladen, sobald du wieder online bist",
   "library.offline_keep_failed_toast": "„{name}“ konnte nicht offline behalten werden. Versuche es noch einmal.",
   "library.offline_partly_toast": "„{name}“ konnte nicht vollständig geladen werden. Versuche es noch einmal.",
-  "library.playlist_change_running": "Eine andere Playlist wird gerade geändert.",
+  "library.playlist_change_running": "Eine Playlist wird gerade geändert.",
   "library.album_empty": "Keine Titel in diesem Album.",
   "library.album_deleted_toast": "„{name}“ gelöscht",
   "library.partly_deleted_toast": "{deleted} von {total} Titeln aus „{name}“ gelöscht. Die übrigen bleiben in der Mediathek.",

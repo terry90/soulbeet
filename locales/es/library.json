@@ -1693,7 +1693,7 @@
   "library.offline_later_toast": "\"{name}\" se descargará cuando vuelvas a tener conexión",
   "library.offline_keep_failed_toast": "No se pudo guardar \"{name}\" sin conexión. Inténtalo de nuevo.",
   "library.offline_partly_toast": "No se pudo descargar todo \"{name}\". Inténtalo de nuevo.",
-  "library.playlist_change_running": "Se está modificando otra playlist.",
+  "library.playlist_change_running": "Se está modificando una playlist.",
   "library.album_empty": "No hay canciones en este álbum.",
   "library.album_deleted_toast": "\"{name}\" eliminado",
   "library.partly_deleted_toast": "Canciones eliminadas de «{name}»: {deleted} de {total}. Las demás siguen en la biblioteca.",

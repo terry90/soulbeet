@@ -1881,7 +1881,7 @@
   "library.offline_later_toast": "«{name}» загрузится, когда вы снова будете онлайн",
   "library.offline_keep_failed_toast": "Не удалось сохранить «{name}» офлайн. Попробуйте еще раз.",
   "library.offline_partly_toast": "Не удалось загрузить «{name}» полностью. Попробуйте еще раз.",
-  "library.playlist_change_running": "Изменяется другой плейлист.",
+  "library.playlist_change_running": "Сейчас изменяется плейлист.",
   "library.album_empty": "В этом альбоме нет треков.",
   "library.album_deleted_toast": "«{name}» удален",
   "library.partly_deleted_toast": "Удалено треков из «{name}»: {deleted} из {total}. Остальные остаются в медиатеке.",

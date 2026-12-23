@@ -1693,7 +1693,7 @@
   "library.offline_later_toast": "« {name} » sera téléchargé dès que vous serez de nouveau en ligne",
   "library.offline_keep_failed_toast": "Impossible de garder « {name} » hors ligne. Réessayez.",
   "library.offline_partly_toast": "Impossible de télécharger tous les titres de « {name} ». Réessayez.",
-  "library.playlist_change_running": "Une autre playlist est en cours de modification.",
+  "library.playlist_change_running": "Une playlist est en cours de modification.",
   "library.album_empty": "Aucun titre dans cet album.",
   "library.album_deleted_toast": "« {name} » supprimé",
   "library.partly_deleted_toast": "Titres supprimés de « {name} » : {deleted} sur {total}. Les autres restent dans la bibliothèque.",

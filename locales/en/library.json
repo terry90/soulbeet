@@ -1693,7 +1693,7 @@
   "library.offline_later_toast": "“{name}” downloads when you are online again",
   "library.offline_keep_failed_toast": "Couldn’t keep “{name}” offline. Try again.",
   "library.offline_partly_toast": "Couldn’t download all of “{name}”. Try again.",
-  "library.playlist_change_running": "Another playlist is being changed.",
+  "library.playlist_change_running": "A playlist is being changed.",
   "library.album_empty": "No tracks in this album.",
   "library.album_deleted_toast": "Deleted “{name}”",
   "library.partly_deleted_toast": "Deleted {deleted} of {total} songs from “{name}”. The others stay in the library.",

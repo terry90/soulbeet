@@ -319,7 +319,7 @@ test('a copy of a mix does not get the mark of the mix', async ({ context, page 
   expect(sent[0]).toMatchObject({ name: 'Slow Evenings (Copy)', comment: null });
 });
 
-test('Duplicate says that another playlist is being changed while a copy is made', async ({ context, page }) => {
+test('Duplicate says that a playlist is being changed while a copy is made', async ({ context, page }) => {
   await openLibrary(context, page);
   await page.route('**/api/playlists/create', () => undefined);
   await page.goto('/playlist/p');
@@ -330,7 +330,7 @@ test('Duplicate says that another playlist is being changed while a copy is made
   await copy.click();
   await dots.click();
   await expect(copy).toBeDisabled();
-  await expect(copy).toContainText('Another playlist is being changed.');
+  await expect(copy).toContainText('A playlist is being changed.');
 });
 
 test('a playlist called like a mix keeps its own cover and menu, and only a mix has the cover of one', async ({ context, page }) => {
