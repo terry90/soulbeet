@@ -82,7 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.DeviceMove
-import org.soulbeet.app.DeviceNames
+import org.soulbeet.app.KnownDevice
 import org.soulbeet.app.Elsewhere
 import org.soulbeet.app.MoveQuestion
 import org.soulbeet.app.MusicPlace
@@ -90,6 +90,7 @@ import org.soulbeet.app.PlaceMark
 import org.soulbeet.app.R
 import org.soulbeet.app.asListed
 import org.soulbeet.app.buildPlaybackSnapshotFromState
+import org.soulbeet.app.deviceNames
 import org.soulbeet.app.elsewhere
 import org.soulbeet.app.givesWay
 import org.soulbeet.app.inOrderOfArrival
@@ -170,7 +171,7 @@ private class DevicePlaces {
     private var order = emptyList<FfiConnectDevice>()
     private var inCard = ""
 
-    fun update(known: List<String>, online: List<FfiConnectDevice>, here: FfiConnectDevice, playsNow: String) {
+    fun update(known: List<KnownDevice>, online: List<FfiConnectDevice>, here: FfiConnectDevice, playsNow: String) {
         val first = order.isEmpty()
         val now = inOrderOfArrival(known, online).filter { it.deviceId != here.deviceId }
         val kept = order.ifEmpty { listOf(here) }
@@ -238,8 +239,8 @@ internal fun DevicesContent(
     val places = remember { DevicePlaces() }
     val here = FfiConnectDevice(config.deviceId, config.deviceName, FfiDevicePlatform.ANDROID, false, 0L, null)
     places.update(state.knownDevices, online, here, state.elsewhere?.id ?: config.deviceId)
-    val names = DeviceNames(state.knownDevices, places.all(), config.deviceId)
-    val elsewhere = state.elsewhere?.let { it.copy(name = names.of(it.id, it.name)) }
+    val names = state.deviceNames()
+    val elsewhere = state.elsewhere
     val music = remember(state.playback, connect, movingSong) {
         places.all().associate { device ->
             val held = if (device.deviceId == config.deviceId) state.ownMusic() else connect?.snapshotOf(device.deviceId)
@@ -259,7 +260,7 @@ internal fun DevicesContent(
             coverArtId = if (own) state.playback.coverArtId else held?.coverArtId,
         )
     }
-    val place = state.musicPlace(res, move, names)
+    val place = state.musicPlace(res, move)
     val none = when {
         online.any { it.deviceId != config.deviceId } -> null
         config.offlineOnly -> NoDevices.OFFLINE
@@ -269,7 +270,7 @@ internal fun DevicesContent(
     }
     val words = QuestionWords(shown.title.takeIf { it.isNotBlank() }, shown.coverArtId, elsewhere, artAuthority)
     // The room of the list is decided once, so that title and card stay where they are.
-    val atFirst = remember { AtFirst(rows, none, words) }
+    val atFirst = remember { AtFirst(rows, none, words, state.knownDevices) }
     val waits = move?.takeUnless { it.isMoving }
     val goesTo = move?.takeIf { it.isMoving }?.let { it.to?.deviceId ?: config.deviceId }
     // Kept here, the card and the list have other places when the phone is turned.
@@ -376,9 +377,14 @@ internal fun DevicesContent(
 }
 
 /** What Devices showed when it opened. */
-private class AtFirst(val rows: List<DeviceRow>, val none: NoDevices?, val words: QuestionWords) {
-    /** The other devices. */
-    val names = (rows.filterNot { it.own }.map { it.name } + listOfNotNull(words.elsewhere?.name)).map(::shortName)
+private class AtFirst(
+    val rows: List<DeviceRow>,
+    val none: NoDevices?,
+    val words: QuestionWords,
+    known: List<KnownDevice>,
+) {
+    /** The other devices, also those that may come back. */
+    val names = (known.map { it.label } + listOfNotNull(words.elsewhere?.name)).distinct().map { shortName(it) }
 }
 
 /** What this phone holds itself, also while it shows another device. */
@@ -459,6 +465,7 @@ private fun everyPlace(
         listOf(
             PlaceSaid(res.playsOn(name, playing = true), controls),
             PlaceSaid(res.playsOn(name, playing = false), controls),
+            PlaceSaid(res.playsThere(name, playing = false, away = false, hasMusic = false), controls),
             PlaceSaid(
                 res.playsThere(name, playing = false, away = true), res.getString(R.string.player_devices_tries_again),
             ),

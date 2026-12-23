@@ -41,6 +41,7 @@ internal class ControlledDevice(
     /** The devices as the server tells them, or null when none of them is as asked for in time. */
     private val room: suspend (ready: (FfiConnectState) -> Boolean) -> FfiConnectState?,
     private val isConnected: () -> Boolean,
+    private val names: (FfiConnectState?) -> DeviceNames,
     scope: CoroutineScope,
     private val clock: () -> Long = SystemClock::elapsedRealtime,
 ) {
@@ -95,7 +96,7 @@ internal class ControlledDevice(
         repository.setRemoteControlling(true)
         val sent = MediaPlaybackUiState(
             currentTrackId = move.songId, title = move.title.orEmpty(), isPlaying = move.playing,
-            sourceLabel = to.name, isRemoteControlling = true,
+            sourceLabel = names(state).of(to.deviceId, to.name), isRemoteControlling = true,
         )
         val platform = state?.devices?.firstOrNull { it.deviceId == to.deviceId }?.platform ?: FfiDevicePlatform.WEB
         show(to.deviceId, sent, platform, live = null, away = false)
@@ -135,7 +136,7 @@ internal class ControlledDevice(
         show(
             there.deviceId,
             before.copy(
-                sourceLabel = device.name,
+                sourceLabel = names(state).of(device.deviceId, device.name),
                 currentTrackId = told.songId,
                 title = told.title.orEmpty(),
                 artist = told.artist.orEmpty(),
@@ -328,10 +329,11 @@ internal fun ElsewhereAct.OnLockScreen.command(): FfiConnectCommand = when (this
 /** What the notification shows of it, null while nobody knows what plays there. */
 internal fun ControlledPlayer.inNotification(res: Resources, run: (suspend () -> Unit) -> Unit): ElsewherePlayback? {
     val live = live ?: return null
-    val place = res.playsThere(shortName(playback.sourceLabel.orEmpty()), playback.isPlaying, away)
+    val place = res.playsThere(shortName(playback.sourceLabel.orEmpty()), playback.isPlaying, away, playback.hasMusic)
+    val song = playback.copy(isPlaying = playback.isPlaying && !away)
     return ElsewherePlayback(
-        song = if (away) playback.copy(isPlaying = false) else playback,
-        line = listOf(place, playback.artist).filter { it.isNotBlank() }.joinToString(" · "),
+        song = if (song.hasMusic) song else song.copy(title = place),
+        line = if (song.hasMusic) listOf(place, song.artist).filter { it.isNotBlank() }.joinToString(" · ") else "",
         volume = live.volume,
         positionMs = live.positionMs,
         act = { act ->

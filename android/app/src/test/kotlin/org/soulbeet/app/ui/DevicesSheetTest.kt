@@ -32,6 +32,7 @@ import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.DeviceMove
+import org.soulbeet.app.KnownDevices
 import org.soulbeet.app.MoveEnd
 import org.soulbeet.app.MoveQuestion
 import org.soulbeet.app.R
@@ -81,8 +82,10 @@ class DevicesSheetTest {
             ),
             null, mapOf("l" to nightBus, "b" to holds("s1", "Signal Path", playing = false)),
         ),
-        knownDevices = listOf("phone", "k", "l", "b"),
-    )
+    ).known()
+
+    private fun AppUiState.known() =
+        copy(knownDevices = KnownDevices().meet(connectState, config.deviceId))
 
     private fun AppUiState.controls(id: String, playing: Boolean = true) = copy(
         controlledDeviceId = id,
@@ -217,7 +220,7 @@ class DevicesSheetTest {
     @Test
     fun withoutAnotherDeviceItSaysWhy() {
         val alone = here.connectState!!.copy(devices = listOf(device("phone", "Pixel", FfiDevicePlatform.ANDROID)))
-        open(here.copy(connectState = alone, knownDevices = listOf("phone")))
+        open(here.copy(connectState = alone).known())
         compose.saveScreen("devices-none")
         says("No other device is online")
         turn { state.value = here.copy(connectState = null, isConnectingConnectWs = true, knownDevices = emptyList()) }
@@ -259,7 +262,7 @@ class DevicesSheetTest {
     fun twoDevicesOfOneNameKeepTheirNumbers() {
         fun with(vararg devices: FfiConnectDevice) = here.connectState!!.copy(devices = devices.toList())
         val (one, two) = device("k", "Kitchen") to device("k2", "Kitchen")
-        open(here.copy(connectState = with(two, one), knownDevices = listOf("k", "k2")))
+        open(here.copy(connectState = with(one, two)).known().copy(connectState = with(two, one)))
         row("Kitchen").performClick()
         row("Kitchen (2)").performClick()
         turn { state.value = state.value.copy(connectState = with(two)) }

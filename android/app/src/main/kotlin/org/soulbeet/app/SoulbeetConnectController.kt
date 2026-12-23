@@ -292,6 +292,11 @@ class SoulbeetConnectController internal constructor(
     private val audioManager: AudioManager? =
         appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
+    internal val known = KnownDevices()
+
+    @Volatile
+    private var ownDeviceId = ""
+
     /** The device this phone controls, also for a process without a screen. */
     internal val controlled = ControlledDevice(
         context = appContext,
@@ -299,6 +304,7 @@ class SoulbeetConnectController internal constructor(
         core = coreAwaitProvider,
         room = ::room,
         isConnected = { _connectState.value?.connected == true },
+        names = { state -> DeviceNames(known.meet(state, ownDeviceId)) },
         scope = appScope,
     )
 
@@ -1025,6 +1031,7 @@ class SoulbeetConnectController internal constructor(
         force: Boolean = false,
     ) {
         attachCore(core)
+        ownDeviceId = cfg.deviceId
         if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured || tvIdle()) {
             _isConnectingConnectWs.value = false
             return

@@ -152,6 +152,11 @@ class ElsewhereSessionTest {
             )
             repository.elsewhere.value = kitchen(song.copy(currentTrackId = "s2", title = "Low Water"))
             waitFor { title() == "Low Water" }
+            repository.elsewhere.value = ElsewherePlayback(
+                MediaPlaybackUiState(title = "Nothing playing on Kitchen"), "", 0.4f, { 0L }, acts::add,
+            )
+            waitFor { title() == "Nothing playing on Kitchen" }
+            assertEquals("nothing to press", 0, shown.allNotifications.single().actions.orEmpty().size)
             repository.elsewhere.value = null
             waitFor { title() == null }
         } finally {

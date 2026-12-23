@@ -755,7 +755,7 @@ data class AppUiState(
     /** The controlled device as it was last seen, while it cannot be reached. */
     val awayDevice: FfiConnectDevice? = null,
     /** The devices in the order in which the phone met them, for names that two of them have. */
-    val knownDevices: List<String> = emptyList(),
+    val knownDevices: List<KnownDevice> = emptyList(),
     val remoteTrackDetails: FfiTrack? = null,
     val remoteDiscoveryInfo: FfiDiscoveryTrack? = null,
     val remoteQueueTracks: List<FfiTrack> = emptyList(),
@@ -1577,8 +1577,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             _uiState.map { shown ->
                 shown.elsewhere?.let { device ->
-                    val named = device.copy(name = shown.deviceNames().of(device.id, device.name))
-                    Triple(named, shown.effectivePlayback.copy(positionMs = 0L), shown.effectiveRemoteVolume)
+                    Triple(device, shown.effectivePlayback.copy(positionMs = 0L), shown.effectiveRemoteVolume)
                 }
             }
                 .distinctUntilChanged()
@@ -2313,6 +2312,7 @@ class MainViewModel @JvmOverloads constructor(
             pinLabels.clear()
             ManualPinDownloads.clear()
             shareController.reset()
+            connectController.known.forget()
             pendingOriginDispatch = null
             _uiState.update {
                 it.copy(
@@ -9615,7 +9615,7 @@ class MainViewModel @JvmOverloads constructor(
     private inner class PhoneMoving : MovingPhone {
         override val deviceId get() = _uiState.value.config.deviceId
         override val controlledId get() = _controlledDeviceId.value
-        override val controlledName get() = _uiState.value.run { controlledDevice?.name ?: awayDevice?.name }
+        override val controlledName get() = _uiState.value.elsewhere?.name
         override val connectState get() = _uiState.value.connectState
         override val isOffline get() = _uiState.value.config.offlineOnly
         override val isPlayingHere get() = mediaRepository.playbackState.value.playsSong
@@ -9709,7 +9709,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Nothing may change on the screen when this says so. */
     private fun saysDeviceIsAway(): Boolean {
-        val away = _uiState.value.awayDevice ?: return false
+        val away = _uiState.value.elsewhere?.takeIf { it.away } ?: return false
         showNotReached(away.name)
         return true
     }
@@ -9718,7 +9718,7 @@ class MainViewModel @JvmOverloads constructor(
         showNotice(savedLanguageString(R.string.player_connect_not_reached, deviceName), isError = true)
 
     private fun nameOfDevice(deviceId: String): String = _uiState.value.run {
-        connectState?.devices.orEmpty().firstOrNull { it.deviceId == deviceId }?.name ?: controlledDevice?.name.orEmpty()
+        deviceNames().of(deviceId, controlledDevice?.name.orEmpty())
     }
 
     private fun sendRemoteCommand(
@@ -9864,7 +9864,7 @@ class MainViewModel @JvmOverloads constructor(
                 connectState = state,
                 controlledDeviceId = nextControlled,
                 awayDevice = away,
-                knownDevices = cur.knownDevices + state?.devices.orEmpty().map { it.deviceId }.filterNot(cur.knownDevices::contains),
+                knownDevices = connectController.known.meet(state, selfId),
                 isConnectingConnectWs = if (state?.connected == true) false else cur.isConnectingConnectWs,
                 optimisticRemoteVolume = if (clearOptimistic) null else cur.optimisticRemoteVolume,
                 optimisticRemoteMuted = if (clearOptimistic) null else cur.optimisticRemoteMuted,
@@ -9894,7 +9894,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     private fun controlledDeviceIsLost() {
-        val lost = _uiState.value.awayDevice ?: return
+        val lost = _uiState.value.elsewhere?.takeIf { it.away } ?: return
         // Another device is the active one by now. Play has to start here all the same.
         userDismissedRemoteAutoForDeviceId = _uiState.value.connectState?.activeDeviceId
         setControlledDeviceInternal(null, clearDismissed = false)

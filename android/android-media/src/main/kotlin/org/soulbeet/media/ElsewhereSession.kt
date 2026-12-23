@@ -142,18 +142,16 @@ internal class ElsewherePlayer(
         val song = there.song
         val id = song.currentTrackId?.takeIf { it.isNotBlank() }
         val state = State.Builder()
-            .setAvailableCommands(COMMANDS)
+            .setAvailableCommands(if (id != null) COMMANDS else NOTHING_PLAYS)
             .setDeviceInfo(DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE).setMaxVolume(LOUDEST).build())
             .setDeviceVolume((there.volume * LOUDEST).toInt().coerceIn(0, LOUDEST))
-        // Without a song there is nothing to show, and the notification goes.
-        if (id == null) return state.setPlaybackState(Player.STATE_IDLE).build()
         val metadata = MediaMetadata.Builder()
             .setTitle(song.title)
-            .setArtist(there.line)
+            .setArtist(there.line.takeIf { it.isNotBlank() })
             .setArtworkUri(song.coverArtId?.takeIf { it.isNotBlank() }?.let { CoverArtContentProvider.uriFor(artAuthority, it) })
             .build()
-        val item = MediaItemData.Builder(id)
-            .setMediaItem(MediaItem.Builder().setMediaId(id).setMediaMetadata(metadata).build())
+        val item = MediaItemData.Builder(id.orEmpty())
+            .setMediaItem(MediaItem.Builder().setMediaId(id.orEmpty()).setMediaMetadata(metadata).build())
             .setIsSeekable(song.durationMs > 0)
             .setDurationUs(if (song.durationMs > 0) Util.msToUs(song.durationMs) else C.TIME_UNSET)
             .build()
@@ -195,17 +193,19 @@ internal class ElsewherePlayer(
     private companion object {
         const val LOUDEST = 100
         const val STEP = 5
-        val COMMANDS: Player.Commands = Player.Commands.Builder().addAll(
-            Player.COMMAND_PLAY_PAUSE,
-            Player.COMMAND_SEEK_TO_NEXT,
-            Player.COMMAND_SEEK_TO_PREVIOUS,
-            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+        val NOTHING_PLAYS: Player.Commands = Player.Commands.Builder().addAll(
             Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
             Player.COMMAND_GET_TIMELINE,
             Player.COMMAND_GET_METADATA,
             Player.COMMAND_GET_DEVICE_VOLUME,
             Player.COMMAND_SET_DEVICE_VOLUME_WITH_FLAGS,
             Player.COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS,
+        ).build()
+        val COMMANDS: Player.Commands = NOTHING_PLAYS.buildUpon().addAll(
+            Player.COMMAND_PLAY_PAUSE,
+            Player.COMMAND_SEEK_TO_NEXT,
+            Player.COMMAND_SEEK_TO_PREVIOUS,
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
         ).build()
     }
 }

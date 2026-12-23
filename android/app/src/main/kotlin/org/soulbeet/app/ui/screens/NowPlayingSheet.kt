@@ -111,6 +111,7 @@ import androidx.media3.common.Player
 import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.DeviceMove
+import org.soulbeet.app.elsewhere
 import org.soulbeet.app.musicPlace
 import org.soulbeet.app.R
 import org.soulbeet.app.data.FormattingUtils
@@ -1019,7 +1020,7 @@ fun NowPlayingSheet(
                     val showQueueCount = !(!isRemote && state.isLoadingQueue && queueCount == 0)
                     NowPlayingUtilityStrip(
                         // Keep the name pinned only when the device row scrolls away.
-                        deviceLabel = if (scrollRemoteControls && !landscape) controlledDevice?.name else null,
+                        deviceLabel = if (scrollRemoteControls && !landscape) state.elsewhere?.name else null,
                         isRemote = isRemote,
                         isConnectConnected = state.connectState?.connected == true,
                         showLyricsPanel = state.showLyricsPanel,
