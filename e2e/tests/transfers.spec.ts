@@ -131,6 +131,29 @@ for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
       expect(new Set(places).size, places.join(', ')).toBe(1);
     });
 
+    test('no name and no word of a finished song breaks beside empty room on a small phone', async ({ context, page }) => {
+      const owned = { skip: 'already_in_library' };
+      (await openTransfers(context, page))([
+        row('Paper Lanterns.flac', 'ImportSkipped', owned),
+        ...album('Night Garden', [['01 Moth Lantern', 'ImportSkipped', owned], ['02 Wisteria', 'InProgress']]),
+      ]);
+      const words = texts(locale)['downloads.state_already_in_library']!;
+      await section(page, 'in-progress').getByRole('button', { expanded: false }).click();
+      for (const [list, name] of [['completed', 'Paper Lanterns'], ['in-progress', 'Moth Lantern']] as const) {
+        for (const width of [390, 320]) {
+          await page.setViewportSize({ width, height: 844 });
+          for (const said of [name, words]) {
+            const lines = () => section(page, list).getByText(said, { exact: true }).first().evaluate((said) => {
+              const range = document.createRange();
+              range.selectNodeContents(said);
+              return new Set(Array.from(range.getClientRects(), (line) => line.top)).size;
+            });
+            await expect.poll(lines, `${said} at ${width}`).toBe(1);
+          }
+        }
+      }
+    });
+
     if (locale === 'en' || locale === 'de') {
       test('a song that was there before says so beside its name on a phone', async ({ context, page }) => {
         const send = await openTransfers(context, page);
@@ -223,9 +246,10 @@ async function lines(
       right.push(box.right - to);
     }
     for (const song of Array.from(card.querySelectorAll('ul li'))) {
-      left.push(text(song.firstElementChild!).left - box.left);
-      if (!song.querySelector('button')) {
-        right.push(box.right - text(song.lastElementChild!).right);
+      left.push(text(song.querySelector('span')!).left - box.left);
+      const end = song.querySelector('[title]');
+      if (end && !song.querySelector('button')) {
+        right.push(box.right - text(end).right);
       }
     }
     const hidden = card.scrollWidth - card.clientWidth;

@@ -4446,6 +4446,10 @@
     content: var(--tw-content);
     inset-block: calc(5px * -1);
   }
+  .before\:content-\[attr\(data-words\)\]::before {
+    --tw-content: attr(data-words);
+    content: var(--tw-content);
+  }
   .after\:absolute::after {
     content: var(--tw-content);
     position: absolute;

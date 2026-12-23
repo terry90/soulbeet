@@ -694,7 +694,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
     };
     let is_stopping = |item: &String| STOPPING.read().contains(item);
     let stops_all = !row.stoppable.is_empty() && row.stoppable.iter().all(is_stopping);
-    let mut words_fit = use_signal(|| true);
+    let room = use_end_room(ROW_TEXT_PX);
     let end = match row.end {
         RowEnd::InLibrary => Some((t.downloads_state_in_library(), EndMark::Check)),
         RowEnd::AlreadyInLibrary => Some((t.downloads_state_already_in_library(), EndMark::Check)),
@@ -755,22 +755,13 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
                     }
                 }
             }
-            if let Some((words, mark)) = end.filter(|_| !words_fit()) {
+            if let Some((words, mark)) = end.filter(|_| !(room.fits)()) {
                 span { class: "block text-[13px] leading-[1.5] {mark.tone_below()}", "{words}" }
             }
         }
     };
-    // The end gives way before the text does. A button goes below both in a narrow list.
-    let (line, lead_class) = match row.main {
-        Some(_) => (
-            "flex-wrap",
-            "grow shrink basis-0 min-w-0 flex items-center gap-[12px] text-left",
-        ),
-        None => (
-            "",
-            "grow shrink basis-[160px] min-w-0 flex items-center gap-[12px] text-left",
-        ),
-    };
+    let lead_class =
+        "grow shrink basis-[160px] min-w-0 flex items-center gap-[12px] text-left rounded-[8px]";
     // What is seen ends as far from the right edge of the card as it starts from the left one, and
     // so do the lines between the rows.
     let margins = if wide { "mx-[16px]" } else { "mx-[14px]" };
@@ -787,25 +778,35 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
             onmousedown: move |e| keep_focus(is_held, e),
             onfocusin: move |_| focused.set(Some(stands.clone())),
             onfocusout: move |_| focused.set(None),
-            div { class: "flex items-center gap-x-[12px] {line}",
-                if has_songs {
-                    button {
-                        r#type: "button",
-                        class: "{lead_class} rounded-[8px] cursor-pointer",
-                        aria_expanded: songs_open,
-                        onclick: toggle_songs,
-                        {lead}
+            div {
+                class: "flex items-center gap-x-[12px]",
+                // In a narrow list the button goes below.
+                class: if row.main.is_some() { "flex-wrap" },
+                div {
+                    class: "relative grow shrink basis-0 min-w-0 flex items-center gap-[12px]",
+                    onresize: move |e| measure(room.line, e),
+                    if has_songs {
+                        button {
+                            r#type: "button",
+                            class: "{lead_class} cursor-pointer",
+                            aria_expanded: songs_open,
+                            onclick: toggle_songs,
+                            {lead}
+                        }
+                    } else if row.opens_details {
+                        button {
+                            r#type: "button",
+                            class: "{lead_class} cursor-pointer",
+                            aria_haspopup: "dialog",
+                            onclick: move |_| act.call(Action::Details),
+                            {lead}
+                        }
+                    } else {
+                        div { class: lead_class, {lead} }
                     }
-                } else if row.opens_details {
-                    button {
-                        r#type: "button",
-                        class: "{lead_class} rounded-[8px] cursor-pointer",
-                        aria_haspopup: "dialog",
-                        onclick: move |_| act.call(Action::Details),
-                        {lead}
+                    if let Some((label, mark)) = end {
+                        EndWords { label, mark, room }
                     }
-                } else {
-                    div { class: lead_class, {lead} }
                 }
                 {button}
                 match row.end {
@@ -828,9 +829,6 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared, held: H
                         span { class: "shrink-0 text-[13px] text-beet-text-secondary", "{label}" }
                     },
                     RowEnd::InLibrary | RowEnd::AlreadyInLibrary | RowEnd::Imported => rsx! {},
-                }
-                if let Some((label, mark)) = end {
-                    EndWords { label, mark, fit: words_fit(), on_fit: move |fit| words_fit.set(fit) }
                 }
                 RowMenu {
                     title: row.title.clone(),
@@ -1028,9 +1026,6 @@ fn StopButton(
     }
 }
 
-/// The height of one line of `EndWords`.
-const END_LINE_PX: f64 = 20.0;
-
 /// What stands before the words at the end of a row or a song.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum EndMark {
@@ -1051,51 +1046,85 @@ impl EndMark {
     }
 }
 
-/// How a row or a song stands. The words give way before the text beside them does: they wrap into
-/// a line that is not shown, only the mark stays, and the words go under the title.
+/// What a row and a song keep for their text before `EndWords`, with the gap between them.
+const ROW_TEXT_PX: f64 = 160.0 + 12.0;
+const SONG_TEXT_PX: f64 = 128.0 + 12.0;
+
+/// The room `EndWords` have on their line.
+#[derive(Clone, Copy, PartialEq)]
+struct EndRoom {
+    /// How wide the line is that they share with the text.
+    line: Signal<f64>,
+    words: Signal<f64>,
+    fits: Memo<bool>,
+}
+
+fn use_end_room(text: f64) -> EndRoom {
+    let line = use_signal(|| f64::INFINITY);
+    let words = use_signal(|| 0.0);
+    EndRoom {
+        line,
+        words,
+        // Sizes are rounded to fractions of a pixel.
+        fits: use_memo(move || text + words() <= line() + 0.5),
+    }
+}
+
+/// The desktop app hands the event on, and what is around it would take the width for its own.
+fn measure(mut width: Signal<f64>, e: Event<ResizeData>) {
+    e.stop_propagation();
+    if let Ok(size) = e.get_border_box_size() {
+        width.set(size.width);
+    }
+}
+
+/// How a row or a song stands. The words give way before the text beside them does: only the mark
+/// stays, and the words go under the title.
 #[component]
-fn EndWords(
-    #[props(into)] label: String,
-    mark: EndMark,
-    /// Whether they are seen here. Said elsewhere, they are not read out twice.
-    fit: bool,
-    on_fit: EventHandler<bool>,
-) -> Element {
+fn EndWords(#[props(into)] label: String, mark: EndMark, room: EndRoom) -> Element {
+    let fits = (room.fits)();
     let (tone, gap) = match mark {
         EndMark::None => ("min-w-0 text-beet-text-secondary", ""),
         EndMark::Check => ("min-w-[14px] text-beet-leaf-text", "gap-x-[8px]"),
         EndMark::Alert => ("min-w-[16px] text-beet-crimson-text", "gap-x-[6px]"),
     };
+    let sign = || match mark {
+        // The check ends 2 px inside its icon.
+        EndMark::Check => rsx! {
+            span { class: "-mr-[2px] h-[20px] inline-flex items-center", IconCheck { size: 16 } }
+        },
+        EndMark::Alert => rsx! {
+            span { class: "h-[20px] inline-flex items-center", IconAlertCircle { size: 16 } }
+        },
+        // What the words wrap behind.
+        EndMark::None => rsx! {
+            span { class: "h-[20px]" }
+        },
+    };
     rsx! {
-        span {
-            title: "{label}",
-            class: "shrink-[999] h-[20px] overflow-hidden text-[13px] leading-[20px] {tone}",
+        // What it takes with its words, measured and never shown. They are not in the page twice.
+        span { class: "absolute inset-x-0 top-0 h-0 overflow-hidden invisible", aria_hidden: "true",
             span {
-                class: "flex flex-wrap justify-end {gap}",
-                onresize: move |e: Event<ResizeData>| {
-                    // The desktop app hands it on, and the list would take it for its own width.
-                    e.stop_propagation();
-                    if let Ok(size) = e.get_border_box_size() {
-                        let is_one_line = size.height <= END_LINE_PX;
-                        if is_one_line != fit {
-                            on_fit.call(is_one_line);
-                        }
-                    }
-                },
-                match mark {
-                    // The check ends 2 px inside its icon.
-                    EndMark::Check => rsx! {
-                        span { class: "-mr-[2px] h-[20px] inline-flex items-center", IconCheck { size: 16 } }
-                    },
-                    EndMark::Alert => rsx! {
-                        span { class: "h-[20px] inline-flex items-center", IconAlertCircle { size: 16 } }
-                    },
-                    // What the words wrap behind.
-                    EndMark::None => rsx! {
-                        span { class: "h-[20px]" }
-                    },
+                class: "w-max flex text-[13px] {gap}",
+                onresize: move |e| measure(room.words, e),
+                {sign()}
+                span {
+                    class: "whitespace-nowrap before:content-[attr(data-words)]",
+                    "data-words": "{label}",
                 }
-                span { class: "whitespace-nowrap", aria_hidden: (!fit).then_some("true"), "{label}" }
+            }
+        }
+        if fits || mark != EndMark::None {
+            span {
+                title: "{label}",
+                // Until it is measured, words without room wrap into a line that is not shown.
+                class: "shrink-[999] h-[20px] overflow-hidden text-[13px] leading-[20px] {tone}",
+                span { class: "flex flex-wrap justify-end {gap}",
+                    {sign()}
+                    if fits {
+                        span { class: "whitespace-nowrap", "{label}" }
+                    }
+                }
             }
         }
     }
@@ -1208,7 +1237,7 @@ fn Song(
         SongStatus::Failed if !song.busy => EndMark::Alert,
         _ => EndMark::None,
     };
-    let mut words_fit = use_signal(|| true);
+    let room = use_end_room(SONG_TEXT_PX);
     let is_missed = song.status == SongStatus::NeedsAttention;
     let (own, menu) = (song.clone(), song.menu);
     let SongRow { item, title, .. } = song;
@@ -1221,22 +1250,26 @@ fn Song(
         li {
             id: own_id,
             tabindex: "-1",
-            class: "flex items-center justify-between gap-[12px] min-h-[52px] py-[4px] outline-none",
+            class: "flex items-center gap-[12px] min-h-[52px] py-[4px] outline-none",
             class: if is_held { "{HELD}" },
             onmousedown: move |e| keep_focus(is_held, e),
-            span { class: "grow shrink basis-[128px] min-w-0 [overflow-wrap:anywhere]",
-                span { class: "block text-[14px] leading-snug text-beet-text-primary", "{title}" }
-                if !words_fit() {
-                    span { class: "block text-[13px] leading-[1.5] {mark.tone_below()}", "{label}" }
+            div {
+                class: "relative grow shrink basis-0 min-w-0 flex items-center gap-[12px]",
+                onresize: move |e| measure(room.line, e),
+                span { class: "grow shrink basis-[128px] min-w-0 [overflow-wrap:anywhere]",
+                    span { class: "block text-[14px] leading-snug text-beet-text-primary", "{title}" }
+                    if !(room.fits)() {
+                        span { class: "block text-[13px] leading-[1.5] {mark.tone_below()}", "{label}" }
+                    }
+                    if let Some(reason) = song.reason {
+                        span { class: "block text-[13px] leading-[1.5] text-beet-text-secondary", "{reason}" }
+                    }
+                    if !menu.is_empty() {
+                        SongNotice { told, said_by_card: is_missed }
+                    }
                 }
-                if let Some(reason) = song.reason {
-                    span { class: "block text-[13px] leading-[1.5] text-beet-text-secondary", "{reason}" }
-                }
-                if !menu.is_empty() {
-                    SongNotice { told, said_by_card: is_missed }
-                }
+                EndWords { label, mark, room }
             }
-            EndWords { label, mark, fit: words_fit(), on_fit: move |fit| words_fit.set(fit) }
             if let Some(percent) = percent {
                 StopButton {
                     percent,
@@ -2370,20 +2403,24 @@ mod tests {
             (unchecked, "Imported", "text-beet-text-secondary"),
         ] {
             let mut dom = list(vec![row]);
-            let ends = *crate::listeners(&mut dom, "resize").last().unwrap();
+            let [_, line, ends] = crate::listeners(&mut dom, "resize")[..] else {
+                panic!("{}", html(&dom))
+            };
             let said = |dom: &VirtualDom| {
                 let page = html(dom);
                 let below =
                     format!("<span class=\"block text-[13px] leading-[1.5] {tone}\">{words}<");
-                let hidden = format!("aria-hidden=\"true\">{words}<");
-                (page.contains(&below), page.contains(&hidden))
+                let beside = format!("nowrap\">{words}<");
+                (page.contains(&below), page.contains(&beside))
             };
-            for (height, below) in [(20.0, false), (40.0, true), (20.0, false)] {
-                crate::resize_to(&mut dom, ends, 60.0, height);
+            crate::resize(&mut dom, ends, 100.0);
+            let room = ROW_TEXT_PX + 100.0;
+            for (width, below) in [(room, false), (room - 1.0, true), (room, false)] {
+                crate::resize(&mut dom, line, width);
                 assert_eq!(
                     said(&dom),
-                    (below, below),
-                    "{words} {height}: {}",
+                    (below, !below),
+                    "{words} {width}: {}",
                     html(&dom)
                 );
             }
@@ -2412,8 +2449,11 @@ mod tests {
             of_row
         );
         // Without the room the words go under the title and never break inside one of them.
-        assert_eq!(ends.len(), 2, "{page}");
-        crate::resize_to(&mut dom, ends[1], 60.0, 40.0);
+        let [_, _, line, words] = ends[..] else {
+            panic!("{page}")
+        };
+        crate::resize(&mut dom, words, 100.0);
+        crate::resize(&mut dom, line, SONG_TEXT_PX + 90.0);
         let page = html(&dom);
         let song = after(&page, ">Moth Lantern<");
         let below = "<span class=\"block text-[13px] leading-[1.5] text-beet-text-secondary\">Needs attention<";
@@ -2678,13 +2718,15 @@ mod tests {
     #[test]
     fn a_word_at_the_end_of_a_row_does_not_pass_for_the_width_of_the_list() {
         let mut dom = list(vec![listed(song("Listed.flac", State::Queued))]);
-        let [observed, words] = crate::listeners(&mut dom, "resize")[..] else {
+        let [observed, line, words] = crate::listeners(&mut dom, "resize")[..] else {
             panic!("{}", html(&dom))
         };
         crate::resize(&mut dom, observed, WIDE_LIST_PX);
         assert!(html(&dom).contains("py-[14px] mx-[16px]"));
         // The desktop app hands every event on to what is around it.
-        crate::resize_to(&mut dom, words, 90.0, END_LINE_PX);
+        for inside in [words, line] {
+            crate::resize(&mut dom, inside, 90.0);
+        }
         let page = html(&dom);
         assert!(page.contains("py-[14px] mx-[16px]"), "{page}");
     }

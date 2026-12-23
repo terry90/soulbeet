@@ -145,12 +145,7 @@ pub(crate) fn opening_tag<'a>(html: &'a str, marker: &str) -> &'a str {
 
 /// Gives `target` the size `width` by 100 and runs what that starts.
 pub(crate) fn resize(dom: &mut VirtualDom, target: ElementId, width: f64) {
-    resize_to(dom, target, width, 100.0);
-}
-
-/// Gives `target` a size and runs what that starts.
-pub(crate) fn resize_to(dom: &mut VirtualDom, target: ElementId, width: f64, height: f64) {
-    let size = PixelsSize::new(width, height);
+    let size = PixelsSize::new(width, 100.0);
     let data = PlatformEventData::new(Box::new(SerializedResizeData::new(size, size)));
     fire(dom, "resize", data, target);
 }
