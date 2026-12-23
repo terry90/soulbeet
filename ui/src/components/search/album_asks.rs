@@ -718,7 +718,7 @@ mod tests {
         );
         let slot = |dom: &mut VirtualDom, title: &str| {
             let mut slot = None;
-            with(dom, |asks| slot = Some(asks.state(&album(title), &OnItsWay::default()).slot));
+            with(dom, |asks| slot = Some(asks.state(&album(title), &[], &OnItsWay::default()).slot));
             slot.unwrap()
         };
         for title in titles {
