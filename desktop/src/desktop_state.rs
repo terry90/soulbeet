@@ -2082,6 +2082,26 @@ pub struct SavedLocalPlayerState {
     pub state: PlayerState,
     pub position_secs: f64,
     pub duration_secs: f64,
+    /// The song that mpv may still hold.
+    loaded_song: Option<String>,
+}
+
+impl SavedLocalPlayerState {
+    fn new(state: PlayerState, position_secs: f64, duration_secs: f64) -> Self {
+        let loaded_song = state.current_track.as_ref().map(|track| track.id.clone());
+        Self { state, position_secs, duration_secs, loaded_song }
+    }
+
+    fn take_out(&mut self, song_id: &str) {
+        if let Some(command) = self.state.without_dropped(song_id) {
+            self.state.apply_local_command(&command, &mut self.position_secs, &mut self.duration_secs);
+        }
+    }
+
+    /// Another song stands here now than the one mpv holds.
+    fn needs_another_song(&self) -> bool {
+        self.state.current_track.as_ref().map(|track| &track.id) != self.loaded_song.as_ref()
+    }
 }
 
 pub fn convert_connect_devices(devices: &[ConnectDeviceDto]) -> Vec<ConnectDevice> {
@@ -4059,6 +4079,7 @@ impl DesktopStudio {
                     state,
                     position_secs,
                     duration_secs,
+                    ..
                 }) = self.saved_local_player.write().as_mut()
                 {
                     state.apply_local_command(&cmd, position_secs, duration_secs);
@@ -7465,11 +7486,7 @@ impl DesktopStudio {
             local_st.remote_device_name = None;
             local_st.remote_device_platform = None;
             self.checkpoint_session(player, false);
-            self.saved_local_player.set(Some(SavedLocalPlayerState {
-                state: local_st,
-                position_secs: pos,
-                duration_secs: dur,
-            }));
+            self.saved_local_player.set(Some(SavedLocalPlayerState::new(local_st, pos, dur)));
         }
         self.controlled_device_id.set(Some(target_device_id));
         self.mirror_remote_device_into_player(player, target_dev);
@@ -7491,6 +7508,10 @@ impl DesktopStudio {
                     |track| decisions.settle(track),
                     |_| false,
                 );
+                if saved.needs_another_song() {
+                    self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
+                    self.send_mpv(MpvCommand::Stop);
+                }
                 let (cur_offline, cur_active_name) = {
                     let st_sig = player.state_signal();
                     let st = st_sig.peek();
@@ -12746,6 +12767,26 @@ mod tests {
             assert!(player.bring_back(edits, vec!["b".into()], 1).is_empty());
             assert_eq!(ids(player), "b c d");
         });
+    }
+
+    /// Paused here, then another device is controlled, a song is dropped there, and Local.
+    #[test]
+    fn play_loads_the_song_that_stands_here_when_the_one_before_it_was_dropped_elsewhere() {
+        for (dropped, shown, loads) in [("a", "b", true), ("b", "a", false), ("z", "a", false)] {
+            let mut state = PlayerState::default();
+            let queue = ["a", "b", "c"].map(song).to_vec();
+            state.hydrate_restored_session(queue, 0, PlaybackStatus::Paused);
+            let mut saved = SavedLocalPlayerState::new(state, 42.0, 180.0);
+            assert!(!saved.needs_another_song());
+            saved.take_out(dropped);
+            assert_eq!(saved.state.current_track.as_ref().map(|t| t.id.as_str()), Some(shown));
+            assert_eq!(saved.needs_another_song(), loads, "{dropped}");
+        }
+        let mut state = PlayerState::default();
+        state.hydrate_restored_session(vec![song("a")], 0, PlaybackStatus::Paused);
+        let mut saved = SavedLocalPlayerState::new(state, 42.0, 180.0);
+        saved.take_out("a");
+        assert!(saved.needs_another_song(), "nothing is left to play");
     }
 
     #[test]

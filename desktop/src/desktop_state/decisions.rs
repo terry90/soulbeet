@@ -137,10 +137,7 @@ impl DesktopStudio {
     /// A dropped song leaves the player that waits, also when it is the current one there.
     pub(super) fn take_out_of_saved_player(&mut self, song_id: &str) {
         if let Some(saved) = self.saved_local_player.write().as_mut() {
-            if let Some(command) = saved.state.without_dropped(song_id) {
-                let (position, duration) = (&mut saved.position_secs, &mut saved.duration_secs);
-                saved.state.apply_local_command(&command, position, duration);
-            }
+            saved.take_out(song_id);
         }
     }
 
