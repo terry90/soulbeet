@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -31,6 +32,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -48,41 +50,46 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import kotlin.math.roundToInt
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 
 /** A sheet's anchor moves while opening. Keep feedback anchored to the window instead. */
-internal class NoticePosition(private val topInset: Int) : PopupPositionProvider {
+internal class NoticePosition(private val topInset: Int, private val left: Int? = null) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
         windowSize: IntSize,
         layoutDirection: LayoutDirection,
         popupContentSize: IntSize,
-    ) = IntOffset((windowSize.width - popupContentSize.width) / 2, topInset)
+    ) = IntOffset(left ?: ((windowSize.width - popupContentSize.width) / 2), topInset)
 }
 
 @Composable
 internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit) = FloatingNotice(notice, null, onDismiss)
 
-/** [below] is where another notice ends, in the window. */
+/** [below] is where another notice stands, in the window. */
 @Composable
-internal fun FloatingNotice(notice: UiNotice?, below: State<Int?>?, onDismiss: () -> Unit) {
+internal fun FloatingNotice(notice: UiNotice?, below: State<Rect?>?, onDismiss: () -> Unit) {
     // When sheets are stacked, only the front window should show and announce the message.
     if (notice == null || notice.message.isBlank() || !LocalWindowInfo.current.isWindowFocused) return
 
     val density = LocalDensity.current
-    // 8 dp below what stands there, 10 of them its own margin. It stays there also when that is gone.
-    val lowest = remember(notice) { intArrayOf(0) }
-    below?.value?.let { lowest[0] = maxOf(lowest[0], it - with(density) { 2.dp.roundToPx() }) }
-    val topInset = maxOf(WindowInsets.safeDrawing.getTop(density), lowest[0])
+    // It has the edges of what stands there, also when that is gone.
+    val lowest = remember(notice) { arrayOf(Rect.Zero) }
+    below?.value?.let { if (it.bottom > lowest[0].bottom) lowest[0] = it }
+    val edges = lowest[0].takeIf { it != Rect.Zero }
+    // 8 dp below it, 10 of them its own margin.
+    val under = edges?.let { it.bottom.roundToInt() - with(density) { 2.dp.roundToPx() } } ?: 0
+    val topInset = maxOf(WindowInsets.safeDrawing.getTop(density), under)
+    val left = edges?.left?.roundToInt()
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     // A quick confirmation must let the very next tap through, even on a short screen.
     val flags = LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
         if (notice.isError) 0 else LayoutParams.FLAG_NOT_TOUCHABLE
     Popup(
-        popupPositionProvider = remember(topInset) { NoticePosition(topInset) },
+        popupPositionProvider = remember(topInset, left) { NoticePosition(topInset, left) },
         properties = PopupProperties(flags = flags, dismissOnBackPress = false),
         onDismissRequest = onDismiss,
     ) {
@@ -90,8 +97,11 @@ internal fun FloatingNotice(notice: UiNotice?, below: State<Int?>?, onDismiss: (
         LaunchedEffect(notice) { arrival.animateTo(1f, tween(160)) }
         Surface(
             modifier = Modifier
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-                .widthIn(max = 340.dp)
+                .then(
+                    if (edges == null) Modifier.padding(horizontal = 16.dp).widthIn(max = 340.dp)
+                    else Modifier.width(with(density) { edges.width.toDp() }),
+                )
+                .padding(vertical = 10.dp)
                 .heightIn(max = LocalConfiguration.current.screenHeightDp.dp / 3)
                 .graphicsLayer {
                     alpha = arrival.value

@@ -92,6 +92,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -452,8 +453,8 @@ fun NowPlayingSheet(
     ) {
         PlayerSheetSystemBars()
         // Undo keeps its place, so what is said beside it stands below it.
-        val undoEnds = remember { mutableStateOf<Int?>(null) }
-        FloatingNotice(state.notice, undoEnds, onDismissNotice)
+        val undoStands = remember { mutableStateOf<Rect?>(null) }
+        FloatingNotice(state.notice, undoStands, onDismissNotice)
         val glowColor = if (pb.isPendingDiscovery) {
             colors.accentGlow.copy(alpha = 0.22f)
         } else {
@@ -717,12 +718,12 @@ fun NowPlayingSheet(
             ) {
                 val undoNotice: @Composable (Modifier) -> Unit = { modifier ->
                     val shown = state.undoNotice.takeUnless { state.showQueueSheet }
-                    if (shown != null) DisposableEffect(Unit) { onDispose { undoEnds.value = null } }
+                    if (shown != null) DisposableEffect(Unit) { onDispose { undoStands.value = null } }
                     UndoNoticeBar(
                         notice = shown,
                         onUndo = queueActions.onUndo,
                         modifier = modifier.overContent(top = 4.dp)
-                            .onGloballyPositioned { undoEnds.value = it.boundsInWindow().bottom.roundToInt() },
+                            .onGloballyPositioned { undoStands.value = it.boundsInWindow() },
                     )
                 }
                 if (!landscape) header()

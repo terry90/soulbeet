@@ -283,7 +283,9 @@ for (const [width, height, locale, title] of [
   });
 }
 
-for (const [width, height, locale] of [[390, 844, 'de'], [320, 568, 'ru'], [390, 844, 'en']] as const) {
+for (const [width, height, locale] of [
+  [390, 844, 'de'], [320, 568, 'ru'], [390, 844, 'en'], [568, 320, 'en'], [568, 320, 'de'],
+] as const) {
   test.describe(`the full player of ${width} px in ${locale}`, () => {
     test.use({ locale, viewport: { width, height } });
 
@@ -300,6 +302,10 @@ for (const [width, height, locale] of [[390, 844, 'de'], [320, 568, 'ru'], [390,
       const refusal = await atRest(said);
       expect(await box(undo(page)), 'Undo does not move').toEqual(stands);
       expect(refusal.y, 'the refusal stands 8 below').toBeCloseTo(stands.y + stands.height + 8, 0);
+      expect(refusal.x, 'it begins with Undo').toBeCloseTo(stands.x, 0);
+      expect(refusal.width, 'it is as wide as Undo').toBeCloseTo(stands.width, 0);
+      expect(refusal.y + refusal.height, 'it is whole').toBeLessThanOrEqual(height);
+      for (const place of await boxes(places(sheet))) expect(apart(refusal, place), 'it covers no choice').toBe(true);
     });
   });
 }

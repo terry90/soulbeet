@@ -20,7 +20,7 @@ pub fn UndoNotices(
     use_drop(move || {
         host.exit(place);
         if place == UndoPlace::NowPlaying {
-            host.set_ends(None);
+            host.set_stands(None);
         }
     });
     let mut layer = use_hook(|| CopyValue::new(None::<Rc<MountedData>>));
@@ -35,11 +35,11 @@ pub fn UndoNotices(
             return;
         };
         spawn(async move {
-            let ends = match message {
-                Some(_) => layer.get_client_rect().await.ok().map(|rect| rect.max_y()),
+            let stands = match message {
+                Some(_) => layer.get_client_rect().await.ok(),
                 None => None,
             };
-            host.set_ends(ends);
+            host.set_stands(stands);
         });
     }));
 

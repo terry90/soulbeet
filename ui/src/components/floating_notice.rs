@@ -1,3 +1,4 @@
+use dioxus::html::geometry::PixelsRect;
 use dioxus::prelude::*;
 
 use crate::{sleep_ms, use_i18n, IconCheck, PlayerCommand, Translator, UndoHost};
@@ -164,7 +165,7 @@ impl Notices {
 pub fn FloatingNotice(notices: Notices, dialog: Option<String>) -> Element {
     let t = use_i18n();
     let undo = use_hook(try_consume_context::<UndoHost>);
-    let mut stands = use_hook(|| CopyValue::new((0u64, None::<f64>)));
+    let mut stands = use_hook(|| CopyValue::new((0u64, None::<PixelsRect>)));
     // A native modal makes everything outside it inert, including live regions.
     if notices.dialogs.read().last() != dialog.as_ref() {
         return rsx! {};
@@ -174,24 +175,27 @@ pub fn FloatingNotice(notices: Notices, dialog: Option<String>) -> Element {
     };
     let label = message.label(t);
     let confirmation = message.is_confirmation();
-    // Below Undo of the full player, and it stays there also when that has gone.
-    let below = undo.filter(|_| dialog.is_none()).and_then(UndoHost::ends);
-    let top = {
+    // Below Undo of the full player with the same edges, and it stays there also when that has gone.
+    let below = undo.filter(|_| dialog.is_none()).and_then(UndoHost::stands);
+    let place = {
         let mut stands = stands.write();
         if stands.0 != id {
             *stands = (id, None);
         }
-        if below > stands.1 {
+        if below.map(|undo| undo.max_y()) > stands.1.map(|undo| undo.max_y()) {
             stands.1 = below;
         }
-        stands.1.map(|ends| format!("top: {}px;", ends + 8.0))
+        stands.1.map(|undo| {
+            let (top, left, width) = (undo.max_y() + 8.0, undo.min_x(), undo.width());
+            format!("inset: {top}px auto auto {left}px; width: {width}px; max-width: none; margin: 0;")
+        })
     };
     rsx! {
         div {
             key: "{id}",
             id: "soulbeet-notice",
             class: "beet-notice",
-            style: top,
+            style: place,
             role: "status",
             aria_live: "polite",
             aria_atomic: "true",

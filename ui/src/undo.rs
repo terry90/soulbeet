@@ -213,8 +213,8 @@ pub struct UndoHost {
     watch: Callback<UndoNotice>,
     places: Signal<Vec<UndoPlace>>,
     kept_free: CopyValue<Option<Rc<MountedData>>>,
-    /// Where the notice of the full player ends, in the window.
-    ends: Signal<Option<f64>>,
+    /// Where the notice of the full player stands, in the window.
+    stands: Signal<Option<PixelsRect>>,
 }
 
 /// Room between the notice and what it must not hide.
@@ -265,7 +265,7 @@ pub fn use_undo_host() -> UndoHost {
 
     let places = use_signal(Vec::new);
     let kept_free = use_hook(|| CopyValue::new(None));
-    let ends = use_signal(|| None);
+    let stands = use_signal(|| None);
     let host = use_context_provider(|| UndoHost {
         stack,
         offers,
@@ -274,7 +274,7 @@ pub fn use_undo_host() -> UndoHost {
         watch,
         places,
         kept_free,
-        ends,
+        stands,
     });
     use_drop(move || host.leave());
     host
@@ -416,14 +416,14 @@ impl UndoHost {
         hides(at(high.min_y()), free) < hides(at(low.min_y() - notice.height()), free)
     }
 
-    /// Where the notice of the full player ends. What is said beside it stands below that.
-    pub(crate) fn ends(self) -> Option<f64> {
-        (self.ends)()
+    /// Where the notice of the full player stands. What is said beside it stands below that.
+    pub(crate) fn stands(self) -> Option<PixelsRect> {
+        (self.stands)()
     }
 
-    pub(crate) fn set_ends(mut self, ends: Option<f64>) {
-        if let Ok(mut now) = self.ends.try_write() {
-            *now = ends;
+    pub(crate) fn set_stands(mut self, stands: Option<PixelsRect>) {
+        if let Ok(mut now) = self.stands.try_write() {
+            *now = stands;
         }
     }
 

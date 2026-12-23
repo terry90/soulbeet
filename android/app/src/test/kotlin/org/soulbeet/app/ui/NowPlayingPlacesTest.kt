@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
@@ -28,6 +29,7 @@ import androidx.compose.ui.unit.width
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -332,20 +334,28 @@ class NowPlayingPlacesTest {
             File(System.getenv("SOULBEET_SCREENSHOT_DIR"), "now-refused-beside-undo-$name.png").outputStream()
                 .use { compose.drawScreen().compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
+        val dp = app.resources.displayMetrics.density
         fun refusal() = compose.runOnIdle {
             val popup = WindowInspector.getGlobalWindowViews().last()
-            // The popup has a margin of 10 dp around the notice.
-            (popup.layoutParams as WindowManager.LayoutParams).y + 10 * popup.resources.displayMetrics.density
+            val at = popup.layoutParams as WindowManager.LayoutParams
+            // The popup has a margin of 10 dp above and below the notice.
+            Rect(at.x.toFloat(), at.y + 10 * dp, at.x + popup.width.toFloat(), at.y + popup.height - 10 * dp)
         }
         compose.onNodeWithText(reason).assertIsDisplayed()
         assertEquals("Undo does not move", stands, undo.fetchSemanticsNode().boundsInWindow)
         // Two rows of words are higher than the button, and 8 dp of the notice are around them.
         val words = compose.onNodeWithText("Moth Lantern", substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
-        val dp = app.resources.displayMetrics.density
         val ends = maxOf(stands.bottom, words.bottom + 8 * dp) + 8 * dp
-        assertEquals("8 below Undo", ends, refusal(), 2f)
+        val says = refusal()
+        assertEquals("8 below Undo", ends, says.top, 2f)
+        assertEquals("it begins with Undo", words.left - 16 * dp, says.left, 2f)
+        assertEquals("and ends with it", stands.right, says.right, 2f)
+        for (at in 0..2) {
+            val choice = tagged("Decision$at").fetchSemanticsNode().boundsInWindow
+            assertFalse("$says over Decision$at $choice", says.overlaps(choice))
+        }
         change { it.copy(undoNotice = null) }
-        assertEquals("it stays there when Undo has gone", ends, refusal(), 2f)
+        assertEquals("it stays there when Undo has gone", says, refusal())
     }
 
     @Test
@@ -355,6 +365,10 @@ class NowPlayingPlacesTest {
     @Test
     @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi")
     fun aRefusalStandsBelowUndoInRussian() = aRefusalStandsBelowUndo("ru")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w800dp-h360dp-land-xhdpi")
+    fun aRefusalStandsBelowUndoOnItsSide() = aRefusalStandsBelowUndo("landscape")
 
     @Test
     @Config(sdk = [34], qualifiers = "en-w700dp-h780dp-xhdpi")
