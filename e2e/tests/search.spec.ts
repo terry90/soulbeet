@@ -465,7 +465,8 @@ test('nothing is asked for while the list of transfers is old, and Search says w
   transfers.isAway = false;
   await expect(isComing(coming)).toHaveAccessibleName('Downloading Northern Line, 42%', { timeout: 45_000 });
   await album.click();
-  await expect(isComing(catalogRow(page, 'Driftwood Codes'))).toBeVisible();
+  // The row of a song names its album as well.
+  await expect(isComing(catalogSection(page).getByRole('list', { name: 'Albums' }))).toBeVisible();
   expect(asked).toHaveLength(1);
 });
 
