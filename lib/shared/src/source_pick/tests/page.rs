@@ -154,6 +154,10 @@ impl Page {
         self.record.borrow_mut().check(now_ms);
     }
 
+    pub fn sees_others(&mut self, rows: &[DownloadProgress]) -> bool {
+        self.record.borrow_mut().sees_others(rows)
+    }
+
     pub fn transfers_changed(&mut self, now_ms: i64) {
         self.record.borrow_mut().transfers_changed(now_ms);
     }

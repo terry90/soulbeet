@@ -394,3 +394,37 @@ fn a_put_away_page_keeps_what_was_sent_and_nothing_else() {
     assert!(view.has_open_songs && view.cards.is_empty() && view.sources == 0);
     assert_eq!(result(&pick, 0).retry, 1);
 }
+
+#[test]
+fn a_song_asked_for_elsewhere_has_no_box_until_it_failed() {
+    let by_its_arrow = |state| {
+        let song = song("somebody", "2");
+        let folder = format!("Static Harbor/Driftwood Codes/02 - {}.flac", song.title);
+        DownloadProgress {
+            item: folder,
+            batch_label: Some(format!("{} - {}", song.artist, song.title)),
+            ..row(&song, "t1", state)
+        }
+    };
+    let running = SongState::Answered(SongAnswer::AlreadyRunning);
+    let mut pick = page();
+    pick.toggle_song(&peer_song("2"));
+    assert_eq!(states(&pick, PEER), [EMPTY, TICKED, EMPTY]);
+    assert!(pick.sees_others(&[by_its_arrow(DownloadState::InProgress)]));
+    assert_eq!(states(&pick, PEER), [EMPTY, running, EMPTY]);
+    assert!(
+        !pick.sees_others(&[by_its_arrow(DownloadState::Queued)]),
+        "nothing new"
+    );
+    // Not even together with the others, or after it was ticked.
+    let sent: usize = sent_all(&mut pick)
+        .iter()
+        .map(|request| request.items.len())
+        .sum();
+    assert_eq!(sent, 2);
+
+    let mut pick = page();
+    pick.sees_others(&[by_its_arrow(DownloadState::InProgress)]);
+    assert!(pick.sees_others(&[by_its_arrow(DownloadState::Failed("gone".into()))]));
+    assert_eq!(states(&pick, PEER), [EMPTY; 3]);
+}

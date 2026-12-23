@@ -6,8 +6,8 @@ use std::task::{Poll, Waker};
 
 use dioxus::core::ElementId;
 use shared::download::{
-    DownloadQuery, DownloadableGroup, DownloadableItem, EnqueueStatus, FileFacts, QueuedDownload,
-    SearchResult, SearchState, SentFileState,
+    DownloadProgress, DownloadQuery, DownloadableGroup, DownloadableItem, EnqueueStatus, FileFacts,
+    QueuedDownload, SearchResult, SearchState, SentFileState,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::metadata::Track;
@@ -54,6 +54,7 @@ thread_local! {
     /// How often Transfers changed, and how often it was read.
     static CHANGES: Cell<u64> = const { Cell::new(0) };
     static READ: Cell<usize> = const { Cell::new(0) };
+    static LISTED: RefCell<Vec<DownloadProgress>> = const { RefCell::new(Vec::new()) };
     static IN_FRONT: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) };
     static HELD: Cell<Option<PickHeld>> = const { Cell::new(None) };
 }
@@ -177,7 +178,7 @@ fn server() -> PickServer {
         }),
         transfers: use_callback(|()| {
             READ.set(READ.get() + 1);
-            Vec::new()
+            LISTED.with_borrow(Clone::clone)
         }),
         transfers_change: use_callback(|()| CHANGES.get()),
     }
@@ -1383,6 +1384,28 @@ async fn the_message_of_a_page_goes_when_the_page_comes_into_sight() {
     assert!(dom.in_scope(ScopeId::ROOT, || shown().message()).is_some());
     open_album(&mut dom, "Another Album");
     assert_eq!(dom.in_scope(ScopeId::ROOT, || shown().message()), None);
+}
+
+#[tokio::test]
+async fn a_song_asked_for_with_its_arrow_has_no_box() {
+    let by_its_arrow = || DownloadProgress {
+        batch_label: Some("Static Harbor - Rust and Salt".into()),
+        ..DownloadProgress::queued("t".into(), "peer".into(), "Rust and Salt.flac".into(), 100)
+    };
+    LISTED.with_borrow_mut(|rows| rows.push(by_its_arrow()));
+    let mut dom = page(false);
+    open_album(&mut dom, "Driftwood Codes");
+    assert_eq!(boxes(&dom), 2);
+    assert!(texts(&dom).iter().any(|text| text == "Already downloading"));
+    // It came, or it failed: then the box is there again.
+    LISTED.with_borrow_mut(Vec::clear);
+    CHANGES.set(CHANGES.get() + 1);
+    looks(&mut dom);
+    assert_eq!(boxes(&dom), 3);
+    LISTED.with_borrow_mut(|rows| rows.push(by_its_arrow()));
+    CHANGES.set(CHANGES.get() + 1);
+    looks(&mut dom);
+    assert_eq!(boxes(&dom), 2, "also while the page is open");
 }
 
 #[tokio::test]

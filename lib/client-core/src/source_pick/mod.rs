@@ -87,7 +87,7 @@ impl Session {
         let (pages, is_seen) = (self.pages(), self.is_any_in_sight());
         let record = locked(&self.record);
         record.waits(now_ms)
-            || is_seen && !record.is_empty()
+            || is_seen
             || (pages.iter()).any(|page| page.page().pick.counts_down(&record, now_ms))
     }
 }
@@ -404,6 +404,8 @@ impl Controller {
     /// have a folder by now.
     fn check(self: &Arc<Self>) {
         locked(&self.session.record).check(self.now());
+        // Nobody followed Transfers while no page was in sight.
+        locked(&self.session.looks).anew = true;
         self.look();
         self.watch();
         self.check_folder();
@@ -450,11 +452,13 @@ impl Controller {
             if has_changed && is_seen {
                 record.transfers_changed(now);
             }
-            let is_news = (has_changed || looks.anew) && record.is_unsure() && {
+            let mut is_news = false;
+            if (has_changed || looks.anew) && (is_seen || record.is_unsure()) {
                 looks.anew = false;
-                let rows = known.cards.iter().flat_map(|card| &card.rows);
-                record.compare_with_transfers(rows, now)
-            };
+                let rows = || known.cards.iter().flat_map(|card| &card.rows);
+                is_news = record.compare_with_transfers(rows(), now);
+                is_news |= record.sees_others(rows());
+            }
             (is_news, record.ask(now))
         };
         self.on_news(is_news);
