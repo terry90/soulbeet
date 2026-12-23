@@ -575,28 +575,28 @@ impl TransferCard {
                 };
                 self.counts().into_iter().chain(why_not).collect()
             }
-            // The reason is about the one song that failed already.
-            TransferSection::Failed => (self.problem().map(TransferNote::Problem).into_iter())
-                .chain(self.counts())
-                .filter(|note| *note != TransferNote::FailedSongs(1))
-                .collect(),
+            TransferSection::Failed => {
+                let about = self.problem_row();
+                let says_failed = about.is_some_and(|row| song_status(row) == SongStatus::Failed);
+                (about.map(problem).map(TransferNote::Problem).into_iter())
+                    .chain(self.counts())
+                    // The reason tells of this very song already.
+                    .filter(|note| !(says_failed && *note == TransferNote::FailedSongs(1)))
+                    .collect()
+            }
             TransferSection::InProgress => vec![self.progress_note()],
             TransferSection::Completed if self.ending().is_none() => self.counts(),
             TransferSection::Completed => vec![],
         }
     }
 
-    /// Why it is under Failed. What the button is about comes first. A song the library has lacks
-    /// nothing, one that failed does.
-    fn problem(&self) -> Option<TransferProblem> {
-        let problems = || {
-            (self.rows.iter())
-                .filter(|row| section(row) == TransferSection::Failed)
-                .map(problem)
-        };
-        (self.importable().map(problem))
-            .or_else(|| problems().find(|p| *p != TransferProblem::AlreadyOwned))
-            .or_else(|| problems().next())
+    /// The song that says why the card is under Failed. What the button is about comes first. A
+    /// song the library has lacks nothing, one that failed does.
+    fn problem_row(&self) -> Option<&DownloadProgress> {
+        let failed = || (self.rows.iter()).filter(|row| section(row) == TransferSection::Failed);
+        (self.importable())
+            .or_else(|| failed().find(|row| problem(row) != TransferProblem::AlreadyOwned))
+            .or_else(|| failed().next())
     }
 
     /// The songs of an album, each counted once. Those that wait for a match are what the card
@@ -1217,6 +1217,23 @@ mod tests {
     fn the_reason_of_a_failed_album_is_about_what_its_button_tries_again() {
         let offline = failure(FailureCode::PeerOffline, Stage::Transfer);
         let not_added = failure(FailureCode::ImportBeetsFailed, Stage::Import);
+    #[test]
+    fn a_failed_song_is_counted_beside_a_reason_that_is_about_another_one() {
+        let retag = failure(FailureCode::RetagFailed, Stage::Retag);
+        let album = card(&[
+            listed("1.flac").with_failure(retag),
+            track("2.flac", State::Failed("timed out".into())),
+        ]);
+        assert_eq!(
+            album.notes(),
+            [
+                TransferNote::Problem(TransferProblem::AddedWithProblem),
+                TransferNote::AlreadyIn(1),
+                TransferNote::FailedSongs(1)
+            ]
+        );
+    }
+
         let album = card(&[
             track("01 Offline.flac", State::Queued).failed_with(offline),
             kept(track("02 Kept.flac", State::Queued).failed_with(not_added)),
