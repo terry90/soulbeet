@@ -234,6 +234,12 @@ pub fn StudioMenuItem(
     on_pick: EventHandler<()>,
 ) -> Element {
     let close = use_close_menu();
+    // An open menu keeps its size: the room of a hint that goes stays until the menu closes.
+    let mut last_hint = use_hook(|| CopyValue::new(None::<String>));
+    if hint.is_some() {
+        last_hint.set(hint.clone());
+    }
+    let room = last_hint.read().clone();
     let (icon_tone, text_tone) = match tone {
         MenuTone::Plain => ("text-beet-text-secondary", "text-beet-text-primary"),
         MenuTone::Accent => ("text-beet-accent-text", "text-beet-accent-text"),
@@ -252,8 +258,12 @@ pub fn StudioMenuItem(
             span { class: "h-[20px] inline-flex items-center shrink-0 group-disabled/item:opacity-50 {icon_tone}", {icon} }
             span { class: "min-w-0 flex-1",
                 span { class: "block group-disabled/item:opacity-50", "{label}" }
-                if let Some(hint) = hint {
-                    span { class: "block text-[12px] leading-[17px] font-normal text-beet-text-secondary", "{hint}" }
+                if let Some(room) = room {
+                    span {
+                        class: "block text-[12px] leading-[17px] font-normal text-beet-text-secondary",
+                        class: if hint.is_none() { "invisible" },
+                        "{room}"
+                    }
                 }
             }
             if let Some(count) = count {

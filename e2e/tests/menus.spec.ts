@@ -336,6 +336,36 @@ test('Duplicate says that a playlist is being changed while a copy is made', asy
   await expect(copy).toContainText('A playlist is being changed.');
 });
 
+test('an open menu keeps its size when the copy ends', async ({ context, page }) => {
+  await openLibrary(context, page);
+  let end = () => {};
+  await page.route('**/api/playlists/create', async (route) => {
+    await new Promise<void>((resolve) => { end = resolve; });
+    return route.fulfill({ status: 500, json: { message: 'offline' } });
+  });
+  await page.goto('/playlist/p');
+  const dots = page.getByRole('main').getByRole('button', { name: 'Playlist actions', exact: true });
+  const copy = page.getByRole('menuitem', { name: 'Duplicate' });
+  await dots.click();
+  await copy.click();
+  await dots.click();
+  const reason = page.getByText('A playlist is being changed.');
+  await expect(reason).toBeVisible();
+  const places = async () => [
+    await page.locator('[data-menu-surface]').boundingBox(),
+    await page.getByRole('menuitem', { name: 'Delete Playlist' }).boundingBox(),
+  ];
+  const before = await places();
+  end();
+  await expect(copy).toBeEnabled();
+  await expect(reason).toBeHidden();
+  expect(await places()).toEqual(before);
+  await page.keyboard.press('Escape');
+  await dots.click();
+  await expect(copy).toBeVisible();
+  await expect(reason).toHaveCount(0);
+});
+
 test('a playlist called like a mix keeps its own cover and menu, and only a mix has the cover of one', async ({ context, page }) => {
   const sleeve = page.getByRole('main').locator('[id*="detail-pl-p"]');
   await openLibrary(context, page, undefined, 'The drive to work, after Soulbeet Discovery', 'Drive Mix');

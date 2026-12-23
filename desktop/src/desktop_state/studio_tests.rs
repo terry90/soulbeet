@@ -1196,7 +1196,16 @@ async fn entries_that_wait_for_another_change_say_so() {
     app.server.held.send_replace(None);
     app.until("the change", |app| !*app.studio.playlist_mutating.peek()).await;
     app.turn().await;
-    assert!(!app.html().contains(t.library_playlist_change_running()));
+    // The menu that is open keeps its size.
+    let html = app.html();
+    let gone = format!(r#" invisible">{}"#, t.library_playlist_change_running());
+    assert_eq!((reasons(&app), html.matches(&gone).count()), (3, 3), "{html}");
+    for _ in 0..2 {
+        app.click(t.library_playlist_actions());
+        app.turn().await;
+    }
+    assert!(app.html().contains(r#"role="menu""#));
+    assert_eq!(reasons(&app), 0);
 }
 
 /// What the page of a playlist and its menu offer.
