@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
@@ -121,6 +122,7 @@ import org.soulbeet.app.ui.components.devicePlatformIcon
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.leavesItsPlaceEmpty
 import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiMusicThere as MusicThere
@@ -163,7 +165,9 @@ private data class DeviceRow(
     val name: String,
     val own: Boolean,
     val platform: FfiDevicePlatform,
-    /** False when it left while the list was open. */
+    /** It left while the list was open. */
+    val gone: Boolean,
+    /** False when it left, or while this phone reaches nobody. */
     val there: Boolean,
     val music: MusicThere,
     val coverArtId: String?,
@@ -176,6 +180,13 @@ private data class DeviceRow(
 private class DevicePlaces {
     private var order = emptyList<FfiConnectDevice>()
     private var inCard = ""
+    private var last: FfiConnectState? = null
+
+    /** What this phone heard last about the others, while it is not connected itself. */
+    fun lastHeard(now: FfiConnectState?): FfiConnectState? {
+        if (now != null) last = now
+        return last
+    }
 
     /** [plays] has its place from the start, also when it is out of reach by then. */
     fun update(known: List<KnownDevice>, online: List<FfiConnectDevice>, here: FfiConnectDevice, plays: FfiConnectDevice) {
@@ -239,40 +250,44 @@ internal fun DevicesContent(
     val colors = LocalSoulbeetColors.current
     val res = LocalContext.current.resources
     val config = state.config
-    val connect = state.connectState?.takeIf { it.connected && !config.offlineOnly }
-    val online = connect?.devices.orEmpty()
+    // An empty list only means that the connection is new.
+    val connect = state.connectState?.takeIf { it.connected && it.devices.isNotEmpty() && !config.offlineOnly }
+    val places = remember { DevicePlaces() }
+    val heard = places.lastHeard(connect)
+    val online = heard?.devices.orEmpty()
     val shown = state.effectivePlayback
     val movingSong = shown.currentTrackId ?: shown.queueTrackIds.firstOrNull()
     val hasMusic = movingSong != null
 
-    val places = remember { DevicePlaces() }
     val here = FfiConnectDevice(config.deviceId, config.deviceName, FfiDevicePlatform.ANDROID, false, 0L, null)
     val names = state.deviceNames()
     val elsewhere = state.elsewhere
     val plays = elsewhere?.let { FfiConnectDevice(it.id, it.name, it.platform, false, 0L, null) } ?: here
     places.update(state.knownDevices, online, here, plays)
-    val music = remember(state.playback, connect, movingSong) {
+    val music = remember(state.playback, heard, movingSong) {
         places.all().associate { device ->
-            val held = if (device.deviceId == config.deviceId) state.ownMusic() else connect?.snapshotOf(device.deviceId)
+            val held = if (device.deviceId == config.deviceId) state.ownMusic() else heard?.snapshotOf(device.deviceId)
             device.deviceId to musicThere(held, movingSong)
         }
     }
     val rows = places.rows().map { device ->
         val own = device.deviceId == config.deviceId
-        val held = connect?.snapshotOf(device.deviceId)
+        val held = heard?.snapshotOf(device.deviceId)
+        val gone = !own && online.none { it.deviceId == device.deviceId }
         DeviceRow(
             id = device.deviceId,
             name = names.of(device.deviceId, device.name),
             own = own,
             platform = device.platform,
-            there = own || online.any { it.deviceId == device.deviceId },
+            gone = gone,
+            there = own || connect != null && !gone,
             music = music.getValue(device.deviceId),
             coverArtId = if (own) state.playback.coverArtId else held?.coverArtId,
         )
     }
     val place = state.musicPlace(res, move)
     val none = when {
-        online.any { it.deviceId != config.deviceId } -> null
+        connect != null && online.any { it.deviceId != config.deviceId } -> null
         config.offlineOnly -> NoDevices.OFFLINE
         connect != null -> NoDevices.NONE
         state.isConnectingConnectWs || state.connectState?.connected == true -> NoDevices.LOOKING
@@ -291,6 +306,8 @@ internal fun DevicesContent(
     // The room of the list is decided once, so that title and card stay where they are.
     val atFirst = remember { AtFirst(rows, none, words, state.knownDevices) }
     val waits = move?.takeUnless { it.isMoving }
+    // Rows that keep their last words say above them why they are off.
+    val cutOff = none?.takeIf { connect == null && rows.any { !it.own } }
     val goesTo = move?.takeIf { it.isMoving }?.let { it.to?.deviceId ?: config.deviceId }
     // Kept here, the card and the list have other places when the phone is turned.
     var draft by rememberSaveable { mutableStateOf<String?>(null) }
@@ -330,7 +347,7 @@ internal fun DevicesContent(
     val beside = low && window.screenWidthDp >= 600
     val list: @Composable (room: Modifier) -> Unit = { room ->
         // Beside the card the message about missing devices needs the whole height.
-        if (!beside || none == null || waits != null) Box(Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+        if (!beside || none == null || cutOff != null || waits != null) Box(Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
             val label = stringResource(
                 if (hasMusic) R.string.player_devices_move_to else R.string.player_devices_control_another,
             )
@@ -341,16 +358,19 @@ internal fun DevicesContent(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(start = Inner, end = Inner, top = 8.dp, bottom = 8.dp)
-                    .leavesItsPlaceEmpty(waits != null)
+                    .leavesItsPlaceEmpty(waits != null || cutOff != null)
                     .semantics { heading() },
             )
+            WhyOff(NoDevices.UNREACHABLE, actions.reconnect, Modifier.leavesItsPlaceEmpty(true))
             // Their room, whatever stands on them.
             listOf(null, atFirst.names.maxByOrNull { it.length }).distinct().forEach { from ->
                 WaitsForListener(from, true, actions, Modifier.leavesItsPlaceEmpty(true))
             }
             if (waits != null) {
-                val canTry = waits.to?.let { to -> online.any { it.deviceId == to.deviceId } } != false
-                WaitsForListener(waits.from?.let(names::short), canTry, actions)
+                val canTry = waits.to?.let { to -> connect != null && online.any { it.deviceId == to.deviceId } } != false
+                WaitsForListener(waits.from?.let(names::short), canTry, actions, whyOff = cutOff)
+            } else if (cutOff != null) {
+                WhyOff(cutOff, actions.reconnect, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
         }
         Box(room.fillMaxWidth()) {
@@ -374,7 +394,7 @@ internal fun DevicesContent(
                         )
                     }
                 }
-                if (none != null) NoDevicesRow(none, elsewhere == null && shown.isPlaying, actions.reconnect)
+                if (none != null && cutOff == null) NoDevicesRow(none, elsewhere == null && shown.isPlaying, actions.reconnect)
             }
         }
     }
@@ -675,6 +695,7 @@ private fun BoxScope.WaitsForListener(
     canTry: Boolean,
     actions: DeviceActions,
     modifier: Modifier = Modifier,
+    whyOff: NoDevices? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val stay = from?.let { stringResource(R.string.player_devices_play_on, it) } ?: stringResource(R.string.player_play_here)
@@ -688,7 +709,10 @@ private fun BoxScope.WaitsForListener(
             val line = BorderStroke(1.dp, colors.borderDefault)
             WideButton(again, colors.surface, colors.textPrimary, Modifier.weight(1f), border = line, onClick = actions.tryAgain)
         } else {
-            Spacer(Modifier.weight(1f))
+            Text(
+                whyOff?.let { stringResource(it.title) }.orEmpty(), style = text(13, 18), color = colors.textSecondary,
+                modifier = Modifier.weight(1f).align(Alignment.CenterVertically),
+            )
         }
     }
 }
@@ -751,7 +775,7 @@ private fun stateLine(row: DeviceRow, ownName: String, song: String?): String {
     }
     return when {
         row.own -> ownName
-        !row.there -> stringResource(R.string.player_devices_gone)
+        row.gone -> stringResource(R.string.player_devices_gone)
         music == MusicThere.Nothing -> stringResource(R.string.player_devices_nothing)
         else -> {
             val state = stringResource(if (playing) R.string.player_connect_playing else R.string.player_connect_paused)
@@ -798,7 +822,7 @@ private fun DeviceRowView(
     val asks = hasMusic && row.there && row.music is MusicThere.Own
     val name = if (row.own) stringResource(R.string.player_devices_this_phone) else row.name
     val state = when {
-        open && !row.there -> stateLine(row, ownName, words.song)
+        open && row.gone -> stateLine(row, ownName, words.song)
         open && row.own -> stringResource(R.string.player_devices_what_here)
         open -> stringResource(R.string.player_devices_what_there)
         else -> stateLine(row, ownName, words.song)
@@ -995,16 +1019,47 @@ private fun Choice(coverArtId: String?, artAuthority: String, title: String, wor
 }
 
 /** What stands in the place of the rows when no other device is there. */
-private enum class NoDevices { LOOKING, UNREACHABLE, OFFLINE, NONE }
+private enum class NoDevices(val title: Int) {
+    LOOKING(R.string.player_devices_looking),
+    UNREACHABLE(R.string.player_devices_unreachable),
+    OFFLINE(R.string.player_devices_offline),
+    NONE(R.string.player_devices_none),
+}
+
+/** In the line above rows that are off. */
+@Composable
+private fun BoxScope.WhyOff(none: NoDevices, onReconnect: () -> Unit, modifier: Modifier) {
+    val colors = LocalSoulbeetColors.current
+    val bad = none == NoDevices.UNREACHABLE
+    Row(
+        modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = Inner, top = 8.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        Text(
+            stringResource(none.title), style = text(14, 20, FontWeight.SemiBold),
+            color = if (bad) colors.gold else colors.textSecondary,
+            modifier = Modifier.weight(1f).padding(bottom = 8.dp),
+        )
+        if (bad) {
+            // On the line of the words, which stand where the label of the list was.
+            IconButton(onClick = onReconnect, modifier = Modifier.offset(y = 6.dp).size(48.dp)) {
+                Icon(
+                    Icons.Outlined.Refresh, stringResource(R.string.android_transfers_reconnect),
+                    Modifier.size(20.dp), tint = colors.leafText,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun NoDevicesRow(none: NoDevices, musicStays: Boolean, onReconnect: () -> Unit) {
     val colors = LocalSoulbeetColors.current
-    val (title, hint) = when (none) {
-        NoDevices.LOOKING -> R.string.player_devices_looking to null
-        NoDevices.OFFLINE -> R.string.player_devices_offline to R.string.player_devices_offline_hint
-        NoDevices.NONE -> R.string.player_devices_none to R.string.player_devices_none_hint
-        NoDevices.UNREACHABLE -> R.string.player_devices_unreachable to
+    val hint = when (none) {
+        NoDevices.LOOKING -> null
+        NoDevices.OFFLINE -> R.string.player_devices_offline_hint
+        NoDevices.NONE -> R.string.player_devices_none_hint
+        NoDevices.UNREACHABLE ->
             if (musicStays) R.string.player_devices_music_stays else R.string.player_devices_tries_again
     }
     val bad = none == NoDevices.UNREACHABLE
@@ -1024,7 +1079,7 @@ private fun NoDevicesRow(none: NoDevices, musicStays: Boolean, onReconnect: () -
             )
         }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(stringResource(title), style = text(15, 20, FontWeight.SemiBold), color = colors.textPrimary)
+            Text(stringResource(none.title), style = text(15, 20, FontWeight.SemiBold), color = colors.textPrimary)
             hint?.let { Text(stringResource(it), style = text(13, 18), color = colors.textSecondary) }
             if (bad) {
                 Box(

@@ -8,6 +8,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -207,6 +208,9 @@ class DevicesSheetTest {
         turn { state.value = state.value.copy(connectState = gone) }
         compose.onNodeWithText("Try again").assertDoesNotExist()
         row("No longer online").assertIsNotEnabled()
+        turn { state.value = state.value.copy(connectState = null) }
+        row("Play here").assertIsEnabled()
+        says("Devices can’t be reached")
     }
 
     @Test
@@ -269,6 +273,38 @@ class DevicesSheetTest {
         compose.runOnIdle { assertEquals("a press beside it counts as the last one", emptyList<String>(), asked) }
         row("Living room").press()
         compose.runOnIdle { assertEquals(listOf("close question"), asked) }
+    }
+
+    @Test
+    fun withoutAConnectionTheRowsKeepTheirLastWordsAndTheReasonStandsAboveThem() {
+        open()
+        turn { question.value = MoveQuestion(MoveEnd("l", "Living room"), nightBus) }
+        fun places() = listOf("Kitchen", "Living room", "Bedroom").map { row(it).getUnclippedBoundsInRoot() }
+        val before = places()
+        val label = compose.onNodeWithText("Move the music to").getUnclippedBoundsInRoot()
+        for ((name, lost) in listOf(
+            "looking" to here.copy(connectState = here.connectState!!.copy(connected = false), isConnectingConnectWs = true),
+            "new-connection" to here.copy(connectState = here.connectState!!.copy(devices = emptyList())),
+            "offline" to here.copy(config = here.config.copy(offlineOnly = true)),
+            "cut-off" to here.copy(connectState = null),
+        )) {
+            turn { state.value = lost }
+            compose.saveScreen("devices-$name")
+            assertEquals(name, before, places())
+            compose.onNodeWithText("No longer online").assertDoesNotExist()
+            compose.onNodeWithText("Move the music to").assertDoesNotExist()
+            says("What should play there?")
+            row("Nothing playing").assertIsNotEnabled()
+            row("Paused · Signal Path").assertIsNotEnabled()
+            answer("Replaces Night Bus").assertIsNotEnabled()
+        }
+        val reason = compose.onNodeWithText("Devices can’t be reached").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertEquals("in the line of the label", label.top to label.bottom, reason.top to reason.bottom)
+        compose.onNodeWithContentDescription("Reconnect").assertHeightIsAtLeast(48.dp).press()
+        compose.runOnIdle { assertEquals(listOf("reconnect"), asked) }
+        turn { state.value = here; question.value = null }
+        says("Move the music to")
+        row("Kitchen").assertIsEnabled()
     }
 
     @Test
