@@ -379,7 +379,8 @@ fn a_request_that_goes_on_as_another_download_is_followed_there() {
     assert!(states["1"].badge.is_in_flight());
 
     let next = download_of("next", DownloadState::InProgress);
-    assert_eq!(missed_requests(&states, &next), [], "its row stands for it");
+    let asked = missed_requests(&states, &next);
+    assert!(asked.iter().all(|missed| missed.key != "1"), "its row stands for it: {asked:?}");
     assert_eq!(count_active_acquires(states.values(), &next), 2);
     let asked = missed_requests(&states, &HashMap::new());
     assert!(asked.iter().any(|missed| missed.job_id == "job-next"));

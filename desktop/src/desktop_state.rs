@@ -2305,6 +2305,8 @@ impl AccountTasks {
     }
 
     fn run(owner: Signal<Self>, work: impl std::future::Future<Output = ()> + 'static) {
+        // The start of a task hands it from call to call, and a sync is too large for that.
+        let work = Box::pin(work);
         let mut generation = owner.peek().generation.subscribe();
         let cleanup = owner.peek().cleanup.clone();
         dioxus::core::Runtime::current().in_scope(owner.origin_scope(), || {
@@ -2337,6 +2339,7 @@ impl AccountTasks {
     }
 
     fn finish(mut owner: Signal<Self>, work: impl std::future::Future<Output = ()> + 'static) {
+        let work = Box::pin(work);
         owner.peek().invalidate();
         let (done, pending) = watch::channel(false);
         let previous = owner.write().cleanup.replace(pending);

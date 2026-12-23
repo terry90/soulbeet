@@ -69,7 +69,8 @@ async fn sync_quietly(
     mut status: Signal<SyncUiStatus>,
     is_open: impl Fn() -> bool,
 ) -> CoreResult<bool> {
-    let Some(synced) = AccountTasks::while_signed_in(account, core.sync_now(false)).await else {
+    let sync = Box::pin(core.sync_now(false));
+    let Some(synced) = AccountTasks::while_signed_in(account, sync).await else {
         return Ok(false);
     };
     if let Err(error) = &synced {

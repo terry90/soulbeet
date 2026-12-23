@@ -260,7 +260,7 @@ async function lines(
       right.push(box.right - to);
     }
     for (const song of Array.from(card.querySelectorAll('ul li'))) {
-      left.push(text(song.querySelector('span')!).left - box.left);
+      left.push(text(song.querySelector('span > span')!).left - box.left);
       const end = song.querySelector('[title]');
       if (end && !song.querySelector('button')) {
         right.push(box.right - text(end).right);
@@ -399,8 +399,10 @@ test('why an import was refused comes into view under its button', async ({ cont
   send(album('Night Garden', [['Cold Frame', 'ImportSkipped', undecided], ['Moth Lantern', 'ImportSkipped', undecided]]));
   const card = section(page, 'needs-match');
   await card.getByRole('button', { name: texts('en')['downloads.choose_match']! }).click();
+  await card.getByRole('button', { name: texts('en')['downloads.picker_other_ways']! }).click();
   const button = card.getByRole('button', { name: texts('en')['downloads.picker_import_singletons']! });
   await expect(button).toBeVisible();
+  await read(page);
   // As far down as it goes: what comes under it is behind the player.
   await button.evaluate((button) => button.scrollIntoView({ block: 'end' }));
   await button.click();
@@ -749,8 +751,11 @@ test('an import that comes back closes its matches and leaves the focus on the b
   await card.getByRole('button', { name: 'Choose match' }).click();
   await card.locator('[role=radiogroup] label').first().click();
   await read(page);
+  const taken = page.waitForResponse('**/api/downloads/retry-import');
   await card.getByRole('button', { name: 'Import selected edition' }).press('Enter');
-  await expect.poll(() => server.sent.length).toBe(1);
+  await (await taken).finished();
+  expect(server.sent.length).toBe(1);
+  await page.waitForTimeout(100);
   // The connection was lost over what became of it.
   send(waiting);
   await expect(card.getByRole('radiogroup')).toHaveCount(0);
@@ -1011,6 +1016,8 @@ test.describe('in German', () => {
     expect(await says('downloads.finding_matches')).toEqual(rest);
     await answers[0]!();
     expect(await says('downloads.hide_matches')).toEqual(rest);
+    await read(page);
+    await card.getByRole('button', { name: texts('de')['downloads.hide_matches']!, exact: true }).click();
     await card.getByRole('button', { name: /^Aktionen/ }).click();
     await card.getByRole('menuitem', { name: texts('de')['downloads.current_tags']! }).click();
     expect(await says('downloads.importing')).toEqual(rest);
@@ -1594,7 +1601,8 @@ test.describe('the songs of a playlist on Imports', () => {
     ['a match', song('needs_decision'), 'decide', 'Importing', async (page) => {
       await press(page, say('downloads.choose_match'));
       await asSong(page).getByRole('radio', { name: /Harbor/ }).check({ force: true });
-      await press(page, say('downloads.picker_import_match'));
+      await read(page);
+      await press(page, say('downloads.picker_import_song'));
     }],
     ['a source', song('needs_source_choice', { candidates: sources }), 'resolve', null, async (page) => {
       await press(page, say('downloads.pick_source'));
@@ -1731,6 +1739,7 @@ test('a song that the library does not show is looked for once and changes nothi
   await expect(needs.getByRole('button', { name: 'Check library again' }).first()).toBeFocused();
 
   // Another look finds it. The focus stays with the song that still misses, then goes with the last one.
+  await read(page);
   await page.keyboard.press('Enter');
   await expect.poll(() => looks.length).toBe(2);
   await looks[1]!.answer([song(listed)]);
