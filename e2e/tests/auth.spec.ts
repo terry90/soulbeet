@@ -1,6 +1,6 @@
 import type { Page, Route } from '@playwright/test';
 import { expect, test } from '@playwright/test';
-import { loginViaApi, loginViaUi, registerUser, uniqueUser } from '../helpers/app.js';
+import { loginViaApi, loginViaUi, openSettings, registerUser, uniqueUser } from '../helpers/app.js';
 
 test('unauthenticated visitors are redirected to login', async ({ page }) => {
   await page.goto('/');
@@ -218,8 +218,16 @@ test('only a session that ended by itself asks to sign in to continue', async ({
   await expect(page.getByRole('status').getByText('Sign in to continue')).toHaveCount(0);
 
   await loginViaUi(page, user);
+  // Whatever the page asks first finds the session gone, so its other questions wait for the press.
+  let pressed = () => {};
+  const press = new Promise<void>((done) => (pressed = done));
+  await page.route('**/api/**', async (route) => {
+    await press;
+    await route.continue();
+  });
   await page.context().clearCookies();
-  await page.getByRole('link', { name: 'Settings' }).first().click();
+  await openSettings(page);
+  pressed();
   await expect(page).toHaveURL(/\/login/);
   await expect(page.getByRole('status').getByText('Sign in to continue')).toBeVisible();
 });
