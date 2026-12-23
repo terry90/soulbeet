@@ -288,6 +288,24 @@ impl DeviceMove {
     }
 }
 
+/// A moment on two clocks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Moment {
+    /// Only runs forward. It may stand still while the device sleeps.
+    pub running_ms: u64,
+    /// The time of day. It counts sleep, and somebody can set it.
+    pub wall_ms: i64,
+}
+
+impl Moment {
+    /// The longer of the two spans: a clock that was set forward costs a tap, and one that was set
+    /// back changes nothing.
+    pub fn since(self, earlier: Self) -> u64 {
+        let wall = self.wall_ms.saturating_sub(earlier.wall_ms).max(0) as u64;
+        self.running_ms.saturating_sub(earlier.running_ms).max(wall)
+    }
+}
+
 /// The moves that arrive at this device, and what it answers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MoveArrivals {
@@ -301,12 +319,27 @@ struct Arrival {
     song_id: Option<String>,
     playing: bool,
     settled: bool,
+    at: Moment,
+    start: Start,
+}
+
+/// Who may start a song that was sent to this device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    /// It starts as soon as it can be heard.
+    ByItself,
+    /// The other devices cannot be reached, so nobody knows whether it is still wanted here.
+    Held,
+    /// It is not wanted here any more. Play on this device starts it.
+    ByHand,
+    /// The listener asked for it on this device and waits here.
+    AskedHere,
 }
 
 impl MoveArrivals {
     /// Music arrives. `false` when it is the same move once more, which must not start the song
     /// again.
-    pub fn take(&mut self, move_id: Option<&str>, sent: &PlaybackSnapshot) -> bool {
+    pub fn take(&mut self, move_id: Option<&str>, sent: &PlaybackSnapshot, now: Moment) -> bool {
         let known = |last: &Arrival| move_id.is_some() && last.move_id.as_deref() == move_id;
         if self.last.as_ref().is_some_and(known) {
             return false;
@@ -316,9 +349,61 @@ impl MoveArrivals {
             song_id: song_of(sent).map(str::to_string),
             playing: sent.is_playing,
             settled: false,
+            at: now,
+            start: Start::ByItself,
         });
         self.count += 1;
         true
+    }
+
+    /// The music that arrived last was asked for on this device, so nobody is surprised by it.
+    pub fn asked_here(&mut self) {
+        if let Some(last) = &mut self.last {
+            last.start = Start::AskedHere;
+        }
+    }
+
+    /// The connection to the other devices is lost. A song that was sent and has not started yet is
+    /// held. `starts` means that `song_id` is about to play. `true` when it has to be paused now.
+    pub fn lost(&mut self, song_id: Option<&str>, playing: bool, starts: bool) -> bool {
+        self.now(song_id, playing, false);
+        let is_open = |last: &&mut Arrival| {
+            last.playing && !last.settled && last.start == Start::ByItself
+        };
+        let Some(last) = self.last.as_mut().filter(is_open) else {
+            return false;
+        };
+        let is_loaded = last.song_id.is_some() && last.song_id.as_deref() == song_id;
+        // Somebody has paused it before.
+        last.start = if is_loaded && !starts { Start::ByHand } else { Start::Held };
+        is_loaded && starts
+    }
+
+    /// The connection is back, and this is the first list. The song goes on by itself only while
+    /// somebody still waits for it. `true` when it is loaded and has to start now.
+    pub fn back(
+        &mut self,
+        song_id: Option<&str>,
+        here: &str,
+        devices: &[ConnectDevice],
+        now: Moment,
+    ) -> bool {
+        let Some(last) = self.last.as_mut().filter(|last| last.start == Start::Held) else {
+            return false;
+        };
+        let in_time = now.since(last.at) < MOVE_ANSWER_MS;
+        let own = devices.iter().find(|device| device.device_id == here && device.is_active);
+        let receipt = own.and_then(|own| own.snapshot.as_ref()?.receipt.as_ref());
+        let is_wanted = receipt.is_some_and(|receipt| {
+            !receipt.settled && last.move_id.as_ref() == Some(&receipt.move_id)
+        });
+        last.start = if in_time && is_wanted { Start::ByItself } else { Start::ByHand };
+        last.start == Start::ByItself && last.song_id.as_deref() == song_id
+    }
+
+    /// The music that arrived must not start by itself, also when it is found only now.
+    pub fn holds(&self) -> bool {
+        self.last.as_ref().is_some_and(|last| matches!(last.start, Start::Held | Start::ByHand))
     }
 
     /// How often music has arrived.
@@ -335,12 +420,11 @@ impl MoveArrivals {
         last.settled = last.song_id.is_some()
             && last.song_id.as_deref() == song_id
             && if last.playing { playing } else { playing || held };
+        if last.settled && matches!(last.start, Start::Held | Start::ByHand) {
+            // Somebody pressed play here. That is no answer to the device that sent it.
+            last.move_id = None;
+        }
         last.settled
-    }
-
-    /// Something arrived and has not settled yet.
-    pub fn is_open(&self) -> bool {
-        self.last.as_ref().is_some_and(|last| !last.settled)
     }
 
     /// Goes into every snapshot of this device. `playing` as in the snapshot: other music that
@@ -727,30 +811,120 @@ mod tests {
         let mut here = MoveArrivals::default();
         let says = |here: &MoveArrivals| here.receipt(false).map(|said| (said.move_id, said.settled));
         assert_eq!(says(&here), None);
-        assert!(here.take(Some("m1"), &playing("s1")));
+        assert!(here.take(Some("m1"), &playing("s1"), at(0, 0)));
         assert_eq!(says(&here), Some(("m1".into(), false)));
         assert!(!here.now(Some("s9"), true, false), "the song that played before");
         assert_eq!(here.receipt(true), None, "other music that plays is no answer");
         assert!(!here.now(Some("s1"), false, false), "still loading");
         assert!(!here.now(Some("s1"), false, true), "the browser did not let it start");
-        assert!(here.is_open());
         assert!(here.now(Some("s1"), true, false));
         assert_eq!(says(&here), Some(("m1".into(), true)));
         assert!(!here.now(Some("s1"), true, false), "said once");
         assert!(!here.now(Some("s2"), true, false));
         assert_eq!(says(&here), Some(("m1".into(), true)), "the next song of that queue");
 
-        assert!(!here.take(Some("m1"), &playing("s1")), "the same move does not start it again");
-        assert!(here.take(Some("m2"), &paused("s1")));
+        assert!(!here.take(Some("m1"), &playing("s1"), at(0, 0)), "the same move does not start it again");
+        assert!(here.take(Some("m2"), &paused("s1"), at(0, 0)));
         assert!(!here.now(Some("s1"), false, false));
         assert!(here.now(Some("s1"), false, true), "a paused song is held");
         assert_eq!(says(&here), Some(("m2".into(), true)));
 
         // An older device or the server itself sends no id, and gets no answer.
-        assert!(here.take(None, &playing("s1")) && here.take(None, &playing("s1")));
+        assert!(here.take(None, &playing("s1"), at(0, 0)) && here.take(None, &playing("s1"), at(0, 0)));
         assert_eq!(says(&here), None);
         assert!(here.now(Some("s1"), true, false), "this device knows it all the same");
         assert_eq!(here.count(), 4);
+    }
+
+    fn at(running_ms: u64, wall_ms: i64) -> Moment {
+        Moment { running_ms, wall_ms }
+    }
+
+    /// The kitchen reads its first list after a break: it is the active one or not, and `waits` is
+    /// the move that somebody still waits for.
+    fn first_list(active: bool, waits: Option<&str>) -> Vec<ConnectDevice> {
+        let held = waits.map(|id| answers(id, false, paused("s1")));
+        let mut kitchen = device("kitchen", held);
+        kitchen.is_active = active;
+        vec![device("browser", None), kitchen]
+    }
+
+    #[test]
+    fn a_song_that_had_not_started_before_a_break_goes_on_only_while_somebody_waits_for_it() {
+        let cases = [
+            ("somebody waits", 9_999, true, Some("m1"), true),
+            ("did not answer", 10_000, true, Some("m1"), false),
+            ("somebody else plays", 3_000, false, Some("m1"), false),
+            ("a new room, or an older server", 3_000, true, None, false),
+            ("another move", 3_000, true, Some("m2"), false),
+        ];
+        for (about, back_ms, active, waits, goes_on) in cases {
+            let devices = first_list(active, waits);
+            let mut here = MoveArrivals::default();
+            here.take(Some("m1"), &playing("s1"), at(0, 0));
+            assert!(!here.holds());
+            assert!(here.lost(Some("s1"), false, true), "{about}: it is paused");
+            assert!(!here.lost(Some("s1"), false, false), "{about}: once");
+            assert!(here.holds());
+            assert_eq!(here.back(Some("s1"), "kitchen", &devices, at(back_ms, 0)), goes_on, "{about}");
+            assert_eq!(here.holds(), !goes_on, "{about}");
+            assert!(!here.back(Some("s1"), "kitchen", &first_list(true, Some("m1")), at(0, 0)), "{about}");
+
+            // Whoever presses play there chooses it, that is no answer.
+            assert!(here.now(Some("s1"), true, false));
+            assert_eq!(here.receipt(true).is_some(), goes_on, "{about}");
+            assert!(here.take(Some("m3"), &playing("s1"), at(back_ms, 0)), "Try again");
+            assert!(!here.holds(), "{about}");
+        }
+    }
+
+    #[test]
+    fn a_break_lasts_as_long_as_the_clock_says_that_has_moved_further() {
+        let cases = [
+            ("both agree", at(3_000, 3_000), true),
+            ("the device slept", at(3_000, 60_000), false),
+            ("the clock was set forward", at(3_000, 3_600_000), false),
+            ("the clock was set back", at(3_000, -3_600_000), true),
+            ("it was set back, but the limit is over", at(10_000, -3_600_000), false),
+        ];
+        for (about, passed, goes_on) in cases {
+            let start = at(500, 1_800_000_000_000);
+            let mut here = MoveArrivals::default();
+            here.take(Some("m1"), &playing("s1"), start);
+            here.lost(Some("s1"), false, true);
+            let now = at(start.running_ms + passed.running_ms, start.wall_ms + passed.wall_ms);
+            let devices = first_list(true, Some("m1"));
+            assert_eq!(here.back(Some("s1"), "kitchen", &devices, now), goes_on, "{about}");
+        }
+    }
+
+    #[test]
+    fn a_break_stops_nothing_that_was_not_sent_or_plays_already() {
+        let back = |here: &mut MoveArrivals, song| {
+            here.back(Some(song), "kitchen", &first_list(true, Some("m1")), at(1, 1))
+        };
+        let mut here = MoveArrivals::default();
+        assert!(!here.lost(Some("s1"), false, true), "music of its own");
+        here.take(Some("m1"), &playing("s1"), at(0, 0));
+        assert!(!here.lost(Some("s1"), true, false), "it plays");
+        assert!(!here.holds() && !back(&mut here, "s1"));
+
+        here.take(Some("m1b"), &playing("s1"), at(0, 0));
+        here.asked_here();
+        assert!(!here.lost(Some("s1"), false, true) && !here.holds(), "asked for on this device");
+
+        here = MoveArrivals::default();
+        here.take(Some("m1"), &playing("s1"), at(0, 0));
+        assert!(!here.lost(Some("s1"), false, false), "paused by somebody");
+        assert!(!back(&mut here, "s1"), "and it stays paused");
+
+        // The song is still looked up while another one is loaded.
+        here = MoveArrivals::default();
+        here.take(Some("m1"), &playing("s1"), at(0, 0));
+        assert!(!here.lost(Some("s9"), false, true), "the other one is not touched");
+        assert!(here.holds(), "it is found now, and waits");
+        assert!(!back(&mut here, "s9"));
+        assert!(!here.holds(), "it is found later, and starts");
     }
 
     #[test]

@@ -5,7 +5,8 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use client_core::models::{CachePolicy, ClientConfig, DevicePlatform as CorePlatform};
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
+use shared::client::ConnectServerEvent;
 use shared::device_move::{MoveReceipt, MOVE_SHOWN_MS};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
@@ -16,16 +17,34 @@ use super::*;
 
 const HERE: &str = "desktop-1";
 
-/// A server that writes down what this app says to the other devices.
-async fn room(out: mpsc::UnboundedSender<ConnectClientMessage>) -> String {
+/// A server that writes down what this app says to the other devices. It says what the test gives
+/// it, and `None` cuts the connection.
+async fn room(
+    out: mpsc::UnboundedSender<ConnectClientMessage>,
+    mut says: mpsc::UnboundedReceiver<Option<String>>,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut connection = tokio_tungstenite::accept_async(tcp).await.unwrap();
-        while let Some(Ok(frame)) = connection.next().await {
-            if let Message::Text(text) = frame {
-                let _ = serde_json::from_str(&text).map(|message| out.send(message));
+        loop {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut connection = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            loop {
+                tokio::select! {
+                    frame = connection.next() => match frame {
+                        Some(Ok(Message::Text(text))) => {
+                            let _ = serde_json::from_str(&text).map(|message| out.send(message));
+                        }
+                        Some(Ok(_)) => {}
+                        _ => break,
+                    },
+                    said = says.recv() => match said {
+                        Some(Some(text)) => {
+                            let _ = connection.send(Message::Text(text.into())).await;
+                        }
+                        _ => break,
+                    },
+                }
             }
         }
     });
@@ -163,6 +182,7 @@ struct Desktop {
     dom: VirtualDom,
     host: App,
     sent: mpsc::UnboundedReceiver<ConnectClientMessage>,
+    server: mpsc::UnboundedSender<Option<String>>,
     _files: tempfile::TempDir,
 }
 
@@ -188,11 +208,12 @@ impl Desktop {
         }
         let files = tempfile::tempdir().unwrap();
         let (out, sent) = mpsc::unbounded_channel();
+        let (server, says) = mpsc::unbounded_channel();
         let core = SoulbeetCore::init(ClientConfig {
             db_path: files.path().join("client.db"),
             cache_dir: files.path().join("audio"),
             cover_art_dir: files.path().join("covers"),
-            soulbeet_base_url: Some(room(out).await),
+            soulbeet_base_url: Some(room(out, says).await),
             soulbeet_auth: Some(SoulbeetAuth::Bearer("token".into())),
             navidrome: None,
             device_id: HERE.into(),
@@ -208,7 +229,7 @@ impl Desktop {
         let mut dom = VirtualDom::new(root);
         dom.rebuild_in_place();
         let host = OUT.with_borrow_mut(Option::take).unwrap();
-        let mut app = Self { dom, host, sent, _files: files };
+        let mut app = Self { dom, host, sent, server, _files: files };
         app.run(|host| {
             let mut studio = host.studio;
             studio.core.set(Some(Arc::new(core)));
@@ -267,6 +288,16 @@ impl Desktop {
             state.write().hydrate_restored_session(songs.to_vec(), 2, status);
             position.set(104.0);
         });
+    }
+
+    async fn until(&mut self, what: &str, met: impl Fn(&App) -> bool) {
+        for _ in 0..500 {
+            if self.run(&met) {
+                return;
+            }
+            self.pass(20).await;
+        }
+        panic!("never {what}");
     }
 
     fn controlled(&mut self) -> Option<String> {
@@ -463,4 +494,98 @@ async fn what_this_app_says_about_itself_carries_its_answer() {
     let receipt = |settled| Some(MoveReceipt { move_id: "m1".into(), settled });
     assert_eq!(said(&mut app, PlaybackStatus::Loading), receipt(false));
     assert_eq!(said(&mut app, PlaybackStatus::Playing), receipt(true));
+}
+
+/// The first list after a break. `waits` is the move that somebody still waits for.
+fn first_list(active: bool, waits: Option<&str>) -> Vec<ConnectDevice> {
+    let held = waits.map(|id| with_receipt(&snapshot("s1", false), id, false));
+    vec![device("kitchen", !active, None), device(HERE, active, held)]
+}
+
+/// The kitchen has sent its music here, and the connection breaks while the song still loads.
+#[tokio::test]
+async fn a_song_that_was_sent_starts_after_a_break_only_while_somebody_waits_for_it() {
+    let cases = [
+        ("a short break", 3, true, Some("m1"), true),
+        ("did not answer", 11, true, Some("m1"), false),
+        ("Play here", 3, false, None, false),
+        ("an empty room, or an older server", 3, true, None, false),
+    ];
+    for (about, seconds, active, waits, plays) in cases {
+        let mut app = Desktop::new(two_devices()).await;
+        tokio::time::pause();
+        let arrives = |id: &'static str| {
+            move |host: &App| host.studio.device_moves.arrives(Some(id), &snapshot("s1", true))
+        };
+        assert!(app.run(arrives("m1")));
+        app.plays(PlaybackStatus::Loading);
+        app.run(|host| host.loses_the_others());
+        assert_eq!(app.status(), PlaybackStatus::Paused, "{about}");
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        app.run(|host| host.listed(&[]));
+        assert_eq!(app.status(), PlaybackStatus::Paused, "{about}: nobody has said anything");
+        app.run(|host| host.listed(&first_list(active, waits)));
+        assert_eq!(app.status().is_active(), plays, "{about}");
+        if !plays {
+            app.run(|host| host.player.toggle_play_pause());
+            assert!(app.status().is_active(), "{about}: Play works");
+            assert!(app.run(arrives("m2")), "{about}: Try again");
+            assert!(!app.run(|host| host.studio.device_moves.holds()), "{about}");
+        }
+        tokio::time::resume();
+    }
+}
+
+/// Music that plays, and music that was asked for on this device.
+#[tokio::test]
+async fn a_break_stops_nothing_that_the_listener_hears_or_chose_here() {
+    let mut app = Desktop::new(two_devices()).await;
+    app.run(|host| host.studio.device_moves.arrives(Some("m1"), &snapshot("s1", true)));
+    app.plays(PlaybackStatus::Playing);
+    app.run(|host| host.loses_the_others());
+    assert_eq!(app.status(), PlaybackStatus::Playing);
+
+    let kitchen = device("kitchen", true, Some(snapshot("s1", true)));
+    let mut app = Desktop::new(vec![device(HERE, false, None), kitchen]).await;
+    app.run(|host| {
+        host.bring_here(None);
+        assert!(host.studio.device_moves.arrives(None, &snapshot("s1", true)));
+    });
+    app.plays(PlaybackStatus::Loading);
+    app.run(|host| host.loses_the_others());
+    assert_eq!(app.status(), PlaybackStatus::Loading);
+}
+
+/// The same break as the app meets it: the server cuts the connection while the song still loads.
+#[tokio::test]
+async fn a_cut_connection_holds_a_song_that_was_sent_until_the_listener_plays_it() {
+    let mut app = Desktop::new(two_devices()).await;
+    app.run(|host| {
+        let mut studio = host.studio;
+        let core = studio.core.peek().clone().unwrap();
+        studio.start_supervised_connect(core, host.player);
+    });
+    let online = |host: &App| *host.studio.connect_status.peek() == ui::ConnectHubStatus::Connected;
+    let offline = |host: &App| !host.studio.sync_status.peek().connect_online;
+    app.until("connected", |host| !offline(host)).await;
+    assert!(app.run(|host| {
+        host.studio.device_moves.arrives(Some("m1"), &snapshot("s1", true))
+    }));
+    app.plays(PlaybackStatus::Loading);
+
+    app.server.send(None).unwrap();
+    app.until("cut off", offline).await;
+    assert_eq!(app.status(), PlaybackStatus::Paused);
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(11)).await;
+    tokio::time::resume();
+    app.until("back", online).await;
+    let list = ConnectServerEvent::DeviceList {
+        devices: first_list(true, Some("m1")),
+        active_device_id: Some(HERE.into()),
+    };
+    app.server.send(Some(serde_json::to_string(&list).unwrap())).unwrap();
+    app.until("listed", |host| host.studio.connect_devices.peek().len() == 2).await;
+    assert_eq!(app.status(), PlaybackStatus::Paused);
 }

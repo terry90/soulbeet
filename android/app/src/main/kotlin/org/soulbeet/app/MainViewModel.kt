@@ -2444,6 +2444,7 @@ class MainViewModel @JvmOverloads constructor(
             remotePositionTickerJob?.cancel()
             remotePositionTickerJob = null
             _controlledDeviceId.value = null
+            followedBefore.value = null
             automaticRemote = false
             SoulbeetMediaRepository.shared.setRemoteControlling(false)
             leftDevices.clear()

@@ -576,20 +576,20 @@ class DeviceMovesTest {
     fun thisPhoneAnswersWhenTheSongCanBeHeardOrIsHeld() {
         val arrivals = FfiMoveArrivals()
         assertNull(arrivals.answer("s1", playing = true, held = false))
-        assertTrue(arrivals.take("m1", music("s1")))
-        assertFalse("the same move once more", arrivals.take("m1", music("s1")))
+        assertTrue(arrivals.take("m1", music("s1"), nowMs = 0uL))
+        assertFalse("the same move once more", arrivals.take("m1", music("s1"), nowMs = 0uL))
         assertNull("the song from before", arrivals.answer("s9", playing = true, held = false))
         assertEquals(FfiMoveReceipt("m1", false), arrivals.answer("s1", playing = false, held = false))
         assertEquals(FfiMoveReceipt("m1", false), arrivals.answer("s1", playing = false, held = true))
         assertEquals(FfiMoveReceipt("m1", true), arrivals.answer("s1", playing = true, held = false))
         assertEquals(FfiMoveReceipt("m1", true), arrivals.answer("s2", playing = true, held = false))
 
-        assertTrue(arrivals.take("m2", music("s1", playing = false)))
+        assertTrue(arrivals.take("m2", music("s1", playing = false), nowMs = 0uL))
         assertEquals(FfiMoveReceipt("m2", false), arrivals.answer("s1", playing = false, held = false))
         assertEquals(FfiMoveReceipt("m2", true), arrivals.answer("s1", playing = false, held = true))
 
-        assertTrue("an older app names no move", arrivals.take(null, music("s1")))
-        assertTrue(arrivals.take(null, music("s1")))
+        assertTrue("an older app names no move", arrivals.take(null, music("s1"), nowMs = 0uL))
+        assertTrue(arrivals.take(null, music("s1"), nowMs = 0uL))
         assertNull(arrivals.answer("s1", playing = true, held = false))
     }
 }

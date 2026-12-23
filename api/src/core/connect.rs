@@ -25,7 +25,7 @@ const MAX_SUFFIX_CHARS: usize = 32;
 const MAX_CONTENT_TYPE_CHARS: usize = 128;
 const MAX_KEPT_SONGS: usize = 256;
 const MAX_MOVE_ID_CHARS: usize = 64;
-const MAX_WITHDRAWN_MOVES: usize = 32;
+const MAX_REMEMBERED_MOVES: usize = 32;
 const PAUSE_ACK_WINDOW_MS: i64 = 1_500;
 
 fn cap_chars(s: String, max_chars: usize) -> String {
@@ -229,8 +229,10 @@ struct UserConnectRoom {
     /// The last songs the user kept. A device hears of it later than the others and says until
     /// then that they still wait.
     kept_songs: VecDeque<String>,
-    /// The last move and where it went, until that device has answered.
-    open_move: Option<OpenMove>,
+    /// The attempts to move the music to one device, the newest last, until it has answered.
+    open_moves: Vec<OpenMove>,
+    /// The device they go to when its connection has ended, and the music on its way there.
+    away: Option<(String, PlaybackSnapshot)>,
     /// Moves that were overtaken by another choice before their device answered. It may still
     /// start that music, for example when it comes back from a break.
     withdrawn_moves: VecDeque<WithdrawnMove>,
@@ -256,6 +258,17 @@ struct WithdrawnMove {
     heard: bool,
 }
 
+/// What a device says about music that the listener has given up on by now.
+#[derive(PartialEq)]
+enum GivenUp {
+    /// It starts, and nobody has told it yet.
+    Starts,
+    /// It still loads, so it has not read the pause.
+    Loads,
+    /// It holds the song, or somebody plays it there.
+    Obeys,
+}
+
 /// Music on its way to a device, as it was sent.
 struct Sent<'a> {
     target_device_id: &'a str,
@@ -272,7 +285,8 @@ impl UserConnectRoom {
             latest_conn_id: HashMap::new(),
             active_device_id: None,
             kept_songs: VecDeque::new(),
-            open_move: None,
+            open_moves: Vec::new(),
+            away: None,
             withdrawn_moves: VecDeque::new(),
             leaving: None,
             sender,
@@ -287,36 +301,66 @@ impl UserConnectRoom {
         }
     }
 
-    /// The music goes to `device_id` now, so an open move to another device no longer counts.
+    /// The listener still waits for the music that `held` stands for.
+    fn is_waited_for(&self, device_id: &str, held: &PlaybackSnapshot) -> bool {
+        held.receipt.as_ref().is_some_and(|receipt| {
+            let is_this = |open: &OpenMove| {
+                open.device_id == device_id && open.move_id == receipt.move_id
+            };
+            !receipt.settled && self.open_moves.iter().any(is_this)
+        })
+    }
+
+    /// The music goes to `device_id` now, so open moves to another device no longer count.
     fn withdraw_move_elsewhere(&mut self, device_id: &str) {
         self.leaving.take_if(|music| music.to != device_id);
-        if let Some(open) = self.open_move.take_if(|open| open.device_id != device_id) {
-            self.withdrawn_moves.truncate(MAX_WITHDRAWN_MOVES - 1);
-            self.withdrawn_moves.push_front(WithdrawnMove { open, heard: false });
+        if self.open_moves.first().is_some_and(|open| open.device_id != device_id) {
+            for open in self.open_moves.drain(..) {
+                self.withdrawn_moves.push_front(WithdrawnMove { open, heard: false });
+            }
+            self.withdrawn_moves.truncate(MAX_REMEMBERED_MOVES);
         }
     }
 
-    /// The device answers. `true` when it starts music that the listener has given up on by now.
-    fn hear_answer(&mut self, device_id: &str, snapshot: &mut PlaybackSnapshot) -> bool {
-        let Some(receipt) = &mut snapshot.receipt else {
-            return false;
-        };
+    /// The listener wants the music on this device, once more perhaps. An answer to an earlier
+    /// attempt is no reason to stop it.
+    fn open_move(&mut self, device_id: &str, move_id: Option<String>) {
+        let (again, others): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.withdrawn_moves)
+            .into_iter()
+            .partition(|was| was.open.device_id == device_id);
+        self.withdrawn_moves = others;
+        self.open_moves.extend(again.into_iter().rev().filter(|was| !was.heard).map(|was| was.open));
+        self.open_moves
+            .extend(move_id.map(|move_id| OpenMove { move_id, device_id: device_id.to_string() }));
+        let oldest = self.open_moves.len().saturating_sub(MAX_REMEMBERED_MOVES);
+        self.open_moves.drain(..oldest);
+    }
+
+    fn hear_answer(&mut self, device_id: &str, snapshot: &mut PlaybackSnapshot) -> Option<GivenUp> {
+        let receipt = snapshot.receipt.as_mut()?;
         let is_this = |open: &OpenMove| {
             open.device_id == device_id && open.move_id == receipt.move_id
         };
         if let Some(given_up) = self.withdrawn_moves.iter_mut().find(|was| is_this(&was.open)) {
-            let starts = snapshot.is_playing || !receipt.settled;
+            let loads = !snapshot.is_playing && !receipt.settled;
             // It confirms nothing to the client that still waits for it.
             receipt.settled = false;
             if snapshot.is_playing {
                 snapshot.receipt = None;
             }
-            return !std::mem::replace(&mut given_up.heard, true) && starts;
+            return match std::mem::replace(&mut given_up.heard, true) {
+                false if loads || snapshot.is_playing => Some(GivenUp::Starts),
+                true if loads => Some(GivenUp::Loads),
+                _ => Some(GivenUp::Obeys),
+            };
         }
         if receipt.settled {
-            self.open_move.take_if(|open| is_this(open));
+            // It has the music now, whichever attempt brought it. A newer one is still on its way.
+            if let Some(answered) = self.open_moves.iter().rposition(is_this) {
+                self.open_moves.drain(..=answered);
+            }
         }
-        false
+        None
     }
 
     /// The music that is sent leaves the device that holds it, which is not always the sender.
@@ -603,9 +647,16 @@ impl ConnectHub {
             .devices
             .get(&device_id)
             .and_then(|e| e.device.snapshot.clone())
-            .or(carried_snapshot);
+            .or(carried_snapshot)
+            .or_else(|| room.away.take_if(|(id, _)| *id == device_id).map(|(_, sent)| sent))
+            .filter(|held| !held.is_unanswered() || room.is_waited_for(&device_id, held));
 
-        if room.active_device_id.is_none() {
+        // The device reads in its first list whether the music still belongs there.
+        let is_wanted = existing_snapshot.as_ref().is_some_and(PlaybackSnapshot::is_unanswered)
+            && !room.devices.values().any(|other| {
+                other.device.snapshot.as_ref().is_some_and(PlaybackSnapshot::is_heard)
+            });
+        if room.active_device_id.is_none() || is_wanted {
             room.active_device_id = Some(device_id.clone());
         }
 
@@ -652,6 +703,10 @@ impl ConnectHub {
             .get(device_id)
             .is_some_and(|entry| entry.conn_id == conn_id);
         if owned {
+            let held = room.devices.get(device_id).and_then(|entry| entry.device.snapshot.clone());
+            if let Some(held) = held.filter(|held| room.is_waited_for(device_id, held)) {
+                room.away = Some((device_id.to_string(), held));
+            }
             room.put_to_sleep(device_id);
         }
         if room.asleep.get(device_id).is_some_and(|asleep| asleep.conn_id == conn_id) {
@@ -773,12 +828,11 @@ impl ConnectHub {
         let can_promote = match room.devices.get_mut(device_id) {
             Some(entry) => {
                 entry.device.last_seen_unix = now;
-                if given_up && !entry.awaiting_pause_ack {
-                    entry.awaiting_pause_ack = snapshot.is_playing;
-                    entry.pause_ack_since_ms =
-                        snapshot.is_playing.then(|| now_ms.max(snapshot.effective_updated_at_ms()));
-                    snapshot.is_playing = false;
-                    entry.device.snapshot = Some(snapshot);
+                if given_up == Some(GivenUp::Starts) {
+                    entry.awaiting_pause_ack = true;
+                    entry.pause_ack_since_ms = Some(now_ms.max(snapshot.effective_updated_at_ms()));
+                    entry.device.snapshot =
+                        Some(PlaybackSnapshot { is_playing: false, receipt: None, ..snapshot });
                     let from_device_id = room.active_device_id.clone().unwrap_or_default();
                     room.send_to(
                         device_id,
@@ -791,8 +845,10 @@ impl ConnectHub {
                     return true;
                 }
                 if !snapshot.is_playing {
-                    entry.awaiting_pause_ack = false;
-                    entry.pause_ack_since_ms = None;
+                    if given_up != Some(GivenUp::Loads) {
+                        entry.awaiting_pause_ack = false;
+                        entry.pause_ack_since_ms = None;
+                    }
                 } else if entry.awaiting_pause_ack {
                     if let Some(since_ms) = entry.pause_ack_since_ms {
                         if snapshot.effective_updated_at_ms()
@@ -813,7 +869,9 @@ impl ConnectHub {
                     .into_iter()
                     .flatten()
                     .any(|before| before.moved_away && is_same_rest(before, &snapshot));
-                entry.device.snapshot = Some(snapshot.clone());
+                // A list names a move only while somebody waits for it.
+                let receipt = snapshot.receipt.clone().filter(|_| given_up.is_none());
+                entry.device.snapshot = Some(PlaybackSnapshot { receipt, ..snapshot.clone() });
                 snapshot.is_playing && !entry.awaiting_pause_ack
             }
             None => return false,
@@ -1081,12 +1139,7 @@ impl ConnectHub {
         }
         let move_id = move_id.and_then(sanitize_move_id);
         room.withdraw_move_elsewhere(target_device_id);
-        // The listener wants the music there again. An answer to an earlier move is no reason to
-        // stop it.
-        room.withdrawn_moves.retain(|was| was.open.device_id != target_device_id);
-        room.open_move = move_id
-            .clone()
-            .map(|move_id| OpenMove { move_id, device_id: target_device_id.to_string() });
+        room.open_move(target_device_id, move_id.clone());
         let mut sanitized_snapshot = sanitize_snapshot(snapshot, user);
         sanitized_snapshot.receipt = None;
         room.settle(&mut sanitized_snapshot);
@@ -1095,7 +1148,7 @@ impl ConnectHub {
             .clone()
             .filter(|id| id != from_device_id && id != target_device_id);
         room.leaves(
-            [Some(from_device_id), other_active.as_deref()],
+            [other_active.as_deref(), Some(from_device_id)],
             target_device_id,
             &sanitized_snapshot,
         );

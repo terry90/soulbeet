@@ -7,7 +7,7 @@ use dioxus::prelude::*;
 use shared::client::{ConnectClientMessage, ConnectDevice, PlaybackSnapshot};
 use shared::device_move::{
     meet, new_move_id, on_device_tap, own_as_listed, song_of, DeviceMove, DeviceTap, KnownDevice,
-    MoveAnswer, MoveArrivals, MoveEnd, MovePhase, MoveReceipt, MusicThere,
+    Moment, MoveAnswer, MoveArrivals, MoveEnd, MovePhase, MoveReceipt, MusicThere,
 };
 
 use crate::player_context::{music_choices, peek_music_choices};
@@ -279,12 +279,44 @@ impl DeviceMoves {
     /// Music arrives here, and that is newer than anything this app asked for. `false` when it is
     /// the same move once more.
     pub fn arrives(&self, move_id: Option<&str>, sent: &PlaybackSnapshot) -> bool {
-        let mut arrivals = self.arrivals;
-        let taken = arrivals.try_write().is_ok_and(|mut arrivals| arrivals.take(move_id, sent));
+        let asked_here = self.peek().is_some_and(|music| music.to.is_none());
+        let mut slot = self.arrivals;
+        let taken = slot.try_write().is_ok_and(|mut arrivals| {
+            let taken = arrivals.take(move_id, sent, now());
+            if taken && asked_here {
+                arrivals.asked_here();
+            }
+            taken
+        });
         if taken {
             self.forget();
         }
         taken
+    }
+
+    /// The music that this app has just taken is what the listener asked for here.
+    fn asked_here(&self) {
+        let mut arrivals = self.arrivals;
+        if let Ok(mut arrivals) = arrivals.try_write() {
+            arrivals.asked_here();
+        };
+    }
+
+    /// Music that was sent here must not start by itself, see [`MoveArrivals::lost`]. For a song
+    /// that is found only now.
+    pub fn holds(&self) -> bool {
+        self.arrivals.try_peek().is_ok_and(|arrivals| arrivals.holds())
+    }
+
+    fn lost(&self, song_id: Option<&str>, status: &PlaybackStatus) -> bool {
+        let mut arrivals = self.arrivals;
+        let (playing, starts) = (status.is_playing(), status.is_active());
+        arrivals.try_write().is_ok_and(|mut held| held.lost(song_id, playing, starts && !playing))
+    }
+
+    fn back(&self, song_id: Option<&str>, here: &str, devices: &[ConnectDevice]) -> bool {
+        let mut arrivals = self.arrivals;
+        arrivals.try_write().is_ok_and(|mut held| held.back(song_id, here, devices, now()))
     }
 
     /// What this app says about the music that was sent to it, for every state it publishes.
@@ -306,6 +338,10 @@ impl DeviceMoves {
     pub fn arrival_count(&self) -> u64 {
         self.arrivals.read().count()
     }
+}
+
+fn now() -> Moment {
+    Moment { running_ms: monotonic_ms(), wall_ms: chrono::Utc::now().timestamp_millis() }
 }
 
 /// What a client does for a move. Everything else is the same on the website and in the desktop
@@ -479,7 +515,8 @@ pub trait MoveMusic: MoveHost {
         }
         if active.as_deref() != Some(from.device_id.as_str()) {
             // `ClaimActive` would bring the music of the active device, not the one that is shown.
-            return self.take_music(from.device_id, music);
+            self.take_music(from.device_id, music);
+            return self.moves().asked_here();
         }
         self.keep_out();
         let id = self.new_id();
@@ -499,8 +536,31 @@ pub trait MoveMusic: MoveHost {
     fn listed(&self, devices: &[ConnectDevice]) -> bool {
         if !devices.is_empty() {
             self.confirm(self.moves().listed(devices, &self.here()));
+            let (song, status) = self.loaded_here();
+            if self.moves().back(song.as_deref(), &self.here(), devices) && !status.is_active() {
+                self.player().toggle_play_pause();
+            }
         }
         self.moves().peek().is_some()
+    }
+
+    /// The connection to the other devices is lost. A song that was sent here and has not started
+    /// yet waits until somebody says that it is still wanted.
+    fn loses_the_others(&self) {
+        let (song, status) = self.loaded_here();
+        if self.moves().lost(song.as_deref(), &status) {
+            self.player().toggle_play_pause();
+        }
+    }
+
+    /// The song in the player of this device, and nothing while that shows another device.
+    fn loaded_here(&self) -> (Option<String>, PlaybackStatus) {
+        if self.controlled().is_some() {
+            return (None, PlaybackStatus::Paused);
+        }
+        let player = self.player().state_signal();
+        let player = player.peek();
+        (player.current_track.as_ref().map(|song| song.id.clone()), player.status.clone())
     }
 
     fn confirm(&self, confirmed: Option<DeviceMove>) {

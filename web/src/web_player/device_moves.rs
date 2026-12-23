@@ -907,4 +907,64 @@ mod tests {
             assert!(!host.heard("kitchen", &with_receipt(&sent, &id, true)));
         });
     }
+
+    /// The first list after a break. `waits` is the move that somebody still waits for.
+    fn first_list(active: bool, waits: Option<&str>) -> Vec<ConnectDevice> {
+        let held = waits.map(|id| with_receipt(&snapshot("s1", false), id, false));
+        vec![device("kitchen", !active, None), device(HERE, active, held)]
+    }
+
+    /// The kitchen has sent its music here, and the connection breaks while the song still loads.
+    #[tokio::test]
+    async fn a_song_that_was_sent_starts_after_a_break_only_while_somebody_waits_for_it() {
+        let cases = [
+            ("a short break", 3, true, Some("m1"), true),
+            ("did not answer", 11, true, Some("m1"), false),
+            ("Play here", 3, false, None, false),
+            ("an empty room, or an older server", 3, true, None, false),
+        ];
+        for (about, seconds, active, waits, plays) in cases {
+            let mut tab = Website::new(room());
+            tokio::time::pause();
+            let arrives = |id: &'static str| {
+                move |host: &Tab| host.studio.device_moves.arrives(Some(id), &snapshot("s1", true))
+            };
+            assert!(tab.run(arrives("m1")));
+            tab.plays(PlaybackStatus::Loading);
+            tab.run(|host| host.loses_the_others());
+            assert_eq!(tab.status(), PlaybackStatus::Paused, "{about}");
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+            tab.run(|host| host.listed(&[]));
+            assert_eq!(tab.status(), PlaybackStatus::Paused, "{about}: nobody has said anything");
+            tab.run(|host| host.listed(&first_list(active, waits)));
+            assert_eq!(tab.status().is_active(), plays, "{about}");
+            if !plays {
+                tab.run(|host| host.player.toggle_play_pause());
+                assert!(tab.status().is_active(), "{about}: Play works");
+                assert!(tab.run(arrives("m2")), "{about}: Try again");
+                assert!(!tab.run(|host| host.studio.device_moves.holds()), "{about}");
+            }
+            tokio::time::resume();
+        }
+    }
+
+    /// Music that plays, and music that was asked for on this device.
+    #[tokio::test]
+    async fn a_break_stops_nothing_that_the_listener_hears_or_chose_here() {
+        let mut tab = Website::new(room());
+        tab.run(|host| host.studio.device_moves.arrives(Some("m1"), &snapshot("s1", true)));
+        tab.plays(PlaybackStatus::Playing);
+        tab.run(|host| host.loses_the_others());
+        assert_eq!(tab.status(), PlaybackStatus::Playing);
+
+        let kitchen = device("kitchen", true, Some(snapshot("s1", true)));
+        let mut tab = Website::new(vec![device(HERE, false, None), kitchen]);
+        tab.run(|host| {
+            host.bring_here(None);
+            assert!(host.studio.device_moves.arrives(None, &snapshot("s1", true)));
+        });
+        tab.plays(PlaybackStatus::Loading);
+        tab.run(|host| host.loses_the_others());
+        assert_eq!(tab.status(), PlaybackStatus::Loading);
+    }
 }

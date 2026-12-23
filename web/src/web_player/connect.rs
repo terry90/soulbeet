@@ -2023,6 +2023,7 @@ pub(super) fn use_connect_ws(
                             }
                         }
 
+                        moves.loses_the_others();
                         studio.connect_outbound.set(None);
                         keep_last_seen(&studio, connect);
                         if !studio.connect_devices.peek().is_empty() {
@@ -3163,6 +3164,7 @@ pub(super) fn take_command(
                                 (target_secs > 0.0).then_some(target_secs),
                             );
                         }
+                        let should_play = should_play && !studio.device_moves.holds();
                         player.play_queue_with_autoplay(tracks, idx, should_play);
                         player.set_playback_source(None, None);
                         if target_secs > 0.0 {
