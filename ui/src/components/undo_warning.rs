@@ -51,7 +51,8 @@ pub(super) fn WarningSnackbar(
                 if let Some(OpenOneStarDeletion(open)) = open {
                     button {
                         r#type: "button",
-                        class: "min-w-0 py-[4px] text-left break-words text-[13px] leading-[18px] font-semibold text-beet-text-secondary hover:text-beet-text-primary transition-colors duration-150 cursor-pointer",
+                        // Around one line 13 makes 44, and it leaves as much under the letters as beside them.
+                        class: "min-w-0 py-[13px] text-left break-words text-[13px] leading-[18px] font-semibold text-beet-text-secondary hover:text-beet-text-primary transition-colors duration-150 cursor-pointer",
                         onclick: move |_| open.call(()),
                         "{link}"
                         // The arrow goes to the next line with the last word, never without it.

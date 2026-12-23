@@ -218,6 +218,9 @@ class OneStarAppTest {
         vm.rateTrack("lantern", 1)
         pass(300)
         compose.saveScreen("notice-now-playing-ru-320")
+        val link = compose.onNodeWithText(text(R.string.undo_one_star_link), useUnmergedTree = true)
+        assertEquals(2, link.layout().lineCount)
+        compose.assertSameRoomBelowAsBeside(link)
         assertEquals(1, nodes(undo).size)
     }
 }

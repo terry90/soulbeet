@@ -108,11 +108,12 @@ internal fun OneStarNotice(message: UndoMessage.OneStar, undo: @Composable () ->
         }
         LinkBesideUndo(
             link = {
+                // Around one line 15 makes 48, and it leaves as much under the letters as beside them.
                 if (open != null) Box(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clickable(role = Role.Button, onClick = open)
-                        .padding(start = 16.dp, end = 4.dp),
+                        .padding(start = 16.dp, end = 4.dp, top = 15.dp, bottom = 15.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     WordsWithArrow(stringResource(R.string.undo_one_star_link))

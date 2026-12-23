@@ -520,9 +520,9 @@ test.describe('on a phone', () => {
   });
 });
 
-for (const { language, saving, failed, reason, again } of [
-  { language: 'de', saving: 'Wird gespeichert', failed: 'Nicht gespeichert.', reason: 'Der Server ist nicht erreichbar.', again: 'Erneut versuchen' },
-  { language: 'ru', saving: 'Сохран', failed: 'Не сохранено.', reason: 'Не удалось подключиться к серверу.', again: 'Повторить' },
+for (const { language, saving, failed, reason, again, all } of [
+  { language: 'de', saving: 'Wird gespeichert', failed: 'Nicht gespeichert.', reason: 'Der Server ist nicht erreichbar.', again: 'Erneut versuchen', all: 'Alle abspielen' },
+  { language: 'ru', saving: 'Сохран', failed: 'Не сохранено.', reason: 'Не удалось подключиться к серверу.', again: 'Повторить', all: 'Слушать все' },
 ]) {
   test.describe(`on the smallest phone in ${language}`, () => {
     test.use({ hasTouch: true, viewport: { width: 320, height: 640 }, locale: language });
@@ -563,6 +563,35 @@ for (const { language, saving, failed, reason, again } of [
         return top !== null && !el.contains(top) && y > 0 && y < innerHeight;
       }).length);
       expect(covered).toBe(0);
+    });
+
+    test('the link of the notice has the same room below as beside it', async ({ context, page, baseURL }) => {
+      await context.addCookies([{ name: 'soulbeet_locale', value: language, url: baseURL! }]);
+      await open(context, page, true);
+      await page.goto('/library?tab=tracks');
+      await page.getByRole('main').getByRole('button', { name: all, exact: true }).click();
+      await page.getByLabel(/^(Audioplayer|Audio-Player|Аудиоплеер)$/).getByText('Moth Lantern').first().tap();
+      await page.getByRole('dialog').getByRole('radio').first().tap();
+      await expect(notice(page)).toBeVisible();
+      await page.waitForTimeout(300);
+      const room = await notice(page).evaluate((undo) => {
+        const link = undo.previousElementSibling!;
+        const card = undo.closest('.beet-undo-in')!;
+        const [words, word] = [document.createRange(), document.createRange()];
+        words.selectNodeContents(link);
+        word.selectNodeContents(Array.from(link.querySelector('span')!.childNodes).find((node) => node.nodeType === Node.TEXT_NODE)!);
+        const pen = document.createElement('canvas').getContext('2d')!;
+        pen.font = getComputedStyle(link).font;
+        const { fontBoundingBoxDescent, actualBoundingBoxDescent } = pen.measureText(word.toString());
+        const lettersEnd = word.getBoundingClientRect().bottom - fontBoundingBoxDescent + actualBoundingBoxDescent;
+        return {
+          lines: word.getBoundingClientRect().top - words.getClientRects()[0]!.top > 9 ? 2 : 1,
+          below: card.querySelector('.beet-countdown-rail')!.getBoundingClientRect().top - lettersEnd,
+          beside: link.getBoundingClientRect().left - card.getBoundingClientRect().left - card.clientLeft,
+        };
+      });
+      expect(room.lines).toBe(2);
+      expect(Math.abs(room.below - room.beside), JSON.stringify(room)).toBeLessThanOrEqual(2);
     });
 
     test('a long reason under shared music needs no more lines than what stood there', async ({ context, page, baseURL }) => {

@@ -34,7 +34,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.test.platform.app.InstrumentationRegistry
@@ -262,6 +261,7 @@ class OneStarScreensTest {
         compose.mainClock.advanceTimeBy(300)
         val sentence = text(R.string.undo_one_star, "Moth Lantern")
         val height = compose.onNodeWithContentDescription(sentence).getUnclippedBoundsInRoot().height
+        compose.assertSameRoomBelowAsBeside(compose.onNodeWithText(text(R.string.undo_one_star_link), useUnmergedTree = true))
         compose.saveScreen("notice")
         compose.onNodeWithText(text(R.string.undo_one_star_link)).performClick()
         compose.onNodeWithText(text(R.string.modal_undo)).assertHeightIsAtLeast(18.dp).performClick()
@@ -389,9 +389,10 @@ class OneStarScreensTest {
         showNotice()
         compose.mainClock.advanceTimeBy(300)
         val undo = compose.onNodeWithText(text(R.string.modal_undo)).getUnclippedBoundsInRoot()
-        val link = compose.onNodeWithText(text(R.string.undo_one_star_link)).getUnclippedBoundsInRoot()
-        assertTrue("$link beside $undo", link.right <= undo.left)
+        val link = compose.onNodeWithText(text(R.string.undo_one_star_link), useUnmergedTree = true)
+        assertTrue("$link beside $undo", link.getUnclippedBoundsInRoot().right <= undo.left)
         assertTrue("The song can be told from others", shownSentence().contains("Moth Lantern"))
+        compose.assertSameRoomBelowAsBeside(link)
         compose.saveScreen("notice-ru-320")
     }
 
@@ -435,11 +436,6 @@ class OneStarScreensTest {
         compose.waitForIdle()
     }
 
-    private fun SemanticsNodeInteraction.layout(): TextLayoutResult {
-        val results = mutableListOf<TextLayoutResult>()
-        performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
-        return results.single()
-    }
 
     /** Nothing is cut off, and the box is as large as what is written in it. */
     private fun SemanticsNodeInteraction.assertWhole() {

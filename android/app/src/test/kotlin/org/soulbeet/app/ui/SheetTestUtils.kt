@@ -4,8 +4,11 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.WindowManager.LayoutParams
 import android.view.inspector.WindowInspector
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.junit4.ComposeTestRule
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import java.io.File
@@ -60,4 +63,26 @@ internal fun ComposeTestRule.saveScreen(name: String) {
     val bitmap = drawScreen()
     File(dir).mkdirs()
     File(dir, "android-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+}
+
+internal fun SemanticsNodeInteraction.layout(): TextLayoutResult {
+    val results = mutableListOf<TextLayoutResult>()
+    performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+    return results.single()
+}
+
+/** The last letters of [words] are as far from the lower edge of their card as the first are from its side. */
+internal fun ComposeTestRule.assertSameRoomBelowAsBeside(words: SemanticsNodeInteraction) {
+    val text = words.layout()
+    val last = text.lineCount - 1
+    val at = words.fetchSemanticsNode().positionInWindow
+    val screen = drawScreen()
+    val (left, right) = at.x.toInt() to (at.x + text.getLineRight(last)).toInt()
+    val (top, bottom) = (at.y + text.getLineTop(last)).toInt() to (at.y + text.getLineBottom(last)).toInt()
+    val card = screen.getPixel(left - 8, top)
+    val side = (left - 1 downTo 0).first { screen.getPixel(it, top) != card }
+    val edge = (bottom until screen.height).first { screen.getPixel(left, it) != card }
+    val letters = (bottom - 1 downTo top).first { y -> (left..right).any { screen.getPixel(it, y) != card } }
+    val (beside, below) = (left - side - 1) / density.density to (edge - letters - 1) / density.density
+    assertEquals("Room below, and beside", beside, below, 2f)
 }
