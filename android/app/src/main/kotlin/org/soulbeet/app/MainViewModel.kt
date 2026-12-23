@@ -10143,19 +10143,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 dropped = patch.dropped == true,
             ).afterDecisionElsewhere(patch, songId)
         }
-        // Keep MiniPlayer and NowPlayingSheet in sync immediately for the active local track.
-        val after = _uiState.value
-        if (!after.isRemoteControlling && after.playback.currentTrackId == songId) {
-            after.playback.toTrackActionContext()?.let { ctx ->
-                SoulbeetMediaRepository.shared.updateTrackContext(
-                    ctx.copy(
-                        isStarred = patchStarred ?: ctx.isStarred,
-                        userRating = patchRating ?: ctx.userRating,
-                        isPendingDiscovery = if (removedFromDiscovery) false else ctx.isPendingDiscovery,
-                    ),
-                )
-            }
-        }
+        // Also while another device is controlled: the song that is paused here is the same one.
+        mediaRepository.applyCuration(patch)
     }
 
     /**

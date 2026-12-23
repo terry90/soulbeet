@@ -128,6 +128,7 @@ internal interface ConnectPlaybackBridge {
     fun setEndlessEnabled(enabled: Boolean)
     fun playQueueIndex(index: Int)
     fun removeQueueItemAt(index: Int, songId: String?)
+    fun removeUpcomingTrackFromQueue(trackId: String)
     fun enqueueNext(
         tracks: List<FfiTrack>,
         offlineIds: Set<String> = emptySet(),
@@ -179,6 +180,7 @@ private class MediaControllerConnectBridge(
     override fun setEndlessEnabled(enabled: Boolean) = delegate.setEndlessEnabled(enabled)
     override fun playQueueIndex(index: Int) = delegate.playQueueIndex(index)
     override fun removeQueueItemAt(index: Int, songId: String?) = delegate.removeQueueItemAt(index, songId)
+    override fun removeUpcomingTrackFromQueue(trackId: String) = delegate.removeUpcomingTrackFromQueue(trackId)
     override fun enqueueNext(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) =
         delegate.enqueueNext(tracks = tracks, offlineIds = offlineIds, sourceLabel = sourceLabel)
     override fun enqueueLast(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) =
@@ -527,6 +529,18 @@ class SoulbeetConnectController internal constructor(
         }
     }
 
+    /** Without a screen nobody else tells the player here what was decided about its songs. */
+    private fun applyHeadlessCuration(patch: FfiCurationPatch) {
+        val songId = patch.songId.trim()
+        if (songId.isEmpty() || _events.subscriptionCount.value > 0) return
+        appScope.launch(mainDispatcher) {
+            mediaRepository.applyCuration(patch)
+            if (patch.dropped == true && songId in mediaRepository.playbackState.value.queueTrackIds) {
+                playbackBridge.removeUpcomingTrackFromQueue(songId)
+            }
+        }
+    }
+
     private fun observeLocalPlaybackForConnect() {
         // Observe MediaPlaybackUiState changes (track, play/pause, queue, index) and run periodic 5s ticker while playing.
         appScope.launch {
@@ -536,6 +550,7 @@ class SoulbeetConnectController internal constructor(
             var prevQueueMetas: List<QueueTrackMeta> = emptyList()
             var prevIndex = -1
             var prevEndless = mediaRepository.playbackState.value.endlessEnabled
+            var prevCuration: Any? = null
 
             mediaRepository.playbackState.collectLatest { pb ->
                 val trackChanged = pb.currentTrackId != prevTrackId
@@ -543,6 +558,8 @@ class SoulbeetConnectController internal constructor(
                 val queueChanged = pb.queueTrackIds != prevQueueIds ||
                     pb.queueTrackMetas != prevQueueMetas || pb.currentIndex != prevIndex
                 val endlessChanged = pb.endlessEnabled != prevEndless
+                val curation = Triple(pb.isPendingDiscovery, pb.isStarred, pb.userRating)
+                val curationChanged = curation != prevCuration
 
                 prevTrackId = pb.currentTrackId
                 prevPlaying = pb.isPlaying
@@ -550,6 +567,7 @@ class SoulbeetConnectController internal constructor(
                 prevQueueMetas = pb.queueTrackMetas
                 prevIndex = pb.currentIndex
                 prevEndless = pb.endlessEnabled
+                prevCuration = curation
 
                 if (pb.isPlaying) {
                     startPeriodicSnapshotPublisher()
@@ -558,7 +576,7 @@ class SoulbeetConnectController internal constructor(
                     stopPeriodicSnapshotPublisher()
                 }
 
-                if (trackChanged || playChanged || queueChanged || endlessChanged) {
+                if (trackChanged || playChanged || queueChanged || endlessChanged || curationChanged) {
                     scheduleSnapshotPublish()
                 }
             }
@@ -718,6 +736,7 @@ class SoulbeetConnectController internal constructor(
                     if (!attached.get()) return
                     _pendingDomainRefreshEpoch.update { it + 1L }
                     if (domain == "settings") refreshHeadlessHistory()
+                    curationPatch?.let(::applyHeadlessCuration)
                     if (domain == "notifications") {
                         notifyNotificationsChanged()
                         reconcileNotificationsFromDomainChange()

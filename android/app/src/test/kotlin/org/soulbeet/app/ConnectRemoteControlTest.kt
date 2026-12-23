@@ -1493,6 +1493,7 @@ class ConnectRemoteControlTest {
         val replaceUpcomingCalls = mutableListOf<List<String>>()
         val endlessCalls = mutableListOf<Boolean>()
         val removals = mutableListOf<Pair<Int, String?>>()
+        val upcomingRemovals = mutableListOf<String>()
 
         override fun play() { playCount++ }
         override fun pause() { pauseCount++ }
@@ -1505,6 +1506,7 @@ class ConnectRemoteControlTest {
         override fun setEndlessEnabled(enabled: Boolean) { endlessCalls.add(enabled) }
         override fun playQueueIndex(index: Int) = Unit
         override fun removeQueueItemAt(index: Int, songId: String?) { removals.add(index to songId) }
+        override fun removeUpcomingTrackFromQueue(trackId: String) { upcomingRemovals.add(trackId) }
         override fun enqueueNext(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) {
             enqueueCalls.add(tracks.map { it.id })
         }

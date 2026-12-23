@@ -7,6 +7,7 @@ import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.SoulbeetMediaRepository
 
 /** How long a controlled device may be gone while this phone is connected. */
 internal const val DEVICE_RETURNS_WITHIN_MS = 60_000L
@@ -65,3 +66,15 @@ internal fun FfiConnectState?.shows(deviceId: String?): Boolean =
 /** What the screen shows of the device now, for the time it cannot be reached. */
 internal fun AppUiState.lastSeen(deviceId: String?): FfiConnectDevice? =
     controlledDevice?.takeIf { it.deviceId == deviceId }?.copy(snapshot = controlledSnapshot)
+
+/** The song that is loaded here was decided about on another device. */
+internal fun SoulbeetMediaRepository.applyCuration(patch: FfiCurationPatch) {
+    val shown = playbackState.value.takeIf { it.currentTrackId == patch.songId.trim() }?.toTrackActionContext() ?: return
+    updateTrackContext(
+        shown.copy(
+            isStarred = patch.starred ?: shown.isStarred,
+            userRating = patch.rating?.toInt()?.coerceIn(0, 5) ?: shown.userRating,
+            isPendingDiscovery = shown.isPendingDiscovery && patch.kept != true && patch.dropped != true,
+        ),
+    )
+}
