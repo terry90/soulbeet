@@ -188,6 +188,8 @@ test('the language menu reaches Russian in short windows and remembers the selec
     await page.setViewportSize({ width, height });
     const positions = await shellPositions(page);
     await language.click();
+    // The page can scroll under the pointer, and an entry that comes under it takes the highlight.
+    await page.mouse.move(0, 0);
     // Test the pointer target before clicking. Playwright can scroll a clipped
     // ancestor and reach a choice a listener can't actually see.
     await expect(menu).toBeVisible();
