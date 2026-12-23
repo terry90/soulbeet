@@ -3614,17 +3614,7 @@ impl DesktopStudio {
                     if load_gen_arc.load(Ordering::SeqCst) != my_gen {
                         return;
                     }
-                    if let Ok(mut mc) = studio.media_controls.peek().lock() {
-                        mc.update_metadata(&MediaTrackMeta {
-                            title: track.title.clone(),
-                            artist: track.artist.clone(),
-                            album: track.album.clone(),
-                            duration_secs: track.duration_secs,
-                            local_cover_art_path: local_art,
-                            fallback_cover_url: None,
-                        });
-                    }
-                    studio.show_in_system_panel(player);
+                    studio.cover_is_ready(player, track.clone(), my_gen, local_art);
                     if matches!(player.state_signal().peek().status, PlaybackStatus::Error(_)) {
                         return;
                     }
@@ -4371,7 +4361,7 @@ impl DesktopStudio {
                         self.scrobbler.set(ScrobbleTracker::default());
                         self.preview_can_count.set(None);
                         if let Ok(mut mc) = self.media_controls.peek().lock() {
-                            mc.update_playback(&PlaybackStatus::Idle, 0.0);
+                            mc.clear();
                         }
                     }
                 } else {
@@ -4396,7 +4386,7 @@ impl DesktopStudio {
                         self.scrobbler.set(ScrobbleTracker::default());
                         self.preview_can_count.set(None);
                         if let Ok(mut mc) = self.media_controls.peek().lock() {
-                            mc.update_playback(&PlaybackStatus::Idle, 0.0);
+                            mc.clear();
                         }
                     }
                 } else {
@@ -4416,7 +4406,7 @@ impl DesktopStudio {
                 self.scrobbler.set(ScrobbleTracker::default());
                 self.preview_can_count.set(None);
                 if let Ok(mut mc) = self.media_controls.peek().lock() {
-                    mc.update_playback(&PlaybackStatus::Idle, 0.0);
+                    mc.clear();
                 }
             }
             PlayerCommand::SetOfflineOnly(enabled) => {
@@ -4865,6 +4855,39 @@ impl DesktopStudio {
         current
     }
 
+    /// Puts the cover of `track` into the system panel, unless another song has come meanwhile.
+    fn cover_is_ready(
+        &self,
+        player: PlayerContext,
+        track: PlayerTrack,
+        load_gen: u64,
+        cover: Option<PathBuf>,
+    ) {
+        let shown = player
+            .state_signal()
+            .peek()
+            .current_track
+            .as_ref()
+            .is_some_and(|current| current.id == track.id);
+        if !shown
+            || self.controlled_device_id.peek().is_some()
+            || self.load_gen.peek().load(Ordering::SeqCst) != load_gen
+        {
+            return;
+        }
+        if let Ok(mut mc) = self.media_controls.peek().lock() {
+            mc.update_metadata(&MediaTrackMeta {
+                title: track.title,
+                artist: track.artist,
+                album: track.album,
+                duration_secs: track.duration_secs,
+                local_cover_art_path: cover,
+                fallback_cover_url: None,
+            });
+        }
+        self.show_in_system_panel(player);
+    }
+
     /// Handles a seamless gapless transition emitted by `libmpv` without re-issuing `LoadTrack`.
     fn handle_gapless_advance(&mut self, player: PlayerContext, state: MpvPlaybackState) {
         let before = player.state_signal().peek().status.clone();
@@ -4882,10 +4905,9 @@ impl DesktopStudio {
                 self.preview_can_count.set(None);
                 self.checkpoint_session(player, false);
             }
-            let core_opt = self.core.peek().clone();
-            let mc_arc = self.media_controls.peek().clone();
-            spawn(async move {
-                if let Some(core) = core_opt {
+            if let Some(core) = self.core.peek().clone() {
+                let studio = *self;
+                spawn(async move {
                     let local_art = match track.cover_art_id.as_deref() {
                         Some(cid) => core
                             .cache()
@@ -4894,19 +4916,9 @@ impl DesktopStudio {
                             .ok(),
                         None => None,
                     };
-                    if let Ok(mut mc) = mc_arc.lock() {
-                        mc.update_metadata(&MediaTrackMeta {
-                            title: track.title,
-                            artist: track.artist,
-                            album: track.album,
-                            duration_secs: track.duration_secs,
-                            local_cover_art_path: local_art,
-                            fallback_cover_url: None,
-                        });
-                        mc.update_playback(&status, 0.0);
-                    }
-                }
-            });
+                    studio.cover_is_ready(player, track, load_gen, local_art);
+                });
+            }
             self.schedule_gapless_prefetch(player);
             self.maybe_trigger_endless_refill(player);
         }
@@ -10291,11 +10303,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     });
 
     use_effect(move || {
-        let _ = studio.bootstrap.read();
-        if studio.core.read().is_some() {
-            let mut studio = studio;
-            studio.reason_is_gone(player_ctx, PlaybackFailure::NoServer);
-        }
+        let mut studio = studio;
+        studio.server_may_be_connected(player_ctx);
     });
 
     use_effect(move || {

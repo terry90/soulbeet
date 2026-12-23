@@ -230,6 +230,19 @@ impl DesktopStudio {
         self.publish_connect_snapshot(player);
     }
 
+    /// "No server connected" is over once an account or an answer brings a music server.
+    pub(super) fn server_may_be_connected(&mut self, player: PlayerContext) {
+        let answered = self
+            .bootstrap
+            .read()
+            .as_ref()
+            .is_some_and(|boot| boot.navidrome.is_some());
+        let app_is_set_up = self.core.read().is_some();
+        if app_is_set_up && (answered || self.config.peek().navidrome.is_some()) {
+            self.reason_is_gone(player, PlaybackFailure::NoServer);
+        }
+    }
+
     /// `failure` stopped being true, so the song waits for Play like any other.
     pub(super) fn reason_is_gone(&mut self, player: PlayerContext, failure: PlaybackFailure) {
         let waits = |state: &PlayerState| state.status == PlaybackStatus::Error(failure);
@@ -271,9 +284,11 @@ impl DesktopStudio {
                 playback_notice_label(t, PlaybackNotice::Failed(failure))
             });
         if let Ok(mut controls) = self.media_controls.peek().lock() {
-            if let Some(track) = state.current_track.as_ref() {
-                controls.update_reason(track, reason);
-            }
+            let Some(track) = state.current_track.as_ref() else {
+                controls.clear();
+                return;
+            };
+            controls.update_reason(track, reason);
             controls.update_playback(&state.status, *player.position_signal().peek());
         }
     }
@@ -282,6 +297,7 @@ impl DesktopStudio {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::path::PathBuf;
     use std::rc::Rc;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
@@ -290,6 +306,7 @@ mod tests {
         CachePolicy, ClientConfig, ConnectCommandDto, DevicePlatform, NavidromeCredentials,
     };
     use client_core::SoulbeetCore;
+    use shared::client::{ClientBootstrap, ServerCapabilities};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::{mpsc, watch};
     use ui::PlayerTrack;
@@ -488,14 +505,7 @@ mod tests {
                 cover_art_dir: dir.path().join("covers"),
                 soulbeet_base_url: None,
                 soulbeet_auth: None,
-                navidrome: Some(NavidromeCredentials {
-                    base_url: music_server.into(),
-                    username: "listener".into(),
-                    subsonic_salt: "salt".into(),
-                    subsonic_token: "token".into(),
-                    api_version: "1.16.1".into(),
-                    client_name: "test".into(),
-                }),
+                navidrome: Some(credentials(music_server)),
                 device_id: "test".into(),
                 device_name: "Test".into(),
                 platform: DevicePlatform::Desktop,
@@ -548,6 +558,14 @@ mod tests {
             })
         }
 
+        fn panel_artist(&self) -> String {
+            let panel = self
+                .dom
+                .in_scope(ScopeId::APP, || self.studio.media_controls.peek().clone());
+            let panel = panel.lock().unwrap();
+            panel.artist().to_string()
+        }
+
         fn state(&self) -> PlayerState {
             self.dom
                 .in_scope(ScopeId::APP, || self.player.state_signal().peek().clone())
@@ -573,6 +591,23 @@ mod tests {
                 }
             }
             starts
+        }
+
+        /// Lets the app go on until `done`.
+        async fn until<T>(&mut self, done: impl std::future::Future<Output = T>) -> T {
+            tokio::pin!(done);
+            tokio::time::timeout(A_WHILE, async {
+                loop {
+                    tokio::select! {
+                        value = &mut done => return value,
+                        _ = self.dom.wait_for_work() => {
+                            self.dom.render_immediate(&mut dioxus::core::NoOpMutations);
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("it never happened")
         }
 
         /// The start of the next song that mpv is asked to load, and whether it waits there.
@@ -603,7 +638,7 @@ mod tests {
                 tracks: ["a", "b"].map(song).to_vec(),
                 start_index: 0,
             });
-            assert_eq!(self.loads(SOON).await, [None]);
+            assert_eq!(self.next_load().await, PLAYS);
             self.act(|_, mut player| {
                 player.state_signal().write().status = PlaybackStatus::Playing;
                 player.set_progress(position, 200.0);
@@ -744,6 +779,10 @@ mod tests {
     /// For something that has to come, however slow the machine is.
     const A_WHILE: Duration = Duration::from_secs(30);
     const SOON: Duration = Duration::from_millis(400);
+    /// Longer than the wait before the first attempt.
+    const AFTER_THE_WAIT: Duration = Duration::from_millis(1_400);
+    /// A load from the beginning that starts at once.
+    const PLAYS: (Option<f64>, bool) = (None, false);
     const NOWHERE: &str = "http://127.0.0.1:9";
 
     fn song(id: &str) -> PlayerTrack {
@@ -824,10 +863,12 @@ mod tests {
     async fn an_attempt_starts_once_where_the_song_stopped() {
         let mut rig = Rig::new(NOWHERE).await;
         rig.play(80.0).await;
+        let failed = std::time::Instant::now();
         rig.fail(PlaybackFailure::Server);
         assert_eq!(rig.state().playback_notice(), Some(PlaybackNotice::Trying));
-        assert!(rig.loads(SOON).await.is_empty(), "not yet");
-        assert_eq!(rig.loads(Duration::from_millis(1_000)).await, [Some(80.0)]);
+        assert_eq!(rig.next_load().await, (Some(80.0), false));
+        assert!(failed.elapsed() >= Duration::from_millis(990), "it waited");
+        assert!(rig.loads(AFTER_THE_WAIT).await.is_empty(), "once");
         rig.fail(PlaybackFailure::Missing);
         assert_eq!(
             rig.state().status,
@@ -842,36 +883,38 @@ mod tests {
         let before = rig.load_gen();
         rig.press(PlayerCommand::PlayTrack(song("b")));
         rig.progress(before, 150.2);
-        assert_eq!(rig.loads(SOON).await, [None]);
+        assert_eq!(rig.next_load().await, PLAYS);
         rig.progress(before, 150.4);
         rig.fail(PlaybackFailure::Server);
-        assert_eq!(rig.loads(Duration::from_millis(1_400)).await, [None]);
+        assert_eq!(rig.next_load().await, PLAYS);
         rig.progress(rig.load_gen(), 2.0);
         rig.fail(PlaybackFailure::Load);
         rig.press(PlayerCommand::TogglePlayPause);
-        assert_eq!(rig.loads(SOON).await, [Some(2.0)]);
+        assert_eq!(rig.next_load().await, (Some(2.0), false));
     }
 
     #[tokio::test]
     async fn a_waiting_attempt_ends_with_a_pause_another_song_sign_out_or_another_device() {
-        let after_the_wait = Duration::from_millis(1_400);
-        for (name, command, loads) in [
-            ("pause", PlayerCommand::TogglePlayPause, 0),
-            ("another song", PlayerCommand::Next, 1),
-            ("sign-out", PlayerCommand::ClearQueue, 0),
+        for (name, command) in [
+            ("pause", PlayerCommand::TogglePlayPause),
+            ("another song", PlayerCommand::Next),
+            ("sign-out", PlayerCommand::ClearQueue),
         ] {
             let mut rig = Rig::new(NOWHERE).await;
             rig.play(80.0).await;
             rig.fail(PlaybackFailure::Server);
+            let another_song = command == PlayerCommand::Next;
             rig.press(command);
-            let starts = rig.loads(after_the_wait).await;
-            assert_eq!(starts, vec![None; loads], "{name}");
+            if another_song {
+                assert_eq!(rig.next_load().await, PLAYS);
+            }
+            assert!(rig.loads(AFTER_THE_WAIT).await.is_empty(), "{name}");
         }
         let mut rig = Rig::new(NOWHERE).await;
         rig.play(80.0).await;
         rig.fail(PlaybackFailure::Server);
         rig.act(|studio, _| studio.controlled_device_id.set(Some("kitchen".into())));
-        assert!(rig.loads(after_the_wait).await.is_empty(), "another device");
+        assert!(rig.loads(AFTER_THE_WAIT).await.is_empty(), "another device");
     }
 
     #[tokio::test]
@@ -880,7 +923,8 @@ mod tests {
         rig.play(199.8).await;
         rig.fail(PlaybackFailure::Server);
         assert_eq!(rig.state().current_track.unwrap().id, "b");
-        assert_eq!(rig.loads(Duration::from_millis(1_400)).await, [None]);
+        assert_eq!(rig.next_load().await, PLAYS);
+        assert!(rig.loads(AFTER_THE_WAIT).await.is_empty());
     }
 
     #[tokio::test]
@@ -888,13 +932,13 @@ mod tests {
         let mut rig = Rig::new(NOWHERE).await;
         rig.play(20.0).await;
         rig.press(PlayerCommand::SelectQueueIndex(1));
-        assert_eq!(rig.loads(SOON).await, [None]);
+        assert_eq!(rig.next_load().await, PLAYS);
         rig.act(|_, player| player.state_signal().write().status = PlaybackStatus::Playing);
         rig.press(PlayerCommand::TrackEnded);
         assert_eq!(rig.state().status, PlaybackStatus::Paused);
         assert!(rig.loads(SOON).await.is_empty());
         rig.press(PlayerCommand::TogglePlayPause);
-        assert_eq!(rig.loads(SOON).await, [None]);
+        assert_eq!(rig.next_load().await, PLAYS);
     }
 
     #[tokio::test]
@@ -913,7 +957,32 @@ mod tests {
         assert!(snapshot.is_playing, "the other device offers Pause");
         send(&mut rig, ConnectCommandDto::Pause);
         assert_eq!(rig.state().status, PlaybackStatus::Paused);
-        assert!(rig.loads(Duration::from_millis(1_400)).await.is_empty());
+        assert!(rig.loads(AFTER_THE_WAIT).await.is_empty());
+    }
+
+    fn credentials(music_server: &str) -> NavidromeCredentials {
+        NavidromeCredentials {
+            base_url: music_server.into(),
+            username: "listener".into(),
+            subsonic_salt: "salt".into(),
+            subsonic_token: "token".into(),
+            api_version: "1.16.1".into(),
+            client_name: "test".into(),
+        }
+    }
+
+    fn answer(with_music_server: bool) -> ClientBootstrap {
+        serde_json::from_value(serde_json::json!({
+            "user_id": "1",
+            "username": "listener",
+            "is_admin": false,
+            "navidrome": with_music_server.then(|| credentials(NOWHERE)),
+            "capabilities": ServerCapabilities::default(),
+            "promote_threshold": 4,
+            "auto_delete_enabled": false,
+            "discovery_enabled": false,
+        }))
+        .unwrap()
     }
 
     #[tokio::test]
@@ -929,17 +998,22 @@ mod tests {
         rig.act(|studio, player| {
             studio.core.set(Some(core));
             studio.reason_is_gone(player, PlaybackFailure::OfflineOnly);
+            studio.bootstrap.set(Some(answer(false)));
+            studio.server_may_be_connected(player);
         });
         assert_eq!(
             rig.state().status,
             PlaybackStatus::Error(PlaybackFailure::NoServer),
-            "another reason stays"
+            "an answer without a music server changes nothing"
         );
-        rig.act(|studio, player| studio.reason_is_gone(player, PlaybackFailure::NoServer));
+        rig.act(|studio, player| {
+            studio.bootstrap.set(Some(answer(true)));
+            studio.server_may_be_connected(player);
+        });
         assert_eq!(rig.state().status, PlaybackStatus::Paused);
         assert!(rig.loads(SOON).await.is_empty(), "no music without a press");
         rig.press(PlayerCommand::TogglePlayPause);
-        assert_eq!(rig.loads(SOON).await, [None]);
+        assert_eq!(rig.next_load().await, PLAYS);
     }
 
     #[tokio::test]
@@ -950,15 +1024,39 @@ mod tests {
             cover_art_id: Some("cover".into()),
             ..song("a")
         }));
-        assert_eq!(rig.loads(SOON).await, [None]);
-        let (request, _) = covers.accept().await.unwrap();
+        assert_eq!(rig.next_load().await, PLAYS);
+        let (request, _) = rig.until(covers.accept()).await.unwrap();
         rig.fail(PlaybackFailure::Missing);
         drop((request, covers));
         rig.loads(SOON).await;
-        let panel = rig
-            .dom
-            .in_scope(ScopeId::APP, || rig.studio.media_controls.peek().clone());
-        let panel = panel.lock().unwrap();
-        assert_eq!(panel.artist(), "Removed from library");
+        assert_eq!(rig.panel_artist(), "Removed from library");
+    }
+
+    #[tokio::test]
+    async fn the_system_panel_follows_the_song_and_ends_with_the_queue() {
+        let mut rig = Rig::new(NOWHERE).await;
+        rig.play(80.0).await;
+        let load_gen = rig.load_gen();
+        for id in ["a", "b"] {
+            rig.act(|studio, player| {
+                studio.cover_is_ready(player, song(id), load_gen, Some(id.into()));
+                let panel = studio.media_controls.peek();
+                let cover = panel.lock().unwrap().cover().map(PathBuf::from);
+                assert_eq!(cover, Some("a".into()), "after the cover of {id}");
+            });
+        }
+
+        for end in [
+            PlayerCommand::ClearQueue,
+            PlayerCommand::RemoveTrackFromQueue("a".into()),
+        ] {
+            let mut rig = Rig::new(NOWHERE).await;
+            rig.press(PlayerCommand::PlayTrack(song("a")));
+            assert_eq!(rig.next_load().await, PLAYS);
+            rig.fail(PlaybackFailure::Missing);
+            assert_eq!(rig.panel_artist(), "Removed from library");
+            rig.press(end);
+            assert_eq!(rig.panel_artist(), "");
+        }
     }
 }

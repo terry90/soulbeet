@@ -243,8 +243,28 @@ impl MediaControlsBridge {
         }
     }
 
+    /// Nothing is chosen, so neither a song nor its reason stays in the panel.
+    pub fn clear(&mut self) {
+        self.update_playback(&PlaybackStatus::Idle, 0.0);
+        if self.shown == MediaTrackMeta::default() {
+            return;
+        }
+        self.shown = MediaTrackMeta::default();
+        self.reason = None;
+        if let Some(controls) = self.controls.as_mut() {
+            if let Err(err) = controls.set_metadata(MediaMetadata::default()) {
+                tracing::debug!("Failed to clear OS media metadata: {err:?}");
+            }
+        }
+    }
+
     pub(crate) fn artist(&self) -> &str {
         self.reason.unwrap_or(&self.shown.artist)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cover(&self) -> Option<&std::path::Path> {
+        self.shown.local_cover_art_path.as_deref()
     }
 
     fn send_metadata(&mut self) {
