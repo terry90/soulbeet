@@ -4750,6 +4750,8 @@ class MainViewModel @JvmOverloads constructor(
 
     // --- QR Pairing, Native OIDC & OS Share-Sheet Delegations ---
 
+    private var laterPairingLink: String? = null
+
     fun handleIncomingRoute(route: IncomingRoute) {
         when (route) {
             is IncomingRoute.SharedText -> {
@@ -4769,7 +4771,9 @@ class MainViewModel @JvmOverloads constructor(
                         // Until then only the logo is drawn.
                         _uiState.first { !it.isBooting }
                         showNotice(savedLanguageString(R.string.android_qr_already_signed_in, name), isError = true)
-                    } else if (!pairingState.value.isRedeeming) {
+                    } else if (pairingState.value.isRedeeming) {
+                        laterPairingLink = route.rawUri
+                    } else {
                         devicePairingController.openSheet()
                         onQrScanned(route.rawUri)
                     }
@@ -4842,7 +4846,10 @@ class MainViewModel @JvmOverloads constructor(
 
     fun openQrScanner() = devicePairingController.openSheet()
 
-    fun dismissQrScanner() = devicePairingController.closeSheet()
+    fun dismissQrScanner() {
+        laterPairingLink = null
+        devicePairingController.closeSheet()
+    }
 
     fun onQrScanned(rawPayload: String) = pair { handleScannedQrPayload(rawPayload, deviceName = it) }
 
@@ -4866,7 +4873,18 @@ class MainViewModel @JvmOverloads constructor(
             devicePairingController.send(saved.deviceName)?.onSuccess { (serverUrl, exchange) ->
                 finishNativeAuthExchange(SignInPlace.PAIRING, serverUrl, exchange)
             }
+            sendLaterPairingLink()
         }
+    }
+
+    /** A link opened while a code was on its way is sent if that one signed nobody in. */
+    private fun sendLaterPairingLink() {
+        val link = laterPairingLink ?: return
+        if (pairingState.value.isRedeeming) return
+        laterPairingLink = null
+        if (isSigningIn() || _uiState.value.config.isConfigured) return
+        devicePairingController.openSheet()
+        onQrScanned(link)
     }
 
     fun probeServerSsoOptions(serverUrl: String) {
