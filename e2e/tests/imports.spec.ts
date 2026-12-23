@@ -391,6 +391,8 @@ test('a skipped row imports with the match picked from what beets found', async 
   page.on('request', (request) => {
     if (new URL(request.url()).pathname === '/api/downloads/retry-import') sent += 1;
   });
+  // The window just got its size back, which moved the button. A press right after does not count.
+  await page.waitForTimeout(600);
   await submit.dblclick();
   await expect(inLibrary(row)).toBeVisible({ timeout: 120_000 });
   expect(sent).toBe(1);
@@ -609,6 +611,8 @@ test('playlist decisions use the kept download even without the Transfers socket
   await page.keyboard.press('Escape');
   await pick.getByRole('button', { name: 'Choose match' }).click();
   await expect(suggestions(pick).getByRole('radio', { name: title })).toBeChecked();
+  // The matches just opened. A press right after does not count.
+  await page.waitForTimeout(600);
   await importSelected(pick).click();
   await expect(inLibrary(pick)).toBeVisible({ timeout: 90_000 });
   await expect(importRow(left!.title).getByRole('button', { name: 'Choose match' })).toBeVisible();
