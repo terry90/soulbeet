@@ -6,6 +6,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use super::{PlaybackStatus, PlayerState, PlayerTrack};
+use shared::client::queue_row_to_remove;
 use shared::endless::QueueItemOrigin;
 
 /// Above this many comparisons repeated songs are matched by their count instead of by neighbours.
@@ -205,6 +206,17 @@ impl PlayerState {
         (0..self.queue.len())
             .filter(|&i| !id.is_empty() && same(&self.queue[i]))
             .collect()
+    }
+
+    /// The row another device wants removed, see [`queue_row_to_remove`].
+    pub fn row_to_remove(&self, index: usize, song_id: Option<&str>) -> Option<usize> {
+        let ids: Vec<&str> = self.queue.iter().map(|t| t.id.as_str()).collect();
+        queue_row_to_remove(&ids, index, song_id)
+    }
+
+    /// The id of the song in a row, to name it to the device the queue belongs to.
+    pub fn song_in_row(&self, row: usize) -> Option<String> {
+        self.queue.get(row).map(|t| t.id.clone()).filter(|id| !id.trim().is_empty())
     }
 
     /// Everything that would play after the current song, generated songs included.

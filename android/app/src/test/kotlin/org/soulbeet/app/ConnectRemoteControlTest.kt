@@ -1496,6 +1496,7 @@ class ConnectRemoteControlTest {
         val enqueueCalls = mutableListOf<List<String>>()
         val replaceUpcomingCalls = mutableListOf<List<String>>()
         val endlessCalls = mutableListOf<Boolean>()
+        val removals = mutableListOf<Pair<Int, String?>>()
 
         override fun play() { playCount++ }
         override fun pause() { pauseCount++ }
@@ -1507,7 +1508,7 @@ class ConnectRemoteControlTest {
         override fun setRepeatMode(repeatMode: Int) = Unit
         override fun setEndlessEnabled(enabled: Boolean) { endlessCalls.add(enabled) }
         override fun playQueueIndex(index: Int) = Unit
-        override fun removeQueueItemAt(index: Int) = Unit
+        override fun removeQueueItemAt(index: Int, songId: String?) { removals.add(index to songId) }
         override fun enqueueNext(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) {
             enqueueCalls.add(tracks.map { it.id })
         }
@@ -1590,7 +1591,9 @@ class ConnectRemoteControlTest {
         override fun clearTransferListener() = Unit
         override suspend fun connectClaimActive() = Unit
         override suspend fun connectRenameDevice(name: String) = Unit
+        var onSendCommand: suspend (FfiConnectCommand) -> Unit = {}
         override suspend fun connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) {
+            onSendCommand(command)
             sentCommands.add(targetDeviceId to command)
         }
         override suspend fun connectState(): FfiConnectState = FfiConnectState(

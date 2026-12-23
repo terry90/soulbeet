@@ -208,7 +208,7 @@ class AcquireAndSyncLifecycleTest {
         override fun setRepeatMode(repeatMode: Int) = Unit
         override fun setEndlessEnabled(enabled: Boolean) = Unit
         override fun playQueueIndex(index: Int) = Unit
-        override fun removeQueueItemAt(index: Int) = Unit
+        override fun removeQueueItemAt(index: Int, songId: String?) = Unit
         override fun enqueueNext(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) = Unit
         override fun enqueueLast(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) = Unit
         override fun replaceUpcoming(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) = Unit

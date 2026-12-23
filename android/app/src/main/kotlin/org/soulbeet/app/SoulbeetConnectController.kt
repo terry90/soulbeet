@@ -127,7 +127,7 @@ internal interface ConnectPlaybackBridge {
     fun setRepeatMode(repeatMode: Int)
     fun setEndlessEnabled(enabled: Boolean)
     fun playQueueIndex(index: Int)
-    fun removeQueueItemAt(index: Int)
+    fun removeQueueItemAt(index: Int, songId: String?)
     fun enqueueNext(
         tracks: List<FfiTrack>,
         offlineIds: Set<String> = emptySet(),
@@ -178,7 +178,7 @@ private class MediaControllerConnectBridge(
     override fun setRepeatMode(repeatMode: Int) = delegate.setRepeatMode(repeatMode)
     override fun setEndlessEnabled(enabled: Boolean) = delegate.setEndlessEnabled(enabled)
     override fun playQueueIndex(index: Int) = delegate.playQueueIndex(index)
-    override fun removeQueueItemAt(index: Int) = delegate.removeQueueItemAt(index)
+    override fun removeQueueItemAt(index: Int, songId: String?) = delegate.removeQueueItemAt(index, songId)
     override fun enqueueNext(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) =
         delegate.enqueueNext(tracks = tracks, offlineIds = offlineIds, sourceLabel = sourceLabel)
     override fun enqueueLast(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) =
@@ -1179,7 +1179,7 @@ class SoulbeetConnectController internal constructor(
                     scheduleSnapshotPublish()
                 }
                 is FfiConnectCommand.RemoveFromQueue -> {
-                    playbackBridge.removeQueueItemAt(cmd.index.toInt().coerceAtLeast(0))
+                    playbackBridge.removeQueueItemAt(cmd.index.toInt().coerceAtLeast(0), cmd.songId)
                     scheduleSnapshotPublish()
                 }
                 is FfiConnectCommand.EnqueueNext -> {

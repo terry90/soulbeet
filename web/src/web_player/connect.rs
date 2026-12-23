@@ -13,6 +13,8 @@ use shared::client::{
     ConnectClientMessage, ConnectCommand, ConnectDevice, ConnectQueueItem, ConnectRepeatMode,
     PlaybackSnapshot,
 };
+#[cfg(any(feature = "web", test))]
+use shared::client::queue_row_to_remove;
 #[cfg(feature = "web")]
 use shared::client::{ConnectServerEvent, NavidromeSessionInfo};
 use shared::endless::QueueItemOrigin;
@@ -676,15 +678,28 @@ impl PendingConnectTransfer {
         }
     }
 
+    /// `snapshot` is the queue on its way here, which the position belongs to.
     #[cfg(any(feature = "web", test))]
     pub(super) fn defer_remote_index(
         edits: &mut ui::ConnectQueueEdits,
         generation: u64,
+        snapshot: &PlaybackSnapshot,
         command: &ConnectCommand,
     ) -> bool {
         let cmd = match command {
             ConnectCommand::JumpToQueueIndex { index } => PlayerCommand::SelectQueueIndex(*index),
-            ConnectCommand::RemoveFromQueue { index } => PlayerCommand::RemoveFromQueue(*index),
+            ConnectCommand::RemoveFromQueue { index, song_id: None } => {
+                PlayerCommand::RemoveFromQueue(*index)
+            }
+            ConnectCommand::RemoveFromQueue { index, song_id } => {
+                let start = snapshot.queue_window_start;
+                let queue = &snapshot.queue_song_ids;
+                let row = index.saturating_sub(start);
+                match queue_row_to_remove(queue, row, song_id.as_deref()) {
+                    Some(row) => PlayerCommand::RemoveFromQueue(start + row),
+                    None => return true,
+                }
+            }
             _ => return false,
         };
         edits.defer_command(generation, cmd)
@@ -1176,51 +1191,20 @@ pub(super) fn dispatch_remote_player_command(
                 },
             });
         }
-        PlayerCommand::RemoveFromQueue(idx) => {
-            let remote_index = {
+        cmd @ (PlayerCommand::RemoveFromQueue(_) | PlayerCommand::RemoveTrackFromQueue(_)) => {
+            let commands = {
                 let devices = studio.connect_devices.peek();
                 let snap = devices
                     .iter()
                     .find(|d| d.device_id == target_id)
                     .and_then(|d| d.snapshot.as_ref());
-                resolve_remote_queue_index(snap, win_offset, idx)
+                remote_removals(&player_state.peek(), snap, win_offset, &cmd)
             };
-            studio.send_connect(ConnectClientMessage::SendCommand {
-                target_device_id: target_id,
-                command: ConnectCommand::RemoveFromQueue {
-                    index: remote_index,
-                },
-            });
-        }
-        PlayerCommand::RemoveTrackFromQueue(song_id) => {
-            if !song_id.trim().is_empty() {
-                let matching_indices: Vec<usize> = player_state
-                    .peek()
-                    .queue
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, t)| (t.id == song_id).then_some(i))
-                    .collect();
-                let remote_indices: Vec<usize> = {
-                    let devices = studio.connect_devices.peek();
-                    let snap = devices
-                        .iter()
-                        .find(|d| d.device_id == target_id)
-                        .and_then(|d| d.snapshot.as_ref());
-                    matching_indices
-                        .into_iter()
-                        .rev()
-                        .map(|idx| resolve_remote_queue_index(snap, win_offset, idx))
-                        .collect()
-                };
-                for remote_index in remote_indices {
-                    studio.send_connect(ConnectClientMessage::SendCommand {
-                        target_device_id: target_id.clone(),
-                        command: ConnectCommand::RemoveFromQueue {
-                            index: remote_index,
-                        },
-                    });
-                }
+            for command in commands {
+                studio.send_connect(ConnectClientMessage::SendCommand {
+                    target_device_id: target_id.clone(),
+                    command,
+                });
             }
         }
         PlayerCommand::RemoveUpcomingTrackFromQueue(_) => {}
@@ -1462,6 +1446,27 @@ pub(super) fn dispatch_remote_player_command(
     }
 }
 
+/// What removes a row or every copy of a song on the device that plays. The last copy goes first,
+/// so that no position moves under the next command.
+pub(super) fn remote_removals(
+    mirrored: &PlayerState,
+    snapshot: Option<&PlaybackSnapshot>,
+    window_offset: usize,
+    command: &PlayerCommand,
+) -> Vec<ConnectCommand> {
+    let rows = match command {
+        PlayerCommand::RemoveFromQueue(row) => vec![*row],
+        PlayerCommand::RemoveTrackFromQueue(id) => mirrored.copies_of(id),
+        _ => Vec::new(),
+    };
+    rows.into_iter()
+        .rev()
+        .map(|row| ConnectCommand::RemoveFromQueue {
+            index: resolve_remote_queue_index(snapshot, window_offset, row),
+            song_id: mirrored.song_in_row(row),
+        })
+        .collect()
+}
 
 /// Connect UI action handler (`ControlDevice`, `ClaimActive`, `TransferTo`) with direct
 /// access to `WebAudioEngine` and local playback backup signals.
@@ -2769,17 +2774,20 @@ fn apply_remote_connect_command(
     // The local queue may still consist of just the playing track. Clamping a remote
     // index against it would jump to (or remove) that track instead of the selected row.
     let current_gen = *studio.transfer_gen.peek();
-    if studio
+    let deferred = studio
         .pending_connect_transfer
         .peek()
         .as_ref()
-        .is_some_and(|transfer| transfer.is_hydrating(current_gen))
-        && PendingConnectTransfer::defer_remote_index(
-            &mut studio.connect_queue_edits.write(),
-            current_gen,
-            &command,
-        )
-    {
+        .and_then(|transfer| transfer.hydrating_snapshot(current_gen))
+        .is_some_and(|snapshot| {
+            PendingConnectTransfer::defer_remote_index(
+                &mut studio.connect_queue_edits.write(),
+                current_gen,
+                snapshot,
+                &command,
+            )
+        });
+    if deferred {
         return;
     }
 
@@ -2822,9 +2830,10 @@ fn apply_remote_connect_command(
                 player.select_queue_index(clamped);
             }
         }
-        ConnectCommand::RemoveFromQueue { index } => {
-            if index < player.queue_len() {
-                player.remove_from_queue(index);
+        ConnectCommand::RemoveFromQueue { index, song_id } => {
+            let row = player.state_signal().peek().row_to_remove(index, song_id.as_deref());
+            if let Some(row) = row {
+                player.remove_from_queue(row);
             }
         }
         ConnectCommand::SetEndless { enabled } => {

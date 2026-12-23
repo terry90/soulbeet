@@ -1195,6 +1195,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal var enqueueTracksLastLocalAction: (List<FfiTrack>, Set<String>, String?) -> Unit =
         { tracks, offlineIds, label -> mediaBridge.enqueueLast(tracks, offlineIds, label) }
     internal var remoteCommandSender: (FfiConnectCommand) -> Unit = { sendRemoteCommand(it) }
+    private val remoteCommands = RemoteCommands(viewModelScope, { ioDispatcher }, { coreClientProvider() })
     internal var toggleStarHere: suspend (String) -> Boolean = {
         mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_STAR_TOGGLE, it)
     }
@@ -5856,8 +5857,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             safeIdx.toUInt()
         }
-        if (sendRemoteCommand(FfiConnectCommand.RemoveFromQueue(targetIdx))) return
         val state = _uiState.value
+        val shown = state.remoteQueueTracks.getOrNull(safeIdx)?.id?.takeIf { it.isNotBlank() }
+        if (sendRemoteCommand(FfiConnectCommand.RemoveFromQueue(targetIdx, shown))) return
         val title = state.queueTracks.getOrNull(safeIdx)?.title ?: return
         val trackId = state.playback.queueTrackIds.getOrNull(safeIdx) ?: return
         offerQueueUndo(UndoMessage.Text(R.string.player_removed_song, title)) { queueCuts.cutEntry(it, safeIdx, trackId) }
@@ -6500,12 +6502,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             mediaRepository.addPendingDropTrackId(action.trackId)
             val state = _uiState.value
             if (state.isRemoteControlling) {
-                val remoteIndices = state.controlledSnapshot?.let { snap ->
-                    findAllRemoteQueueIndicesForTrackId(snap, action.trackId)
-                }.orEmpty()
-                for (remoteIdx in remoteIndices) {
-                    remoteCommandSender(FfiConnectCommand.RemoveFromQueue(index = remoteIdx))
-                }
+                state.controlledDevice?.let { remoteCommands.send(it.deviceId, state.removalsThere(listOf(action.trackId))) }
             } else {
                 queueCuts.cutCopies(key, action.trackId)
             }
@@ -6919,16 +6916,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val currentState = _uiState.value
         if (currentState.isRemoteControlling) {
-            val remoteIndices = currentState.controlledSnapshot?.let { snap ->
-                val allIndices = LinkedHashSet<UInt>()
-                for (sid in deletedSongIds) {
-                    allIndices.addAll(findAllRemoteQueueIndicesForTrackId(snap, sid))
-                }
-                allIndices.sortedDescending()
-            }.orEmpty()
-            for (remoteIdx in remoteIndices) {
-                remoteCommandSender(FfiConnectCommand.RemoveFromQueue(index = remoteIdx))
-            }
+            currentState.removalsThere(deletedSongIds).forEach(remoteCommandSender)
             if (protectedSongIds.isNotEmpty() && currentState.controlledSnapshot?.songId in protectedSongIds) {
                 remoteCommandSender(FfiConnectCommand.Next)
             }
@@ -9598,23 +9586,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val deviceName = _uiState.value.connectState?.devices
             ?.firstOrNull { it.deviceId == targetId }?.name ?: "remote device"
-        viewModelScope.launch(Dispatchers.IO) {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            runCatching { core.connectSendCommand(targetId, command) }
-                .onSuccess {
-                    withContext(Dispatchers.Main) {
-                        when (command) {
-                            is FfiConnectCommand.EnqueueNext -> confirmQueueAction(command.songIds.size, playNext = true)
-                            is FfiConnectCommand.EnqueueLast -> confirmQueueAction(command.songIds.size, playNext = false)
-                            else -> successNotice?.let { showNotice(it.replace("{device}", deviceName)) }
-                        }
-                    }
-                }
-                .onFailure { err ->
-                    withContext(Dispatchers.Main) {
-                        showNotice(err.localizedMessage ?: "Remote command failed", isError = true)
-                    }
-                }
+        val sent = remoteCommands.send(targetId, listOf(command))
+        viewModelScope.launch {
+            if (!sent.await()) return@launch showNotice("Remote command failed", isError = true)
+            when (command) {
+                is FfiConnectCommand.EnqueueNext -> confirmQueueAction(command.songIds.size, playNext = true)
+                is FfiConnectCommand.EnqueueLast -> confirmQueueAction(command.songIds.size, playNext = false)
+                else -> successNotice?.let { showNotice(it.replace("{device}", deviceName)) }
+            }
         }
         return true
     }
@@ -9641,22 +9620,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             startPositionMs = startPositionMs.coerceAtLeast(0).toULong(),
             autoplay = true,
         )
-        viewModelScope.launch(Dispatchers.IO) {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            if (shuffle != null) {
-                runCatching { core.connectSendCommand(targetId, FfiConnectCommand.SetShuffle(shuffle)) }
-            }
-            runCatching { core.connectSendCommand(targetId, loadCommand) }
-                .onSuccess {
-                    withContext(Dispatchers.Main) {
-                        showNotice("Playing on $deviceName")
-                    }
-                }
-                .onFailure { err ->
-                    withContext(Dispatchers.Main) {
-                        showNotice(err.localizedMessage ?: "Remote command failed", isError = true)
-                    }
-                }
+        val sent = remoteCommands.send(targetId, listOfNotNull(shuffle?.let(FfiConnectCommand::SetShuffle), loadCommand))
+        viewModelScope.launch {
+            if (sent.await()) showNotice("Playing on $deviceName") else showNotice("Remote command failed", isError = true)
         }
         return true
     }

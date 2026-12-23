@@ -1788,6 +1788,7 @@ pub enum FfiConnectCommand {
     },
     RemoveFromQueue {
         index: u32,
+        song_id: Option<String>,
     },
     SetEndless {
         enabled: bool,
@@ -1837,8 +1838,9 @@ impl TryFrom<FfiConnectCommand> for ConnectCommandDto {
             }),
             FfiConnectCommand::EnqueueNext { song_ids } => Ok(Self::EnqueueNext { song_ids }),
             FfiConnectCommand::EnqueueLast { song_ids } => Ok(Self::EnqueueLast { song_ids }),
-            FfiConnectCommand::RemoveFromQueue { index } => Ok(Self::RemoveFromQueue {
+            FfiConnectCommand::RemoveFromQueue { index, song_id } => Ok(Self::RemoveFromQueue {
                 index: index as usize,
+                song_id,
             }),
             FfiConnectCommand::SetEndless { enabled } => Ok(Self::SetEndless { enabled }),
             FfiConnectCommand::ReplaceUpcoming { song_ids } => Ok(Self::ReplaceUpcoming { song_ids }),
@@ -1882,8 +1884,9 @@ impl From<ConnectCommandDto> for FfiConnectCommand {
             },
             ConnectCommandDto::EnqueueNext { song_ids } => Self::EnqueueNext { song_ids },
             ConnectCommandDto::EnqueueLast { song_ids } => Self::EnqueueLast { song_ids },
-            ConnectCommandDto::RemoveFromQueue { index } => Self::RemoveFromQueue {
+            ConnectCommandDto::RemoveFromQueue { index, song_id } => Self::RemoveFromQueue {
                 index: u32::try_from(index).unwrap_or(u32::MAX),
+                song_id,
             },
             ConnectCommandDto::SetEndless { enabled } => Self::SetEndless { enabled },
             ConnectCommandDto::ReplaceUpcoming { song_ids } => Self::ReplaceUpcoming { song_ids },
@@ -3448,6 +3451,17 @@ impl Drop for OwnedRuntime {
 #[uniffi::export]
 pub fn default_cache_policy() -> FfiCachePolicy {
     CachePolicy::default().into()
+}
+
+/// The row a `RemoveFromQueue` means in the queue as it is now. None when the named song is gone.
+#[uniffi::export]
+pub fn connect_row_to_remove(
+    queue: Vec<String>,
+    index: u32,
+    song_id: Option<String>,
+) -> Option<u32> {
+    shared::client::queue_row_to_remove(&queue, index as usize, song_id.as_deref())
+        .and_then(|row| u32::try_from(row).ok())
 }
 
 // ============================================================================

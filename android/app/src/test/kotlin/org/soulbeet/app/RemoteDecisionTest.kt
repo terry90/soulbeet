@@ -7,6 +7,7 @@ import java.time.Duration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -54,7 +55,6 @@ class RemoteDecisionTest {
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
         vm.queueCuts = FakeQueueCuts()
-        vm.remoteCommandSender = { core.sentCommands.add("tv" to it) }
     }
 
     @After
@@ -246,5 +246,40 @@ class RemoteDecisionTest {
         press(SongDecision.FAVORITE)
         runCurrent()
         assertEquals("the player here answers for its own song", listOf("a"), here)
+    }
+
+    @Test
+    fun aRemovalNamesTheSongOfItsRowAndTheLastCopyGoesFirst() = controlling {
+        controlTv(snapshot(listOf("a", "b", "a", "c", "a"), at = 1))
+        vm.removeQueueItemAt(3)
+        vm.decisions.decide(DecisionSong("a", "a", isDiscovery = true), SongDecision.DROP)
+        runCurrent()
+        assertEquals(
+            listOf(3u to "c", 4u to "a", 2u to "a", 0u to "a").map { (row, id) ->
+                "tv" to FfiConnectCommand.RemoveFromQueue(row, id)
+            },
+            sent,
+        )
+    }
+
+    @Test
+    fun commandsLeaveInTheOrderOfThePressesAlsoWhenTheFirstOneIsSlow() = controlling {
+        controlTv(snapshot(listOf("a", "b", "a")))
+        core.onSendCommand = { command -> if ((command as? FfiConnectCommand.RemoveFromQueue)?.index == 2u) delay(3_000) }
+        press(SongDecision.DROP)
+        vm.skipNext()
+        vm.enqueueTracksNext(listOf(sampleTrack("later", "Later", "Artist")))
+        runCurrent()
+        assertEquals(emptyList<Any>(), sent)
+        passes(3_000)
+        assertEquals(
+            listOf(
+                FfiConnectCommand.RemoveFromQueue(2u, "a"),
+                FfiConnectCommand.RemoveFromQueue(0u, "a"),
+                FfiConnectCommand.Next,
+                FfiConnectCommand.EnqueueNext(listOf("later")),
+            ),
+            sent.map { it.second },
+        )
     }
 }

@@ -1,5 +1,6 @@
 package org.soulbeet.app
 
+import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.MediaPlaybackUiState
@@ -28,3 +29,15 @@ internal fun MediaPlaybackUiState.withKept(kept: Set<String>): MediaPlaybackUiSt
 
 internal fun List<FfiTrack>.withKept(kept: Set<String>): List<FfiTrack> =
     if (kept.isEmpty()) this else map { if (it.isDiscovery && it.id in kept) it.copy(isDiscovery = false) else it }
+
+/**
+ * Takes every copy of the songs out of the queue of the controlled device, the last row first. Each
+ * command names its song, so that a queue that moved meanwhile loses no other one.
+ */
+internal fun AppUiState.removalsThere(songIds: List<String>): List<FfiConnectCommand> {
+    val shown = controlledSnapshot ?: return emptyList()
+    return songIds.distinct()
+        .flatMap { id -> findAllRemoteQueueIndicesForTrackId(shown, id).map { it to id } }
+        .sortedByDescending { (index, _) -> index }
+        .map { (index, id) -> FfiConnectCommand.RemoveFromQueue(index, id) }
+}

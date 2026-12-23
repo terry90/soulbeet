@@ -294,9 +294,9 @@ class DropCleanupViewModelTest {
             assertFalse("Local player must not skip when controlling remote device", localSkipped)
             assertEquals(
                 listOf(
-                    FfiConnectCommand.RemoveFromQueue(index = 14u),
-                    FfiConnectCommand.RemoveFromQueue(index = 13u),
-                    FfiConnectCommand.RemoveFromQueue(index = 11u),
+                    FfiConnectCommand.RemoveFromQueue(index = 14u, songId = "alb-del-1"),
+                    FfiConnectCommand.RemoveFromQueue(index = 13u, songId = "alb-del-2"),
+                    FfiConnectCommand.RemoveFromQueue(index = 11u, songId = "alb-del-1"),
                     FfiConnectCommand.Next,
                 ),
                 remoteCommands,

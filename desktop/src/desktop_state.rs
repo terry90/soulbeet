@@ -70,6 +70,7 @@ mod collections;
 mod decisions;
 mod history;
 pub(crate) mod lyrics;
+mod other_device;
 mod playlist_imports;
 mod recovery;
 mod silent_sync;
@@ -672,7 +673,7 @@ pub enum MiniPlayerAction {
     Next,
     Previous,
     Seek(f64),
-    Decide(PlayerTrack, SongDecision),
+    Decide(Box<PlayerTrack>, SongDecision),
     RestoreStudio,
     Closed(u64),
 }
@@ -3992,36 +3993,12 @@ impl DesktopStudio {
                     ConnectCommandDto::EnqueueLast { song_ids },
                 );
             }
-            PlayerCommand::RemoveFromQueue(idx) => {
-                let remote_index = self.remote_index_for_row(&target_id, idx);
-                self.send_remote_connect_command(
-                    target_id,
-                    ConnectCommandDto::RemoveFromQueue {
-                        index: remote_index,
-                    },
-                );
+            PlayerCommand::RemoveFromQueue(row) => {
+                self.remove_remote_rows(player, target_id, vec![row]);
             }
             PlayerCommand::RemoveTrackFromQueue(track_id) => {
-                if track_id.trim().is_empty() {
-                    return;
-                }
-                let indices: Vec<usize> = player
-                    .state_signal()
-                    .peek()
-                    .queue
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, t)| (t.id == track_id).then_some(i))
-                    .collect();
-                for idx in indices.into_iter().rev() {
-                    let remote_index = self.remote_index_for_row(&target_id, idx);
-                    self.send_remote_connect_command(
-                        target_id.clone(),
-                        ConnectCommandDto::RemoveFromQueue {
-                            index: remote_index,
-                        },
-                    );
-                }
+                let rows = player.state_signal().peek().copies_of(&track_id);
+                self.remove_remote_rows(player, target_id, rows);
             }
             PlayerCommand::RemoveUpcomingTrackFromQueue(_) => {}
             PlayerCommand::MoveQueueItem { .. } => {
@@ -9497,8 +9474,11 @@ fn apply_connect_command(
                         );
                     }
                 }
-                ConnectCommandDto::RemoveFromQueue { index } => {
-                    studio.apply_local_player_command(player, PlayerCommand::RemoveFromQueue(index));
+                ConnectCommandDto::RemoveFromQueue { index, song_id } => {
+                    let row = player.state_signal().peek().row_to_remove(index, song_id.as_deref());
+                    if let Some(row) = row {
+                        studio.apply_local_player_command(player, PlayerCommand::RemoveFromQueue(row));
+                    }
                 }
                 ConnectCommandDto::SetEndless { enabled } => {
                     studio.apply_local_player_command(player, PlayerCommand::SetEndless(enabled));
@@ -10134,7 +10114,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         p_ctx.dispatch(PlayerCommand::Seek(pos));
                     }
                     MiniPlayerAction::Decide(track, decision) => {
-                        st.decide(p_ctx, track, decision);
+                        st.decide(p_ctx, *track, decision);
                     }
                     MiniPlayerAction::RestoreStudio => {
                         st.close_mini_player();

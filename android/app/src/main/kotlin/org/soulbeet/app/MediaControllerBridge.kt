@@ -39,6 +39,7 @@ import kotlinx.coroutines.sync.withLock
 import org.soulbeet.app.data.QueueCuts
 import org.soulbeet.core.FfiConnectQueueItem
 import org.soulbeet.core.FfiTrack
+import org.soulbeet.core.connectRowToRemove
 import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.AutoCustomActions
@@ -974,12 +975,21 @@ class MediaControllerBridge(
         }
     }
 
+    /** Minus one when the named song is gone. */
+    private fun rowToRemove(active: Player, row: Int, songId: String?): Int {
+        if (songId == null) return row
+        val queue = List(active.mediaItemCount) { AutoBrowseTree.resolveTrackId(active.getMediaItemAt(it)) }
+        return connectRowToRemove(queue, row.toUInt(), songId)?.toInt() ?: -1
+    }
+
     /**
-     * Removes a single item from the active Media3 queue by its queue index.
+     * Removes a single item from the active Media3 queue. Another device sees an older queue, so the
+     * song it names is looked up in the queue of now.
      * When removing the currently playing item, advances cleanly to the next item if one exists.
      */
-    fun removeQueueItemAt(index: Int) {
+    fun removeQueueItemAt(row: Int, songId: String?) {
         withControllerOrQueue { active ->
+            val index = rowToRemove(active, row, songId)
             if (index !in 0 until active.mediaItemCount) return@withControllerOrQueue
             val curIdx = active.currentMediaItemIndex
             if (index == curIdx) {

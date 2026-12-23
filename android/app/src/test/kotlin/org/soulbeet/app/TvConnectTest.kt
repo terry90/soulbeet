@@ -294,4 +294,14 @@ class TvConnectTest {
         runCurrent()
         assertEquals(2, dials)
     }
+
+    @Test
+    fun aRemovalReachesThePlayerWithTheSongItMeansAndAnOlderDeviceNamesNone() = withTv {
+        val listener = requireNotNull(stub.capturedEventListener)
+        for (song in listOf("song", null)) {
+            listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.RemoveFromQueue(3u, song)))
+        }
+        runCurrent()
+        assertEquals(listOf(3 to "song", 3 to null), bridge.removals)
+    }
 }

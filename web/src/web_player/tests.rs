@@ -1432,14 +1432,17 @@ fn remote_queue_edits_during_transfer_follow_the_original_occurrence() {
     let transfer = PendingConnectTransfer::hydrating(1, snapshot);
     for cmd in [
         ConnectCommand::JumpToQueueIndex { index: 103 },
-        ConnectCommand::RemoveFromQueue { index: 101 },
+        ConnectCommand::RemoveFromQueue { index: 101, song_id: None },
         ConnectCommand::JumpToQueueIndex { index: 103 },
-        ConnectCommand::RemoveFromQueue { index: 100 }, // unavailable
-        ConnectCommand::RemoveFromQueue { index: 101 }, // already removed
+        ConnectCommand::RemoveFromQueue { index: 100, song_id: None }, // unavailable
+        ConnectCommand::RemoveFromQueue { index: 101, song_id: None }, // already removed
         ConnectCommand::JumpToQueueIndex { index: 99 }, // outside the transferred window
     ] {
         assert!(PendingConnectTransfer::defer_remote_index(
-            &mut edits, 1, &cmd
+            &mut edits,
+            1,
+            transfer.hydrating_snapshot(1).unwrap(),
+            &cmd
         ));
     }
     state.hydrate_restored_session(tracks[1..].to_vec(), 1, PlaybackStatus::Playing);
@@ -1842,12 +1845,12 @@ fn transfer_slots_survive_injected_active_track_and_translate_following_edits() 
     let mut edits = ui::ConnectQueueEdits::default();
     edits.begin_load(1);
     for cmd in [
-        ConnectCommand::RemoveFromQueue { index: 12 }, // "c" after injection point
+        ConnectCommand::RemoveFromQueue { index: 12, song_id: None }, // "c" after injection point
         ConnectCommand::JumpToQueueIndex { index: 13 }, // "d" after injection point
         ConnectCommand::JumpToQueueIndex { index: 10 }, // "a" before injection point
     ] {
         assert!(PendingConnectTransfer::defer_remote_index(
-            &mut edits, 1, &cmd
+            &mut edits, 1, &snapshot, &cmd
         ));
     }
 
@@ -2012,6 +2015,7 @@ fn transfer_hydration_preserves_receipt_order_across_uncached_enqueue_and_deferr
     assert!(PendingConnectTransfer::defer_remote_index(
         &mut edits,
         7,
+        &snapshot,
         &ConnectCommand::JumpToQueueIndex { index: 52 }, // Receipt 2: jump to "c"
     ));
     assert!(PendingConnectTransfer::defer_local(
@@ -2220,4 +2224,72 @@ fn offline_only_memo_follows_player_state_writes_from_web_dispatchers() {
     });
     flush(&mut dom);
     assert_eq!((probe.renders.get(), probe.offline.get()), (3, false));
+}
+
+fn songs(ids: &str) -> Vec<PlayerTrack> {
+    ids.split_whitespace()
+        .map(|id| PlayerTrack { id: id.into(), title: id.into(), ..Default::default() })
+        .collect()
+}
+
+/// The queue of another device that plays its first song.
+fn playing_there(ids: &str) -> PlaybackSnapshot {
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(songs(ids), 0, PlaybackStatus::Playing);
+    build_connect_snapshot_from_parts(&state, 0.0, 180.0, 0)
+}
+
+fn device_with(snapshot: PlaybackSnapshot) -> ConnectDevice {
+    ConnectDevice {
+        device_id: "tv".into(),
+        name: "TV".into(),
+        platform: shared::client::DevicePlatform::Android,
+        is_active: true,
+        last_seen_unix: 0,
+        snapshot: Some(snapshot),
+    }
+}
+
+#[test]
+fn a_remove_command_names_the_song_and_takes_the_last_copy_first() {
+    use shared::client::ConnectCommand;
+    use ui::PlayerCommand;
+
+    let mut snapshot = playing_there("a b c b");
+    snapshot.queue_window_start = 100;
+    snapshot.queue_tracks_offset = 100;
+    let (mirrored, _, _, offset) = build_mirrored_player_state(&device_with(snapshot.clone()), None, 0);
+    let remove = |index: usize, id: &str| ConnectCommand::RemoveFromQueue {
+        index,
+        song_id: Some(id.into()),
+    };
+    for (command, sent) in [
+        (PlayerCommand::RemoveFromQueue(2), vec![remove(102, "c")]),
+        (PlayerCommand::RemoveTrackFromQueue("b".into()), vec![remove(103, "b"), remove(101, "b")]),
+        (PlayerCommand::RemoveTrackFromQueue("gone".into()), Vec::new()),
+    ] {
+        assert_eq!(remote_removals(&mirrored, Some(&snapshot), offset, &command), sent);
+    }
+}
+
+#[test]
+fn a_named_remove_command_during_a_transfer_finds_the_song_or_does_nothing() {
+    use shared::client::ConnectCommand;
+    use ui::PlayerCommand;
+
+    let mut snapshot = playing_there("a b c d");
+    snapshot.queue_window_start = 100;
+    for (index, song, removed) in [
+        (101, "b", Some(101)),
+        (101, "c", Some(102)),
+        (3, "c", Some(102)),
+        (101, "gone", None),
+    ] {
+        let mut edits = ui::ConnectQueueEdits::default();
+        edits.begin_load(1);
+        let command = ConnectCommand::RemoveFromQueue { index, song_id: Some(song.into()) };
+        assert!(PendingConnectTransfer::defer_remote_index(&mut edits, 1, &snapshot, &command));
+        let waiting: Vec<_> = removed.map(PlayerCommand::RemoveFromQueue).into_iter().collect();
+        assert_eq!(edits.finish_load(1, 1), waiting, "{song} at {index}");
+    }
 }
