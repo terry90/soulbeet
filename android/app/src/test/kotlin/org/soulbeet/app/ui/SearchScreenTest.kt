@@ -284,10 +284,11 @@ class SearchScreenTest {
         set(TrackAcquireState.InLibrary("s-1"))
         val play = compose.onNodeWithContentDescription("Play Tidal Memory")
         assertEquals(slot, play.box())
-        compose.saveScreen("search-ready")
         assertEquals("the rows below stay", next, cloud("Rust and Salt").box())
         play.performClick()
         assertEquals("that press was meant for what stood there", emptyList<String>(), opened)
+        // Taking a picture moves the clock by seconds, so it comes after the press that is too early.
+        compose.saveScreen("search-ready")
         ShadowSystemClock.advanceBy(Duration.ofMillis(500))
         play.performClick()
         assertEquals(listOf("press Tidal Memory"), opened)
