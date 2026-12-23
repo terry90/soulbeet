@@ -461,6 +461,7 @@ async fn a_one_star_that_waits_for_undo_stays_whatever_another_device_tells() {
 #[tokio::test]
 async fn one_star_is_sent_once_also_when_the_other_device_goes_away_during_undo() {
     let mut desk = Desk::new().await;
+    desk.core.set_navidrome_credentials(desk.music_server()).await;
     let kitchen = crate::desktop_state::studio_tests::kitchen_with(OWN);
     desk.with(|studio, player| {
         let mut state = player.state_signal();
@@ -509,7 +510,8 @@ async fn one_star_that_waited_when_the_window_closed_is_sent_once_at_the_next_st
     assert_eq!(desk.core.pending_outbox().await.unwrap().len(), 1, "it is stored before the window is gone");
 
     for start in ["the next start", "the one after"] {
-        desk = desk.restart(|_| {}).await;
+        let music = desk.music_server();
+        desk = desk.restart(|config| config.navidrome = Some(music)).await;
         desk.until_asked().await;
         assert_eq!(*desk.server.asked.lock().unwrap(), ["/api/curation/rate"], "{start}");
         assert_eq!(desk.core.pending_outbox().await.unwrap(), [], "{start}");
