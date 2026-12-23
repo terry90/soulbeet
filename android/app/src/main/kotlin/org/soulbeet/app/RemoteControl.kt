@@ -3,16 +3,22 @@ package org.soulbeet.app
 import kotlinx.coroutines.Deferred
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.MediaPlaybackUiState
 
+/** How long a controlled device may be gone while this phone is connected. */
+internal const val DEVICE_RETURNS_WITHIN_MS = 60_000L
+
 /**
- * Nothing can be decided about the song: it was dropped, and the device it plays on shows it until
- * that device has heard of it.
+ * Nothing can be decided about the song: the device it plays on is away, or it was dropped and that
+ * device shows it until it has heard of it.
  */
 internal fun AppUiState.isDecisionOff(song: DecisionSong): Boolean =
-    droppedThere?.let { it in song.ids } == true || removals.any { waiting -> waiting.ids.any { it in song.ids } }
+    droppedThere?.let { it in song.ids } == true ||
+        removals.any { waiting -> waiting.ids.any { it in song.ids } } ||
+        waitsForDeviceOf(song.ids)
 
 /** The controlled device still shows a song that is dropped for good. */
 internal fun AppUiState.afterDrop(songId: String): AppUiState =
@@ -37,7 +43,7 @@ internal fun List<FfiTrack>.withKept(kept: Set<String>): List<FfiTrack> =
  * command names its song, so that a queue that moved meanwhile loses no other one.
  */
 internal fun AppUiState.removalsThere(songIds: List<String>): List<FfiConnectCommand> {
-    val shown = controlledSnapshot ?: return emptyList()
+    val shown = controlledSnapshot?.takeIf { awayDevice == null } ?: return emptyList()
     return songIds.distinct()
         .flatMap { id -> findAllRemoteQueueIndicesForTrackId(shown, id).map { it to id } }
         .sortedByDescending { (index, _) -> index }
@@ -47,5 +53,15 @@ internal fun AppUiState.removalsThere(songIds: List<String>): List<FfiConnectCom
 /** A song was taken out of the queue of another device. [sent] says whether the commands left this phone. */
 internal class TakenThere(val device: FfiConnectDevice, val sent: Deferred<Boolean>)
 
-internal fun AppUiState.isOnline(device: FfiConnectDevice): Boolean =
-    connectState?.connected == true && connectState.devices.any { it.deviceId == device.deviceId }
+/** The song stands in the queue of a device that cannot be reached. */
+internal fun AppUiState.waitsForDeviceOf(ids: Set<String>): Boolean {
+    val shown = awayDevice?.snapshot ?: return false
+    return shown.songId in ids || shown.queueSongIds.any { it in ids } || shown.queueTracks.any { it.songId in ids }
+}
+
+internal fun FfiConnectState?.shows(deviceId: String?): Boolean =
+    this != null && connected && devices.any { it.deviceId == deviceId }
+
+/** What the screen shows of the device now, for the time it cannot be reached. */
+internal fun AppUiState.lastSeen(deviceId: String?): FfiConnectDevice? =
+    controlledDevice?.takeIf { it.deviceId == deviceId }?.copy(snapshot = controlledSnapshot)

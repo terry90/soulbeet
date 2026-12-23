@@ -1582,6 +1582,7 @@ internal fun MiniPlayer(
                 PlaybackDeviceLabel(
                     device = controlledDevice,
                     playing = pb.isPlaying,
+                    away = state.awayDevice != null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(interactionSource = devices, indication = null, role = Role.Button, onClick = onOpenConnect)

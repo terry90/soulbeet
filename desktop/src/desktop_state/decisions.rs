@@ -12,6 +12,9 @@ use super::{discard_error, fail_closed_guard_preview, spawn_studio_task, Desktop
 impl DesktopStudio {
     /// Every button, key and menu entry that decides about a song ends here.
     pub fn decide(&mut self, player: PlayerContext, track: PlayerTrack, decision: SongDecision) {
+        if self.says_device_is_away(player, &track) {
+            return;
+        }
         match decision {
             SongDecision::Drop if track.is_discovery => self.drop_pick(player, track),
             SongDecision::Drop | SongDecision::Remove => self.ask_to_remove(track),

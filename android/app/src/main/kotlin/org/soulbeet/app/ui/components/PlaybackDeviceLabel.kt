@@ -37,12 +37,19 @@ internal fun devicePlatformIcon(platform: FfiDevicePlatform): ImageVector =
     }
 
 @Composable
-internal fun PlaybackDeviceLabel(device: FfiConnectDevice, playing: Boolean, modifier: Modifier = Modifier) {
+internal fun PlaybackDeviceLabel(
+    device: FfiConnectDevice,
+    playing: Boolean,
+    away: Boolean,
+    modifier: Modifier = Modifier,
+) {
     val colors = LocalSoulbeetColors.current
-    val description = stringResource(
-        if (playing) R.string.android_player_listening_on else R.string.android_player_controlling,
-        device.name,
-    )
+    val waiting = stringResource(R.string.player_connect_reconnecting, device.name)
+    val description = when {
+        away -> waiting
+        playing -> stringResource(R.string.android_player_listening_on, device.name)
+        else -> stringResource(R.string.android_player_controlling, device.name)
+    }
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -51,12 +58,12 @@ internal fun PlaybackDeviceLabel(device: FfiConnectDevice, playing: Boolean, mod
         Icon(
             imageVector = devicePlatformIcon(device.platform),
             contentDescription = null,
-            tint = if (playing) colors.leafText else colors.textSecondary,
+            tint = if (playing && !away) colors.leafText else colors.textSecondary,
             modifier = Modifier.size(16.dp),
         )
         Box(Modifier.weight(1f, fill = false).clearAndSetSemantics { contentDescription = description }) {
             Text(
-                text = device.name,
+                text = if (away) waiting else device.name,
                 style = LocalSoulbeetTypography.current.bodySm.copy(fontSize = 12.sp, lineHeight = 14.sp),
                 color = colors.textPrimary,
                 maxLines = 1,

@@ -90,6 +90,9 @@ private const val KEPT_MS = 2_000L
 /** A quick answer shows no spinner. */
 private const val SAVING_SHOWS_MS = 300L
 
+/** A button that cannot be used now and keeps its place. */
+internal const val SWITCHED_OFF_ALPHA = 0.42f
+
 private val Gap = 8.dp
 private val PillHeight = 36.dp
 private val PillSide = 8.dp
@@ -407,7 +410,7 @@ private fun Place(
                 contentAlignment = Alignment.Center,
                 propagateMinConstraints = true,
                 modifier = target
-                    .alpha(if (faded) 0.42f else 1f)
+                    .alpha(if (faded) SWITCHED_OFF_ALPHA else 1f)
                     .clickable(interactionSource = touch, indication = null, role = Role.Button, onClick = onPress)
                     .semantics(mergeDescendants = true) {
                         contentDescription = word

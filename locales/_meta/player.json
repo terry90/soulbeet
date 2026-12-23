@@ -159,6 +159,21 @@
     "max_chars": 18,
     "context": "Compact button to transfer playback to another Connect device"
   },
+  "player.connect_reconnecting": {
+    "slot": "status",
+    "context": "In place of the name of the controlled device while the connection to it is gone for a moment",
+    "android": "app"
+  },
+  "player.connect_not_reached": {
+    "slot": "android_toast",
+    "context": "A press while another device is controlled, and that device cannot be reached",
+    "android": "app"
+  },
+  "player.connect_lost": {
+    "slot": "android_toast",
+    "context": "The controlled device stayed away, and control ends",
+    "android": "app"
+  },
   "player.keep": {
     "slot": "compact_pill",
     "max_chars": 18,

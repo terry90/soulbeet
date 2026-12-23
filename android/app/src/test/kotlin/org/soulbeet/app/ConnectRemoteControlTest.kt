@@ -495,28 +495,24 @@ class ConnectRemoteControlTest {
             ),
         )
 
-        // Clears back to local if the controlled device disconnects
+        // A break of either connection ends no control. The phone waits for the device.
         val withoutDesktop = connectedState.copy(devices = listOf(phone), activeDeviceId = null)
-        assertNull(
-            resolveRemoteControlTarget(
-                connectState = withoutDesktop,
-                selfDeviceId = "phone-1",
-                currentControlledId = "desk-1",
-                localPlayback = MediaPlaybackUiState(),
-                dismissedDeviceId = null,
-            ),
-        )
-
-        // Clears back to local when WebSocket disconnects
-        assertNull(
-            resolveRemoteControlTarget(
-                connectState = connectedState.copy(connected = false),
-                selfDeviceId = "phone-1",
-                currentControlledId = "desk-1",
-                localPlayback = MediaPlaybackUiState(),
-                dismissedDeviceId = null,
-            ),
-        )
+        val breaks = listOf(null, connectedState.copy(connected = false), withoutDesktop, connectedState.copy(devices = emptyList()))
+        for (state in breaks) {
+            for (automatic in listOf(true, false)) {
+                assertEquals(
+                    "desk-1",
+                    resolveRemoteControlTarget(
+                        connectState = state,
+                        selfDeviceId = "phone-1",
+                        currentControlledId = "desk-1",
+                        localPlayback = MediaPlaybackUiState(),
+                        dismissedDeviceId = null,
+                        automaticRemote = automatic,
+                    ),
+                )
+            }
+        }
     }
 
     @Test

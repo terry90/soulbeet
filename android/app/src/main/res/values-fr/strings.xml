@@ -1072,6 +1072,9 @@
         <item quantity="one">%1$d titre retiré</item>
         <item quantity="other">%1$d titres retirés</item>
     </plurals>
+    <string name="player_connect_lost">%1$s s’est déconnecté. Retour à cet appareil.</string>
+    <string name="player_connect_not_reached">Impossible de joindre %1$s. Rien n’a changé.</string>
+    <string name="player_connect_reconnecting">Reconnexion à %1$s…</string>
     <string name="player_days_left_short">%1$d j rest.</string>
     <string name="player_disc_badge">DÉC</string>
     <string name="player_discovery_badge">Découverte</string>

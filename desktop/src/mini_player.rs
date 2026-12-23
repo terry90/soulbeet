@@ -277,7 +277,7 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                             button {
                                 r#type: "button",
                                 aria_label: "{t.player_next_track()}",
-                                disabled: current.is_none(),
+                                disabled: current.is_none() || snap.away,
                                 class: "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                                 onclick: move |_| {
                                     let _ = tx_next.send(MiniPlayerAction::Next);
@@ -290,7 +290,7 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                             DiscoveryDecision {
                                 song: DecisionSong::from(&track),
                                 size: DecisionSize::Mini,
-                                off: snap.leaving,
+                                off: snap.off,
                                 on_decide: move |decision| {
                                     let _ = tx_decide.send(MiniPlayerAction::Decide(Box::new(track.clone()), decision));
                                 },

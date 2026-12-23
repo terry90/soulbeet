@@ -5694,6 +5694,9 @@
   .aria-disabled\:cursor-wait[aria-disabled="true"] {
     cursor: wait;
   }
+  .aria-disabled\:opacity-40[aria-disabled="true"] {
+    opacity: 40%;
+  }
   .aria-disabled\:opacity-45[aria-disabled="true"] {
     opacity: 45%;
   }

@@ -1072,6 +1072,9 @@
         <item quantity="one">%1$d Titel entfernt</item>
         <item quantity="other">%1$d Titel entfernt</item>
     </plurals>
+    <string name="player_connect_lost">%1$s ist getrennt. Du steuerst wieder dieses Gerät.</string>
+    <string name="player_connect_not_reached">%1$s ist nicht erreichbar. Nichts geändert.</string>
+    <string name="player_connect_reconnecting">%1$s wird wieder verbunden…</string>
     <string name="player_days_left_short">Noch %1$d T.</string>
     <string name="player_disc_badge">ENTD</string>
     <string name="player_discovery_badge">Entdeckung</string>

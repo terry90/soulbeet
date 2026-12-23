@@ -1058,6 +1058,15 @@ pub(super) fn dispatch_remote_player_command(
         .clone()
         .unwrap_or_else(|| "remote device".to_string());
     let win_offset = *remote_queue_window_offset.peek();
+    if let PlayerCommand::RemoveTrackFromQueue(ref id) = cmd {
+        if player_state.peek().copies_of(id).is_empty() {
+            return;
+        }
+    }
+    if cmd.goes_to_device() && !studio.reaches_device(&target_id) {
+        studio.show_toast(ui::current_translator().player_connect_not_reached(&target_name));
+        return;
+    }
     match cmd {
         PlayerCommand::TogglePlayPause => {
             let next_playing = !player_state.peek().status.is_playing();
@@ -1876,6 +1885,7 @@ pub(super) fn use_connect_ws(
             use futures::StreamExt;
             let device_id = studio.local_device_id.peek().clone();
             let mut retry_count = 0u32;
+            let mut device_break = ui::DeviceBreak::default();
 
             loop {
                 // Always register with the latest persisted/renamed device name on connect/reconnect.
@@ -1942,6 +1952,21 @@ pub(super) fn use_connect_ws(
                                         }
                                     }
                                     _ = position_sync.select_next_some() => {
+                                        if !player_state.peek().remote_away {
+                                            device_break.reset();
+                                        } else if device_break.missing(ui::monotonic_ms()) {
+                                            let device = player_state.peek().remote_device_name.clone().unwrap_or_default();
+                                            exit_remote_control_state(
+                                                &studio,
+                                                &mut controlled_device_id,
+                                                &mut remote_queue_window_offset,
+                                                &mut local_backup,
+                                                &mut player_state,
+                                                &mut position_secs,
+                                                &mut duration_secs,
+                                            );
+                                            studio.show_toast(ui::current_translator().player_connect_lost(&device));
+                                        }
                                         if controlled_device_id.peek().is_none()
                                             && player_ctx.is_playing()
                                         {
@@ -2019,17 +2044,10 @@ pub(super) fn use_connect_ws(
                                                                     &mut duration_secs,
                                                                     &mut remote_queue_window_offset,
                                                                 );
+                                                                device_break.reset();
                                                             } else {
-                                                                exit_remote_control_state(
-                                                                    &studio,
-                                                                    &mut controlled_device_id,
-                                                                    &mut remote_queue_window_offset,
-                                                                    &mut local_backup,
-                                                                    &mut player_state,
-                                                                    &mut position_secs,
-                                                                    &mut duration_secs,
-                                                                );
-                                                                studio.show_toast("Remote device disconnected");
+                                                                device_break.missing(ui::monotonic_ms());
+                                                                wait_for_controlled_device(controlled_device_id, player_state);
                                                             }
                                                         }
 
@@ -2169,17 +2187,8 @@ pub(super) fn use_connect_ws(
                         if !studio.connect_devices.peek().is_empty() {
                             studio.connect_devices.set(Vec::new());
                         }
-                        if controlled_device_id.peek().is_some() {
-                            exit_remote_control_state(
-                                &studio,
-                                &mut controlled_device_id,
-                                &mut remote_queue_window_offset,
-                                &mut local_backup,
-                                &mut player_state,
-                                &mut position_secs,
-                                &mut duration_secs,
-                            );
-                        }
+                        device_break.reset();
+                        wait_for_controlled_device(controlled_device_id, player_state);
                         if player_ctx.state_signal().peek().active_device_name.is_some() {
                             player_ctx.state_signal().write().active_device_name = None;
                         }
@@ -2190,17 +2199,8 @@ pub(super) fn use_connect_ws(
                         if !studio.connect_devices.peek().is_empty() {
                             studio.connect_devices.set(Vec::new());
                         }
-                        if controlled_device_id.peek().is_some() {
-                            exit_remote_control_state(
-                                &studio,
-                                &mut controlled_device_id,
-                                &mut remote_queue_window_offset,
-                                &mut local_backup,
-                                &mut player_state,
-                                &mut position_secs,
-                                &mut duration_secs,
-                            );
-                        }
+                        device_break.reset();
+                        wait_for_controlled_device(controlled_device_id, player_state);
                         if player_ctx.state_signal().peek().active_device_name.is_some() {
                             player_ctx.state_signal().write().active_device_name = None;
                         }
@@ -2392,6 +2392,18 @@ fn exit_remote_control_state(
         st.remote_device_id = None;
         st.remote_device_name = None;
         st.remote_device_platform = None;
+        st.remote_away = false;
+    }
+}
+
+/// Control stays with the chosen device while it is away. Nothing can be decided until it is back.
+#[cfg(feature = "web")]
+fn wait_for_controlled_device(
+    controlled_device_id: Signal<Option<String>>,
+    mut player_state: Signal<PlayerState>,
+) {
+    if controlled_device_id.peek().is_some() && !player_state.peek().remote_away {
+        player_state.write().remote_away = true;
     }
 }
 

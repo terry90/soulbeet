@@ -61,6 +61,9 @@ impl WebStudioContext {
         track: PlayerTrack,
         decision: SongDecision,
     ) {
+        if self.says_device_is_away(player, &track) {
+            return;
+        }
         match decision {
             SongDecision::Drop if track.is_discovery => self.drop_pick(auth, player, track),
             SongDecision::Drop | SongDecision::Remove => self.ask_to_remove(auth, track),
@@ -72,6 +75,15 @@ impl WebStudioContext {
             SongDecision::Favorite(on) => self.star_track(auth, player, track, on),
             SongDecision::Radio => self.start_radio(auth, player, track),
         }
+    }
+
+    /// The song plays on a device that cannot be reached. Then nothing is decided about it.
+    fn says_device_is_away(mut self, player: PlayerContext, track: &PlayerTrack) -> bool {
+        let Some(device) = player.waits_for_device_of(track) else {
+            return false;
+        };
+        self.show_toast(current_translator().player_connect_not_reached(&device));
+        true
     }
 
     /// Keeps a Discovery song, `favorite` also as a favorite. The song counts as kept only after
@@ -232,6 +244,9 @@ impl WebStudioContext {
         track: PlayerTrack,
         rating: u8,
     ) {
+        if self.says_device_is_away(player, &track) {
+            return;
+        }
         let mut studio = *self;
         let song_id = track.id.clone();
         let disc_id = track.discovery_track_id.clone();
@@ -466,6 +481,10 @@ impl WebStudioContext {
             undo: self.undo,
             waiting: self.pending_drops,
         };
+        if let Some(device) = removals.plays_on(&item).filter(|d| !self.reaches_device(&d.id)) {
+            self.show_toast(current_translator().player_connect_not_reached(&device.name));
+            return;
+        }
         let offered = removals.offer(
             &item,
             removal,

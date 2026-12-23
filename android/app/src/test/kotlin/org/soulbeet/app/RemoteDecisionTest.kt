@@ -341,4 +341,132 @@ class RemoteDecisionTest {
         assertEquals(emptyList<Any>(), sent)
         assertEquals("Restored “Elsewhere”", notice?.message)
     }
+
+    private val offline = FfiConnectState(false, emptyList(), null, emptyMap())
+
+    @Test
+    fun theTvStaysControlledThroughABreakAndNothingIsDecidedMeanwhile() = controlling {
+        val here = mutableListOf<String>()
+        vm.toggleStarHere = { here.add(it) }
+        vm.updateUiStateForTest {
+            it.copy(playback = MediaPlaybackUiState(currentTrackId = "mine", isPendingDiscovery = true))
+        }
+        controlTv(snapshot(listOf("a", "b")))
+        val pc = device("pc", "Studio", null)
+        for (gone in listOf(offline, online(), online(pc.copy(isActive = true)), null)) {
+            vm.onConnectStateUpdated(gone)
+            val before = vm.uiState.value
+            assertTrue(before.isRemoteControlling)
+            assertEquals("Living room", before.awayDevice?.name)
+            assertEquals("a", song.trackId)
+            assertTrue(before.isDecisionOff(song))
+            for (decision in SongDecision.entries - SongDecision.RADIO) {
+                vm.dismissNotice()
+                press(decision)
+                runCurrent()
+                assertEquals("$decision", "Couldn’t reach Living room. Nothing was changed.", notice?.message)
+                passes(NEXT_SONG_LOCK_MS)
+            }
+            vm.rateTrack("a", 4)
+            vm.skipNext()
+            vm.seekTo(90_000)
+            vm.setRemoteVolume(0.1f)
+            vm.toggleRemoteMute()
+            vm.setEndlessEnabled(true)
+            vm.removeQueueItemAt(1)
+            vm.enqueueTracksNext(listOf(sampleTrack("later", "Later", "Artist")))
+            runCurrent()
+            val after = vm.uiState.value
+            assertEquals("nothing moved", before.effectivePlayback, after.effectivePlayback)
+            assertEquals(before.effectiveRemoteVolume, after.effectiveRemoteVolume)
+            assertEquals(before.effectiveRemoteMuted, after.effectiveRemoteMuted)
+            assertEquals(emptyList<Any>(), after.removals)
+            assertTrue(notice?.isError == true)
+        }
+        assertEquals(emptyList<Any>(), sent)
+        assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
+        assertEquals("the paused song of the phone is left alone", emptyList<String>(), here)
+
+        tvShows(snapshot(listOf("a", "b")))
+        assertEquals(null, vm.uiState.value.awayDevice)
+        press(SongDecision.DROP)
+        runCurrent()
+        assertEquals(listOf("tv" to FfiConnectCommand.RemoveFromQueue(0u, "a")), sent)
+    }
+
+    @Test
+    fun aSongThatDoesNotPlayThereCanStillBeDecided() = controlling {
+        controlTv(snapshot(listOf("a")))
+        vm.onConnectStateUpdated(offline)
+        vm.decisions.decide(DecisionSong("elsewhere", "Elsewhere", isDiscovery = true), SongDecision.KEEP)
+        runCurrent()
+        assertEquals(listOf<FfiOutboxMutation>(FfiOutboxMutation.Keep("elsewhere", null, null)), core.enqueuedMutations)
+    }
+
+    @Test
+    fun controlEndsWhenTheTvStaysAwayWhileThePhoneIsConnected() = controlling {
+        controlTv(snapshot(listOf("a")))
+        vm.onConnectStateUpdated(offline)
+        passes(10 * DEVICE_RETURNS_WITHIN_MS)
+        assertTrue("the phone itself was away", vm.uiState.value.isRemoteControlling)
+
+        vm.onConnectStateUpdated(online())
+        passes(DEVICE_RETURNS_WITHIN_MS - 1)
+        tvShows(snapshot(listOf("a")))
+        vm.onConnectStateUpdated(online())
+        passes(DEVICE_RETURNS_WITHIN_MS - 1)
+        assertTrue("it came back in between", vm.uiState.value.isRemoteControlling)
+        passes(1)
+        assertFalse(vm.uiState.value.isRemoteControlling)
+        assertEquals("Living room disconnected. You’re back on this device.", notice?.message)
+    }
+
+    @Test
+    fun theListenerCanLeaveATvThatIsAway() = controlling {
+        for (leave in listOf<() -> Unit>({ vm.switchToLocalControl() }, { vm.selectRemoteDeviceToControl("pc") })) {
+            controlTv(snapshot(listOf("a")))
+            vm.onConnectStateUpdated(online(device("pc", "Studio", snapshot(listOf("c")))))
+            passes(DEVICE_RETURNS_WITHIN_MS / 2)
+            leave()
+            val left = vm.uiState.value
+            assertEquals(null, left.awayDevice)
+            assertTrue(left.controlledDeviceId != "tv")
+            passes(DEVICE_RETURNS_WITHIN_MS)
+            assertEquals("no late end of the next device", left.controlledDeviceId, vm.uiState.value.controlledDeviceId)
+        }
+    }
+
+    @Test
+    fun aDropThatCannotReachTheTvDropsNothingAndSaysSo() = controlling {
+        core.onSendCommand = { error("closed") }
+        controlTv(snapshot(listOf("a", "b", "a")))
+        press(SongDecision.DROP)
+        runCurrent()
+        assertEquals("Couldn’t reach Living room. Nothing was changed.", notice?.message)
+        assertEquals(emptyList<Any>(), vm.uiState.value.removals)
+        assertEquals(null, vm.uiState.value.undoNotice)
+        assertFalse("it can be decided again", vm.uiState.value.isDecisionOff(song))
+        passes(20_000)
+        assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
+
+        core.onSendCommand = {}
+        press(SongDecision.DROP)
+        passes(5_000)
+        waitFor { core.enqueuedMutations.isNotEmpty() }
+        assertEquals(listOf<FfiOutboxMutation>(FfiOutboxMutation.Drop("a", null, false)), core.enqueuedMutations)
+    }
+
+    @Test
+    fun aDropWaitsForACommandThatIsStillOnItsWay() = controlling {
+        core.onSendCommand = { delay(30_000); error("closed") }
+        controlTv(snapshot(listOf("a", "b")))
+        press(SongDecision.DROP)
+        passes(20_000)
+        assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
+        passes(10_000)
+        assertEquals(emptyList<Any>(), vm.uiState.value.removals)
+        assertEquals("Couldn’t reach Living room. Nothing was changed.", notice?.message)
+        passes(20_000)
+        assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
+    }
 }

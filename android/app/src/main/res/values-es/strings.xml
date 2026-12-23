@@ -1072,6 +1072,9 @@
         <item quantity="one">Se quitó %1$d canción</item>
         <item quantity="other">Se quitaron %1$d canciones</item>
     </plurals>
+    <string name="player_connect_lost">%1$s se desconectó. Vuelves a este dispositivo.</string>
+    <string name="player_connect_not_reached">%1$s no responde. No se cambió nada.</string>
+    <string name="player_connect_reconnecting">Reconectando con %1$s…</string>
     <string name="player_days_left_short">%1$d d rest.</string>
     <string name="player_disc_badge">DESC</string>
     <string name="player_discovery_badge">Descubrimiento</string>

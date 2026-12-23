@@ -124,9 +124,15 @@ pub fn use_pending_drops() -> Signal<PendingDropQueue> {
 
 /// The song was dropped or deleted and its device plays on until it has heard of it. Reading it
 /// subscribes the component.
-pub(super) fn is_leaving(track: &PlayerTrack) -> bool {
+fn is_leaving(track: &PlayerTrack) -> bool {
     try_consume_context::<Signal<PendingDropQueue>>()
         .is_some_and(|waiting| waiting.read().waits(&PendingDropItem::from(track)))
+}
+
+/// Nothing can be decided about the song of the player: it is leaving, or its device cannot be
+/// reached.
+pub(super) fn is_off(player: PlayerContext, track: &PlayerTrack) -> bool {
+    player.state_signal().read().remote_away || is_leaving(track)
 }
 
 /// The device another client controls, as far as one of its songs is concerned.

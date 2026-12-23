@@ -952,10 +952,11 @@ fun StarStrip(
     onRate: (Int) -> Unit,
     modifier: Modifier = Modifier,
     buttonSize: Dp = 48.dp,
+    enabled: Boolean = true,
 ) {
     val colors = LocalSoulbeetColors.current
     Row(
-        modifier = modifier,
+        modifier = modifier.alpha(if (enabled) 1f else SWITCHED_OFF_ALPHA),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -963,6 +964,7 @@ fun StarStrip(
             val filled = star <= rating
             IconButton(
                 onClick = { onRate(if (star == rating) 0 else star) },
+                enabled = enabled,
                 modifier = Modifier.size(buttonSize),
             ) {
                 Icon(
