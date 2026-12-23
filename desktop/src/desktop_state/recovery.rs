@@ -306,7 +306,7 @@ mod tests {
         CachePolicy, ClientConfig, ConnectCommandDto, DevicePlatform, NavidromeCredentials,
     };
     use client_core::SoulbeetCore;
-    use shared::client::{ClientBootstrap, ServerCapabilities};
+    use shared::client::{ClientBootstrap, ConnectDevice, ServerCapabilities};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::{mpsc, watch};
     use ui::PlayerTrack;
@@ -493,6 +493,18 @@ mod tests {
 
     impl Rig {
         async fn new(music_server: &str) -> Self {
+            Self::start(None, Some(credentials(music_server))).await
+        }
+
+        /// Signed in to Soulbeet, which has to say where the music is.
+        async fn with_account(soulbeet: String) -> Self {
+            Self::start(Some(soulbeet), None).await
+        }
+
+        async fn start(
+            soulbeet_base_url: Option<String>,
+            navidrome: Option<NavidromeCredentials>,
+        ) -> Self {
             let slot = Slot::default();
             let mut dom = VirtualDom::new(Stage);
             dom.provide_root_context(slot.clone());
@@ -503,9 +515,9 @@ mod tests {
                 db_path: dir.path().join("test.db"),
                 cache_dir: dir.path().join("cache"),
                 cover_art_dir: dir.path().join("covers"),
-                soulbeet_base_url: None,
+                soulbeet_base_url,
                 soulbeet_auth: None,
-                navidrome: Some(credentials(music_server)),
+                navidrome,
                 device_id: "test".into(),
                 device_name: "Test".into(),
                 platform: DevicePlatform::Desktop,
@@ -534,6 +546,25 @@ mod tests {
 
         fn press(&mut self, command: PlayerCommand) {
             self.act(|studio, player| studio.handle_player_command(player, command));
+        }
+
+        /// Starts to control the kitchen, which plays, is paused or has nothing.
+        fn control(&mut self, plays: Option<bool>) {
+            let snapshot = plays.map(|is_playing| {
+                serde_json::json!({
+                    "song_id": "z", "title": "Kitchen", "artist": "Somebody",
+                    "is_playing": is_playing, "position_ms": 1000, "duration_ms": 200000,
+                    "queue_song_ids": ["z"], "queue_index": 0, "volume": 1.0, "updated_at_unix": 0,
+                })
+            });
+            let kitchen: ConnectDevice = serde_json::from_value(serde_json::json!({
+                "device_id": "kitchen", "name": "Kitchen", "platform": "android",
+                "is_active": true, "last_seen_unix": 0, "snapshot": snapshot,
+            }))
+            .unwrap();
+            self.act(|studio, player| {
+                studio.enter_remote_control_mode(player, "kitchen".into(), &[kitchen]);
+            });
         }
 
         fn fail(&mut self, failure: PlaybackFailure) {
@@ -667,7 +698,7 @@ mod tests {
     #[derive(Default)]
     struct Music {
         up: AtomicBool,
-        /// Songs wait for their answer.
+        /// Songs and the question where the music is wait for their answer.
         held: AtomicBool,
         asked: AtomicBool,
     }
@@ -685,11 +716,22 @@ mod tests {
                         head.push(socket.read_u8().await?);
                     }
                     let head = String::from_utf8_lossy(&head).to_lowercase();
-                    if head.contains("stream") {
+                    let where_is_it = head.contains("/api/client/bootstrap");
+                    if head.contains("stream") || where_is_it {
                         music.asked.store(true, Ordering::SeqCst);
                         while music.held.load(Ordering::SeqCst) {
                             tokio::time::sleep(Duration::from_millis(10)).await;
                         }
+                    }
+                    if where_is_it {
+                        let here = answer(Some(&format!("http://{address}")));
+                        let here = serde_json::to_string(&here).unwrap();
+                        let length = here.len();
+                        let answer = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                             Content-Length: {length}\r\nConnection: close\r\n\r\n{here}"
+                        );
+                        return socket.write_all(answer.as_bytes()).await;
                     }
                     if !music.up.load(Ordering::SeqCst) || !head.contains("stream") {
                         let refused = "HTTP/1.1 503 Service Unavailable\r\n\
@@ -729,7 +771,11 @@ mod tests {
         async fn new(up: bool) -> Self {
             let music = Arc::new(Music::default());
             music.up.store(up, Ordering::SeqCst);
-            let mut rig = Rig::new(&music_server(music.clone()).await).await;
+            let rig = Rig::new(&music_server(music.clone()).await).await;
+            Self::start(rig, music)
+        }
+
+        fn start(mut rig: Rig, music: Arc<Music>) -> Self {
             let mut mpv = MpvEngine::new_headless(ReplayGainMode::Track).unwrap();
             let commands = mpv.command_sender();
             rig.act(|studio, _| studio.mpv_cmd_tx.set(Some(commands)));
@@ -1030,6 +1076,77 @@ mod tests {
         assert_eq!(rig.next_load().await, PLAYS);
     }
 
+    /// The song of last time, paused at 50 seconds.
+    fn last_time() -> PlayerCommand {
+        PlayerCommand::LoadQueue {
+            tracks: ["a", "b"].map(song).to_vec(),
+            start_index: 0,
+            start_position_ms: 50_000,
+            autoplay: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_paused_song_waits_here_whatever_the_controlled_device_does() {
+        for kitchen_plays in [Some(true), Some(false), None] {
+            let music = Arc::new(Music::default());
+            music.held.store(true, Ordering::SeqCst);
+            let mut rig = Rig::with_account(music_server(music.clone()).await).await;
+            rig.press(last_time());
+            rig.press(PlayerCommand::Seek(70.0));
+            rig.until(async {
+                while !music.asked.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await;
+            rig.control(kitchen_plays);
+            music.held.store(false, Ordering::SeqCst);
+            let load = rig.next_load().await;
+            assert_eq!(
+                load,
+                (Some(70.0), true),
+                "the kitchen plays: {kitchen_plays:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_paused_song_plays_at_a_press_after_another_device_was_controlled() {
+        for kitchen_plays in [Some(true), Some(false), None] {
+            let music = Arc::new(Music::default());
+            music.up.store(true, Ordering::SeqCst);
+            music.held.store(true, Ordering::SeqCst);
+            let rig = Rig::with_account(music_server(music.clone()).await).await;
+            let mut sound = Sound::start(rig, music);
+            sound.rig.press(last_time());
+            sound.until_asked().await;
+            sound.rig.control(kitchen_plays);
+            sound.music.held.store(false, Ordering::SeqCst);
+            sound.until_asked().await;
+            sound.run(SOON, |_| false).await;
+            assert!(!sound.audible, "the kitchen plays: {kitchen_plays:?}");
+            sound
+                .rig
+                .act(|studio, player| studio.set_controlled_device(player, None));
+            assert_eq!(sound.run(SOON, |_| false).await, [PlaybackStatus::Paused]);
+            assert!(!sound.audible, "it waits for Play");
+            sound.rig.press(PlayerCommand::TogglePlayPause);
+            let end = std::time::Instant::now() + A_WHILE;
+            while !sound.audible {
+                assert!(std::time::Instant::now() < end, "Play is not heard");
+                sound.run(Duration::from_millis(20), |_| false).await;
+            }
+            assert_eq!(sound.rig.state().status, PlaybackStatus::Playing);
+            let place = sound
+                .rig
+                .dom
+                .in_scope(ScopeId::APP, || *sound.rig.player.position_signal().peek());
+            // mpv rounds to a sample.
+            assert!(place > 49.9, "it starts at {place}");
+        }
+    }
+
     #[tokio::test]
     async fn play_and_pause_from_another_device_say_what_they_want() {
         let mut rig = Rig::new(NOWHERE).await;
@@ -1060,12 +1177,12 @@ mod tests {
         }
     }
 
-    fn answer(with_music_server: bool) -> ClientBootstrap {
+    fn answer(music_server: Option<&str>) -> ClientBootstrap {
         serde_json::from_value(serde_json::json!({
             "user_id": "1",
             "username": "listener",
             "is_admin": false,
-            "navidrome": with_music_server.then(|| credentials(NOWHERE)),
+            "navidrome": music_server.map(credentials),
             "capabilities": ServerCapabilities::default(),
             "promote_threshold": 4,
             "auto_delete_enabled": false,
@@ -1087,7 +1204,7 @@ mod tests {
         rig.act(|studio, player| {
             studio.core.set(Some(core));
             studio.reason_is_gone(player, PlaybackFailure::OfflineOnly);
-            studio.bootstrap.set(Some(answer(false)));
+            studio.bootstrap.set(Some(answer(None)));
             studio.server_may_be_connected(player);
         });
         assert_eq!(
@@ -1096,7 +1213,7 @@ mod tests {
             "an answer without a music server changes nothing"
         );
         rig.act(|studio, player| {
-            studio.bootstrap.set(Some(answer(true)));
+            studio.bootstrap.set(Some(answer(Some(NOWHERE))));
             studio.server_may_be_connected(player);
         });
         assert_eq!(rig.state().status, PlaybackStatus::Paused);

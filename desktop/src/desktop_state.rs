@@ -3581,15 +3581,22 @@ impl DesktopStudio {
                     if load_gen_arc.load(Ordering::SeqCst) != my_gen {
                         return;
                     }
-                    // A pause or resume can land before the source resolves.
-                    let start_paused = state.peek().status == PlaybackStatus::Paused;
+                    // A pause or resume can land before the source resolves. While another device
+                    // is controlled the bar shows that one, and the song here waits.
+                    let controlled = studio.controlled_device_id.peek().is_some();
+                    let start_paused =
+                        controlled || state.peek().status == PlaybackStatus::Paused;
+                    let position_secs = match studio.saved_local_player.peek().as_ref() {
+                        Some(here) if controlled => here.position_secs,
+                        _ => *player.position_signal().peek(),
+                    };
                     // Refresh start position if the user sought while the playback source
                     // was resolving, while ignoring stale TimePos updates from a prior track.
                     let start_position_secs = resolve_mpv_start_position(
                         start_position_secs,
                         initial_seek_gen,
                         seek_gen_arc.load(Ordering::SeqCst),
-                        *player.position_signal().peek(),
+                        position_secs,
                     );
                     let mpv_src = playback_source_to_mpv(&core, source);
                     if let Some(tx) = mpv_tx {
