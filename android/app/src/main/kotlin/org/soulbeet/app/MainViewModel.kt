@@ -1244,6 +1244,7 @@ class MainViewModel @JvmOverloads constructor(
     application: Application,
     internal var apiClient: SoulbeetApiClient = SoulbeetApiClient(),
     preferencesStore: AppPreferencesStore? = null,
+    connect: SoulbeetConnectController? = null,
 ) : AndroidViewModel(application) {
 
     /** Ties what is kept for the open pages to them: both end with the app. */
@@ -1261,7 +1262,7 @@ class MainViewModel @JvmOverloads constructor(
     private val mediaBridge: MediaControllerBridge =
         soulbeetApp?.mediaBridge ?: MediaControllerBridge(appContext)
     internal val connectController: SoulbeetConnectController =
-        soulbeetApp?.connectController ?: SoulbeetConnectController(
+        connect ?: soulbeetApp?.connectController ?: SoulbeetConnectController(
             appContext = appContext,
             appScope = appScope,
             mediaBridge = mediaBridge,

@@ -111,8 +111,11 @@ class SignOutTest {
         ConnectRemoteControlTest.StubCoreClient(listOf("a", "b").associateWith { song.copy(id = it) }, lookUp)
 
     /** The app of Anna, who is signed in and connected to her other devices. */
-    private suspend fun TestScope.start(core: CoreClient = core()): MainViewModel {
-        val vm = models.own(MainViewModel(app, api, prefs))
+    private suspend fun TestScope.start(
+        core: CoreClient = core(),
+        connect: SoulbeetConnectController = app.connectController,
+    ): MainViewModel {
+        val vm = models.own(MainViewModel(app, api, prefs, connect))
         vm.ioDispatcher = dispatcher
         vm.phoneQueueChecked = true
         models.started(vm)
@@ -186,30 +189,40 @@ class SignOutTest {
     @Test
     fun aQueueThatIsStillLookedUpNeverPlaysAfterThePress() = runTest(dispatcher) {
         val found = CompletableDeferred<Unit>()
-        val remote = CompletableDeferred<Job>()
-        val local = CompletableDeferred<Job>()
+        val lookups = mutableMapOf<List<String>, Job>()
         val stub = core { ids ->
-            // Connect runs on the application IO scope, the listener on the test dispatcher.
-            when (ids) {
-                listOf("a") -> remote.complete(currentCoroutineContext().job)
-                listOf("b") -> local.complete(currentCoroutineContext().job)
-            }
+            lookups[ids] = currentCoroutineContext().job
             found.await()
         }
-        val vm = start(stub)
+        // The command worker outlives the screen, but both lookups run on the same test clock.
+        val bridge = ConnectRemoteControlTest.FakeConnectPlaybackBridge()
+        val connect = SoulbeetConnectController(
+            appContext = null,
+            appScope = backgroundScope,
+            playbackBridge = bridge,
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            coreAwaitProvider = { stub },
+            coreGetProvider = { stub },
+        )
+        val vm = start(stub, connect)
+        vm.coreClientProvider = { stub }
         val told = hold(LOGOUT)
         checkNotNull(stub.capturedEventListener).onConnectEvent(sends("a"))
-        val remoteLookup = remote.await()
+        runCurrent()
+        assertTrue("the incoming queue is being looked up: $lookups", lookups[listOf("a")]?.isActive == true)
         vm.playSongFromStats("b")
-        val localLookup = local.await()
-        assertTrue(remoteLookup.isActive && localLookup.isActive)
+        runCurrent()
+        assertTrue("the listener's song is being looked up: $lookups", lookups[listOf("b")]?.isActive == true)
+        assertTrue("both lookups are still in flight: $lookups", lookups.values.all { it.isActive })
         vm.disconnectSession()
         waitFor("the request") { LOGOUT in asked }
         found.complete(Unit)
-        remoteLookup.join()
-        localLookup.join()
+        runCurrent()
+        assertTrue("sign-out ended both lookups: $lookups", lookups.values.all { it.isCompleted })
         told.countDown()
         ends(vm)
+        assertTrue("the incoming queue never reached the player", bridge.playQueueCalls.isEmpty())
         assertEquals(0, starts)
     }
 

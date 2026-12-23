@@ -91,20 +91,29 @@ class PlaybackRecoveryTest {
     private fun saved(id: String, file: File) =
         FfiDownloadOutcome(id, file.path, "wav", null, file.length().toULong(), true, null, 0L, 0L)
 
-    /** Media3 and offline lookups run on real threads. Only explicit [millis] bound player time. */
+    /** Keep the player clock in step with Media3's real threads unless testing a specific delay. */
     private fun waitFor(millis: Long? = null, done: () -> Boolean): Boolean {
         val main = shadowOf(Looper.getMainLooper())
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-        val tick = if (millis == null) 20L else 100L
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+        val tick = if (millis == null) 5L else 100L
         var passed = 0L
         fun waiting() = if (millis == null) System.nanoTime() < deadline else passed < millis
         while (waiting()) {
             main.idleFor(Duration.ofMillis(tick))
             if (done()) return true
-            Thread.sleep(4L)
+            Thread.sleep(5L)
             passed += tick
         }
         return done()
+    }
+
+    private fun Player.awaitPlaying() {
+        val playing = waitFor { isPlaying }
+        assertTrue(
+            "song=${currentMediaItem?.mediaId}, state=$playbackState, ready=$playWhenReady, " +
+                "suppression=$playbackSuppressionReason, notice=$notice, error=$playerError",
+            playing,
+        )
     }
 
     /** The words follow the notice a moment later. */
@@ -170,7 +179,7 @@ class PlaybackRecoveryTest {
             val file = wav()
             core.playbackSourceHandler = { _, _ -> FfiPlaybackSource.LocalFile(file.path, "wav", null) }
             player.play()
-            assertTrue(waitFor { player.isPlaying })
+            player.awaitPlaying()
             assertTrue(waitFor { notice == null })
             assertTrue(waitFor { player.mediaMetadata.artist != "Retrying…" })
             val current = checkNotNull(player.currentMediaItem).mediaId
@@ -234,7 +243,7 @@ class PlaybackRecoveryTest {
         playing("a", "b") { player ->
             assertTrue(waitFor { notice == PlaybackNotice.Failed(PlaybackFailure.MISSING) })
             player.seekToNext()
-            assertTrue(waitFor { player.isPlaying })
+            player.awaitPlaying()
             assertEquals("b", player.currentMediaItem?.mediaId)
             assertTrue(waitFor { notice == null })
         }
@@ -254,11 +263,7 @@ class PlaybackRecoveryTest {
         playing("a", "b") { player ->
             // Only now, as the reset before it makes a new flow.
             scope.launch { repository.skippedToSaved.collect { said += it.title } }
-            val playing = waitFor { player.isPlaying }
-            assertTrue(
-                "song=${player.currentMediaItem?.mediaId}, state=${player.playbackState}, skipped=$said, notice=$notice",
-                playing,
-            )
+            player.awaitPlaying()
             assertEquals("b", player.currentMediaItem?.mediaId)
             assertEquals(listOf(FakeCoreClient.sampleTrack("a").title), said)
             assertNull(notice)
@@ -307,7 +312,7 @@ class PlaybackRecoveryTest {
                 callback.onCapabilitiesChanged(network, checkNotNull(manager.getNetworkCapabilities(network)))
             }
             assertTrue("at once", waitFor(300L) { !repository.sourceLost })
-            assertTrue(waitFor { player.isPlaying })
+            player.awaitPlaying()
         }
         assertTrue(shadowOf(manager).networkCallbacks.isEmpty())
     }

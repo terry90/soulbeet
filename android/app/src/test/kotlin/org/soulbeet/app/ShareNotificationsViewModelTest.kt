@@ -20,6 +20,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.IncomingRoute
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ShareNotificationStateStore
@@ -135,7 +136,7 @@ class ShareNotificationsViewModelTest {
 
         override suspend fun markNotificationsRead(ids: List<String>, all: Boolean): ULong {
             markedReadIds.addAll(ids)
-            return ids.size.toULong()
+            return 0uL // No unread messages remain.
         }
     }
 
@@ -381,14 +382,28 @@ class ShareNotificationsViewModelTest {
     @Test
     fun aMessageIsReadOnceItsSongsAreThere() = runTest(testDispatcher) {
         val core = ShareBatchFakeCoreClient()
-        val (vm, _) = newViewModel(core, "read_once.preferences_pb")
-        vm.updateUiStateForTest { it.copy(isBooting = false, config = configuredCfg()) }
+        // The inbox checks the stored session again when the songs arrive.
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val data = PreferenceDataStoreFactory.create(scope = backgroundScope) {
+            File(tempFolder.root, "read_once.preferences_pb")
+        }
+        val prefs = AppPreferencesStore(app, { it }, { it }, data)
+        val vm = models.own(MainViewModel(app, preferencesStore = prefs))
+        vm.coreClientProvider = { core }
+        vm.ioDispatcher = testDispatcher
+        vm.uiState.first { !it.isBooting }
+        vm.updateUiStateForTest { it.copy(isCompletingInitialSync = true) }
+        val cfg = configuredCfg()
+        prefs.saveSession(cfg.serverUrl, cfg.authKind, cfg.authToken, cfg.username)
+        vm.uiState.first { it.config.isConfigured }
+        vm.updateUiStateForTest { it.copy(isCompletingInitialSync = false) }
         val message = sharedSong("n-1", "Cold Frame")
         vm.shareInbox.arrived(message, showCard = true)
 
         vm.openNotification(message)
         advanceUntilIdle()
         assertTrue(vm.uiState.value.sharedBatch.isOpen)
+        assertNotNull(vm.uiState.value.sharedBatch.error)
         assertNull(vm.shareInbox.state.value.card)
         assertEquals("The songs did not load", emptyList<String>(), core.markedReadIds)
         assertEquals(1, vm.shareInbox.state.value.inbox.unread)
@@ -400,6 +415,7 @@ class ShareNotificationsViewModelTest {
         )
         vm.openNotification(message)
         advanceUntilIdle()
+        assertEquals("b-n-1", vm.uiState.value.sharedBatch.detail?.batchId)
         assertEquals(listOf("n-1"), core.markedReadIds)
         assertEquals(0, vm.shareInbox.state.value.inbox.unread)
     }
