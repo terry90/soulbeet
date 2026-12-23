@@ -1623,7 +1623,7 @@ impl PlayerState {
     /// Removes every non-current occurrence of `track_id` from the queue without
     /// interrupting or advancing the currently active track.
     /// Returns `true` if at least one queue entry was removed.
-    pub fn remove_upcoming_track_from_queue(
+    fn remove_upcoming_track_from_queue(
         &mut self,
         track_id: &str,
         position_secs: &mut f64,
@@ -2590,18 +2590,6 @@ impl PlayerContext {
             copies,
             PlayerCommand::RemoveTrackFromQueue(track_id.to_string()),
         )
-    }
-
-    /// Removes every non-current occurrence of `track_id` from the playback queue
-    /// without interrupting the currently playing track.
-    pub fn remove_upcoming_track_from_queue(&self, track_id: &str) {
-        let trimmed = track_id.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        self.dispatch(PlayerCommand::RemoveUpcomingTrackFromQueue(
-            trimmed.to_string(),
-        ));
     }
 
     pub fn set_offline_only(&self, enabled: bool) {

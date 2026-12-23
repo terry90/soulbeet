@@ -4,7 +4,8 @@ use client_core::models::OutboxMutation;
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use ui::{
-    song_ids, DecisionSong, PendingDropItem, PlayerContext, PlayerTrack, Removal, SongDecision,
+    song_ids, DecisionSong, PendingDropItem, PlayerContext, PlayerState, PlayerTrack, Removal,
+    SongDecision,
 };
 
 use super::{discard_error, fail_closed_guard_preview, spawn_studio_task, DesktopStudio};
@@ -94,14 +95,12 @@ impl DesktopStudio {
     /// The song is a library song now, everywhere it is shown.
     fn show_kept(&mut self, player: PlayerContext, track: &PlayerTrack, favorite: bool) {
         let pick = track.discovery_track_id.as_deref();
-        {
-            let mut state = player.state_signal();
-            let mut state = state.write();
+        self.change_players(player, |state| {
             for id in song_ids(pick, &track.id) {
                 state.apply_curation_update(&id, favorite.then_some(true), None, true);
             }
             state.finalize_promoted_discovery(&track.id, pick);
-        }
+        });
         self.change_inspected(track, |shown| {
             shown.is_discovery = false;
             shown.discovery_track_id = None;
@@ -114,19 +113,35 @@ impl DesktopStudio {
     /// The server refused to keep the song, so it waits for its decision again.
     fn give_back(&mut self, player: PlayerContext, track: &PlayerTrack) {
         let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
-        {
-            let mut state = player.state_signal();
-            let mut state = state.write();
+        self.change_players(player, |state| {
             state.apply_curation_update(&track.id, Some(track.starred), None, false);
             state.restore_discovery_state(
                 &track.id,
                 track.discovery_track_id.as_deref(),
                 track.days_remaining,
             );
-        }
+        });
         self.change_inspected(track, |shown| *shown = track.clone());
         self.push_mini_snapshot(player);
         self.decisions.end_refused(&ids);
+    }
+
+    /// A decision counts in the player, and in the one that waits while a device is controlled.
+    pub(super) fn change_players(&mut self, player: PlayerContext, change: impl Fn(&mut PlayerState)) {
+        change(&mut player.state_signal().write());
+        if let Some(saved) = self.saved_local_player.write().as_mut() {
+            change(&mut saved.state);
+        }
+    }
+
+    /// A dropped song leaves the player that waits, also when it is the current one there.
+    pub(super) fn take_out_of_saved_player(&mut self, song_id: &str) {
+        if let Some(saved) = self.saved_local_player.write().as_mut() {
+            if let Some(command) = saved.state.without_dropped(song_id) {
+                let (position, duration) = (&mut saved.position_secs, &mut saved.duration_secs);
+                saved.state.apply_local_command(&command, position, duration);
+            }
+        }
     }
 
     fn change_inspected(&mut self, track: &PlayerTrack, change: impl FnOnce(&mut PlayerTrack)) {
@@ -169,10 +184,9 @@ impl DesktopStudio {
     }
 
     fn show_star(&mut self, player: PlayerContext, track: &PlayerTrack, starred: bool) {
-        player
-            .state_signal()
-            .write()
-            .apply_curation_update(&track.id, Some(starred), None, false);
+        self.change_players(player, |state| {
+            state.apply_curation_update(&track.id, Some(starred), None, false);
+        });
         self.change_inspected(track, |shown| shown.starred = starred);
         self.push_mini_snapshot(player);
     }

@@ -82,18 +82,34 @@ impl PendingDropItem {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PendingDropQueue(Vec<(PendingDropItem, Removal)>);
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PendingDropQueue(Vec<Waiting>);
+
+#[derive(Debug, Clone, PartialEq)]
+struct Waiting {
+    item: PendingDropItem,
+    removal: Removal,
+    /// Where it stood in the queue here, if it was dropped on another device and then left this one.
+    place: Option<QueueCut>,
+}
 
 impl PendingDropQueue {
     pub fn hide(&mut self, item: PendingDropItem, removal: Removal) {
         if !self.waits(&item) {
-            self.0.push((item, removal));
+            self.0.push(Waiting { item, removal, place: None });
         }
     }
 
-    pub fn show(&mut self, item: &PendingDropItem) {
-        self.0.retain(|(other, _)| other != item);
+    /// Gives back the place that [`Self::keep_place`] has remembered.
+    pub fn show(&mut self, item: &PendingDropItem) -> Option<QueueCut> {
+        let at = self.0.iter().position(|other| other.item == *item)?;
+        self.0.remove(at).place
+    }
+
+    pub fn keep_place(&mut self, id: &str, place: QueueCut) {
+        if let Some(waiting) = self.0.iter_mut().find(|other| other.item.ids().any(|own| own == id)) {
+            waiting.place = Some(place);
+        }
     }
 
     /// The song, by either ID, can still be brought back or is on its way.
@@ -106,13 +122,13 @@ impl PendingDropQueue {
         let item = PendingDropItem::from(track);
         self.0
             .iter()
-            .filter(|(_, removal)| *removal != Removal::Hide)
-            .any(|(other, _)| other.ids().any(|id| item.ids().any(|own| own == id)))
+            .filter(|other| other.removal != Removal::Hide)
+            .any(|other| other.item.ids().any(|id| item.ids().any(|own| own == id)))
     }
 
     /// The hidden song with this library or Discovery ID.
     pub fn find(&self, id: &str) -> Option<&PendingDropItem> {
-        self.0.iter().map(|(item, _)| item).find(|item| item.ids().any(|own| own == id))
+        self.0.iter().map(|other| &other.item).find(|item| item.ids().any(|own| own == id))
     }
 
     pub fn is_hidden(&self, id: &str) -> bool {
@@ -120,7 +136,7 @@ impl PendingDropQueue {
     }
 
     pub fn hidden_ids(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().flat_map(|(item, _)| item.ids())
+        self.0.iter().flat_map(|other| other.item.ids())
     }
 }
 
@@ -197,11 +213,11 @@ impl SongRemovals {
         let (back, left) = (item.clone(), cut.clone());
         let offer = UndoOffer::new(item.undo_key(), removal.notice(t, &item.title))
             .on_undo(move || {
-                self.waiting.write().show(&back);
+                let place = self.waiting.write().show(&back);
                 // While another device is controlled, the queue here is kept out of sight.
                 let elsewhere = self.player.state_signal().peek().remote_device_id.is_some();
                 let in_queue =
-                    cut.is_some_and(|cut| self.player.restore_to_queue(cut).is_some() || elsewhere);
+                    cut.or(place).is_some_and(|cut| self.player.restore_to_queue(cut).is_some() || elsewhere);
                 undone(in_queue, there);
             })
             .on_commit(move || commit(left))

@@ -5839,12 +5839,9 @@ impl DesktopStudio {
         let disc_id = track.discovery_track_id.clone();
 
         // Pure 1-5 rating everywhere (never promotes or drops discovery tracks!)
-        player.state_signal().write().apply_curation_update(
-            &song_id,
-            None,
-            Some(clamped),
-            false,
-        );
+        self.change_players(player, |state| {
+            state.apply_curation_update(&song_id, None, Some(clamped), false);
+        });
         {
             let mut inspected = self.inspected_track.write();
             if let Some(t) = inspected.as_mut() {
@@ -5858,12 +5855,9 @@ impl DesktopStudio {
         self.push_mini_snapshot(player);
 
         let Some(core) = self.core.peek().clone() else {
-            player.state_signal().write().apply_curation_update(
-                &song_id,
-                None,
-                Some(prev_rating),
-                false,
-            );
+            self.change_players(player, |state| {
+                state.apply_curation_update(&song_id, None, Some(prev_rating), false);
+            });
             {
                 let mut inspected = self.inspected_track.write();
                 if let Some(t) = inspected.as_mut() {
@@ -5893,12 +5887,9 @@ impl DesktopStudio {
                 return;
             }
             if let Err(err) = res {
-                player.state_signal().write().apply_curation_update(
-                    &song_id,
-                    None,
-                    Some(prev_rating),
-                    false,
-                );
+                studio.change_players(player, |state| {
+                    state.apply_curation_update(&song_id, None, Some(prev_rating), false);
+                });
                 {
                     let mut inspected = studio.inspected_track.write();
                     if let Some(t) = inspected.as_mut() {
@@ -5990,11 +5981,13 @@ impl DesktopStudio {
         match sent {
             Ok(()) => {
                 if removal == Removal::Hide {
-                    player
-                        .state_signal()
-                        .write()
-                        .apply_curation_update(&item.song_id, Some(false), Some(1), false);
+                    self.change_players(player, |state| {
+                        state.apply_curation_update(&item.song_id, Some(false), Some(1), false);
+                    });
                     self.push_mini_snapshot(player);
+                } else {
+                    // Without a connection the server cannot tell this app that the song is gone.
+                    self.take_out_of_saved_player(&item.song_id);
                 }
                 self.finish_curation(&core).await;
                 // The lists have read the library again by now, so no row comes back for a moment.
@@ -7476,6 +7469,14 @@ impl DesktopStudio {
 
         if restore_local {
             if let Some(mut saved) = saved {
+                let decisions = self.decisions;
+                saved.state.catch_up(
+                    &mut saved.position_secs,
+                    &mut saved.duration_secs,
+                    &mut self.pending_drops.write(),
+                    |track| decisions.settle(track),
+                    |_| false,
+                );
                 let (cur_offline, cur_active_name) = {
                     let st_sig = player.state_signal();
                     let st = st_sig.peek();
@@ -8503,51 +8504,20 @@ fn apply_desktop_remote_curation_patch(
     let rating = patch.rating.map(|r| r.min(5));
 
     if patch.starred.is_some() || rating.is_some() || cleared_discovery {
-        player.state_signal().write().apply_curation_update(
-            song_id,
-            patch.starred,
-            rating,
-            cleared_discovery,
-        );
-        if let Some(ref mut saved) = *studio.saved_local_player.write() {
-            saved.state.apply_curation_update(
-                song_id,
-                patch.starred,
-                rating,
-                cleared_discovery,
-            );
-        }
+        studio.change_players(player, |state| {
+            state.apply_curation_update(song_id, patch.starred, rating, cleared_discovery);
+        });
     }
 
     if patch.dropped == Some(true) {
-        let matches_id = |t: &PlayerTrack| {
-            (!t.id.is_empty() && t.id == song_id)
-                || t.discovery_track_id
-                    .as_deref()
-                    .is_some_and(|did| !did.is_empty() && did == song_id)
-        };
         if studio.controlled_device_id.peek().is_none() {
-            let has_non_current = {
-                let state_sig = player.state_signal();
-                let st = state_sig.peek();
-                st.queue
-                    .iter()
-                    .enumerate()
-                    .any(|(i, t)| Some(i) != st.queue_index && matches_id(t))
-            };
-            if has_non_current {
-                studio.apply_local_player_command(
-                    player,
-                    PlayerCommand::RemoveUpcomingTrackFromQueue(song_id.to_string()),
-                );
+            let leaves = player.state_signal().peek().without_dropped(song_id);
+            if let Some(command) = leaves {
+                studio.apply_local_player_command(player, command);
             }
-        } else if let Some(ref mut saved) = *studio.saved_local_player.write() {
+        } else {
             // The mirrored rows wait for the device itself: their places count in its queue.
-            saved.state.remove_upcoming_track_from_queue(
-                song_id,
-                &mut saved.position_secs,
-                &mut saved.duration_secs,
-            );
+            studio.take_out_of_saved_player(song_id);
         }
 
         let core_del = Arc::clone(core);

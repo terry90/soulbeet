@@ -811,7 +811,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
         auth,
         studio,
         playback,
-        connect,
         player_ctx,
         auto_download_signal,
     );

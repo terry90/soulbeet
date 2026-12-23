@@ -575,19 +575,16 @@ impl WebStudioContext {
     }
 
     /// Applies an authoritative cross-device `CurationPatch` immediately in-memory without
-    /// interrupting, seeking, or resetting active playback. When `patch.dropped == Some(true)`,
-    /// removes all non-current/upcoming occurrences of `patch.song_id` from the queue so
-    /// playback never advances into a remotely dropped track. Returns `true` if any upcoming
-    /// queue entries were removed.
+    /// interrupting, seeking, or resetting active playback.
     #[cfg_attr(not(feature = "web"), allow(dead_code))]
     pub fn apply_remote_curation_patch(
         &mut self,
         mut player_state: Signal<PlayerState>,
         patch: &CurationPatch,
-    ) -> bool {
+    ) {
         let song_id = patch.song_id.trim();
         if song_id.is_empty() {
-            return false;
+            return;
         }
         let is_discovery = if patch.kept == Some(true) || patch.dropped == Some(true) {
             Some(false)
@@ -601,9 +598,7 @@ impl WebStudioContext {
             is_discovery,
         );
 
-        let mut removed_upcoming = false;
         // Patch active playback metadata badges in-place (audio-safe: never touch active audio).
-        // When remotely dropped, also purge all non-current/upcoming occurrences from the queue.
         {
             let needs_player_patch = {
                 let st = player_state.peek();
@@ -640,16 +635,6 @@ impl WebStudioContext {
                 for item in st.queue.iter_mut() {
                     patch_track(item);
                 }
-                // Mirrored rows wait for the device itself: their places count in its queue.
-                if patch.dropped == Some(true) && st.remote_device_id.is_none() {
-                    let mut dummy_pos = 0.0;
-                    let mut dummy_dur = 0.0;
-                    removed_upcoming = st.remove_upcoming_track_from_queue(
-                        song_id,
-                        &mut dummy_pos,
-                        &mut dummy_dur,
-                    );
-                }
             }
         }
 
@@ -682,7 +667,6 @@ impl WebStudioContext {
         {
             self.deleted_song_ids.write().push(song_id.to_string());
         }
-        removed_upcoming
     }
 
     pub fn has_active_acquisitions(&self) -> bool {

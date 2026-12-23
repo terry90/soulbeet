@@ -2356,6 +2356,18 @@ fn exit_remote_control_state(
         backup.state.remote_device_id = None;
         backup.state.remote_device_name = None;
         backup.state.remote_device_platform = None;
+        let mut pending_drops = studio.pending_drops;
+        let dropped = studio.deleted_song_ids.peek();
+        backup.state.catch_up(
+            &mut backup.position_secs,
+            &mut backup.duration_secs,
+            &mut pending_drops.write(),
+            |track| {
+                studio.normalize_pending_discovery_track(track);
+                studio.apply_curation_overrides(track);
+            },
+            |track| dropped.contains(&track.id),
+        );
         player_state.set(backup.state);
         position_secs.set(backup.position_secs);
         duration_secs.set(backup.duration_secs);
