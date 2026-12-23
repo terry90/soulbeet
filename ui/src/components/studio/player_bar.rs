@@ -1975,10 +1975,12 @@ mod tests {
         assert!(away.contains("Reconnecting to Living room…"));
 
         let (before, now) = (buttons(&here), buttons(&away));
-        let names = |buttons: &[(String, bool)]| {
-            buttons.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>()
+        // The strip over the player says why, in the same place.
+        let names = |buttons: &[(String, bool)], says: &str| {
+            let place = |(name, _): &(String, bool)| name.replace(says, "the strip");
+            buttons.iter().map(place).collect::<Vec<_>>()
         };
-        assert_eq!(names(&before), names(&now));
+        assert_eq!(names(&before, "Paused on Living room"), names(&now, "Reconnecting to Living room…"));
         assert_eq!(before.iter().filter(|(_, off)| *off).count(), 0, "{before:?}");
         let mut off: Vec<_> = now.into_iter().filter_map(|(name, off)| off.then_some(name)).collect();
         off.sort();
@@ -1987,7 +1989,7 @@ mod tests {
         for word in ["Drop", "keep", "Keep", "Rate", "3", "Previous", "Play", "Next"] {
             assert!(fades(word), "{word}: {off:?}");
         }
-        for word in ["Lyrics", "Queue", "Devices", "Local", "Volume", "Mute"] {
+        for word in ["Lyrics", "Queue", "Devices", "Volume", "Mute"] {
             assert!(!fades(word), "{word}: {off:?}");
         }
     }

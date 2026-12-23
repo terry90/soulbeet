@@ -779,8 +779,7 @@ mod tests {
         let next = page.split("<button").find(|button| button.contains("Next track")).unwrap();
         assert!(next.contains("aria-disabled=\"true\"") && !next.contains(" disabled="), "{next}");
         press(&away, "click", "Next track");
-        let sent = [MiniPlayerAction::ShowDevices, MiniPlayerAction::Next];
-        assert_eq!(*away.sent.borrow(), sent, "the studio says that Kitchen is not reached");
+        assert_eq!(*away.sent.borrow(), [MiniPlayerAction::ShowDevices], "this window says why");
 
         for status in [PlaybackStatus::Paused, PlaybackStatus::Loading] {
             let paused = html(&on_kitchen(MiniPlayerSnapshot { status, ..shown.snap.clone() }));

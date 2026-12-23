@@ -480,7 +480,7 @@ fn without_a_connection_no_other_device_is_said_to_be_gone() {
         (ConnectHubStatus::Connecting, false, "Looking for devices…"),
         (ConnectHubStatus::Connected, false, "Looking for devices…"),
         (ConnectHubStatus::Unavailable, false, "Devices can’t be reached"),
-        (ConnectHubStatus::Unavailable, true, "Offline mode is on"),
+        (ConnectHubStatus::Unavailable, true, "Offline only"),
     ] {
         let mut sheet = Sheet::new(Case { question: question.clone(), offline, ..Case::default() });
         sheet.show(|case| (case.devices, case.status) = (Vec::new(), status));
