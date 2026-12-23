@@ -118,20 +118,21 @@ fn GuardDialog(
                             IconShieldAlert { size: 18 }
                         }
                     }
-                    div { class: "grid min-w-0 items-center",
-                        div { class: "col-start-1 row-start-1 min-w-0",
-                            h2 { class: "{TITLE} text-beet-text-primary", "{title}" }
-                            p { class: "mt-[2px] text-[13px] leading-[20px] text-beet-text-secondary truncate",
-                                "{subject}"
+                    div { class: "min-w-0",
+                        // A shorter title stands right above the subject, which never moves.
+                        div { class: "grid items-end",
+                            h2 { class: "col-start-1 row-start-1 min-w-0 {TITLE} text-beet-text-primary", "{title}" }
+                            for (index, other) in titles.into_iter().enumerate() {
+                                p {
+                                    key: "{index}",
+                                    class: "invisible col-start-1 row-start-1 min-w-0 {TITLE}",
+                                    aria_hidden: "true",
+                                    "{other}"
+                                }
                             }
                         }
-                        for (index, other) in titles.into_iter().enumerate() {
-                            p {
-                                key: "{index}",
-                                class: "invisible col-start-1 row-start-1 min-w-0 pb-[22px] {TITLE}",
-                                aria_hidden: "true",
-                                "{other}"
-                            }
+                        p { class: "mt-[2px] text-[13px] leading-[20px] text-beet-text-secondary truncate",
+                            "{subject}"
                         }
                     }
                 }

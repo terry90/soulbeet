@@ -1015,6 +1015,71 @@ for (const locale of ['en', 'de', 'fr', 'es', 'ru']) {
   });
 }
 
+for (const [locale, width] of [['de', 390], ['ru', 390], ['de', 320], ['ru', 1280]] as const) {
+  test.describe(`${width} px in ${locale}, from the check to the end`, () => {
+    test.use({ locale, viewport: { width, height: 844 } });
+
+    test('the line with the album keeps its place', async ({ context, page }) => {
+      await openLibrary(context, page);
+      await page.goto('/album/night');
+      await expect(page.locator('html')).toHaveAttribute('lang', locale);
+      const [album] = removals;
+      const waiting: (() => void)[] = [];
+      let found: unknown = null;
+      const held = () => new Promise<void>((resolve) => { waiting.push(resolve); });
+      const go = async () => {
+        await expect.poll(() => waiting.length).toBe(1);
+        waiting.pop()!();
+      };
+      await page.route(album.check, async (route) => {
+        await held();
+        return route.fulfill({ json: found });
+      });
+      await page.route(`**${album.drop}`, async (route) => {
+        await held();
+        return route.fulfill({ status: 500, json: {} });
+      });
+      const dialog = page.getByRole('dialog');
+      const line = dialog.getByText('Night Garden · Hollow Pines');
+      const title = dialog.getByRole('heading');
+      const actions = dialog.locator('[id$="-body"] + div').getByRole('button');
+      const ask = async () => {
+        await page.getByRole('main').locator('button[aria-haspopup="menu"]').first().click();
+        await page.getByRole('menuitem').last().click();
+        await expect(line).toBeVisible();
+        await dialog.evaluate((all) => Promise.all(all.getAnimations({ subtree: true })
+          .filter((move) => move.timeline === document.timeline && move.effect?.getTiming().iterations === 1)
+          .map((move) => move.finished)));
+      };
+      const places: Record<string, unknown> = {};
+      let checking = '';
+      for (const [button, answer] of [...album.answers].reverse()) {
+        found = answer;
+        await ask();
+        checking = (await title.textContent())!;
+        places[`check of ${button}`] = await line.boundingBox();
+        await go();
+        await expect(title).not.toHaveText(checking);
+        places[`${button}`] = await line.boundingBox();
+        if (button === 'Delete Album') continue;
+        await page.keyboard.press('Escape');
+        await expect(dialog).toHaveCount(0);
+      }
+      await actions.last().click();
+      await expect(actions.last()).toHaveAttribute('aria-busy', 'true');
+      places['deleting'] = await line.boundingBox();
+      await go();
+      await expect(title).toHaveText(checking);
+      places['looking'] = await line.boundingBox();
+      await go();
+      await expect(title).not.toHaveText(checking);
+      places['asked again'] = await line.boundingBox();
+      const [first] = Object.values(places);
+      expect(places).toEqual(Object.fromEntries(Object.keys(places).map((state) => [state, first])));
+    });
+  });
+}
+
 test('an album without songs says why nothing can be done with it', async ({ context, page }) => {
   await openLibrary(context, page);
   await page.route('**/rest/getAlbum*', (route) => (/getAlbum(\.view)?\?/.test(route.request().url())
