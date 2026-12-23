@@ -402,6 +402,7 @@ fn SaveButton(
 #[derive(Clone, PartialEq, Props)]
 pub(super) struct MoodResultProps {
     pub stage: MoodStage,
+    pub library_songs: Option<u32>,
     /// What the filters on this page can be, and with it what can be advised.
     pub tier: AudioAnalysisTier,
     pub starting: Option<StartedWith>,
@@ -434,19 +435,19 @@ fn words_width(words: &Words, lines: u8) -> f32 {
     (title * 1.02 + beside).max(text_width(&words.line, 13.0) * 1.02)
 }
 
-/// Numbers with as many digits as `count`, for both endings of the word after them.
-fn counts_like(count: u32) -> [u32; 2] {
-    let few = match count.to_string().len() {
-        0..=3 => 142,
-        digits => 4_642_384 % 10_u32.pow(digits.min(7) as u32),
-    };
+/// Numbers with as many digits as the library has songs, for both endings of the word after them. A
+/// library counts as one of thousands until its size is known.
+fn counts_like(library_songs: Option<u32>) -> [u32; 2] {
+    let digits = library_songs.unwrap_or(2_384).to_string().len().clamp(3, 7);
+    // Wide digits. Beside a one there would be too little room for the others.
+    let few = 4_644_844 % 10_u32.pow(digits as u32);
     [few, few + 3]
 }
 
 /// From which width of the bar its main button has room for its words beside everything the bar can
-/// say with that button. It depends on the language and the digits of the count alone, so the
-/// button keeps its shape while a count is on its way.
-fn pill_threshold(action: MainAction, count: u32, t: Translator) -> f32 {
+/// say with that button. It depends on the language and the size of the library alone, so the button
+/// keeps its shape whatever matches. No count is longer than the library.
+fn pill_threshold(action: MainAction, library_songs: Option<u32>, t: Translator) -> f32 {
     let pill = |words: &str| 56.0 + text_width(words, 15.0);
     let tier = AudioAnalysisTier::FullAudio;
     let room = |stages: &[MoodStage], lines: u8| {
@@ -455,7 +456,7 @@ fn pill_threshold(action: MainAction, count: u32, t: Translator) -> f32 {
             .map(|stage| words_width(&bar_words(*stage, tier, t), lines))
             .fold(0.0, f32::max)
     };
-    let [few, many] = counts_like(count);
+    let [few, many] = counts_like(library_songs);
     let (words, button) = match action {
         MainAction::Play { .. } => (
             SAVE_ROOM
@@ -502,7 +503,7 @@ pub(super) fn MoodBar(props: MoodResultProps) -> Element {
     let words = bar_words(props.stage, props.tier, t);
     let (action, held) = use_standing(MainAction::of(props.stage, props.starting));
     let plays = matches!(action, MainAction::Play { .. });
-    let from = pill_threshold(action, props.stage.count(), t);
+    let from = pill_threshold(action, props.library_songs, t);
     // Play mix comes where Reset filters and Retry stood, and Save where the wider ones began.
     let place = use_press_place();
     rsx! {
@@ -834,13 +835,17 @@ mod tests {
     #[test]
     fn play_mix_keeps_its_words_from_the_usual_phone_width() {
         let ready = MainAction::Play { ready: true, starting: false };
-        let from = |locale| pill_threshold(ready, 142, Translator(locale));
+        let from = |locale, songs| pill_threshold(ready, songs, Translator(locale));
         for locale in [Locale::En, Locale::Fr] {
-            assert!(from(locale) < 360.0, "{locale:?}: {}", from(locale));
+            assert!(from(locale, Some(42_384)) < 390.0, "{locale:?}: {}", from(locale, Some(42_384)));
         }
-        assert!(from(Locale::De) < 390.0, "{}", from(Locale::De));
+        // German has room for them beside the counts of a small library only.
+        assert!(from(Locale::De, Some(384)) < 390.0 && from(Locale::De, Some(2_384)) > 390.0);
         for locale in [Locale::Es, Locale::Ru] {
-            assert!(from(locale) > 390.0, "{locale:?}: {}", from(locale));
+            assert!(from(locale, Some(384)) > 390.0, "{locale:?}: {}", from(locale, Some(384)));
+        }
+        for locale in LANGUAGES {
+            assert_eq!(from(locale, None), from(locale, Some(2_384)));
         }
     }
 
@@ -850,15 +855,16 @@ mod tests {
         for locale in LANGUAGES {
             let t = Translator(locale);
             let button = 56.0 + text_width(t.vibe_mood_play_mix(), 15.0);
-            for count in [7, 42, 142, 145, 2_384, 2_385, 12_384, 12_385, 123_845] {
-                let room = pill_threshold(ready, count, t) - BAR_AROUND - SAVE_ROOM - button;
-                let title = songs_match(count, t);
-                assert!(text_width(&title, 17.0) <= room, "{locale:?}: {title}");
+            for library in [9, 99, 999, 9_999, 99_999, 999_999] {
+                let room = pill_threshold(ready, Some(library), t) - BAR_AROUND - SAVE_ROOM - button;
+                // The widest numbers are a four and noughts.
+                let widest = [1, 4, 7, 40, 44, 400, 404, 4_000, 4_004, 40_000, 40_004, 400_000, 400_004];
+                for count in widest.into_iter().filter(|count| *count <= library) {
+                    let title = songs_match(count, t);
+                    assert!(text_width(&title, 17.0) <= room, "{locale:?}, {library}: {title}");
+                }
             }
         }
-        // A phone of the usual width: the words of the button make room for a long number.
-        let from = |count| pill_threshold(ready, count, Translator(Locale::De));
-        assert!(from(142) < 390.0 && from(2_384) > 390.0);
     }
 
     #[test]
@@ -935,7 +941,7 @@ mod tests {
                     MainAction::GoOnline => 56.0 + text_width(t.player_go_online(), 15.0),
                     _ => 56.0 + text_width(t.vibe_mood_retry(), 15.0),
                 };
-                let room = pill_threshold(action, 142, t) - BAR_AROUND - button;
+                let room = pill_threshold(action, Some(2_384), t) - BAR_AROUND - button;
                 let words = bar_words(stage, FULL, t);
                 assert!(two_line_width(&words.title, 17.0) <= room, "{locale:?}: {}", words.title);
                 assert!(text_width(&words.line, 13.0) <= room, "{locale:?}: {}", words.line);

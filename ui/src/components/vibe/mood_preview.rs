@@ -181,6 +181,12 @@ impl MoodPreview {
         }
     }
 
+    /// How many songs the library has, whatever the filters say. Nothing for an empty one, which can
+    /// have songs by now.
+    pub fn library_songs(&self) -> Option<u32> {
+        self.last.as_ref().map(|(_, response)| response.eligible_total).filter(|songs| *songs > 0)
+    }
+
     /// Songs of the last answer, for showing only. Playing them needs [`MoodStage::playable`].
     pub fn samples(&self) -> &[ContextualMixTrack] {
         self.last.as_ref().map_or(&[], |(_, response)| response.tracks.as_slice())
@@ -252,6 +258,10 @@ impl MoodMixer {
                 .or(*self.capabilities_failed.read())
                 .map_or(MoodStage::Checking, MoodStage::FirstFailed)
         }
+    }
+
+    pub fn library_songs(&self) -> Option<u32> {
+        self.preview.read().library_songs()
     }
 
     pub fn samples(&self) -> Vec<ContextualMixTrack> {
@@ -574,6 +584,28 @@ mod tests {
         let empty = VibePreviewResponse { eligible_total: 0, ..answer(0, 0) };
         preview.settle(request, any.clone(), Ok(empty));
         assert_eq!(preview.stage(&any, None), MoodStage::EmptyLibrary);
+    }
+
+    #[test]
+    fn the_size_of_the_library_stays_known_whatever_happens_to_a_count() {
+        let any = VibeFilter::default();
+        let mut preview = MoodPreview::default();
+        assert_eq!(preview.library_songs(), None);
+        let request = preview.ask();
+        assert_eq!(preview.library_songs(), None);
+        preview.settle(request, any.clone(), Ok(answer(0, 0)));
+        assert_eq!(preview.library_songs(), Some(2_384));
+        let request = preview.ask();
+        assert_eq!(preview.library_songs(), Some(2_384));
+        preview.settle(request, any.clone(), Err(NoAnswer::Failed));
+        assert_eq!(preview.library_songs(), Some(2_384));
+        preview.interrupt();
+        assert_eq!(preview.library_songs(), Some(2_384));
+        let request = preview.ask();
+        preview.settle(request, any, Ok(VibePreviewResponse { eligible_total: 0, ..answer(0, 0) }));
+        assert_eq!(preview.library_songs(), None);
+        preview.forget();
+        assert_eq!(preview.library_songs(), None);
     }
 
     fn capabilities() -> VibeCapabilities {

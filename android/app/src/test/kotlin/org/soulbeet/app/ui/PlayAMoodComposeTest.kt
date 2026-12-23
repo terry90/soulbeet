@@ -184,7 +184,8 @@ class PlayAMoodComposeTest {
                                 UndoDropSnackbar(it, {}, Modifier.dropNoticePlace(overMoodBar = true))
                             }
                             MoodBar(
-                                stage = mood.moodStage(state.config.moodTrouble()), tier = mood.capabilities?.tier,
+                                stage = mood.moodStage(state.config.moodTrouble()),
+                                librarySongs = mood.moodPreview.librarySongs, tier = mood.capabilities?.tier,
                                 starting = mood.startingMood, editing = mood.tuningMix != null,
                                 onPlay = { actions += "play" }, onRetry = { actions += "retry" },
                                 onReset = { actions += "reset" }, onGoOnline = { actions += "go online" },
@@ -446,10 +447,10 @@ class PlayAMoodComposeTest {
         compose.runOnIdle { assertEquals(listOf("reset", "save"), actions) }
     }
 
-    private fun counted(count: Int): String {
+    private fun counted(count: Int, library: Int): String {
         compose.runOnIdle {
             vibe.value = found.copy(
-                moodPreview = MoodPreview(filter, reply.copy(matchingCount = count, eligibleTotal = 200_000)),
+                moodPreview = MoodPreview(filter, reply.copy(matchingCount = count, eligibleTotal = library)),
             )
         }
         return NumberFormat.getIntegerInstance(Locale.getDefault()).format(count)
@@ -457,11 +458,41 @@ class PlayAMoodComposeTest {
 
     private fun everyCountStaysOnItsLine() {
         show()
-        for (count in listOf(7, 42, 142, 145, 2_384, 2_385, 12_384, 12_385, 123_845)) {
-            val title = compose.onNodeWithText("${counted(count)} ", substring = true, useUnmergedTree = true)
-            val (top, bottom) = title.getUnclippedBoundsInRoot().run { top to bottom }
-            assertTrue("$count takes ${bottom - top}", bottom - top < 30.dp)
+        for (library in listOf(9, 99, 999, 9_999, 99_999, 999_999)) {
+            // The widest numbers are a four and noughts.
+            val widest = listOf(1, 4, 7, 40, 44, 400, 404, 4_000, 4_004, 40_000, 40_004, 400_000, 400_004)
+            for (count in widest.filter { it <= library }) {
+                val title = compose.onNodeWithText("${counted(count, library)} ", substring = true, useUnmergedTree = true)
+                val (top, bottom) = title.getUnclippedBoundsInRoot().run { top to bottom }
+                assertTrue("$count of $library takes ${bottom - top}", bottom - top < 30.dp)
+            }
         }
+    }
+
+    @Test
+    @Config(qualifiers = "de-w400dp-h844dp-xhdpi")
+    fun theButtonsStayWhereTheyAreWhateverMatches() {
+        show()
+        fun places() = bounds("MoodSave") to bounds("MoodMain")
+        fun preview(change: MoodPreview.() -> MoodPreview) =
+            compose.runOnIdle { vibe.value = vibe.value.run { copy(moodPreview = moodPreview.change()) } }
+        fun wide() = places().second.run { right - left }
+        counted(142, library = 384)
+        assertTrue("words beside the counts of a small library", wide() > 100.dp)
+        counted(142, library = 2_384)
+        val settled = places()
+        assertEquals("a circle beside those of a large one", 48.dp, wide())
+        for (count in listOf(7, 142, 2_384)) {
+            counted(count, library = 2_384)
+            assertEquals("$count", settled, places())
+            preview { asking() }
+            assertEquals("$count, updating", settled, places())
+            preview { unanswered(filter, NoAnswer.FAILED) }
+            preview { asking() }
+            assertEquals("$count, asked again after a failure", settled, places())
+        }
+        compose.runOnIdle { vibe.value = found.copy(moodPreview = MoodPreview(), startingMood = StartingMood(filter)) }
+        assertEquals("before the size is known", settled, places())
     }
 
     @Test
@@ -472,7 +503,7 @@ class PlayAMoodComposeTest {
     @Config(qualifiers = "de-w390dp-h844dp-xhdpi")
     fun everyCountStaysOnItsLineInGerman() {
         everyCountStaysOnItsLine()
-        counted(2_384)
+        counted(2_384, library = 2_384)
         capture("android-de-many")
     }
 
