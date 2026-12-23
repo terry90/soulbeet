@@ -10,6 +10,7 @@ mod login;
 mod mix_detail;
 mod not_found;
 mod notifications_drawer;
+mod playlist_imports;
 mod search;
 mod settings;
 mod share_capture;

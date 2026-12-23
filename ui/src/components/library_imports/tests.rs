@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 use dioxus::core::ElementId;
 use shared::download::{MatchCandidate, MatchChoices, MatchKind};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
-use shared::import_card::{ImportSong, OpenSongs, Sent};
+use shared::import_card::{ImportRefusal, ImportSong, OpenSongs, Sent};
 use shared::import_list::Solved;
 use shared::library_import::{
     LibraryImportBatch, LibraryImportItem, LibraryImportItemStatus as ItemStatus,

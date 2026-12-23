@@ -3,29 +3,22 @@
 //! Shared Music history, and Deletion Guard history.
 
 use std::collections::HashSet;
-use std::future::Future;
-use std::pin::Pin;
 
 use api::models::track_share::{LinkMode, ShareDirection, ShareHistoryEntry, ShareOrigin};
-use api::PlaylistImportDecision;
 use dioxus::prelude::*;
-use shared::download::{
-    ArchivalUpgradeJob, ArchivalUpgradeStatus, ImportChoice, MatchChoices,
-    TriggerArchivalUpgradeRequest,
-};
-use shared::playlist_import::ImportJobSummary;
-use shared::transfers::{attention_count, is_active, transfer_cards, TransferProblem};
+use shared::download::{ArchivalUpgradeJob, ArchivalUpgradeStatus, TriggerArchivalUpgradeRequest};
+use shared::transfers::{attention_count, is_active, transfer_cards};
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
-    dashboard::DeletionHistoryTab, friendly_error, import_refusal, problem_text, source_refusal,
-    transfer_refusal, use_player, ChoicesLoader, IconChevronRight, IconClock, IconDisc3,
-    IconDownload, IconLibrary, IconLoader, IconRefreshCw, ImportHandler, ImportTarget,
-    ImportsMessage, InlineTransfers, JobDiagnosticsPanel, LibraryImportModal, LibraryImports,
-    ListHandlers, ListRow, LiveDetails, RefreshIcon, RowDetails, RowEnd, SharedMusicMessage,
-    StripTab, TabBadge, TabBadgeTone, TabStrip, TransferAction, TransferList, TransferSection,
+    dashboard::DeletionHistoryTab, friendly_error, imports_tab_badge, use_player,
+    use_playlist_imports, IconChevronRight, IconClock, IconDisc3, IconDownload, IconLibrary,
+    IconLoader, IconRefreshCw, InlineTransfers, JobDiagnosticsPanel, LibraryImportModal,
+    LibraryImports, PlaylistImportsSection, SharedMusicMessage, StripTab, TabBadge, TabBadgeTone,
+    TabStrip,
 };
 
 use crate::auth::use_auth;
+use crate::views::playlist_imports::use_playlist_requests;
 use crate::views::studio_shell::acquire_transfer_rows;
 use crate::web_player::use_studio;
 use crate::Route;
@@ -97,33 +90,6 @@ fn transfers_tab_badge(
     ])
 }
 
-fn imports_tab_badge(
-    open_songs: usize,
-    unfinished: usize,
-    jobs: &[ImportJobSummary],
-) -> Option<TabBadge> {
-    let playlist_attention = jobs
-        .iter()
-        .filter(|job| {
-            matches!(
-                job.state.as_str(),
-                "needs_source_choice" | "needs_decision" | "failed"
-            )
-        })
-        .count();
-    let active_jobs = jobs
-        .iter()
-        .filter(|job| is_active_import_state(&job.state))
-        .count();
-    TabBadge::first([
-        (
-            playlist_attention.saturating_add(open_songs),
-            TabBadgeTone::Attention,
-        ),
-        (unfinished.saturating_add(active_jobs), TabBadgeTone::Active),
-    ])
-}
-
 fn upgrades_tab_badge(upgrades: &[ArchivalUpgradeJob]) -> Option<TabBadge> {
     let failed = upgrades
         .iter()
@@ -176,105 +142,6 @@ fn append_share_entries(
             existing.push(entry);
         }
     }
-}
-
-/// A song of a playlist import on the shared list. Its download is a row of Transfers too, and
-/// only there its files can be discarded.
-fn import_job_row(t: Translator, job: &ImportJobSummary, is_asked: bool) -> ListRow {
-    use TransferSection as Section;
-    use TransferAction as Action;
-    let (section, note, main, menu, end) = match job.state.as_str() {
-        "needs_source_choice" => (
-            Section::NeedsSource,
-            None,
-            Some(Action::PickSource),
-            vec![Action::Details],
-            RowEnd::None,
-        ),
-        "needs_decision" => (
-            Section::NeedsMatch,
-            None,
-            Some(Action::ChooseMatch),
-            vec![Action::MatchAgain, Action::CurrentTags, Action::Details],
-            RowEnd::None,
-        ),
-        "failed" => (
-            Section::Failed,
-            Some(import_problem(t, job).to_string()),
-            Some(Action::TryAgain),
-            vec![Action::Details, Action::RemoveFromList],
-            RowEnd::None,
-        ),
-        "done" => (Section::Completed, None, None, vec![], RowEnd::InLibrary),
-        "cancelled" => (
-            Section::Completed,
-            None,
-            None,
-            vec![Action::TryAgain, Action::Details],
-            RowEnd::Over(t.care_status_skipped()),
-        ),
-        "dismissed" => (
-            Section::Completed,
-            None,
-            None,
-            vec![],
-            RowEnd::Over(t.activity_job_dismissed()),
-        ),
-        state => (
-            Section::InProgress,
-            Some(
-                match state {
-                    "searching" => t.activity_job_searching(),
-                    "downloading" => t.downloads_state_downloading(),
-                    "importing" | "indexing" => t.downloads_adding_to_library(),
-                    _ => t.downloads_state_queued(),
-                }
-                .to_string(),
-            ),
-            None,
-            vec![],
-            RowEnd::Working,
-        ),
-    };
-    ListRow {
-        key: job.job_id.clone(),
-        section,
-        title: job.title.clone(),
-        is_album: false,
-        artist: job.artist.clone(),
-        note: note.into_iter().collect(),
-        lossy: None,
-        end,
-        main,
-        menu,
-        songs: vec![],
-        import: (section == Section::NeedsMatch).then(|| ImportTarget {
-            item: job.job_id.clone(),
-            batch_label: None,
-        }),
-        busy: is_asked,
-        stoppable: vec![],
-        opens_details: matches!(section, Section::InProgress | Section::Completed),
-    }
-}
-
-/// Why a song of a playlist import failed. The words of the server are for its details.
-fn import_problem(t: Translator, job: &ImportJobSummary) -> &'static str {
-    let problem = (job.failure.as_ref()).map_or(TransferProblem::DownloadFailed, TransferProblem::of);
-    problem_text(t, problem)
-}
-
-fn import_details(job: &ImportJobSummary) -> RowDetails {
-    RowDetails {
-        title: job.title.clone(),
-        results: job.error.clone().into_iter().collect(),
-        job_id: Some(job.job_id.clone()),
-        ..RowDetails::default()
-    }
-}
-
-fn is_active_import_state(state: &str) -> bool {
-    !matches!(state, "done" | "failed" | "cancelled" | "dismissed")
 }
 
 fn link_mode_badge(mode: LinkMode, t: Translator) -> (&'static str, &'static str, &'static str) {
@@ -362,12 +229,8 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
     use_effect(move || imports.show(active_tab() == ActivityTab::Imports));
     use_drop(move || imports.show(false));
     let mut import_modal_open = use_signal(|| false);
+    let playlists = use_playlist_imports(auth.user_id(), use_playlist_requests());
 
-    let mut import_jobs = use_signal(Vec::<ImportJobSummary>::new);
-    let mut import_jobs_loaded = use_signal(|| false);
-    // The songs whose request is on its way.
-    let mut asked_jobs = use_signal(HashSet::<String>::new);
-    let mut clearing_imports = use_signal(|| false);
     let mut retrying_upgrade_id = use_signal(|| None::<String>);
 
     // Shared Music history state
@@ -458,190 +321,6 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         }
     });
 
-    // Restarting the request after a decision cancels any older poll.
-    let mut load_import_jobs = use_resource(move || async move {
-        if let Ok(list) = auth.call(api::list_import_jobs()).await {
-            import_jobs.set(list);
-        }
-        import_jobs_loaded.set(true);
-    });
-    let refreshing_imports = *load_import_jobs.state().read() == UseResourceState::Pending;
-
-    use_future(move || async move {
-        loop {
-            gloo_timers::future::TimeoutFuture::new(8000).await;
-            #[cfg(feature = "web")]
-            if web_sys::window()
-                .and_then(|w| w.document())
-                .map(|d| d.hidden())
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            let has_active = import_jobs
-                .peek()
-                .iter()
-                .any(|j| is_active_import_state(&j.state));
-            if has_active && !load_import_jobs.pending() {
-                load_import_jobs.restart();
-            }
-        }
-    });
-
-    let load_matches: ChoicesLoader = use_callback(move |job_id: String| {
-        Box::pin(async move {
-            auth.call(api::playlist_import_choices(job_id))
-                .await
-                .map_err(|e| transfer_refusal(&e, t))
-        }) as Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>>
-    });
-
-    let mut set_import_state = move |job_id: &str, state: &str| {
-        if let Some(job) = import_jobs
-            .write()
-            .iter_mut()
-            .find(|job| job.job_id == job_id && job.state == "needs_decision")
-        {
-            job.state = state.into();
-            job.error = None;
-        }
-    };
-    let import_track: ImportHandler =
-        use_callback(move |(job_id, choice): (String, ImportChoice)| {
-            Box::pin(async move {
-                if !asked_jobs.write().insert(job_id.clone()) {
-                    return Ok(());
-                }
-                let decision = PlaylistImportDecision::Import(choice.clone());
-                let result = auth
-                    .call(api::decide_playlist_import(job_id.clone(), decision))
-                    .await;
-                if result.is_ok() {
-                    set_import_state(&job_id, "importing");
-                }
-                asked_jobs.write().remove(&job_id);
-                load_import_jobs.restart();
-                result
-                    .map(|_| ())
-                    .map_err(|e| import_refusal(&e, &choice, t))
-            }) as Pin<Box<dyn Future<Output = Result<(), String>>>>
-        });
-    let resolve_import_job =
-        use_callback(move |(job_id, candidate_index): (String, Option<usize>)| {
-            if !asked_jobs.write().insert(job_id.clone()) {
-                return;
-            }
-            spawn(async move {
-                match auth
-                    .call(api::resolve_import_job_choice(job_id.clone(), candidate_index))
-                    .await
-                {
-                    Ok(()) => {
-                        load_import_jobs.restart();
-                    }
-                    Err(e) => {
-                        studio.show_toast(t.activity_err_update_job(source_refusal(&e, t)));
-                    }
-                }
-                asked_jobs.write().remove(&job_id);
-            });
-        });
-
-    let mut shown_job = use_signal(|| None::<String>);
-    let on_import_action =
-        use_callback(
-            move |(job_id, action): (String, TransferAction)| match action {
-                TransferAction::Details => shown_job.set(Some(job_id)),
-                TransferAction::TryAgain => {
-                    if !asked_jobs.write().insert(job_id.clone()) {
-                        return;
-                    }
-                    spawn(async move {
-                        match auth.call(api::retry_import_job(job_id.clone())).await {
-                            Ok(()) => {
-                                load_import_jobs.restart();
-                                studio.show_toast(t.activity_job_retry_queued());
-                            }
-                            Err(e) => {
-                                studio.show_toast(t.activity_retry_failed(transfer_refusal(&e, t)));
-                            }
-                        }
-                        asked_jobs.write().remove(&job_id);
-                    });
-                }
-                TransferAction::RemoveFromList => {
-                    spawn(async move {
-                        if let Err(e) = auth.call(api::dismiss_import_job(job_id)).await {
-                            studio.show_toast(t.activity_err_update_job(transfer_refusal(&e, t)));
-                        }
-                        load_import_jobs.restart();
-                    });
-                }
-                _ => {}
-            },
-        );
-    let import_sources = use_callback(move |job_id: String| {
-        let jobs = import_jobs.read();
-        let Some(job) = jobs.iter().find(|job| job.job_id == job_id) else {
-            return rsx! {};
-        };
-        let busy = asked_jobs.read().contains(&job_id);
-        rsx! {
-            div { class: "mt-[14px] pt-[14px] border-t border-beet-border-subtle flex flex-wrap items-center gap-[8px]",
-                for cand in job.candidates.iter() {
-                    button {
-                        key: "{cand.candidate_index}",
-                        r#type: "button",
-                        disabled: busy,
-                        title: "{cand.label}",
-                        class: "inline-flex flex-wrap items-center gap-x-[8px] min-h-[44px] px-[16px] py-[6px] rounded-[22px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest hover:border-beet-border-strong text-[13px] text-left text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-                        onclick: {
-                            let choice = (job_id.clone(), Some(cand.candidate_index));
-                            move |_| resolve_import_job.call(choice.clone())
-                        },
-                        span { class: "font-medium [overflow-wrap:anywhere]", "{cand.source}" }
-                        span { class: "tabular-nums-mono text-[12px] text-beet-text-secondary", "{cand.quality}" }
-                        if cand.is_lossy {
-                            span { class: "px-[8px] py-[2px] rounded-full bg-beet-gold-surface text-beet-gold tabular-nums-mono text-[11px] font-semibold",
-                                "{t.activity_lossy_badge()}"
-                            }
-                        }
-                    }
-                }
-                button {
-                    r#type: "button",
-                    disabled: busy,
-                    class: "inline-flex items-center min-h-[44px] px-[16px] rounded-full text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-                    onclick: {
-                        let job_id = job_id.clone();
-                        move |_| resolve_import_job.call((job_id.clone(), None))
-                    },
-                    "{t.activity_skip()}"
-                }
-            }
-        }
-    });
-    let clear_import_history = move |()| {
-        if clearing_imports() {
-            return;
-        }
-        clearing_imports.set(true);
-        spawn(async move {
-            match auth.call(api::clear_finished_import_jobs()).await {
-                Ok(removed) => {
-                    load_import_jobs.restart();
-                    if removed > 0 {
-                        studio.show_toast(t.activity_cleared_finished(removed));
-                    }
-                }
-                Err(e) => {
-                    studio.show_toast(t.activity_clear_failed(transfer_refusal(&e, t)));
-                }
-            }
-            clearing_imports.set(false);
-        });
-    };
-
     // Snapshots and live badge computations
     let downloads_snapshot = studio.downloads.read().clone();
     let transfers_attention = attention_count(&transfer_cards(downloads_snapshot.values()));
@@ -652,7 +331,6 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         .filter(|item| item.badge.is_in_flight())
         .count();
 
-    let import_job_list = import_jobs.read().clone();
     let upgrades = studio.archival_upgrades.read().clone();
 
     let transfers_badge = transfers_tab_badge(
@@ -661,8 +339,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         transfers_processing,
         active_acquires,
     );
-    let imports_badge =
-        imports_tab_badge(imports.open_songs(), imports.unfinished(), &import_job_list);
+    let imports_badge = imports_tab_badge(imports.open_songs(), imports.unfinished(), playlists);
     let upgrades_badge = upgrades_tab_badge(&upgrades);
 
     let current_tab = active_tab();
@@ -736,45 +413,11 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                             handlers: import_handlers,
                             on_new: move |()| import_modal_open.set(true),
                         }
-
-                        section { class: "space-y-[12px]",
-                            div { class: "flex items-center justify-between gap-[12px]",
-                                h2 { class: "min-w-0 text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary [overflow-wrap:anywhere]",
-                                    "{t.activity_playlist_imports()}"
-                                }
-                                RefreshIcon {
-                                    name: t.activity_refresh_playlist_imports(),
-                                    busy: refreshing_imports,
-                                    held: imports.is_offline().then(|| t.downloads_reconnecting()),
-                                    onclick: move |()| load_import_jobs.restart(),
-                                }
-                            }
-
-                            TransferList {
-                                rows: import_job_list.iter()
-                                    .map(|job| import_job_row(t, job, asked_jobs.read().contains(&job.job_id)))
-                                    .collect::<Vec<_>>(),
-                                empty: Some(match import_jobs_loaded() {
-                                    true => rsx! {
-                                        ImportsMessage { text: t.activity_no_playlist_imports() }
-                                    },
-                                    false => rsx! {
-                                        ImportsMessage { text: t.activity_loading_playlist_imports(), loading: true }
-                                    },
-                                }),
-                                handlers: ListHandlers {
-                                    on_action: on_import_action,
-                                    // Each of them is a song by itself.
-                                    on_song: on_import_action,
-                                    stop: None,
-                                    load_choices: load_matches,
-                                    import: import_track,
-                                    sources: Some(import_sources),
-                                },
-                                on_clear: clear_import_history,
-                                clearing: clearing_imports(),
-                                nested: true,
-                            }
+                        PlaylistImportsSection {
+                            imports: playlists,
+                            none: t.activity_no_playlist_imports(),
+                            is_offline: imports.is_offline(),
+                            load_diagnostics: None,
                         }
                     },
 
@@ -1224,16 +867,6 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                 open: import_modal_open,
                 on_started: move |batch| imports.started(batch),
             }
-            if let Some(job_id) = shown_job() {
-                LiveDetails {
-                    key: "{job_id}",
-                    details: (import_job_list.iter())
-                        .find(|job| job.job_id == job_id)
-                        .map(import_details),
-                    load_diagnostics: None,
-                    on_close: move |_| shown_job.set(None),
-                }
-            }
         }
     }
 }
@@ -1241,20 +874,6 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
-
-    fn sample_import_job(id: &str, state: &str) -> ImportJobSummary {
-        ImportJobSummary {
-            job_id: id.to_string(),
-            batch_id: "pl-batch-1".to_string(),
-            artist: "Artist".to_string(),
-            title: "Track".to_string(),
-            state: state.to_string(),
-            error: None,
-            failure: None,
-            candidates: vec![],
-        }
-    }
 
     fn sample_upgrade(id: &str, status: ArchivalUpgradeStatus) -> ArchivalUpgradeJob {
         ArchivalUpgradeJob {
@@ -1317,131 +936,6 @@ mod tests {
                 tone: TabBadgeTone::Attention,
             })
         );
-    }
-
-    #[test]
-    fn imports_badge_combines_library_and_playlist_attention_and_active() {
-        assert_eq!(imports_tab_badge(0, 0, &[]), None);
-
-        let active_jobs = vec![
-            sample_import_job("j1", "downloading"),
-            sample_import_job("j2", "done"),
-        ];
-        assert_eq!(
-            imports_tab_badge(0, 2, &active_jobs),
-            Some(TabBadge {
-                count: 3,
-                tone: TabBadgeTone::Active,
-            })
-        );
-
-        let attention_jobs = vec![
-            sample_import_job("j1", "needs_source_choice"),
-            sample_import_job("j2", "needs_decision"),
-            sample_import_job("j3", "failed"),
-            sample_import_job("j4", "searching"),
-        ];
-        assert_eq!(
-            imports_tab_badge(6, 1, &attention_jobs),
-            Some(TabBadge {
-                count: 9,
-                tone: TabBadgeTone::Attention,
-            })
-        );
-    }
-
-    #[test]
-    fn a_playlist_import_is_one_row_of_the_shared_list() {
-        use shared::playlist_import::HISTORY_STATES;
-        use TransferSection as Section;
-        use TransferAction::*;
-
-        let t = Translator(soulbeet_i18n::Locale::En);
-        let row = |state: &str| {
-            let mut job = sample_import_job("j1", state);
-            job.error = Some("raw words".into());
-            job.failure = Some(Failure::new(
-                FailureCode::SearchNoResults,
-                Stage::SourceSearch,
-                RetryAdvice::SameSourceLater,
-                "raw words of a service",
-            ));
-            import_job_row(t, &job, false)
-        };
-        for (state, section, main, menu) in [
-            (
-                "needs_source_choice",
-                Section::NeedsSource,
-                Some(PickSource),
-                vec![Details],
-            ),
-            (
-                "needs_decision",
-                Section::NeedsMatch,
-                Some(ChooseMatch),
-                vec![MatchAgain, CurrentTags, Details],
-            ),
-            (
-                "failed",
-                Section::Failed,
-                Some(TryAgain),
-                vec![Details, RemoveFromList],
-            ),
-            (
-                "cancelled",
-                Section::Completed,
-                None,
-                vec![TryAgain, Details],
-            ),
-            ("done", Section::Completed, None, vec![]),
-        ] {
-            let row = row(state);
-            assert_eq!(
-                (row.section, row.main, row.menu),
-                (section, main, menu),
-                "{state}"
-            );
-        }
-        // "Clear history" takes exactly what is listed as over.
-        for state in HISTORY_STATES {
-            assert_eq!(row(state).section, Section::Completed, "{state}");
-        }
-        for (state, note) in [
-            ("queued", "Queued"),
-            ("searching", "Searching"),
-            ("downloading", "Downloading"),
-            ("importing", "Adding to library"),
-            ("indexing", "Adding to library"),
-        ] {
-            let row = row(state);
-            assert_eq!(row.section, Section::InProgress, "{state}");
-            assert_eq!(row.note, [note]);
-            assert_eq!(row.end, RowEnd::Working);
-        }
-    }
-
-    #[test]
-    fn why_a_playlist_song_failed_is_plain_on_its_card_and_exact_in_its_details() {
-        let t = Translator(soulbeet_i18n::Locale::De);
-        let mut job = sample_import_job("j1", "failed");
-        job.error = Some("raw words".into());
-        // A failure this server does not know the kind of.
-        assert_eq!(
-            import_job_row(t, &job, false).note,
-            [t.downloads_problem_download_failed()]
-        );
-        assert_eq!(import_details(&job).results, ["raw words"]);
-        job.failure = Some(Failure::new(
-            FailureCode::SearchNoResults,
-            Stage::SourceSearch,
-            RetryAdvice::SameSourceLater,
-            "raw words",
-        ));
-        let row = import_job_row(t, &job, false);
-        assert_eq!(row.note, [t.downloads_problem_not_found()]);
-        assert!(!row.busy);
-        // Only the song that was asked for waits.
-        assert!(import_job_row(t, &job, true).busy);
     }
 
     #[test]

@@ -101,7 +101,7 @@ fn Sayings(
 
 /// How wide the measured element is. The desktop app hands its size on to what is around it, which
 /// would take it for its own.
-pub(super) fn own_width(e: &Event<ResizeData>) -> Option<f64> {
+pub(crate) fn own_width(e: &Event<ResizeData>) -> Option<f64> {
     e.stop_propagation();
     e.get_border_box_size().ok().map(|size| size.width)
 }

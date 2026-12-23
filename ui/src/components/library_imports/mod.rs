@@ -7,9 +7,7 @@ use std::rc::Rc;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use shared::download::ImportChoice;
-use shared::import_card::{
-    first_cards, ImportCard, ImportControl, ImportRefusal, OpenKind, OpenSongs,
-};
+use shared::import_card::{first_cards, ImportCard, ImportControl, OpenKind, OpenSongs};
 use shared::import_list::{ImportsLoad, ImportsView};
 use shared::library_import::LibraryImportBatchStatus as Status;
 use soulbeet_i18n::use_i18n;
@@ -20,7 +18,8 @@ mod open_songs;
 #[cfg(test)]
 mod tests;
 mod words;
-use fitting::{own_width, FittingButton, MeasuredButton};
+pub(crate) use fitting::own_width;
+use fitting::{FittingButton, MeasuredButton};
 use menu::ImportMenu;
 use open_songs::{Loading, OpenHead, OpenSong};
 pub use words::{
@@ -204,7 +203,7 @@ pub fn LibraryImports(
                 ImportsLoad::Failed(refusal) => rsx! {
                     LoadFailed {
                         wide,
-                        refusal,
+                        reason: import_refusal_text(t, refusal),
                         busy: view.is_refreshing,
                         on_again: move |()| handlers.refresh.call(()),
                     }
@@ -293,15 +292,19 @@ pub fn ImportsMessage(text: &'static str, #[props(default)] loading: bool) -> El
 }
 
 #[component]
-fn LoadFailed(wide: bool, refusal: ImportRefusal, busy: bool, on_again: EventHandler) -> Element {
-    let t = use_i18n();
+pub(crate) fn LoadFailed(
+    wide: bool,
+    reason: String,
+    busy: bool,
+    on_again: EventHandler,
+) -> Element {
     rsx! {
         div {
             class: "{CARD} py-[14px] flex",
             class: if wide { "px-[16px] items-center gap-[12px]" } else { "px-[14px] flex-col gap-[14px]" },
             p { role: "alert", class: "flex-1 min-w-0 flex items-center gap-[10px] text-[13px] leading-[20px] text-beet-text-primary",
                 IconAlertCircle { size: 16, class: "text-beet-crimson-text" }
-                span { class: "min-w-0", {import_refusal_text(t, refusal)} }
+                span { class: "min-w-0", "{reason}" }
             }
             AgainButton { wide, busy, on_again }
         }
