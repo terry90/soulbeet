@@ -677,6 +677,8 @@ data class AppUiState(
     val isCompletingInitialSync: Boolean = false,
     /** Null when the library could not be asked. */
     val libraryStats: FfiLibraryStats? = null,
+    /** The songs could not be brought over from the server, and nobody is trying again. */
+    val librarySyncFailed: Boolean = false,
     /** The playlist link typed into the guide on Home. */
     val firstSongsLink: String = "",
     /** Null while the server did not say. */
@@ -2060,7 +2062,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     pushWeatherCoordinatesToCore(core, savedConfig)
                     runCatching { SoulbeetWorkScheduler.syncLibrary(appContext, core) }.isSuccess
                 }
-                _uiState.update { it.copy(isSyncing = false) }
+                _uiState.update { it.copy(isSyncing = false, librarySyncFailed = !syncSucceeded) }
                 if (fetchedBootstrap || syncSucceeded) {
                     reconcileLocaleFromCore(core, localeGenBefore)
                 }
@@ -4538,7 +4540,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.isSyncing || manualSyncJob?.isActive == true) return
         val session = sessionGen.get()
         manualSyncJob = viewModelScope.launch {
-            _uiState.update { it.copy(isSyncing = true) }
+            _uiState.update { it.copy(isSyncing = true, librarySyncFailed = false) }
             try {
                 val current = coreClientProvider()
                 val core = current ?: withContext(ioDispatcher) { SoulbeetCoreProvider.awaitOrNull() }
@@ -4572,6 +4574,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 throw cancelled
             } catch (err: Exception) {
                 if (sessionGen.get() == session) {
+                    _uiState.update { it.copy(librarySyncFailed = true) }
                     android.util.Log.w("SoulbeetSync", "Library refresh failed (${err.javaClass.simpleName})")
                     showNotice(
                         LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_refresh_failed),
@@ -10080,6 +10083,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun scheduleCoreDomainSync(delayMs: Long = 350L) {
         val mySessionGen = sessionGen.get()
         coreDomainSyncJob?.cancel()
+        _uiState.update { it.copy(librarySyncFailed = false) }
         coreDomainSyncJob = viewModelScope.launch {
             delay(delayMs)
             if (sessionGen.get() != mySessionGen) return@launch
@@ -10094,6 +10098,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (synced) {
                 reconcileLocaleFromCore(activeCore, localeGenBefore)
+            } else if (sessionGen.get() == mySessionGen) {
+                _uiState.update { it.copy(librarySyncFailed = true) }
             }
         }
     }

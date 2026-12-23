@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -33,13 +34,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -74,6 +76,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -95,6 +98,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -134,26 +138,39 @@ class FirstSongsActions(
     val check: () -> Unit,
 )
 
+/** How long the guide counts as in use after the last touch. */
+private const val IN_USE_MS = 1_500L
+
+/** How long an import may take to bring the songs back before the guide has the place again. */
+private const val SETTLE_MS = 3_000L
+
 /**
- * Whether songs that arrive may take the guide away. Not while a link is in it, and not under a
- * finger that is about to press.
+ * One rule for when the guide may leave, the same as in `hold.rs` of the website and the desktop
+ * app. Whether it is in use is asked of what is in it now: the focus, a touch a moment ago, a link
+ * in its field. Then it stays, whatever the library does.
  */
 @Stable
 internal class GuideHold {
     private var touches by mutableIntStateOf(0)
-    var inUse by mutableStateOf(false)
-        private set
+    private var touched by mutableStateOf(false)
+    private var focused by mutableStateOf(false)
 
     fun touch() {
-        inUse = true
+        touched = true
         touches++
     }
+
+    fun focus(inside: Boolean) {
+        focused = inside
+    }
+
+    fun isInUse(link: String): Boolean = touched || focused || link.isNotBlank()
 
     @Composable
     fun Expire() {
         LaunchedEffect(touches) {
-            delay(1_500)
-            inUse = false
+            delay(IN_USE_MS)
+            touched = false
         }
     }
 }
@@ -189,7 +206,10 @@ private const val PATIENCE_MS = 500L
 @Composable
 internal fun homeStart(state: AppUiState, hasShelves: Boolean, hold: GuideHold): HomeStart? {
     val songs = state.librarySongs
-    var guided by rememberSaveable { mutableStateOf(false) }
+    var stood by rememberSaveable { mutableStateOf(false) }
+    // The guide has not been on the page since there was music.
+    var hadMusic by remember { mutableStateOf(false) }
+    hold.Expire()
     // A library that opens at once shows no grey bars first.
     val slow by produceState(false, songs) {
         value = false
@@ -198,16 +218,54 @@ internal fun homeStart(state: AppUiState, hasShelves: Boolean, hold: GuideHold):
             value = true
         }
     }
-    val held = guided && songs == LibrarySongs.SOME && (hold.inUse || state.firstSongsLink.isNotBlank())
+    val settling = hadMusic && !stood && songs == LibrarySongs.NONE && state.activeTransfersCount > 0
+    LaunchedEffect(settling) {
+        if (settling) {
+            delay(SETTLE_MS)
+            hadMusic = false
+        }
+    }
+    val stands = (songs == LibrarySongs.NONE && !settling) || (stood && hold.isInUse(state.firstSongsLink))
     val start = when {
-        held || songs == LibrarySongs.NONE -> HomeStart.GUIDE
+        // Nothing in the guide works in Offline Only. It comes back with what was typed in it.
+        stands && !state.config.offlineOnly -> HomeStart.GUIDE
+        settling -> HomeStart.WAITING
         hasShelves -> null
         songs == LibrarySongs.UNASKED -> HomeStart.WAITING.takeIf { slow }
         songs == LibrarySongs.SOME -> HomeStart.NOTHING_PLAYED
         else -> HomeStart.WAITING
     }
-    SideEffect { guided = start == HomeStart.GUIDE }
+    SideEffect {
+        stood = stands
+        if (songs == LibrarySongs.SOME) hadMusic = true else if (start == HomeStart.GUIDE) hadMusic = false
+    }
     return start
+}
+
+/** Longer text than any link would weigh on the saved state of the whole app. */
+private const val LONGEST_KEPT_LINK = 2_000
+
+/**
+ * Android may end the app while the listener is in the browser. The typed link is there again
+ * afterwards, for the account it was typed in.
+ */
+@Composable
+internal fun KeepsTypedLink(state: AppUiState, changeLink: (String) -> Unit) {
+    var kept by rememberSaveable { mutableStateOf("") }
+    var keptFor by rememberSaveable { mutableStateOf("") }
+    var restored by remember { mutableStateOf(false) }
+    val account = "${state.config.serverUrl} ${state.config.username}"
+    val typed = state.firstSongsLink
+    LaunchedEffect(account, typed) {
+        val isBack = !restored && typed.isEmpty() && kept.isNotEmpty() && keptFor == account
+        restored = true
+        if (isBack) {
+            changeLink(kept)
+        } else {
+            kept = typed.takeIf { it.length <= LONGEST_KEPT_LINK }.orEmpty()
+            keptFor = account
+        }
+    }
 }
 
 @Composable
@@ -227,20 +285,22 @@ internal fun StartOfHome(start: HomeStart, state: AppUiState, actions: FirstSong
 private fun FirstSongsGuide(state: AppUiState, actions: FirstSongsActions, pageEnd: Dp, hold: GuideHold) {
     val arriving = state.activeTransfersCount
     val colors = LocalSoulbeetColors.current
-    hold.Expire()
-    LifecycleResumeEffect(Unit) {
+    LifecycleResumeEffect(state.config.isConfigured) {
         actions.check()
         onPauseOrDispose {}
     }
+    DisposableEffect(hold) { onDispose { hold.focus(false) } }
     Column(
-        modifier = Modifier.pointerInput(hold) {
-            awaitPointerEventScope {
-                while (true) {
-                    awaitPointerEvent(PointerEventPass.Initial)
-                    hold.touch()
+        modifier = Modifier
+            .onFocusChanged { hold.focus(it.hasFocus) }
+            .pointerInput(hold) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                        hold.touch()
+                    }
                 }
-            }
-        },
+            },
     ) {
         TitleRow(arriving, actions.viewActivity) {
             Icon(Record, contentDescription = null, tint = colors.leafText, modifier = Modifier.size(24.dp))
@@ -270,7 +330,7 @@ private fun FirstSongsWaiting(state: AppUiState, actions: FirstSongsActions) {
     val type = LocalSoulbeetTypography.current
     val songs = state.librarySongs
     val offline = songs == LibrarySongs.OFFLINE_ONLY
-    val reading = songs == LibrarySongs.READING || songs == LibrarySongs.UNASKED
+    val reading = !offline && songs != LibrarySongs.UNREAD
     val label = stringResource(R.string.android_home_syncing_library)
     val pulse = if (reading) breathing() else 1f
     Column(if (reading) Modifier.clearAndSetSemantics { contentDescription = label } else Modifier) {
@@ -304,7 +364,7 @@ private fun FirstSongsWaiting(state: AppUiState, actions: FirstSongsActions) {
             } else {
                 MainPill(
                     text = stringResource(if (offline) MediaR.string.player_go_online else MediaR.string.errors_retry),
-                    icon = if (offline) Icons.Filled.CloudOff else Icons.Filled.Refresh,
+                    icon = if (offline) Icons.Outlined.CloudOff else Icons.Outlined.Refresh,
                     onClick = if (offline) actions.goOnline else actions.retry,
                 )
             }
@@ -434,6 +494,13 @@ private fun PlaylistLink(state: AppUiState, actions: FirstSongsActions, pageEnd:
     var missing by rememberSaveable { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val link = state.firstSongsLink
+    val focusManager = LocalFocusManager.current
+    // Emptied by the import, not by the listener: the field is done and gives the focus back.
+    var typed by remember { mutableStateOf(link) }
+    LaunchedEffect(link) {
+        if (link.isEmpty() && typed.isNotEmpty()) focusManager.clearFocus()
+        typed = link
+    }
     val missingLink = missing && link.isBlank()
     val preview: () -> Unit = {
         missing = link.isBlank()
@@ -449,6 +516,7 @@ private fun PlaylistLink(state: AppUiState, actions: FirstSongsActions, pageEnd:
             value = link,
             onChange = {
                 missing = false
+                typed = it
                 actions.changeLink(it)
             },
             error = hint.takeIf { missingLink },
@@ -563,6 +631,7 @@ private fun LinkField(value: String, onChange: (String) -> Unit, error: String?,
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val label = stringResource(R.string.home_onboarding_playlist_link)
+    var typing by remember { mutableStateOf(false) }
     Text(
         label,
         style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
@@ -580,6 +649,7 @@ private fun LinkField(value: String, onChange: (String) -> Unit, error: String?,
         keyboardActions = KeyboardActions(onGo = { onGo() }),
         modifier = modifier
             .fillMaxWidth()
+            .onFocusChanged { typing = it.isFocused }
             .semantics {
                 contentDescription = label
                 if (error != null) error(error)
@@ -594,16 +664,20 @@ private fun LinkField(value: String, onChange: (String) -> Unit, error: String?,
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                if (value.isEmpty()) {
+                // The field itself cuts a long link in the middle of a letter.
+                val resting = !typing && value.isNotEmpty()
+                if (value.isEmpty() || resting) {
                     Text(
-                        stringResource(R.string.home_onboarding_playlist_url_placeholder),
+                        if (resting) value else stringResource(R.string.home_onboarding_playlist_url_placeholder),
                         style = type.body,
                         fontWeight = FontWeight.Normal,
-                        color = colors.textMuted,
+                        color = if (resting) colors.textPrimary else colors.textMuted,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clearAndSetSemantics {},
                     )
                 }
-                text()
+                Box(if (resting) Modifier.alpha(0f) else Modifier) { text() }
             }
         },
     )
@@ -664,7 +738,8 @@ private fun WayRow(icon: ImageVector, name: String, onClick: () -> Unit) {
             Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
             tint = colors.textMuted,
-            modifier = Modifier.size(20.dp),
+            // The drawn edge ends on the margin, not the box around it.
+            modifier = Modifier.size(20.dp).offset(x = 20.dp / 3),
         )
     }
 }

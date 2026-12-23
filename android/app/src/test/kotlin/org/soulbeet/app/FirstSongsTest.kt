@@ -7,11 +7,14 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -37,6 +40,8 @@ import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiNavidromeLink
+import org.soulbeet.core.FfiSyncReport
+import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -70,14 +75,17 @@ class FirstSongsTest {
             LibrarySongs.READING to listOf(
                 AppUiState(isSyncing = true),
                 AppUiState(isCompletingInitialSync = true),
+                // The app was closed before the first sync was through, and reads again now.
+                unread,
                 unread.copy(isSyncing = true),
                 opened.copy(isCompletingInitialSync = true),
             ),
-            LibrarySongs.UNREAD to listOf(unread, opened),
+            LibrarySongs.UNREAD to listOf(unread.copy(librarySyncFailed = true), opened),
             LibrarySongs.OFFLINE_ONLY to listOf(unread.copy(config = offline), none.copy(config = offline)),
             LibrarySongs.NONE to listOf(
                 none,
                 none.copy(isSyncing = true),
+                none.copy(librarySyncFailed = true),
                 opened.copy(libraryStats = stats(whole = false, navidrome = FfiNavidromeLink.NOT_LINKED)),
                 opened.copy(libraryStats = stats(whole = false, navidrome = FfiNavidromeLink.NOT_SET_UP)),
             ),
@@ -182,7 +190,7 @@ class FirstSongsTest {
         guide.check()
         state.first { it.hasMusicFolder == true }
         assertEquals(1, syncs)
-        assertEquals(LibrarySongs.UNREAD, state.value.librarySongs)
+        assertEquals(LibrarySongs.READING, state.value.librarySongs)
     }
 
     @Test
@@ -209,6 +217,45 @@ class FirstSongsTest {
         store.clear()
         SoulbeetCoreProvider.clear()
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun aLibraryOnItsWayIsCalledUnreadOnlyAfterTheReadFailed() {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        runTest(dispatcher) {
+            val answers = Channel<Boolean>()
+            val server = object : CoreClient by core {
+                override suspend fun syncNow(forceFull: Boolean): FfiSyncReport {
+                    check(answers.receive()) { "Server unavailable" }
+                    return FfiSyncReport(false, 0uL, 0uL, 0uL, 0uL, 0uL, 0uL, emptyList())
+                }
+            }
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java]
+            vm.ioDispatcher = dispatcher
+            vm.coreClientProvider = { server }
+            vm.uiState.first { !it.isBooting }
+            SoulbeetCoreProvider.install(server)
+            core.stats = stats(whole = false)
+            vm.updateUiStateForTest { opened.copy(libraryStats = stats(whole = false)) }
+
+            vm.onDomainChanged("library", 1uL, null)
+            assertEquals("before the first request", LibrarySongs.READING, vm.uiState.value.librarySongs)
+            advanceTimeBy(1_000)
+            assertEquals(LibrarySongs.READING, vm.uiState.value.librarySongs)
+            answers.send(false)
+            runCurrent()
+            assertEquals(LibrarySongs.UNREAD, vm.uiState.value.librarySongs)
+
+            vm.onDomainChanged("library", 2uL, null)
+            assertEquals("it tries again", LibrarySongs.READING, vm.uiState.value.librarySongs)
+            advanceTimeBy(1_000)
+            core.stats = stats()
+            answers.send(true)
+            vm.refreshLibrarySnapshot()
+            assertEquals(LibrarySongs.NONE, vm.uiState.value.librarySongs)
+        }
     }
 
     @Test

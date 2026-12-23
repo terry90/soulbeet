@@ -24,7 +24,7 @@ While your library has no songs, Home on the website, desktop and Android shows 
 
 **Find a song** opens Search. The website also imports a folder from disk and sets up an AI assistant right there. The desktop app opens the website for these two. **Skip for now** folds the guide away on the website until you choose **Show getting started**.
 
-The guide stays away while the library is still loading, cannot be read, or is hidden by Offline Only. Home gives the reason instead. Once the first songs arrive, the guide makes way for them, but not while a link is still in the field.
+The guide stays away while the library is still loading, cannot be read, or is hidden by Offline Only. Home gives the reason instead. Once you use the guide, it stays: a link or a folder path in its field, or the keyboard focus, keeps it on the page while the library is read and when the first songs arrive. It makes way once you are done with it. If you link your Navidrome account on the website, the desktop and Android apps notice it when you come back to them.
 
 ## Tracks
 

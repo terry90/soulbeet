@@ -36,7 +36,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
@@ -116,10 +120,16 @@ fun HomeScreen(
     val listPadding = bottomContentPadding.tabListPadding()
     val hold = remember { GuideHold() }
     val start = homeStart(state, hasShelves, hold)
+    // The grey bars say already that songs are on their way.
+    var pulled by remember { mutableStateOf(false) }
+    LaunchedEffect(state.isSyncing) { if (!state.isSyncing) pulled = false }
     LibraryRefreshBox(
-        isRefreshing = state.isSyncing,
+        isRefreshing = state.isSyncing && (pulled || start != HomeStart.WAITING),
         libraryOpenFailed = state.libraryOpenFailed,
-        onRefresh = onTriggerSync,
+        onRefresh = {
+            pulled = true
+            onTriggerSync()
+        },
         errorBottomPadding = listPadding.calculateBottomPadding(),
         modifier = modifier.fillMaxSize(),
     ) {

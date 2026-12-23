@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
@@ -113,6 +115,7 @@ import org.soulbeet.app.ui.localizedMixTitle
 import org.soulbeet.app.ui.localizedPreparationStatusLabel
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.LibraryRefreshBox
+import org.soulbeet.app.ui.components.ListMessage
 import org.soulbeet.app.ui.components.OfflineDownloadIconButton
 import org.soulbeet.app.ui.components.PlaylistArtwork
 import org.soulbeet.app.ui.components.PreparingPulseDot
@@ -535,7 +538,9 @@ fun LibraryScreen(
 
             // Nothing to filter, sort or play, and the ways to start come into sight.
             LibraryCategory.TRACKS -> if (state.librarySongs == LibrarySongs.NONE) {
-                item(key = "empty_tracks") { EmptyLibraryNotice(stringResource(R.string.android_library_no_tracks_synced)) }
+                item(key = "empty_tracks") {
+                    ListMessage(Icons.Outlined.MusicNote, stringResource(R.string.android_library_no_tracks_synced))
+                }
             } else {
                 libraryTracks(
                     state = state,
@@ -806,7 +811,9 @@ fun LibraryScreen(
         // The playlists have the import beside their title.
         val songLists = listOf(LibraryCategory.TRACKS, LibraryCategory.ARTISTS, LibraryCategory.ALBUMS)
         if (state.librarySongs == LibrarySongs.NONE && state.libraryCategory in songLists) {
-            item(key = "ways_to_start") { WaysToStart(onImportPlaylist, onFindSong) }
+            // The message of Tracks has 48 of air below it, the boxes of the others have none.
+            val air = if (state.libraryCategory == LibraryCategory.TRACKS) 48.dp else 0.dp
+            item(key = "ways_to_start") { WaysToStart(onImportPlaylist, onFindSong, Modifier.offset(y = -air)) }
         }
     }
     }

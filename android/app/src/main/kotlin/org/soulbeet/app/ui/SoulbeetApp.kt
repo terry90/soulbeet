@@ -142,6 +142,7 @@ import org.soulbeet.app.ui.screens.DownloadOptionsSheet
 import org.soulbeet.app.ui.screens.FirstSongsActions
 import org.soulbeet.app.ui.screens.ForegroundShareBannerCard
 import org.soulbeet.app.ui.screens.HomeScreen
+import org.soulbeet.app.ui.screens.KeepsTypedLink
 import org.soulbeet.app.ui.screens.LibraryScreen
 import org.soulbeet.app.ui.screens.LinkDeviceSheet
 import org.soulbeet.app.ui.screens.MixDetailSheet
@@ -352,6 +353,7 @@ private fun MainStudioShell(
     viewModel: MainViewModel,
 ) {
     val context = LocalContext.current
+    KeepsTypedLink(state, viewModel.firstSongs::changeLink)
     val hasMiniPlayer = state.effectivePlayback.currentTrackId != null || state.isRemoteControlling
     val sourcePick by viewModel.sourcePicks.shown.collectAsStateWithLifecycle()
     val pickNotice by viewModel.sourcePicks.notice.collectAsStateWithLifecycle()

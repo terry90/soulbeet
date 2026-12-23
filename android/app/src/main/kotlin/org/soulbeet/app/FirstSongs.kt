@@ -31,17 +31,17 @@ private val AppUiState.navidromeMissing: Boolean
         FfiNavidromeLink.LINKED, null -> false
     }
 
-/** Only a library that was read whole and has no song is empty. */
+/** Only a library that was read whole and has no song is empty. Until a read failed it is on its way. */
 internal val AppUiState.librarySongs: LibrarySongs
     get() {
         val stats = libraryStats
-        val syncing = isSyncing || isCompletingInitialSync
+        val asking = isSyncing || isCompletingInitialSync
         return when {
             stats != null && stats.trackCount > 0uL -> LibrarySongs.SOME
-            !hasLoadedLibrarySnapshot -> if (syncing) LibrarySongs.READING else LibrarySongs.UNASKED
+            !hasLoadedLibrarySnapshot -> if (asking) LibrarySongs.READING else LibrarySongs.UNASKED
             config.offlineOnly -> LibrarySongs.OFFLINE_ONLY
             stats != null && (stats.readWhole || navidromeMissing) -> LibrarySongs.NONE
-            syncing -> LibrarySongs.READING
+            asking || (stats != null && !librarySyncFailed) -> LibrarySongs.READING
             else -> LibrarySongs.UNREAD
         }
     }

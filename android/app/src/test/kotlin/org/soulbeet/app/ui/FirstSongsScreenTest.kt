@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui
 
+import android.graphics.Color
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -8,9 +9,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.getOrNull
@@ -19,17 +22,21 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -55,11 +62,13 @@ import org.soulbeet.app.libraryTracksQuery
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.FirstSongsActions
 import org.soulbeet.app.ui.screens.HomeScreen
+import org.soulbeet.app.ui.screens.KeepsTypedLink
 import org.soulbeet.app.ui.screens.LibraryScreen
 import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiNavidromeLink
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.R as MediaR
+import kotlin.math.abs
 
 /** SOULBEET_SCREENSHOT_DIR saves every state of Home without songs, with the bars around it. */
 @RunWith(RobolectricTestRunner::class)
@@ -97,7 +106,7 @@ class FirstSongsScreenTest {
         "no-folder" to none.copy(hasMusicFolder = false),
         "not-linked" to none.copy(libraryStats = stats(whole = false, navidrome = FfiNavidromeLink.NOT_LINKED)),
         "not-set-up" to none.copy(libraryStats = stats(whole = false, navidrome = FfiNavidromeLink.NOT_SET_UP)),
-        "failed" to unread,
+        "failed" to unread.copy(librarySyncFailed = true),
         "offline" to none.copy(config = config.copy(offlineOnly = true)),
         "not-played" to none.copy(libraryStats = stats(songs = 1_204uL)),
     )
@@ -157,7 +166,8 @@ class FirstSongsScreenTest {
                         HomeScreen(
                             state = now, artAuthority = "test.art", bottomContentPadding = padding, onResumeItem = {},
                             onOpenMix = {}, onPlayMix = {}, onOpenTriage = {}, onOpenPlaylist = {}, onPlayTrack = {},
-                            onStarTrack = {}, onAddToPlaylist = {}, onShareTrack = {}, onTriggerSync = {},
+                            onStarTrack = {}, onAddToPlaylist = {}, onShareTrack = {},
+                            onTriggerSync = { state.value = state.value.copy(isSyncing = true) },
                             firstSongs = actions,
                         )
                     } else {
@@ -206,6 +216,9 @@ class FirstSongsScreenTest {
         }
         show(states.getValue("reading"))
         compose.onNodeWithContentDescription("Syncing your library...").assertExists()
+        show(unread)
+        compose.onNodeWithContentDescription("Syncing your library...").assertExists()
+        assertEquals("no read has failed", false, exists("could not be loaded"))
         show(none.copy(hasLoadedLibrarySnapshot = false, libraryStats = null))
         assertEquals(false, exists("Preview tracks"))
     }
@@ -295,9 +308,9 @@ class FirstSongsScreenTest {
         assertEquals(button, waiting)
     }
 
-    /** In steps, because the main thread passes changes on only between them. */
-    private fun pass(ms: Long) = repeat((ms / 50).toInt()) {
-        compose.mainClock.advanceTimeBy(50)
+    /** In steps, because the main thread passes changes on only between them. Each has three whole frames, because the clock rounds up to one. */
+    private fun pass(ms: Long) = repeat((ms / 48).toInt()) {
+        compose.mainClock.advanceTimeBy(48)
         compose.waitForIdle()
     }
 
@@ -324,6 +337,156 @@ class FirstSongsScreenTest {
         state.value = some
         pass(100)
         assertEquals(false, exists("Preview tracks"))
+    }
+
+    private fun home(songs: ULong, link: String = "") = none.copy(libraryStats = stats(songs = songs), firstSongsLink = link)
+
+    @Test
+    fun aTypedLinkStaysInSightWhateverTheLibraryDoes() {
+        compose.mainClock.autoAdvance = false
+        val unlinked = none.copy(libraryStats = stats(whole = false, navidrome = FfiNavidromeLink.NOT_LINKED), firstSongsLink = link)
+        open(unlinked)
+        for ((what, next) in listOf(
+            "the account was linked" to unread.copy(isSyncing = true),
+            "the read failed" to unread.copy(librarySyncFailed = true),
+            "it is read again" to unread,
+            "songs came" to home(3uL),
+            "and went" to none,
+            "with an import under way" to arriving,
+        )) {
+            state.value = next.copy(firstSongsLink = link)
+            pass(4_000)
+            previewButton.assertExists(what)
+            field.assert(hasText(link))
+        }
+        state.value = home(3uL, link).copy(config = config.copy(offlineOnly = true))
+        pass(4_000)
+        assertEquals("nothing in it works offline", false, exists("Preview tracks"))
+        state.value = home(3uL, link)
+        pass(100)
+        field.assert(hasText(link))
+        state.value = home(3uL)
+        pass(100)
+        assertEquals(false, exists("Preview tracks"))
+    }
+
+    @Test
+    fun theFocusInTheFieldKeepsTheGuideUntilTheSongsWereAskedFor() {
+        compose.mainClock.autoAdvance = false
+        open()
+        field.performClick()
+        pass(4_000)
+        state.value = home(3uL)
+        pass(4_000)
+        previewButton.assertExists()
+        field.performTextInput(link)
+        pass(4_000)
+        // The import takes the link out of the field.
+        state.value = home(3uL)
+        pass(2_000)
+        assertEquals(false, exists("Preview tracks"))
+    }
+
+    @Test
+    fun greyBarsTakeThePlaceOfMusicForThreeSecondsAtMost() {
+        compose.mainClock.autoAdvance = false
+        val bars = compose.onNodeWithContentDescription("Syncing your library...")
+        open(home(3uL))
+        pass(2_000)
+        state.value = arriving
+        pass(2_500)
+        bars.assertExists()
+        assertEquals(false, exists("Preview tracks"))
+        pass(1_000)
+        previewButton.assertExists()
+
+        state.value = home(3uL)
+        pass(2_000)
+        state.value = none
+        pass(100)
+        previewButton.assertExists()
+        state.value = arriving
+        pass(100)
+        previewButton.assertExists()
+    }
+
+    @Test
+    fun theGreyBarsSpinNoCircleUnlessThePageWasPulled() {
+        val circles = { compose.onAllNodes(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).fetchSemanticsNodes().size }
+        compose.mainClock.autoAdvance = false
+        open(states.getValue("reading"))
+        pass(1_000)
+        assertEquals(0, circles())
+        state.value = unread
+        pass(1_000)
+        compose.onRoot().performTouchInput { swipeDown(startY = height * 0.3f, endY = height * 0.8f) }
+        pass(1_000)
+        assertTrue(state.value.isSyncing)
+        assertEquals(1, circles())
+    }
+
+    /** The last thing drawn between the edges of [place], from the right: where it ends, and how high it is. */
+    private fun lastInk(place: DpRect): Pair<Dp, Dp> {
+        val screen = compose.drawScreen()
+        val scale = compose.density.density
+        val rows = (place.top.value * scale).toInt() + 8 until (place.bottom.value * scale).toInt() - 8
+        val paper = screen.getPixel((place.left.value * scale).toInt() + 8, rows.first)
+        fun ink(x: Int) = rows.filter { y ->
+            val pixel = screen.getPixel(x, y)
+            abs(Color.red(pixel) - Color.red(paper)) + abs(Color.green(pixel) - Color.green(paper)) > 60
+        }
+        var x = (place.right.value * scale).toInt() - 1
+        while (ink(x).isEmpty()) x--
+        val end = x
+        val drawn = mutableSetOf<Int>()
+        while (ink(x).isNotEmpty()) drawn += ink(x--)
+        return ((end + 1) / scale).dp to ((drawn.max() - drawn.min() + 1) / scale).dp
+    }
+
+    @Test
+    fun theArrowsEndOnTheLineOfTheCard() {
+        open()
+        val row = compose.onNode(hasText("Find a song") and hasClickAction()).getUnclippedBoundsInRoot()
+        assertEquals(row.right.value, lastInk(row).first.value, 1f)
+    }
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h1200dp-xhdpi")
+    fun textLongerThanTheFieldEndsWithDots() {
+        val dots = { what: String ->
+            val inside = field.getUnclippedBoundsInRoot().let { DpRect(it.left + 13.dp, it.top, it.right - 13.dp, it.bottom) }
+            val (_, high) = lastInk(inside)
+            assertTrue("$what ends $high high", high < 5.dp)
+        }
+        open(none.copy(firstSongsLink = "$link-and-all-the-way-back-home"))
+        dots("The link")
+        show(none)
+        RuntimeEnvironment.setFontScale(2f)
+        compose.activityRule.scenario.recreate()
+        draw()
+        dots("The example")
+    }
+
+    @Test
+    fun theTypedLinkComesBackAfterAndroidEndedTheAppForTheSameAccountOnly() {
+        var typed = none.copy(firstSongsLink = link)
+        val now = mutableStateOf(typed)
+        restoring.setContent {
+            KeepsTypedLink(now.value) { now.value = now.value.copy(firstSongsLink = it) }
+            // The new process starts with nothing typed.
+            DisposableEffect(Unit) { onDispose { now.value = typed } }
+        }
+        compose.waitForIdle()
+        typed = none
+        restoring.emulateSavedInstanceStateRestore()
+        compose.runOnIdle { assertEquals(link, now.value.firstSongsLink) }
+
+        typed = none.copy(config = config.copy(username = "bob"))
+        restoring.emulateSavedInstanceStateRestore()
+        compose.runOnIdle { assertEquals("", now.value.firstSongsLink) }
+        typed = none
+        restoring.emulateSavedInstanceStateRestore()
+        compose.runOnIdle { assertEquals("", now.value.firstSongsLink) }
     }
 
     @Test
@@ -408,6 +571,12 @@ class FirstSongsScreenTest {
         for (category in listOf(LibraryCategory.TRACKS, LibraryCategory.ARTISTS, LibraryCategory.ALBUMS)) {
             show(library.copy(libraryCategory = category))
             compose.saveScreen("library-${category.name.lowercase()}")
+            if (category == LibraryCategory.TRACKS) {
+                val message = compose.onNode(hasText("No tracks", substring = true))
+                    .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).getUnclippedBoundsInRoot()
+                val first = compose.onNode(hasText("Import a playlist") and hasClickAction()).getUnclippedBoundsInRoot()
+                assertEquals(16f, (first.top - message.bottom).value, 1f)
+            }
             compose.onNode(hasText("Import a playlist") and hasClickAction()).performScrollTo().performClick()
             compose.onNode(hasText("Find a song") and hasClickAction()).performScrollTo().performClick()
         }
