@@ -787,11 +787,13 @@ body {
 
 .beet-notice-label {
     display: -webkit-box;
-    -webkit-line-clamp: 2;
+    -webkit-line-clamp: 5;
     -webkit-box-orient: vertical;
     overflow: hidden;
     overflow-wrap: anywhere;
 }
+
+.beet-notice-check + .beet-notice-label { -webkit-line-clamp: 2; }
 
 /* The notice with Undo, 16px above whatever is lowest and fixed. It stands in the column of the
    window right before the player bar and takes no room there. A page with a bar of its own sets

@@ -25,7 +25,7 @@ use shared::transfers::ListedSongs;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
     format_candidate_reason, friendly_error, transfer_refusal, web_cover_art_url,
-    AcquireStageBadge, AlbumDeletion, Auth, ConnectHubStatus, DrawerTab, OtherDevice,
+    AcquireStageBadge, AlbumDeletions, Auth, ConnectHubStatus, DrawerTab, OtherDevice,
     PendingDropQueue, PlayerContext, PlayerState, PlayerTrack, ShareModalTarget, WaitingSongs,
 };
 
@@ -81,7 +81,7 @@ pub struct WebStudioContext {
     pub pending_drops: Signal<PendingDropQueue>,
     pub decisions: ui::Decisions,
     pub guard_modal: Signal<Option<GuardModalState>>,
-    pub album_guard_modal: Signal<Option<AlbumDeletion>>,
+    pub album_deletions: Signal<AlbumDeletions>,
     pub deleted_song_ids: Signal<Vec<String>>,
     pub deleted_album_ids: Signal<Vec<String>>,
     pub playlist_modal: Signal<Option<PlaylistModalState>>,
@@ -189,13 +189,13 @@ pub fn play_inspected(notices: ui::Notices, player: PlayerContext, track: Player
     }
 }
 
-/// The HTTP reply supplies the ID needed to consume buffered download events.
-/// Keep it alive across route changes, but cancel it with the player provider.
-pub(super) fn spawn_acquire_request(
-    states: Signal<HashMap<String, AcquireTrackState>>,
+/// Runs a request whose answer goes into `state` of the player. It lives as long as `state`, also
+/// when the page or the row that asked is gone.
+pub(super) fn spawn_with_state<T: 'static>(
+    state: Signal<T>,
     request: impl std::future::Future<Output = ()> + 'static,
 ) {
-    dioxus::core::Runtime::current().in_scope(states.origin_scope(), || spawn(request));
+    dioxus::core::Runtime::current().in_scope(state.origin_scope(), || spawn(request));
 }
 
 impl WebStudioContext {
@@ -1052,7 +1052,7 @@ impl WebStudioContext {
         self.playlists
             .read()
             .iter()
-            .filter(|pl| !pl.is_smart && !pl.category.is_soulbeet_mix())
+            .filter(|pl| pl.is_editable())
             .map(|pl| ui::PlaylistTargetOption {
                 id: pl.id.clone(),
                 name: pl.name.clone(),
@@ -1505,10 +1505,7 @@ impl WebStudioContext {
             return;
         }
         let mixes = self.contextual_mixes.peek().clone();
-        let changed = self.playlists.peek().iter().any(|pl| {
-            pl.category
-                != ui::classify_playlist_category(&pl.id, Some(&pl.comment), pl.is_smart, &mixes)
-        });
+        let changed = self.playlists.peek().iter().any(|pl| pl.category != pl.classify(&mixes));
         if !changed {
             return;
         }
@@ -1973,7 +1970,8 @@ impl WebStudioContext {
             &request.title,
         );
         studio.acquire_states.write().insert(key.clone(), state);
-        spawn_acquire_request(studio.acquire_states, async move {
+        // The reply has the ID that the buffered download events need.
+        spawn_with_state(studio.acquire_states, async move {
             let response = auth
                 .call(api::acquire_and_play((*request).clone()))
                 .await
@@ -2086,7 +2084,7 @@ pub(super) fn classify_playlists_in_place(
     mixes: &[ContextualMixSummary],
 ) {
     for pl in playlists.iter_mut() {
-        pl.category = ui::classify_playlist_category(&pl.id, Some(&pl.comment), pl.is_smart, mixes);
+        pl.category = pl.classify(mixes);
     }
 }
 

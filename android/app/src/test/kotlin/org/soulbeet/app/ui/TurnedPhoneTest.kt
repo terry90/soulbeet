@@ -6,6 +6,7 @@ import android.graphics.Insets
 import android.provider.Settings
 import android.view.WindowInsets
 import android.view.inspector.WindowInspector
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
@@ -236,7 +237,13 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
         app { copy(notice = null) }
     }
 
-    private fun assertOpen(moment: String) = stays.forEach { assertTrue("$moment: no ${it.description}", find(it)) }
+    /** A window that lies under another one is not open for the listener. */
+    private val inFront = SemanticsMatcher("is in the window in front") {
+        (it.root as ViewRootForTest).view.rootView === WindowInspector.getGlobalWindowViews().last()
+    }
+
+    private fun assertOpen(moment: String) =
+        stays.forEach { assertTrue("$moment: no ${it.description} in front", find(it and inFront)) }
 
     private fun scrollDown() {
         val scrolls = SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollBy)
@@ -496,6 +503,11 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
                 tap("Save as Playlist")
                 type("Playlist Name")
                 type("Description")
+            },
+            Opened("the songs of an album") {
+                val album = songs.mapIndexed { nth, song -> song.copy(isDiscovery = nth == 2) }
+                signedIn { copy(selectedContainer = roadTrip.copy(kind = ContainerKind.ALBUM, title = "Night Garden", tracks = album)) }
+                stays("Album actions", "Drop")
             },
             Opened("the new name of a playlist") {
                 signedIn { copy(selectedContainer = roadTrip) }

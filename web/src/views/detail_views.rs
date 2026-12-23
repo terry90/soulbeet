@@ -12,10 +12,10 @@ use shared::metadata::{AlbumEdition, CatalogAlbumDetail};
 use shared::recommendation::SeedRadioRequest;
 use soulbeet_i18n::{use_i18n, use_locale_signal, Locale, Translator};
 use ui::{
-    format_duration, friendly_error, resolve_playlist_mix_sleeve_slug, use_player,
-    use_album_facts, web_cover_art_url, AlbumEditionsPickerModal, AlbumFactLine,
-    AlbumFactLineLoading, AlbumRowsLoading, ArtFallbackKind, CollectionActions, ConfirmModal,
-    CoverImage, DecisionSong, IconChevronLeft, IconCopy, IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader,
+    format_duration, friendly_error, use_album_facts, use_player, web_cover_art_url,
+    AlbumEditionsPickerModal, AlbumFactLine, AlbumFactLineLoading, AlbumRowsLoading,
+    ArtFallbackKind, CollectionActions, ConfirmModal, CoverImage, DecisionSong, IconChevronLeft,
+    IconCopy, IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader,
     IconPencil, IconPlay, IconRadio, IconSearch, IconShare2, IconTrash2, IconUser, IconX, MenuTone,
     PlayerTrack, PlaylistArtwork, ShareModalTarget, SongDecision, StudioMenuDivider, StudioMenuItem, TrackIndex,
     TrackRow, TrackRowState, LOADING_LINE,
@@ -159,7 +159,7 @@ fn EditionsButton(disabled: bool, on_click: EventHandler<()>) -> Element {
 pub(crate) fn DetailPageSkeleton(
     kind: DetailKind,
     label: String,
-    /// What the playlist or mix says about itself, if it is known already.
+    /// What the playlist or mix says about itself, empty if nothing. None while that is unknown.
     #[props(default)]
     about: Option<String>,
 ) -> Element {
@@ -171,6 +171,7 @@ pub(crate) fn DetailPageSkeleton(
     const TITLE: &str = "text-2xl sm:text-[30px] font-bold tracking-[-0.025em] leading-[1.15]";
     const ABOUT: &str =
         "w-fit max-w-2xl rounded-[6px] bg-beet-surface-high text-transparent select-none";
+    let is_unknown = about.is_none();
     let about = about.filter(|about| !about.trim().is_empty());
 
     let art = match kind {
@@ -221,6 +222,8 @@ pub(crate) fn DetailPageSkeleton(
                             }
                             if let Some(about) = about {
                                 p { class: "text-[13px] {ABOUT}", "{about}" }
+                            } else if kind == DetailKind::Playlist && is_unknown {
+                                p { class: "text-[13px] {LOADING_LINE}", "{label}" }
                             }
                             if kind == DetailKind::Playlist {
                                 p { class: "tabular-nums-mono text-[11px] {LOADING_LINE}", "{songs}" }
@@ -336,15 +339,8 @@ pub fn PlaylistDetailPage(id: String) -> Element {
         }
         spawn(async move {
             match fetch_playlist_detail(&info, &pid).await {
-                Ok(Some((mut pl, list))) => {
+                Ok(Some((pl, list))) => {
                     if route.is_current(next_req) {
-                        let mixes = studio.contextual_mixes.peek().clone();
-                        pl.category = ui::classify_playlist_category(
-                            &pl.id,
-                            Some(&pl.comment),
-                            pl.is_smart,
-                            &mixes,
-                        );
                         studio.sync_playlist_count(&pid, list.len() as u32);
                         if summary.peek().as_ref() != Some(&pl) {
                             summary.set(Some(pl));
@@ -516,7 +512,8 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                 DetailPageSkeleton {
                     kind: DetailKind::Playlist,
                     label: t.library_loading_playlist_aria().to_string(),
-                    about: studio.playlists.read().iter().find(|pl| pl.id == id).map(|pl| pl.comment.clone()),
+                    about: studio.playlists.read().iter().find(|pl| pl.id == id)
+                        .map(|pl| shared::navidrome::listener_comment(&pl.comment).unwrap_or_default().to_string()),
                 }
             } else if let Some(err) = error() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
@@ -525,9 +522,11 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                     }
                     p { class: "text-[13px] text-beet-text-secondary", "{err}" }
                 }
-            } else if let Some(pl) = summary.read().clone() {
+            } else if let Some(mut pl) = summary.read().clone() {
                 {
-                    let is_static_editable = !pl.is_smart && !pl.category.is_soulbeet_mix();
+                    // The mixes can arrive after the playlist.
+                    pl.category = pl.classify(&studio.contextual_mixes.read());
+                    let is_static_editable = pl.is_editable();
                     let can_edit_entries = is_static_editable && !offline_only && !busy_mutation();
                     let total_secs: u32 = if pl.duration > 0 {
                         pl.duration
@@ -544,16 +543,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                         .filter(|sid| !sid.is_empty())
                         .collect();
 
-                    let mixes_snapshot = studio.contextual_mixes.read().clone();
-                    let matched_slug = mixes_snapshot
-                        .iter()
-                        .find(|m| m.navidrome_playlist_id.as_deref() == Some(pl.id.as_str()))
-                        .map(|m| m.slug.as_str());
-                    let mix_slug = resolve_playlist_mix_sleeve_slug(
-                        matched_slug,
-                        &pl.name,
-                        Some(&pl.comment),
-                    );
+                    let mix_slug = pl.mix_sleeve(&studio.contextual_mixes.read());
                     let pl_cover_url = pl.cover_art_url(400);
                     let src_slug_play = mix_slug.clone();
                     let src_pid_play = pl.id.clone();
@@ -596,9 +586,9 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                     "{pl.name}"
                                 }
 
-                                if !pl.comment.trim().is_empty() {
+                                if let Some(about) = shared::navidrome::listener_comment(&pl.comment) {
                                     p { class: "text-[13px] text-beet-text-secondary max-w-2xl",
-                                        "{pl.comment}"
+                                        "{about}"
                                     }
                                 }
 
@@ -643,6 +633,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                         StudioMenuItem {
                                             icon: rsx! { IconCopy { size: 16 } },
                                             label: t.library_duplicate(),
+                                            hint: busy_mutation().then(|| t.library_playlist_change_running().to_string()),
                                             disabled: busy_mutation(),
                                             on_pick: move |()| {
                                                 if busy_mutation() {
@@ -651,7 +642,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                 busy_mutation.set(true);
                                                 let request = route.next_request();
                                                 let copy_name = t.library_copy_suffix(&pl_for_dup.name);
-                                                let copy_comment = (!pl_for_dup.comment.is_empty()).then(|| pl_for_dup.comment.clone());
+                                                let copy_comment = shared::navidrome::listener_comment(&pl_for_dup.comment).map(String::from);
                                                 let ids = dup_song_ids.clone();
                                                 spawn(async move {
                                                     match auth
@@ -1025,6 +1016,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                         .map(|t| t.id.clone())
                         .filter(|sid| !sid.is_empty())
                         .collect();
+                    let no_songs = display_tracks.is_empty().then(|| t.library_album_empty().to_string());
 
                     rsx! {
                         section { class: "rounded-[16px] bg-beet-surface-low border border-beet-border-subtle p-[14px] md:p-[24px] flex flex-col sm:flex-row items-start sm:items-end gap-[16px] md:gap-[20px]",
@@ -1086,18 +1078,21 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                         StudioMenuItem {
                                             icon: rsx! { IconListMusic { size: 16 } },
                                             label: t.player_add_to_queue(),
+                                            hint: no_songs.clone(),
                                             disabled: display_tracks.is_empty(),
                                             on_pick: move |()| player.enqueue_last_batch(tracks_for_queue.clone()),
                                         }
                                         StudioMenuItem {
                                             icon: rsx! { IconListPlus { size: 16 } },
                                             label: t.track_row_add_to_playlist(),
+                                            hint: no_songs.clone(),
                                             disabled: alb_ids.is_empty(),
                                             on_pick: move |()| studio.open_add_to_playlist(alb_name.clone(), alb_ids.clone()),
                                         }
                                         StudioMenuItem {
                                             icon: rsx! { IconShare2 { size: 16 } },
                                             label: t.share_title_album(),
+                                            hint: no_songs.clone(),
                                             disabled: display_tracks.is_empty(),
                                             on_pick: move |()| {
                                                 studio.open_share_modal(ShareModalTarget::Album {
@@ -1112,6 +1107,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                             StudioMenuItem {
                                                 icon: rsx! { IconDisc3 { size: 16 } },
                                                 label: t.search_editions_btn(),
+                                                hint: offline_only.then(|| t.discover_offline_only_active().to_string()),
                                                 count: editions_count,
                                                 tone: MenuTone::Accent,
                                                 disabled: offline_only,
@@ -1122,11 +1118,11 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                         StudioMenuItem {
                                             icon: rsx! { IconTrash2 { size: 16 } },
                                             label: t.guard_delete_album_btn(),
+                                            hint: offline_only.then(|| t.discover_offline_only_active().to_string()).or(no_songs),
                                             tone: MenuTone::Danger,
                                             disabled: offline_only || display_tracks.is_empty(),
                                             on_pick: move |()| {
                                                 studio.drop_album(
-                                                    t,
                                                     auth,
                                                     alb_id_delete.clone(),
                                                     alb_name_delete.clone(),

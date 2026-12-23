@@ -10,7 +10,7 @@ use ui::{
 };
 
 use super::silent_sync::sync_silently;
-use super::{discard_error, fail_closed_guard_preview, spawn_studio_task, DesktopStudio};
+use super::{discard_error, spawn_studio_task, DesktopStudio};
 
 impl DesktopStudio {
     /// Every button, key and menu entry that decides about a song ends here.
@@ -208,11 +208,6 @@ impl DesktopStudio {
         if track.id.is_empty() || self.pending_drops.peek().waits(&PendingDropItem::from(&track)) {
             return;
         }
-        let checking = self.settings_translator().guard_inspecting_protection();
-        self.guard_preview.set(Some(fail_closed_guard_preview(
-            track.id.clone(),
-            checking.into(),
-        )));
         self.guard_modal_track.set(Some(track.clone()));
         self.audit_delete_guard(track.id);
     }

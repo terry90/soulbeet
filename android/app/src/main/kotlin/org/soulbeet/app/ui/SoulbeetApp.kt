@@ -377,7 +377,7 @@ private fun MainStudioShell(
             state.shareHistory.isOpen -> viewModel.closeShareHistory()
             state.shareSheet != null -> if (!state.shareSheet.isSubmitting) viewModel.closeShareSheet()
             state.albumEditions != null -> viewModel.dismissAlbumEditions()
-            state.albumDeletion != null -> if (!state.albumDeleteInFlight) viewModel.dismissAlbumGuardSheet()
+            state.albumDeletion != null -> viewModel.dismissAlbumGuardSheet()
             state.songRemoval != null -> viewModel.dismissGuardSheet()
             state.remoteAlbumDetail != null -> viewModel.closeRemoteAlbum()
             state.remoteArtistDetail != null -> viewModel.closeRemoteArtist()
@@ -846,6 +846,8 @@ private fun MainStudioShell(
             onSteer = { option -> viewModel.steerSeasonalPack(mixDetail.mix.slug, option) },
             onTogglePin = viewModel::togglePin,
             onKeepOffline = viewModel::keepOffline,
+            onRemoveOfflineCopy = viewModel::removeOfflineCopy,
+            onUndo = viewModel::undo,
             onRefreshMix = { viewModel.refreshMix(mixDetail.mix.slug) },
             onSaveAsPlaylist = { name, comment ->
                 viewModel.createPlaylist(name, comment, mixDetail.tracks.map { it.id })
@@ -878,7 +880,7 @@ private fun MainStudioShell(
                 val origin = if (isPlaylist) {
                     PlaybackOrigin.Playlist(
                         playlistId = detail.id,
-                        sleeveSlug = resolvePlaylistSleeveSlug(detail.title, detail.slug, detail.playlistKind),
+                        sleeveSlug = resolvePlaylistSleeveSlug(detail.slug, detail.playlistKind),
                     )
                 } else {
                     PlaybackOrigin.NonMix
@@ -898,7 +900,7 @@ private fun MainStudioShell(
                     val origin = if (isPlaylist) {
                         PlaybackOrigin.Playlist(
                             playlistId = detail.id,
-                            sleeveSlug = resolvePlaylistSleeveSlug(detail.title, detail.slug, detail.playlistKind),
+                            sleeveSlug = resolvePlaylistSleeveSlug(detail.slug, detail.playlistKind),
                         )
                     } else {
                         PlaybackOrigin.NonMix
@@ -919,7 +921,7 @@ private fun MainStudioShell(
                 val origin = if (isPlaylist) {
                     PlaybackOrigin.Playlist(
                         playlistId = detail.id,
-                        sleeveSlug = resolvePlaylistSleeveSlug(detail.title, detail.slug, detail.playlistKind),
+                        sleeveSlug = resolvePlaylistSleeveSlug(detail.slug, detail.playlistKind),
                     )
                 } else {
                     PlaybackOrigin.NonMix
@@ -949,6 +951,10 @@ private fun MainStudioShell(
             onKeepOffline = {
                 detail.pinTarget?.let { target -> viewModel.keepOffline(target, detail.title) }
             },
+            onRemoveOfflineCopy = {
+                detail.pinTarget?.let { target -> viewModel.removeOfflineCopy(target, detail.title) }
+            },
+            onUndo = viewModel::undo,
             onAddAllToQueue = { viewModel.enqueueTracksLast(detail.tracks, sourceLabel = detail.title) },
             onAddAllToPlaylist = {
                 viewModel.addSongsToPlaylist(detail.title, detail.artist, detail.tracks.map { it.id })
@@ -1072,7 +1078,6 @@ private fun MainStudioShell(
     state.albumDeletion?.let { deletion ->
         AlbumDeleteGuardSheet(
             deletion = deletion,
-            busy = state.albumDeleteInFlight,
             onDismiss = viewModel::dismissAlbumGuardSheet,
             onConfirm = { deletion.preview?.let(viewModel::confirmAlbumDeletion) },
         )
@@ -1143,6 +1148,7 @@ private fun MainStudioShell(
     state.addToPlaylist?.let { songs ->
         AddToPlaylistSheet(
             songs = songs,
+            account = state.config.account,
             playlists = state.editableUserPlaylists,
             artAuthority = viewModel.artAuthority,
             isBusy = state.playlistMutationInFlight,

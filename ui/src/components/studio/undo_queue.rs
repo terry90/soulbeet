@@ -44,8 +44,8 @@ impl Removal {
     pub fn failure(self, t: Translator, title: &str, error: &str) -> String {
         match self {
             Self::Drop => t.undo_drop_failed(title, error),
-            Self::Delete => t.undo_delete_failed(title, error),
-            Self::Hide => t.undo_hide_failed(title, error),
+            Self::Delete => t.undo_delete_failed(error, title),
+            Self::Hide => t.undo_hide_failed(error, title),
         }
     }
 }
@@ -274,6 +274,15 @@ mod tests {
         assert!(queue.leaves(&track("gone")) && !queue.leaves(&track("")));
         let preview = PlayerTrack { discovery_track_id: Some("d1".into()), ..track("other") };
         assert!(queue.leaves(&preview));
+    }
+
+    #[test]
+    fn a_failed_removal_says_what_went_wrong_and_names_the_song_once() {
+        let t = Translator::new(soulbeet_i18n::Locale::En);
+        let says = |removal: Removal| removal.failure(t, "Moth Lantern", "The file is locked.");
+        assert_eq!(says(Removal::Delete), "Not deleted. The file is locked. (Moth Lantern)");
+        assert_eq!(says(Removal::Hide), "Not hidden. The file is locked. (Moth Lantern)");
+        assert_eq!(says(Removal::Drop), "Couldn’t drop “Moth Lantern”: The file is locked.");
     }
 
     use crate::undo::tests::{with_host, Log};

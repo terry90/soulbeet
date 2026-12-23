@@ -1014,6 +1014,8 @@ fn RateInMenu(label: String, rating: u8, on_rate: EventHandler<u8>) -> Element {
             StarStrip {
                 rating,
                 size: StarStripSize::Compact,
+                // The last star, not its target, ends where the line does.
+                class: "-mr-[calc((1.5rem-12px)/2)] [@media(hover:none)]:-mr-[calc((2.25rem-12px)/2)]",
                 on_rate: move |next| {
                     close.call(());
                     on_rate.call(next);

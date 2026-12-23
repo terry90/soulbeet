@@ -40,7 +40,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +60,7 @@ import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.MixSleeveLayout
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
+import org.soulbeet.app.ui.components.rememberThroughTurn
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -81,7 +81,7 @@ fun LivingMixesView(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    var pendingDelete by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDelete by rememberThroughTurn<String?>("living mixes", null)
 
     val customMixes = remember(vibeState.mixDefinitions) {
         vibeState.mixDefinitions.filter { it.isPersonalCustom }

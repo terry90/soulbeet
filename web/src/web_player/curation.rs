@@ -5,17 +5,18 @@ use dioxus::core::spawn_forever;
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 use shared::client::{
-    CurationAction, DropAlbumRequest, DropTrackRequest, KeepTrackRequest, RateTrackRequest,
-    StarTrackRequest,
+    CurationAction, DropAlbumRequest, DropTrackRequest, KeepTrackRequest,
+    RateTrackRequest, StarTrackRequest,
 };
-use soulbeet_i18n::Translator;
 use ui::{
-    classify_album_guard_mode, classify_guard_mode, current_translator, friendly_error, song_ids,
-    AlbumDeletion, AlbumGuardModalMode, Auth, GuardModalMode, PendingDropItem, PlayerContext,
-    PlayerTrack, Removal, SongDecision, SongRemovals,
+    album_deletion_words, classify_album_guard_mode, classify_guard_mode, current_translator,
+    deletion_error, deletion_failure_words, deletion_looks, deletion_progress, friendly_error,
+    is_gone, leaves_open_what_happened, server_is_away, sleep_ms, song_ids, AlbumDeletion,
+    AlbumGuardModalMode, Auth, GuardModalMode, PendingDropItem, PlayerContext, PlayerTrack,
+    Removal, SongDecision, SongRemovals,
 };
 
-use super::studio_context::WebStudioContext;
+use super::studio_context::{spawn_with_state, WebStudioContext};
 use super::triage::{drop_standing, DropStanding};
 use super::types::GuardModalState;
 use super::waiting_drops;
@@ -438,7 +439,7 @@ impl WebStudioContext {
             track,
             preview: None,
         }));
-        spawn(async move {
+        spawn_with_state(self.guard_modal, async move {
             let checked = auth.call(api::curation_guard_preview(song_id.clone())).await;
             // Cancelled, or another song is asked for by now.
             if !studio
@@ -456,8 +457,9 @@ impl WebStudioContext {
                     }
                 }
                 Err(e) => {
+                    warn!("song check failed: {e}");
                     studio.guard_modal.set(None);
-                    studio.show_toast(format!("Guard check failed: {}", friendly_error(&e)));
+                    studio.show_toast(current_translator().guard_check_failed());
                 }
             }
         });
@@ -554,7 +556,9 @@ impl WebStudioContext {
         match sent {
             Ok(result) if result.action == CurationAction::ConfirmationRequired => {
                 self.unhide_song(&item, removal);
-                self.show_toast(result.message);
+                let t = current_translator();
+                let reason = t.errors_code_import_already_in_library();
+                self.show_toast(removal.failure(t, &item.title, reason));
             }
             Ok(result) => {
                 match result.action {
@@ -575,12 +579,16 @@ impl WebStudioContext {
                 }
                 self.pending_drops.write().show(&item);
                 if removal == Removal::Delete {
-                    self.show_toast(result.message);
+                    let t = current_translator();
+                    self.show_toast(match result.action {
+                        CurationAction::ProtectedAndUnstarred => t.library_kept_hidden_toast(&item.title),
+                        _ => t.library_album_deleted_toast(&item.title),
+                    });
                 }
             }
             Err(e) => {
                 self.unhide_song(&item, removal);
-                let reason = friendly_error(&e);
+                let reason = deletion_error(&e);
                 self.show_toast(removal.failure(current_translator(), &item.title, &reason));
             }
         }
@@ -597,7 +605,7 @@ impl WebStudioContext {
                 self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
             }
             Err(e) => {
-                let reason = friendly_error(&e);
+                let reason = deletion_error(&e);
                 self.show_toast(Removal::Hide.failure(current_translator(), &item.title, &reason));
             }
         }
@@ -665,6 +673,13 @@ impl WebStudioContext {
         self.remove_with_undo(auth, player, track, removal);
     }
 
+    fn forget_deleted_song(&mut self, player: PlayerContext, song_id: &str) {
+        self.mark_song_deleted(song_id);
+        self.starred_tracks.write().retain(|t| t.id != song_id);
+        player.remove_track_from_queue(song_id);
+        self.notify_mix_drop_committed(song_id, None);
+    }
+
     pub fn mark_song_deleted(&mut self, song_id: &str) {
         if song_id.is_empty() {
             return;
@@ -699,7 +714,6 @@ impl WebStudioContext {
     /// the global `AlbumDeleteGuardModal` for confirmation.
     pub fn drop_album(
         &mut self,
-        t: Translator,
         auth: Auth,
         album_id: String,
         album_name: String,
@@ -709,77 +723,56 @@ impl WebStudioContext {
             return;
         }
         let mut studio = *self;
-        studio.album_guard_modal.set(Some(AlbumDeletion {
-            album_id: album_id.clone(),
-            album_name,
-            artist,
-            preview: None,
-            busy: false,
-        }));
-        spawn(async move {
+        let mut albums = self.album_deletions;
+        if !albums.write().ask(AlbumDeletion::asked(album_id.clone(), album_name, artist)) {
+            return;
+        }
+        spawn_with_state(albums, async move {
             let checked = auth
                 .call(api::curation_album_guard_preview(album_id.clone()))
                 .await;
-            // Cancelled, or another album is asked for by now.
-            if !studio
-                .album_guard_modal
-                .peek()
-                .as_ref()
-                .is_some_and(|asked| asked.album_id == album_id && asked.preview.is_none())
-            {
-                return;
+            if let Err(e) = &checked {
+                warn!("album check failed: {e}");
             }
-            match checked {
-                Ok(preview) => {
-                    if let Some(asked) = studio.album_guard_modal.write().as_mut() {
-                        asked.preview = Some(preview);
-                    }
-                }
-                Err(e) => {
-                    warn!("album check failed: {e}");
-                    studio.album_guard_modal.set(None);
-                    studio.show_toast(t.guard_check_failed());
-                }
+            let failed = checked.is_err();
+            if albums.write().checked(&album_id, checked.ok()) && failed {
+                studio.show_toast(current_translator().guard_check_failed());
             }
         });
     }
 
+    /// Whoever leaves the page meant to leave the question too. A deletion that runs goes on.
+    pub fn leave_removal_dialogs(&mut self) {
+        if self.guard_modal.peek().is_some() {
+            self.guard_modal.set(None);
+        }
+        if self.album_deletions.peek().open().is_some() {
+            self.album_deletions.write().leave();
+        }
+    }
+
     /// Executes the confirmed action from `AlbumDeleteGuardModal`.
     pub fn confirm_album_guard_modal(&mut self, auth: Auth, player: PlayerContext) {
-        let Some(current_modal) = self.album_guard_modal.peek().clone() else {
+        let mut albums = self.album_deletions;
+        let Some((AlbumDeletion { album_id, album_name, .. }, preview)) = albums.write().start()
+        else {
             return;
         };
-        let Some(preview) = current_modal.preview.filter(|_| !current_modal.busy) else {
-            return;
-        };
-        let mode = classify_album_guard_mode(&preview);
-        if mode == AlbumGuardModalMode::HardBlocked {
-            self.album_guard_modal.set(None);
-            return;
-        }
-
-        if let Some(m) = self.album_guard_modal.write().as_mut() {
-            m.busy = true;
-        }
-
+        let protect_only = classify_album_guard_mode(&preview) == AlbumGuardModalMode::ProtectAll;
         let mut studio = *self;
-        let album_id = preview.album_id;
-        let protect_only = mode == AlbumGuardModalMode::ProtectAll;
-        spawn(async move {
+        spawn_with_state(albums, async move {
             let req = DropAlbumRequest {
                 album_id: album_id.clone(),
                 confirm_delete: true,
                 protect_only,
                 reason: None,
             };
-            match auth.call(api::curation_drop_album(req)).await {
+            let t = current_translator();
+            let err = match auth.call(api::curation_drop_album(req)).await {
                 Ok(res) => {
-                    studio.album_guard_modal.set(None);
+                    albums.write().answer(&album_id, None);
                     for sid in &res.deleted_song_ids {
-                        studio.mark_song_deleted(sid);
-                        studio.starred_tracks.write().retain(|t| t.id != *sid);
-                        player.remove_track_from_queue(sid);
-                        studio.notify_mix_drop_committed(sid, None);
+                        studio.forget_deleted_song(player, sid);
                     }
                     for sid in &res.protected_song_ids {
                         player.state_signal().write().apply_curation_update(
@@ -795,21 +788,53 @@ impl WebStudioContext {
                         }
                         studio.notify_mix_drop_committed(sid, None);
                     }
-                    if res.protected_tracks == 0
-                        && res.blocked_tracks == 0
-                        && (res.deleted_tracks > 0 || res.dropped_discovery_tracks > 0)
-                    {
-                        studio.mark_album_deleted(&res.album_id);
+                    let deleted = res.deleted_song_ids.len();
+                    let kept = res.protected_song_ids.len() + res.blocked_song_ids.len();
+                    if kept == 0 {
+                        studio.mark_album_deleted(&album_id);
                     }
-                    studio.show_toast(res.message);
+                    studio.show_toast(album_deletion_words(t, &album_name, deleted, deleted + kept));
+                    return;
                 }
-                Err(e) => {
-                    if let Some(m) = studio.album_guard_modal.write().as_mut() {
-                        m.busy = false;
+                Err(err) => err,
+            };
+            let mut found = Some(preview.clone());
+            let mut gone = Vec::new();
+            let looks = leaves_open_what_happened(&err);
+            if looks {
+                albums.write().look(&album_id);
+                for pause in deletion_looks(server_is_away(&err) && !protect_only) {
+                    sleep_ms(*pause).await;
+                    let checked = auth.call(api::curation_album_guard_preview(album_id.clone())).await;
+                    let album_is_gone = checked.as_ref().is_err_and(is_gone);
+                    // What the first check found can be too much by now.
+                    found = checked.ok();
+                    if found.is_none() && !album_is_gone {
+                        continue;
                     }
-                    studio.show_toast(format!("Album deletion failed: {}", friendly_error(&e)));
+                    let over;
+                    (gone, over) = deletion_progress(&preview, found.as_ref());
+                    if over {
+                        albums.write().answer(&album_id, None);
+                        for sid in &gone {
+                            studio.forget_deleted_song(player, sid);
+                        }
+                        let songs = preview.tracks.len();
+                        if gone.len() == songs {
+                            studio.mark_album_deleted(&album_id);
+                        }
+                        studio.show_toast(album_deletion_words(t, &album_name, gone.len(), songs));
+                        return;
+                    }
                 }
             }
+            for sid in &gone {
+                studio.forget_deleted_song(player, sid);
+            }
+            let still_there = looks && found.is_some();
+            albums.write().answer(&album_id, found);
+            let words = deletion_failure_words(t, &album_name, &deletion_error(&err), still_there);
+            studio.show_toast(words);
         });
     }
 }

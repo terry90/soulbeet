@@ -27,15 +27,13 @@ internal data class TvLibrary(val playlists: List<TvCard>, val mixes: List<TvCar
 private val mixKinds = setOf("discovery", "rolling", "moment", "seasonal")
 
 private fun FfiPlaylist.mixSlug(): String? =
-    slug?.takeIf(String::isNotBlank)?.let(::normalizeMixSlug)
-        ?: id.takeIf { it.startsWith("mix:") }?.removePrefix("mix:")?.let(::normalizeMixSlug)
-        ?: resolvePlaylistSleeveSlug(name, kind = kind)
+    (slug?.takeIf(String::isNotBlank) ?: id.takeIf { it.startsWith("mix:") }?.removePrefix("mix:"))
+        ?.let(::normalizeMixSlug)
 
 internal fun tvLibrary(playlists: List<FfiPlaylist>, contextual: List<ContextualMixUi>): TvLibrary {
     // Match the core's personal (user and smart) and curated shelves, without the car's row caps.
     val available = playlists.filter { it.songCount > 0 && it.id.isNotBlank() }.distinctBy { it.id }
     val byId = available.associateBy { it.id }
-    val curated = available.filter { it.kind in mixKinds }
     val mixes = mutableListOf<TvCard>()
     val ids = mutableSetOf<String>()
     val slugs = mutableSetOf<String>()
@@ -48,10 +46,7 @@ internal fun tvLibrary(playlists: List<FfiPlaylist>, contextual: List<Contextual
         // Sync can materialize a synthetic playlist when the server's ID isn't in this library.
         // Leave the ID null when neither exists so the player fetches tracks by slug.
         val synthetic = "mix:${mix.slug}"
-        val local = serverId?.let(byId::get)
-            ?: byId[synthetic]
-            ?: curated.firstOrNull { it.mixSlug() == slug }
-            ?: curated.firstOrNull { isActiveMixSlug(it.mixSlug(), slug) }
+        val local = serverId?.let(byId::get) ?: byId[synthetic]
         val id = local?.id ?: synthetic
         if (!ids.add(id)) continue
         if (serverId != null) ids.add(serverId)
@@ -74,7 +69,7 @@ internal fun tvLibrary(playlists: List<FfiPlaylist>, contextual: List<Contextual
             if (slugs.any { isActiveMixSlug(it, slug) }) continue
             slugs.add(slug)
         }
-        val sleeve = resolvePlaylistSleeveSlug(playlist.name, slug, playlist.kind)
+        val sleeve = resolvePlaylistSleeveSlug(slug, playlist.kind)
         mixes += TvCard(playlist.id, playlist.name, playlist.coverArtId, sleeve)
     }
     return TvLibrary(personal, mixes)

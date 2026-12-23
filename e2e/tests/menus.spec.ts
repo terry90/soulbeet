@@ -1,8 +1,11 @@
 // The dots and the menu behind them: where it opens, how it is used without a mouse, and the row
 // of buttons it belongs to. The library is answered here, so nothing in it moves by itself.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { type BrowserContext, expect, type Locator, type Page, test, type WebSocketRoute } from '@playwright/test';
 import { freshSession } from '../helpers/app.js';
+import { e2eRoot } from '../helpers/env.js';
 
 const ok = (data: Record<string, unknown>) => ({
   json: { 'subsonic-response': { status: 'ok', version: '1.16.1', ...data } },
@@ -14,9 +17,11 @@ const songs = Array.from({ length: 24 }, (_, i) => ({
 
 /**
  * Signs in to a linked library with one album, one playlist and one mix, whose songs come with `ready`.
- * Playlist and mix describe themselves with `about`.
+ * Playlist and mix describe themselves with `about`, the playlist is called `name`.
  */
-async function openLibrary(context: BrowserContext, page: Page, ready?: Promise<void>, about?: string): Promise<void> {
+async function openLibrary(
+  context: BrowserContext, page: Page, ready?: Promise<void>, about?: string, name = 'Slow Evenings',
+): Promise<void> {
   const mix = {
     slug: 'drive', kind: 'moment', i18n_key: 'drive', owned_pct: 75, offline_priority: true, custom_description: about,
     exclude_from_core_taste: false, track_count: songs.length, target_tracks: songs.length,
@@ -44,7 +49,7 @@ async function openLibrary(context: BrowserContext, page: Page, ready?: Promise<
     const method = new URL(route.request().url()).pathname.split('/').pop()!.replace('.view', '');
     if (method === 'getAlbum' || method === 'getPlaylist') await ready;
     const album = { id: 'night', name: 'Night Garden', artist: 'Hollow Pines', artistId: 'h', year: 2016, songCount: songs.length };
-    const playlist = { id: 'p', name: 'Slow Evenings', songCount: songs.length, owner: 'listener', comment: about };
+    const playlist = { id: 'p', name, songCount: songs.length, owner: 'listener', comment: about };
     const answers: Record<string, Record<string, unknown>> = {
       getAlbum: { album: { ...album, song: songs } },
       getAlbumList2: { albumList2: { album: [album] } },
@@ -173,7 +178,7 @@ test('a menu without room above or below becomes a sheet and goes back', async (
   const last = page.getByRole('menuitem', { name: 'Delete Album' });
   await expect(last).toBeFocused();
 
-  for (const [width, height, sheet] of [[390, 360, true], [844, 390, true], [390, 844, false]] as const) {
+  for (const [width, height, sheet] of [[390, 300, true], [844, 300, true], [390, 844, false]] as const) {
     await page.setViewportSize({ width, height });
     const dialog = page.getByRole('dialog', { name: 'Hollow Pines Night Garden' });
     await expect(dialog).toHaveCount(sheet ? 1 : 0);
@@ -185,8 +190,18 @@ test('a menu without room above or below becomes a sheet and goes back', async (
       expect(box.y).toBeGreaterThanOrEqual(14);
       if (width < 768) expect(box.y + box.height).toBe(height);
       await expect(dialog.getByRole('button', { name: 'Close' }).locator('svg')).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press('Home');
+      await page.keyboard.press('End');
+      await expect(last).toBeFocused();
       const row = (await last.boundingBox())!;
       expect(row.height).toBe(48);
+      // The list cuts off whatever lies outside its entries, so the ring lies inside them.
+      expect(await last.evaluate((entry) => getComputedStyle(entry).boxShadow)).toMatch(/ 0px 0px 0px 2px inset/);
+      // The line under the title is inset like the one above the last entry.
+      const lines = await page.locator('[data-menu-surface] [role="separator"], [data-menu-surface] [id$="-title"]')
+        .evaluateAll((all) => all.map((line) => [line.getBoundingClientRect().left, line.getBoundingClientRect().right]));
+      expect.soft(lines).toEqual([lines[0], lines[0]]);
+      expect.soft(lines[0]![0]! - box.x).toBeCloseTo(width < 768 ? 16 : 17, 0);
       expect(box.y + box.height - row.y - row.height).toBeCloseTo(width < 768 ? 16 : 17, 0);
     }
   }
@@ -194,6 +209,211 @@ test('a menu without room above or below becomes a sheet and goes back', async (
   await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
   await expect(page.getByRole('menu')).toHaveCount(0);
   await expect(dots).toBeFocused();
+});
+
+test('a sheet that does not show every entry says so, and stays where it was scrolled to', async ({ context, page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await openLibrary(context, page);
+  await page.goto('/playlist/p');
+  await page.getByRole('main').getByRole('button', { name: 'More actions for Song 1', exact: true }).click();
+  const [menu, last] = [page.getByRole('menu'), page.getByRole('menuitem').last()];
+  const places = async () => {
+    const [box, row, word] = [await menu.boundingBox(), await last.boundingBox(), await last.locator('span span').boundingBox()];
+    return { end: box!.y + box!.height, row: row!.y + row!.height, word: word! };
+  };
+  await expect(page.getByRole('dialog')).toHaveCount(1);
+  const before = await places();
+  expect.soft(before.end, 'the entries run to the lower edge').toBe(640);
+  expect(before.row, 'there is more').toBeGreaterThan(640);
+  expect.soft(before.word.y + before.word.height / 2, 'its word is seen').toBeLessThan(640 - 4);
+
+  await menu.evaluate((all) => { all.scrollTop = all.scrollHeight; });
+  const after = await places();
+  expect.soft(after.end - after.row).toBeCloseTo(16, 0);
+
+  await page.setViewportSize({ width: 568, height: 320 });
+  await menu.evaluate((all) => { all.scrollTop = 150; });
+  await page.setViewportSize({ width: 568, height: 340 });
+  await page.waitForTimeout(200);
+  expect(await menu.evaluate((all) => all.scrollTop)).toBe(150);
+});
+
+test('rating a song from its menu gives focus back, and the stars end where the line does', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openAlbum(context, page);
+  const dots = page.getByRole('main').getByRole('button', { name: 'More actions for Song 1', exact: true });
+  const star = page.getByRole('group').getByRole('radio', { name: /4/ });
+
+  await dots.click();
+  const [ink, line] = [await star.locator('xpath=../*[last()]').locator('svg').boundingBox(), await page.getByRole('separator').first().boundingBox()];
+  // The star fills 20 of the 24 units of its drawing.
+  expect.soft(ink!.x + ink!.width * (22 / 24)).toBeCloseTo(line!.x + line!.width, 0);
+  await star.click();
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(dots).toBeFocused();
+
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.getByRole('radio').and(page.locator(':focus'))).toHaveCount(1);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(dots).toBeFocused();
+});
+
+test('a press beside the entries leaves the keys to the menu', async ({ context, page }) => {
+  for (const [width, height] of [[1280, 800], [390, 360]] as const) {
+    await page.setViewportSize({ width, height });
+    if (width === 1280) await openAlbum(context, page);
+    const dots = page.getByRole('main').getByRole('button', { name: 'More actions for Song 1', exact: true });
+    await dots.click();
+    const sheet = height === 360;
+    const beside = [page.getByText('Rate', { exact: true }), ...(sheet ? [page.getByRole('dialog').getByText('Song 1', { exact: true })] : [])];
+    for (const word of beside) {
+      await word.click();
+      await expect(page.getByRole('menu')).toHaveCount(1);
+      await page.keyboard.press('q');
+      await page.keyboard.press('ArrowDown');
+      await expect(page.getByRole('menuitem').first()).toBeFocused();
+    }
+    // A single key on a star does not reach the page either.
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('q');
+    await beside[0]!.click();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(dots).toBeFocused();
+    await expect(page.getByRole('complementary').getByText('Up Next')).toHaveCount(0);
+  }
+});
+
+test('the dots of a shared song open the same menu', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openLibrary(context, page);
+  await page.route('**/api/shares/batch/**', (route) => route.fulfill({ json: {
+    batch_id: 'b', sender_username: 'friend', is_recipient: true, created_at: '2026-12-12T12:00:00Z', is_album: false,
+    tracks: songs.slice(0, 3).map(({ id, title, artist, album }) => ({
+      share_id: `share-${id}`, title, artist, album, song_id: id, status: 'ready',
+    })),
+  } }));
+  await page.goto('/shared/b');
+  const rows = page.getByRole('dialog').getByText('Song 2', { exact: true });
+  const before = await rows.boundingBox();
+  const dots = page.getByRole('button', { name: 'More actions for Song 1', exact: true });
+  await dots.click();
+  await expect(page.getByRole('menuitem')).toHaveText(['Play Next', 'Add to Queue']);
+  expect(await rows.boundingBox()).toEqual(before);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(dots).toBeFocused();
+  await expect(rows).toBeVisible();
+});
+
+test('a copy of a mix does not get the mark of the mix', async ({ context, page }) => {
+  await openLibrary(context, page, undefined, 'soulbeet:contextual:rainy_day');
+  const sent: unknown[] = [];
+  await page.route('**/api/playlists/create', (route) => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ json: { id: 'copy', name: 'Slow Evenings (Copy)', comment: '', public: false, song_count: 24, duration: 0 } });
+  });
+  await page.goto('/playlist/p');
+  await page.getByRole('main').getByRole('button', { name: 'Playlist actions', exact: true }).click();
+  await expect(page.getByText('soulbeet:contextual')).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'Duplicate' }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]).toMatchObject({ name: 'Slow Evenings (Copy)', comment: null });
+});
+
+test('Duplicate says that a playlist is being changed while a copy is made', async ({ context, page }) => {
+  await openLibrary(context, page);
+  await page.route('**/api/playlists/create', () => undefined);
+  await page.goto('/playlist/p');
+  const dots = page.getByRole('main').getByRole('button', { name: 'Playlist actions', exact: true });
+  await dots.click();
+  const copy = page.getByRole('menuitem', { name: 'Duplicate' });
+  await expect(copy).toHaveText('Duplicate');
+  await copy.click();
+  await dots.click();
+  await expect(copy).toBeDisabled();
+  await expect(copy).toContainText('A playlist is being changed.');
+});
+
+test('an open menu keeps its size when the copy ends', async ({ context, page }) => {
+  await openLibrary(context, page);
+  let end = () => {};
+  await page.route('**/api/playlists/create', async (route) => {
+    await new Promise<void>((resolve) => { end = resolve; });
+    return route.fulfill({ status: 500, json: { message: 'offline' } });
+  });
+  await page.goto('/playlist/p');
+  const dots = page.getByRole('main').getByRole('button', { name: 'Playlist actions', exact: true });
+  const copy = page.getByRole('menuitem', { name: 'Duplicate' });
+  await dots.click();
+  await copy.click();
+  await dots.click();
+  const reason = page.getByText('A playlist is being changed.');
+  await expect(reason).toBeVisible();
+  const places = async () => [
+    await page.locator('[data-menu-surface]').boundingBox(),
+    await page.getByRole('menuitem', { name: 'Delete Playlist' }).boundingBox(),
+  ];
+  const before = await places();
+  end();
+  await expect(copy).toBeEnabled();
+  await expect(reason).toBeHidden();
+  expect(await places()).toEqual(before);
+  await page.keyboard.press('Escape');
+  await dots.click();
+  await expect(copy).toBeVisible();
+  await expect(reason).toHaveCount(0);
+});
+
+test('a playlist called like a mix keeps its own cover and menu, and only a mix has the cover of one', async ({ context, page }) => {
+  const sleeve = page.getByRole('main').locator('[id*="detail-pl-p"]');
+  await openLibrary(context, page, undefined, 'The drive to work, after Soulbeet Discovery', 'Drive Mix');
+  await page.goto('/playlist/p');
+  await expect(page.getByRole('heading', { name: 'Drive Mix' })).toBeVisible();
+  await page.getByRole('main').getByRole('button', { name: 'Playlist actions', exact: true }).click();
+  await expect(page.getByRole('menuitem')).toHaveText(['Rename / Edit', 'Duplicate', 'Delete Playlist']);
+  await expect(sleeve).toHaveCount(0);
+
+  await page.route('**/rest/getPlaylist*', (route) => {
+    const mix = { id: 'p', name: 'Deep Focus', songCount: 24, owner: 'listener', comment: 'soulbeet:contextual:focus' };
+    return route.fulfill(ok(route.request().url().includes('getPlaylists')
+      ? { playlists: { playlist: [mix] } }
+      : { playlist: { ...mix, entry: songs } }));
+  });
+  await page.goto('/playlist/p');
+  await expect(sleeve).not.toHaveCount(0);
+});
+
+test('a playlist of another listener can be copied, not changed', async ({ context, page }) => {
+  await openLibrary(context, page);
+  const mine = { id: 'p', name: 'Slow Evenings', songCount: 24, owner: 'listener' };
+  const theirs = { id: 't', name: 'Friday Party', songCount: 24, owner: 'housemate' };
+  const theirMix = { ...theirs, id: 'm', name: 'Their Drive', comment: 'soulbeet:contextual:drive' };
+  await page.route('**/rest/getPlaylist*', (route) => {
+    const url = new URL(route.request().url());
+    const one = [mine, theirs, theirMix].find((playlist) => playlist.id === url.searchParams.get('id'));
+    return route.fulfill(ok(one ? { playlist: { ...one, entry: songs } } : { playlists: { playlist: [mine, theirs, theirMix] } }));
+  });
+  const main = page.getByRole('main');
+  await page.goto('/library?tab=playlists');
+  await expect(main.getByText('Friday Party', { exact: true })).toBeVisible();
+  await expect(main.getByText('Their Drive', { exact: true })).toBeVisible();
+  for (const [id, entries] of [
+    ['p', ['Rename / Edit', 'Duplicate', 'Delete Playlist']], ['t', ['Duplicate']], ['m', ['Duplicate']],
+  ] as const) {
+    await page.goto(`/playlist/${id}`);
+    await main.getByRole('button', { name: 'Playlist actions', exact: true }).click();
+    await expect(page.getByRole('menuitem')).toHaveText([...entries]);
+    await page.keyboard.press('Escape');
+  }
+  await main.getByRole('button', { name: 'More actions for Song 1', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Add to Playlist' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('Slow Evenings', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Friday Party', { exact: true })).toHaveCount(0);
+  await expect(dialog.getByText('Their Drive', { exact: true })).toHaveCount(0);
 });
 
 test('the whole album goes to the queue once, and a closed playlist dialog gives focus back', async ({ context, page }) => {
@@ -205,6 +425,7 @@ test('the whole album goes to the queue once, and a closed playlist dialog gives
   await dots.click();
   await page.getByRole('menuitem', { name: 'Add to Queue' }).click();
   await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(page.getByRole('status').filter({ hasText: /queue/i })).toHaveCount(1);
   await page.getByRole('button', { name: 'Toggle Queue' }).click();
   await expect(page.getByRole('complementary').getByText('Song 24', { exact: true })).toHaveCount(1);
 
@@ -215,6 +436,29 @@ test('the whole album goes to the queue once, and a closed playlist dialog gives
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(dots).toBeFocused();
   expect(asked).toEqual([]);
+});
+
+test('editions are asked for once, when somebody wants to see them', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const dots = await openAlbum(context, page);
+  let asked = 0;
+  await page.route('**/api/metadata/editions', (route) => {
+    asked += 1;
+    return route.fulfill({ json: [
+      { id: 'e1', title: 'Night Garden', year: '2016', country: 'FR', disambiguation: null, track_count: 24, format: 'CD', release_group_id: 'g' },
+    ] });
+  });
+  await dots.click();
+  expect(asked).toBe(0);
+  for (const again of [false, true]) {
+    if (again) await dots.click();
+    await page.getByRole('menuitem', { name: /^Editions/ }).click();
+    const picker = page.getByRole('dialog');
+    await expect(picker.getByText('FR', { exact: false }).first()).toBeVisible();
+    expect(asked).toBe(1);
+    await picker.getByRole('button', { name: 'Close' }).click();
+    await expect(picker).toHaveCount(0);
+  }
 });
 
 test('a menu closes when its button goes away, and focus moves to what took its place', async ({ context, page }) => {
@@ -262,6 +506,32 @@ test('a menu closes when its button goes away, and focus moves to what took its 
   await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-focus-row]'))).toBe(true);
 });
 
+for (const [width, locale, size] of [[320, 'de', 100], [320, 'ru', 100], [390, 'de', 150], [1280, 'ru', 100]] as const) {
+  test.describe(`${width} px in ${locale} with text at ${size} percent`, () => {
+    test.use({ locale, viewport: { width, height: 844 } });
+
+    test('every word of a menu is whole', async ({ context, page }) => {
+      await openLibrary(context, page);
+      await page.goto('/album/night');
+      await page.addStyleTag({ content: `html { font-size: ${size}% }` });
+      await expect(page.locator('html')).toHaveAttribute('lang', locale);
+      const dots = page.getByRole('main').locator('button[aria-haspopup="menu"]');
+      for (const menu of ['of the album', 'of a song']) {
+        await dots.nth(menu === 'of a song' ? 1 : 0).click();
+        const box = (await page.locator('[data-menu-surface]').boundingBox())!;
+        expect(box.x, menu).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width, menu).toBeLessThanOrEqual(width);
+        const cut = await page.getByRole('menuitem').evaluateAll((all) => all.flatMap((entry) => [entry, ...Array.from(entry.querySelectorAll('span'))])
+          .filter((part) => part.scrollWidth > part.clientWidth + 1 && getComputedStyle(part).display !== 'inline')
+          .map((part) => part.textContent));
+        expect(cut, menu).toEqual([]);
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('menu')).toHaveCount(0);
+      }
+    });
+  });
+}
+
 /** The buttons under the title, from left to right. */
 const buttonRow = (page: Page) =>
   page.getByRole('main').locator('section').first().locator('button:visible').evaluateAll((all) =>
@@ -303,7 +573,7 @@ for (const width of [390, 1280]) {
       let answer = () => {};
       const ready = new Promise<void>((resolve) => { answer = resolve; });
       if (place.startsWith('/')) {
-        await openLibrary(context, page, ready);
+        await openLibrary(context, page, ready, place === '/playlist/p' ? 'Quiet songs for the way home' : undefined);
         await page.goto(place);
       } else {
         await openLibrary(context, page, ready, 'Quiet songs for the way home, picked from what you play after work. '.repeat(3));
@@ -327,6 +597,31 @@ for (const width of [390, 1280]) {
     });
   }
 }
+
+test('leaving the page during the check closes the dialog', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openLibrary(context, page);
+  const checks: (() => void)[] = [];
+  await page.route(/\/api\/curation\/(album-)?guard-preview\//, async (route) => {
+    await new Promise<void>((resolve) => { checks.push(resolve); });
+    return route.fulfill({ status: 500, json: { message: 'late' } });
+  });
+  for (const [button, entry] of [['Album actions', 'Delete Album'], ['More actions for Song 1', 'Delete from Library']]) {
+    await page.goto('/library?tab=albums');
+    await page.getByRole('main').getByText('Night Garden', { exact: true }).first().click();
+    await page.getByRole('main').getByRole('button', { name: button!, exact: true }).click();
+    await page.getByRole('menuitem', { name: entry! }).click();
+    await expect(page.getByRole('dialog').getByRole('heading')).toHaveText(/^Checking/);
+    await expect.poll(() => checks.length).toBe(1);
+    await page.goBack();
+    await expect(page).toHaveURL(/library/);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    checks.shift()!();
+    await page.waitForTimeout(300);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByText('Nothing was deleted', { exact: false })).toHaveCount(0);
+  }
+});
 
 test('deleting an album checks first, and a check nobody waits for any more changes nothing', async ({ context, page }) => {
   const dots = await openAlbum(context, page);
@@ -373,7 +668,7 @@ test('deleting an album checks first, and a check nobody waits for any more chan
   await expect.poll(() => answers.length).toBe(1);
   answers.shift()!();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByText('Couldn’t check the album. Nothing was deleted.')).toBeVisible();
+  await expect(page.getByText('Couldn’t check the files. Nothing was deleted.')).toBeVisible();
   expect(deletions).toEqual([]);
 });
 
@@ -415,9 +710,9 @@ for (const { what, entry, check, drop, answers } of removals) {
       const albumDots = await openAlbum(context, page);
       const dots = what === 'an album' ? albumDots
         : page.getByRole('main').getByRole('button', { name: 'More actions for Song 1', exact: true });
-      let [release, found]: [() => void, unknown] = [() => {}, null];
+      let [release, found, checks]: [() => void, unknown, number] = [() => {}, null, 0];
       await page.route(check, async (route) => {
-        await new Promise<void>((resolve) => { release = resolve; });
+        await new Promise<void>((resolve) => { release = resolve; checks += 1; });
         return route.fulfill({ json: found });
       });
       const sent: string[] = [];
@@ -449,8 +744,13 @@ for (const { what, entry, check, drop, answers } of removals) {
         await expect(actions).toHaveCount(1);
         await actions.first().focus();
         const before = await places();
+        const spoken = await dialog.getByRole('status').elementHandle();
+        const checking = await spoken!.textContent();
         release();
         await expect(title).not.toHaveText(/^Checking/);
+        // A screen reader follows the region it knows, a new one stays unheard.
+        expect(await spoken!.evaluate((region) => region.isConnected)).toBe(true);
+        expect(await spoken!.textContent()).not.toBe(checking);
         expect(await places(), `${button}`).toEqual(before);
         await expect(actions.first()).toBeFocused();
         await expect(actions).toHaveText(button ? ['Cancel', button] : ['Close'], { useInnerText: true });
@@ -469,7 +769,17 @@ for (const { what, entry, check, drop, answers } of removals) {
       release();
       await expect(actions).toHaveCount(2);
 
-      // A song leaves with Undo, see below. An album stays in the dialog while it works and after it failed.
+      if (what === 'an album') {
+        const lines = await body.getByText(/^24.\(/).evaluate((count) => {
+          const words = document.createRange();
+          words.selectNodeContents(count);
+          return new Set(Array.from(words.getClientRects(), (line) => line.top)).size;
+        });
+        expect.soft(lines, 'the number and its unit stay together').toBe(1);
+      }
+
+      // A song leaves with Undo, see below. An album stays where it is while it works, when the dialog
+      // can only be left, and after it failed.
       if (what === 'a song') return;
       const before = await places();
       let fail = () => {};
@@ -478,15 +788,342 @@ for (const { what, entry, check, drop, answers } of removals) {
         return route.fulfill({ status: 500, json: { message: 'offline' } });
       });
       await actions.last().click();
-      await expect(actions.last()).toHaveText('Deleting...', { useInnerText: true });
+      await expect(actions).toHaveText(['Close', 'Deleting...'], { useInnerText: true });
       expect(await places()).toEqual(before);
       await expect.poll(() => sent.length).toBe(1);
+      const checked = checks;
       fail();
+      if (what === 'an album') {
+        // Some of it can be gone, so it is looked at again before it is offered again.
+        await expect.poll(() => checks).toBe(checked + 1);
+        await expect(actions.last()).toHaveText('Deleting...', { useInnerText: true });
+        release();
+      }
       await expect(actions.last()).toHaveText(answers[0][0], { useInnerText: true });
       expect(await places()).toEqual(before);
     });
   }
 }
+
+/** A refusal of the server, whose own words nobody reads. */
+const refusal = (code: string) => {
+  const error = { message: 'said in English', code: 409, details: { code, stage: 'input', message: 'said in English', retry: 'not_retryable' } };
+  return { status: 409, json: { message: 'said in English', code: 409, data: { ServerError: error } } };
+};
+
+test('a deletion that runs can be left, and its end leaves the next question alone', async ({ context, page }) => {
+  const dots = await openAlbum(context, page);
+  const row = page.getByRole('main').getByRole('button', { name: 'More actions for Song 1', exact: true });
+  const [ofAlbum, ofSong] = removals;
+  await page.route(ofAlbum.check, (route) => route.fulfill({ json: ofAlbum.answers[0][1] }));
+  await page.route(ofSong.check, (route) => route.fulfill({ json: ofSong.answers[0][1] }));
+  let end = () => {};
+  await page.route(`**${ofAlbum.drop}`, async (route) => {
+    await new Promise<void>((resolve) => { end = resolve; });
+    return route.fulfill(refusal('delete_in_use'));
+  });
+  const dialog = page.getByRole('dialog');
+
+  await dots.click();
+  await page.getByRole('menuitem', { name: ofAlbum.entry }).click();
+  await dialog.getByRole('button', { name: 'Delete Album' }).click();
+  await expect(dialog.getByRole('button', { name: 'Deleting...' })).toBeVisible();
+  // The other Close is the cross in the corner.
+  await dialog.locator('button').filter({ hasText: 'Close' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(dots).toBeFocused();
+
+  await row.click();
+  await page.getByRole('menuitem', { name: ofSong.entry }).click();
+  const remove = dialog.getByRole('button', { name: 'Delete Permanently' });
+  await expect(remove).toBeEnabled();
+  end();
+  await expect(page.getByText('This track is currently in use and cannot be deleted yet. (Night Garden)')).toBeVisible();
+  await expect(remove).toBeEnabled();
+});
+
+for (const end of ['the server does not know the album', 'the album has no songs']) {
+  test(`a deletion whose answer is lost is over when ${end}`, async ({ context, page }) => {
+    const dots = await openAlbum(context, page);
+    const [album] = removals;
+    const tracks = songs.map(({ id, title }) => ({
+      song_id: id, title, can_delete: true, is_pending_discovery: false, protected_by_other_listener: false,
+    }));
+    let gone = false;
+    await page.route(album.check, (route) => {
+      if (!gone) return route.fulfill({ json: { ...album.answers[0][1], tracks } });
+      return route.fulfill(end === 'the album has no songs' ? { json: { ...noSong, total_tracks: 0, tracks: [] } } : refusal('unknown_handle'));
+    });
+    await page.route(`**${album.drop}`, (route) => {
+      gone = true;
+      return route.fulfill({ status: 504, body: '' });
+    });
+    await dots.click();
+    await page.getByRole('menuitem', { name: album.entry }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete Album' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByText('Deleted: Night Garden')).toBeVisible();
+    await expect(page).not.toHaveURL(/album\/night/);
+  });
+}
+
+test('an album that is still being deleted opens its running window again, and is asked for once', async ({ context, page }) => {
+  const dots = await openAlbum(context, page);
+  const [album] = removals;
+  const dialog = page.getByRole('dialog');
+  let [checks, sent] = [0, 0];
+  let gone = false;
+  await page.route(album.check, (route) => {
+    checks += 1;
+    return route.fulfill(gone ? refusal('unknown_handle') : { json: album.answers[0][1] });
+  });
+  await page.route(`**${album.drop}`, (route) => {
+    sent += 1;
+    return route.fulfill({ status: 504, body: '' });
+  });
+  await dots.click();
+  await page.getByRole('menuitem', { name: album.entry }).click();
+  await dialog.getByRole('button', { name: 'Delete Album' }).click();
+  const waits = dialog.getByText('The server has not said whether the album was deleted. Soulbeet keeps checking.');
+  await expect(waits).toBeVisible();
+  await expect.poll(() => checks).toBe(2);
+  await dialog.locator('button').filter({ hasText: 'Close' }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await dots.click();
+  await page.getByRole('menuitem', { name: album.entry }).click();
+  await expect(waits).toBeVisible();
+  gone = true;
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText('Deleted: Night Garden')).toBeVisible();
+  expect(sent).toBe(1);
+});
+
+test('what a deletion did is told without the words of the server', async ({ context, page }) => {
+  const dots = await openAlbum(context, page);
+  const [album] = removals;
+  await page.route(album.check, (route) => route.fulfill({ json: album.answers[1][1] }));
+  await page.route(`**${album.drop}`, (route) => route.fulfill({ json: {
+    album_id: 'night', album_name: 'Night Garden', deleted_tracks: 1, dropped_discovery_tracks: 0, protected_tracks: 1,
+    blocked_tracks: 1, deleted_song_ids: ['s0'], protected_song_ids: ['s1'], blocked_song_ids: ['s2'], message: 'said in English',
+  } }));
+  await dots.click();
+  await page.getByRole('menuitem', { name: album.entry }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete 12 Tracks' }).click();
+  const notice = page.locator('#soulbeet-notice');
+  await expect(notice).toHaveText('1 of 3 songs deleted: Night Garden');
+
+  const [, song] = removals;
+  await page.route('**/api/curation/guard-preview/s3', (route) => route.fulfill({ json: { ...song.answers[2][1], song_id: 's3' } }));
+  await page.route(/\/api\/curation\/(star|rate)$/, (route) => route.fulfill({ status: 409, json: { message: 'said in English', code: 409 } }));
+  await page.getByRole('main').getByRole('button', { name: 'More actions for Song 4', exact: true }).click();
+  await page.getByRole('menuitem', { name: song.entry }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Hide from my mixes' }).click();
+  // After the five seconds of Undo.
+  await expect(notice).toContainText('Song 4', { timeout: 9_000 });
+  await expect(notice).not.toContainText('said in English');
+  await expect(notice).toHaveText('Not hidden. Something went wrong. Try again. (Song 4)');
+});
+
+test('an album that is only hidden is never called deleted', async ({ context, page }) => {
+  const dots = await openAlbum(context, page);
+  const [album] = removals;
+  const dialog = page.getByRole('dialog');
+  let [checks, answer] = [0, () => {}];
+  await page.route(album.check, async (route) => {
+    checks += 1;
+    if (checks > 1) await new Promise<void>((resolve) => { answer = resolve; });
+    return route.fulfill({ json: album.answers[2][1] });
+  });
+  await page.route(`**${album.drop}`, (route) => route.fulfill({ status: 504, body: '' }));
+  await dots.click();
+  await page.getByRole('menuitem', { name: album.entry }).click();
+  const [title, found] = [dialog.getByRole('heading'), dialog.getByRole('status').first()];
+  const hide = dialog.getByRole('button', { name: 'Hide from my mixes' });
+  await expect(hide).toBeVisible();
+  const [question, says] = [await title.textContent(), await found.innerText()];
+  await hide.click();
+  await expect.poll(() => checks).toBe(2);
+  await expect(dialog.getByRole('button', { name: 'Applying...' })).toBeVisible();
+  await expect(title).toHaveText(question!);
+  expect(await found.innerText()).toBe(says);
+  answer();
+  await expect(page.locator('#soulbeet-notice')).toHaveText('Still in the library. You can try again: Night Garden');
+  await expect(hide).toBeVisible();
+});
+
+test('after the last look the album is still there, and the server is not called away', async ({ context, page }) => {
+  await page.clock.install();
+  const dots = await openAlbum(context, page);
+  const [album] = removals;
+  const dialog = page.getByRole('dialog');
+  let checks = 0;
+  await page.route(album.check, (route) => {
+    checks += 1;
+    return route.fulfill({ json: album.answers[0][1] });
+  });
+  await page.route(`**${album.drop}`, (route) => route.fulfill({ status: 504, body: '' }));
+  await dots.click();
+  await page.getByRole('menuitem', { name: album.entry }).click();
+  await dialog.getByRole('button', { name: 'Delete Album' }).click();
+  // The question, a look at once and one after each pause.
+  for (const [look, pause] of [0, 2_000, 5_000, 10_000, 20_000, 30_000].entries()) {
+    await page.clock.runFor(pause);
+    await expect.poll(() => checks).toBe(look + 2);
+  }
+  await expect(page.locator('#soulbeet-notice')).toHaveText('Still in the library. You can try again: Night Garden');
+  await expect(dialog.getByRole('button', { name: 'Delete Album' })).toBeEnabled();
+});
+
+const inLanguage = (locale: string): Record<string, string> =>
+  Object.assign({}, ...['errors', 'library'].map((file) =>
+    JSON.parse(readFileSync(join(e2eRoot, '..', 'locales', locale, `${file}.json`), 'utf8'))));
+
+for (const locale of ['en', 'de', 'fr', 'es', 'ru']) {
+  test.describe(`in ${locale}`, () => {
+    test.use({ locale });
+
+    test('of what is said after a deletion only the name is cut', async ({ context, page }) => {
+      const name = 'The Rise and Fall of the Red Kite Island';
+      const words = inLanguage(locale);
+      const [album, song] = removals;
+      await openLibrary(context, page);
+      await page.route('**/rest/getAlbum*', (route) => (/getAlbum(\.view)?\?/.test(route.request().url())
+        ? route.fulfill(ok({ album: {
+          id: 'night', name, artist: 'Hollow Pines', artistId: 'h', songCount: 1, song: [{ ...songs[0], title: name, album: name }],
+        } }))
+        : route.fallback()));
+      let found: unknown = album.answers[0][1];
+      let answer: { status?: number; json: unknown } = { json: {} };
+      await page.route(album.check, (route) => route.fulfill({ json: found }));
+      await page.route(song.check, (route) => route.fulfill({ json: song.answers[0][1] }));
+      await page.route(new RegExp(`(${album.drop}|${song.drop})$`), (route) => route.fulfill(answer));
+      const done = (deleted: number, kept: number) => ({ json: {
+        album_id: 'night', album_name: name, deleted_tracks: deleted, dropped_discovery_tracks: 0, protected_tracks: kept, blocked_tracks: 0,
+        deleted_song_ids: Array.from({ length: deleted }, (_, i) => `d${i}`), protected_song_ids: Array.from({ length: kept }, (_, i) => `k${i}`),
+        message: '',
+      } });
+      const longest = refusal('delete_blocked_by_other_user');
+      const reason = words['errors.code.delete_blocked_by_other_user'];
+
+      const notice = page.locator('#soulbeet-notice');
+      const dots = page.getByRole('main').locator('button[aria-haspopup="menu"]');
+      for (const [what, start, reply, check] of [
+        ['a part', words['library.partly_deleted_toast'], done(20, 4), album.answers[1][1]],
+        ['hidden', words['library.kept_hidden_toast'], done(0, 24), album.answers[2][1]],
+        ['refused', reason, longest, album.answers[0][1]],
+        ['still there', words['library.album_still_there_toast'], { status: 500, json: {} }, album.answers[0][1]],
+        ['a song', reason, longest, null],
+      ] as const) {
+        await page.goto('/album/night');
+        await expect(page.locator('html')).toHaveAttribute('lang', locale);
+        [found, answer] = [check, reply];
+        await (check ? dots.first() : dots.last()).click();
+        await page.getByRole('menuitem').last().click();
+        const actions = page.getByRole('dialog').locator('[id$="-body"] + div').getByRole('button');
+        await expect(actions).toHaveCount(2);
+        await actions.last().click();
+        await expect(notice).toContainText(name, { timeout: 9_000 });
+        for (const width of [1280, 390, 320]) {
+          await page.setViewportSize({ width, height: 844 });
+          const shown = await notice.locator('.beet-notice-label').evaluate((label, name) => {
+            const text = label.firstChild as Text;
+            const [end, at] = [label.getBoundingClientRect().bottom, text.data.lastIndexOf(name)];
+            const lines = (from: number, to: number) => {
+              const part = document.createRange();
+              part.setStart(text, from);
+              part.setEnd(text, to);
+              return Array.from(part.getClientRects());
+            };
+            // The first letter of the name shows as well, and what follows it is at most a bracket.
+            const all = [...lines(0, at + 1), ...(text.data.length - at - name.length > 1 ? lines(at + name.length, text.data.length) : [])];
+            return { text: text.data, cut: Math.max(...all.map((line) => line.bottom)) > end + 1 };
+          }, name);
+          expect.soft(shown, `${what} at ${width} px`).toEqual({ text: expect.stringContaining((start ?? name).split('{')[0]!), cut: false });
+        }
+      }
+    });
+  });
+}
+
+for (const [locale, width] of [['de', 390], ['ru', 390], ['de', 320], ['ru', 1280]] as const) {
+  test.describe(`${width} px in ${locale}, from the check to the end`, () => {
+    test.use({ locale, viewport: { width, height: 844 } });
+
+    test('the line with the album keeps its place', async ({ context, page }) => {
+      await openLibrary(context, page);
+      await page.goto('/album/night');
+      await expect(page.locator('html')).toHaveAttribute('lang', locale);
+      const [album] = removals;
+      const waiting: (() => void)[] = [];
+      let found: unknown = null;
+      const held = () => new Promise<void>((resolve) => { waiting.push(resolve); });
+      const go = async () => {
+        await expect.poll(() => waiting.length).toBe(1);
+        waiting.pop()!();
+      };
+      await page.route(album.check, async (route) => {
+        await held();
+        return route.fulfill({ json: found });
+      });
+      await page.route(`**${album.drop}`, async (route) => {
+        await held();
+        return route.fulfill({ status: 500, json: {} });
+      });
+      const dialog = page.getByRole('dialog');
+      const line = dialog.getByText('Night Garden · Hollow Pines');
+      const title = dialog.getByRole('heading');
+      const actions = dialog.locator('[id$="-body"] + div').getByRole('button');
+      const ask = async () => {
+        await page.getByRole('main').locator('button[aria-haspopup="menu"]').first().click();
+        await page.getByRole('menuitem').last().click();
+        await expect(line).toBeVisible();
+        await dialog.evaluate((all) => Promise.all(all.getAnimations({ subtree: true })
+          .filter((move) => move.timeline === document.timeline && move.effect?.getTiming().iterations === 1)
+          .map((move) => move.finished)));
+      };
+      const places: Record<string, unknown> = {};
+      let checking = '';
+      for (const [button, answer] of [...album.answers].reverse()) {
+        found = answer;
+        await ask();
+        checking = (await title.textContent())!;
+        places[`check of ${button}`] = await line.boundingBox();
+        await go();
+        await expect(title).not.toHaveText(checking);
+        places[`${button}`] = await line.boundingBox();
+        if (button === 'Delete Album') continue;
+        await page.keyboard.press('Escape');
+        await expect(dialog).toHaveCount(0);
+      }
+      await actions.last().click();
+      await expect(actions.last()).toHaveAttribute('aria-busy', 'true');
+      places['deleting'] = await line.boundingBox();
+      await go();
+      await expect(title).toHaveText(checking);
+      places['looking'] = await line.boundingBox();
+      await go();
+      await expect(title).not.toHaveText(checking);
+      places['asked again'] = await line.boundingBox();
+      const [first] = Object.values(places);
+      expect(places).toEqual(Object.fromEntries(Object.keys(places).map((state) => [state, first])));
+    });
+  });
+}
+
+test('an album without songs says why nothing can be done with it', async ({ context, page }) => {
+  await openLibrary(context, page);
+  await page.route('**/rest/getAlbum*', (route) => (/getAlbum(\.view)?\?/.test(route.request().url())
+    ? route.fulfill(ok({ album: { id: 'night', name: 'Night Garden', artist: 'Hollow Pines', artistId: 'h', songCount: 0, song: [] } }))
+    : route.fallback()));
+  await page.goto('/album/night');
+  await page.getByRole('main').getByRole('button', { name: 'Album actions', exact: true }).click();
+  for (const entry of ['Add to Queue', 'Add to Playlist', 'Share Album', 'Delete Album']) {
+    const item = page.getByRole('menuitem', { name: entry });
+    await expect(item).toBeDisabled();
+    await expect(item).toContainText('No tracks in this album.');
+  }
+});
 
 test('a song is deleted once, and only after the check, the question and five seconds of Undo', async ({ context, page }) => {
   await openAlbum(context, page);

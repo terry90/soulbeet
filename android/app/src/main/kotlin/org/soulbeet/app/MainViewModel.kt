@@ -18,6 +18,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.sync.Mutex
@@ -79,6 +81,7 @@ import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ResolvedShareUrlUi
 import org.soulbeet.app.data.RisingArtistPortraitUi
 import org.soulbeet.app.data.SaveVibeMixRequestUi
+import org.soulbeet.app.data.ServerAnswerException
 import org.soulbeet.app.data.ShareCaptureController
 import org.soulbeet.app.data.ShareCaptureUiState
 import org.soulbeet.app.data.ShareController
@@ -101,12 +104,16 @@ import org.soulbeet.app.data.VibePresetUi
 import org.soulbeet.app.data.VibeStudioController
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WeatherConditionUi
+import org.soulbeet.app.data.deletionLooks
+import org.soulbeet.app.data.deletionWords
 import org.soulbeet.app.data.formatShareError
 import org.soulbeet.app.data.parseAudioQualityProfile
 import org.soulbeet.app.data.parseNotificationEpochSec
 import org.soulbeet.app.data.sameDisplayMixes
+import org.soulbeet.app.data.serverIsAway
 import org.soulbeet.app.data.toCachedSharePayload
 import org.soulbeet.app.data.withTransfers
+import org.soulbeet.app.data.words
 import org.soulbeet.app.tv.TvHandoff
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.ui.components.isActiveMixSlug
@@ -280,6 +287,25 @@ internal fun isOwnedStaticUserPlaylist(playlist: FfiPlaylist, username: String):
     return owner.isEmpty() || currentUser.isEmpty() || owner.equals(currentUser, ignoreCase = true)
 }
 
+// Every mark a server has written, as `mix_mark` in lib/shared reads it: the whole comment or nothing.
+private val MIX_MARK = Regex(
+    "soulbeet:contextual:[a-z0-9_-]+( offline_priority)?|" +
+        "(auto-managed by )?(soulbeet|soulful) discovery \\((conservative|balanced|adventurous)\\)",
+    RegexOption.IGNORE_CASE,
+)
+
+/** What the listener wrote about a playlist, without the mark that ties one to its mix. */
+internal fun listenerComment(comment: String?): String? =
+    comment?.trim()?.takeUnless { it.isEmpty() || MIX_MARK.matches(it) }
+
+/**
+ * The mix a playlist belongs to: by the id the server gives, or the copy the app keeps of a mix
+ * without a playlist. Never by the name, a listener can call their own playlist "Drive Mix".
+ */
+internal fun List<ContextualMixUi>.ofPlaylist(playlistId: String): ContextualMixUi? = firstOrNull {
+    playlistId.isNotEmpty() && (it.navidromePlaylistId == playlistId || playlistId == "mix:${it.slug}")
+}
+
 data class ContainerDetailUi(
     val id: String,
     val kind: ContainerKind,
@@ -322,6 +348,9 @@ data class AlbumDeletionUi(
     val albumName: String,
     val artist: String,
     val preview: AlbumDeleteGuardPreviewUi? = null,
+    val busy: Boolean = false,
+    /** The server gave no clear answer, and the app looks whether the album is gone. */
+    val looking: Boolean = false,
 )
 
 /** A song the listener asked to remove. [preview] is null while the server checks who else listens to it. */
@@ -632,14 +661,15 @@ internal fun resolveActivePlayingMixSlug(
         is PlaybackOrigin.Mix -> normalizeMixSlug(playbackOrigin.slug)
         is PlaybackOrigin.Playlist -> {
             playbackOrigin.sleeveSlug?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeMixSlug)
-                ?: contextualMixes.firstOrNull { it.navidromePlaylistId == playbackOrigin.playlistId }
-                    ?.let { normalizeMixSlug(it.slug) }
+                ?: contextualMixes.ofPlaylist(playbackOrigin.playlistId)?.let { normalizeMixSlug(it.slug) }
                 ?: playlists.firstOrNull { it.id == playbackOrigin.playlistId }
-                    ?.let { pl -> resolvePlaylistSleeveSlug(name = pl.name, slug = pl.slug, kind = pl.kind) }
+                    ?.let { pl -> resolvePlaylistSleeveSlug(slug = pl.slug, kind = pl.kind) }
         }
         PlaybackOrigin.NonMix -> null
         PlaybackOrigin.UnknownExternal -> {
             val label = sourceLabel?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            // Only the title is known here, and a playlist of the listener can have the same one.
+            if (playlists.any { it.kind == "user" && it.name.equals(label, ignoreCase = true) }) return null
             contextualMixes.firstOrNull { mix ->
                 mix.title.equals(label, ignoreCase = true) ||
                     normalizeMixSlug(mix.slug) == normalizeMixSlug(label)
@@ -648,10 +678,9 @@ internal fun resolveActivePlayingMixSlug(
             playlists.firstOrNull { pl ->
                 pl.name.equals(label, ignoreCase = true)
             }?.let { pl ->
-                return resolvePlaylistSleeveSlug(name = pl.name, slug = pl.slug, kind = pl.kind)
+                return resolvePlaylistSleeveSlug(slug = pl.slug, kind = pl.kind)
             }
-
-            resolvePlaylistSleeveSlug(name = label)
+            null
         }
     }
 }
@@ -674,14 +703,14 @@ internal fun resolveActivePlayingPlaylistId(
                     ?.navidromePlaylistId
                     ?.takeIf { it.isNotBlank() }
                 ?: playlists.firstOrNull { pl ->
-                    val plSlug = resolvePlaylistSleeveSlug(name = pl.name, slug = pl.slug, kind = pl.kind)
+                    val plSlug = resolvePlaylistSleeveSlug(slug = pl.slug, kind = pl.kind)
                     isActiveMixSlug(playbackOrigin.slug, plSlug)
                 }?.id
         }
         PlaybackOrigin.NonMix -> null
         PlaybackOrigin.UnknownExternal -> {
             val label = sourceLabel?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            playlists.firstOrNull { it.name.equals(label, ignoreCase = true) }?.id
+            playlists.singleOrNull { it.name.equals(label, ignoreCase = true) }?.id
         }
     }
 }
@@ -847,7 +876,6 @@ data class AppUiState(
     val remoteArtistDetail: RemoteArtistDetailUi? = null,
     val songRemoval: SongRemovalUi? = null,
     val albumDeletion: AlbumDeletionUi? = null,
-    val albumDeleteInFlight: Boolean = false,
     val undoNotice: UndoNotice? = null,
     /** Songs whose removal can still be taken back or is on its way. */
     val removals: List<PendingDropAction> = emptyList(),
@@ -1146,15 +1174,7 @@ data class AppUiState(
     val editableUserPlaylists: List<FfiPlaylist>
         get() = playlists.filter { isOwnedStaticUserPlaylist(it, config.username) }
     fun preparingMixForPlaylist(playlist: FfiPlaylist): ContextualMixUi? {
-        val plId = playlist.id.takeIf(String::isNotBlank)
-        val plSlug = playlist.slug?.takeIf(String::isNotBlank)?.let(::normalizeMixSlug)
-        return contextualMixes.firstOrNull { mix ->
-            if (!mix.isPreparing) return@firstOrNull false
-            val mixPlId = mix.navidromePlaylistId?.takeIf(String::isNotBlank)
-            (plId != null && mixPlId != null && mixPlId == plId) ||
-                (plSlug != null && isActiveMixSlug(plSlug, mix.slug)) ||
-                mix.title.equals(playlist.name, ignoreCase = true)
-        }
+        return contextualMixes.filter { it.isPreparing }.ofPlaylist(playlist.id)
     }
     val discoveryAndMixPlaylists: List<FfiPlaylist>
         get() = playlists.filter { pl ->
@@ -1166,13 +1186,7 @@ data class AppUiState(
             val existingMixPlaylists = discoveryAndMixPlaylists
             return contextualMixes.filter { mix ->
                 if (!mix.isPreparing) return@filter false
-                val mixPlId = mix.navidromePlaylistId?.takeIf(String::isNotBlank)
-                val alreadyRepresented = existingMixPlaylists.any { pl ->
-                    (mixPlId != null && pl.id == mixPlId) ||
-                        (pl.slug?.takeIf(String::isNotBlank)?.let { isActiveMixSlug(it, mix.slug) } == true) ||
-                        pl.name.equals(mix.title, ignoreCase = true)
-                }
-                !alreadyRepresented
+                existingMixPlaylists.none { listOf(mix).ofPlaylist(it.id) != null }
             }
         }
     val soulbeetMixPlaylists: List<FfiPlaylist>
@@ -1224,6 +1238,8 @@ class MainViewModel @JvmOverloads constructor(
     preferencesStore: AppPreferencesStore? = null,
 ) : AndroidViewModel(application) {
 
+    /** Ties what is kept for the open pages to them: both end with the app. */
+    internal val startId = java.util.UUID.randomUUID().toString()
     private val soulbeetApp: SoulbeetApplication? = application as? SoulbeetApplication
     private val appContext = application.applicationContext
     private val appScope: CoroutineScope =
@@ -1305,6 +1321,7 @@ class MainViewModel @JvmOverloads constructor(
         { ShareNotificationWorkScheduler.schedulePeriodic(appContext) }
     internal var cancelShareNotificationWorkAction: () -> Unit =
         { ShareNotificationWorkScheduler.cancel(appContext) }
+    internal var startKeptDownloadsAction: () -> Unit = { SoulbeetWorkScheduler.enqueueManualPins(appContext) }
     internal var setOfflineOnlyPrefAction: suspend (Boolean) -> Unit =
         { prefsStore.setOfflineOnly(it) }
     internal var dropAlbumAction: suspend (PersistedAppConfig, String, String, Boolean) -> Result<AlbumCurationResultUi> =
@@ -1410,6 +1427,7 @@ class MainViewModel @JvmOverloads constructor(
     private val mixDetailGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var inlinePreviewJob: Job? = null
     private val inlinePreviewGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val refreshMixGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var containerDetailJob: Job? = null
     private var songGuardPreviewJob: Job? = null
     private var albumGuardPreviewJob: Job? = null
@@ -1452,7 +1470,7 @@ class MainViewModel @JvmOverloads constructor(
     private var lyricsJob: Job? = null
     private var lyricsFetchSeq: Long = 0L
     private val pinOperationJobs = ConcurrentHashMap<FfiPinTarget, Job>()
-    private val pinLabels = mutableMapOf<FfiPinTarget, String>()
+    private val pinLabels = ConcurrentHashMap<FfiPinTarget, String>()
 
     private val shareController = ShareController(
         scope = viewModelScope,
@@ -1719,7 +1737,7 @@ class MainViewModel @JvmOverloads constructor(
                 val paused = progress.filter { (target, status) ->
                     status.storageLimitReached && previous[target]?.storageLimitReached != true
                 }
-                if (paused.keys.any { it in pinLabels }) {
+                if (paused.keys.any(pinLabels::containsKey)) {
                     showNotice(
                         LocalizedContext.wrapSaved(appContext).getString(R.string.android_settings_storage_full),
                         isError = true,
@@ -1727,7 +1745,7 @@ class MainViewModel @JvmOverloads constructor(
                 }
                 for (target in finished) {
                     val label = pinLabels.remove(target) ?: continue
-                    if (isPinned(target)) showNotice("$label is ready offline")
+                    if (isPinned(target)) showOfflineNotice(R.string.library_offline_ready_toast, label)
                 }
                 val stopped = previous.any { (target, status) ->
                     status.phase == PinDownloadPhase.DOWNLOADING &&
@@ -2004,6 +2022,8 @@ class MainViewModel @JvmOverloads constructor(
         remotePositionTickerJob?.cancel()
         remotePositionTickerJob = null
         sourcePicks.clear()
+        // Whoever closes the app in that time keeps the copy.
+        undoHost.withdrawGroup(UNDO_OFFLINE)
         undoHost.flush()
         linkDeviceController.close()
         SoulbeetMediaRepository.shared.setRemoteControlling(false)
@@ -2325,6 +2345,7 @@ class MainViewModel @JvmOverloads constructor(
             albumGuardPreviewJob?.cancel()
             albumGuardPreviewJob = null
             albumGuardPreviewGen.incrementAndGet()
+            runningAlbumDeletions.clear()
             libraryTracks.reset()
             librarySnapshotGen.incrementAndGet()
             discoveryMetaJob?.cancel()
@@ -2437,6 +2458,7 @@ class MainViewModel @JvmOverloads constructor(
                     wm.cancelAllWorkByTag(SoulbeetWorkScheduler.TAG_OUTBOX_RETRY)
                     wm.cancelAllWorkByTag(DiscoveryPlayWorker.TAG)
                     wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_MANUAL_PINS)
+                    wm.cancelAllWorkByTag(SoulbeetWorkScheduler.TAG_PIN_RETRY)
                 }
                 runCatching { cancelShareNotificationWorkAction() }
                 runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
@@ -2657,7 +2679,7 @@ class MainViewModel @JvmOverloads constructor(
                     connectWsIfOnline(core)
                     DiscoveryPlayWorker.recover(appContext, core)
                     runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
-                    runCatching { SoulbeetWorkScheduler.enqueueManualPins(appContext) }
+                    runCatching { startKeptDownloadsAction() }
                     scheduleCoreDomainSync(delayMs = 500L)
                     refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
                     shareController.onReturnOnline()
@@ -2862,9 +2884,7 @@ class MainViewModel @JvmOverloads constructor(
             (previous.autoPinActiveSeasonal && !next.autoPinActiveSeasonal)
         if (removedRule || next.maxBytes != previous.maxBytes) {
             refreshLibrarySnapshot(refreshTracks = false)
-            if (next.maxBytes > previous.maxBytes && ManualPinDownloads.pausedForStorage) {
-                resumePausedDownloads(core)
-            }
+            if (next.maxBytes > previous.maxBytes) resumePausedDownloads(core)
         }
     }
 
@@ -3010,7 +3030,7 @@ class MainViewModel @JvmOverloads constructor(
     private suspend fun resumePausedDownloads(core: CoreClient) {
         try {
             if (ManualPinDownloads.restore(core) && !core.isOfflineOnly()) {
-                SoulbeetWorkScheduler.enqueueManualPins(appContext)
+                startKeptDownloadsAction()
             }
         } catch (e: CancellationException) {
             throw e
@@ -3041,6 +3061,7 @@ class MainViewModel @JvmOverloads constructor(
                     count
                 }
                 refreshLibrarySnapshot(refreshTracks = false)
+                resumePausedDownloads(core)
                 val message = if (removed > 0uL) {
                     R.string.android_settings_temporary_music_cleared
                 } else {
@@ -5807,13 +5828,12 @@ class MainViewModel @JvmOverloads constructor(
         } else if (mediaId.startsWith(AutoBrowseTree.PREFIX_PLAYLIST)) {
             val plId = mediaId.removePrefix(AutoBrowseTree.PREFIX_PLAYLIST)
             val snapshot = _uiState.value
-            val matchedMix = snapshot.contextualMixes.firstOrNull { it.navidromePlaylistId == plId }
+            val matchedMix = snapshot.contextualMixes.ofPlaylist(plId)
             val matchedPl = snapshot.playlists.firstOrNull { it.id == plId }
             val origin: PlaybackOrigin = if (matchedMix != null) {
                 PlaybackOrigin.Mix(slug = normalizeMixSlug(matchedMix.slug), playlistId = plId)
             } else {
-                val resolvedSlug = matchedPl?.let { resolvePlaylistSleeveSlug(it.name, it.slug, it.kind) }
-                    ?: title?.let { resolvePlaylistSleeveSlug(it) }
+                val resolvedSlug = matchedPl?.let { resolvePlaylistSleeveSlug(it.slug, it.kind) }
                 PlaybackOrigin.Playlist(playlistId = plId, sleeveSlug = resolvedSlug)
             }
             // Commit only once the media service transitions playback, so failed/empty containers
@@ -5853,10 +5873,7 @@ class MainViewModel @JvmOverloads constructor(
         }
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            // Offline fallback: look for a local playlist matching the slug or title
-            val localMatch = _uiState.value.playlists.firstOrNull { pl ->
-                pl.slug.equals(mix.slug, ignoreCase = true) || pl.name.equals(mix.title, ignoreCase = true)
-            }
+            val localMatch = _uiState.value.playlists.firstOrNull { listOf(mix).ofPlaylist(it.id) != null }
             if (localMatch != null) {
                 playContainer(
                     mediaId = "${AutoBrowseTree.PREFIX_PLAYLIST}${localMatch.id}",
@@ -6171,28 +6188,36 @@ class MainViewModel @JvmOverloads constructor(
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured || _uiState.value.refreshingMixSlug != null) return
         val session = sessionGen.get()
+        val gen = refreshMixGen.incrementAndGet()
         _uiState.update { it.copy(refreshingMixSlug = slug) }
         viewModelScope.launch {
             val texts = LocalizedContext.wrapSaved(appContext)
+            fun failed(why: Throwable?) {
+                android.util.Log.w("SoulbeetMix", "Refreshing $slug failed", why)
+                val reason = texts.getString(R.string.errors_try_again)
+                showNotice(texts.getString(R.string.mix_detail_refresh_failed_toast, reason), isError = true)
+            }
             try {
                 val done = apiClient.refreshContextualMix(cfg, slug)
                 if (sessionGen.get() != session) return@launch
                 val mix = done.getOrNull()
-                if (mix == null) {
-                    android.util.Log.w("SoulbeetMix", "Refreshing $slug failed", done.exceptionOrNull())
-                    val reason = texts.getString(R.string.errors_try_again)
-                    showNotice(texts.getString(R.string.mix_detail_refresh_failed_toast, reason), isError = true)
-                    return@launch
-                }
+                if (mix == null) return@launch failed(done.exceptionOrNull())
                 contextualMixesGen.incrementAndGet()
-                val tracks = resolveMixTracks(mix).getOrNull()
+                val songs = resolveMixTracks(mix, onlyFresh = true)
                 if (sessionGen.get() != session) return@launch
+                val tracks = songs.getOrNull()
+                if (tracks != null && _uiState.value.selectedMixDetail?.mix?.slug == slug) {
+                    // The first load can still be under way with the old songs.
+                    mixDetailJob?.cancel()
+                    mixDetailGen.incrementAndGet()
+                }
                 _uiState.update { state ->
                     state.copy(
                         contextualMixes = state.contextualMixes.map { if (it.slug == slug) mix else it },
                         selectedMixDetail = state.selectedMixDetail?.let { open ->
                             if (open.mix.slug == slug) {
-                                open.copy(mix = mix, tracks = tracks ?: open.tracks, isLoading = false, error = null)
+                                if (tracks == null) open.copy(mix = mix)
+                                else open.copy(mix = mix, tracks = tracks, isLoading = false, error = null)
                             } else {
                                 open
                             }
@@ -6200,9 +6225,13 @@ class MainViewModel @JvmOverloads constructor(
                     )
                 }
                 syncDiscoveryProgressPolling()
+                if (tracks == null) return@launch failed(songs.exceptionOrNull())
                 showConfirmation(texts.getString(R.string.mix_detail_refreshed_toast))
+                // A kept mix downloads its new songs once the library knows them.
+                viewModelScope.launch { syncAndRefreshPlaylists() }
             } finally {
-                _uiState.update { it.copy(refreshingMixSlug = null) }
+                // After signing out, the next listener can be refreshing already.
+                if (refreshMixGen.get() == gen) _uiState.update { it.copy(refreshingMixSlug = null) }
             }
         }
     }
@@ -6303,7 +6332,7 @@ class MainViewModel @JvmOverloads constructor(
         )
     }
 
-    private suspend fun resolveMixTracks(mix: ContextualMixUi): Result<List<FfiTrack>> {
+    private suspend fun resolveMixTracks(mix: ContextualMixUi, onlyFresh: Boolean = false): Result<List<FfiTrack>> {
         val core = SoulbeetCoreProvider.getOrNull()
         val cfg = _uiState.value.config
 
@@ -6361,13 +6390,12 @@ class MainViewModel @JvmOverloads constructor(
                 }
                 return Result.success(tracks)
             }
+            if (onlyFresh) return Result.failure(remote.exceptionOrNull() ?: IllegalStateException("No songs"))
         }
 
         // Offline or network fallback: resolve from synced local playlist if available
         val syncedId = mix.navidromePlaylistId?.takeIf(String::isNotBlank)
-            ?: _uiState.value.playlists.firstOrNull { pl ->
-                pl.slug.equals(mix.slug, ignoreCase = true) || pl.name.equals(mix.title, ignoreCase = true)
-            }?.id
+            ?: _uiState.value.playlists.firstOrNull { listOf(mix).ofPlaylist(it.id) != null }?.id
         if (core != null && syncedId != null) {
             val localTracks = withContext(Dispatchers.IO) {
                 runCatching { core.listTracksByPlaylist(syncedId) }.getOrDefault(emptyList())
@@ -6414,12 +6442,23 @@ class MainViewModel @JvmOverloads constructor(
             selectTab(AppTab.LIBRARY)
             return
         }
+        (state.playbackOrigin as? PlaybackOrigin.Playlist)?.let { origin ->
+            state.playlists.firstOrNull { it.id == origin.playlistId }?.let { pl ->
+                setLibraryCategory(LibraryCategory.PLAYLISTS)
+                selectTab(AppTab.LIBRARY)
+                openPlaylistDetail(pl)
+                return
+            }
+        }
         if (source.isNotEmpty()) {
-            state.contextualMixes.firstOrNull { it.title.equals(source, ignoreCase = true) }?.let { mix ->
+            val named = state.playlists.filter { it.name.equals(source, ignoreCase = true) }
+            // Without an origin only the title is known, and a playlist of the listener can have the same one.
+            val own = named.firstOrNull { it.kind == "user" && state.playbackOrigin !is PlaybackOrigin.Mix }
+            state.contextualMixes.firstOrNull { own == null && it.title.equals(source, ignoreCase = true) }?.let { mix ->
                 openMixDetail(mix)
                 return
             }
-            state.playlists.firstOrNull { it.name.equals(source, ignoreCase = true) }?.let { pl ->
+            (own ?: named.firstOrNull())?.let { pl ->
                 setLibraryCategory(LibraryCategory.PLAYLISTS)
                 selectTab(AppTab.LIBRARY)
                 openPlaylistDetail(pl)
@@ -6935,17 +6974,24 @@ class MainViewModel @JvmOverloads constructor(
         _uiState.update { it.copy(songRemoval = null) }
     }
 
-    /** Opens the deletion sheet at once. It offers nothing before the server has checked the album. */
+    /** The deletions that run, whether their sheet is open or not. */
+    private val runningAlbumDeletions = mutableMapOf<String, AlbumDeletionUi>()
+
+    /**
+     * Opens the deletion sheet at once. It offers nothing before the server has checked the album.
+     * An album that is being deleted shows its running deletion.
+     */
     fun requestAlbumDeletion(albumId: String, albumName: String, artistName: String) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to delete albums", isError = true)
+            showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.discover_offline_only_active), isError = true)
             return
         }
-        if (_uiState.value.albumDeleteInFlight) return
         albumGuardPreviewJob?.cancel()
         val gen = albumGuardPreviewGen.incrementAndGet()
-        _uiState.update { it.copy(albumDeletion = AlbumDeletionUi(albumId, albumName, artistName)) }
+        val running = runningAlbumDeletions[albumId]
+        _uiState.update { it.copy(albumDeletion = running ?: AlbumDeletionUi(albumId, albumName, artistName)) }
+        if (running != null) return
         albumGuardPreviewJob = viewModelScope.launch {
             val outcome = apiClient.fetchAlbumGuardPreview(cfg, albumId, albumName, artistName)
             // Cancelled, or another album is asked for by now.
@@ -6958,8 +7004,8 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** A deletion that runs goes on. */
     fun dismissAlbumGuardSheet() {
-        if (_uiState.value.albumDeleteInFlight) return
         albumGuardPreviewJob?.cancel()
         albumGuardPreviewJob = null
         albumGuardPreviewGen.incrementAndGet()
@@ -6973,16 +7019,63 @@ class MainViewModel @JvmOverloads constructor(
         }
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to delete albums", isError = true)
+            showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.discover_offline_only_active), isError = true)
             return
         }
-        if (_uiState.value.albumDeleteInFlight) return
-        _uiState.update { it.copy(albumDeleteInFlight = true) }
+        val albumId = preview.albumId
+        if (albumId in runningAlbumDeletions) return
+        fun showRunning(looking: Boolean) {
+            val running = AlbumDeletionUi(albumId, preview.albumName, preview.artist, preview, busy = true, looking = looking)
+            runningAlbumDeletions[albumId] = running
+            _uiState.update { if (it.albumDeletion?.albumId == albumId) it.copy(albumDeletion = running) else it }
+        }
+        showRunning(looking = false)
         val protectOnly = preview.isProtectAll
+        val session = sessionGen.get()
         viewModelScope.launch {
+            var found: AlbumDeleteGuardPreviewUi? = null
             try {
-                val idempotencyKey = "drop-album-${preview.albumId}-${System.currentTimeMillis()}"
-                val result = dropAlbumAction(cfg, preview.albumId, idempotencyKey, protectOnly)
+                val idempotencyKey = "drop-album-$albumId-${System.currentTimeMillis()}"
+                var result = dropAlbumAction(cfg, albumId, idempotencyKey, protectOnly)
+                if (sessionGen.get() != session) return@launch
+                val failure = result.exceptionOrNull()
+                var gone = emptyList<String>()
+                if (failure is ServerAnswerException && failure.refused) {
+                    found = preview
+                } else if (failure != null) {
+                    // Hiding deletes nothing, so nobody has to know that the app still looks.
+                    showRunning(looking = !protectOnly)
+                    val songs = coreClientProvider()?.let { songsOfAlbum(it, albumId) }.orEmpty()
+                    for (pause in deletionLooks(failure.serverIsAway() && !protectOnly)) {
+                        delay(pause)
+                        val left = songsLeftAfterDeletion(albumId)
+                        // What the first check found can be too much by now.
+                        found = if (left == null) null else {
+                            apiClient.fetchAlbumGuardPreview(cfg, albumId, preview.albumName, preview.artist)
+                                .getOrNull()?.takeIf { it.albumId == albumId }
+                        }
+                        if (sessionGen.get() != session) return@launch
+                        gone = songs - left.orEmpty().toSet()
+                        // Navidrome still lists the songs until its next scan.
+                        if (left == null || (gone.isNotEmpty() && found?.removableTracks == 0)) {
+                            found = null
+                            result = Result.success(
+                                AlbumCurationResultUi(
+                                    albumId = albumId,
+                                    albumName = preview.albumName,
+                                    deletedTracks = gone.size,
+                                    droppedDiscoveryTracks = 0,
+                                    protectedTracks = 0,
+                                    blockedTracks = left.orEmpty().size,
+                                    deletedSongIds = gone,
+                                    protectedSongIds = emptyList(),
+                                    blockedSongIds = left.orEmpty(),
+                                ),
+                            )
+                            break
+                        }
+                    }
+                }
                 result.fold(
                     onSuccess = { res ->
                         val deletedSet = res.deletedSongIds.toSet()
@@ -7050,8 +7143,6 @@ class MainViewModel @JvmOverloads constructor(
                                 }
                             }
                             state.copy(
-                                albumDeletion = null,
-                                albumDeleteInFlight = false,
                                 albums = if (fullAlbumRemoved) {
                                     state.albums.filterNot { it.id == preview.albumId }
                                 } else {
@@ -7107,23 +7198,47 @@ class MainViewModel @JvmOverloads constructor(
                                     state.offlineTrackIds
                                 },
                                 selectedContainer = nextContainer,
+                                albumDeletion = state.albumDeletion?.takeUnless { it.albumId == preview.albumId },
                             )
                         }
-                        showNotice(res.message)
+                        showNotice(res.words(LocalizedContext.wrapSaved(appContext), preview.albumName))
                         refreshLibrarySnapshot()
+                        // The copies of the deleted songs leave room for downloads that wait for it.
+                        runCatching { startKeptDownloadsAction() }
                     },
                     onFailure = { err ->
-                        _uiState.update { it.copy(albumDeleteInFlight = false) }
-                        showNotice(
-                            err.localizedMessage ?: "Album deletion failed",
-                            isError = true,
-                        )
+                        android.util.Log.w("SoulbeetAlbum", "Deleting $albumId failed", err)
+                        purgeAlbumDeletionFromQueue(gone, emptySet())
+                        val stillThere = found != null && !(err is ServerAnswerException && err.refused)
+                        val words = err.deletionWords(LocalizedContext.wrapSaved(appContext), preview.albumName, stillThere)
+                        showNotice(words, isError = true)
                     },
                 )
             } finally {
-                _uiState.update { it.copy(albumDeleteInFlight = false) }
+                if (sessionGen.get() == session) {
+                    runningAlbumDeletions.remove(albumId)
+                    // The listener can have left the sheet by now, and asked about another album.
+                    _uiState.update { state ->
+                        val asked = state.albumDeletion?.takeIf { it.busy && it.albumId == albumId } ?: return@update state
+                        state.copy(albumDeletion = found?.let { asked.copy(preview = it, busy = false, looking = false) })
+                    }
+                }
             }
         }
+    }
+
+    private suspend fun songsOfAlbum(core: CoreClient, albumId: String): List<String> =
+        withContext(ioDispatcher) { runCatching { core.listTracksByAlbum(albumId).map { it.id } }.getOrDefault(emptyList()) }
+
+    /** Brings the library up to date and lists what the album still has. Null once it is gone. */
+    private suspend fun songsLeftAfterDeletion(albumId: String): List<String>? {
+        val core = coreClientProvider() ?: return emptyList()
+        val isThere = withContext(ioDispatcher) {
+            runCatching { SoulbeetWorkScheduler.syncLibrary(appContext, core) }
+            runCatching { core.getAlbum(albumId) != null }.getOrDefault(true)
+        }
+        refreshLibrarySnapshot()
+        return if (isThere) songsOfAlbum(core, albumId) else null
     }
 
     internal fun purgeAlbumDeletionFromQueue(
@@ -8802,77 +8917,106 @@ class MainViewModel @JvmOverloads constructor(
     fun isPinned(target: FfiPinTarget): Boolean =
         _uiState.value.pinnedTargets.any { it.target == target }
 
+    /** Keeps a collection offline, goes on with it, stops its download or gives it up. */
     fun togglePin(target: FfiPinTarget, label: String) {
-        val core = SoulbeetCoreProvider.getOrNull() ?: return
-        val currentState = _uiState.value
-        val currentlyPinned = currentState.pinnedTargets.any { it.target == target }
-        val currentlyDownloading = currentState.pinningTargets.containsKey(target)
-        val currentlyUnpinning = currentState.unpinningTargets.contains(target)
-
-        if ((currentlyPinned || currentlyDownloading) && !currentlyUnpinning) {
-            pinLabels.remove(target)
-            val priorJob = pinOperationJobs[target]
-            priorJob?.cancel()
-            _uiState.update { state ->
-                val nextPins = state.pinnedTargets.filterNot { it.target == target }
-                val nextContainer = state.selectedContainer?.let { cur ->
-                    if (cur.pinTarget == target) cur.copy(isPinned = false) else cur
-                }
-                state.copy(
-                    pinnedTargets = nextPins,
-                    pinningTargets = state.pinningTargets - target,
-                    unpinningTargets = state.unpinningTargets + target,
-                    selectedContainer = nextContainer,
-                )
-            }
-            lateinit var unpinJob: Job
-            unpinJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
-                var cancelledByNewerOp = false
-                try {
-                    if (priorJob != null) {
-                        withTimeoutOrNull(1_500L) {
-                            runCatching { priorJob.join() }
-                        }
-                    }
-                    ensureActive()
-                    val unpinResult = withContext(Dispatchers.IO) {
-                        runCatching { core.unpin(target) }
-                    }
-                    unpinResult.exceptionOrNull()?.let { err ->
-                        if (err is CancellationException) throw err
-                    }
-                    unpinResult.onSuccess {
-                        ManualPinDownloads.forget(target)
-                        showNotice("Removed offline download for $label")
-                        if (ManualPinDownloads.pausedForStorage) {
-                            resumePausedDownloads(core)
-                        }
-                    }.onFailure {
-                        showNotice("Couldn’t remove the offline download for $label", isError = true)
-                    }
-                } catch (ce: CancellationException) {
-                    cancelledByNewerOp = true
-                    throw ce
-                } finally {
-                    if (pinOperationJobs[target] === unpinJob) {
-                        pinOperationJobs.remove(target)
-                        _uiState.update { it.copy(unpinningTargets = it.unpinningTargets - target) }
-                        if (!cancelledByNewerOp) {
-                            refreshLibrarySnapshot()
-                        }
-                    }
-                }
-            }
-            pinOperationJobs[target] = unpinJob
-            unpinJob.start()
-            return
+        val state = _uiState.value
+        val phase = state.pinningTargets[target]?.phase
+        when {
+            target in state.unpinningTargets || phase == PinDownloadPhase.INCOMPLETE -> keepOffline(target, label)
+            phase != null -> stopDownload(target, label)
+            state.pinnedTargets.any { it.target == target } -> removeOfflineCopy(target, label)
+            else -> keepOffline(target, label)
         }
-        keepOffline(target, label)
     }
+
+    /** The songs that are here stay. Only a first download is given up as a whole. */
+    private fun stopDownload(target: FfiPinTarget, label: String) {
+        val core = coreClientProvider() ?: return
+        val priorJob = pinOperationJobs[target]
+        priorJob?.cancel()
+        lateinit var stopJob: Job
+        stopJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            priorJob?.let { withTimeoutOrNull(1_500L) { it.join() } }
+            val stopped = withContext(ioDispatcher) { runCatching { ManualPinDownloads.stop(core, target) } }
+            if (pinOperationJobs[target] !== stopJob) return@launch
+            if (stopped.getOrDefault(true)) {
+                pinOperationJobs.remove(target)
+                refreshLibrarySnapshot()
+            } else {
+                showOfflineCopy(target, leaving = true)
+                if (giveUpOfflineCopy(core, target, label)) {
+                    showOfflineNotice(R.string.library_offline_removed_toast, label)
+                }
+            }
+        }
+        pinOperationJobs[target] = stopJob
+        stopJob.start()
+    }
+
+    /** Can be taken back until the notice is gone. Until then nothing of the copy is given up. */
+    fun removeOfflineCopy(target: FfiPinTarget, label: String) {
+        val core = coreClientProvider() ?: return
+        pinOperationJobs.remove(target)?.cancel()
+        showOfflineCopy(target, leaving = true)
+        undoHost.offer(
+            UndoOffer(
+                key = offlineUndoKey(target),
+                message = UndoMessage.Text(R.string.library_offline_removed_toast, label),
+                group = UNDO_OFFLINE,
+                onUndo = {
+                    showOfflineCopy(target, leaving = false)
+                    viewModelScope.launch { refreshLibrarySnapshot() }
+                },
+                onCommit = { giveUpOfflineCopy(core, target, label) },
+            ),
+        )
+    }
+
+    private fun offlineUndoKey(target: FfiPinTarget) = "$UNDO_OFFLINE:$target"
+
+    private fun showOfflineCopy(target: FfiPinTarget, leaving: Boolean) = _uiState.update { state ->
+        val others = state.pinnedTargets.filterNot { it.target == target }
+        val now = System.currentTimeMillis() / 1000L
+        val container = state.selectedContainer?.takeIf { it.pinTarget == target }?.copy(isPinned = !leaving)
+        val progress = ManualPinDownloads.progress.value[target].takeUnless { leaving }
+        state.copy(
+            pinnedTargets = if (leaving) others else others + FfiPinState(target, now),
+            pinningTargets = state.pinningTargets - target + listOfNotNull(progress?.let { target to it }),
+            unpinningTargets = if (leaving) state.unpinningTargets + target else state.unpinningTargets - target,
+            selectedContainer = container ?: state.selectedContainer,
+        )
+    }
+
+    private suspend fun giveUpOfflineCopy(core: CoreClient, target: FfiPinTarget, label: String): Boolean {
+        val job = currentCoroutineContext().job
+        pinOperationJobs[target] = job
+        pinLabels.remove(target)
+        return try {
+            withContext(ioDispatcher) { core.unpin(target) }
+            ManualPinDownloads.forget(target)
+            resumePausedDownloads(core)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            showOfflineNotice(R.string.library_offline_remove_failed_toast, label, isError = true)
+            false
+        } finally {
+            if (pinOperationJobs.remove(target, job)) {
+                _uiState.update { it.copy(unpinningTargets = it.unpinningTargets - target) }
+                if (job.isActive) refreshLibrarySnapshot()
+            }
+        }
+    }
+
+    private fun showOfflineNotice(text: Int, label: String, isError: Boolean = false) =
+        showNotice(LocalizedContext.wrapSaved(appContext).getString(text, label), isError)
 
     /** Also goes on with a download that ended before it had every song. */
     fun keepOffline(target: FfiPinTarget, label: String) {
-        val core = SoulbeetCoreProvider.getOrNull() ?: return
+        val core = coreClientProvider() ?: return
+        if (undoHost.undo(offlineUndoKey(target))) return
+        undoHost.withdraw(offlineUndoKey(target))
         // Optimistically show downloading state immediately on tap.
         val priorJob = pinOperationJobs[target]
         priorJob?.cancel()
@@ -8921,32 +9065,28 @@ class MainViewModel @JvmOverloads constructor(
                             selectedContainer = nextContainer,
                         )
                     }
-                    showNotice(
-                        "Couldn’t save $label for offline listening",
-                        isError = true,
-                    )
+                    showOfflineNotice(R.string.library_offline_keep_failed_toast, label, isError = true)
                     return@launch
                 }
 
                 if (missing.isEmpty()) {
                     ManualPinDownloads.forget(target)
-                    showNotice("$label is ready offline")
+                    showOfflineNotice(R.string.library_offline_ready_toast, label)
                     return@launch
                 }
 
                 pinLabels[target] = label
                 ManualPinDownloads.queue(target, missing.size)
                 if (core.isOfflineOnly()) {
-                    showNotice("$label will download when you go online")
+                    showOfflineNotice(R.string.library_offline_later_toast, label)
                 } else {
                     runCatching {
-                        SoulbeetWorkScheduler.enqueueManualPins(appContext)
+                        startKeptDownloadsAction()
                     }.onSuccess {
-                        val unit = if (missing.size == 1) "track" else "tracks"
-                        showNotice("Queued $label for offline listening · ${missing.size} $unit")
+                        showOfflineNotice(R.string.library_offline_queued_toast, label)
                     }.onFailure {
                         ManualPinDownloads.markIncomplete(target)
-                        showNotice("Couldn’t start downloading $label", isError = true)
+                        showOfflineNotice(R.string.library_offline_keep_failed_toast, label, isError = true)
                     }
                 }
             } catch (ce: CancellationException) {
@@ -8972,7 +9112,9 @@ class MainViewModel @JvmOverloads constructor(
         downloadJob.start()
     }
 
+    /** A playlist that belongs to a mix opens as that mix, with the same menu as everywhere. */
     fun openPlaylistDetail(playlist: FfiPlaylist) {
+        _uiState.value.contextualMixes.ofPlaylist(playlist.id)?.let { return openMixDetail(it) }
         containerDetailJob?.cancel()
         val gen = containerDetailGeneration.incrementAndGet()
         val target = FfiPinTarget.Playlist(playlist.id)
@@ -8985,7 +9127,7 @@ class MainViewModel @JvmOverloads constructor(
                     kind = if (isStaticUser) ContainerKind.USER_PLAYLIST else ContainerKind.SMART_PLAYLIST,
                     title = playlist.name,
                     subtitle = initialSubtitle,
-                    comment = playlist.comment,
+                    comment = listenerComment(playlist.comment),
                     coverArtId = playlist.coverArtId,
                     pinTarget = target,
                     isPinned = state.pinnedTargets.any { it.target == target },
@@ -9023,7 +9165,7 @@ class MainViewModel @JvmOverloads constructor(
                         kind = if (isStaticUser) ContainerKind.USER_PLAYLIST else ContainerKind.SMART_PLAYLIST,
                         title = cur?.takeIf { it.id == playlist.id }?.title ?: playlist.name,
                         subtitle = if (tracks.size == 1) "1 track" else "${tracks.size} tracks",
-                        comment = cur?.takeIf { it.id == playlist.id }?.comment ?: playlist.comment,
+                        comment = cur?.takeIf { it.id == playlist.id }?.comment ?: listenerComment(playlist.comment),
                         coverArtId = playlist.coverArtId,
                         pinTarget = target,
                         isPinned = state.pinnedTargets.any { it.target == target },
@@ -10549,7 +10691,7 @@ class MainViewModel @JvmOverloads constructor(
                             openContainer.copy(
                                 title = pl.name,
                                 subtitle = if (plTracks.size == 1) "1 track" else "${plTracks.size} tracks",
-                                comment = pl.comment,
+                                comment = listenerComment(pl.comment),
                                 coverArtId = pl.coverArtId,
                                 tracks = plTracks,
                                 slug = pl.slug,
@@ -11604,6 +11746,7 @@ class MainViewModel @JvmOverloads constructor(
         private const val UNDO_DROPS = "drops"
         /** Nothing shortens the five seconds of a deletion, so several can wait. */
         private const val UNDO_DELETIONS = "deletions"
+        private const val UNDO_OFFLINE = "offline"
         private const val MAX_KNOWN_QUEUE_TRACKS = 4_000
         private const val CONFIRMATION_DURATION_MS = 1_800L
         private const val INFO_NOTICE_DURATION_MS = 3_000L

@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use client_core::models::{LocalAlbum, PinTarget};
 use dioxus::prelude::*;
+use soulbeet_i18n::Translator;
 use ui::{
     use_album_facts, use_i18n, use_player, AlbumFactLine, AlbumFactLineLoading, AlbumRowsLoading,
     ArtFallbackKind, CollectionActions, CoverImage, DecisionSong, IconDisc3, IconListMusic,
@@ -17,7 +18,7 @@ use crate::desktop_state::{
     desktop_cover_art_url, load_album_detail, load_tracks_for_album, use_desktop_studio,
     DesktopStudio, OfflineCopy,
 };
-use crate::offline_button::{OfflineButton, OfflineCircle};
+use crate::offline_button::{OfflineButton, OfflineCircle, OfflineRemovalItem};
 
 pub fn play_local_album(
     mut studio: DesktopStudio,
@@ -118,8 +119,19 @@ impl AlbumMenuState {
     }
 }
 
-const HEADER: &str = "rounded-[16px] bg-beet-surface border border-beet-border-subtle p-[24px] flex flex-col sm:flex-row items-start sm:items-center gap-5";
-const HEADER_COVER: &str = "w-32 h-32 rounded-[10px] overflow-hidden bg-beet-surface-high border border-beet-border-subtle shrink-0 flex items-center justify-center";
+/// Why nothing that needs the server can be done now.
+pub fn no_server_reason(t: Translator, has_server: bool, offline_only: bool) -> Option<&'static str> {
+    if !has_server {
+        Some(t.discover_connect_server_first())
+    } else {
+        offline_only.then(|| t.discover_offline_only_active())
+    }
+}
+
+/// The card above the songs of an album, a playlist or a mix.
+pub const HEADER_CARD: &str = "rounded-[16px] bg-beet-surface border border-beet-border-subtle p-[24px]";
+pub const HEADER_ROW: &str = "flex flex-col sm:flex-row items-start sm:items-center gap-5";
+pub const HEADER_COVER: &str = "w-32 h-32 rounded-[10px] overflow-hidden bg-beet-surface-high border border-beet-border-subtle shrink-0 flex items-center justify-center";
 
 /// The album header before its songs are read. Its buttons stand where they stay.
 #[component]
@@ -127,7 +139,7 @@ fn AlbumLoading() -> Element {
     let t = use_i18n();
     rsx! {
         div { role: "status", aria_label: t.search_desktop_loading_album(), class: "space-y-[24px]",
-            div { class: HEADER,
+            div { class: "{HEADER_CARD} {HEADER_ROW}",
                 div { class: HEADER_COVER }
                 div { class: "flex-1 min-w-0 space-y-2.5",
                     div { class: "space-y-1", aria_hidden: "true",
@@ -205,15 +217,10 @@ pub fn LocalAlbumDetail(
         let art = desktop_cover_art_url(album.cover_art_id.as_deref());
         let owned_track_count = album_tracks.iter().filter(|t| !t.is_discovery).count();
         let can = AlbumMenuState::new(&album_tracks, has_server, offline_only);
-        let share_block = if !has_server {
-            Some(t.library_desktop_connect_share_alb())
-        } else if offline_only {
-            Some(t.library_desktop_offline_share_alb())
-        } else if !can.share {
-            Some(t.library_desktop_keep_before_share())
-        } else {
-            None
-        };
+        let no_server = no_server_reason(t, has_server, offline_only);
+        let pins: Vec<_> = is_pinned.then(|| PinTarget::Album(album.id.clone())).into_iter().collect();
+        let no_songs = album_tracks.is_empty().then(|| t.library_desktop_no_alb_tracks());
+        let hint = |can: bool, reason: Option<&'static str>| reason.filter(|_| !can).map(str::to_string);
         let saved = album_tracks.iter().filter(|t| t.is_offline_cached).count();
         let song_ids: Vec<String> = album_tracks
             .iter()
@@ -243,7 +250,7 @@ pub fn LocalAlbumDetail(
         rsx! {
             div { class: "space-y-[24px]",
                 // Album Header Card
-                div { class: HEADER,
+                div { class: "{HEADER_CARD} {HEADER_ROW}",
                     div { class: HEADER_COVER,
                         CoverImage {
                             src: art,
@@ -281,7 +288,7 @@ pub fn LocalAlbumDetail(
                                     OfflineButton {
                                         target: PinTarget::Album(album.id.clone()),
                                         name: album.name.clone(),
-                                        kept: is_pinned,
+                                        pins: pins.clone(),
                                         saved,
                                         total: album_tracks.len(),
                                     }
@@ -292,12 +299,14 @@ pub fn LocalAlbumDetail(
                                 StudioMenuItem {
                                     icon: rsx! { IconListMusic { size: 16 } },
                                     label: t.player_add_to_queue(),
+                                    hint: hint(can.queue, no_songs.or(no_server)),
                                     disabled: !can.queue,
                                     on_pick: move |()| studio.queue_collection(player, queue_tracks.as_ref().clone()),
                                 }
                                 StudioMenuItem {
                                     icon: rsx! { IconListPlus { size: 16 } },
                                     label: t.track_row_add_to_playlist(),
+                                    hint: hint(can.playlist, no_songs),
                                     disabled: !can.playlist,
                                     on_pick: move |()| {
                                         studio.add_songs_to_playlist(
@@ -310,7 +319,7 @@ pub fn LocalAlbumDetail(
                                 StudioMenuItem {
                                     icon: rsx! { IconShare2 { size: 16 } },
                                     label: t.share_title_album(),
-                                    hint: share_block.map(str::to_string),
+                                    hint: hint(can.share, no_server.or(no_songs).or(Some(t.library_desktop_keep_before_share()))),
                                     disabled: !can.share,
                                     on_pick: move |()| {
                                         studio.open_share_modal(ShareModalTarget::Album {
@@ -324,14 +333,22 @@ pub fn LocalAlbumDetail(
                                 StudioMenuItem {
                                     icon: rsx! { IconDisc3 { size: 16 } },
                                     label: t.search_editions_btn(),
+                                    hint: hint(can.editions, no_server),
                                     tone: MenuTone::Accent,
                                     disabled: !can.editions,
                                     on_pick: move |()| editions_of.set(Some(to_editions.clone())),
+                                }
+                                OfflineRemovalItem {
+                                    name: album.name.clone(),
+                                    pins: pins.clone(),
+                                    saved,
+                                    total: album_tracks.len(),
                                 }
                                 StudioMenuDivider {}
                                 StudioMenuItem {
                                     icon: rsx! { IconTrash2 { size: 16 } },
                                     label: t.guard_delete_album_btn(),
+                                    hint: hint(can.delete, no_server.or(no_songs)),
                                     tone: MenuTone::Danger,
                                     disabled: !can.delete,
                                     on_pick: move |()| studio.ask_album_deletion(&to_delete),

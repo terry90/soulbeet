@@ -8,8 +8,8 @@ use shared::navidrome::{LibraryStats, TopPlayedTrack};
 use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::{
-    dashboard::StatsOverview, friendly_error, normalize_mix_slug, resolve_playlist_mix_sleeve_slug,
-    use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, DecisionSong, IconFolderInput,
+    dashboard::StatsOverview, friendly_error, normalize_mix_slug, playlist_mix_sleeve, use_player,
+    web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, DecisionSong, IconFolderInput,
     IconListMusic, IconLoader, IconPencil, IconPlay, IconRefreshCw, IconSearch, IconShuffle,
     IconTrash2, IconX, LibraryCareStudio, LibraryImportModal, MenuTone, PlayerTrack,
     PlaylistArtwork, PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SongDecision,
@@ -444,25 +444,10 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                         for track in &mut tracks {
                             studio.apply_curation_overrides(track);
                         }
-                        let resolved_slug = {
-                            let pl_opt = studio
-                                .playlists
-                                .peek()
-                                .iter()
-                                .find(|p| p.id == pid)
-                                .cloned();
-                            let matched_slug = studio
-                                .contextual_mixes
-                                .peek()
-                                .iter()
-                                .find(|m| m.navidrome_playlist_id.as_deref() == Some(pid.as_str()))
-                                .map(|m| m.slug.clone());
-                            resolve_playlist_mix_sleeve_slug(
-                                matched_slug.as_deref(),
-                                pl_opt.as_ref().map(|p| p.name.as_str()).unwrap_or(&name),
-                                pl_opt.as_ref().map(|p| p.comment.as_str()),
-                            )
-                        };
+                        let mixes = studio.contextual_mixes.peek();
+                        let resolved_slug = (studio.playlists.peek().iter().find(|p| p.id == pid))
+                            .map_or_else(|| playlist_mix_sleeve(&pid, "", false, &mixes), |p| p.mix_sleeve(&mixes));
+                        drop(mixes);
                         player.play_queue(tracks, 0);
                         player.set_playback_source(resolved_slug, Some(pid.clone()));
                     }
@@ -904,17 +889,9 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                 div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5",
                                                     for pl in user_playlists.iter() {
                                                         {
-                                                            let matched_slug = overlaid_mixes
-                                                                .iter()
-                                                                .find(|m| m.navidrome_playlist_id.as_deref() == Some(pl.id.as_str()))
-                                                                .map(|m| m.slug.as_str());
-                                                            let mix_slug = resolve_playlist_mix_sleeve_slug(
-                                                                matched_slug,
-                                                                &pl.name,
-                                                                Some(&pl.comment),
-                                                            );
-                                                            let is_static_editable =
-                                                                !pl.is_smart && !pl.category.is_soulbeet_mix();
+                                                            let mix_slug =
+                                                                pl.mix_sleeve(&overlaid_mixes);
+                                                            let is_static_editable = pl.is_editable();
                                                             let pl_for_edit = (*pl).clone();
                                                             let pl_for_delete = (pl.id.clone(), pl.name.clone());
                                                             let on_edit = is_static_editable.then(|| {
@@ -978,18 +955,14 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                             if let Some(mix) = matched_mix {
                                                                 playlist.name = ui::format_mix_title(mix);
                                                             }
-                                                            let matched_slug = matched_mix.map(|m| m.slug.as_str());
                                                             let preparing_label = matched_mix
                                                                 .and_then(|m| ui::studio::i18n::format_mix_prep_status_localized(m, t));
                                                             let preparing_active = matched_mix
                                                                 .is_some_and(|m| m.is_actively_preparing());
                                                             let preparing_queued = matched_mix
                                                                 .is_some_and(|m| m.is_queued());
-                                                            let mix_slug = resolve_playlist_mix_sleeve_slug(
-                                                                matched_slug,
-                                                                &pl.name,
-                                                                Some(&pl.comment),
-                                                            );
+                                                            let mix_slug =
+                                                                pl.mix_sleeve(&overlaid_mixes);
                                                             let pl_is_active = active_playlist_id.as_deref() == Some(pl.id.as_str())
                                                                 || mix_slug.as_deref().is_some_and(|s| {
                                                                     active_mix_slug.as_deref().is_some_and(|a| {
@@ -1046,6 +1019,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                                 owner: String::new(),
                                                                 public: false,
                                                                 is_smart: true,
+                                                                of_another: false,
                                                                 category: synth_category,
                                                             };
                                                             let slug_open = mix.slug.clone();

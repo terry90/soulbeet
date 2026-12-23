@@ -93,6 +93,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.TriageCardItem
 import org.soulbeet.app.ui.components.roomForSongs
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.ofPlaylist
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.libraryTracksSettled
@@ -111,6 +112,7 @@ import org.soulbeet.app.ui.components.MenuDivider
 import org.soulbeet.app.ui.components.MenuEntry
 import org.soulbeet.app.ui.components.MenuTone
 import org.soulbeet.app.ui.components.OfflineCircle
+import org.soulbeet.app.ui.components.OfflineRemovalEntry
 import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.expiringLabel
 import org.soulbeet.app.ui.components.numbersOfFiles
@@ -127,15 +129,18 @@ import org.soulbeet.app.ui.components.PreparingPulseDot
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
+import org.soulbeet.app.ui.components.offlineProgress
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.app.ui.components.tabListPadding
+import org.soulbeet.app.ui.components.rememberThroughTurn
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTrackSort
+import org.soulbeet.media.PinDownloadPhase
 import java.text.NumberFormat
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -188,7 +193,8 @@ fun LibraryScreen(
         ?: (4L * 1024L * 1024L * 1024L)
     val budgetFrac = FormattingUtils.cacheBudgetFraction(usedBytes, maxBytes)
     val isLibraryReady = state.hasLoadedLibrarySnapshot && !state.isCompletingInitialSync
-    var showCreatePlaylistDialog by rememberSaveable { mutableStateOf(false) }
+    val newPlaylist = "new playlist ${state.config.account}"
+    var showCreatePlaylistDialog by rememberSaveable(newPlaylist, key = newPlaylist) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val currentState by rememberUpdatedState(state)
     val currentLoadMore by rememberUpdatedState(onLoadMoreLibraryTracks)
@@ -411,7 +417,7 @@ fun LibraryScreen(
                         val isPlaylistActive = pl.id == state.activePlayingPlaylistId ||
                             isActiveMixSlug(
                                 state.activePlayingMixSlug,
-                                resolvePlaylistSleeveSlug(pl.name, pl.slug, pl.kind),
+                                resolvePlaylistSleeveSlug(pl.slug, pl.kind),
                             )
                         PinnableContainerRow(
                             title = pl.name,
@@ -423,7 +429,7 @@ fun LibraryScreen(
                             coverArtId = pl.coverArtId,
                             artAuthority = artAuthority,
                             isPinned = isPinned,
-                            downloadProgress = state.pinningTargets[target],
+                            downloadProgress = offlineProgress(state.pinningTargets[target], isPinned, pl.songCount.toInt()),
                             fallbackKind = ArtworkFallbackKind.PLAYLIST,
                             playlistSlug = pl.slug,
                             playlistKind = pl.kind,
@@ -444,9 +450,7 @@ fun LibraryScreen(
                     }
                     items(discoveryAndMixPlaylists, key = { "mix_${it.id}" }) { pl ->
                         val preparingMix = state.preparingMixForPlaylist(pl)
-                        val mixTitle = state.contextualMixes.firstOrNull {
-                            it.navidromePlaylistId == pl.id || it.slug == pl.slug
-                        }?.localizedMixTitle() ?: pl.name
+                        val mixTitle = state.contextualMixes.ofPlaylist(pl.id)?.localizedMixTitle() ?: pl.name
                         if (pl.songCount == 0L && preparingMix != null) {
                             PreparingMixPlaylistRow(
                                 title = mixTitle,
@@ -489,7 +493,7 @@ fun LibraryScreen(
                             val isPlaylistActive = pl.id == state.activePlayingPlaylistId ||
                                 isActiveMixSlug(
                                     state.activePlayingMixSlug,
-                                    resolvePlaylistSleeveSlug(pl.name, pl.slug, pl.kind),
+                                    resolvePlaylistSleeveSlug(pl.slug, pl.kind),
                                 )
                             val trackCountStr = pluralStringResource(
                                 R.plurals.android_plural_tracks,
@@ -509,7 +513,7 @@ fun LibraryScreen(
                                 coverArtId = pl.coverArtId,
                                 artAuthority = artAuthority,
                                 isPinned = isPinned,
-                                downloadProgress = state.pinningTargets[target],
+                                downloadProgress = offlineProgress(state.pinningTargets[target], isPinned, pl.songCount.toInt()),
                                 fallbackKind = ArtworkFallbackKind.PLAYLIST,
                                 playlistSlug = pl.slug,
                                 playlistKind = pl.kind,
@@ -651,7 +655,7 @@ fun LibraryScreen(
                             coverArtId = album.coverArtId,
                             artAuthority = artAuthority,
                             isPinned = isPinned,
-                            downloadProgress = state.pinningTargets[target],
+                            downloadProgress = offlineProgress(state.pinningTargets[target], isPinned, album.songCount.toInt()),
                             fallbackKind = ArtworkFallbackKind.ALBUM,
                             onClick = { onOpenAlbum(album) },
                             onTogglePin = { onTogglePin(target, album.name) },
@@ -804,6 +808,7 @@ fun LibraryScreen(
 
     if (showCreatePlaylistDialog) {
         PlaylistFormDialog(
+            about = newPlaylist,
             title = stringResource(R.string.android_common_new_playlist),
             confirmLabel = stringResource(R.string.android_common_create),
             initialName = "",
@@ -1199,6 +1204,8 @@ internal fun ContainerDetailSheet(
     onDeleteAlbum: () -> Unit = {},
     /** Goes on with an offline copy that is not complete. */
     onKeepOffline: () -> Unit = {},
+    onRemoveOfflineCopy: () -> Unit = {},
+    onUndo: (key: String) -> Unit = {},
     onAddAllToQueue: () -> Unit = {},
     onAddAllToPlaylist: () -> Unit = {},
     onOpenEditions: () -> Unit = {},
@@ -1211,14 +1218,22 @@ internal fun ContainerDetailSheet(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showRenameDialog by rememberSaveable(detail.id) { mutableStateOf(false) }
-    var showDeleteConfirm by rememberSaveable(detail.id) { mutableStateOf(false) }
+    val rename = "rename ${detail.id}"
+    var showRenameDialog by rememberSaveable(rename, key = rename) { mutableStateOf(false) }
+    var showDeleteConfirm by rememberThroughTurn(detail.id, false)
     var showAllArtistTracks by remember(detail.id) { mutableStateOf(false) }
-    var pendingDelete by remember(detail.id) { mutableStateOf(false) }
-    var sawDeleteInFlight by remember(detail.id) { mutableStateOf(false) }
+    var pendingDelete by rememberThroughTurn(detail.id, false)
+    var sawDeleteInFlight by rememberThroughTurn(detail.id, false)
     val isDeletingThis = deletingPlaylistId == detail.id
-    val downloadProgress = detail.pinTarget?.let { state.pinningTargets[it] }
+    val downloadProgress = detail.pinTarget?.let {
+        offlineProgress(state.pinningTargets[it], detail.isPinned, detail.tracks, state.offlineTrackIds)
+    }
     val isAlbum = detail.kind == ContainerKind.ALBUM
+    // An artist has nothing in the menu but the end of a copy that was incomplete.
+    val isArtist = detail.kind == ContainerKind.ARTIST
+    var wasIncomplete by remember(detail.id) { mutableStateOf(false) }
+    if (downloadProgress?.phase == PinDownloadPhase.INCOMPLETE && !wasIncomplete) wasIncomplete = true
+    val hasMenu = !isArtist || (wasIncomplete && detail.isPinned)
     val albumFacts = remember(detail.artist, detail.tracks) { AlbumFacts.of(detail.artist, detail.tracks) }
     val fileNumbers = remember(detail.tracks) { numbersOfFiles(detail.tracks) }
     val albumPage = remember(detail.id) { AlbumPage() }
@@ -1244,7 +1259,10 @@ internal fun ContainerDetailSheet(
         scrimColor = colors.scrim,
     ) {
         FloatingNotice(notice, onDismissNotice)
-        SheetList(rowSpacing = if (isAlbum) 4.dp else 6.dp, contentKey = detail.kind to detail.id) {
+        SheetList(
+            rowSpacing = if (isAlbum) 4.dp else 6.dp, contentKey = detail.kind to detail.id,
+            undoNotice = state.undoNotice, onUndo = onUndo,
+        ) {
             sheetSection(spacing = 16.dp) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1325,7 +1343,7 @@ internal fun ContainerDetailSheet(
                             )
                         }
                     },
-                    dots = if (detail.kind == ContainerKind.ARTIST) {
+                    dots = if (!hasMenu) {
                         null
                     } else {
                         {
@@ -1341,6 +1359,7 @@ internal fun ContainerDetailSheet(
                                 onEditPlaylist = { showRenameDialog = true },
                                 onDuplicatePlaylist = onDuplicatePlaylist,
                                 onDeletePlaylist = { showDeleteConfirm = true },
+                                offlineRemoval = { OfflineRemovalEntry(downloadProgress, always = isArtist, onRemove = onRemoveOfflineCopy) },
                             )
                         }
                     },
@@ -1587,6 +1606,7 @@ internal fun ContainerDetailSheet(
 
     if (showRenameDialog && detail.isStaticUserPlaylist) {
         PlaylistFormDialog(
+            about = rename,
             title = stringResource(R.string.android_library_edit_playlist),
             confirmLabel = stringResource(R.string.android_common_save),
             initialName = detail.title,
@@ -1689,12 +1709,26 @@ private fun ContainerMenu(
     onEditPlaylist: () -> Unit,
     onDuplicatePlaylist: () -> Unit,
     onDeletePlaylist: () -> Unit,
+    offlineRemoval: @Composable () -> Unit,
 ) {
     val isAlbum = detail.kind == ContainerKind.ALBUM
+    val isArtist = detail.kind == ContainerKind.ARTIST
     val hasTracks = detail.tracks.isNotEmpty()
+    val offline = stringResource(R.string.discover_offline_only_active).takeUnless { online }
+    val empty = stringResource(
+        when {
+            detail.isLoading -> R.string.android_common_loading_tracks
+            isAlbum -> R.string.android_library_empty_album_tracks
+            else -> R.string.android_library_empty_playlist_tracks
+        },
+    ).takeUnless { hasTracks }
     DotsMenu(
         label = stringResource(
-            if (isAlbum) R.string.android_library_album_actions_cd else R.string.android_library_playlist_actions_cd,
+            when {
+                isAlbum -> R.string.android_library_album_actions_cd
+                isArtist -> R.string.android_library_artist_actions_cd
+                else -> R.string.android_library_playlist_actions_cd
+            },
         ),
         title = detail.title,
         subtitle = detail.artist.takeIf { isAlbum },
@@ -1705,40 +1739,50 @@ private fun ContainerMenu(
         if (isAlbum) {
             MenuEntry(
                 Icons.AutoMirrored.Rounded.PlaylistPlay, stringResource(R.string.android_common_add_to_queue),
-                onAddAllToQueue, enabled = hasTracks,
+                onAddAllToQueue, hint = empty, enabled = hasTracks,
             )
             MenuEntry(
                 Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist),
-                onAddAllToPlaylist, enabled = hasTracks,
+                onAddAllToPlaylist, hint = empty, enabled = hasTracks,
             )
+            val canShare = detail.tracks.any { !it.isDiscovery }
+            val nothingKept = stringResource(R.string.library_desktop_keep_before_share).takeUnless { canShare }
             MenuEntry(
                 Icons.Outlined.Share, stringResource(R.string.share_title_album),
-                onShareAlbum, enabled = online && detail.tracks.any { !it.isDiscovery },
+                onShareAlbum, hint = offline ?: empty ?: nothingKept, enabled = online && canShare,
             )
             MenuEntry(
                 Icons.Outlined.Album, stringResource(R.string.search_editions_btn),
-                onOpenEditions, tone = MenuTone.ACCENT, enabled = online,
+                onOpenEditions, hint = offline, tone = MenuTone.ACCENT, enabled = online,
             )
+            offlineRemoval()
             MenuDivider()
             MenuEntry(
                 Icons.Outlined.DeleteOutline, stringResource(R.string.android_library_delete_album),
-                onDeleteAlbum, tone = MenuTone.DANGER, enabled = online && hasTracks,
+                onDeleteAlbum, hint = offline ?: empty, tone = MenuTone.DANGER, enabled = online && hasTracks,
             )
+            return@DotsMenu
+        }
+        if (isArtist) {
+            offlineRemoval()
             return@DotsMenu
         }
         if (detail.isStaticUserPlaylist) {
             MenuEntry(
-                Icons.Outlined.Edit, stringResource(R.string.android_library_rename_edit), onEditPlaylist, enabled = online,
+                Icons.Outlined.Edit, stringResource(R.string.android_library_rename_edit),
+                onEditPlaylist, hint = offline, enabled = online,
             )
         }
         MenuEntry(
-            Icons.Outlined.ContentCopy, stringResource(R.string.library_duplicate), onDuplicatePlaylist, enabled = online,
+            Icons.Outlined.ContentCopy, stringResource(R.string.library_duplicate),
+            onDuplicatePlaylist, hint = offline ?: empty, enabled = online && hasTracks,
         )
+        offlineRemoval()
         if (detail.isStaticUserPlaylist) {
             MenuDivider()
             MenuEntry(
                 Icons.Outlined.DeleteOutline, stringResource(R.string.android_library_delete_playlist),
-                onDeletePlaylist, tone = MenuTone.DANGER, enabled = online,
+                onDeletePlaylist, hint = offline, tone = MenuTone.DANGER, enabled = online,
             )
         }
     }

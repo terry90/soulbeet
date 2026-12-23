@@ -11,6 +11,9 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use shared::client::NavidromeSessionInfo;
 #[cfg(feature = "web")]
+use shared::playlist_mix::is_of_another;
+use shared::recommendation::ContextualMixSummary;
+#[cfg(feature = "web")]
 use ui::{web_cover_art_url, PlaybackFailure};
 use ui::PlayerTrack;
 
@@ -25,10 +28,25 @@ pub struct SubsonicPlaylistSummary {
     pub owner: String,
     pub public: bool,
     pub is_smart: bool,
+    /// It belongs to another listener, so it can not be changed here.
+    pub of_another: bool,
     pub category: ui::PlaylistCategory,
 }
 
 impl SubsonicPlaylistSummary {
+    /// Whether the listener can rename it, delete it and put songs into it.
+    pub fn is_editable(&self) -> bool {
+        !self.is_smart && !self.of_another && !self.category.is_soulbeet_mix()
+    }
+
+    pub fn classify(&self, mixes: &[ContextualMixSummary]) -> ui::PlaylistCategory {
+        ui::classify_playlist_category(&self.id, Some(&self.comment), self.of_another, self.is_smart, mixes)
+    }
+
+    pub fn mix_sleeve(&self, mixes: &[ContextualMixSummary]) -> Option<String> {
+        ui::playlist_mix_sleeve(&self.id, &self.comment, self.of_another, mixes)
+    }
+
     /// Returns the authenticated Web cover-art proxy URL for this playlist's collage artwork.
     /// Falls back to `pl-{id}` when Navidrome omits `coverArt` on non-empty playlists.
     pub fn cover_art_url(&self, size: u32) -> Option<String> {
@@ -54,21 +72,6 @@ impl SubsonicPlaylistSummary {
 #[cfg_attr(not(any(feature = "web", test)), allow(dead_code))]
 pub fn is_discovery_path(path: &str) -> bool {
     shared::recommendation::is_discovery_path(path)
-}
-
-/// Detects whether a Navidrome playlist is smart or Soulbeet-managed from its comment.
-/// Only matches explicit Soulbeet management prefixes or explicit smart-playlist markers
-/// so normal personal playlists (e.g. "My Discovery Gems" or "Smart Indie") remain editable.
-#[cfg(any(feature = "web", test))]
-pub fn detect_is_smart_playlist(_name: &str, comment: &str) -> bool {
-    let comment_lower = comment.trim().to_ascii_lowercase();
-    comment_lower.starts_with("soulbeet discovery")
-        || comment_lower.contains("soulbeet discovery")
-        || comment_lower.starts_with("soulbeet:contextual:")
-        || comment_lower.contains("soulbeet:contextual:")
-        || comment_lower.contains("smart playlist")
-        || comment_lower.starts_with("smart:")
-        || comment_lower.contains("[smart]")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -676,20 +679,22 @@ pub async fn fetch_playlists(
         .map(|pl| {
             let comment = pl.comment.unwrap_or_default();
             let owner = pl.owner.unwrap_or_default();
-            let is_smart = detect_is_smart_playlist(&pl.name, &comment);
-            let category = ui::classify_playlist_category(&pl.id, Some(&comment), is_smart, &[]);
-            SubsonicPlaylistSummary {
+            let is_smart = shared::playlist_mix::is_smart_comment(&comment);
+            let mut summary = SubsonicPlaylistSummary {
                 id: pl.id,
                 name: pl.name,
                 song_count: pl.song_count,
                 duration: pl.duration,
                 cover_art: pl.cover_art,
                 comment,
+                of_another: is_of_another(Some(&owner), Some(&info.username)),
                 owner,
                 public: pl.public,
                 is_smart,
-                category,
-            }
+                category: Default::default(),
+            };
+            summary.category = summary.classify(&[]);
+            summary
         })
         .collect();
 
@@ -954,14 +959,13 @@ pub async fn fetch_playlist_detail(
     };
     let comment = pl.comment.unwrap_or_default();
     let owner = pl.owner.unwrap_or_default();
-    let is_smart = detect_is_smart_playlist(&pl.name, &comment);
-    let category = ui::classify_playlist_category(&pl.id, Some(&comment), is_smart, &[]);
+    let is_smart = shared::playlist_mix::is_smart_comment(&comment);
     let tracks: Vec<PlayerTrack> = pl
         .entry
         .into_iter()
         .map(|s| s.into_player_track(info))
         .collect();
-    let summary = SubsonicPlaylistSummary {
+    let mut summary = SubsonicPlaylistSummary {
         id: if pl.id.is_empty() {
             playlist_id.to_string()
         } else {
@@ -972,11 +976,13 @@ pub async fn fetch_playlist_detail(
         duration: pl.duration,
         cover_art: pl.cover_art,
         comment,
+        of_another: is_of_another(Some(&owner), Some(&info.username)),
         owner,
         public: pl.public,
         is_smart,
-        category,
+        category: Default::default(),
     };
+    summary.category = summary.classify(&[]);
     Ok(Some((summary, tracks)))
 }
 
@@ -1142,13 +1148,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_smart_and_soulbeet_playlists_without_false_positives() {
-        assert!(detect_is_smart_playlist("Comfort Zone", "Soulbeet Discovery: conservative"));
-        assert!(detect_is_smart_playlist("Summer Anthems", "soulbeet:contextual:summer"));
-        assert!(detect_is_smart_playlist("Favorites", "Auto smart playlist"));
-        assert!(!detect_is_smart_playlist("Weekly Discovery", ""));
-        assert!(!detect_is_smart_playlist("Smart Indie Mix", "Favorite smart pop songs"));
-        assert!(!detect_is_smart_playlist("Road Trip", "Songs for the highway"));
+    fn only_the_owner_can_change_a_playlist() {
+        let mix: ContextualMixSummary = serde_json::from_value(serde_json::json!({
+            "slug": "drive", "kind": "moment", "i18n_key": "", "owned_pct": 100, "exclude_from_core_taste": false,
+            "navidrome_playlist_id": "nav-drive", "track_count": 1, "target_tracks": 1
+        }))
+        .unwrap();
+        let mark = "soulbeet:contextual:drive";
+        for (id, comment, of_another, is_mix, editable) in [
+            ("nav-drive", mark, false, true, false),
+            ("copy", mark, false, false, true),
+            ("theirs", mark, true, true, false),
+            ("theirs", "For the party", true, false, false),
+            ("own", "For the party", false, false, true),
+        ] {
+            let mut playlist =
+                SubsonicPlaylistSummary { id: id.into(), comment: comment.into(), of_another, ..Default::default() };
+            playlist.category = playlist.classify(std::slice::from_ref(&mix));
+            let seen = (playlist.category.is_soulbeet_mix(), playlist.is_editable());
+            assert_eq!(seen, (is_mix, editable), "{id}: {comment}");
+        }
     }
 
     #[test]

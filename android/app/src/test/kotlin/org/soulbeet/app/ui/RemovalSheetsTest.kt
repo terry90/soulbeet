@@ -9,6 +9,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
@@ -19,6 +20,7 @@ import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
@@ -34,13 +36,19 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AlbumDeletionUi
+import org.soulbeet.app.R
 import org.soulbeet.app.SongRemovalUi
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.ListenerProtectionUi
+import org.soulbeet.app.data.ServerAnswerException
+import org.soulbeet.app.data.deletionWords
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
+import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
+import org.soulbeet.media.LocalizedContext
 
 /** Cancel of the sheets that delete an album or a song, from the check to every answer. */
 @RunWith(RobolectricTestRunner::class)
@@ -128,10 +136,146 @@ class RemovalSheetsTest {
 
     private fun albumStays(font: Float = 1f, name: String? = null) = cancelStays(albumAnswers, font, name) { found ->
         AlbumDeleteGuardSheet(
-            AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found), busy = false,
+            AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found),
             onDismiss = { done += "cancel" }, onConfirm = { done += "remove" },
         )
     }
+
+    @Test
+    fun aDeletionThatRunsCanBeLeftWhereCancelWas() {
+        val busy = mutableStateOf(false)
+        compose.setContent {
+            SoulbeetTheme {
+                AlbumDeleteGuardSheet(
+                    AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 24), busy = busy.value),
+                    onDismiss = { done += "leave" }, onConfirm = { done += "remove" },
+                )
+            }
+        }
+        compose.focusSheet()
+        val cancel = buttons().first().boundsInRoot
+        compose.runOnIdle { busy.value = true }
+        compose.waitForIdle()
+        assertEquals("Close", buttons().first().words())
+        assertEquals(cancel, buttons().first().boundsInRoot)
+        button("Close").performClick()
+        compose.runOnIdle { assertEquals(listOf("leave"), done) }
+    }
+
+    @Test
+    fun aDeletionWithoutAnAnswerSaysThatItIsStillBeingChecked() {
+        val asked = AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 12, protected = 9, blocked = 3), busy = true)
+        val shown = mutableStateOf(asked)
+        compose.setContent { SoulbeetTheme { AlbumDeleteGuardSheet(shown.value, onDismiss = { done += "leave" }, onConfirm = {}) } }
+        compose.focusSheet()
+        fun places() = buttons().map { it.boundsInRoot }
+        val before = places()
+        compose.runOnIdle { shown.value = asked.copy(looking = true) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Checking album files...").assertIsDisplayed()
+        compose.onNodeWithText("The server has not said whether the album was deleted. Soulbeet keeps checking.").assertIsDisplayed()
+        compose.onNodeWithText("Permanent delete from disk", substring = true).assertDoesNotExist()
+        assertEquals(listOf("Close", "Deleting..."), buttons().map { it.words() })
+        assertEquals(before, places())
+        compose.saveScreen("album-removal-looking")
+        button("Close").performClick()
+        compose.runOnIdle { assertEquals(listOf("leave"), done) }
+    }
+
+    /** Texts with a word that is wider than its room, as "before|after". On a phone only a hyphen could help them. */
+    private fun brokenWords(): List<String> {
+        val texts = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult))
+        return texts.fetchSemanticsNodes().flatMap { node ->
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+            val layout = layouts.single()
+            val text = layout.layoutInput.text.text
+            (0 until layout.lineCount - 1).map { layout.getLineEnd(it) }
+                .filter { text[it - 1] != ' ' && text[it - 1] != '-' }
+                .map { "${text.substring(0, it)}|${text.substring(it)}" }
+        }
+    }
+
+    /** On the smallest phone with the largest text. */
+    private fun wordsStayWhole(language: String) {
+        RuntimeEnvironment.setFontScale(2f)
+        val album = mutableStateOf(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines"))
+        val song = mutableStateOf<SongRemovalUi?>(null)
+        compose.setContent {
+            SoulbeetTheme {
+                song.value?.let { MultiListenerGuardSheet(it, {}, {}) } ?: AlbumDeleteGuardSheet(album.value, {}, {})
+            }
+        }
+        compose.focusSheet()
+        val found = albumAnswers.map { it.second } + album(deletable = 20).copy(pendingDiscoveryTracks = 4)
+        val albums = listOf(album.value) + found.flatMap {
+            val asked = album.value.copy(preview = it)
+            listOf(asked, asked.copy(busy = true), asked.copy(busy = true, looking = true))
+        }
+        val songs = (listOf(null) + songAnswers.map { it.second }).map { SongRemovalUi("s1", "Cold Frame", "Hollow Pines", it) }
+        val broken = mutableSetOf<String>()
+        for ((index, shown) in (albums + songs).withIndex()) {
+            compose.runOnIdle { if (shown is AlbumDeletionUi) album.value = shown else song.value = shown as SongRemovalUi }
+            compose.waitForIdle()
+            broken += brokenWords()
+            compose.saveScreen("removal-$language-$index")
+        }
+        assertEquals(emptySet<String>(), broken)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun noEnglishWordIsTornApart() = wordsStayWhole("en")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun noGermanWordIsTornApart() = wordsStayWhole("de")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "fr-w320dp-h640dp-xhdpi")
+    fun noFrenchWordIsTornApart() = wordsStayWhole("fr")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "es-w320dp-h640dp-xhdpi")
+    fun noSpanishWordIsTornApart() = wordsStayWhole("es")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun noRussianWordIsTornApart() = wordsStayWhole("ru")
+
+    private fun onlyTheNameIsCut() {
+        val name = "The Rise and Fall of the Red Kite Island"
+        val said = listOf("en", "de", "fr", "es", "ru").flatMap { language ->
+            val words = LocalizedContext.wrap(RuntimeEnvironment.getApplication(), language)
+            val refused = ServerAnswerException(409, "delete_blocked_by_other_user")
+            listOf(
+                UiNotice(words.getString(R.string.library_partly_deleted_toast, 20, 24, name)),
+                UiNotice(words.getString(R.string.library_kept_hidden_toast, name)),
+                UiNotice(refused.deletionWords(words, name, stillThere = true), isError = true),
+                UiNotice(refused.deletionWords(words, name, stillThere = false), isError = true),
+            )
+        }
+        val shown = mutableStateOf<UiNotice?>(null)
+        compose.setContent { SoulbeetTheme { FloatingNotice(shown.value) {} } }
+        val cut = said.filter { notice ->
+            compose.runOnIdle { shown.value = notice }
+            compose.waitForIdle()
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(notice.message).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val end = layouts.single().run { getLineEnd(lineCount - 1, visibleEnd = true) }
+            val at = notice.message.lastIndexOf(name)
+            // The first letter of the name shows as well, and what follows it is at most a bracket.
+            end <= at || (notice.message.length - at - name.length > 1 && end < notice.message.length)
+        }
+        assertEquals(emptyList<UiNotice>(), cut)
+    }
+
+    @Test
+    fun ofWhatIsSaidAfterADeletionOnlyTheNameIsCut() = onlyTheNameIsCut()
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun ofWhatIsSaidAfterADeletionOnlyTheNameIsCutOnASmallPhone() = onlyTheNameIsCut()
 
     private fun songStays(font: Float = 1f, name: String? = null) = cancelStays(songAnswers, font, name) { found ->
         MultiListenerGuardSheet(
@@ -145,7 +289,7 @@ class RemovalSheetsTest {
         val found = mutableStateOf<AlbumDeleteGuardPreviewUi?>(null)
         compose.setContent {
             SoulbeetTheme {
-                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found.value), false, {}, {})
+                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", found.value), {}, {})
             }
         }
         val heading = compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
@@ -159,7 +303,7 @@ class RemovalSheetsTest {
     fun theCountOfFilesKeepsItsUnitAndItsDistance() {
         compose.setContent {
             SoulbeetTheme {
-                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 24)), false, {}, {})
+                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 24)), {}, {})
             }
         }
         val label = compose.onNodeWithText("Permanent delete from disk", substring = true).getUnclippedBoundsInRoot()
@@ -169,6 +313,24 @@ class RemovalSheetsTest {
         assertEquals(1, layouts.single().lineCount)
         val gap = count.getUnclippedBoundsInRoot().left - label.right
         assertTrue("$gap", gap >= 8.dp - 0.5.dp)
+    }
+
+    @Test
+    fun theCountOfFilesGoesBelowWhenLargeTextLeavesNoRoomForAWord() {
+        RuntimeEnvironment.setFontScale(2f)
+        compose.setContent {
+            SoulbeetTheme {
+                AlbumDeleteGuardSheet(AlbumDeletionUi("al-1", "Night Garden", "Hollow Pines", album(deletable = 24)), {}, {})
+            }
+        }
+        val label = compose.onNodeWithText("Permanent delete from disk", substring = true)
+        val layouts = mutableListOf<TextLayoutResult>()
+        label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val text = layouts.single()
+        val lines = (0 until text.lineCount).map { text.layoutInput.text.substring(text.getLineStart(it), text.getLineEnd(it)) }
+        assertTrue("$lines", lines.dropLast(1).all { it.endsWith(" ") })
+        val count = compose.onNode(hasText("24 (", substring = true) and hasText("MB)", substring = true))
+        assertTrue(count.getUnclippedBoundsInRoot().top >= label.getUnclippedBoundsInRoot().bottom)
     }
 
     @Test

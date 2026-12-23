@@ -2,6 +2,7 @@
 //! Responsive Mobile Bottom Navigation (`< lg`), and Sticky Top Bar (`Ctrl+K`, Offline Pill).
 
 use dioxus::prelude::*;
+use shared::playlist_mix::playlist_mix;
 use shared::recommendation::{ContextualMixKind, ContextualMixSummary};
 use soulbeet_i18n::{use_i18n, Translator};
 
@@ -111,37 +112,20 @@ impl PlaylistCategory {
     }
 }
 
-/// Classifies a Navidrome playlist by matching its ID against Soulbeet's active contextual mixes
-/// first, then falling back to exact Soulbeet comment prefixes and smart-playlist metadata.
+/// Classifies a Navidrome playlist with the shared rule in `shared::playlist_mix`.
 pub fn classify_playlist_category(
     playlist_id: &str,
     comment: Option<&str>,
+    of_another: bool,
     is_smart: bool,
     contextual_mixes: &[ContextualMixSummary],
 ) -> PlaylistCategory {
-    if !playlist_id.is_empty() {
-        if let Some(mix) = contextual_mixes
-            .iter()
-            .find(|m| m.navidrome_playlist_id.as_deref() == Some(playlist_id))
-        {
-            return match mix.kind {
-                ContextualMixKind::Seasonal => PlaylistCategory::Seasonal,
-                ContextualMixKind::Rolling => PlaylistCategory::Discovery,
-                ContextualMixKind::Moment => PlaylistCategory::MomentMix,
-            };
-        }
-    }
-
-    let comment_lower = comment.unwrap_or("").trim().to_ascii_lowercase();
-    if comment_lower.starts_with("soulbeet:contextual:")
-        || comment_lower.contains("soulbeet:contextual:")
-    {
-        return PlaylistCategory::Seasonal;
-    }
-    if comment_lower.starts_with("soulbeet discovery")
-        || comment_lower.contains("soulbeet discovery")
-    {
-        return PlaylistCategory::Discovery;
+    if let Some(mix) = playlist_mix(playlist_id, comment, of_another, contextual_mixes) {
+        return match mix.kind {
+            ContextualMixKind::Seasonal => PlaylistCategory::Seasonal,
+            ContextualMixKind::Rolling => PlaylistCategory::Discovery,
+            ContextualMixKind::Moment => PlaylistCategory::MomentMix,
+        };
     }
     if is_smart {
         PlaylistCategory::Smart
@@ -150,18 +134,14 @@ pub fn classify_playlist_category(
     }
 }
 
-/// Classifies a mirrored Desktop `LocalPlaylist` using its stored `kind`, `comment`, and `is_smart`.
-pub fn classify_local_playlist_category(
-    kind: &str,
-    comment: Option<&str>,
-    is_smart: bool,
-) -> PlaylistCategory {
+/// Classifies a mirrored Desktop `LocalPlaylist`: client-core stored it by the same rule.
+pub fn classify_local_playlist_category(kind: &str, is_smart: bool) -> PlaylistCategory {
     match kind.trim().to_ascii_lowercase().as_str() {
         "seasonal" => PlaylistCategory::Seasonal,
         "discovery" | "rolling" => PlaylistCategory::Discovery,
         "moment" => PlaylistCategory::MomentMix,
-        "smart" => PlaylistCategory::Smart,
-        _ => classify_playlist_category("", comment, is_smart, &[]),
+        _ if is_smart => PlaylistCategory::Smart,
+        _ => PlaylistCategory::User,
     }
 }
 
@@ -1004,31 +984,31 @@ mod tests {
         ];
 
         assert_eq!(
-            classify_playlist_category("pl-seasonal", None, false, &mixes),
+            classify_playlist_category("pl-seasonal", None, false, false, &mixes),
             PlaylistCategory::Seasonal
         );
         assert_eq!(
-            classify_playlist_category("pl-rolling", None, false, &mixes),
+            classify_playlist_category("pl-rolling", None, false, false, &mixes),
             PlaylistCategory::Discovery
         );
         assert_eq!(
-            classify_playlist_category("pl-moment", None, false, &mixes),
+            classify_playlist_category("pl-moment", None, false, false, &mixes),
             PlaylistCategory::MomentMix
         );
         assert_eq!(
-            classify_playlist_category("other", Some("soulbeet:contextual:summer"), true, &mixes),
+            classify_playlist_category("other", Some("soulbeet:contextual:summer"), false, true, &mixes),
             PlaylistCategory::Seasonal
         );
         assert_eq!(
-            classify_playlist_category("other", Some("Soulbeet Discovery: Comfort Zone"), true, &mixes),
+            classify_playlist_category("other", Some("Soulbeet discovery (Conservative)"), false, true, &mixes),
             PlaylistCategory::Discovery
         );
         assert_eq!(
-            classify_playlist_category("other", Some("Custom smart rule"), true, &mixes),
+            classify_playlist_category("other", Some("Custom smart rule"), false, true, &mixes),
             PlaylistCategory::Smart
         );
         assert_eq!(
-            classify_playlist_category("other", None, false, &mixes),
+            classify_playlist_category("other", None, false, false, &mixes),
             PlaylistCategory::User
         );
     }

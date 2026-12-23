@@ -56,6 +56,7 @@ class AddToPlaylistSheetTest {
             SoulbeetTheme {
                 AddToPlaylistSheet(
                     songs = PlaylistAddition("Moth Lantern", "Hollow Pines", listOf("song-1")),
+                    account = "me",
                     playlists = playlists.value,
                     artAuthority = "test.art",
                     isBusy = false,

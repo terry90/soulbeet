@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use client_core::models::{PinTarget, SoulbeetAuth};
 use dioxus::prelude::*;
+use shared::playlist_mix::listed_mix;
 use shared::recommendation::{
     ContextualMixDefinition, ContextualMixKind, ContextualMixTrack, CultureSteering,
     SetMixEnabledRequest, UpsertContextualMixRequest, UserCultureProfile,
@@ -143,9 +144,11 @@ pub fn DiscoverView() -> Element {
 
     let playlists = studio.playlists.read().clone();
     let overlaid_mixes = studio.overlaid_contextual_mixes();
+    // An admin gets the mixes of the other listeners as well, so the own ones come first.
     let seasonal_pl = playlists
         .iter()
-        .find(|p| p.playlist.kind == "seasonal" && p.playlist.song_count > 0)
+        .filter(|p| p.playlist.kind == "seasonal" && p.playlist.song_count > 0)
+        .min_by_key(|p| p.of_another)
         .cloned();
     let preparing_seasonal_mix = if seasonal_pl.is_none() {
         overlaid_mixes
@@ -184,16 +187,16 @@ pub fn DiscoverView() -> Element {
         .collect();
     let waiting =
         !discovery_off && !offline_only && !is_generating && waiting_for_picks(&overlaid_mixes);
-    let mut discovery_playlists = playlists
+    let discovery_playlists = playlists
         .iter()
         .filter(|p| p.playlist.kind == "discovery" && p.playlist.song_count > 0);
-    let weekly_radar_pl = discovery_playlists.next();
+    let weekly_radar_pl = discovery_playlists.clone().min_by_key(|p| p.of_another);
     let mut ready_mixes = overlaid_mixes
         .iter()
         .filter(|m| m.kind == ContextualMixKind::Rolling && m.track_count > 0);
     let first_ready = ready_mixes.next();
     let combined = !visible_tracks.is_empty()
-        && (discovery_playlists.next().is_some() || ready_mixes.next().is_some());
+        && (discovery_playlists.count() > 1 || ready_mixes.next().is_some());
 
 
     let boot_culture = studio
@@ -366,7 +369,8 @@ pub fn DiscoverView() -> Element {
                     };
                     let title_play = title.clone();
                     let title_pin = title.clone();
-                    let is_pinned = seasonal.is_pinned;
+                    let pins = seasonal.pins.clone();
+                    let is_pinned = studio.collections.is_kept(&pins);
                     let count = u32::try_from(seasonal.playlist.song_count.max(0)).unwrap_or(0);
                     let subtitle = seasonal
                         .playlist
@@ -386,10 +390,7 @@ pub fn DiscoverView() -> Element {
                             .active_mix_slug()
                             .as_deref()
                             .is_some_and(|a| normalize_mix_slug(a) == normalize_mix_slug(&slug_art));
-                    let matched_seasonal = overlaid_mixes.iter().find(|m| {
-                        m.navidrome_playlist_id.as_deref() == Some(seasonal.playlist.id.as_str())
-                            || m.slug.eq_ignore_ascii_case(&slug_art)
-                    });
+                    let matched_seasonal = listed_mix(&seasonal.playlist.id, &overlaid_mixes);
                     let seasonal_prep_label =
                         matched_seasonal.and_then(|m| format_mix_prep_status_localized(m, t));
                     let seasonal_prep_active =
@@ -432,15 +433,11 @@ pub fn DiscoverView() -> Element {
                                 },
                                 on_pin_offline: move |_| {
                                     if is_pinned {
-                                        studio.unpin_target_offline(
-                                            PinTarget::SeasonalPack(slug.clone()),
-                                            title_pin.clone(),
-                                        );
+                                        studio.unpin_target_offline(pins.clone(), title_pin.clone());
                                     } else {
-                                        studio.pin_target_offline(
-                                            PinTarget::SeasonalPack(slug.clone()),
-                                            title_pin.clone(),
-                                        );
+                                        let pack = PinTarget::SeasonalPack(slug.clone());
+                                        let pin = pins.first().cloned().unwrap_or(pack);
+                                        studio.pin_target_offline(pin, title_pin.clone());
                                     }
                                 },
                                 on_steer: move |next| {
@@ -497,11 +494,7 @@ pub fn DiscoverView() -> Element {
                 {
                     let playlist = weekly_radar_pl.map(|p| &p.playlist);
                     let matched_mix = match playlist {
-                        Some(pl) => overlaid_mixes.iter().find(|mix| {
-                            mix.kind == ContextualMixKind::Rolling
-                                && (mix.navidrome_playlist_id.as_deref() == Some(pl.id.as_str())
-                                    || pl.slug.as_deref() == Some(mix.slug.as_str()))
-                        }),
+                        Some(pl) => listed_mix(&pl.id, &overlaid_mixes),
                         None => first_ready,
                     };
                     let playlist_title = matched_mix
@@ -522,7 +515,8 @@ pub fn DiscoverView() -> Element {
                         .or_else(|| playlist.and_then(|pl| pl.slug.clone()))
                         .filter(|_| !combined);
                     let play_slug = slug.clone();
-                    let is_pinned = weekly_radar_pl.is_some_and(|p| p.is_pinned);
+                    let pins = weekly_radar_pl.map(|p| p.pins.clone()).unwrap_or_default();
+                    let is_pinned = studio.collections.is_kept(&pins);
                     let tracks_play = visible_tracks.clone();
                     let radar_count = if !visible_tracks.is_empty() {
                         visible_tracks.len() as u32
@@ -581,9 +575,10 @@ pub fn DiscoverView() -> Element {
                                 on_pin_offline: move |_| {
                                     let label = title_pin.clone();
                                     if is_pinned {
-                                        studio.unpin_target_offline(PinTarget::WeeklyRadar, label);
+                                        studio.unpin_target_offline(pins.clone(), label);
                                     } else {
-                                        studio.pin_target_offline(PinTarget::WeeklyRadar, label);
+                                        let pin = pins.first().cloned().unwrap_or(PinTarget::WeeklyRadar);
+                                        studio.pin_target_offline(pin, label);
                                     }
                                 },
                             }

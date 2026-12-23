@@ -262,6 +262,7 @@ fn StudioShellContent() -> Element {
         }
         let old_route = prev_route.peek().clone();
         prev_route.set(current_route.clone());
+        studio.leave_removal_dialogs();
         let same_page_query_change =
             std::mem::discriminant(&old_route) == std::mem::discriminant(&current_route)
                 && matches!(
@@ -477,7 +478,7 @@ fn StudioShellContent() -> Element {
     };
 
     let current_guard_modal = studio.guard_modal.read().clone();
-    let current_album_guard_modal = studio.album_guard_modal.read().clone();
+    let current_album_deletion = studio.album_deletions.read().open().cloned();
     let current_playlist_modal = studio.playlist_modal.read().clone();
     let current_share_modal = studio.share_modal.read().clone();
     let current_shared_batch_modal = studio.shared_batch_modal.read().clone();
@@ -794,11 +795,11 @@ fn StudioShellContent() -> Element {
                 }
             }
 
-            if let Some(deletion) = current_album_guard_modal {
+            if let Some(deletion) = current_album_deletion {
                 AlbumDeleteGuardModal {
                     deletion,
                     on_confirm: move |_| studio.confirm_album_guard_modal(auth, player),
-                    on_cancel: move |_| studio.album_guard_modal.set(None),
+                    on_cancel: move |_| studio.album_deletions.write().leave(),
                 }
             }
 

@@ -91,6 +91,10 @@ data class PersistedAppConfig(
     val isConfigured: Boolean
         get() = serverUrl.isNotBlank() && authKind != StoredAuthKind.NONE && authToken.isNotBlank()
 
+    /** Whose app this is. */
+    val account: String
+        get() = "$username@${normalizedServerUrl()}"
+
     val isAdmin: Boolean
         get() = role.equals("admin", ignoreCase = true)
 

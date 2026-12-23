@@ -26,7 +26,9 @@ use crate::subsonic::{
 };
 
 mod budget;
+mod kept;
 use budget::{AudioReservation, AudioTransfers};
+pub use kept::PendingPin;
 
 /// Files that still need a transfer, including unavailable documents. Only an
 /// explicit save can request a new copy of an inaccessible file.
@@ -375,9 +377,13 @@ impl CacheManager {
 
     pub async fn set_policy(&self, policy: CachePolicy) -> CoreResult<()> {
         let _guard = self.cache_lock.lock().await;
-        let changed_limit = policy.max_bytes != self.policy.read().await.max_bytes;
+        let previous_limit = self.policy.read().await.max_bytes;
+        let changed_limit = policy.max_bytes != previous_limit;
         if changed_limit {
             self.apply_limit_locked(policy.max_bytes).await?;
+        }
+        if policy.max_bytes > previous_limit {
+            self.note_kept_downloads_locked(|kept| kept.retry_failed()).await?;
         }
         self.clear_disabled_automatic_pins_locked(&policy).await?;
         *self.policy.write().await = policy;
@@ -463,18 +469,7 @@ impl CacheManager {
             return Err(CoreError::Offline(format!("track {track_id} not cached")));
         }
 
-        let creds = self
-            .navidrome
-            .read()
-            .await
-            .clone()
-            .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
-        let subsonic = SubsonicClient::with_session_auth(
-            self.http.clone(),
-            creds,
-            self.soulbeet_auth.clone(),
-            self.soulbeet_base_url.as_deref(),
-        );
+        let subsonic = self.subsonic().await?;
         let url = subsonic.stream_url(track_id, profile)?;
         let headers = subsonic.playback_session_headers(&url).await;
         let (format, bit_rate) = AudioSource::load(&self.pool, track_id)
@@ -513,6 +508,9 @@ impl CacheManager {
         let tracks = self.resolve_pin_target_tracks(target).await?;
         let plan = self.download_plan(&tracks).await?;
         let recovery_paths = if manual {
+            let first = self.manual_pin_recovery(target).await?.is_none();
+            let missing = !plan.pending.is_empty();
+            self.note_kept_downloads_locked(|kept| kept.ask(target, &tracks, first, missing)).await?;
             serde_json::to_string(&plan.inaccessible)?
         } else {
             "{}".to_owned()
@@ -543,21 +541,26 @@ impl CacheManager {
         })
     }
 
-    /// A delayed worker must never recreate a removed pin or treat a lost
-    /// folder grant as a request to download the whole collection again.
-    pub async fn pending_manual_pin_tracks(&self, target: &PinTarget) -> CoreResult<Vec<String>> {
-        let _guard = self.cache_lock.lock().await;
+    /// The saved recovery paths of a manual pin, or `None` where there is no such pin.
+    async fn manual_pin_recovery(&self, target: &PinTarget) -> CoreResult<Option<String>> {
         let (kind, id) = target.as_db_pair();
-        let Some(paths) = sqlx::query_scalar::<_, String>(
+        Ok(sqlx::query_scalar(
             "SELECT recovery_paths_json FROM offline_pins
              WHERE target_kind = ? AND target_id = ? AND is_manual",
         )
         .bind(kind)
-        .bind(&id)
+        .bind(id)
         .fetch_optional(&self.pool)
-        .await?
-        else {
-            return Ok(Vec::new());
+        .await?)
+    }
+
+    /// A delayed worker must never recreate a removed pin or treat a lost
+    /// folder grant as a request to download the whole collection again.
+    pub async fn pending_manual_pin_tracks(&self, target: &PinTarget) -> CoreResult<PendingPin> {
+        let _guard = self.cache_lock.lock().await;
+        let (kind, id) = target.as_db_pair();
+        let Some(paths) = self.manual_pin_recovery(target).await? else {
+            return Ok(PendingPin::default());
         };
         let tracks = self.resolve_pin_target_tracks(target).await?;
         let mut plan = self.download_plan(&tracks).await?;
@@ -590,7 +593,7 @@ impl CacheManager {
                 ));
             }
         }
-        Ok(plan.pending)
+        self.note_kept_downloads_locked(|kept| kept.pending(target, plan.pending)).await
     }
 
     async fn download_plan(&self, tracks: &[String]) -> CoreResult<DownloadPlan> {
@@ -637,6 +640,11 @@ impl CacheManager {
             .bind(id)
             .execute(&self.pool)
             .await?;
+        self.note_kept_downloads_locked(|kept| {
+            kept.forget(target);
+            kept.retry_failed();
+        })
+        .await?;
 
         self.recompute_pin_flags_locked().await?;
         self.enforce_budget_locked().await
@@ -670,6 +678,9 @@ impl CacheManager {
         for path in offline_paths {
             self.audio_storage.remove(&path).await;
         }
+        if removed_files {
+            self.note_kept_downloads_locked(|kept| kept.retry_failed()).await?;
+        }
         if pin_removed {
             self.recompute_pin_flags_locked().await?;
             self.enforce_budget_locked().await?;
@@ -686,6 +697,9 @@ impl CacheManager {
         let removed_files = !offline_paths.is_empty();
         for path in offline_paths {
             self.audio_storage.remove(&path).await;
+        }
+        if removed_files {
+            self.note_kept_downloads_locked(|kept| kept.retry_failed()).await?;
         }
         if pin_removed {
             self.recompute_pin_flags_locked().await?;
@@ -719,8 +733,31 @@ impl CacheManager {
         pin_source: Option<&str>,
         cancelled: &AtomicBool,
     ) -> CoreResult<OfflineTrackEntry> {
-        self.download_audio(track_id, profile, pinned, pin_source, cancelled, None)
-            .await
+        let mut result = self
+            .download_audio(track_id, profile, pinned, pin_source, cancelled, None)
+            .await;
+        if cancelled.load(Ordering::Relaxed) {
+            return result;
+        }
+        // Breaking off halfway can be the fault of the song or of the connection.
+        if matches!(&result, Err(err @ CoreError::Http(_)) if !err.server_is_away()) {
+            match self.subsonic().await?.ping().await {
+                Err(err) if err.server_is_away() => result = Err(err),
+                _ => {}
+            }
+        }
+        self.note_download(track_id, &result).await?;
+        result
+    }
+
+    async fn subsonic(&self) -> CoreResult<SubsonicClient> {
+        let creds = self.navidrome.read().await.clone();
+        Ok(SubsonicClient::with_session_auth(
+            self.http.clone(),
+            creds.ok_or(CoreError::NotConfigured("navidrome credentials"))?,
+            self.soulbeet_auth.clone(),
+            self.soulbeet_base_url.as_deref(),
+        ))
     }
 
     fn check_transfer(&self, cancelled: &AtomicBool) -> CoreResult<()> {
@@ -766,18 +803,7 @@ impl CacheManager {
                 }
             }
         }
-        let creds = self
-            .navidrome
-            .read()
-            .await
-            .clone()
-            .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
-        let subsonic = SubsonicClient::with_session_auth(
-            self.http.clone(),
-            creds,
-            self.soulbeet_auth.clone(),
-            self.soulbeet_base_url.as_deref(),
-        );
+        let subsonic = self.subsonic().await?;
         let url = subsonic.download_url(track_id, profile)?;
         let source = AudioSource::load(&self.pool, track_id).await?;
         // A folder change applies to the next transfer. Never move an existing
@@ -1651,18 +1677,7 @@ impl CacheManager {
         cover_art_id: &str,
         size: Option<u32>,
     ) -> CoreResult<PathBuf> {
-        let creds = self
-            .navidrome
-            .read()
-            .await
-            .clone()
-            .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
-        let subsonic = SubsonicClient::with_session_auth(
-            self.http.clone(),
-            creds,
-            self.soulbeet_auth.clone(),
-            self.soulbeet_base_url.as_deref(),
-        );
+        let subsonic = self.subsonic().await?;
         let url = subsonic.cover_art_url(cover_art_id, size)?;
         let (bytes, content_type) = match subsonic.fetch_bytes(&url).await {
             Ok(res) => res,
@@ -1876,12 +1891,13 @@ impl CacheManager {
         .fetch_all(&self.pool)
         .await?;
 
-        Ok(rows
+        let pins = rows
             .into_iter()
             .filter_map(|(kind, id, pinned_at)| {
                 PinTarget::from_db_pair(&kind, &id).map(|target| PinRecord { target, pinned_at })
             })
-            .collect())
+            .collect();
+        self.in_turn(pins).await
     }
 
     pub async fn list_offline_tracks(&self) -> CoreResult<Vec<OfflineTrackEntry>> {
@@ -1998,7 +2014,7 @@ impl CacheManager {
                     SELECT DISTINCT pt.track_id
                     FROM playlists p
                     INNER JOIN playlist_tracks pt ON pt.playlist_id = p.id
-                    WHERE p.kind = 'discovery' OR LOWER(p.name) LIKE '%weekly radar%'
+                    WHERE p.kind = 'discovery'
                     "#,
                 )
                 .fetch_all(&self.pool)

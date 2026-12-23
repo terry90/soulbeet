@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use client_core::error::CoreError;
+use client_core::cache::PendingPin;
+use client_core::error::{CoreError, CoreResult};
 use client_core::models::{
     AudioQualityProfile, CachePolicy, CacheStats, ClientConfig, ConnectCommandDto,
     ConnectDeviceDto, ConnectQueueItemDto, ConnectRepeatMode as CoreConnectRepeatMode,
@@ -40,6 +41,7 @@ use shared::download::{
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
+use shared::playlist_mix::{is_of_another, listed_mix};
 use shared::recommendation::{
     ContextualMixKind, ContextualMixSummary, CultureSteering, SteerSeasonalPackRequest,
 };
@@ -61,6 +63,7 @@ use crate::audio_mpv::{
 use crate::auth_handoff::{
     normalize_server_url, sign_in_client, turned_down, unanswered, unreadable,
 };
+use crate::local_album::no_server_reason;
 use crate::media_controls::{
     extract_windows_hwnd, MediaControlsBridge, MediaKeyAction, MediaTrackMeta, OsMediaCommand,
 };
@@ -760,7 +763,29 @@ pub struct HomeSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopPlaylist {
     pub playlist: LocalPlaylist,
-    pub is_pinned: bool,
+    /// Every pin that keeps it here. A mix can have one from its page and one from Discover.
+    pub pins: Vec<PinTarget>,
+    pub songs: SavedSongs,
+    /// It belongs to another listener, so it can not be changed here.
+    pub of_another: bool,
+}
+
+impl DesktopPlaylist {
+    pub fn category(&self) -> ui::PlaylistCategory {
+        classify_local_playlist_category(&self.playlist.kind, self.playlist.is_smart)
+    }
+
+    /// Whether the listener can rename it, delete it and put songs into it.
+    pub fn is_editable(&self) -> bool {
+        !self.playlist.is_smart && !self.of_another && !self.category().is_soulbeet_mix()
+    }
+}
+
+/// How many of the songs of a collection are saved on this computer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SavedSongs {
+    pub saved: usize,
+    pub total: usize,
 }
 
 /// Builds a webview-safe local cover-art URL routed through `use_asset_handler("cover-art", ...)`.
@@ -1185,6 +1210,23 @@ pub async fn load_pinned_targets(core: &SoulbeetCore) -> HashSet<(String, String
         .collect()
 }
 
+const UNDO_OFFLINE: &str = "offline";
+
+fn offline_undo_key(target: &PinTarget) -> String {
+    let (kind, id) = target.as_db_pair();
+    format!("{UNDO_OFFLINE}:{kind}:{id}")
+}
+
+async fn kept_targets(core: &SoulbeetCore) -> Vec<PinTarget> {
+    match core.list_pinned_targets().await {
+        Ok(pins) => pins.into_iter().map(|pin| pin.target).collect(),
+        Err(err) => {
+            tracing::warn!("Failed to list offline pins: {err}");
+            Vec::new()
+        }
+    }
+}
+
 pub async fn load_pending_discovery_map(
     core: &SoulbeetCore,
 ) -> HashMap<String, LocalDiscoveryTrack> {
@@ -1356,7 +1398,7 @@ pub async fn load_pending_discovery_tracks(
 }
 
 pub async fn load_desktop_playlists(core: &SoulbeetCore) -> Vec<DesktopPlaylist> {
-    let pins = load_pinned_targets(core).await;
+    let kept = kept_targets(core).await;
     let rows = sqlx::query_as::<_, LocalPlaylist>(
         "SELECT * FROM playlists ORDER BY CASE kind WHEN 'seasonal' THEN 0 WHEN 'discovery' THEN 1 ELSE 2 END, name COLLATE NOCASE ASC",
     )
@@ -1364,7 +1406,15 @@ pub async fn load_desktop_playlists(core: &SoulbeetCore) -> Vec<DesktopPlaylist>
     .await
     .unwrap_or_default();
 
-    let drive_mix_pinned = pins.contains(&("drive_mix".to_string(), "drive_mix".to_string()));
+    let listener = core.listener().await.unwrap_or_default();
+    let songs = load_saved_songs(
+        core,
+        "SELECT pt.playlist_id, COUNT(d.track_id), COUNT(*)
+         FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id
+         LEFT JOIN offline_download_status d ON d.track_id = t.id AND d.is_current
+         GROUP BY pt.playlist_id",
+    )
+    .await;
     rows.into_iter()
         .map(|playlist| {
             let is_drive_priority = playlist.offline_priority
@@ -1374,23 +1424,35 @@ pub async fn load_desktop_playlists(core: &SoulbeetCore) -> Vec<DesktopPlaylist>
                         "drive" | "drive_mix" | "drive-mix"
                     )
                 });
-            let is_pinned = pins.contains(&("playlist".to_string(), playlist.id.clone()))
-                || (playlist.kind == "discovery"
-                    && pins.contains(&("weekly_radar".to_string(), "weekly_radar".to_string())))
-                || playlist.slug.as_ref().is_some_and(|slug| {
-                    playlist.kind == "seasonal"
-                        && pins.contains(&("seasonal_pack".to_string(), slug.clone()))
-                })
-                || (drive_mix_pinned && is_drive_priority);
-            DesktopPlaylist {
-                playlist,
-                is_pinned,
-            }
+            let seasonal_slug = playlist.slug.clone().filter(|_| playlist.kind == "seasonal");
+            let held_by = [
+                Some(PinTarget::Playlist(playlist.id.clone())),
+                (playlist.kind == "discovery").then_some(PinTarget::WeeklyRadar),
+                seasonal_slug.map(PinTarget::SeasonalPack),
+                is_drive_priority.then_some(PinTarget::DriveMix),
+            ];
+            let pins = held_by.into_iter().flatten().filter(|pin| kept.contains(pin)).collect();
+            let songs = songs.get(&playlist.id).copied().unwrap_or_default();
+            let of_another = is_of_another(playlist.owner.as_deref(), listener.as_deref());
+            DesktopPlaylist { playlist, pins, songs, of_another }
         })
         .collect()
 }
 
-pub async fn load_library_albums(core: &SoulbeetCore, offline_only: bool) -> Vec<(LocalAlbum, bool)> {
+/// `sql` selects the id of a collection, its saved songs and all of them.
+async fn load_saved_songs(core: &SoulbeetCore, sql: &str) -> HashMap<String, SavedSongs> {
+    let rows = sqlx::query_as::<_, (String, i64, i64)>(sql).fetch_all(core.pool()).await;
+    rows.unwrap_or_default()
+        .into_iter()
+        .map(|(id, saved, total)| (id, SavedSongs { saved: saved as usize, total: total as usize }))
+        .collect()
+}
+
+/// The albums of the library, with the songs of those that are kept offline.
+pub async fn load_library_albums(
+    core: &SoulbeetCore,
+    offline_only: bool,
+) -> Vec<(LocalAlbum, Option<SavedSongs>)> {
     let pins = load_pinned_targets(core).await;
     let rows = if offline_only {
         sqlx::query_as::<_, LocalAlbum>(
@@ -1415,10 +1477,19 @@ pub async fn load_library_albums(core: &SoulbeetCore, offline_only: bool) -> Vec
         .unwrap_or_default()
     };
 
+    let songs = load_saved_songs(
+        core,
+        "SELECT t.album_id, COUNT(d.track_id), COUNT(*)
+         FROM offline_pins p JOIN tracks t ON t.album_id = p.target_id
+         LEFT JOIN offline_download_status d ON d.track_id = t.id AND d.is_current
+         WHERE p.target_kind = 'album' GROUP BY t.album_id",
+    )
+    .await;
     rows.into_iter()
         .map(|alb| {
             let pinned = pins.contains(&("album".to_string(), alb.id.clone()));
-            (alb, pinned)
+            let kept = pinned.then(|| songs.get(&alb.id).copied().unwrap_or_default());
+            (alb, kept)
         })
         .collect()
 }
@@ -2262,6 +2333,34 @@ impl AccountTasks {
     }
 }
 
+/// One change of a playlist at a time. It goes on when the page that asked for it is gone.
+fn run_playlist_change(
+    account: Signal<AccountTasks>,
+    mut mutating: Signal<bool>,
+    change: impl std::future::Future<Output = ()> + 'static,
+) {
+    mutating.set(true);
+    AccountTasks::run(account, async move {
+        change.await;
+        mutating.set(false);
+    });
+}
+
+/// A callback for a task that can outlive its component: without the component nothing happens.
+fn while_mounted<T: 'static>(then: Option<EventHandler<T>>) -> impl FnOnce(T) {
+    let (tell, told) = tokio::sync::oneshot::channel();
+    if let Some(then) = then {
+        spawn(async move {
+            if let Ok(what) = told.await {
+                then.call(what);
+            }
+        });
+    }
+    move |what| {
+        let _ = tell.send(what);
+    }
+}
+
 /// A slower save must never put an earlier queue back after a seek or Clear.
 /// Assign revisions synchronously, before scheduling any database work.
 #[derive(Default)]
@@ -2431,6 +2530,8 @@ struct PinDownloads {
     serial: tokio::sync::Mutex<()>,
     active: Mutex<Option<PinTarget>>,
     cancelled: AtomicBool,
+    /// When songs that failed are asked for again.
+    retry_at: Mutex<Option<i64>>,
 }
 
 impl PinDownloads {
@@ -2444,22 +2545,26 @@ impl PinDownloads {
 
     /// Call while holding `serial`. Register cancellation before the first
     /// await so unpinning while SQLite checks a large collection also wins.
+    /// Answers how many songs came in and how the collection stands, `None` when it was stopped.
     async fn download_pinned_tracks(
         &self,
         core: &SoulbeetCore,
         target: &PinTarget,
         mut left: impl FnMut(usize),
-    ) -> Result<Option<(usize, usize)>, CoreError> {
+    ) -> Result<Option<(usize, PendingPin)>, CoreError> {
         {
             let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
             *active = Some(target.clone());
             self.cancelled.store(false, Ordering::Relaxed);
         }
-        let missing = core.cache().pending_manual_pin_tracks(target).await?;
+        let pending = core.cache().pending_manual_pin_tracks(target).await?;
         let (_, source) = target.as_db_pair();
         let mut completed = 0;
-        for id in &missing {
-            left(missing.len() - completed);
+        for id in &pending.due {
+            // A try that the listener did not ask for leaves the sign of an incomplete copy alone.
+            if !pending.incomplete {
+                left(pending.missing.len() - completed);
+            }
             if self.cancelled.load(Ordering::Relaxed) || core.is_offline_only() {
                 return Ok(None);
             }
@@ -2476,12 +2581,13 @@ impl PinDownloads {
             {
                 Ok(_) => completed += 1,
                 Err(_) if self.cancelled.load(Ordering::Relaxed) => return Ok(None),
-                Err(CoreError::AudioStorageFull) => return Err(CoreError::AudioStorageFull),
+                Err(err @ CoreError::AudioStorageFull) => return Err(err),
+                Err(err) if err.server_is_away() => return Err(err),
                 Err(err) => tracing::warn!("Failed to download pinned track {id}: {err}"),
             }
         }
-        Ok((!self.cancelled.load(Ordering::Relaxed))
-            .then_some((completed, missing.len() - completed)))
+        let pending = core.cache().pending_manual_pin_tracks(target).await?;
+        Ok((!self.cancelled.load(Ordering::Relaxed)).then_some((completed, pending)))
     }
 }
 
@@ -3292,18 +3398,8 @@ impl DesktopStudio {
             .iter()
             .filter_map(|p| {
                 let song_count = u32::try_from(p.playlist.song_count.max(0)).unwrap_or(0);
-                let category = classify_local_playlist_category(
-                    &p.playlist.kind,
-                    p.playlist.comment.as_deref(),
-                    p.playlist.is_smart,
-                );
-                let matched_mix = overlaid.iter().find(|m| {
-                    m.navidrome_playlist_id.as_deref() == Some(p.playlist.id.as_str())
-                        || p.playlist
-                            .slug
-                            .as_deref()
-                            .is_some_and(|s| s.eq_ignore_ascii_case(&m.slug))
-                });
+                let category = p.category();
+                let matched_mix = listed_mix(&p.playlist.id, &overlaid);
                 let is_preparing = matched_mix.is_some_and(|m| m.is_preparing());
                 let is_actively_preparing = matched_mix.is_some_and(|m| m.is_actively_preparing());
                 let is_queued = matched_mix.is_some_and(|m| m.is_queued());
@@ -3320,7 +3416,7 @@ impl DesktopStudio {
                         .unwrap_or_else(|| p.playlist.name.clone()),
                     song_count,
                     is_smart: p.playlist.is_smart,
-                    is_offline_pinned: p.is_pinned,
+                    is_offline_pinned: !p.pins.is_empty(),
                     category,
                     is_preparing,
                     is_actively_preparing,
@@ -5362,6 +5458,7 @@ impl DesktopStudio {
                         studio_sync.sync_locale_from_core(&core_sync, Some(player));
                         studio_sync.refresh_cache_and_playlists().await;
                         studio_sync.bump_library();
+                        studio_sync.refresh_pinned_downloads(core_sync, None);
                     }
                 });
             };
@@ -5427,6 +5524,7 @@ impl DesktopStudio {
                                     }
                                     studio_sync.refresh_cache_and_playlists().await;
                                     studio_sync.bump_library();
+                                    studio_sync.refresh_pinned_downloads(core_sync, None);
                                     studio_sync.notices.show(format_imported_tracks_toast(&titles));
                                 });
                             }
@@ -6107,8 +6205,8 @@ impl DesktopStudio {
             Err(err) => {
                 self.pending_drops.write().show(&item);
                 let t = self.settings_translator();
-                self.notices
-                    .show(removal.failure(t, &item.title, &err.to_string()));
+                let reason = refusal_reason(t, &err);
+                self.notices.show(removal.failure(t, &item.title, &reason));
             }
         }
         self.push_mini_snapshot(player);
@@ -6922,6 +7020,31 @@ impl DesktopStudio {
         }
     }
 
+    /// Reads the library again after a change on the server, and fetches what is new in kept music.
+    async fn sync_changed_songs(&mut self, core: Option<Arc<SoulbeetCore>>) -> CoreResult<()> {
+        let Some(core) = core.filter(|core| self.is_current_core(core) && !core.is_offline_only())
+        else {
+            return Ok(());
+        };
+        let synced = core.sync_now(false).await;
+        self.refresh_cache_and_playlists().await;
+        self.bump_library();
+        self.refresh_pinned_downloads(core, None);
+        synced.map(|_| ())
+    }
+
+    async fn say_what_is_missing(&self, core: &Arc<SoulbeetCore>, kept: &[PinTarget]) {
+        for target in kept {
+            let pending = core.cache().pending_manual_pin_tracks(target).await;
+            if !self.is_current_core(core) {
+                return;
+            }
+            if !self.collections.is_loading(target) {
+                self.collections.set_offline_work(target, OfflineWork::at_rest(&pending));
+            }
+        }
+    }
+
     /// Once the library is current, repair missing or replaced audio for manual
     /// pins. Serialize with explicit downloads and never recreate a removed pin.
     fn refresh_pinned_downloads(
@@ -6932,105 +7055,124 @@ impl DesktopStudio {
         let mut studio = *self;
         let downloads = self.pin_downloads.peek().clone();
         spawn_studio_task(self.pin_downloads, async move {
-            if !studio.is_current_core(&core) || core.is_offline_only() {
+            if !studio.is_current_core(&core) {
                 return;
             }
             let targets = match &requested {
                 Some((target, _)) => vec![target.clone()],
-                None => match core.list_pinned_targets().await {
-                    Ok(pins) => pins.into_iter().map(|pin| pin.target).collect(),
-                    Err(err) => {
-                        tracing::warn!("Failed to list offline pins: {err}");
-                        return;
-                    }
-                },
+                None => kept_targets(&core).await,
             };
-            if !studio.is_current_core(&core) {
+            studio.say_what_is_missing(&core, &targets).await;
+            if !studio.is_current_core(&core) || core.is_offline_only() {
                 return;
             }
             let work = studio.collections;
-            for target in &targets {
-                work.set_offline_work(target, Some(OfflineWork::Waiting));
-            }
-            let mut changed = false;
-            let mut open = targets.into_iter();
-            while let Some(target) = open.next() {
+            let (mut changed, mut away) = (false, false);
+            for target in targets {
+                if away {
+                    break;
+                }
+                if work.leaves_with(&target).is_some_and(|undo| studio.undo.is_open(&undo)) {
+                    continue;
+                }
+                work.stay(&target);
                 let _guard = downloads.serial.lock().await;
                 if !studio.is_current_core(&core) {
                     return;
-                }
-                if core.is_offline_only() {
-                    work.set_offline_work(&target, None);
-                    continue;
                 }
                 let progress = |left| {
                     if studio.is_current_core(&core) {
                         work.set_offline_work(&target, Some(OfflineWork::Loading { left }));
                     }
                 };
-                let (completed, remaining) =
-                    match downloads.download_pinned_tracks(&core, &target, progress).await {
-                        Ok(None) => {
-                            if studio.is_current_core(&core) {
-                                work.set_offline_work(&target, None);
-                            }
-                            continue;
-                        }
-                        Ok(Some(result)) => result,
-                        Err(CoreError::AudioStorageFull) => {
-                            if !studio.is_current_core(&core) {
-                                return;
-                            }
-                            if requested.is_some() {
-                                let t = studio.settings_translator();
-                                studio.show_notice(t.settings_desktop_storage_full());
-                            }
-                            for target in std::iter::once(target).chain(open) {
-                                work.set_offline_work(&target, Some(OfflineWork::Failed));
-                            }
-                            // The batch can have finished earlier songs before reaching the limit.
-                            changed = true;
-                            break;
-                        }
-                        Err(err) => {
-                            tracing::warn!("Failed to check offline pin: {err}");
-                            if studio.is_current_core(&core) {
-                                work.set_offline_work(&target, Some(OfflineWork::Failed));
-                            }
-                            continue;
-                        }
-                    };
+                let ended = downloads.download_pinned_tracks(&core, &target, progress).await;
                 if !studio.is_current_core(&core) {
                     return;
                 }
-                changed |= completed > 0;
-                work.set_offline_work(
-                    &target,
-                    Some(if remaining > 0 {
-                        OfflineWork::Failed
-                    } else {
-                        OfflineWork::Loading { left: 0 }
-                    }),
-                );
-                if let Some((_, label)) = &requested {
-                    if remaining > 0 {
-                        studio.show_notice(format!(
-                            "Couldn’t download all of “{label}”. Please try again."
-                        ));
+                let t = studio.settings_translator();
+                match ended {
+                    Ok(Some((completed, pending))) => {
+                        changed |= completed > 0;
+                        if pending.missing.is_empty() {
+                            work.set_offline_work(&target, Some(OfflineWork::Loading { left: 0 }));
+                            continue;
+                        }
+                        work.set_offline_work(&target, OfflineWork::at_rest(&Ok(pending)));
+                        if let Some((_, label)) = &requested {
+                            studio.show_notice(t.library_offline_partly_toast(label));
+                        }
+                        continue;
                     }
+                    Ok(None) => {}
+                    Err(CoreError::AudioStorageFull) => {
+                        // Earlier songs can have come in before the limit was reached.
+                        changed = true;
+                        if requested.is_some() {
+                            studio.show_notice(t.settings_desktop_storage_full());
+                        }
+                    }
+                    Err(err) if err.server_is_away() => {
+                        tracing::info!("Offline downloads wait for the server: {err}");
+                        (changed, away) = (true, true);
+                        if let Some((_, label)) = &requested {
+                            studio.show_notice(t.library_offline_later_toast(label));
+                        }
+                    }
+                    Err(err) => tracing::warn!("Failed to check offline pin: {err}"),
                 }
+                let pending = core.cache().pending_manual_pin_tracks(&target).await;
+                if !studio.is_current_core(&core) {
+                    return;
+                }
+                work.set_offline_work(&target, OfflineWork::at_rest(&pending));
             }
-            if changed && studio.is_current_core(&core) {
+            if changed {
                 studio.refresh_pin_state(&core).await;
+            }
+            if let Ok(Some(at)) = core.cache().next_pin_retry_at().await {
+                studio.retry_pinned_downloads_at(at);
+            }
+        });
+    }
+
+    /// Asks again for the songs that failed, also when no sync comes along.
+    fn retry_pinned_downloads_at(&self, at: i64) {
+        let downloads = self.pin_downloads.peek().clone();
+        {
+            let mut planned = downloads.retry_at.lock().unwrap_or_else(|e| e.into_inner());
+            if planned.is_some_and(|planned| planned <= at) {
+                return;
+            }
+            *planned = Some(at);
+        }
+        let mut studio = *self;
+        spawn_studio_task(self.pin_downloads, async move {
+            let wait = at.saturating_sub(Utc::now().timestamp()).max(0) as u64 + 1;
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            {
+                let mut planned = downloads.retry_at.lock().unwrap_or_else(|e| e.into_inner());
+                if *planned != Some(at) {
+                    return;
+                }
+                *planned = None;
+            }
+            let core = studio.core.peek().clone();
+            if let Some(core) = core {
+                studio.refresh_pinned_downloads(core, None);
             }
         });
     }
 
     pub fn pin_target_offline(&mut self, target: PinTarget, label: String) {
+        if self.collections.leaves_with(&target).is_some_and(|undo| self.undo.undo(&undo)) {
+            return;
+        }
         let Some(core) = self.core.peek().clone() else {
             return;
         };
+        self.collections.stay(&target);
         self.collections.set_offline_work(&target, Some(OfflineWork::Waiting));
+        let t = self.settings_translator();
         let mut studio = *self;
         spawn_studio_task(self.pin_downloads, async move {
             if !studio.is_current_core(&core) {
@@ -7044,13 +7186,11 @@ impl DesktopStudio {
                 Ok(missing_ids) => {
                     let total = missing_ids.len();
                     studio.notices.show(if total == 0 {
-                        format!("“{label}” is available offline")
+                        t.library_offline_ready_toast(&label)
                     } else if core.is_offline_only() {
-                        format!("Pinned “{label}”. Go online to download the music.")
-                    } else if total == 1 {
-                        format!("Downloading one song from “{label}”")
+                        t.library_offline_later_toast(&label)
                     } else {
-                        format!("Downloading {total} songs from “{label}”")
+                        t.library_offline_queued_toast(&label)
                     });
                     studio.refresh_pin_state(&core).await;
                     if total > 0 && studio.is_current_core(&core) && !core.is_offline_only() {
@@ -7059,106 +7199,145 @@ impl DesktopStudio {
                 }
                 Err(err) => {
                     tracing::warn!("Failed to pin music: {err}");
-                    studio.show_notice(format!("Couldn’t pin “{label}”. Please try again."));
+                    studio.show_notice(t.library_offline_keep_failed_toast(&label));
                 }
             }
         });
     }
 
-    pub fn unpin_target_offline(&mut self, target: PinTarget, label: String) {
+    /// Stops what is on its way for the collection that `pins` hold, and keeps the songs that are
+    /// here. Only a first download that runs is given up as a whole. One that waits can have most of
+    /// its songs, so it is removed like any other copy.
+    pub fn stop_offline_download(&mut self, pins: Vec<PinTarget>, label: String) {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        self.pin_downloads.peek().cancel(Some(&target));
+        let runs = pins.iter().any(|pin| self.collections.is_loading(pin));
+        for pin in &pins {
+            self.pin_downloads.peek().cancel(Some(pin));
+        }
         let mut studio = *self;
         spawn_studio_task(self.pin_downloads, async move {
+            let mut stopped = false;
+            for pin in &pins {
+                match core.cache().stop_pin_download(pin).await {
+                    Ok(stays) => stopped |= stays,
+                    Err(err) => {
+                        tracing::warn!("Failed to stop a download: {err}");
+                        return;
+                    }
+                }
+            }
             if !studio.is_current_core(&core) {
                 return;
             }
-            let result = core.unpin(&target).await;
-            if !studio.is_current_core(&core) {
-                return;
-            }
-            match result {
-                Ok(_) => {
-                    studio.pin_downloads.peek().cancel(Some(&target));
-                    studio.show_notice(format!("Unpinned “{label}”"));
-                    studio.refresh_pin_state(&core).await;
-                    studio.refresh_pinned_downloads(core, None);
+            if stopped {
+                for pin in &pins {
+                    studio.pin_downloads.peek().cancel(Some(pin));
+                    studio.collections.set_offline_work(pin, Some(OfflineWork::Failed));
                 }
-                Err(err) => {
-                    tracing::warn!("Failed to unpin music: {err}");
-                    studio.show_notice(format!("Couldn’t unpin “{label}”. Please try again."));
-                }
+                studio.refresh_pin_state(&core).await;
+            } else if !runs {
+                studio.unpin_target_offline(pins, label);
+            } else if studio.give_up_offline_copy(&core, &pins, &label).await {
+                let t = studio.settings_translator();
+                studio.show_notice(t.library_offline_removed_toast(&label));
             }
         });
     }
 
-    /// Calls the real Soulbeet delete-guard endpoint: `GET {base}/api/curation/guard-preview/{song_id}`.
-    /// Strictly fails CLOSED on offline mode, missing server URL, or any HTTP/network error.
-    pub fn audit_delete_guard(&mut self, song_id: String) {
-        let cfg = self.config.peek().clone();
-        if cfg.offline_only {
-            self.guard_loading.set(false);
-            self.guard_preview.set(Some(fail_closed_guard_preview(
-                song_id,
-                "Multi-listener guard audit requires an online Soulbeet connection.".into(),
-            )));
-            return;
-        }
-        let Some(base) = cfg.soulbeet_base_url.clone() else {
-            self.guard_loading.set(false);
-            self.guard_preview.set(Some(fail_closed_guard_preview(
-                song_id,
-                "Connect a Soulbeet server to inspect household listener protection.".into(),
-            )));
+    /// Removes the offline copy with every pin that holds it. Can be taken back until the notice is
+    /// gone. Until then nothing of the copy is given up.
+    pub fn unpin_target_offline(&mut self, mut pins: Vec<PinTarget>, label: String) {
+        pins.retain(|pin| self.collections.leaves_with(pin).is_none());
+        let (Some(core), Some(first)) = (self.core.peek().clone(), pins.first()) else {
             return;
         };
-        let auth = cfg.soulbeet_auth();
-        let client = self.http_client();
-        self.guard_loading.set(true);
-        self.guard_preview.set(Some(fail_closed_guard_preview(
-            song_id.clone(),
-            "Inspecting household listener protection…".into(),
-        )));
+        let key = offline_undo_key(first);
+        for pin in &pins {
+            self.pin_downloads.peek().cancel(Some(pin));
+        }
+        self.collections.leave(&pins, &key);
+        let notice = self.settings_translator().library_offline_removed_toast(&label);
+        let (mut back, mut studio, kept) = (*self, *self, pins.clone());
+        self.undo.offer(
+            ui::UndoOffer::new(key, notice)
+                .group(UNDO_OFFLINE)
+                .on_undo(move || back.take_back_offline_removal(&kept))
+                // Nothing on leave: whoever closes the window in that time keeps the copy.
+                .on_commit(move || async move {
+                    studio.give_up_offline_copy(&core, &pins, &label).await;
+                }),
+        );
+    }
+
+    fn take_back_offline_removal(&mut self, pins: &[PinTarget]) {
+        for pin in pins {
+            self.collections.stay(pin);
+        }
+        let core = self.core.peek().clone();
+        if let Some(core) = core {
+            self.refresh_pinned_downloads(core, None);
+        }
+    }
+
+    async fn give_up_offline_copy(&mut self, core: &Arc<SoulbeetCore>, pins: &[PinTarget], label: &str) -> bool {
+        let mut given_up = true;
+        for pin in pins {
+            if !self.is_current_core(core) {
+                return false;
+            }
+            if let Err(err) = core.unpin(pin).await {
+                tracing::warn!("Failed to unpin music: {err}");
+                self.collections.stay(pin);
+                given_up = false;
+            }
+            self.pin_downloads.peek().cancel(Some(pin));
+        }
+        if !self.is_current_core(core) {
+            return false;
+        }
+        if !given_up {
+            let t = self.settings_translator();
+            self.show_notice(t.library_offline_remove_failed_toast(label));
+        }
+        self.refresh_pin_state(core).await;
+        self.refresh_pinned_downloads(core.clone(), None);
+        given_up
+    }
+
+    /// Asks the server who else listens to a song. Without an answer it can not be deleted.
+    pub fn audit_delete_guard(&mut self, song_id: String) {
+        let t = self.settings_translator();
+        let cfg = self.config.peek().clone();
+        let blocked = |song_id: &str, reason: &str| {
+            Some(fail_closed_guard_preview(song_id.to_string(), reason.to_string()))
+        };
+        let no_server = no_server_reason(t, cfg.soulbeet_base_url.is_some(), cfg.offline_only);
+        let core = self.core.peek().clone().filter(|_| no_server.is_none());
+        self.guard_loading.set(core.is_some());
+        let waiting = no_server.unwrap_or_else(|| t.guard_inspecting_protection());
+        self.guard_preview.set(blocked(&song_id, waiting));
+        let Some(core) = core else {
+            return;
+        };
         let mut studio = *self;
         spawn_studio_task(self.guard_loading, async move {
-            let encoded_id = percent_encode_param(&song_id);
-            let url = format!(
-                "{}/api/curation/guard-preview/{encoded_id}",
-                base.trim_end_matches('/')
-            );
-            let mut req = client.get(&url);
-            if let Some(a) = auth {
-                let (k, v) = a.header_name_and_value();
-                req = req.header(k, v);
+            let checked = core.song_delete_preview(&song_id).await;
+            // Another song is asked about by now.
+            if studio.guard_preview.peek().as_ref().is_none_or(|asked| asked.song_id != song_id) {
+                return;
             }
-            match req.send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    match resp.json::<DeleteGuardPreview>().await {
-                        Ok(preview) => studio.guard_preview.set(Some(preview)),
-                        Err(err) => {
-                            studio.guard_preview.set(Some(fail_closed_guard_preview(
-                                song_id,
-                                format!("Could not decode guard preview: {err}"),
-                            )));
-                        }
-                    }
-                }
-                Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    studio.guard_preview.set(Some(fail_closed_guard_preview(
-                        song_id,
-                        format!("Delete guard audit failed (HTTP {status}); deletion blocked for safety."),
-                    )));
-                }
+            studio.guard_preview.set(match checked {
+                Ok(preview) => Some(preview),
                 Err(err) => {
-                    studio.guard_preview.set(Some(fail_closed_guard_preview(
-                        song_id,
-                        format!("Could not verify household listener protection: {err}"),
-                    )));
+                    tracing::warn!("Song check failed: {err}");
+                    blocked(&song_id, match err {
+                        CoreError::Http(_) | CoreError::Offline(_) => t.errors_server_unreachable(),
+                        _ => t.guard_check_failed(),
+                    })
                 }
-            }
+            });
             studio.guard_loading.set(false);
         });
     }
@@ -7965,6 +8144,7 @@ impl DesktopStudio {
 
         let session_revision = studio.session_writes.peek().revision.load(Ordering::SeqCst);
         self.account_tasks.peek().invalidate();
+        self.playlist_mutating.set(false);
         self.sync_status.set(SyncUiStatus::default());
         AccountTasks::run(self.account_tasks, async move {
             match SoulbeetCore::init(client_cfg).await {
@@ -7974,6 +8154,7 @@ impl DesktopStudio {
                     studio.collections.clear();
                     studio.decisions.end_all();
                     withdraw_removals(studio.undo);
+                    studio.undo.withdraw_group(UNDO_OFFLINE);
                     studio.pending_drops.set(PendingDropQueue::default());
                     studio.endless_sync.set(EndlessSync::Loading);
                     studio.core.set(Some(core.clone()));
@@ -8054,6 +8235,7 @@ impl DesktopStudio {
                         }
                     }
                     studio.refresh_cache_and_playlists().await;
+                    studio.say_what_is_missing(&core, &kept_targets(&core).await).await;
                     studio.spawn_refresh_contextual_mixes();
                     studio.bump_library();
 
@@ -8089,6 +8271,7 @@ impl DesktopStudio {
         self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
         // What can still be undone must not enter the shared outbox during a switch of accounts.
         withdraw_removals(self.undo);
+        self.undo.withdraw_group(UNDO_OFFLINE);
         self.pending_drops.set(PendingDropQueue::default());
         self.decisions.end_all();
         self.acquiring_tracks.write().clear();
@@ -8186,8 +8369,9 @@ impl DesktopStudio {
 
     fn playlist_endpoint_context(&mut self) -> Option<(String, Option<SoulbeetAuth>, reqwest::Client)> {
         let cfg = self.config.peek().clone();
+        let t = self.settings_translator();
         if cfg.offline_only {
-            self.notices.show("Disable Offline Only mode to edit playlists.".into());
+            self.show_notice(t.playlists_offline_save_hint());
             return None;
         }
         let Some(base) = cfg
@@ -8195,9 +8379,7 @@ impl DesktopStudio {
             .clone()
             .filter(|u| !u.trim().is_empty())
         else {
-            self.notices.show(
-                "Connect a Soulbeet server in Settings to manage playlists.".into(),
-            );
+            self.show_notice(t.playlists_connect_edit_hint());
             return None;
         };
         Some((base, cfg.soulbeet_auth(), self.http_client()))
@@ -8221,23 +8403,29 @@ impl DesktopStudio {
         }
         let trimmed = name.trim().to_string();
         if trimmed.is_empty() {
-            self.notices.show("Playlist name cannot be empty.".into());
+            let t = self.settings_translator();
+            self.show_notice(t.playlists_enter_name());
             return;
         }
         let Some((base, auth, client)) = self.playlist_endpoint_context() else {
             return;
         };
         let core_opt = self.core.peek().clone();
-        self.playlist_mutating.set(true);
+        let on_success = while_mounted(on_success);
+        let opened = self.selected_playlist_id.peek().clone();
         let mut studio = *self;
-        let failed = move |reason: String| match on_failure {
-            Some(on_failure) => on_failure.call(reason),
-            None => studio
-                .notices
-                .show(format!("Could not create playlist: {reason}")),
+        let t = self.settings_translator();
+        let told_there = on_failure.is_some();
+        let tell = while_mounted(on_failure);
+        let failed = move |reason: String| {
+            if told_there {
+                tell(reason);
+            } else {
+                studio.notices.show(t.library_err_create_playlist(&reason));
+            }
         };
 
-        spawn(async move {
+        run_playlist_change(self.account_tasks, self.playlist_mutating, async move {
             let url = format!("{}/api/playlists/create", base.trim_end_matches('/'));
             let payload = serde_json::json!({
                 "name": trimmed,
@@ -8256,38 +8444,23 @@ impl DesktopStudio {
                         Ok(created) => {
                             let created_id = created.id.clone();
                             let created_name = created.name.clone();
-                            if let Some(core) = core_opt {
-                                let same = studio
-                                    .core
-                                    .peek()
-                                    .as_ref()
-                                    .is_some_and(|active| Arc::ptr_eq(active, &core));
-                                if same && !core.is_offline_only() {
-                                    let _ = core.sync_now(false).await;
-                                    studio.refresh_cache_and_playlists().await;
-                                    studio.bump_library();
-                                }
-                            }
+                            let _ = studio.sync_changed_songs(core_opt).await;
+                            // The listener can have opened something else meanwhile.
                             if open_it
+                                && *studio.selected_playlist_id.peek() == opened
                                 && studio.selected_album_id.peek().is_none()
                                 && studio.selected_artist_id.peek().is_none()
                             {
                                 studio.selected_playlist_id.set(Some(created_id));
                             }
-                            let t = studio.settings_translator();
                             studio.notices.confirm(t.library_created_playlist_toast(&created_name));
-                            if let Some(cb) = on_success {
-                                cb.call(());
-                            }
+                            on_success(());
                         }
                         Err(err) => {
-                            studio.notices.show(format!(
-                                "Playlist created, but failed to decode response: {err}"
-                            ));
+                            tracing::warn!("The new playlist could not be read: {err}");
+                            studio.notices.confirm(t.library_created_playlist_toast(&trimmed));
                             studio.sync_now(false);
-                            if let Some(cb) = on_success {
-                                cb.call(());
-                            }
+                            on_success(());
                         }
                     }
                 }
@@ -8297,9 +8470,11 @@ impl DesktopStudio {
                     let (msg, _) = parse_server_error_message(&body, status);
                     failed(msg);
                 }
-                Err(err) => failed(err.to_string()),
+                Err(err) => {
+                    tracing::warn!("Could not create playlist: {err}");
+                    failed(t.errors_server_unreachable().to_string());
+                }
             }
-            studio.playlist_mutating.set(false);
         });
     }
 
@@ -8319,10 +8494,11 @@ impl DesktopStudio {
             return;
         };
         let core_opt = self.core.peek().clone();
-        self.playlist_mutating.set(true);
+        let on_success = while_mounted(on_success);
         let mut studio = *self;
 
-        spawn(async move {
+        let t = self.settings_translator();
+        run_playlist_change(self.account_tasks, self.playlist_mutating, async move {
             let url = format!("{}/api/playlists/update", base.trim_end_matches('/'));
             let payload = serde_json::json!({
                 "playlist_id": playlist_id,
@@ -8342,35 +8518,21 @@ impl DesktopStudio {
                         .await
                         .map(|r| r.name)
                         .unwrap_or_else(|_| "Playlist".to_string());
-                    if let Some(core) = core_opt {
-                        let same = studio
-                            .core
-                            .peek()
-                            .as_ref()
-                            .is_some_and(|active| Arc::ptr_eq(active, &core));
-                        if same && !core.is_offline_only() {
-                            let _ = core.sync_now(false).await;
-                            studio.refresh_cache_and_playlists().await;
-                            studio.bump_library();
-                        }
-                    }
-                    let t = studio.settings_translator();
+                    let _ = studio.sync_changed_songs(core_opt).await;
                     studio.notices.confirm(t.library_updated_playlist_toast(&updated_name));
-                    if let Some(cb) = on_success {
-                        cb.call(());
-                    }
+                    on_success(());
                 }
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
                     let (msg, _) = parse_server_error_message(&body, status);
-                    studio.notices.show(format!("Could not update playlist: {msg}"));
+                    studio.notices.show(t.library_err_update_playlist(&msg));
                 }
                 Err(err) => {
-                    studio.notices.show(format!("Could not update playlist: {err}"));
+                    tracing::warn!("Could not update playlist: {err}");
+                    studio.notices.show(t.library_err_update_playlist(t.errors_server_unreachable()));
                 }
             }
-            studio.playlist_mutating.set(false);
         });
     }
 
@@ -8388,10 +8550,11 @@ impl DesktopStudio {
             return;
         };
         let core_opt = self.core.peek().clone();
-        self.playlist_mutating.set(true);
+        let on_success = while_mounted(on_success);
         let mut studio = *self;
 
-        spawn(async move {
+        let t = self.settings_translator();
+        run_playlist_change(self.account_tasks, self.playlist_mutating, async move {
             let url = format!("{}/api/playlists/delete", base.trim_end_matches('/'));
             let payload = serde_json::json!({ "playlist_id": playlist_id });
             let mut req = client.post(&url).json(&payload);
@@ -8423,22 +8586,20 @@ impl DesktopStudio {
                             studio.bump_library();
                         }
                     }
-                    studio.notices.show(format!("Deleted playlist \"{playlist_name}\""));
-                    if let Some(cb) = on_success {
-                        cb.call(());
-                    }
+                    studio.notices.confirm(t.library_deleted_playlist_toast(&playlist_name));
+                    on_success(());
                 }
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
                     let (msg, _) = parse_server_error_message(&body, status);
-                    studio.notices.show(format!("Could not delete playlist: {msg}"));
+                    studio.notices.show(t.library_err_delete_playlist(&msg));
                 }
                 Err(err) => {
-                    studio.notices.show(format!("Could not delete playlist: {err}"));
+                    tracing::warn!("Could not delete playlist: {err}");
+                    studio.notices.show(t.library_err_delete_playlist(t.errors_server_unreachable()));
                 }
             }
-            studio.playlist_mutating.set(false);
         });
     }
 
@@ -8457,10 +8618,11 @@ impl DesktopStudio {
             return;
         };
         let core_opt = self.core.peek().clone();
-        self.playlist_mutating.set(true);
+        let on_success = while_mounted(on_success);
         let mut studio = *self;
 
-        spawn(async move {
+        let t = self.settings_translator();
+        run_playlist_change(self.account_tasks, self.playlist_mutating, async move {
             let url = format!("{}/api/playlists/add-tracks", base.trim_end_matches('/'));
             let payload = serde_json::json!({
                 "playlist_id": playlist_id,
@@ -8473,35 +8635,21 @@ impl DesktopStudio {
             }
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
-                    if let Some(core) = core_opt {
-                        let same = studio
-                            .core
-                            .peek()
-                            .as_ref()
-                            .is_some_and(|active| Arc::ptr_eq(active, &core));
-                        if same && !core.is_offline_only() {
-                            let _ = core.sync_now(false).await;
-                            studio.refresh_cache_and_playlists().await;
-                            studio.bump_library();
-                        }
-                    }
-                    let t = studio.settings_translator();
+                    let _ = studio.sync_changed_songs(core_opt).await;
                     studio.notices.confirm(t.library_added_to_playlist_toast(&playlist_name));
-                    if let Some(cb) = on_success {
-                        cb.call(());
-                    }
+                    on_success(());
                 }
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
                     let (msg, _) = parse_server_error_message(&body, status);
-                    studio.notices.show(format!("Could not add track to playlist: {msg}"));
+                    studio.notices.show(t.library_err_update_playlist(&msg));
                 }
                 Err(err) => {
-                    studio.notices.show(format!("Could not add track to playlist: {err}"));
+                    tracing::warn!("Could not add track to playlist: {err}");
+                    studio.notices.show(t.library_err_update_playlist(t.errors_server_unreachable()));
                 }
             }
-            studio.playlist_mutating.set(false);
         });
     }
 
@@ -8519,10 +8667,10 @@ impl DesktopStudio {
             return;
         };
         let core_opt = self.core.peek().clone();
-        self.playlist_mutating.set(true);
         let mut studio = *self;
 
-        spawn(async move {
+        let t = self.settings_translator();
+        run_playlist_change(self.account_tasks, self.playlist_mutating, async move {
             let url = format!("{}/api/playlists/remove-tracks", base.trim_end_matches('/'));
             let payload = serde_json::json!({
                 "playlist_id": playlist_id,
@@ -8535,33 +8683,20 @@ impl DesktopStudio {
             }
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
-                    if let Some(core) = core_opt {
-                        let same = studio
-                            .core
-                            .peek()
-                            .as_ref()
-                            .is_some_and(|active| Arc::ptr_eq(active, &core));
-                        if same && !core.is_offline_only() {
-                            let _ = core.sync_now(false).await;
-                            studio.refresh_cache_and_playlists().await;
-                            studio.bump_library();
-                        }
-                    }
-                    studio.notices.show(format!(
-                        "Removed \"{track_title}\" from playlist"
-                    ));
+                    let _ = studio.sync_changed_songs(core_opt).await;
+                    studio.notices.confirm(t.library_removed_from_playlist_toast(&track_title));
                 }
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
                     let (msg, _) = parse_server_error_message(&body, status);
-                    studio.notices.show(format!("Could not remove track from playlist: {msg}"));
+                    studio.notices.show(t.library_err_update_playlist(&msg));
                 }
                 Err(err) => {
-                    studio.notices.show(format!("Could not remove track from playlist: {err}"));
+                    tracing::warn!("Could not remove track from playlist: {err}");
+                    studio.notices.show(t.library_err_update_playlist(t.errors_server_unreachable()));
                 }
             }
-            studio.playlist_mutating.set(false);
         });
     }
 
@@ -8697,7 +8832,7 @@ fn apply_desktop_remote_curation_patch(
 async fn handle_desktop_acquire_event(
     studio: &mut DesktopStudio,
     player: PlayerContext,
-    core: &SoulbeetCore,
+    core: &Arc<SoulbeetCore>,
     event: AcquireAndPlayEvent,
 ) {
     let tracked = studio
@@ -8766,6 +8901,7 @@ async fn handle_desktop_acquire_event(
             };
 
             studio.bump_library();
+            studio.refresh_pinned_downloads(core.clone(), None);
             if let Some(pt) = resolved_track {
                 if should_autoplay_acquired_track(
                     requested_device_id.as_deref(),
@@ -9672,29 +9808,12 @@ fn playback_source_to_mpv(core: &Arc<SoulbeetCore>, source: PlaybackSource) -> M
     }
 }
 
-/// Top-level Dioxus provider that owns the `libmpv` worker, `souvlaki` MPRIS2/SMTC bridge,
-/// `PlayerContext`, Mini-Player watch/action channels, and in-process `SoulbeetCore`.
-#[component]
-pub fn DesktopStudioProvider(children: Element) -> Element {
-    let initial_config = use_hook(DesktopConfig::load_from_disk);
-    let initial_offline = initial_config.offline_only;
-    let initial_volume = initial_config.volume;
-    let initial_replaygain = initial_config.replaygain;
-    let initial_endless = initial_config.endless_enabled;
-    let initial_endless_feel = initial_config.endless_feel;
-
-    let mut player_state = use_signal(move || {
-        let mut st = PlayerState::default();
-        st.volume = initial_volume;
-        st.offline_only = initial_offline;
-        st.endless = initial_endless;
-        st.endless_feel = initial_endless_feel;
-        st
-    });
-    let position_secs = use_signal(|| 0.0f64);
-    let duration_secs = use_signal(|| 0.0f64);
-    let offline_only = ui::use_offline_only_memo(player_state);
-
+/// What the studio knows, apart from the window it is in and its audio engine.
+fn use_studio(
+    initial_config: DesktopConfig,
+    media_controls: Signal<Arc<Mutex<MediaControlsBridge>>>,
+    mini_action_tx: Signal<mpsc::UnboundedSender<MiniPlayerAction>>,
+) -> DesktopStudio {
     let config = use_signal(move || initial_config);
     let server = use_desktop_server(config);
     let bootstrap = use_signal(|| None::<ClientBootstrap>);
@@ -9802,27 +9921,6 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     });
     let mini_snapshot_tx = use_signal(move || Arc::new(mini_snap_tx_raw));
 
-    let mini_action_pair = use_hook(|| {
-        let (tx, rx) = mpsc::unbounded_channel::<MiniPlayerAction>();
-        (tx, Arc::new(Mutex::new(Some(rx))))
-    });
-    let mini_action_tx = use_signal({
-        let tx = mini_action_pair.0.clone();
-        move || tx
-    });
-    let mini_action_rx_slot = mini_action_pair.1.clone();
-
-    let os_media_pair = use_hook(|| {
-        let (tx, rx) = mpsc::unbounded_channel::<MediaKeyAction>();
-        let hwnd = extract_windows_hwnd(&dioxus_desktop::window());
-        let bridge = MediaControlsBridge::init(hwnd, tx);
-        (Arc::new(Mutex::new(bridge)), Arc::new(Mutex::new(Some(rx))))
-    });
-    let media_controls = use_signal({
-        let mc = os_media_pair.0.clone();
-        move || mc
-    });
-    let os_media_rx_slot = os_media_pair.1.clone();
     let scrobbler = use_signal(ScrobbleTracker::default);
     let live_source_gen = use_signal(|| None);
     let automatic_attempts = use_signal(ui::AutomaticAttempts::default);
@@ -9833,49 +9931,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let history_drain_id = use_signal(|| 0u64);
     let preview_can_count = use_signal(|| None);
 
-    // Reset LC_NUMERIC=C right after GTK3 initializes the window and before libmpv starts!
-    let mpv_events_slot = use_hook(|| {
-        ensure_c_numeric_locale();
-        match MpvEngine::new(initial_replaygain, initial_volume) {
-            Ok(mut engine) => {
-                let cmd_tx = engine.command_sender();
-                let events = engine.take_events();
-                (
-                    Arc::new(Mutex::new(Some(engine))),
-                    Some(cmd_tx),
-                    Arc::new(Mutex::new(events)),
-                    None::<String>,
-                )
-            }
-            Err(err) => {
-                tracing::error!("Failed to initialize native libmpv: {err}");
-                (
-                    Arc::new(Mutex::new(None)),
-                    None,
-                    Arc::new(Mutex::new(None)),
-                    Some(err),
-                )
-            }
-        }
-    });
-    let _mpv_guard = mpv_events_slot.0.clone();
-
-    // Seed mpv command sender & error once
-    use_hook({
-        let mut mpv_cmd_tx = mpv_cmd_tx;
-        let mut mpv_error = mpv_error;
-        let tx = mpv_events_slot.1.clone();
-        let err = mpv_events_slot.3.clone();
-        move || {
-            mpv_cmd_tx.set(tx);
-            mpv_error.set(err);
-        }
-    });
-
-    // Register local `/cover-art/{id}` asset handler for zero-network offline artwork
-    use_cover_art_asset_handler(move || core.peek().clone());
-
-    let studio = DesktopStudio {
+    DesktopStudio {
         config,
         server,
         bootstrap,
@@ -9977,7 +10033,107 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         history_drain_id,
         preview_can_count,
         locale_ctx,
-    };
+    }
+}
+
+/// Top-level Dioxus provider that owns the `libmpv` worker, `souvlaki` MPRIS2/SMTC bridge,
+/// `PlayerContext`, Mini-Player watch/action channels, and in-process `SoulbeetCore`.
+#[component]
+pub fn DesktopStudioProvider(children: Element) -> Element {
+    let initial_config = use_hook(DesktopConfig::load_from_disk);
+    let initial_offline = initial_config.offline_only;
+    let initial_volume = initial_config.volume;
+    let initial_replaygain = initial_config.replaygain;
+    let initial_endless = initial_config.endless_enabled;
+    let initial_endless_feel = initial_config.endless_feel;
+
+    let mut player_state = use_signal(move || {
+        let mut st = PlayerState::default();
+        st.volume = initial_volume;
+        st.offline_only = initial_offline;
+        st.endless = initial_endless;
+        st.endless_feel = initial_endless_feel;
+        st
+    });
+    let position_secs = use_signal(|| 0.0f64);
+    let duration_secs = use_signal(|| 0.0f64);
+    let offline_only = ui::use_offline_only_memo(player_state);
+
+    let mini_action_pair = use_hook(|| {
+        let (tx, rx) = mpsc::unbounded_channel::<MiniPlayerAction>();
+        (tx, Arc::new(Mutex::new(Some(rx))))
+    });
+    let mini_action_tx = use_signal({
+        let tx = mini_action_pair.0.clone();
+        move || tx
+    });
+    let mini_action_rx_slot = mini_action_pair.1.clone();
+
+    let os_media_pair = use_hook(|| {
+        let (tx, rx) = mpsc::unbounded_channel::<MediaKeyAction>();
+        let hwnd = extract_windows_hwnd(&dioxus_desktop::window());
+        let bridge = MediaControlsBridge::init(hwnd, tx);
+        (Arc::new(Mutex::new(bridge)), Arc::new(Mutex::new(Some(rx))))
+    });
+    let media_controls = use_signal({
+        let mc = os_media_pair.0.clone();
+        move || mc
+    });
+    let os_media_rx_slot = os_media_pair.1.clone();
+    let studio = use_studio(initial_config, media_controls, mini_action_tx);
+    let DesktopStudio {
+        config,
+        core,
+        mpv_cmd_tx,
+        mpv_error,
+        controlled_device_id,
+        notices,
+        locale_ctx,
+        ..
+    } = studio;
+
+    // Reset LC_NUMERIC=C right after GTK3 initializes the window and before libmpv starts!
+    let mpv_events_slot = use_hook(|| {
+        ensure_c_numeric_locale();
+        match MpvEngine::new(initial_replaygain, initial_volume) {
+            Ok(mut engine) => {
+                let cmd_tx = engine.command_sender();
+                let events = engine.take_events();
+                (
+                    Arc::new(Mutex::new(Some(engine))),
+                    Some(cmd_tx),
+                    Arc::new(Mutex::new(events)),
+                    None::<String>,
+                )
+            }
+            Err(err) => {
+                tracing::error!("Failed to initialize native libmpv: {err}");
+                (
+                    Arc::new(Mutex::new(None)),
+                    None,
+                    Arc::new(Mutex::new(None)),
+                    Some(err),
+                )
+            }
+        }
+    });
+    let _mpv_guard = mpv_events_slot.0.clone();
+
+    // Seed mpv command sender & error once
+    use_hook({
+        let mut mpv_cmd_tx = mpv_cmd_tx;
+        let mut mpv_error = mpv_error;
+        let tx = mpv_events_slot.1.clone();
+        let err = mpv_events_slot.3.clone();
+        move || {
+            mpv_cmd_tx.set(tx);
+            mpv_error.set(err);
+        }
+    });
+
+    // Register local `/cover-art/{id}` asset handler for zero-network offline artwork
+    use_cover_art_asset_handler(move || core.peek().clone());
+
     use_context_provider(|| studio);
 
     let noop = use_callback(|_: PlayerCommand| {});
@@ -10001,7 +10157,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         on_command,
     )
     .with_queue_notices(notices, controlled_device_id);
-    ui::use_queue_undo_host(player_ctx, undo);
+    ui::use_queue_undo_host(player_ctx, studio.undo);
 
     // The desktop event loop exits with the last window. Drain the final SQLite
     // write here, including when Clear or a paused seek immediately preceded Close.
@@ -10054,7 +10210,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
 
     // A Drop, its Undo and its end change the cover of the mini player.
     use_effect(move || {
-        let _ = (undo.latest(), pending_drops.read());
+        let _ = (studio.undo.latest(), studio.pending_drops.read());
         studio.push_mini_snapshot(player_ctx);
     });
 
@@ -10428,6 +10584,9 @@ pub fn remote_album_download_key(album: &RemoteCatalogAlbum) -> String {
         album.title.trim().to_lowercase()
     )
 }
+
+#[cfg(test)]
+mod studio_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -12475,6 +12634,45 @@ pub(crate) mod tests {
         assert_eq!(done.try_recv().unwrap(), ScopeId::APP);
     }
 
+    #[test]
+    fn a_change_of_a_playlist_ends_after_back_and_leaves_the_closed_page_alone() {
+        for goes_back in [false, true] {
+            let (mut dom, page, mut showing) = mounted_album_detail();
+            let (account, mutating, mut changed, mut told) = dom.in_scope(ScopeId::APP, || {
+                (
+                    Signal::new(AccountTasks::default()),
+                    Signal::new(false),
+                    Signal::new(false),
+                    Signal::new(false),
+                )
+            });
+            let (answer, request) = tokio::sync::oneshot::channel();
+            dom.in_scope(page, || {
+                let on_success = while_mounted(Some(EventHandler::new(move |()| told.set(true))));
+                run_playlist_change(account, mutating, async move {
+                    request.await.unwrap();
+                    changed.set(true);
+                    on_success(());
+                });
+            });
+            dom.process_events();
+            dom.in_scope(ScopeId::APP, || assert!(*mutating.peek()));
+            if goes_back {
+                dom.in_scope(ScopeId::ROOT, || showing.set(false));
+                dom.render_immediate(&mut dioxus::core::NoOpMutations);
+                assert!(dom.get_scope(page).is_none());
+            }
+            answer.send(()).unwrap();
+            dom.process_events();
+            dom.process_events();
+            dom.in_scope(ScopeId::APP, || {
+                assert!(*changed.peek(), "back: {goes_back}");
+                assert!(!*mutating.peek(), "back: {goes_back}");
+                assert_eq!(*told.peek(), !goes_back);
+            });
+        }
+    }
+
     async fn serve_download(listener: &tokio::net::TcpListener, before_reply: impl FnOnce()) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let (mut stream, _) = listener.accept().await.unwrap();
@@ -12531,7 +12729,7 @@ pub(crate) mod tests {
             downloads.download_pinned_tracks(&core, &album, |_| {}),
             serve_download(&listener, || {})
         );
-        assert_eq!(resumed.unwrap(), Some((1, 0)));
+        assert_eq!(resumed.unwrap(), Some((1, PendingPin::default())));
         assert_eq!(core.cache_stats().await.unwrap().pinned_audio_bytes, 8);
     }
 
@@ -12550,7 +12748,7 @@ pub(crate) mod tests {
             .download_pinned_tracks(&core, &album, |left| lefts.push(left))
             .await
             .unwrap();
-        assert_eq!(result, Some((2, 0)));
+        assert_eq!(result, Some((2, PendingPin::default())));
         assert_eq!(lefts, [2, 1]);
         server.await.unwrap();
         core.pin(&PinTarget::Track("b".into())).await.unwrap();

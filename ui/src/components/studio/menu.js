@@ -31,6 +31,10 @@ const focusOn = (el) => {
   el?.focus({ preventScroll: true });
   if (el && menu.contains(el)) el.scrollIntoView({ block: "nearest" });
 };
+const inView = (el) => {
+  const [{ top, bottom }, shown] = [el, menu].map((each) => each.getBoundingClientRect());
+  return top >= shown.top && bottom <= shown.bottom;
+};
 const px = (value) => parseFloat(value) || 0;
 
 // What lies over the end of the page: the player and the tabs. Not what holds the button itself.
@@ -49,6 +53,8 @@ const place = () => {
     trigger = findTrigger();
     if (!trigger) return layer.click();
   }
+  const { scrollTop } = menu;
+  const focused = menu.contains(document.activeElement) && inView(document.activeElement);
   const { clientWidth: width, clientHeight: height } = layer;
   const safe = getComputedStyle(layer);
   const main = document.querySelector("main");
@@ -93,7 +99,8 @@ const place = () => {
     if (isSheet) layer.setAttribute(name, value);
     else layer.removeAttribute(name);
   }
-  if (menu.contains(document.activeElement)) focusOn(document.activeElement);
+  menu.scrollTop = scrollTop;
+  if (focused) focusOn(document.activeElement);
 };
 
 const over = new AbortController();
@@ -112,11 +119,12 @@ const changes = new MutationObserver(() => {
   over.abort();
   sizes.disconnect();
   changes.disconnect();
-  if (!trigger?.isConnected) setTimeout(focusNear, 50);
+  setTimeout(focusNear, trigger?.isConnected ? 0 : 50);
 });
 const focusNear = () => {
   const { activeElement } = document;
   if ((activeElement && activeElement !== document.body) || location.href !== page) return;
+  if (trigger?.isConnected) return focusOn(trigger);
   const [parent, at] = around.find(([el]) => el.isConnected) ?? [];
   const next = parent?.children[Math.min(at, parent.children.length - 1)];
   focusOn((next && targets(next)[0]) ?? (parent && targets(parent)[0]));
@@ -143,6 +151,8 @@ on(layer, "keydown", (event) => {
     event.preventDefault();
     event.stopPropagation();
   }
+  // The page plays, skips and deletes with single keys.
+  if ([...event.key].length === 1 && event.key !== " " && !menu.contains(event.target)) event.stopPropagation();
   if (event.key !== "Tab") return;
   event.preventDefault();
   event.stopPropagation();
@@ -150,6 +160,10 @@ on(layer, "keydown", (event) => {
   const at = all.indexOf(document.activeElement);
   const step = event.shiftKey ? -1 : 1;
   focusOn(all[at < 0 ? 0 : (at + step + all.length) % all.length]);
+}, true);
+
+on(box, "focus", (event) => {
+  if (event.target === box) focusOn(menu);
 }, true);
 
 let typed = "";

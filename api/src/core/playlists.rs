@@ -138,11 +138,7 @@ fn owns(p: &SubsonicPlaylist, username: &str) -> bool {
 /// Whether a playlist comment indicates a Soulbeet-managed smart playlist (discovery or
 /// seasonal/contextual), used as a fallback if the native `/api/playlist` list is unavailable.
 fn is_soulbeet_smart_comment(comment: Option<&str>) -> bool {
-    let Some(c) = comment else {
-        return false;
-    };
-    let lower = c.trim().to_ascii_lowercase();
-    lower.starts_with("soulbeet discovery") || lower.starts_with("soulbeet:contextual:")
+    comment.is_some_and(|c| shared::playlist_mix::mix_mark(c).is_some())
 }
 
 /// The caller's own playlists and other users' public ones, in Navidrome's
@@ -736,10 +732,13 @@ async fn create_held(
         failure,
         described,
     };
-    if new.comment.is_some() || new.public.is_some() {
+    // An older app copies a mix with its mark, and the copy would be taken for the mix.
+    let comment = (new.comment.as_deref())
+        .filter(|c| c.is_empty() || shared::navidrome::listener_comment(c).is_some());
+    if comment.is_some() || new.public.is_some() {
         let meta = PlaylistMeta {
             name: None,
-            comment: new.comment.as_deref(),
+            comment,
             public: new.public,
         };
         wrote(navi.update_playlist_meta(id, &meta).await, id).map_err(|f| unfinished(f, false))?;
@@ -747,7 +746,7 @@ async fn create_held(
     let (playlist, tracks) = read(navi, ctx, id).await.map_err(|f| unfinished(f, true))?;
     let w = written(&playlist, &tracks, ctx);
     tracks_written(&w, &new.song_ids)?;
-    shows(&w, &playlist, None, new.comment.as_deref(), new.public)?;
+    shows(&w, &playlist, None, comment, new.public)?;
     crate::events::notify_user(
         &ctx.id(),
         &[shared::events::StateDomain::Playlists],
@@ -1544,6 +1543,27 @@ mod tests {
                 tracks_of(ADVENT)
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_copy_of_a_mix_does_not_get_its_mark() {
+        for mark in ["soulbeet:contextual:rainy_day", "Soulbeet discovery (Adventurous)"] {
+            let navi = NavidromeStub::start();
+            navi.answer("/rest/getPlaylists", &[&playlists_body(&[])]);
+            let copy = playlist_body(ADVENT, "Rainy Day (Copy)", "alice", false, "", &[]);
+            navi.answer("/rest/createPlaylist", &[&copy]);
+            navi.answer("/rest/getPlaylist", &[&copy]);
+            navi.answer(&tracks_of(ADVENT), &["[]"]);
+            let new = NewPlaylist {
+                comment: Some(mark.into()),
+                ..new_playlist("Rainy Day (Copy)", &[])
+            };
+            let w = create(&navi.client(), &test_ctx("alice"), &new)
+                .await
+                .unwrap();
+            assert_eq!(w.playlist.comment, None);
+            assert!(!asked(&navi).contains(&"/rest/updatePlaylist".to_string()));
+        }
     }
 
     #[tokio::test]

@@ -207,6 +207,7 @@ impl CacheManager {
         let _guard = self.cache_lock.lock().await;
         self.sweep_orphaned_parts().await;
         let (evicted, _) = self.trim_audio_locked(0, Trim::Temporary).await?;
+        self.note_kept_downloads_locked(|kept| kept.retry_failed()).await?;
         Ok(evicted)
     }
 

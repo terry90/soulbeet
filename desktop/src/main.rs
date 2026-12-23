@@ -32,7 +32,7 @@ use shared::client::ConnectDevice;
 use soulbeet_i18n::{use_i18n, Translator};
 use tracing_subscriber::EnvFilter;
 use ui::{
-    classify_local_playlist_category, use_player, AlbumDeleteGuardModal, CommandPalette, DrawerTab,
+    use_player, AlbumDeleteGuardModal, CommandPalette, DrawerTab,
     IconDisc3, IconListMusic, IconMusic, IconPlus, IconShare2, ListHint, Modal,
     MultiListenerGuardModal, PaletteCategory, PaletteCommand, PickNoticeCard, ShareButton,
     ShareModalTarget, ShareOutcome, SharePeople, SharePeopleState, SharePerson, ShortcutsModal,
@@ -727,11 +727,11 @@ fn DesktopShell() -> Element {
                     on_close: move |_| studio.collections.add_to_playlist.set(None),
                 }
             }
-            if let Some(deletion) = studio.collections.album_deletion.read().clone() {
+            if let Some(deletion) = studio.collections.album_deletions.read().open().cloned() {
                 AlbumDeleteGuardModal {
                     deletion,
                     on_confirm: move |_| studio.confirm_album_deletion(player),
-                    on_cancel: move |_| studio.collections.album_deletion.set(None),
+                    on_cancel: move |_| studio.collections.album_deletions.write().leave(),
                 }
             }
 
@@ -1198,14 +1198,7 @@ fn AddToPlaylistModal(songs: PlaylistAddition, on_close: EventHandler<()>) -> El
         .playlists
         .read()
         .iter()
-        .filter(|item| {
-            let cat = classify_local_playlist_category(
-                &item.playlist.kind,
-                item.playlist.comment.as_deref(),
-                item.playlist.is_smart,
-            );
-            !item.playlist.is_smart && !cat.is_soulbeet_mix()
-        })
+        .filter(|item| item.is_editable())
         .cloned()
         .collect();
 

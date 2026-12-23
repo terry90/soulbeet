@@ -352,7 +352,7 @@ fun HomeScreen(
                                         val isPlaylistActive = pl.id == state.activePlayingPlaylistId ||
                                             isActiveMixSlug(
                                                 state.activePlayingMixSlug,
-                                                resolvePlaylistSleeveSlug(pl.name, pl.slug, pl.kind),
+                                                resolvePlaylistSleeveSlug(pl.slug, pl.kind),
                                             )
                                         PlaylistArtwork(
                                             name = pl.name,

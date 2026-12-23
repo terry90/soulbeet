@@ -26,7 +26,6 @@ import org.soulbeet.app.data.partitionDiscoverMixes
 import org.soulbeet.app.ui.components.formatMixSleeveTag
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
-import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -359,29 +358,5 @@ class DiscoverUnclutterTest {
         assertEquals("Fresh Picks", friendlyDiscoveryProfileLabel("Balanced"))
         assertEquals("Comfort Zone", friendlyDiscoveryProfileLabel("Conservative"))
         assertEquals("Deep Cuts", friendlyDiscoveryProfileLabel("Adventurous"))
-    }
-
-    @Test
-    fun resolvePlaylistSleeveSlugRoutesDailyMixesAndSpecialtiesBeforeSeasonalChristmas() {
-        assertEquals("taste_island_core_1", resolvePlaylistSleeveSlug(name = "Daily Mix 1"))
-        assertEquals("taste_island_core_2", resolvePlaylistSleeveSlug(name = "Daily Mix 2"))
-        assertEquals("taste_island_core_3", resolvePlaylistSleeveSlug(name = "Daily Mix 3"))
-        assertEquals("taste_island_core_4", resolvePlaylistSleeveSlug(name = "Daily Mix 4"))
-        assertEquals("taste_island_core_5", resolvePlaylistSleeveSlug(name = "Daily Mix 5"))
-        assertEquals("taste_island_core_6", resolvePlaylistSleeveSlug(name = "Daily Mix 6"))
-        assertEquals(
-            "taste_island_specialty_holiday",
-            resolvePlaylistSleeveSlug(name = "Holiday & Christmas"),
-        )
-        assertEquals(
-            "taste_island_specialty_musical",
-            resolvePlaylistSleeveSlug(name = "Musicals & Showtunes"),
-        )
-        assertEquals(
-            "taste_island_specialty_kids",
-            resolvePlaylistSleeveSlug(name = "Kids & Family"),
-        )
-        // Seasonal Christmas playlist still routes to winter_holiday.
-        assertEquals("winter_holiday", resolvePlaylistSleeveSlug(name = "Christmas Mix"))
     }
 }

@@ -39,6 +39,7 @@ import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiOutboxRow
 import org.soulbeet.core.FfiOutboxSummary
 import org.soulbeet.core.FfiPersistedPlaybackSession
+import org.soulbeet.core.FfiPendingPin
 import org.soulbeet.core.FfiPickFound
 import org.soulbeet.core.FfiPickTarget
 import org.soulbeet.core.FfiPinState
@@ -464,7 +465,9 @@ open class FakeCoreClient : CoreClient {
     override suspend fun outboxSummary(): FfiOutboxSummary = FfiOutboxSummary(0uL, 0uL, null, null)
     override suspend fun pendingOutbox(): List<FfiOutboxRow> = emptyList()
     override suspend fun pin(target: FfiPinTarget): List<String> = emptyList()
-    override suspend fun pendingManualPinTracks(target: FfiPinTarget): List<String> = emptyList()
+    override suspend fun pendingManualPinTracks(target: FfiPinTarget): FfiPendingPin = FfiPendingPin(emptyList(), emptyList(), false)
+    override suspend fun stopPinDownload(target: FfiPinTarget): Boolean = false
+    override suspend fun nextPinRetryAt(): Long? = null
     override suspend fun prefetchQueue(
         queueTrackIds: List<String>,
         currentIndex: UInt,

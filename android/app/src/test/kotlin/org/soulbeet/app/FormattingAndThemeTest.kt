@@ -1059,54 +1059,20 @@ class FormattingAndThemeTest {
 
     @Test
     fun playlistSleeveResolutionAndCleanFallbackInitialsHandleSmartPlaylists() {
-        // Explicit i18nKey resolves canonical sleeves even when playlist titles are localized.
-        assertEquals(
-            "drive",
-            resolvePlaylistSleeveSlug("Mix de conduite", slug = null, kind = "moment", i18nKey = "mix.moment.drive"),
-        )
-        assertEquals(
-            "winter_holiday",
-            resolvePlaylistSleeveSlug("Weihnachtsmix", slug = null, kind = "seasonal", i18nKey = "mix.seasonal.winter_holiday"),
-        )
-        assertEquals(
-            "taste_island_core_2",
-            resolvePlaylistSleeveSlug("Täglicher Mix 2", slug = null, kind = "discovery", i18nKey = "mix.taste_island.core.2"),
-        )
-        assertEquals(
-            "taste_island_specialty_holiday",
-            resolvePlaylistSleeveSlug("Fêtes et Noël", slug = null, kind = "discovery", i18nKey = "mix.taste_island.specialty.holiday"),
-        )
-        assertEquals(
-            "taste_island_core_3",
-            resolvePlaylistSleeveSlug("Mix du jour 3", slug = "taste_island_core_3", kind = "discovery", i18nKey = "mix.taste_island.core"),
-        )
-        assertNull(resolvePlaylistSleeveSlug("Road Trip", slug = null, kind = "user", i18nKey = "mix.custom.road_trip"))
-
-        // Explicit slugs resolve to canonical sleeve slugs.
-        assertEquals("winter_holiday", resolvePlaylistSleeveSlug("Custom Name", slug = "mix.seasonal.winter_holiday"))
-        assertEquals("drive_mix", resolvePlaylistSleeveSlug("My Commute", slug = "drive_mix"))
+        for ((slug, kind) in listOf(
+            "drive" to "moment", "winter_holiday" to "seasonal", "weekly_radar" to "discovery",
+            "balanced" to "rolling", "taste_island_core_2" to "moment", "taste_island_specialty_holiday" to "moment",
+        )) {
+            assertEquals(slug, resolvePlaylistSleeveSlug(slug, kind))
+        }
+        assertEquals("winter_holiday", resolvePlaylistSleeveSlug("mix.seasonal.winter_holiday", "seasonal"))
         assertEquals(MixMotif.DRIVE, mixSleeveSpecFor("drive_mix").motif)
 
-        // Curated mix titles resolve even without explicit slug.
-        assertEquals("weekly_radar", resolvePlaylistSleeveSlug("Fresh Picks", slug = null, kind = "discovery"))
-        assertEquals("fresh_arrivals", resolvePlaylistSleeveSlug("Fresh Arrivals", slug = null, kind = "moment"))
-        assertEquals("comfort", resolvePlaylistSleeveSlug("Comfort Zone", slug = null, kind = "discovery"))
-        assertEquals("deep_cuts", resolvePlaylistSleeveSlug("Deep Cuts", slug = null, kind = "discovery"))
-        assertEquals("weekly_radar", resolvePlaylistSleeveSlug("Weekly Radar", slug = null, kind = "discovery"))
-        assertEquals("winter_holiday", resolvePlaylistSleeveSlug("Noël à la Française", slug = null, kind = "seasonal"))
-        assertEquals("winter_holiday", resolvePlaylistSleeveSlug("Christmas Mix", slug = null, kind = "seasonal"))
-        assertEquals("winter_holiday", resolvePlaylistSleeveSlug("Holiday Mix", slug = null, kind = "seasonal"))
-        assertEquals("drive", resolvePlaylistSleeveSlug("Drive Mix", slug = null, kind = "moment"))
-        assertEquals("friday_night", resolvePlaylistSleeveSlug("Weekend Warmup", slug = null, kind = "moment"))
-        assertEquals("friday_night", resolvePlaylistSleeveSlug("Friday Night Warmup", slug = null, kind = "moment"))
-
-        // Custom smart playlists and personal user playlists return null so they show real 2x2 art or emblem.
-        assertNull(resolvePlaylistSleeveSlug("[T] 3+ Stars - Random", slug = null, kind = "smart"))
-        assertNull(resolvePlaylistSleeveSlug("[T] 3+ Stars - Rotation 2 days", slug = null, kind = "smart"))
-        assertNull(resolvePlaylistSleeveSlug("Road Trip", slug = null, kind = "user"))
-        assertNull(resolvePlaylistSleeveSlug("Late Night Drive", kind = "user"))
-        assertNull(resolvePlaylistSleeveSlug("Summer Holiday Roadtrip", slug = null, kind = "user"))
-        assertNull(resolvePlaylistSleeveSlug("Noel Gallagher Essentials", slug = null, kind = "user"))
+        // Every other playlist shows its real cover art or the emblem.
+        assertNull(resolvePlaylistSleeveSlug("drive", "user"))
+        assertNull(resolvePlaylistSleeveSlug("drive", null))
+        assertNull(resolvePlaylistSleeveSlug(null, "smart"))
+        assertNull(resolvePlaylistSleeveSlug("road_trip", "moment"))
 
         // Clean fallback monogram strips leading bracket tags and punctuation (never '[').
         assertEquals("3", extractCleanFallbackInitial("[T] 3+ Stars - Random"))

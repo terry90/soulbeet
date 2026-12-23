@@ -282,7 +282,8 @@ async fn only_an_explicit_save_can_replace_an_inaccessible_document_in_a_new_fol
         reopened
             .pending_manual_pin_tracks(pin.clone())
             .await
-            .unwrap(),
+            .unwrap()
+            .missing,
         ["trk-1"]
     );
     storage.0.lock().unwrap().reject_save = true;
@@ -302,6 +303,7 @@ async fn only_an_explicit_save_can_replace_an_inaccessible_document_in_a_new_fol
         .pending_manual_pin_tracks(pin)
         .await
         .unwrap()
+        .missing
         .is_empty());
     assert_eq!(handle.list_offline_tracks().await.unwrap().len(), 2);
     let folder = storage.0.lock().unwrap();
@@ -328,6 +330,7 @@ async fn restoring_access_before_a_manual_retry_uses_the_original_without_copyin
         .pending_manual_pin_tracks(pin.clone())
         .await
         .unwrap()
+        .missing
         .is_empty());
     // An unrelated subsequent outage must not replay the earlier request.
     storage.0.lock().unwrap().denied_uri = Some(old.local_path.clone());
@@ -346,6 +349,7 @@ async fn restoring_access_before_a_manual_retry_uses_the_original_without_copyin
         .pending_manual_pin_tracks(pin)
         .await
         .unwrap()
+        .missing
         .is_empty());
     assert!(storage
         .0
@@ -456,6 +460,7 @@ async fn missing_and_short_documents_are_repaired_and_removals_reach_the_provide
             .pending_manual_pin_tracks(pin.clone())
             .await
             .unwrap()
+            .missing
             .len(),
         2
     );
@@ -467,13 +472,14 @@ async fn missing_and_short_documents_are_repaired_and_removals_reach_the_provide
             Err(FfiError::Offline { .. })
         ));
     }
-    for id in handle.pending_manual_pin_tracks(pin.clone()).await.unwrap() {
+    for id in handle.pending_manual_pin_tracks(pin.clone()).await.unwrap().missing {
         handle.download_track(id, FLAC, false, None).await.unwrap();
     }
     assert!(handle
         .pending_manual_pin_tracks(pin)
         .await
         .unwrap()
+        .missing
         .is_empty());
     assert_eq!(storage.0.lock().unwrap().files.len(), 2);
     handle

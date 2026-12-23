@@ -1,18 +1,20 @@
 package org.soulbeet.app.ui
 
-import android.os.Looper
 import android.provider.Settings
-import android.view.View
-import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher.Companion.keyIsDefined
 import androidx.compose.ui.test.assertIsEnabled
@@ -25,12 +27,14 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.core.view.children
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -39,11 +43,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AlbumDeletionUi
 import org.soulbeet.app.AlbumEditionsUi
+import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerDetailUi
 import org.soulbeet.app.ContainerKind
@@ -57,12 +61,14 @@ import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
+import org.soulbeet.app.ui.components.LocalPageEnd
+import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.screens.AlbumEditionsSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.MixDetailSheet
 import org.soulbeet.core.FfiPinTarget
+import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.PinDownloadPhase
-import java.time.Duration
 
 /** The buttons and menus of an album, a playlist and a mix. SOULBEET_SCREENSHOT_DIR saves them. */
 @RunWith(RobolectricTestRunner::class)
@@ -100,6 +106,7 @@ class CollectionSheetsTest {
             detail = detail.value, state = state.value, artAuthority = "test.art", onDismiss = {},
             onPlayAll = { done += "play" }, onShuffleAll = { done += "shuffle" }, onPlayIndex = {},
             onTogglePin = { done += "keep" }, onKeepOffline = { done += "rest" },
+            onRemoveOfflineCopy = { done += "remove copy" },
             onAddToPlaylist = {}, onShareTrack = {}, onShareAlbum = { done += "share ${it.id}" },
             onRemoveFromPlaylist = {}, onRemoveFromLibrary = {}, onRenamePlaylist = { _, _ -> },
             onDeletePlaylist = { false }, onDeleteAlbum = { done += "delete" }, onAddAllToQueue = { done += "queue" },
@@ -116,19 +123,6 @@ class CollectionSheetsTest {
         named(dots).performClick()
         compose.waitForIdle()
         picture?.let(compose::saveScreen)
-    }
-
-    /** The text fields of a dialog never rest under Robolectric, so this does not wait for them. */
-    private fun pressInDialog(word: String) {
-        fun roots(view: View): List<ViewRootForTest> = when (view) {
-            is ViewRootForTest -> listOf(view)
-            is ViewGroup -> view.children.toList().flatMap(::roots)
-            else -> emptyList()
-        }
-        WindowInspector.getGlobalWindowViews().flatMap(::roots)
-            .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
-            .first { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == word } == true }
-            .config[SemanticsActions.OnClick].action!!.invoke()
     }
 
     /** What the open menu says, from top to bottom, with what is off marked. */
@@ -162,6 +156,56 @@ class CollectionSheetsTest {
         named("Shuffle").performClick()
         named("Keep offline").performClick()
         compose.runOnIdle { assertEquals(listOf("play", "shuffle", "keep"), done.takeLast(3)) }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w844dp-h390dp-land-xhdpi")
+    fun theMenuIsASheetOnAPhoneHeldSideways() {
+        showContainer()
+        open("Album actions", "album-menu-sheet")
+        val entry = named("Delete Album").fetchSemanticsNode()
+        val window = entry.root!!.semanticsOwner.rootSemanticsNode
+        assertEquals("the sheet names the album", 1, window.words().count { it == "Night Garden" })
+        assertTrue(entry.boundsInRoot.bottom <= window.boundsInRoot.bottom - 16 * 2)
+    }
+
+    private fun SemanticsNode.words(): List<String> =
+        config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } + children.flatMap { it.words() }
+
+    @Test
+    fun theMenuOfTheLastSongAboveThePlayerDoesNotCoverIt() {
+        val playing = state.value.copy(playback = MediaPlaybackUiState(currentTrackId = "s1", title = "Greenhouse Radio", artist = "Hollow Pines"))
+        show {
+            Scaffold(
+                bottomBar = {
+                    StudioBottomPanel(AppTab.LIBRARY, {}, "test.art", null, showPlayer = true) { tint ->
+                        MiniPlayer(
+                            playing, MutableStateFlow(45_000L), "test.art", onExpand = {}, onOpenConnect = {}, onTogglePlayPause = {}, onRecover = {},
+                            onSeekTo = {}, onSkipNext = {}, onSkipPrevious = {}, onArtworkTint = tint,
+                        )
+                    }
+                },
+            ) { padding ->
+                CompositionLocalProvider(LocalPageEnd provides padding.calculateBottomPadding()) {
+                    Column(Modifier.fillMaxSize().padding(padding), Arrangement.Bottom) {
+                        (tracks + tracks.take(4)).forEach {
+                            TrackRow(
+                                it.title, it.artistName, 252L, null, "test.art", onClick = {}, onAddToPlaylistClick = {},
+                                onPlayNextClick = {}, onAddToQueueClick = {}, onStartRadioClick = {}, onGoToAlbumClick = {}, onGoToArtistClick = {},
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        compose.onAllNodes(hasClickAction() and hasContentDescription("Track options")).onLast().performClick()
+        compose.saveScreen("song-menu-player")
+        val player = compose.onNodeWithTag("StudioBottomPanel", useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
+        compose.runOnIdle {
+            val menu = WindowInspector.getGlobalWindowViews().last()
+            val top = (menu.layoutParams as WindowManager.LayoutParams).y
+            assertTrue("$top + ${menu.height}, player at ${player.top}", top > 0 && top + menu.height <= player.top)
+        }
     }
 
     @Test
@@ -213,9 +257,105 @@ class CollectionSheetsTest {
         state.value = AppUiState(config = PersistedAppConfig(offlineOnly = true))
         showContainer()
         open("Album actions", "album-menu-offline")
+        val why = "Offline Only mode is active."
         assertEquals(
-            listOf("Add to Queue", "Add to Playlist", "(Share Album)", "(Editions)", "(Delete Album)"), entries(),
+            listOf("Add to Queue", "Add to Playlist", "(Share Album, $why)", "(Editions, $why)", "(Delete Album, $why)"),
+            entries(),
         )
+    }
+
+    @Test
+    fun everyEntryOfAPlaylistOrMixThatIsOffSaysWhy() {
+        val why = "Offline Only mode is active."
+        state.value = AppUiState(config = PersistedAppConfig(offlineOnly = true))
+        detail.value = playlist
+        showContainer()
+        open("Playlist actions", "playlist-menu-offline")
+        assertEquals(listOf("(Rename / Edit, $why)", "(Duplicate, $why)", "(Delete Playlist, $why)"), entries())
+    }
+
+    @Test
+    fun anEmptyPlaylistCannotBeCopied() {
+        detail.value = playlist.copy(tracks = emptyList())
+        showContainer()
+        open("Playlist actions", "playlist-menu-empty")
+        assertEquals("(Duplicate, No tracks in this playlist.)", entries()[1])
+    }
+
+    @Test
+    fun aMixSaysWhyItCannotBeRefreshedOrSaved() {
+        state.value = AppUiState(config = PersistedAppConfig(offlineOnly = true))
+        showMix()
+        open("Mix actions", "mix-menu-offline")
+        val why = "Offline Only mode is active."
+        assertEquals(listOf("(Refresh Mix, $why)", "(Save as Playlist, $why)"), entries())
+    }
+
+    @Test
+    fun keptMusicWithNewSongsIsNotCompleteUntilTheyAreSaved() {
+        fun saved(songs: Int) = AppUiState(offlineTrackIds = tracks.take(songs).map { it.id }.toSet())
+        detail.value = album.copy(isPinned = true)
+        state.value = saved(4)
+        showContainer()
+        compose.saveScreen("album-new-songs")
+        named("Download the rest (4 of 6)").performClick()
+        compose.runOnIdle {
+            assertEquals("rest", done.last())
+            state.value = saved(6)
+        }
+        named("Remove offline copy").assertIsEnabled()
+    }
+
+    @Test
+    fun aCopyThatNeverGetsCompleteCanBeRemovedFromTheMenu() {
+        fun incomplete(kept: ContainerDetailUi) = AppUiState(
+            pinningTargets = mapOf(requireNotNull(kept.pinTarget) to PinDownloadProgress(0, 1, PinDownloadPhase.INCOMPLETE)),
+            offlineTrackIds = tracks.drop(1).map { it.id }.toSet(),
+        )
+        detail.value = album.copy(isPinned = true)
+        state.value = incomplete(detail.value)
+        showContainer()
+        named("Download the rest (5 of 6)").assertIsEnabled()
+        open("Album actions", "album-menu-incomplete")
+        assertEquals(
+            listOf("Add to Queue", "Add to Playlist", "Share Album", "Editions", "Remove offline copy", "Delete Album"),
+            entries(),
+        )
+        named("Remove offline copy").performClick()
+        val artist = album.copy(
+            kind = ContainerKind.ARTIST, pinTarget = FfiPinTarget.Artist("ar-1"), isPinned = true,
+        )
+        compose.runOnIdle {
+            assertEquals("remove copy", done.last())
+            detail.value = playlist.copy(isPinned = true)
+            state.value = incomplete(detail.value)
+        }
+        open("Playlist actions")
+        assertTrue("${entries()}", "Remove offline copy" in entries())
+        named("Remove offline copy").performClick()
+        compose.runOnIdle {
+            detail.value = artist
+            state.value = incomplete(artist)
+        }
+        open("Artist actions")
+        assertEquals(listOf("Remove offline copy"), entries())
+        // The menu stays as it is when the last song comes in.
+        compose.runOnIdle { state.value = AppUiState(offlineTrackIds = tracks.map { it.id }.toSet()) }
+        assertEquals(listOf("Remove offline copy"), entries())
+        // The circle has these words too by now.
+        compose.onNode(hasClickAction() and hasText("Remove offline copy")).performClick()
+        compose.runOnIdle {
+            assertEquals(3, done.count { it == "remove copy" })
+            detail.value = artist.copy(isPinned = false)
+        }
+        named("Artist actions").assertDoesNotExist()
+    }
+
+    @Test
+    fun aKeptPlaylistWithoutSongsIsNotComplete() {
+        detail.value = playlist.copy(isPinned = true, tracks = emptyList())
+        showContainer()
+        named("Stop download (waiting)").assertIsEnabled()
     }
 
     @Test
@@ -263,6 +403,7 @@ class CollectionSheetsTest {
             compose.runOnIdle {
                 state.value = AppUiState(
                     pinningTargets = listOfNotNull(progress).associateBy { requireNotNull(album.pinTarget) },
+                    offlineTrackIds = tracks.take(progress?.completed ?: 0).map { it.id }.toSet(),
                 )
                 detail.value = album.copy(isPinned = kept)
             }
@@ -274,7 +415,8 @@ class CollectionSheetsTest {
         at(PinDownloadProgress(3, 6, PinDownloadPhase.INCOMPLETE), true, "album-incomplete")
         named("Download the rest (3 of 6)").performClick()
         compose.runOnIdle { assertEquals("rest", done.last()) }
-        at(null, true, "album-kept")
+        compose.runOnIdle { state.value = AppUiState(offlineTrackIds = tracks.map { it.id }.toSet()) }
+        compose.saveScreen("album-kept")
         named("Remove offline copy").assertIsEnabled()
     }
 
@@ -325,10 +467,7 @@ class CollectionSheetsTest {
         open(dots)
         compose.mainClock.autoAdvance = false
         named("Save as Playlist").performClick()
-        repeat(5) {
-            compose.mainClock.advanceTimeByFrame()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-        }
+        compose.passFrames()
         pressInDialog("Create")
         assertEquals("save Rainy Day", done.last())
     }
@@ -339,7 +478,7 @@ class CollectionSheetsTest {
         val deletion = mutableStateOf(asked)
         show {
             AlbumDeleteGuardSheet(
-                deletion = deletion.value, busy = false, onDismiss = { done += "cancel" }, onConfirm = { done += "delete" },
+                deletion = deletion.value, onDismiss = { done += "cancel" }, onConfirm = { done += "delete" },
             )
         }
         compose.onNodeWithText("Night Garden · Hollow Pines").assertExists()

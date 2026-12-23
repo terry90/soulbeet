@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -22,6 +23,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -44,6 +46,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.PinDownloadPhase
 
 private val Height = 48.dp
@@ -76,12 +79,22 @@ fun CollectionActions(
     val measurer = rememberTextMeasurer()
     BoxWithConstraints(modifier.fillMaxWidth()) {
         @Composable
-        fun pill(word: String, style: TextStyle): Dp =
-            with(LocalDensity.current) { measurer.measure(word, style).size.width.toDp() } + IconAndSpace + Sides * 2
+        fun width(word: String, style: TextStyle): Dp =
+            with(LocalDensity.current) { measurer.measure(word, style).size.width.toDp() }
         val circles = (Height + Between) * listOfNotNull(offline, dots).size
-        val playWidth = pill(play, playWord)
-        val fits = playWidth + Between + pill(shuffle, shuffleWord) + circles <= maxWidth
-        val playHasIcon = fits || playWidth + Between + Height + circles <= maxWidth
+        val playWidth = width(play, playWord)
+        val pill = IconAndSpace + Sides * 2
+        val fits = playWidth + pill + Between + width(shuffle, shuffleWord) + pill + circles <= maxWidth
+        val playRoom = maxWidth - Between - Height - circles
+        val playHasIcon = fits || playWidth + pill <= playRoom
+        // The largest text on the smallest phone: the word gets smaller before it gets cut.
+        val tight = !playHasIcon && playWidth + Sides * 2 > playRoom
+        val playStyle = if (tight) {
+            val share = ((playRoom - Sides - 1.dp) / playWidth).coerceAtMost(1f)
+            with(LocalDensity.current) { playWord.copy(fontSize = (playWord.fontSize.toDp() * share).toSp()) }
+        } else {
+            playWord
+        }
         Row(
             horizontalArrangement = Arrangement.spacedBy(Between),
             verticalAlignment = Alignment.CenterVertically,
@@ -95,7 +108,10 @@ fun CollectionActions(
                     .background(colors.leafSolid)
                     .clickable(enabled = enabled, role = Role.Button, onClick = onPlay),
             ) {
-                PillWords(Icons.Filled.PlayArrow.takeIf { playHasIcon }, play, playWord.copy(color = colors.leafInk))
+                PillWords(
+                    Icons.Filled.PlayArrow.takeIf { playHasIcon }, play, playStyle.copy(color = colors.leafInk),
+                    sides = if (tight) Sides / 2 else Sides,
+                )
             }
             Box(
                 contentAlignment = Alignment.Center,
@@ -117,11 +133,11 @@ fun CollectionActions(
 }
 
 @Composable
-private fun PillWords(icon: ImageVector?, word: String, style: TextStyle) {
+private fun PillWords(icon: ImageVector?, word: String, style: TextStyle, sides: Dp = Sides) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.height(Height).padding(horizontal = Sides),
+        modifier = Modifier.height(Height).padding(horizontal = sides),
     ) {
         if (icon != null) Icon(icon, contentDescription = null, tint = style.color, modifier = Modifier.size(18.dp))
         Text(word, style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
@@ -131,6 +147,40 @@ private fun PillWords(icon: ImageVector?, word: String, style: TextStyle) {
 /** Holds the room of [songs] rows while they load, so the sheet and its buttons stay where they are. */
 fun Modifier.roomForSongs(songs: Int, between: Dp): Modifier =
     heightIn(min = (SongRow + between) * songs - between)
+
+/** Kept music is complete only when each of its songs is on this phone, also those that came in later. */
+internal fun offlineProgress(
+    progress: PinDownloadProgress?,
+    kept: Boolean,
+    tracks: List<FfiTrack>,
+    saved: Set<String>,
+): PinDownloadProgress? {
+    val here = tracks.count { it.id in saved }
+    return when {
+        progress?.phase == PinDownloadPhase.INCOMPLETE -> {
+            // The worker counts only what is missing.
+            val left = if (here < tracks.size) tracks.size - here else progress.total - progress.completed
+            progress.copy(completed = here, total = here + left)
+        }
+        progress == null && kept && tracks.isNotEmpty() && here < tracks.size ->
+            PinDownloadProgress(here, tracks.size, PinDownloadPhase.INCOMPLETE)
+        else -> offlineProgress(progress, kept, tracks.size)
+    }
+}
+
+/** For a row, which knows only how many [songs] there are. Nothing of nothing is not complete. */
+internal fun offlineProgress(progress: PinDownloadProgress?, kept: Boolean, songs: Int): PinDownloadProgress? =
+    progress ?: PinDownloadProgress(phase = PinDownloadPhase.QUEUED).takeIf { kept && songs == 0 }
+
+/**
+ * Gives up the whole copy, for a song that can never be downloaded. An open menu keeps its entries,
+ * whatever comes in meanwhile.
+ */
+@Composable
+fun OfflineRemovalEntry(progress: PinDownloadProgress?, always: Boolean = false, onRemove: () -> Unit) {
+    val offered = remember { always || progress?.phase == PinDownloadPhase.INCOMPLETE }
+    if (offered) MenuEntry(Icons.Outlined.CloudOff, stringResource(R.string.library_offline_remove), onRemove)
+}
 
 /** Keeps a collection on this phone. The circle has one size, whatever it says. */
 @Composable

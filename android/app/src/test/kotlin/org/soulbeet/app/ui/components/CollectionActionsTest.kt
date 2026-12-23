@@ -1,12 +1,14 @@
 package org.soulbeet.app.ui.components
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
@@ -14,7 +16,10 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
@@ -29,6 +34,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.R
+import org.soulbeet.app.buildFallbackFfiTrack
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.media.PinDownloadPhase
 
@@ -127,6 +133,28 @@ class CollectionActionsTest {
         assertOneLine(shuffleInWords = false)
     }
 
+    private fun assertThePlayWordIsWholeWithTheLargestText() {
+        RuntimeEnvironment.setFontScale(2f)
+        room.value = 288.dp
+        show()
+        assertOneLine(shuffleInWords = false)
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(word(R.string.android_common_play), useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val text = layouts.single()
+        val wants = text.multiParagraph.maxIntrinsicWidth
+        assertTrue("$wants in ${text.size}", wants <= text.size.width + 1f && !text.isLineEllipsized(0))
+        assertTrue("still larger than normal", text.layoutInput.style.fontSize.value * 2 > 15f)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun theLargestTextDoesNotCutTheGermanPlayWord() = assertThePlayWordIsWholeWithTheLargestText()
+
+    @Test
+    @Config(sdk = [34], qualifiers = "es-w320dp-h640dp-xhdpi")
+    fun theLargestTextDoesNotCutTheSpanishPlayWord() = assertThePlayWordIsWholeWithTheLargestText()
+
     @Test
     fun theRowStandsBeforeThereIsAnythingToPlay() {
         enabled.value = false
@@ -134,6 +162,33 @@ class CollectionActionsTest {
         assertOneLine(shuffleInWords = true)
         button("Play").assertIsNotEnabled()
         button("Shuffle").assertIsNotEnabled()
+    }
+
+    @Test
+    fun aRowAndThePageItOpensSayTheSameAboutTheOfflineCopy() {
+        val target = "Night Garden"
+        val songs = List(3) { buildFallbackFfiTrack("s$it", "Song $it", "Hollow Pines", target, null, 200uL) }
+        val state = mutableStateOf<Triple<Int, PinDownloadProgress?, Int>>(Triple(3, null, 3))
+        compose.setContent {
+            val (total, work, here) = state.value
+            SoulbeetTheme {
+                Column {
+                    OfflineDownloadIconButton(true, offlineProgress(work, true, total), {}, target)
+                    val saved = songs.take(here).map { it.id }.toSet()
+                    OfflineCircle(true, offlineProgress(work, true, songs.take(total), saved), true, {}, {})
+                }
+            }
+        }
+        fun says(total: Int, work: PinDownloadPhase?, here: Int, row: String, page: String) {
+            compose.runOnIdle { state.value = Triple(total, work?.let { PinDownloadProgress(0, 1, it) }, here) }
+            compose.onNodeWithContentDescription(row).assertExists()
+            compose.onNodeWithContentDescription(page).assertExists()
+        }
+        fun rowSays(id: Int) = RuntimeEnvironment.getApplication().getString(id, target)
+        says(3, null, 3, rowSays(R.string.android_comp_remove_dl_target_cd), "Remove offline copy")
+        says(3, PinDownloadPhase.INCOMPLETE, 2, rowSays(R.string.android_comp_rest_dl_cd), "Download the rest (2 of 3)")
+        says(3, PinDownloadPhase.QUEUED, 2, rowSays(R.string.android_comp_cancel_queued_dl_cd), "Stop download (waiting)")
+        says(0, null, 0, rowSays(R.string.android_comp_cancel_queued_dl_cd), "Stop download (waiting)")
     }
 
     @Test

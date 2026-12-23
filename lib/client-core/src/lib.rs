@@ -141,6 +141,7 @@ impl SoulbeetCore {
         config.soulbeet_base_url = normalize_base_url(config.soulbeet_base_url);
         let runtime = tokio::runtime::Handle::current();
         let pool = db::open_pool(&config.db_path).await?;
+        sync::settle_playlists(&pool).await?;
         let locale = Arc::new(LocaleState::load_from_db(&pool).await?);
         let http = api_http_client_builder().build()?;
         let subsonic_http =
@@ -551,6 +552,11 @@ impl SoulbeetCore {
 
     pub async fn list_tracks_by_playlist(&self, playlist_id: &str) -> CoreResult<Vec<LocalTrack>> {
         db::list_tracks_for_playlist(&self.pool, playlist_id).await
+    }
+
+    /// The Navidrome name of the listener whose playlists are stored, also while offline.
+    pub async fn listener(&self) -> CoreResult<Option<String>> {
+        sync::last_listener(&self.pool).await
     }
 
     pub async fn list_playlists(&self) -> CoreResult<Vec<LocalPlaylist>> {

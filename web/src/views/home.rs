@@ -11,7 +11,7 @@ use shared::transfers::is_active;
 use ui::soulbeet_i18n::{use_locale_signal, RichSegment};
 use ui::resume::{Card, ResumeCard};
 use ui::{
-    normalize_mix_slug, partition_discover_mixes, resolve_playlist_mix_sleeve_slug, use_i18n,
+    normalize_mix_slug, partition_discover_mixes, use_i18n,
     use_player, use_system_health, DiskImportRequest,
     DecisionSong, DismissedOnboardingStrip, EmptyLibraryWorkbench, IconArrowRight, IconCheck, IconDiscover,
     IconLibrary, IconShieldAlert, IconX, LibraryImportModal, Locale,
@@ -1282,19 +1282,12 @@ fn SessionHome(user_id: String) -> Element {
             continue;
         }
         let (title, cover, slug) = if point.playlist {
-            let mix = mixes.iter().find(|m| {
-                m.navidrome_playlist_id.as_ref() == Some(id)
-                    || id.strip_prefix("mix:") == Some(m.slug.as_str())
-            });
+            let mix = shared::playlist_mix::listed_mix(id, &mixes);
             if let Some(pl) = playlists
                 .iter()
                 .find(|pl| &pl.id == id && pl.song_count > 0)
             {
-                let slug = resolve_playlist_mix_sleeve_slug(
-                    mix.map(|m| m.slug.as_str()),
-                    &pl.name,
-                    Some(&pl.comment),
-                );
+                let slug = pl.mix_sleeve(&mixes);
                 (pl.name.clone(), pl.cover_art_url(300), slug)
             } else if let Some(m) = mix.filter(|m| m.track_count > 0 && id.starts_with("mix:")) {
                 (ui::format_mix_title(m), None, Some(m.slug.clone()))

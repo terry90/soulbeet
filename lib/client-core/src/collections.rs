@@ -1,13 +1,20 @@
 //! What the menu of an album or a mix asks the server for.
 
+use std::time::Duration;
+
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::json;
-use shared::client::{AlbumCurationResult, AlbumDeleteGuardPreview, DropAlbumRequest};
+use shared::client::{
+    AlbumCurationResult, AlbumDeleteGuardPreview, DeleteGuardPreview, DropAlbumRequest,
+};
 use shared::metadata::AlbumEdition;
 use uuid::Uuid;
 
 use crate::error::{CoreError, CoreResult};
 use crate::SoulbeetCore;
+
+/// The server checks and removes the songs one after the other before it answers.
+const DROP_ALBUM_READ_TIMEOUT: Duration = Duration::from_secs(120);
 
 impl SoulbeetCore {
     /// The audio editions an album was released in.
@@ -29,6 +36,16 @@ impl SoulbeetCore {
         Ok(preview)
     }
 
+    /// Who else listens to a song, and what deleting it would do. Changes nothing.
+    pub async fn song_delete_preview(&self, song_id: &str) -> CoreResult<DeleteGuardPreview> {
+        let path = ["api", "curation", "guard-preview", song_id];
+        let preview: DeleteGuardPreview = self.ask(&path, |http, url| http.get(url)).await?;
+        if preview.song_id != song_id {
+            return Err(CoreError::InvalidInput("the answer is about another song".into()));
+        }
+        Ok(preview)
+    }
+
     /// Deletes an album the listener confirmed. With `protect_only` no file is touched, the album
     /// is only hidden from this listener's mixes.
     pub async fn drop_album(
@@ -44,28 +61,30 @@ impl SoulbeetCore {
                 reason: None,
             }
         });
+        let patient = crate::api_http_client_builder()
+            .read_timeout(DROP_ALBUM_READ_TIMEOUT)
+            .build()?;
         let done: AlbumCurationResult = self
-            .ask(&["api", "curation", "drop-album"], |http, url| {
-                http.post(url)
+            .ask(&["api", "curation", "drop-album"], |_, url| {
+                patient
+                    .post(url)
                     .header("X-Idempotency-Key", Uuid::new_v4().to_string())
                     .json(&body)
             })
             .await?;
         // The server has already done it: what is left here goes with the next sync.
-        if let Err(err) = self.forget_dropped(album_id, protect_only, &done).await {
+        let all = !protect_only && done.protected_tracks == 0 && done.blocked_tracks == 0;
+        if let Err(err) = self.forget_deleted(album_id, &done.deleted_song_ids, all).await {
             tracing::warn!("A deleted album is still listed on this device: {err}");
         }
         Ok(done)
     }
 
-    async fn forget_dropped(
-        &self,
-        album_id: &str,
-        protect_only: bool,
-        done: &AlbumCurationResult,
-    ) -> CoreResult<()> {
-        self.delete_tracks_local(&done.deleted_song_ids).await?;
-        if !protect_only && done.protected_tracks == 0 && done.blocked_tracks == 0 {
+    /// Takes songs that are gone on the server out of the library here. `all` when nothing is left
+    /// of their album.
+    pub async fn forget_deleted(&self, album_id: &str, song_ids: &[String], all: bool) -> CoreResult<()> {
+        self.delete_tracks_local(song_ids).await?;
+        if all {
             self.delete_album_local(album_id).await?;
         }
         Ok(())
@@ -127,6 +146,7 @@ mod tests {
     use axum::routing::{get, post};
     use axum::{Json, Router};
     use serde_json::Value;
+    use shared::failure::FailureCode;
     use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
 
@@ -226,6 +246,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_box_set_has_two_minutes_to_be_deleted() {
+        let routes = Router::new().route(
+            "/api/curation/drop-album",
+            post(|| async {
+                tokio::time::pause();
+                tokio::time::sleep(Duration::from_secs(100)).await;
+                tokio::time::resume();
+                Json(done(&["t1", "t2"], &[]))
+            }),
+        );
+        let dir = TempDir::new().unwrap();
+        let core = core(&dir, routes, false).await;
+        core.drop_album("n/1", false).await.unwrap();
+        assert_eq!(left(&core).await, (vec![], false));
+    }
+
+    #[tokio::test]
     async fn hiding_an_album_keeps_every_song() {
         let routes = Router::new().route(
             "/api/curation/drop-album",
@@ -264,6 +301,55 @@ mod tests {
         let core = self::core(&dir, routes, true).await;
         assert!(matches!(core.drop_album("n/1", false).await, Err(CoreError::Offline(_))));
         assert!(matches!(core.album_editions("a", "b").await, Err(CoreError::Offline(_))));
+    }
+
+    #[tokio::test]
+    async fn the_check_of_a_song_is_only_about_that_song() {
+        let routes = Router::new().route(
+            "/api/curation/guard-preview/{id}",
+            get(|Path(id): Path<String>| async move {
+                let song = if id == "wrong" { "t1".to_string() } else { id };
+                Json(json!({
+                    "song_id": song, "is_pending_discovery": false, "can_delete": true, "sole_owner": true
+                }))
+            }),
+        );
+        let dir = TempDir::new().unwrap();
+        let core = core(&dir, routes, false).await;
+        assert!(core.song_delete_preview("t/1").await.unwrap().can_delete);
+        assert!(core.song_delete_preview("wrong").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn only_a_refusal_tells_that_nothing_was_deleted() {
+        let routes = Router::new().route(
+            "/api/curation/drop-album",
+            post(|Json(body): Json<Value>| async move {
+                let (status, code) = body["req"]["album_id"].as_str().unwrap().split_once(' ').unwrap();
+                let details = json!({ "code": code });
+                let body = json!({ "data": { "ServerError": { "details": details } } });
+                (StatusCode::from_u16(status.parse().unwrap()).unwrap(), Json(body))
+            }),
+        );
+        let dir = TempDir::new().unwrap();
+        let core = core(&dir, routes, false).await;
+        for (answer, open) in [
+            ("403 ", false),
+            ("409 delete_in_use", false),
+            ("409 unknown_handle", true),
+            ("404 ", true),
+            ("410 ", true),
+            ("500 ", true),
+            ("504 ", true),
+        ] {
+            let failed = core.drop_album(answer, false).await.unwrap_err();
+            assert_eq!(failed.leaves_open_what_happened(), open, "{answer}: {failed}");
+        }
+        let refused = core.drop_album("409 delete_in_use", false).await.unwrap_err();
+        assert_eq!(refused.failure_code(), Some(FailureCode::DeleteInUse));
+        let unanswered = reqwest::get("http://127.0.0.1:1/").await.unwrap_err();
+        assert!(CoreError::from(unanswered).leaves_open_what_happened());
+        assert!(!CoreError::Offline("no server".into()).leaves_open_what_happened());
     }
 
     #[tokio::test]

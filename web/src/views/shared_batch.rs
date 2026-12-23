@@ -13,8 +13,8 @@ use shared::notifications::{ShareBatchDetailDto, ShareBatchTrackDto, ShareBatchT
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     friendly_error, use_player, web_cover_art_url, ArtFallbackKind, CoverImage, IconAlertTriangle,
-    IconDisc3, IconListMusic, IconListPlus, IconLoader, IconMoreHorizontal, IconPlay,
-    IconRefreshCw, Modal, PlayerTrack, TrackIndex,
+    IconDisc3, IconListMusic, IconListPlus, IconLoader, IconPlay,
+    IconRefreshCw, Modal, PlayerContext, PlayerTrack, StudioMenuButton, StudioMenuItem, TrackIndex,
 };
 
 use crate::auth::use_auth;
@@ -265,10 +265,20 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
     let mut refreshing = use_signal(|| false);
     let mut action_busy = use_signal(|| false);
     let hydrated_cache = use_signal(HashMap::<String, PlayerTrack>::new);
+    type Place = fn(&PlayerContext, PlayerTrack);
+    let add_one = use_callback(move |(track, cover, place): (ShareBatchTrackDto, Option<String>, Place)| {
+        action_busy.set(true);
+        spawn(async move {
+            let ready = hydrate_ready_tracks(studio, vec![track], cover, hydrated_cache).await;
+            action_busy.set(false);
+            if let Some(track) = ready.into_iter().next() {
+                place(&player, track);
+            }
+        });
+    });
     let mut marked_read = use_signal(|| false);
     let mut poll_count = use_signal(|| 0u32);
     let mut fetch_tick = use_signal(|| 0u64);
-    let mut open_row_menu = use_signal(|| None::<String>);
 
     let req_batch_id = request.batch_id.clone();
     let req_notif_id = request.notification_id.clone();
@@ -715,21 +725,18 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                         let share_id = track.share_id.clone();
                                         let is_ready = track.status == ShareBatchTrackStatus::Ready
                                             && track.song_id.is_some();
-                                        let menu_is_open =
-                                            open_row_menu().as_deref() == Some(share_id.as_str());
                                         let dur_label = track.duration_s.map(format_duration_s);
 
                                         let t_for_play = track.clone();
                                         let t_for_next = track.clone();
                                         let t_for_queue = track.clone();
-                                        let t_for_next_mob = track.clone();
-                                        let t_for_queue_mob = track.clone();
                                         let cover_row_play = cover_art_id.clone();
                                         let cover_row_next = cover_art_id.clone();
                                         let cover_row_queue = cover_art_id.clone();
-                                        let cover_row_next_mob = cover_art_id.clone();
-                                        let cover_row_queue_mob = cover_art_id.clone();
-                                        let sid_toggle = share_id.clone();
+                                        let t_for_menu_next = track.clone();
+                                        let t_for_menu_queue = track.clone();
+                                        let cover_menu_next = cover_art_id.clone();
+                                        let cover_menu_queue = cover_art_id.clone();
 
                                         rsx! {
                                             div {
@@ -807,24 +814,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                 aria_label: t.share_play_track_next_aria(&track.title),
                                                                 title: t.player_play_next(),
                                                                 class: "hidden sm:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-50",
-                                                                onclick: move |_| {
-                                                                    let t_item = t_for_next.clone();
-                                                                    let cov = cover_row_next.clone();
-                                                                    action_busy.set(true);
-                                                                    spawn(async move {
-                                                                        let hydrated = hydrate_ready_tracks(
-                                                                            studio,
-                                                                            vec![t_item],
-                                                                            cov,
-                                                                            hydrated_cache,
-                                                                        )
-                                                                        .await;
-                                                                        action_busy.set(false);
-                                                                        if let Some(pt) = hydrated.into_iter().next() {
-                                                                            player.enqueue_next(pt);
-                                                                        }
-                                                                    });
-                                                                },
+                                                                onclick: move |_| add_one.call((t_for_next.clone(), cover_row_next.clone(), PlayerContext::enqueue_next)),
                                                                 IconListMusic { size: 15 }
                                                             }
                                                             button {
@@ -833,100 +823,30 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
                                                                 aria_label: t.share_add_track_queue_aria(&track.title),
                                                                 title: t.player_add_to_queue(),
                                                                 class: "hidden sm:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-50",
-                                                                onclick: move |_| {
-                                                                    let t_item = t_for_queue.clone();
-                                                                    let cov = cover_row_queue.clone();
-                                                                    action_busy.set(true);
-                                                                    spawn(async move {
-                                                                        let hydrated = hydrate_ready_tracks(
-                                                                            studio,
-                                                                            vec![t_item],
-                                                                            cov,
-                                                                            hydrated_cache,
-                                                                        )
-                                                                        .await;
-                                                                        action_busy.set(false);
-                                                                        if let Some(pt) = hydrated.into_iter().next() {
-                                                                            player.enqueue_last(pt);
-                                                                        }
-                                                                    });
-                                                                },
+                                                                onclick: move |_| add_one.call((t_for_queue.clone(), cover_row_queue.clone(), PlayerContext::enqueue_last)),
                                                                 IconListPlus { size: 15 }
                                                             }
 
-                                                            // Mobile overflow toggle (< sm)
-                                                            button {
-                                                                r#type: "button",
-                                                                aria_label: t.track_row_more_actions_for(&track.title),
-                                                                aria_expanded: if menu_is_open { "true" } else { "false" },
-                                                                class: "sm:hidden w-11 h-11 rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
-                                                                onclick: move |_| {
-                                                                    if open_row_menu.peek().as_deref() == Some(sid_toggle.as_str()) {
-                                                                        open_row_menu.set(None);
-                                                                    } else {
-                                                                        open_row_menu.set(Some(sid_toggle.clone()));
+                                                            div { class: "sm:hidden",
+                                                                StudioMenuButton {
+                                                                    label: t.track_row_more_actions_for(&track.title),
+                                                                    class: "w-[44px] h-[44px] rounded-[8px] text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high",
+                                                                    title: track.title.clone(),
+                                                                    subtitle: track.artist.clone(),
+                                                                    StudioMenuItem {
+                                                                        icon: rsx! { IconListMusic { size: 16 } },
+                                                                        label: t.player_play_next(),
+                                                                        disabled: action_busy(),
+                                                                        on_pick: move |()| add_one.call((t_for_menu_next.clone(), cover_menu_next.clone(), PlayerContext::enqueue_next)),
                                                                     }
-                                                                },
-                                                                IconMoreHorizontal { size: 16 }
+                                                                    StudioMenuItem {
+                                                                        icon: rsx! { IconListPlus { size: 16 } },
+                                                                        label: t.player_add_to_queue(),
+                                                                        disabled: action_busy(),
+                                                                        on_pick: move |()| add_one.call((t_for_menu_queue.clone(), cover_menu_queue.clone(), PlayerContext::enqueue_last)),
+                                                                    }
+                                                                }
                                                             }
-                                                        }
-                                                    }
-                                                }
-
-                                                // Mobile expandable row actions strip
-                                                if is_ready && menu_is_open {
-                                                    div { class: "sm:hidden grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5",
-                                                        button {
-                                                            r#type: "button",
-                                                            disabled: action_busy(),
-                                                            class: "min-w-0 h-11 sm:h-9 px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50",
-                                                            onclick: move |_| {
-                                                                open_row_menu.set(None);
-                                                                let t_item = t_for_next_mob.clone();
-                                                                let cov = cover_row_next_mob.clone();
-                                                                action_busy.set(true);
-                                                                spawn(async move {
-                                                                    let hydrated = hydrate_ready_tracks(
-                                                                        studio,
-                                                                        vec![t_item],
-                                                                        cov,
-                                                                        hydrated_cache,
-                                                                    )
-                                                                    .await;
-                                                                    action_busy.set(false);
-                                                                    if let Some(pt) = hydrated.into_iter().next() {
-                                                                        player.enqueue_next(pt);
-                                                                    }
-                                                                });
-                                                            },
-                                                            IconListMusic { size: 13 }
-                                                            span { class: "min-w-0 truncate", "{t.player_play_next()}" }
-                                                        }
-                                                        button {
-                                                            r#type: "button",
-                                                            disabled: action_busy(),
-                                                            class: "min-w-0 h-11 sm:h-9 px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50",
-                                                            onclick: move |_| {
-                                                                open_row_menu.set(None);
-                                                                let t_item = t_for_queue_mob.clone();
-                                                                let cov = cover_row_queue_mob.clone();
-                                                                action_busy.set(true);
-                                                                spawn(async move {
-                                                                    let hydrated = hydrate_ready_tracks(
-                                                                        studio,
-                                                                        vec![t_item],
-                                                                        cov,
-                                                                        hydrated_cache,
-                                                                    )
-                                                                    .await;
-                                                                    action_busy.set(false);
-                                                                    if let Some(pt) = hydrated.into_iter().next() {
-                                                                        player.enqueue_last(pt);
-                                                                    }
-                                                                });
-                                                            },
-                                                            IconListPlus { size: 13 }
-                                                            span { class: "min-w-0 truncate", "{t.player_add_to_queue()}" }
                                                         }
                                                     }
                                                 }

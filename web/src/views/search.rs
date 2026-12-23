@@ -3792,21 +3792,10 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                         size: 16,
                         title: track.title.clone(),
                         subtitle: track.artist.clone(),
-                        StudioMenuItem {
-                            icon: rsx! { IconSlidersHorizontal { size: 16 } },
-                            label: t.search_pick_source_manually(),
-                            on_pick: props.on_search_sources,
-                        }
-                        if has_folder {
-                            StudioMenuItem {
-                                icon: rsx! { IconDownload { size: 16 } },
-                                label: t.search_download_to_library(),
-                                on_pick: props.on_download,
-                            }
-                        } else {
-                            p { class: "max-w-[272px] px-[10px] py-[8px] text-[12px] leading-[17px] text-beet-text-tertiary",
-                                "{t.search_configure_folder_direct_dl()}"
-                            }
+                        CatalogEntries {
+                            has_folder,
+                            on_download: props.on_download,
+                            on_pick_source: props.on_search_sources,
                         }
                     }
                 }
@@ -3856,19 +3845,32 @@ fn AlbumTrackOverflowActions(
                 class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high",
                 size: 16,
                 title: track_title.clone(),
-                if has_folder {
-                    StudioMenuItem {
-                        icon: rsx! { IconDownload { size: 16 } },
-                        label: t.search_download_to_library(),
-                        on_pick: on_download,
-                    }
-                }
-                StudioMenuItem {
-                    icon: rsx! { IconSlidersHorizontal { size: 16 } },
-                    label: t.search_pick_source_manually(),
-                    on_pick: on_pick_source,
-                }
+                CatalogEntries { has_folder, on_download, on_pick_source }
             }
+        }
+    }
+}
+
+/// What the menu of a song offers that is not in the library.
+#[component]
+fn CatalogEntries(
+    has_folder: bool,
+    on_download: EventHandler<()>,
+    on_pick_source: EventHandler<()>,
+) -> Element {
+    let t = use_i18n();
+    rsx! {
+        StudioMenuItem {
+            icon: rsx! { IconDownload { size: 16 } },
+            label: t.search_download_to_library(),
+            hint: (!has_folder).then(|| t.search_configure_folder_direct_dl().to_string()),
+            disabled: !has_folder,
+            on_pick: on_download,
+        }
+        StudioMenuItem {
+            icon: rsx! { IconSlidersHorizontal { size: 16 } },
+            label: t.search_pick_source_manually(),
+            on_pick: on_pick_source,
         }
     }
 }
@@ -4645,6 +4647,31 @@ mod tests {
 
         if let Ok(dump_path) = std::env::var("SOULBEET_DUMP_EDITION_PICKER_HTML") {
             std::fs::write(dump_path, &html).expect("write edition picker SSR HTML");
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_song_that_is_not_in_the_library_offers_its_download_first() {
+        for has_folder in [true, false] {
+            let mut dom = VirtualDom::new_with_props(
+                |has_folder: bool| {
+                    rsx! {
+                        ui::StudioMenu {
+                            aria_label: "Song",
+                            title: "Song",
+                            on_close: |_| {},
+                            CatalogEntries { has_folder, on_download: |_| {}, on_pick_source: |_| {} }
+                        }
+                    }
+                },
+                has_folder,
+            );
+            dom.rebuild_in_place();
+            let html = dioxus::ssr::render(&dom);
+            let at = |word: &str| html.find(word).unwrap_or_else(|| panic!("{word}: {html}"));
+            assert!(at("Download to library") < at("Pick source manually"));
+            assert_eq!(html.contains("disabled=true"), !has_folder, "{html}");
         }
     }
 

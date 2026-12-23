@@ -129,8 +129,8 @@ class SheetScrollingTest {
         )
         show {
             AlbumDeleteGuardSheet(
-                deletion = AlbumDeletionUi(album.albumId, album.albumName, album.artist, album),
-                busy = busy.value, onDismiss = { actions += "cancel" },
+                deletion = AlbumDeletionUi(album.albumId, album.albumName, album.artist, album, busy.value),
+                onDismiss = { actions += "cancel" },
                 onConfirm = {
                     actions += "hide"
                     busy.value = true

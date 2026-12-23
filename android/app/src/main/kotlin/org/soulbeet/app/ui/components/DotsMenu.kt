@@ -114,7 +114,9 @@ fun DotsMenu(
     dotsToEnd: Dp = DotsToEnd,
     /** Asked at every press. */
     takesPress: () -> Boolean = { true },
-    open: MutableState<Boolean> = remember { mutableStateOf(false) },
+    // The dots of a row can be out of sight after the turn. Their menu would come up when the list gets there.
+    open: MutableState<Boolean> =
+        if (circle) rememberThroughTurn(title, false) else remember { mutableStateOf(false) },
     dots: Modifier = Modifier,
     entries: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
@@ -317,6 +319,7 @@ fun MenuEntry(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
+    /** Under the label. Why the entry is off, if it is. */
     hint: String? = null,
     tone: MenuTone = MenuTone.PLAIN,
     enabled: Boolean = true,
@@ -329,6 +332,7 @@ fun MenuEntry(
         MenuTone.ACCENT -> colors.accentText
         MenuTone.DANGER -> colors.crimsonText
     }
+    val strength = if (enabled) 1f else 0.5f
     Row(
         modifier = Modifier
             .then(if (hint != null) Modifier.widthIn(min = MenuWidth - MenuPadding * 2) else Modifier)
@@ -338,7 +342,6 @@ fun MenuEntry(
                 close()
                 onClick()
             }
-            .alpha(if (enabled) 1f else 0.5f)
             .heightIn(min = 48.dp)
             .padding(horizontal = 10.dp, vertical = 14.dp),
     ) {
@@ -346,7 +349,7 @@ fun MenuEntry(
             imageVector = icon,
             contentDescription = null,
             tint = if (tone == MenuTone.PLAIN) colors.textSecondary else word,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(20.dp).alpha(strength),
         )
         Spacer(Modifier.width(12.dp))
         Column {
@@ -354,6 +357,7 @@ fun MenuEntry(
                 text = label,
                 style = type.body.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
                 color = word,
+                modifier = Modifier.alpha(strength),
             )
             hint?.let {
                 Text(
