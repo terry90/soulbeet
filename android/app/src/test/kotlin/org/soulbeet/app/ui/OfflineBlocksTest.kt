@@ -1,23 +1,18 @@
 package org.soulbeet.app.ui
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
-import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
@@ -37,7 +32,6 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.DiscoverScreen
 import org.soulbeet.app.ui.screens.TransfersSheet
-import java.io.File
 import java.time.Duration
 
 /** SOULBEET_SCREENSHOT_DIR saves what each of them shows. */
@@ -77,7 +71,7 @@ class OfflineBlocksTest {
             }
         }
         compose.onNodeWithText("Offline only").assertIsDisplayed()
-        save("transfers-offline") { compose.onNode(isDialog()).captureToImage() }
+        compose.saveScreen("transfers-offline")
         goOnline().assertHeightIsAtLeast(48.dp).performClick()
         assertEquals(listOf("go online"), asked)
 
@@ -116,23 +110,15 @@ class OfflineBlocksTest {
         change(offline)
         refresh.assertDoesNotExist()
         assertEquals(before, places.map { it.getUnclippedBoundsInRoot() })
-        save("discover-offline") { compose.onRoot().captureToImage() }
+        compose.saveScreen("discover-offline")
 
         for ((name, mode) in listOf("mixes" to DiscoverStudioMode.LIVING_MIXES, "sound" to DiscoverStudioMode.YOUR_SOUND)) {
             vibe.value = vibe.value.copy(discoverMode = mode)
             change(offline)
             asked.clear()
-            save("discover-$name-offline") { compose.onRoot().captureToImage() }
+            compose.saveScreen("discover-$name-offline")
             goOnline().assertHeightIsAtLeast(48.dp).performClick()
             assertEquals(name, listOf("go online"), asked)
         }
-    }
-
-    private fun save(name: String, picture: () -> ImageBitmap) {
-        val dir = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return
-        val image = picture()
-        val pixels = IntArray(image.width * image.height).also { image.readPixels(it) }
-        val bitmap = Bitmap.createBitmap(pixels, image.width, image.height, Bitmap.Config.ARGB_8888)
-        File(dir, "android-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 }
