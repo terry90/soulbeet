@@ -167,6 +167,8 @@ struct TransfersInner {
     /// Whose downloads these are.
     account: Option<SoulbeetAuth>,
     connected: bool,
+    /// Asked to stay away from the server. Its rows are kept, but nobody sees them.
+    is_offline: bool,
     raw_rows: HashMap<String, DownloadProgress>,
     reported_imported: HashSet<String>,
     looks: LooksSeen,
@@ -174,6 +176,9 @@ struct TransfersInner {
 
 impl TransfersInner {
     fn snapshot(&mut self) -> TransferSnapshot {
+        if self.is_offline {
+            return TransferSnapshot::default();
+        }
         let cards = transfer_cards(self.raw_rows.values());
         let looks = (cards.iter())
             .filter_map(|card| {
@@ -280,6 +285,7 @@ impl TransfersClient {
                 };
             }
             st.connected = false;
+            st.is_offline = false;
             let _ = self.snapshot_tx.send(st.snapshot());
             self.conn_gen.fetch_add(1, Ordering::SeqCst) + 1
         };
@@ -480,9 +486,12 @@ impl TransfersClient {
         if self.conn_gen.load(Ordering::SeqCst) != aborted_gen {
             return;
         }
-        self.inner.write().await.connected = false;
-        // The rows are back with the next connection of their account.
-        let _ = self.snapshot_tx.send(TransferSnapshot::default());
+        let mut st = self.inner.write().await;
+        st.connected = false;
+        // Those that are over are back with the next connection of their account.
+        st.is_offline = true;
+        st.raw_rows.retain(|_, row| !row.in_flight());
+        let _ = self.snapshot_tx.send(st.snapshot());
     }
 
     /// Stops the downloads of `items`, one after the other. Tells why the server refused one, if
@@ -2074,7 +2083,12 @@ mod tests {
         let shown = client.subscribe_snapshot();
         let gen = client.abort_sync();
         client.finish_offline_disconnect(gen).await;
-        assert!(shown.borrow().cards.is_empty());
+        assert_eq!(*shown.borrow(), TransferSnapshot::default());
+        // The list is opened and closed, and a request ends that was sent before.
+        client.forget_looks().await;
+        client.update_rows(|_| ()).await;
+        assert_eq!(*shown.borrow(), TransferSnapshot::default());
+        assert_eq!(client.snapshot().await, TransferSnapshot::default());
         client.connect().await.unwrap();
         comes_to_hold(&client, &["missed.flac"]).await;
 
@@ -2092,9 +2106,10 @@ mod tests {
         let (rows, items) = missed_album();
         let (client, requests) = client_with(rows, StatusCode::BAD_GATEWAY, json!("a page")).await;
         assert!(client.check_library(&items).await.is_err());
+        // The one before it still counts.
         assert_eq!(
             check_and_end(&client).await,
-            (Some(CheckOffer::Ready), None)
+            (Some(CheckOffer::Ready), Some(LookEnd::NotThere))
         );
         assert!(client.check_library(&items).await.is_err());
         assert_eq!(requests.lock().unwrap().len(), 2);
