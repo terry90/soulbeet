@@ -804,7 +804,7 @@
   "settings.desktop.storage_info": "Wenn du das Limit senkst, kann temporäre Musik sofort gelöscht werden. Deine Downloads bleiben auf diesem Gerät.",
   "settings.desktop.limit_too_low": "Deine Downloads brauchen mehr Platz. Entferne einige Downloads oder wähle ein höheres Limit.",
   "settings.desktop.sync_failed": "Einige Änderungen konnten nicht gesendet werden. Mehr dazu unter „Aktivität“.",
-  "settings.endless.offline": "Änderungen an der Warteschlange bleiben auf diesem Gerät, bis du wieder online bist.",
+  "settings.endless.offline": "Änderungen bleiben auf diesem Gerät, bis du wieder online bist.",
   "settings.endless.failed": "Die Einstellungen für die Warteschlange ließen sich nicht synchronisieren. Es gelten die Einstellungen dieses Geräts.",
   "settings.endless.conflict": "Die Einstellungen für die Warteschlange wurden auf einem anderen Gerät geändert. Welche Änderungen möchtest du behalten?",
   "settings.endless.unavailable": "Die Einstellungen für die Warteschlange ließen sich nicht laden.",

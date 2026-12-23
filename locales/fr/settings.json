@@ -804,7 +804,7 @@
   "settings.desktop.storage_info": "Si vous réduisez la limite, des titres temporaires peuvent être supprimés aussitôt. Vos téléchargements restent sur cet appareil.",
   "settings.desktop.limit_too_low": "Espace insuffisant pour vos téléchargements. Supprimez-en quelques-uns ou augmentez la limite.",
   "settings.desktop.sync_failed": "Certaines modifications n'ont pas pu être envoyées. Consultez Activité pour en savoir plus.",
-  "settings.endless.offline": "Les modifications de la file restent sur cet appareil jusqu'à votre reconnexion.",
+  "settings.endless.offline": "Hors ligne, les changements restent sur cet appareil.",
   "settings.endless.failed": "Impossible de synchroniser les réglages de la file. Ceux de cet appareil restent en vigueur.",
   "settings.endless.conflict": "Les réglages de la file ont changé sur un autre appareil. Quelles modifications souhaitez-vous garder ?",
   "settings.endless.unavailable": "Impossible de charger les réglages de votre file d'attente.",

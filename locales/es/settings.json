@@ -804,7 +804,7 @@
   "settings.desktop.storage_info": "Al reducir el límite, se puede borrar música temporal de inmediato. Tus descargas se conservan en este dispositivo.",
   "settings.desktop.limit_too_low": "Tus descargas necesitan más espacio. Elimina algunas o sube el límite.",
   "settings.desktop.sync_failed": "No se pudieron enviar todos los cambios. Abre Actividad para ver los detalles.",
-  "settings.endless.offline": "Los cambios de la cola se quedan en este dispositivo hasta que vuelvas a conectarte.",
+  "settings.endless.offline": "Sin conexión, los cambios se quedan en este dispositivo.",
   "settings.endless.failed": "No se pudieron sincronizar los ajustes de la cola. Se usan los de este dispositivo.",
   "settings.endless.conflict": "Los ajustes de la cola han cambiado en otro dispositivo. ¿Qué cambios quieres conservar?",
   "settings.endless.unavailable": "No se pudieron cargar los ajustes de la cola.",

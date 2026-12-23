@@ -104,7 +104,8 @@ pub fn SettingChoiceRow(
     };
     rsx! {
         div { class: "flex flex-col gap-[8px] @min-[480px]:flex-row @min-[480px]:items-center @min-[480px]:justify-between @min-[480px]:gap-[16px] {inset} py-4",
-            div { class: "relative min-w-0 grid grid-cols-[minmax(0,1fr)]",
+            // A line of the status is a quarter of a pixel higher than the title.
+            div { class: "relative min-w-0 min-h-[20px] grid grid-cols-[minmax(0,1fr)]",
                 p { class: "{TITLE} col-start-1 row-start-1 {half} {below}", "{title}" }
                 if let Some(status) = status {
                     div { class: "col-start-1 row-start-1 min-w-0 @min-[480px]:absolute @min-[480px]:top-full @min-[480px]:left-0 @min-[480px]:w-max {above}",
