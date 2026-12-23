@@ -16,8 +16,9 @@ const batch = (over: Record<string, unknown> = {}): Batch => ({
   needs_decision_units: 1, skipped_units: 0, failed_units: 1, already_indexed_files: 0, origin: 'ui', error: null,
   created_at: '2026-12-22 09:41:00', updated_at: '2026-12-22 09:48:00', finished_at: null, ...over,
 });
+let songsMade = 0;
 const song = (title: string, over: Record<string, unknown> = {}): Song => ({
-  id: title, batch_id: 'b1', seq: 1, source_path: `/music/Incoming/${title}`, display_name: title, is_album_dir: false,
+  id: title, batch_id: 'b1', seq: songsMade += 1, source_path: `/music/Incoming/${title}`, display_name: title, is_album_dir: false,
   file_count: 1, status: 'needs_decision', skip_kind: 'no_match', failure: null, choices: null,
   updated_at: '2026-12-22 09:48:00', ...over,
 });
@@ -199,6 +200,7 @@ test('removing a song from the list asks only for that', async ({ context, page 
   page.on('request', (request) => {
     if (/discard|delete/.test(request.url())) files.push(request.url());
   });
+  await lookAtTheButton(page);
   await row(page).getByRole('button', { name: /Night Garden/ }).last().click();
   await expect(page.getByRole('menuitem', { name: /Discard/ })).toHaveCount(0);
   await page.getByRole('menuitem', { name: /^Remove from list/ }).click();
