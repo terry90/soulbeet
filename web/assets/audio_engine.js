@@ -1404,7 +1404,7 @@
       pendingSeekSecs = null;
       pendingAutoplayGen = null;
       pauseScrobbleClock(0);
-      pushMediaPlaybackState("none", false);
+      pushMediaPlaybackState("paused", false);
       if (failedAttemptSeq === mediaAttemptSeq) return;
       failedAttemptSeq = mediaAttemptSeq;
       emit({
@@ -2436,6 +2436,10 @@
             }
           }
           pushMediaMetadata(spec.track, wasRemote);
+          // A song that waits or failed has nothing loaded, and "none" would hide it.
+          if (!currentTrack || failedAttemptSeq === mediaAttemptSeq) {
+            pushMediaPlaybackState(spec.active ? "playing" : "paused");
+          }
         } else if (!currentTrack) {
           clearMediaSession();
           return;

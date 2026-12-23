@@ -37,5 +37,14 @@ internal class ControlledPlayer(
         fun show(player: ControlledPlayer?) {
             _current.value = player
         }
+
+        private val _notReached = MutableStateFlow(false)
+
+        /** The last press on the widget did not arrive. True until the device is heard or a press works. */
+        val notReached: StateFlow<Boolean> = _notReached.asStateFlow()
+
+        fun showNotReached(value: Boolean) {
+            _notReached.value = value
+        }
     }
 }

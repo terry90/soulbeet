@@ -8,7 +8,7 @@ use client_core::models::ConnectCommandDto;
 use dioxus::prelude::*;
 use shared::client::{ConnectClientMessage, ConnectDevice, DevicePlatform, PlaybackSnapshot};
 use shared::device_move::MoveEnd;
-use ui::{DeviceMoves, MoveHost, PlaybackStatus, PlayerContext, PlayerState};
+use ui::{DeviceMoves, MoveHost, PlaybackStatus, PlayerContext, PlayerState, TakenMusic};
 
 use super::{
     apply_connect_command, core_snapshot_to_shared, resolve_transfer_snapshot,
@@ -146,7 +146,7 @@ impl MoveHost for App {
     fn control(&self, device_id: &str) {
         let mut studio = self.studio;
         self.moves().forget();
-        self.keep_out(None);
+        studio.left_devices.write().clear();
         let devices = self.devices();
         studio.enter_remote_control_mode(self.player, device_id.to_string(), &devices);
     }
@@ -169,22 +169,45 @@ impl MoveHost for App {
         });
     }
 
-    fn keep_out(&self, device_id: Option<String>) {
-        let mut dismissed = self.studio.auto_control_dismissed_for;
-        dismissed.set(device_id);
+    fn keep_out(&self) {
+        let mut left_devices = self.studio.left_devices;
+        left_devices.write().leave(&self.devices(), &self.here(), self.controlled().as_deref());
     }
 
-    fn take_music(&self, from_device_id: String, snapshot: PlaybackSnapshot) {
-        let Some(core) = self.studio.core.peek().clone() else {
+    fn take_music(&self, from_device_id: String, shown: PlaybackSnapshot) {
+        let mut studio = self.studio;
+        let was_away = self.player.state_signal().peek().remote_away;
+        let music = if was_away {
+            let device = studio.last_seen_device.peek().clone();
+            let dropped = studio.saved_local_player.peek().as_ref().map(|saved| saved.dropped.clone());
+            device.filter(|device| device.device_id == from_device_id).and_then(|device| {
+                ui::last_seen_music(
+                    &device,
+                    *self.player.position_signal().peek(),
+                    Utc::now().timestamp_millis(),
+                    &studio.pending_drops.peek(),
+                    &dropped.unwrap_or_default(),
+                )
+            })
+        } else {
+            Some(shown)
+        };
+        studio.leave_control(self.player);
+        let Some((core, music)) = studio.core.peek().clone().zip(music) else {
+            let t = studio.settings_translator();
+            studio.notices.show(t.player_connect_back_here().to_string());
             return;
         };
+        if was_away {
+            studio.taken_music.set(Some(TakenMusic::from_device(&from_device_id, &music)));
+        }
         let command = ConnectCommandDto::TransferPlayback {
             from_device_id,
-            snapshot: shared_snapshot_to_core(&snapshot),
+            snapshot: shared_snapshot_to_core(&music),
             move_id: None,
         };
-        let generation = self.studio.connect_gen.peek().load(Ordering::SeqCst);
-        apply_connect_command(self.studio, self.player, core, generation, command);
+        let generation = studio.connect_gen.peek().load(Ordering::SeqCst);
+        apply_connect_command(studio, self.player, core, generation, command);
     }
 
     fn says_not_reached(&self, device: &str) {

@@ -19,7 +19,7 @@
     <string name="player_failed_missing">Canción eliminada</string>
     <string name="player_failed_missing_detail">Esta canción ya no está en tu biblioteca.</string>
     <string name="player_failed_no_server">Sin servidor</string>
-    <string name="player_failed_no_server_detail">Conecta tu servidor de música en Ajustes para escuchar esta canción.</string>
+    <string name="player_failed_no_server_tv">Conecta tu servidor de música en la web de Soulbeet.</string>
     <string name="player_failed_offline">Sin conexión</string>
     <string name="player_failed_offline_detail">Este dispositivo no tiene conexión.</string>
     <string name="player_failed_offline_only">No guardada aquí</string>
@@ -29,7 +29,7 @@
     <string name="player_go_online">Conectarse</string>
     <string name="player_retry_song">Reintentar %1$s</string>
     <string name="player_retrying">Reintentando…</string>
+    <string name="player_skipped_broken">No se pudo reproducir %1$s. Suena una canción guardada.</string>
     <string name="player_skipped_to_saved">%1$s no está guardada aquí. Suena una canción guardada.</string>
     <string name="player_trying_again">Otro intento…</string>
-    <string name="search_open_settings">Abrir Ajustes</string>
 </resources>

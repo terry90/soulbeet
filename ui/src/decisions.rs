@@ -140,6 +140,8 @@ pub struct Decisions {
     /// The last song a decision was made about, and when.
     last: CopyValue<Option<(Vec<String>, u64)>>,
     locked_until: CopyValue<u64>,
+    /// Holds back the keys too.
+    switched_until: CopyValue<u64>,
     measures: Signal<DecisionMeasures>,
     /// What was decided, for a screen reader. The number makes the same word new again.
     said: Signal<(u32, String)>,
@@ -151,6 +153,7 @@ pub fn use_decisions_provider() -> Decisions {
     let kept = use_signal(Vec::new);
     let last = use_hook(|| CopyValue::new(None));
     let locked_until = use_hook(|| CopyValue::new(0));
+    let switched_until = use_hook(|| CopyValue::new(0));
     let measures = use_signal(DecisionMeasures::default);
     let said = use_signal(|| (0, String::new()));
     use_context_provider(|| Decisions {
@@ -158,6 +161,7 @@ pub fn use_decisions_provider() -> Decisions {
         kept,
         last,
         locked_until,
+        switched_until,
         measures,
         said,
     })
@@ -267,7 +271,8 @@ impl Decisions {
 
     /// A key is no pointer that a new song slides under: the next press counts at once.
     pub fn by_key(mut self) {
-        self.locked_until.set(0);
+        let switched_until = *self.switched_until.peek();
+        self.locked_until.set(switched_until);
     }
 
     /// A list or another device may still say that a song waits which was kept here.
@@ -284,6 +289,13 @@ impl Decisions {
     fn is_kept(self, ids: &[String]) -> bool {
         self.kept.peek().iter().any(|id| ids.contains(id))
             || self.decision_of(ids, &self.running.peek()).is_some_and(keeps)
+    }
+
+    /// Control of another device began or ended: another song stands in every place of the player.
+    pub fn player_changed(mut self) {
+        self.lock();
+        let locked_until = *self.locked_until.peek();
+        self.switched_until.set(locked_until);
     }
 
     fn lock(mut self) {
@@ -450,6 +462,20 @@ mod tests {
             decisions.by_key();
             assert!(decisions.begin(&ids("a"), SongDecision::Drop));
             assert!(decisions.is_locked(), "a click right after the key may miss its song");
+        });
+    }
+
+    #[test]
+    fn when_control_begins_or_ends_no_press_counts_for_a_moment_and_no_key_either() {
+        with_decisions(|decisions| {
+            decisions.player_changed();
+            assert!(!decisions.begin(&ids("a"), SongDecision::Drop));
+            decisions.by_key();
+            assert!(!decisions.begin(&ids("a"), SongDecision::Drop), "the key was meant for the other song");
+
+            decisions.locked_until.clone().set(0);
+            decisions.switched_until.clone().set(0);
+            assert!(decisions.begin(&ids("a"), SongDecision::Drop));
         });
     }
 

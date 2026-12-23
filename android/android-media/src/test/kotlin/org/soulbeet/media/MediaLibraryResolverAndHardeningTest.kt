@@ -143,6 +143,25 @@ class MediaLibraryResolverAndHardeningTest {
         assertEquals(0, fallback.startIndex)
     }
 
+    /** A queue can come from another device. Only a song with a row here can show a heart or a rating. */
+    @Test
+    fun aMovedSongWithoutARowHereNeverStandsInThePlayer() = runTest {
+        val core = FakeCoreClient()
+        core.tracksById["own"] = FakeCoreClient.sampleTrack("own", starred = true, userRating = 4L)
+        val moved = listOf("unknown", "own").map { FakeCoreClient.sampleTrack(it) }
+            .map { AutoBrowseTree.mapTrack(it, authority) }
+        suspend fun play(startIndex: Int) =
+            MediaLibraryResolver.resolveSetMediaItems(core, moved, startIndex, startPositionMs = 5_000, authority)
+
+        val own = play(1)
+        assertEquals(listOf("own") to 0, own.items.map { it.mediaId } to own.startIndex)
+        val extras = checkNotNull(own.items.single().mediaMetadata.extras)
+        assertTrue(extras.getBoolean(AutoBrowseTree.EXTRA_IS_STARRED))
+        assertEquals(4, extras.getInt(AutoBrowseTree.EXTRA_RATING))
+
+        assertEquals(emptyList<MediaItem>(), play(0).items)
+    }
+
     @Test
     fun tappingContextualTrackExpandsSiblingQueueAtTappedIndexAndResolvesSourceLabel() = runTest {
         val core = FakeCoreClient()

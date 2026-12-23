@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.widget.openPlayerIntent
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectState
@@ -45,6 +46,7 @@ internal class ControlledDevice(
     private val saved = context?.getSharedPreferences("controlled_device", Context.MODE_PRIVATE)
     private val presses = Mutex()
     private var kept = emptySet<String>()
+    private var written: Map<String, Any?>? = null
 
     @Volatile
     private var hasScreen = false
@@ -61,6 +63,7 @@ internal class ControlledDevice(
     /** The screen says what it controls. Null when this phone plays for itself again. */
     fun showOnScreen(player: ControlledPlayer?) {
         if (!hasScreen && player == null) repository.setRemoteControlling(false)
+        if (player == null) ControlledPlayer.showNotReached(false)
         hasScreen = true
         save(player)
         ControlledPlayer.show(player)
@@ -71,6 +74,7 @@ internal class ControlledDevice(
         hasScreen = false
         val (deviceId, playback) = read() ?: return end()
         val platform = FfiDevicePlatform.entries.firstOrNull { it.name == saved?.getString("platform", null) }
+        ControlledPlayer.showNotReached(saved?.getBoolean("not_reached", false) == true)
         repository.setRemoteControlling(true)
         // The app was just closed: the notification goes on with what the screen knew.
         val known = ControlledPlayer.current.value?.takeIf { it.deviceId == deviceId }?.live
@@ -87,13 +91,22 @@ internal class ControlledDevice(
 
     private fun end() {
         repository.setRemoteControlling(false)
+        ControlledPlayer.showNotReached(false)
         save(null)
         ControlledPlayer.show(null)
     }
 
+    private fun setNotReached(value: Boolean) {
+        ControlledPlayer.showNotReached(value)
+        if (!value) _words.value = null
+        save(ControlledPlayer.current.value)
+    }
+
     fun heard(state: FfiConnectState?) {
-        val there = ControlledPlayer.current.value?.takeUnless { hasScreen } ?: return
+        val there = ControlledPlayer.current.value ?: return
         val told = state?.takeIf { it.connected }?.snapshotOf(there.deviceId) ?: return
+        setNotReached(false)
+        if (hasScreen) return
         val before = there.playback
         show(
             there.deviceId,
@@ -117,10 +130,7 @@ internal class ControlledDevice(
         val songId = patch.songId.trim()
         if (patch.kept == true || patch.starred == true) kept = kept + songId
         if (there.playback.currentTrackId != songId) return
-        show(
-            there.deviceId,
-            there.playback.copy(isStarred = patch.starred ?: there.playback.isStarred).withKept(kept),
-        )
+        show(there.deviceId, there.playback.copy(isStarred = patch.starred ?: there.playback.isStarred).withKept(kept))
     }
 
     private fun live(deviceId: String, volume: Float, positionMs: Long, playing: Boolean): ControlledPlayer.Live {
@@ -154,11 +164,14 @@ internal class ControlledDevice(
     /** One after the other. What cannot be done changes nothing, and the app opens and says so. */
     private suspend fun press(act: suspend () -> Boolean) = presses.withLock {
         val name = ControlledPlayer.current.value?.playback?.sourceLabel.orEmpty()
-        if (withTimeoutOrNull(PRESS_MS) { act() } != true) openNotReached(name)
+        if (withTimeoutOrNull(PRESS_MS) { act() } == true) setNotReached(false) else openNotReached(name)
     }
 
-    fun openNotReached(deviceName: String) {
+    /** Android may refuse to open the app a few seconds after the press, so the widget says it as well. */
+    suspend fun openNotReached(deviceName: String) {
+        setNotReached(true)
         val context = context ?: return
+        SoulbeetWidgetUpdater.pushCurrentStateOnce(context)
         _words.value = LocalizedContext.wrapSaved(context).getString(R.string.player_connect_not_reached, deviceName)
         context.startActivity(openPlayerIntent(context, hasSong = true))
     }
@@ -244,20 +257,29 @@ internal class ControlledDevice(
         return after != null || !mayBeBroken
     }
 
+    @Synchronized
     private fun save(player: ControlledPlayer?) {
+        val entry = player?.playback?.let { shown ->
+            mapOf(
+                "id" to player.deviceId,
+                "name" to shown.sourceLabel,
+                "platform" to player.platform.name,
+                "song" to shown.currentTrackId,
+                "title" to shown.title,
+                "artist" to shown.artist,
+                "cover" to shown.coverArtId,
+                "playing" to shown.isPlaying,
+                "pending" to shown.isPendingDiscovery,
+                "starred" to shown.isStarred,
+                "drop" to (shown.librarySecondaryAction == LibrarySecondaryAction.DISLIKE_SKIP),
+                "not_reached" to ControlledPlayer.notReached.value,
+            )
+        }.orEmpty()
+        if (entry == written) return
+        written = entry
         val edit = saved?.edit()?.clear() ?: return
-        player?.playback?.let { shown ->
-            edit.putString("id", player.deviceId)
-                .putString("name", shown.sourceLabel)
-                .putString("platform", player.platform.name)
-                .putString("song", shown.currentTrackId)
-                .putString("title", shown.title)
-                .putString("artist", shown.artist)
-                .putString("cover", shown.coverArtId)
-                .putBoolean("playing", shown.isPlaying)
-                .putBoolean("pending", shown.isPendingDiscovery)
-                .putBoolean("starred", shown.isStarred)
-                .putBoolean("drop", shown.librarySecondaryAction == LibrarySecondaryAction.DISLIKE_SKIP)
+        for ((key, value) in entry) {
+            if (value is Boolean) edit.putBoolean(key, value) else edit.putString(key, value as String?)
         }
         edit.apply()
     }

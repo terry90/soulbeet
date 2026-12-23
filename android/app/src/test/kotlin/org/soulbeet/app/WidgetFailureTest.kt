@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.glance.appwidget.ExperimentalGlanceRemoteViewsApi
 import androidx.glance.appwidget.GlanceRemoteViews
+import androidx.glance.appwidget.SizeMode
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -22,6 +23,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.soulbeet.app.widget.SoulbeetGlanceWidget
 import org.soulbeet.app.widget.SoulbeetWidgetContent
 import org.soulbeet.app.widget.SoulbeetWidgetPrefs
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
@@ -113,11 +115,13 @@ class WidgetFailureTest {
     @Test
     fun everyCauseOffersWhatHelps() {
         assertNotNull(draw("trying", PlaybackNotice.Trying, 250).named("Pause"))
-        assertNotNull(draw("retrying", PlaybackNotice.Retrying, 250).text("Retry"))
+        val retrying = draw("retrying", PlaybackNotice.Retrying, 250)
+        assertNotNull("the pill keeps its size", retrying.text("Retry"))
+        assertNotNull("a press pauses", retrying.named("Pause"))
         val offlineOnly = draw("offline-only", PlaybackNotice.Failed(PlaybackFailure.OFFLINE_ONLY), 250)
         assertNotNull(offlineOnly.named("Go online"))
         assertNull(offlineOnly.text("Retry"))
-        assertNotNull(draw("no-server", PlaybackNotice.Failed(PlaybackFailure.NO_SERVER), 250).named("Open Settings"))
+        assertNotNull(draw("no-server", PlaybackNotice.Failed(PlaybackFailure.NO_SERVER), 250).named("Retry Night Drive"))
         assertNotNull(draw("missing", PlaybackNotice.Failed(PlaybackFailure.MISSING), 250).named("Play"))
     }
 
@@ -126,6 +130,45 @@ class WidgetFailureTest {
     fun aNarrowMiddleKeepsTheCircle() {
         assertNull(draw("ru-failed", load, 250).text("Повторить"))
         assertNotNull(draw("ru-failed", load, 360).text("Повторить"))
+    }
+
+    /** The line in place of the artist, whole in the narrowest widget. */
+    private fun saysNotReached(line: String, spoken: String) {
+        val shown = drawWidget("not-reached-${spoken.hashCode()}", song.copy(deviceName = "Living room", notReached = true), 250)
+        val words = checkNotNull(shown.text(line))
+        assertEquals(0, words.layout.getEllipsisCount(0))
+        assertEquals(spoken, words.contentDescription.toString())
+        assertNull(shown.text("Avery Lane"))
+        assertNotNull(shown.text("Night Drive"))
+    }
+
+    @Test
+    fun aPressThatDidNotArriveIsSaidInPlaceOfTheArtist() =
+        saysNotReached("Couldn’t reach the device", "Couldn’t reach Living room. Nothing was changed.")
+
+    @Test
+    @Config(qualifiers = "de-w390dp-h844dp-xhdpi")
+    fun theSameInGerman() =
+        saysNotReached("Gerät nicht erreichbar", "Living room ist nicht erreichbar. Nichts geändert.")
+
+    @Test
+    @Config(qualifiers = "es-w390dp-h844dp-xhdpi")
+    fun theSameInSpanish() =
+        saysNotReached("El dispositivo no responde", "Living room no responde. No se cambió nada.")
+
+    @Test
+    @Config(qualifiers = "fr-w390dp-h844dp-xhdpi")
+    fun theSameInFrench() =
+        saysNotReached("Appareil injoignable", "Impossible de joindre Living room. Rien n’a changé.")
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-xhdpi")
+    fun theSameInRussian() =
+        saysNotReached("Устройство недоступно", "Living room не отвечает. Ничего не изменено.")
+
+    @Test
+    fun theWidgetIsDrawnAgainForItsNewSize() {
+        assertEquals(SizeMode.Exact, SoulbeetGlanceWidget().sizeMode)
     }
 
     @Test

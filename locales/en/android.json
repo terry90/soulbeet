@@ -217,6 +217,7 @@
   "android_widget_tap_play_resume": "Tap Play to resume listening",
   "android_widget_star": "Favorite",
   "android_widget_starred": "Favorited",
+  "android_widget_not_reached": "Couldn’t reach the device",
   "android_notif_channel_shared_music": "Shared Music",
   "android_notif_channel_shared_music_desc": "Alerts when household members share music with you",
   "android_notif_tap_view_shared": "Tap to view shared music",

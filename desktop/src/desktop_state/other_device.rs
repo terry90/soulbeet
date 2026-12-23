@@ -1,14 +1,18 @@
 //! Songs that play on another device while this app controls it.
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use client_core::models::ConnectCommandDto;
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use shared::client::PlaybackSnapshot;
-use ui::{DeviceBreak, OtherDevice, PlayerCommand, PlayerContext, PlayerState, PlayerTrack, Removal};
+use ui::{
+    AfterReturn, DeviceBreak, OtherDevice, PlayerCommand, PlayerContext, PlayerState, PlayerTrack, Reach,
+    RemotePress, Removal, TakenMusic, Untold,
+};
 
-use super::DesktopStudio;
+use super::{apply_connect_command, DesktopStudio};
 
 /// What the controlled device last said about the favorite and the rating of its current song.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -42,18 +46,17 @@ impl ToldCuration {
         for track in tracks {
             let seen = known.queue.iter().chain(&known.current_track).find(|t| t.id == track.id);
             if let Some(seen) = seen {
-                track.starred = seen.starred;
-                track.rating = seen.rating;
+                (track.starred, track.rating, track.untold) = (seen.starred, seen.rating, seen.untold);
             }
             let told = track.id == self.song_id;
             if let Some(starred) = self.starred.filter(|_| told) {
                 if seen.is_none() || !same_song || before.starred != self.starred {
-                    track.starred = starred;
+                    track.set_marks(Some(starred), None);
                 }
             }
             if let Some(rating) = self.rating.filter(|_| told) {
                 if seen.is_none() || !same_song || before.rating != self.rating {
-                    track.rating = rating;
+                    track.set_marks(None, Some(rating));
                 }
             }
             if seen.is_none() && !(told && self.starred.is_some()) && !unknown.contains(&track.id) {
@@ -80,21 +83,96 @@ impl DesktopStudio {
         true
     }
 
+    /// The listener is back in this app, or the device did not return. It is remembered, so that
+    /// it does not take this app back by itself.
+    pub(super) fn leave_control(&mut self, player: PlayerContext) {
+        self.left_devices.write().leave(
+            &self.connect_devices.peek(),
+            &self.config.peek().device_id,
+            self.controlled_device_id.peek().as_deref(),
+        );
+        if self.controlled_device_id.peek().is_some() {
+            self.exit_remote_control_mode(player, true);
+        }
+    }
+
+    pub(super) fn press_while_controlling(
+        &mut self,
+        player: PlayerContext,
+        device_id: String,
+        command: PlayerCommand,
+    ) {
+        let pressed = {
+            let state = player.state_signal();
+            let shown = state.peek();
+            let reach = Reach::of(&self.connect_devices.peek(), &device_id, shown.remote_away);
+            command.pressed(reach, &shown)
+        };
+        match pressed {
+            RemotePress::Send(command) => self.handle_remote_player_command(player, device_id, command),
+            RemotePress::PlayHere(command) => {
+                self.leave_control(player);
+                self.apply_local_player_command(player, command);
+            }
+            RemotePress::NotReached => {
+                let device = player.state_signal().peek().remote_device_name.clone();
+                let t = self.settings_translator();
+                self.notices.show(t.player_connect_not_reached(device.unwrap_or_default()));
+            }
+        }
+    }
+
+    /// What the controlled device said last, before it leaves the list.
+    pub(super) fn keep_last_seen(&mut self) {
+        let device = self.controlled_device_id.peek().as_ref().and_then(|id| {
+            let devices = self.connect_devices.peek();
+            devices.iter().find(|d| d.device_id == *id && d.snapshot.is_some()).cloned()
+        });
+        if device.is_some() {
+            self.last_seen_device.set(device);
+        }
+    }
+
+    /// The device whose music was brought here is back: only one of the two goes on.
+    pub(super) fn stop_taken_music(&mut self, player: PlayerContext, core: &Arc<SoulbeetCore>, connection: u64) {
+        if self.taken_music.peek().is_none() {
+            return;
+        }
+        let after = TakenMusic::hear(
+            &mut self.taken_music.write(),
+            &self.connect_devices.peek(),
+            &player.state_signal().peek(),
+            ui::monotonic_ms(),
+        );
+        match after {
+            Some(AfterReturn::PauseThere(device_id)) => {
+                self.send_remote_connect_command(device_id, ConnectCommandDto::Pause);
+            }
+            Some(AfterReturn::PauseHere) => {
+                apply_connect_command(*self, player, core.clone(), connection, ConnectCommandDto::Pause);
+            }
+            None => {}
+        }
+    }
+
     /// Control stays with the chosen device while it is away, and ends if it does not come back.
     pub(super) fn wait_for_controlled_device(
         &mut self,
         player: PlayerContext,
-        connected: bool,
+        device_id: &str,
         device_break: &mut DeviceBreak,
     ) {
         let mut state = player.state_signal();
-        if !connected {
-            device_break.reset();
-        } else if device_break.missing(ui::monotonic_ms()) {
+        let (away, now_ms) = (state.peek().remote_away, ui::monotonic_ms());
+        let back = device_break.heard(&self.connect_devices.peek(), device_id, away, now_ms).cloned();
+        if let Some(device) = back {
+            self.mirror_remote_device_into_player(player, &device);
+            return;
+        }
+        if device_break.is_over(&self.connect_devices.peek(), device_id, now_ms) {
             let device = state.peek().remote_device_name.clone().unwrap_or_default();
             device_break.reset();
-            // Another device is the active one by now. Play has to start here all the same.
-            self.set_controlled_device(player, None);
+            self.leave_control(player);
             let t = self.settings_translator();
             self.notices.show(t.player_connect_lost(&device));
             return;
@@ -149,51 +227,61 @@ impl DesktopStudio {
         self.push_mini_snapshot(player);
     }
 
-    /// Favorites and ratings of songs the device does not tell about, from the library here.
+    /// Favorites and ratings of songs another device does not tell about, from the library here.
     pub(super) fn look_up_curation(self, player: PlayerContext, song_ids: Vec<String>) {
         let Some(core) = self.core.peek().clone().filter(|_| !song_ids.is_empty()) else {
             return;
         };
         spawn(async move {
             let songs = core.get_tracks_by_ids(&song_ids).await.unwrap_or_default();
-            if self.is_current_core(&core) && player.state_signal().peek().remote_device_id.is_some() {
-                let mut state = player.state_signal();
-                let mut state = state.write();
-                for song in songs {
-                    state.apply_curation_update(
-                        &song.id,
-                        Some(song.starred),
-                        Some(song.user_rating.clamp(0, 5) as u8),
-                        false,
-                    );
-                }
+            if songs.is_empty() || !self.is_current_core(&core) {
+                return;
+            }
+            let (cached, picks) = Default::default();
+            for song in songs {
+                let known = super::local_track_to_player_track(&song, &cached, &picks);
+                player.state_signal().write().tell_untold(&known);
+            }
+            if self.controlled_device_id.peek().is_none() {
+                self.publish_local_connect_snapshot(player);
             }
         });
     }
 
-    /// Another device takes a row out of the queue here and may ask for it back.
-    pub(super) fn remove_here(&mut self, player: PlayerContext, row: usize) {
-        if self.controlled_device_id.peek().is_none() {
-            player.remove_for_other(self.connect_queue_edits, row);
-        } else {
-            self.apply_local_player_command(player, PlayerCommand::RemoveFromQueue(row));
-        }
+    /// The library is newer, and may know songs now that came from another device.
+    pub(super) fn look_up_untold(self, player: PlayerContext) {
+        let state = player.state_signal();
+        let untold = state.peek().queue.iter()
+            .filter(|track| track.untold != Untold::default())
+            .map(|track| track.id.clone())
+            .collect();
+        self.look_up_curation(player, untold);
     }
 
-    /// The Undo of another device: its song returns to its place. What is left to do is returned.
-    pub(super) fn bring_back_here(
+    /// Another device takes a song out of the queue here or brings it back. What is left to do is
+    /// returned.
+    pub(super) fn change_for_other(
         &self,
         player: PlayerContext,
         cmd: ConnectCommandDto,
-    ) -> ConnectCommandDto {
+    ) -> Option<ConnectCommandDto> {
+        let generation = self.connect_cmd_gen.peek().load(Ordering::SeqCst);
+        let mut edits = self.connect_queue_edits;
         match cmd {
-            ConnectCommandDto::EnqueueNext { song_ids, taken_out: Some(copies) }
-                if self.controlled_device_id.peek().is_none() =>
-            {
-                let song_ids = player.bring_back(self.connect_queue_edits, song_ids, copies);
-                ConnectCommandDto::EnqueueNext { song_ids, taken_out: None }
+            ConnectCommandDto::RemoveFromQueue { index, song_id } => {
+                let waits = edits.write().take_out_later(generation, index, song_id.as_deref());
+                (!waits).then_some(ConnectCommandDto::RemoveFromQueue { index, song_id })
             }
-            cmd => cmd,
+            ConnectCommandDto::EnqueueNext { mut song_ids, taken_out: Some(copies) } => {
+                let others = edits.write().stay(generation, &song_ids, copies);
+                if let Some(others) = others {
+                    song_ids = others;
+                } else if self.controlled_device_id.peek().is_none() {
+                    song_ids = player.bring_back(edits, song_ids, copies);
+                }
+                Some(ConnectCommandDto::EnqueueNext { song_ids, taken_out: None })
+            }
+            cmd => Some(cmd),
         }
     }
 

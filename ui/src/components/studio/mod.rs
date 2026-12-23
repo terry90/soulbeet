@@ -68,7 +68,6 @@ pub use shell::{
 };
 pub use shortcuts_modal::ShortcutsModal;
 pub use undo_queue::{
-    use_pending_drops, withdraw_removals, OtherDevice, PendingDropItem, PendingDropQueue, Removal,
-    SongRemovals,
+    use_decision_off, use_pending_drops, withdraw_removals, DecisionOff, OtherDevice, PendingDropItem,
+    PendingDropQueue, Removal, SongRemovals,
 };
-use undo_queue::is_off;

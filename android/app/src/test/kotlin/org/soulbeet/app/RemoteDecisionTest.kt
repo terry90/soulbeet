@@ -30,6 +30,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.widget.WidgetContextAction
 import org.soulbeet.app.widget.WidgetNextAction
@@ -99,6 +100,7 @@ class RemoteDecisionTest {
     private fun controlTv(shown: FfiPlaybackSnapshot) {
         tvShows(shown)
         vm.selectRemoteDeviceToControl("tv")
+        ShadowSystemClock.advanceBy(Duration.ofMillis(NEXT_SONG_LOCK_MS))
         assertTrue(vm.uiState.value.isRemoteControlling)
     }
 
@@ -236,7 +238,7 @@ class RemoteDecisionTest {
         )
 
         vm.switchToLocalControl()
-        runCurrent()
+        passes(NEXT_SONG_LOCK_MS)
         vm.updateUiStateForTest { it.copy(playback = MediaPlaybackUiState(currentTrackId = "a")) }
         press(SongDecision.FAVORITE)
         runCurrent()
@@ -435,6 +437,64 @@ class RemoteDecisionTest {
         press(SongDecision.DROP)
         runCurrent()
         assertEquals(listOf("tv" to FfiConnectCommand.RemoveFromQueue(0u, "a")), sent)
+    }
+
+    @Test
+    fun theTvStaysOnTheScreenWhenTheBreakIsSeenBeforeItIsHeard() = controlling {
+        controlTv(snapshot(listOf("a")))
+        vm.updateUiStateForTest { it.copy(connectState = offline) }
+        vm.onConnectStateUpdated(offline)
+        assertEquals("Living room", vm.uiState.value.awayDevice?.name)
+        assertEquals("a", song.trackId)
+    }
+
+    @Test
+    fun aTvThatIsBackIsStillAwayUntilItSaysWhatItPlays() = controlling {
+        controlTv(snapshot(listOf("a", "b")))
+        val pc = device("pc", "Studio", null)
+        vm.onConnectStateUpdated(online(pc))
+        val before = vm.uiState.value
+        passes(DEVICE_RETURNS_WITHIN_MS - 1)
+
+        val silent = online(device("tv", "Living room", null), pc)
+        vm.onConnectStateUpdated(silent)
+        passes(SILENT_DEVICE_COUNTS_AFTER_MS - 1)
+        val meanwhile = vm.uiState.value
+        assertEquals("the same song stays", before.effectivePlayback, meanwhile.effectivePlayback)
+        assertEquals("Living room", meanwhile.awayDevice?.name)
+        assertTrue(meanwhile.isDecisionOff(song))
+        assertTrue("it is in the list, so control does not end", meanwhile.isRemoteControlling)
+
+        tvShows(snapshot(listOf("a", "b")))
+        assertEquals(null, vm.uiState.value.awayDevice)
+        assertFalse(vm.uiState.value.isDecisionOff(song))
+
+        // One that never played has nothing to say, and is no device that is away.
+        vm.selectRemoteDeviceToControl("pc")
+        vm.onConnectStateUpdated(silent)
+        assertEquals(null, vm.uiState.value.awayDevice)
+        assertEquals("pc", vm.uiState.value.controlledDevice?.deviceId)
+    }
+
+    @Test
+    fun aDeletionAskedAboutBeforeTheBreakIsNotConfirmedDuringIt() = controlling {
+        val asked = DeleteGuardPreviewUi(
+            songId = "a", trackTitle = "a", trackArtist = "Artist", isPendingDiscovery = false,
+            discoveryTrackId = null, canDelete = true, soleOwner = true, otherListeners = emptyList(),
+            ownPlaylists = emptyList(), blockReason = null,
+        )
+        val shown = snapshot(listOf("a", "b"), pending = false)
+        controlTv(shown)
+        vm.onConnectStateUpdated(offline)
+        vm.confirmGuardedRemoval(asked)
+        runCurrent()
+        assertEquals("Couldn’t reach Living room. Nothing was changed.", notice?.message)
+        assertEquals(emptyList<Any>(), vm.uiState.value.removals)
+
+        tvShows(shown)
+        vm.confirmGuardedRemoval(asked)
+        assertEquals(listOf("a"), vm.uiState.value.removals.map { it.trackId })
+        assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
     }
 
     @Test
@@ -701,7 +761,7 @@ class RemoteDecisionTest {
         assertEquals("a", ControlledPlayer.current.value?.playback?.currentTrackId)
         assertTrue(SoulbeetMediaRepository.shared.playbackState.value.isRemoteControlling)
 
-        vm = MainViewModel(app)
+        vm = models.own(MainViewModel(app))
         runCurrent()
         assertNull("the new screen says what it controls", ControlledPlayer.current.value)
         assertFalse(SoulbeetMediaRepository.shared.playbackState.value.isRemoteControlling)

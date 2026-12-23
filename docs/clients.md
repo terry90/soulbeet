@@ -30,22 +30,22 @@ Desktop Home shows the ten latest stars. Choose a song or a playback action ther
 
 ## When a song does not play
 
-The message takes the place of the artist name, and one button takes the place of Play or the song tools. Each cause has its own way out. Hover the message, or open the Track Inspector on web and desktop, for the whole sentence.
+The message takes the place of the artist name, and one button takes the place of Play or, in a wide window, of the song tools. Each cause has its own way out. Hover the message, or open the Track Inspector on web and desktop, for the whole sentence.
 
 | Message | What it means | Button |
 |---|---|---|
-| **Trying again…** | The player asks for the song again by itself. The browser asks for an MP3 version once. Desktop and Android try twice, after one and two seconds, when the connection or the music server failed. | Pause |
+| **Trying again…** | The player asks for the song again by itself. The browser asks for an MP3 version once. Desktop and Android try twice, after one and two seconds, when the connection or the music server failed. If the connection comes back sooner, Android tries at once. Where the words have no room, the artist stays and the line at the edge of the player moves. | Pause |
 | **Couldn't load this song** | The server answered, but the song did not arrive or cannot be played. | **Retry** |
 | **You're offline** | This device has no connection. | **Retry** |
 | **Server not answering** | Navidrome, or the proxy in front of it, does not answer. | **Retry** |
 | **Not saved here** | **Offline only** is on and the song has no saved copy. | **Go online** turns **Offline only** off and plays the song. |
-| **No server connected** | No account is linked, or its sign-in ran out. | **Open Settings** |
+| **No server connected** | No account is linked, or its sign-in ran out. Android and Android TV cannot connect one. Do it on the Soulbeet website, then try again. | **Open Settings**, on Android **Retry** |
 | **Removed from library** | Navidrome no longer has the song. | None |
 | **Not in your library yet** | The song is still on its way. | None |
 
-**Retry** starts the same song once, at the position where it stopped. Another song, a pause, signing out or a switch to another player ends an attempt that is waiting. The queue does not move on by itself, except on Android: when a song cannot be reached, the app continues with the next saved song and names the one it left out. While you control another player, this device keeps its own failures to itself.
+**Retry** starts the same song once, at the position where it stopped. Pause works while the song is on its way. Another song, a pause, signing out or a switch to another player ends an attempt that is waiting. Once a music server is connected, Soulbeet is back after a restart or **Offline Only** is off, the song waits for Play again. A song that was paused stays paused, whatever fails. The queue does not move on by itself, except on Android: when a song cannot be reached, the app continues with the next saved song and names the one it left out. While you control another player, this device keeps its own failures to itself.
 
-On Android the notification, the lock screen and Android Auto show the message in the artist line, and their Play button tries again. The Home Screen widget shows **Retry** beside Next.
+The lock screen, the media keys panel and, on Android, the notification and Android Auto show the message in the artist line, and their Play button tries again. The Android Home Screen widget shows **Retry** beside Next.
 
 ## Jump Back In
 
@@ -189,7 +189,9 @@ While you control another device, on every client:
 
 - **Drop**, **Favorite & keep**, **Keep**, the favorite and the stars are about the song that plays there. Undo brings a dropped song back to its place in the queue of that device, also after you switched to another one. If its queue was replaced meanwhile, the song plays next. If the device cannot be reached, the song is only back in Discover, and the message says so.
 - If the connection breaks, the player shows **Reconnecting to** with the name of the device, and the buttons for that song wait. Control ends when the device stays away for a minute, and a message says so. From then on **Play** starts the music on the device you are using, even if another one is active.
+- You do not have to wait. **Stop controlling**, in the menu of this device in **Devices**, returns to your own queue at once, and this device does not go back by itself. A tap on this device goes on here with the music the other device played last. If that device returns and still plays the same music, it is paused once. While the device you are using has no connection of its own, a song you choose plays here at once.
 - If a **Drop** cannot reach the device, nothing is dropped and a message says so.
+- What you decided there counts for the queue that waits here too: a dropped song has left it, and a kept one takes no second decision.
 
 ### 1-Tap Acquire & Play and quality upgrades
 
@@ -355,7 +357,7 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 - **Album-grouped Artist Detail & Shuffle:** Artist views group releases into clickable albums alongside top tracks and one-tap **Shuffle**.
 - **Service-hosted Sleep Timer:** Set a countdown or **End of Track** from Now Playing; `SleepTimerController` runs inside the media service with a gentle volume fade-out before pausing so it stays accurate even when the screen is off.
 - **Lockscreen & Quick Settings media controls:** Context-aware 2-slot notification actions adapt automatically: the first button is **Keep** for a pending Discovery track and the heart for a library track. The second follows **Android Auto shortcut** in Settings, also in the car. With **1★ & Skip** it is **Drop** for a Discovery track and **1★ & Skip** for a library track. With **Track Radio** it is **Skip** for a Discovery track and **Track Radio** for a library track. A Drop from there has no Undo.
-- **4x2 Glance Home Screen Widget:** Control playback, view current track artwork and metadata, and jump straight into Now Playing from your launcher. While the phone controls another device, the widget, the notification and the lock screen show and control the song that plays there, and name the device. The volume keys change the volume of that device.
+- **4x2 Glance Home Screen Widget:** Control playback, view current track artwork and metadata, and jump straight into Now Playing from your launcher. While the phone controls another device, the widget, the notification and the lock screen show and control the song that plays there, and name the device, also after Android has closed the app. If that device cannot be reached, nothing is changed and the widget says so. The volume keys change the volume of that device.
 
 ### Playback quality, offline sync and credential storage
 

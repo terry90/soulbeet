@@ -19,6 +19,7 @@ use crate::models::{
 };
 use crate::subsonic::SubsonicClient;
 use crate::sync::{SyncEngine, CURSOR_LAST_FULL_SYNC};
+use crate::transfers::error_details;
 
 const MAX_OUTBOX_ATTEMPTS: i64 = 20;
 const MAX_RETRY_AFTER_SECS: i64 = 3600;
@@ -31,6 +32,8 @@ enum DispatchError {
         retry_after_secs: Option<i64>,
     },
     Permanent(CoreError),
+    /// A Drop came too late: the song was kept meanwhile.
+    SongStays,
 }
 
 #[derive(Clone)]
@@ -721,7 +724,6 @@ impl MutationOutbox {
                         kind = %row.kind,
                         "dead-lettering permanent outbox mutation failure: {err}"
                     );
-                    let mut tx = self.pool.begin().await?;
                     sqlx::query(
                         r#"
                         UPDATE mutation_outbox
@@ -732,13 +734,19 @@ impl MutationOutbox {
                     .bind(row.attempts.saturating_add(1).max(1))
                     .bind(err.to_string())
                     .bind(row.seq)
-                    .execute(&mut *tx)
+                    .execute(&self.pool)
                     .await?;
-                    if matches!(&err, CoreError::ServerHttp { body, .. } if asks_first(body)) {
-                        readmit_songs_tx(&mut tx, std::slice::from_ref(&row.song_id)).await?;
-                    }
-                    tx.commit().await?;
                     report.failed += 1;
+                }
+                Err(DispatchError::SongStays) => {
+                    let mut tx = self.pool.begin().await?;
+                    sqlx::query("DELETE FROM mutation_outbox WHERE seq = ?")
+                        .bind(row.seq)
+                        .execute(&mut *tx)
+                        .await?;
+                    readmit_songs_tx(&mut tx, std::slice::from_ref(&row.song_id)).await?;
+                    tx.commit().await?;
+                    report.replayed += 1;
                 }
             }
         }
@@ -901,14 +909,16 @@ impl MutationOutbox {
                         }
                     }),
                 )
-                .await?;
-                if asks_first(&answer) {
-                    return Err(DispatchError::Permanent(CoreError::ServerHttp {
-                        status: 200,
-                        body: answer,
-                    }));
+                .await;
+                match answer {
+                    Ok(answer) if asks_first(&answer) => Err(DispatchError::SongStays),
+                    Err(DispatchError::Permanent(CoreError::ServerHttp { body, .. }))
+                        if is_not_pending(&body) =>
+                    {
+                        Err(DispatchError::SongStays)
+                    }
+                    answer => answer.map(drop),
                 }
-                Ok(())
             }
         }
     }
@@ -956,6 +966,11 @@ impl MutationOutbox {
 fn asks_first(answer: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(answer)
         .is_ok_and(|answer| answer["action"] == "confirmation_required")
+}
+
+/// The pick was kept, or another client decides about it at this moment.
+fn is_not_pending(refusal: &str) -> bool {
+    error_details(refusal).is_some_and(|details| details["code"] == "expired_handle")
 }
 
 pub(crate) fn parse_retry_after_header(headers: &HeaderMap) -> Option<i64> {

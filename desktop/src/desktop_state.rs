@@ -52,7 +52,7 @@ use ui::{
     percent_encode_param, withdraw_removals, AcquireStageBadge, Decisions, DrawerTab, GuardModalMode,
     MoveMusic, PendingDropItem, PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand,
     PlayerContext, PlayerState, PlayerTrack, Removal, RepeatMode, ShareModalTarget,
-    SidebarPlaylistItem, SignInFailure, SongDecision, SongRemovals, StudioNavSection,
+    SidebarPlaylistItem, SignInFailure, SongDecision, SongRemovals, StudioNavSection, Untold,
 };
 use uuid::Uuid;
 
@@ -687,14 +687,13 @@ fn picks_can_play(picks: &[PlayerTrack], pressed: Option<usize>) -> bool {
 pub struct MiniPlayerSnapshot {
     pub preview_can_count: Option<bool>,
     pub current_track: Option<PlayerTrack>,
-    /// Nothing can be decided: the song is leaving, or its device cannot be reached.
-    pub off: bool,
-    /// The controlled device cannot be reached.
-    pub away: bool,
+    pub off: Option<ui::DecisionOff>,
     pub status: PlaybackStatus,
     pub notice: Option<ui::PlaybackNotice>,
     /// Where the music is, when it is not simply on this computer.
     pub place: Option<ui::MusicPlace>,
+    /// The controlled device cannot be reached.
+    pub away: bool,
     pub undo: Option<MiniUndo>,
     pub position_secs: f64,
     pub duration_secs: f64,
@@ -915,6 +914,7 @@ pub fn local_track_to_player_track(
         }
         .sanitized(),
         origin: QueueItemOrigin::Manual,
+        untold: Default::default(),
     }
 }
 
@@ -967,6 +967,7 @@ pub fn discovery_to_player_track(
             .sanitized()
         }),
         origin: QueueItemOrigin::Manual,
+        untold: Default::default(),
     }
 }
 
@@ -1022,6 +1023,7 @@ pub fn endless_track_to_player_track(
             .replay_gain
             .and_then(shared::replaygain::ReplayGainInfo::sanitized),
         origin,
+        untold: Default::default(),
     }
 }
 
@@ -1929,7 +1931,7 @@ pub fn build_connect_snapshot_from_state(
             .current_track
             .as_ref()
             .and_then(|t| t.cover_art_id.clone()),
-        is_playing: st.status.is_playing(),
+        is_playing: st.status.is_under_way(),
         position_ms,
         duration_ms,
         queue_song_ids,
@@ -1943,8 +1945,8 @@ pub fn build_connect_snapshot_from_state(
         },
         active_play: None,
         is_pending_discovery: st.current_track.as_ref().is_some_and(|t| t.is_discovery),
-        starred: st.current_track.as_ref().map(|t| t.starred),
-        rating: st.current_track.as_ref().map(|t| t.rating),
+        starred: st.current_track.as_ref().and_then(PlayerTrack::told_heart),
+        rating: st.current_track.as_ref().and_then(PlayerTrack::told_stars),
         updated_at_unix: now_ms / 1000,
         updated_at_ms: now_ms,
         receipt: None,
@@ -1993,13 +1995,13 @@ pub fn should_auto_enter_remote_control(
     active_device_id: Option<&str>,
     local_device_id: &str,
     local_is_active: bool,
-    dismissed_for: Option<&str>,
+    left: &ui::LeftDevices,
 ) -> Option<String> {
     if local_is_active {
         return None;
     }
     let remote_id = active_device_id?;
-    if remote_id == local_device_id || dismissed_for == Some(remote_id) {
+    if remote_id == local_device_id || left.has(remote_id) {
         return None;
     }
     let remote_has_session = devices.iter().any(|dev| {
@@ -2083,6 +2085,7 @@ fn connect_queue_item_to_player_track(
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned),
         origin: QueueItemOrigin::Manual,
+        untold: Untold { heart: true, stars: true },
         ..Default::default()
     }
 }
@@ -2214,6 +2217,29 @@ pub struct SavedLocalPlayerState {
     pub state: PlayerState,
     pub position_secs: f64,
     pub duration_secs: f64,
+    /// The song that mpv may still hold.
+    loaded_song: Option<String>,
+    /// Songs dropped since control began. The controlled device may not have heard of it.
+    dropped: Vec<String>,
+}
+
+impl SavedLocalPlayerState {
+    fn new(state: PlayerState, position_secs: f64, duration_secs: f64) -> Self {
+        let loaded_song = state.current_track.as_ref().map(|track| track.id.clone());
+        Self { state, position_secs, duration_secs, loaded_song, dropped: Vec::new() }
+    }
+
+    fn take_out(&mut self, song_id: &str) {
+        self.dropped.push(song_id.to_string());
+        if let Some(command) = self.state.without_dropped(song_id) {
+            self.state.apply_local_command(&command, &mut self.position_secs, &mut self.duration_secs);
+        }
+    }
+
+    /// Another song stands here now than the one mpv holds.
+    fn needs_another_song(&self) -> bool {
+        self.state.current_track.as_ref().map(|track| &track.id) != self.loaded_song.as_ref()
+    }
 }
 
 pub fn convert_connect_devices(devices: &[ConnectDeviceDto]) -> Vec<ConnectDevice> {
@@ -2728,8 +2754,10 @@ pub struct DesktopStudio {
     pub saved_local_player: Signal<Option<SavedLocalPlayerState>>,
     pub remote_queue_offset: Signal<usize>,
     told_curation: Signal<ToldCuration>,
-    pub auto_control_dismissed_for: Signal<Option<String>>,
-    pub last_seen_active_device_id: Signal<Option<String>>,
+    left_devices: Signal<ui::LeftDevices>,
+    /// The controlled device as it was before it left the list.
+    last_seen_device: Signal<Option<ConnectDevice>>,
+    taken_music: Signal<Option<ui::TakenMusic>>,
     pub guard_modal_track: Signal<Option<PlayerTrack>>,
     pub guard_preview: Signal<Option<DeleteGuardPreview>>,
     pub guard_loading: Signal<bool>,
@@ -3610,16 +3638,17 @@ impl DesktopStudio {
             } else {
                 None
             },
-            off: st.remote_away
-                || st
-                    .current_track
-                    .as_ref()
-                    .is_some_and(|track| self.pending_drops.peek().waits(&track.into())),
-            away: st.remote_away,
+            off: match &st.current_track {
+                Some(track) if self.pending_drops.peek().waits(&track.into()) => {
+                    Some(ui::DecisionOff::Leaving)
+                }
+                _ => st.remote_away.then_some(ui::DecisionOff::Away),
+            },
             current_track: st.current_track.clone(),
             status: st.status.clone(),
             notice: st.playback_notice(),
             place: Some(self.music_place(&st, locale)).filter(|place| place.alone.is_some()),
+            away: st.remote_away,
             undo: self.pending_drops.peek().open_drop(self.undo).map(|(notice, title)| MiniUndo {
                 notice,
                 title: title.to_string(),
@@ -3728,9 +3757,13 @@ impl DesktopStudio {
         restored: bool,
         active_play: Option<client_core::ActiveDiscoveryPlay>,
     ) {
+        let mut state = player.state_signal();
+        if start_paused && state.peek().status != PlaybackStatus::Paused {
+            state.write().status = PlaybackStatus::Paused;
+        }
         let Some(core) = self.core.peek().clone() else {
-            let mut st = player.state_signal();
-            st.write().status = PlaybackStatus::Error(PlaybackFailure::NoServer);
+            let load_gen = self.load_gen.peek().load(Ordering::SeqCst);
+            self.playback_failed(player, load_gen, PlaybackFailure::NoServer);
             return;
         };
         self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
@@ -3753,12 +3786,14 @@ impl DesktopStudio {
                     if load_gen_arc.load(Ordering::SeqCst) != my_gen {
                         return;
                     }
-                    // A pause or resume can land after the queue is installed but before
-                    // the source resolves. Loading with the original flag would undo it.
-                    let start_paused = match player.state_signal().peek().status {
-                        PlaybackStatus::Paused => true,
-                        PlaybackStatus::Playing => false,
-                        _ => start_paused,
+                    // A pause or resume can land before the source resolves. While another device
+                    // is controlled the bar shows that one, and the song here waits.
+                    let controlled = studio.controlled_device_id.peek().is_some();
+                    let start_paused =
+                        controlled || state.peek().status == PlaybackStatus::Paused;
+                    let position_secs = match studio.saved_local_player.peek().as_ref() {
+                        Some(here) if controlled => here.position_secs,
+                        _ => *player.position_signal().peek(),
                     };
                     // Refresh start position if the user sought while the playback source
                     // was resolving, while ignoring stale TimePos updates from a prior track.
@@ -3766,7 +3801,7 @@ impl DesktopStudio {
                         start_position_secs,
                         initial_seek_gen,
                         seek_gen_arc.load(Ordering::SeqCst),
-                        *player.position_signal().peek(),
+                        position_secs,
                     );
                     let mpv_src = playback_source_to_mpv(&core, source);
                     if let Some(tx) = mpv_tx {
@@ -3790,23 +3825,9 @@ impl DesktopStudio {
                     if load_gen_arc.load(Ordering::SeqCst) != my_gen {
                         return;
                     }
-                    if let Ok(mut mc) = studio.media_controls.peek().lock() {
-                        mc.update_metadata(&MediaTrackMeta {
-                            title: track.title.clone(),
-                            artist: track.artist.clone(),
-                            album: track.album.clone(),
-                            duration_secs: track.duration_secs,
-                            local_cover_art_path: local_art,
-                            fallback_cover_url: None,
-                        });
-                        mc.update_playback(
-                            if start_paused {
-                                &PlaybackStatus::Paused
-                            } else {
-                                &PlaybackStatus::Playing
-                            },
-                            start_position_secs.unwrap_or(0.0),
-                        );
+                    studio.cover_is_ready(player, track.clone(), my_gen, local_art);
+                    if matches!(player.state_signal().peek().status, PlaybackStatus::Error(_)) {
+                        return;
                     }
                     studio.schedule_gapless_prefetch(player);
                     if start_paused
@@ -3845,7 +3866,7 @@ impl DesktopStudio {
         }
         let controlled_target = self.controlled_device_id.peek().clone();
         if let Some(target_id) = controlled_target {
-            self.handle_remote_player_command(player, target_id, cmd);
+            self.press_while_controlling(player, target_id, cmd);
             return;
         }
         self.apply_local_player_command(player, cmd);
@@ -3886,17 +3907,6 @@ impl DesktopStudio {
             .or_else(|| player.state_signal().peek().remote_device_name.clone())
             .unwrap_or_else(|| "remote device".to_string());
         let now_ms = Utc::now().timestamp_millis();
-
-        if let PlayerCommand::RemoveTrackFromQueue(ref id) = cmd {
-            if player.state_signal().peek().copies_of(id).is_empty() {
-                return;
-            }
-        }
-        if cmd.goes_to_device() && !self.reaches_device(&target_id) {
-            let t = self.settings_translator();
-            self.notices.show(t.player_connect_not_reached(&remote_name));
-            return;
-        }
 
         match cmd {
             PlayerCommand::PlayTrack(track) => {
@@ -4232,14 +4242,10 @@ impl DesktopStudio {
             | PlayerCommand::SetEndlessLoading(_) => {}
             // It left the queue of this computer before another device was controlled.
             cmd @ PlayerCommand::RestoreToQueue(_) => {
-                if let Some(SavedLocalPlayerState {
-                    state,
-                    position_secs,
-                    duration_secs,
-                }) = self.saved_local_player.write().as_mut()
-                {
+                self.change_saved_player(|saved| {
+                    let SavedLocalPlayerState { state, position_secs, duration_secs, .. } = saved;
                     state.apply_local_command(&cmd, position_secs, duration_secs);
-                }
+                });
             }
         }
     }
@@ -4411,6 +4417,7 @@ impl DesktopStudio {
                         self.maybe_trigger_endless_refill(player);
                     }
                     PlaybackStatus::Recovering(_) => {
+                        self.show_in_system_panel(player);
                         self.automatic_attempts.set(Default::default());
                         self.reload_current_track(player);
                         self.maybe_trigger_endless_refill(player);
@@ -4431,16 +4438,22 @@ impl DesktopStudio {
                 if is_previous {
                     self.resume_on_endless_append.set(false);
                 }
+                // A paused song can be moved to its end.
+                let ended_while_paused = matches!(cmd, PlayerCommand::TrackEnded)
+                    && prev_status == PlaybackStatus::Paused;
+                if matches!(cmd, PlayerCommand::TrackEnded) {
+                    self.live_source_gen.set(None);
+                }
                 let track_changed = next_track_id != prev_track_id;
                 let restarted_same = next_state.status == PlaybackStatus::Loading
                     && !track_changed
                     && next_track.is_some();
                 if track_changed || restarted_same {
                     if let Some(track) = next_track {
-                        self.load_current_track_in_mpv(player, track, false, None);
+                        self.load_current_track_in_mpv(player, track, ended_while_paused, None);
                     }
                 } else if matches!(next_state.status, PlaybackStatus::Paused)
-                    && matches!(prev_status, PlaybackStatus::Playing)
+                    && prev_status.is_active()
                 {
                     self.send_mpv(MpvCommand::Pause);
                 } else if pos == 0.0 {
@@ -4452,6 +4465,7 @@ impl DesktopStudio {
                 // the tail of the queue with Endless on and Repeat off, arm one-shot resume so
                 // newly appended Endless tracks start playing cleanly.
                 if is_forward_advance
+                    && !ended_while_paused
                     && !prev_had_next
                     && next_state.endless
                     && next_state.repeat == RepeatMode::Off
@@ -4529,7 +4543,7 @@ impl DesktopStudio {
                         self.scrobbler.set(ScrobbleTracker::default());
                         self.preview_can_count.set(None);
                         if let Ok(mut mc) = self.media_controls.peek().lock() {
-                            mc.update_playback(&PlaybackStatus::Idle, 0.0);
+                            mc.clear();
                         }
                     }
                 } else {
@@ -4554,7 +4568,7 @@ impl DesktopStudio {
                         self.scrobbler.set(ScrobbleTracker::default());
                         self.preview_can_count.set(None);
                         if let Ok(mut mc) = self.media_controls.peek().lock() {
-                            mc.update_playback(&PlaybackStatus::Idle, 0.0);
+                            mc.clear();
                         }
                     }
                 } else {
@@ -4574,11 +4588,15 @@ impl DesktopStudio {
                 self.scrobbler.set(ScrobbleTracker::default());
                 self.preview_can_count.set(None);
                 if let Ok(mut mc) = self.media_controls.peek().lock() {
-                    mc.update_playback(&PlaybackStatus::Idle, 0.0);
+                    mc.clear();
                 }
             }
             PlayerCommand::SetOfflineOnly(enabled) => {
                 self.apply_offline_only(enabled, player);
+                if !enabled {
+                    self.reason_is_gone(player, PlaybackFailure::OfflineOnly);
+                    self.show_in_system_panel(player);
+                }
             }
             PlayerCommand::SetReplayGainMode(_) | PlayerCommand::SetReplayGainPreampDb(_) => {}
             PlayerCommand::SetEndless(enabled) => {
@@ -5019,9 +5037,44 @@ impl DesktopStudio {
         current
     }
 
+    /// Puts the cover of `track` into the system panel, unless another song has come meanwhile.
+    fn cover_is_ready(
+        &self,
+        player: PlayerContext,
+        track: PlayerTrack,
+        load_gen: u64,
+        cover: Option<PathBuf>,
+    ) {
+        let shown = player
+            .state_signal()
+            .peek()
+            .current_track
+            .as_ref()
+            .is_some_and(|current| current.id == track.id);
+        if !shown
+            || self.controlled_device_id.peek().is_some()
+            || self.load_gen.peek().load(Ordering::SeqCst) != load_gen
+        {
+            return;
+        }
+        if let Ok(mut mc) = self.media_controls.peek().lock() {
+            mc.update_metadata(&MediaTrackMeta {
+                title: track.title,
+                artist: track.artist,
+                album: track.album,
+                duration_secs: track.duration_secs,
+                local_cover_art_path: cover,
+                fallback_cover_url: None,
+            });
+        }
+        self.show_in_system_panel(player);
+    }
+
     /// Handles a seamless gapless transition emitted by `libmpv` without re-issuing `LoadTrack`.
     fn handle_gapless_advance(&mut self, player: PlayerContext, state: MpvPlaybackState) {
-        let status = desktop_playback_status(state);
+        let before = player.state_signal().peek().status.clone();
+        let mapped = desktop_playback_status(state);
+        let status = recovery::merge_mpv_status(&before, &mapped, true).unwrap_or(before);
         let current = Self::advance_gapless_track(player, status.clone());
         self.automatic_attempts.set(Default::default());
         if let Some(track) = current {
@@ -5034,10 +5087,9 @@ impl DesktopStudio {
                 self.preview_can_count.set(None);
                 self.checkpoint_session(player, false);
             }
-            let core_opt = self.core.peek().clone();
-            let mc_arc = self.media_controls.peek().clone();
-            spawn(async move {
-                if let Some(core) = core_opt {
+            if let Some(core) = self.core.peek().clone() {
+                let studio = *self;
+                spawn(async move {
                     let local_art = match track.cover_art_id.as_deref() {
                         Some(cid) => core
                             .cache()
@@ -5046,19 +5098,9 @@ impl DesktopStudio {
                             .ok(),
                         None => None,
                     };
-                    if let Ok(mut mc) = mc_arc.lock() {
-                        mc.update_metadata(&MediaTrackMeta {
-                            title: track.title,
-                            artist: track.artist,
-                            album: track.album,
-                            duration_secs: track.duration_secs,
-                            local_cover_art_path: local_art,
-                            fallback_cover_url: None,
-                        });
-                        mc.update_playback(&status, 0.0);
-                    }
-                }
-            });
+                    studio.cover_is_ready(player, track, load_gen, local_art);
+                });
+            }
             self.schedule_gapless_prefetch(player);
             self.maybe_trigger_endless_refill(player);
         }
@@ -5087,8 +5129,8 @@ impl DesktopStudio {
             self.transfers_supervisor_running
                 .peek()
                 .store(false, Ordering::SeqCst);
-            self.auto_control_dismissed_for.set(None);
-            self.last_seen_active_device_id.set(None);
+            self.left_devices.write().clear();
+            self.taken_music.set(None);
             if self.controlled_device_id.peek().is_some() {
                 self.exit_remote_control_mode(player, true);
             }
@@ -5205,46 +5247,36 @@ impl DesktopStudio {
                 if player.state_signal().peek().active_device_name != active_name {
                     player.state_signal().write().active_device_name = active_name;
                 }
+                studio.keep_last_seen();
                 if !connect_devices_visibly_equal(&studio.connect_devices.peek(), &next_devices) {
                     studio.connect_devices.set(next_devices.clone());
                 }
 
-                // Clear manual dismissal if active_device_id changed to another device, cleared,
-                // or confirmed this desktop device as active.
+                let moving = studio.moving(player).listed(&next_devices);
+                studio.left_devices.write().hear(&next_devices);
+                studio.stop_taken_music(player, &core, my_gen);
                 let local_device_id = studio.config.peek().device_id.clone();
-                let prev_active_id = studio.last_seen_active_device_id.peek().clone();
-                if active_id != prev_active_id {
-                    if studio.auto_control_dismissed_for.peek().as_deref() != active_id.as_deref() {
-                        studio.auto_control_dismissed_for.set(None);
-                    }
-                    studio.last_seen_active_device_id.set(active_id.clone());
-                }
-                if active_id.as_deref() == Some(local_device_id.as_str())
-                    && studio.auto_control_dismissed_for.peek().is_some()
-                {
-                    studio.auto_control_dismissed_for.set(None);
-                }
 
                 // Reconcile Remote Control Mode with the live Connect device list.
-                let moving = studio.moving(player).listed(&next_devices);
                 let current_controlled = studio.controlled_device_id.peek().clone();
                 if let Some(ctrl_id) = current_controlled {
-                    if let Some(ctrl_dev) = next_devices.iter().find(|d| d.device_id == ctrl_id) {
-                        device_break.reset();
-                        studio.mirror_remote_device_into_player(player, ctrl_dev);
+                    let away = player.state_signal().peek().remote_away;
+                    let now_ms = ui::monotonic_ms();
+                    if let Some(device) = device_break.heard(&next_devices, &ctrl_id, away, now_ms) {
+                        studio.mirror_remote_device_into_player(player, device);
                     } else {
-                        studio.wait_for_controlled_device(player, snap.connected, device_break);
+                        studio.wait_for_controlled_device(player, &ctrl_id, device_break);
                     }
                 } else if !moving {
                     let local_is_active = player.state_signal().peek().status.is_active();
-                    let dismissed = studio.auto_control_dismissed_for.peek().clone();
-                    if let Some(remote_active_id) = should_auto_enter_remote_control(
+                    let entered = should_auto_enter_remote_control(
                         &next_devices,
                         active_id.as_deref(),
                         &local_device_id,
                         local_is_active,
-                        dismissed.as_deref(),
-                    ) {
+                        &studio.left_devices.peek(),
+                    );
+                    if let Some(remote_active_id) = entered {
                         studio.enter_remote_control_mode(
                             player,
                             remote_active_id,
@@ -5302,7 +5334,16 @@ impl DesktopStudio {
                     }
                     ev_res = event_rx.recv() => {
                         match ev_res {
-                            Ok(ConnectServerEventDto::Command { command, .. }) => {
+                            Ok(ConnectServerEventDto::Command { from_device_id, command }) => {
+                                if matches!(command, ConnectCommandDto::Pause)
+                                    && ui::TakenMusic::holds_pause_of(
+                                        &mut studio.taken_music.write(),
+                                        &from_device_id,
+                                        ui::monotonic_ms(),
+                                    )
+                                {
+                                    continue;
+                                }
                                 apply_connect_command(
                                     studio,
                                     player,
@@ -5330,8 +5371,9 @@ impl DesktopStudio {
                         {
                             studio.connect_status.set(ui::ConnectHubStatus::Unavailable);
                         }
-                        if player.state_signal().peek().remote_away {
-                            studio.wait_for_controlled_device(player, was_connected, &mut device_break);
+                        let waits_for = studio.controlled_device_id.peek().clone();
+                        if let Some(id) = waits_for.filter(|_| player.state_signal().peek().remote_away) {
+                            studio.wait_for_controlled_device(player, &id, &mut device_break);
                         }
                     }
                 }
@@ -6034,12 +6076,9 @@ impl DesktopStudio {
         let disc_id = track.discovery_track_id.clone();
 
         // Pure 1-5 rating everywhere (never promotes or drops discovery tracks!)
-        player.state_signal().write().apply_curation_update(
-            &song_id,
-            None,
-            Some(clamped),
-            false,
-        );
+        self.change_players(player, |state| {
+            state.apply_curation_update(&song_id, None, Some(clamped), false);
+        });
         {
             let mut inspected = self.inspected_track.write();
             if let Some(t) = inspected.as_mut() {
@@ -6053,12 +6092,9 @@ impl DesktopStudio {
         self.push_mini_snapshot(player);
 
         let Some(core) = self.core.peek().clone() else {
-            player.state_signal().write().apply_curation_update(
-                &song_id,
-                None,
-                Some(prev_rating),
-                false,
-            );
+            self.change_players(player, |state| {
+                state.apply_curation_update(&song_id, None, Some(prev_rating), false);
+            });
             {
                 let mut inspected = self.inspected_track.write();
                 if let Some(t) = inspected.as_mut() {
@@ -6088,12 +6124,9 @@ impl DesktopStudio {
                 return;
             }
             if let Err(err) = res {
-                player.state_signal().write().apply_curation_update(
-                    &song_id,
-                    None,
-                    Some(prev_rating),
-                    false,
-                );
+                studio.change_players(player, |state| {
+                    state.apply_curation_update(&song_id, None, Some(prev_rating), false);
+                });
                 {
                     let mut inspected = studio.inspected_track.write();
                     if let Some(t) = inspected.as_mut() {
@@ -6185,11 +6218,13 @@ impl DesktopStudio {
         match sent {
             Ok(()) => {
                 if removal == Removal::Hide {
-                    player
-                        .state_signal()
-                        .write()
-                        .apply_curation_update(&item.song_id, Some(false), Some(1), false);
+                    self.change_players(player, |state| {
+                        state.apply_curation_update(&item.song_id, Some(false), Some(1), false);
+                    });
                     self.push_mini_snapshot(player);
+                } else {
+                    // Without a connection the server cannot tell this app that the song is gone.
+                    self.take_out_of_saved_player(&item.song_id);
                 }
                 self.finish_curation(&core).await;
                 // The lists have read the library again by now, so no row comes back for a moment.
@@ -6217,6 +6252,10 @@ impl DesktopStudio {
     ) {
         // A second press finds the question answered.
         if self.guard_modal_track.write().take().is_none() {
+            return;
+        }
+        // The device can have gone since the question was asked.
+        if self.says_device_is_away(player, &track) {
             return;
         }
         let removal = match classify_guard_mode(&preview) {
@@ -7706,6 +7745,7 @@ impl DesktopStudio {
         let Some(target_dev) = devices.iter().find(|d| d.device_id == target_device_id) else {
             return;
         };
+        self.decisions.player_changed();
         // Cancel any in-flight incoming Connect command hydration so it cannot clobber
         // Remote Control Mode once the user enters or switches controlled devices.
         self.connect_cmd_gen.peek().fetch_add(1, Ordering::SeqCst);
@@ -7732,23 +7772,32 @@ impl DesktopStudio {
             local_st.remote_device_name = None;
             local_st.remote_device_platform = None;
             self.checkpoint_session(player, false);
-            self.saved_local_player.set(Some(SavedLocalPlayerState {
-                state: local_st,
-                position_secs: pos,
-                duration_secs: dur,
-            }));
+            self.saved_local_player.set(Some(SavedLocalPlayerState::new(local_st, pos, dur)));
         }
         self.controlled_device_id.set(Some(target_device_id));
         self.mirror_remote_device_into_player(player, target_dev);
     }
 
     pub fn exit_remote_control_mode(&mut self, mut player: PlayerContext, restore_local: bool) {
+        self.decisions.player_changed();
         self.controlled_device_id.set(None);
         self.remote_queue_offset.set(0);
         let saved = self.saved_local_player.write().take();
 
         if restore_local {
             if let Some(mut saved) = saved {
+                let decisions = self.decisions;
+                saved.state.catch_up(
+                    &mut saved.position_secs,
+                    &mut saved.duration_secs,
+                    &mut self.pending_drops.write(),
+                    |track| decisions.settle(track),
+                    |_| false,
+                );
+                if saved.needs_another_song() {
+                    self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
+                    self.send_mpv(MpvCommand::Stop);
+                }
                 let (cur_offline, cur_active_name) = {
                     let st_sig = player.state_signal();
                     let st = st_sig.peek();
@@ -7783,33 +7832,10 @@ impl DesktopStudio {
     pub fn set_controlled_device(&mut self, player: PlayerContext, target: Option<String>) {
         let local_id = self.config.peek().device_id.clone();
         self.device_moves.forget();
-        match target {
-            None => {
-                let active_remote = self
-                    .connect_devices
-                    .peek()
-                    .iter()
-                    .find(|d| d.is_active && d.device_id != local_id)
-                    .map(|d| d.device_id.clone());
-                self.auto_control_dismissed_for.set(active_remote);
-                if self.controlled_device_id.peek().is_some() {
-                    self.exit_remote_control_mode(player, true);
-                }
-            }
-            Some(target_id) if target_id == local_id => {
-                let active_remote = self
-                    .connect_devices
-                    .peek()
-                    .iter()
-                    .find(|d| d.is_active && d.device_id != local_id)
-                    .map(|d| d.device_id.clone());
-                self.auto_control_dismissed_for.set(active_remote);
-                if self.controlled_device_id.peek().is_some() {
-                    self.exit_remote_control_mode(player, true);
-                }
-            }
+        match target.filter(|id| *id != local_id) {
+            None => self.leave_control(player),
             Some(target_id) => {
-                self.auto_control_dismissed_for.set(None);
+                self.left_devices.write().clear();
                 let devices = self.connect_devices.peek().clone();
                 if devices.iter().any(|d| d.device_id == target_id) {
                     self.enter_remote_control_mode(player, target_id, &devices);
@@ -8186,8 +8212,9 @@ impl DesktopStudio {
         self.controlled_device_id.set(None);
         self.saved_local_player.set(None);
         self.remote_queue_offset.set(0);
-        self.auto_control_dismissed_for.set(None);
-        self.last_seen_active_device_id.set(None);
+        self.left_devices.write().clear();
+        self.last_seen_device.set(None);
+        self.taken_music.set(None);
         {
             let mut st_sig = player.state_signal();
             let mut w = st_sig.write();
@@ -8650,51 +8677,20 @@ fn apply_desktop_remote_curation_patch(
     let rating = patch.rating.map(|r| r.min(5));
 
     if patch.starred.is_some() || rating.is_some() || cleared_discovery {
-        player.state_signal().write().apply_curation_update(
-            song_id,
-            patch.starred,
-            rating,
-            cleared_discovery,
-        );
-        if let Some(ref mut saved) = *studio.saved_local_player.write() {
-            saved.state.apply_curation_update(
-                song_id,
-                patch.starred,
-                rating,
-                cleared_discovery,
-            );
-        }
+        studio.change_players(player, |state| {
+            state.apply_curation_update(song_id, patch.starred, rating, cleared_discovery);
+        });
     }
 
     if patch.dropped == Some(true) {
-        let matches_id = |t: &PlayerTrack| {
-            (!t.id.is_empty() && t.id == song_id)
-                || t.discovery_track_id
-                    .as_deref()
-                    .is_some_and(|did| !did.is_empty() && did == song_id)
-        };
         if studio.controlled_device_id.peek().is_none() {
-            let has_non_current = {
-                let state_sig = player.state_signal();
-                let st = state_sig.peek();
-                st.queue
-                    .iter()
-                    .enumerate()
-                    .any(|(i, t)| Some(i) != st.queue_index && matches_id(t))
-            };
-            if has_non_current {
-                studio.apply_local_player_command(
-                    player,
-                    PlayerCommand::RemoveUpcomingTrackFromQueue(song_id.to_string()),
-                );
+            let leaves = player.state_signal().peek().without_dropped(song_id);
+            if let Some(command) = leaves {
+                studio.apply_local_player_command(player, command);
             }
-        } else if let Some(ref mut saved) = *studio.saved_local_player.write() {
+        } else {
             // The mirrored rows wait for the device itself: their places count in its queue.
-            saved.state.remove_upcoming_track_from_queue(
-                song_id,
-                &mut saved.position_secs,
-                &mut saved.duration_secs,
-            );
+            studio.take_out_of_saved_player(song_id);
         }
 
         let core_del = Arc::clone(core);
@@ -8931,6 +8927,7 @@ async fn fetch_remote_subsonic_song(
             .replay_gain
             .and_then(shared::replaygain::ReplayGainInfo::sanitized),
         origin: QueueItemOrigin::Manual,
+        untold: Default::default(),
     })
 }
 
@@ -9005,6 +9002,47 @@ fn prioritize_remote_missing_song_ids(
     result
 }
 
+/// The songs as the other device tells about them, for those the library here does not have.
+fn songs_of_snapshot(snap: &PlaybackSnapshotDto) -> HashMap<String, PlayerTrack> {
+    let mut songs = HashMap::new();
+    for item in &snap.queue_tracks {
+        if !item.song_id.trim().is_empty() {
+            let is_cur = snap.song_id.as_deref() == Some(item.song_id.as_str());
+            songs.insert(
+                item.song_id.clone(),
+                connect_queue_item_to_player_track(
+                    &item.song_id,
+                    &item.title,
+                    &item.artist,
+                    &item.album,
+                    item.cover_art_id.as_deref(),
+                    item.duration_ms,
+                    is_cur && snap.is_pending_discovery,
+                    item.suffix.as_deref(),
+                    item.content_type.as_deref(),
+                ),
+            );
+        }
+    }
+    if let Some(sid) = snap.song_id.as_ref().filter(|sid| !sid.trim().is_empty()) {
+        let moved = songs.entry(sid.clone()).or_insert_with(|| {
+            connect_queue_item_to_player_track(
+                sid,
+                snap.title.as_deref().unwrap_or(""),
+                snap.artist.as_deref().unwrap_or(""),
+                snap.album.as_deref().unwrap_or(""),
+                snap.cover_art_id.as_deref(),
+                snap.duration_ms,
+                snap.is_pending_discovery,
+                snap.suffix.as_deref(),
+                snap.content_type.as_deref(),
+            )
+        });
+        moved.set_marks(snap.starred, snap.rating);
+    }
+    songs
+}
+
 /// Hydrates `song_ids` into `PlayerTrack`s from local SQLite first, then falls back to
 /// `snapshot.queue_tracks` / snapshot track fields and finally OpenSubsonic `getSong` so
 /// freshly acquired tracks from Web or Android never silently disappear when transferred or queued.
@@ -9030,46 +9068,7 @@ async fn hydrate_connect_tracks(
     let local_by_id: HashMap<String, LocalTrack> =
         rows.into_iter().map(|t| (t.id.clone(), t)).collect();
 
-    let mut snap_by_id: HashMap<String, PlayerTrack> = HashMap::new();
-    if let Some(snap) = snapshot {
-        for item in &snap.queue_tracks {
-            if !item.song_id.trim().is_empty() {
-                let is_cur = snap.song_id.as_deref() == Some(item.song_id.as_str());
-                snap_by_id.insert(
-                    item.song_id.clone(),
-                    connect_queue_item_to_player_track(
-                        &item.song_id,
-                        &item.title,
-                        &item.artist,
-                        &item.album,
-                        item.cover_art_id.as_deref(),
-                        item.duration_ms,
-                        is_cur && snap.is_pending_discovery,
-                        item.suffix.as_deref(),
-                        item.content_type.as_deref(),
-                    ),
-                );
-            }
-        }
-        if let Some(ref sid) = snap.song_id {
-            if !sid.trim().is_empty() && !snap_by_id.contains_key(sid) {
-                snap_by_id.insert(
-                    sid.clone(),
-                    connect_queue_item_to_player_track(
-                        sid,
-                        snap.title.as_deref().unwrap_or(""),
-                        snap.artist.as_deref().unwrap_or(""),
-                        snap.album.as_deref().unwrap_or(""),
-                        snap.cover_art_id.as_deref(),
-                        snap.duration_ms,
-                        snap.is_pending_discovery,
-                        snap.suffix.as_deref(),
-                        snap.content_type.as_deref(),
-                    ),
-                );
-            }
-        }
-    }
+    let snap_by_id = snapshot.map(songs_of_snapshot).unwrap_or_default();
 
     let remote_missing_ids = prioritize_remote_missing_song_ids(
         song_ids,
@@ -9203,11 +9202,18 @@ fn dispatch_connect_edits(
         return;
     }
     if studio.controlled_device_id.peek().is_some() {
-        studio.auto_control_dismissed_for.set(None);
+        studio.left_devices.write().clear();
         studio.exit_remote_control_mode(player, true);
     }
     for cmd in edits {
-        studio.apply_local_player_command(player, cmd);
+        let PlayerCommand::RemoveFromQueue(row) = cmd else {
+            studio.apply_local_player_command(player, cmd);
+            continue;
+        };
+        let here = studio.connect_queue_edits.peek().row_here(row, &player.state_signal().peek());
+        if let Some(row) = here {
+            player.remove_for_other(studio.connect_queue_edits, row);
+        }
     }
 }
 
@@ -9217,6 +9223,11 @@ fn finish_connect_load(studio: &mut DesktopStudio, player: PlayerContext, genera
         .write()
         .finish_load(generation, generation);
     dispatch_connect_edits(studio, player, edits);
+}
+
+/// A moved queue can lose all its songs while it is loaded.
+fn will_play(was_playing: bool, player: PlayerContext) -> bool {
+    was_playing && player.current_track().is_some()
 }
 
 /// Drains ready deferred Connect edits into a freshly hydrated local queue before
@@ -9235,8 +9246,16 @@ fn apply_hydrated_connect_edits(
     {
         let mut st = player.state_signal();
         let mut w = st.write();
-        for cmd in &edits {
-            w.apply_local_command(cmd, &mut pos, &mut dur);
+        for cmd in edits {
+            let PlayerCommand::RemoveFromQueue(row) = cmd else {
+                w.apply_local_command(&cmd, &mut pos, &mut dur);
+                continue;
+            };
+            if let Some(row) = edits_store.row_here(row, &w) {
+                let cut = w.cut(vec![row]);
+                w.apply_local_command(&PlayerCommand::RemoveFromQueue(row), &mut pos, &mut dur);
+                w.seal(cut).into_iter().for_each(|cut| edits_store.keep_cut(cut));
+            }
         }
     }
     player.set_progress(pos, dur);
@@ -9321,7 +9340,9 @@ fn apply_connect_command(
     // `tokio::select!` loop with a generation guard and mid-await Remote Control Mode check.
     // Crucially, `saved_local_player` and `remote_device_id` are NOT dropped until hydration
     // succeeds with non-empty tracks and passes the staleness/remote-mode guard.
-    let cmd = studio.bring_back_here(player, cmd);
+    let Some(cmd) = studio.change_for_other(player, cmd) else {
+        return;
+    };
     let enqueue_next = matches!(&cmd, ConnectCommandDto::EnqueueNext { .. });
     match cmd {
         ConnectCommandDto::EnqueueNext { song_ids, .. }
@@ -9374,7 +9395,7 @@ fn apply_connect_command(
                     return;
                 }
                 if cur_controlled.is_some() {
-                    studio.auto_control_dismissed_for.set(None);
+                    studio.left_devices.write().clear();
                     studio.exit_remote_control_mode(player, true);
                 }
                 studio.apply_local_player_command(player, PlayerCommand::ReplaceUpcoming { tracks });
@@ -9415,7 +9436,7 @@ fn apply_connect_command(
                     return;
                 }
                 if cur_controlled.is_some() {
-                    studio.auto_control_dismissed_for.set(None);
+                    studio.left_devices.write().clear();
                     studio.exit_remote_control_mode(player, false);
                 }
                 let current = queue.get(idx).cloned();
@@ -9470,7 +9491,11 @@ fn apply_connect_command(
             let connect_gen_arc = studio.connect_gen.peek().clone();
             let cmd_gen_arc = studio.connect_cmd_gen.peek().clone();
             let my_cmd_gen = cmd_gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
-            studio.connect_queue_edits.write().begin_load(my_cmd_gen);
+            studio.connect_queue_edits.write().begin_move(
+                my_cmd_gen,
+                snapshot.queue_window_start,
+                snapshot.queue_song_ids.clone(),
+            );
             let initial_controlled = studio.controlled_device_id.peek().clone();
             spawn(async move {
                 let source_ids: Vec<String> = if !snapshot.queue_song_ids.is_empty() {
@@ -9505,7 +9530,7 @@ fn apply_connect_command(
                     return;
                 }
                 if cur_controlled.is_some() {
-                    studio.auto_control_dismissed_for.set(None);
+                    studio.left_devices.write().clear();
                     studio.exit_remote_control_mode(player, false);
                 }
                 if snapshot.is_pending_discovery {
@@ -9563,37 +9588,43 @@ fn apply_connect_command(
                 );
                 studio.send_mpv(MpvCommand::SetVolume(target_vol));
                 studio.send_mpv(MpvCommand::SetMute(snapshot.muted));
-                if let Some(track) = current {
+                // The moved song may have been dropped while its queue was on the way.
+                let moved = current.map(|track| track.id);
+                if let Some(track) = player.current_track() {
+                    let start_pos = *player.position_signal().peek();
+                    let active_play = snapshot.active_play.filter(|_| moved.as_ref() == Some(&track.id));
                     studio.load_track(
                         player,
                         track,
                         !snapshot.is_playing,
                         (start_pos > 0.0).then_some(start_pos),
                         true,
-                        snapshot.active_play,
+                        active_play,
                     );
                     studio.checkpoint_session(player, false);
                     if snapshot.is_playing {
                         studio.maybe_trigger_endless_refill(player);
                     }
+                } else {
+                    studio.send_mpv(MpvCommand::Stop);
                 }
                 studio.push_mini_snapshot(player);
                 // Avoid flashing `is_playing: false` while libmpv transitions from `Loading` to
                 // `Playing` when `snapshot.is_playing == true`; `MpvEvent::StateChanged(Playing)`
-                // publishes once playback begins.
-                if !snapshot.is_playing {
+                // publishes once playback begins. Without a song nothing begins.
+                if !will_play(snapshot.is_playing, player) {
                     studio.publish_connect_snapshot(player);
                 }
             });
         }
         other_sync_cmd => {
             if studio.controlled_device_id.peek().is_some() {
-                studio.auto_control_dismissed_for.set(None);
+                studio.left_devices.write().clear();
                 studio.exit_remote_control_mode(player, true);
             }
             match other_sync_cmd {
                 ConnectCommandDto::Play => {
-                    if !player.state_signal().peek().status.is_playing() {
+                    if player.state_signal().peek().status.needs_toggle(true) {
                         studio.apply_local_player_command(player, PlayerCommand::TogglePlayPause);
                     }
                 }
@@ -9652,7 +9683,7 @@ fn apply_connect_command(
                 ConnectCommandDto::RemoveFromQueue { index, song_id } => {
                     let row = player.state_signal().peek().row_to_remove(index, song_id.as_deref());
                     if let Some(row) = row {
-                        studio.remove_here(player, row);
+                        player.remove_for_other(studio.connect_queue_edits, row);
                     }
                 }
                 ConnectCommandDto::SetEndless { enabled } => {
@@ -9698,6 +9729,7 @@ fn use_studio(
     initial_config: DesktopConfig,
     media_controls: Signal<Arc<Mutex<MediaControlsBridge>>>,
     mini_action_tx: Signal<mpsc::UnboundedSender<MiniPlayerAction>>,
+    player_state: Signal<PlayerState>,
 ) -> DesktopStudio {
     let config = use_signal(move || initial_config);
     let server = use_desktop_server(config);
@@ -9750,8 +9782,9 @@ fn use_studio(
     let saved_local_player = use_signal(|| None::<SavedLocalPlayerState>);
     let remote_queue_offset = use_signal(|| 0usize);
     let told_curation = use_signal(ToldCuration::default);
-    let auto_control_dismissed_for = use_signal(|| None::<String>);
-    let last_seen_active_device_id = use_signal(|| None::<String>);
+    let left_devices = use_signal(ui::LeftDevices::default);
+    let last_seen_device = use_signal(|| None::<ConnectDevice>);
+    let taken_music = ui::use_taken_music(player_state);
     let guard_modal_track = use_signal(|| None::<PlayerTrack>);
     let guard_preview = use_signal(|| None::<DeleteGuardPreview>);
     let guard_loading = use_signal(|| false);
@@ -9875,8 +9908,9 @@ fn use_studio(
         saved_local_player,
         remote_queue_offset,
         told_curation,
-        auto_control_dismissed_for,
-        last_seen_active_device_id,
+        left_devices,
+        last_seen_device,
+        taken_music,
         guard_modal_track,
         guard_preview,
         guard_loading,
@@ -9971,7 +10005,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         move || mc
     });
     let os_media_rx_slot = os_media_pair.1.clone();
-    let studio = use_studio(initial_config, media_controls, mini_action_tx);
+    let studio = use_studio(initial_config, media_controls, mini_action_tx, player_state);
     let DesktopStudio {
         config,
         core,
@@ -10092,6 +10126,12 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     use_effect(move || {
         let _ = (studio.library_revision)();
         studio.resolve_play_origin(player_ctx);
+        studio.look_up_untold(player_ctx);
+    });
+
+    use_effect(move || {
+        let mut studio = studio;
+        studio.server_may_be_connected(player_ctx);
     });
 
     use_effect(move || {
@@ -10126,11 +10166,12 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                 let in_remote_mode = st.controlled_device_id.peek().is_some();
                 match ev {
                     MpvEvent::Progress {
+                        load_gen,
                         position_secs: pos,
                         duration_secs: dur,
                     } => {
                         // The place where a song failed is where Retry starts it again.
-                        if st.live_source_gen.peek().is_none() {
+                        if !st.is_live(load_gen) {
                             continue;
                         }
                         if in_remote_mode {
@@ -10173,79 +10214,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                             st.push_mini_snapshot(p_ctx);
                         }
                     }
-                    MpvEvent::StateChanged(mpv_st, load_gen) => {
-                        let mapped = desktop_playback_status(mpv_st);
-                        if in_remote_mode {
-                            let status_differs = st
-                                .saved_local_player
-                                .peek()
-                                .as_ref()
-                                .is_some_and(|saved| saved.state.status != mapped);
-                            if status_differs {
-                                if let Some(ref mut saved) = *st.saved_local_player.write() {
-                                    saved.state.status = mapped.clone();
-                                }
-                            }
-                            continue;
-                        }
-                        let pos = *position_secs.peek();
-                        let dur = *duration_secs.peek();
-                        let just_paused = mapped == PlaybackStatus::Paused
-                            && player_state.peek().status.is_playing();
-                        let same_load = load_gen == st.load_gen.peek().load(Ordering::SeqCst);
-                        let status_changed =
-                            apply_mpv_status_update(&mut player_state, &mapped, same_load);
-                        st.playback_state(p_ctx, load_gen, mapped.is_playing(), dur);
-                        if just_paused {
-                            st.checkpoint_session(p_ctx, false);
-                        }
-                        if let Ok(mut mc) = st.media_controls.peek().lock() {
-                            mc.update_playback(&mapped, pos);
-                        }
-                        if status_changed {
-                            st.push_mini_snapshot(p_ctx);
-                            if matches!(
-                                mapped,
-                                PlaybackStatus::Playing
-                                    | PlaybackStatus::Paused
-                                    | PlaybackStatus::Idle
-                            ) {
-                                st.publish_connect_snapshot(p_ctx);
-                            }
-                        }
-                    }
-                    MpvEvent::TrackEnded {
-                        load_gen,
-                        state,
-                        advanced_to,
-                    } => {
-                        if in_remote_mode {
-                            continue;
-                        }
-                        let action = reconcile_track_end(
-                            &player_state.peek(),
-                            st.load_gen.peek().load(Ordering::SeqCst),
-                            load_gen,
-                            advanced_to.as_deref(),
-                        );
-                        match action {
-                            TrackEndAction::Ignore => continue,
-                            TrackEndAction::Advance => {
-                                st.tick_play(p_ctx, false, 0.0);
-                                st.handle_gapless_advance(p_ctx, state);
-                            }
-                            TrackEndAction::StopAndReload | TrackEndAction::End => {
-                                st.tick_play(p_ctx, false, 0.0);
-                                if action == TrackEndAction::StopAndReload {
-                                    st.send_mpv(MpvCommand::Stop);
-                                }
-                                st.apply_local_player_command(p_ctx, PlayerCommand::TrackEnded);
-                            }
-                        }
-                    }
-                    MpvEvent::Failed { load_gen, failure } => {
-                        st.playback_failed(p_ctx, load_gen, failure);
-                    }
+                    report => st.mpv_reported(p_ctx, report),
                 }
             }
         }
@@ -10262,18 +10231,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
             };
             while let Some(action) = rx.recv().await {
                 match action {
-                    MediaKeyAction::Play => {
-                        if !player_state.peek().status.is_playing() {
+                    MediaKeyAction::Play | MediaKeyAction::Pause | MediaKeyAction::Toggle => {
+                        if recovery::media_key_toggles(&action, &player_state.peek().status) {
                             p_ctx.dispatch(PlayerCommand::TogglePlayPause);
                         }
-                    }
-                    MediaKeyAction::Pause => {
-                        if player_state.peek().status.is_playing() {
-                            p_ctx.dispatch(PlayerCommand::TogglePlayPause);
-                        }
-                    }
-                    MediaKeyAction::Toggle => {
-                        p_ctx.dispatch(PlayerCommand::TogglePlayPause);
                     }
                     MediaKeyAction::Other(OsMediaCommand::Player(cmd)) => {
                         p_ctx.dispatch(*cmd);
@@ -10371,7 +10332,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                 if !st.sync_status.peek().connect_online {
                     continue;
                 }
-                if !player_state.peek().status.is_playing() {
+                if !player_state.peek().status.is_under_way() {
                     continue;
                 }
                 st.publish_connect_snapshot(p_ctx);
@@ -11292,7 +11253,7 @@ pub(crate) mod tests {
                 Some("web-1"),
                 "desk-1",
                 false,
-                None,
+                &Default::default(),
             ),
             None
         );
@@ -11307,7 +11268,7 @@ pub(crate) mod tests {
                 Some("web-1"),
                 "desk-1",
                 false,
-                None,
+                &Default::default(),
             ),
             None
         );
@@ -11321,19 +11282,21 @@ pub(crate) mod tests {
                 Some("web-1"),
                 "desk-1",
                 false,
-                None,
+                &Default::default(),
             ),
             Some("web-1".to_string())
         );
 
         // Respects dismissal (e.g. during ClaimActive) and active local playback.
+        let mut left = ui::LeftDevices::default();
+        left.leave(&[], "desk-1", Some("web-1"));
         assert_eq!(
             should_auto_enter_remote_control(
                 std::slice::from_ref(&paused_loaded),
                 Some("web-1"),
                 "desk-1",
                 false,
-                Some("web-1"),
+                &left,
             ),
             None
         );
@@ -11343,7 +11306,7 @@ pub(crate) mod tests {
                 Some("web-1"),
                 "desk-1",
                 true,
-                None,
+                &Default::default(),
             ),
             None
         );
@@ -11369,6 +11332,33 @@ pub(crate) mod tests {
         let (empty_ids, empty_start) = collect_playable_song_ids(&[mk(""), mk(" ")], 1);
         assert!(empty_ids.is_empty());
         assert_eq!(empty_start, 0);
+    }
+
+    #[test]
+    fn a_moved_song_brings_its_heart_and_stars_and_the_rest_is_not_told_as_a_no() {
+        let song = |id: &str| PlayerTrack { id: id.into(), title: id.into(), ..Default::default() };
+        let mut there = PlayerState::default();
+        let mut favorite = song("a");
+        (favorite.starred, favorite.rating) = (true, 5);
+        there.hydrate_restored_session(vec![favorite, song("b")], 0, PlaybackStatus::Playing);
+        let mut moved = build_connect_snapshot_from_state(&there, 0.0, 180.0, 0);
+
+        let marks = |moved: &PlaybackSnapshotDto| {
+            let songs = songs_of_snapshot(moved);
+            ["a", "b"].map(|id| {
+                let mut here = PlayerState::default();
+                here.hydrate_restored_session(vec![songs[id].clone()], 0, PlaybackStatus::Paused);
+                let told = build_connect_snapshot_from_state(&here, 0.0, 0.0, 0);
+                (told.starred, told.rating)
+            })
+        };
+        assert_eq!(marks(&moved), [(Some(true), Some(5)), (None, None)]);
+
+        moved.queue_tracks.clear();
+        assert_eq!(songs_of_snapshot(&moved)["a"].told_stars(), Some(5));
+
+        (moved.starred, moved.rating) = (None, None);
+        assert_eq!(songs_of_snapshot(&moved)["a"].told_heart(), None);
     }
 
     #[test]
@@ -11578,6 +11568,7 @@ pub(crate) mod tests {
             reason_label: None,
             replay_gain: None,
             origin: QueueItemOrigin::Manual,
+            untold: Default::default(),
         };
         assert!(can_share_track(&owned));
 
@@ -12975,6 +12966,71 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_song_dropped_while_its_queue_was_on_the_way_does_not_play_and_undo_puts_it_back() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let ids = |player: PlayerContext| {
+                let queue = player.snapshot().queue;
+                queue.iter().map(|t| t.id.clone()).collect::<Vec<_>>().join(" ")
+            };
+            let mut edits = Signal::new(ui::ConnectQueueEdits::default());
+            let moved = ["a", "b", "c", "d"].map(String::from).to_vec();
+            edits.write().begin_move(9, 20, moved);
+            assert!(edits.write().take_out_later(9, 21, Some("b")));
+
+            // "a" cannot be had here.
+            let mut state = Signal::new(PlayerState::default());
+            let queue = ["b", "c", "d"].map(song).to_vec();
+            state.write().hydrate_restored_session(queue, 0, PlaybackStatus::Loading);
+            let (position, duration) = (Signal::new(42.0), Signal::new(180.0));
+            let apply = Callback::new(move |cmd: PlayerCommand| {
+                state.write().apply_local_command(&cmd, &mut 0.0, &mut 0.0);
+            });
+            let player = PlayerContext::new(state, position, duration, Memo::new(|| false), apply);
+
+            apply_hydrated_connect_edits(&mut edits.write(), player, 9);
+            assert_eq!(ids(player), "c d");
+            assert_eq!(player.current_track().map(|t| t.id).as_deref(), Some("c"));
+            assert_eq!(*position.peek(), 0.0, "the next song starts at its beginning");
+
+            assert!(player.bring_back(edits, vec!["b".into()], 1).is_empty());
+            assert_eq!(ids(player), "b c d");
+
+            // Nothing is left of the next one: no sound will tell the others about it.
+            let moved = ["b", "c", "d"].map(String::from);
+            edits.write().begin_move(10, 0, moved.to_vec());
+            for (row, id) in moved.iter().enumerate() {
+                assert!(edits.write().take_out_later(10, row, Some(id)));
+            }
+            assert!(will_play(true, player) && !will_play(false, player));
+            apply_hydrated_connect_edits(&mut edits.write(), player, 10);
+            assert_eq!(ids(player), "");
+            assert!(!will_play(true, player));
+        });
+    }
+
+    /// Paused here, then another device is controlled, a song is dropped there, and Local.
+    #[test]
+    fn play_loads_the_song_that_stands_here_when_the_one_before_it_was_dropped_elsewhere() {
+        for (dropped, shown, loads) in [("a", "b", true), ("b", "a", false), ("z", "a", false)] {
+            let mut state = PlayerState::default();
+            let queue = ["a", "b", "c"].map(song).to_vec();
+            state.hydrate_restored_session(queue, 0, PlaybackStatus::Paused);
+            let mut saved = SavedLocalPlayerState::new(state, 42.0, 180.0);
+            assert!(!saved.needs_another_song());
+            saved.take_out(dropped);
+            assert_eq!(saved.state.current_track.as_ref().map(|t| t.id.as_str()), Some(shown));
+            assert_eq!(saved.needs_another_song(), loads, "{dropped}");
+            assert_eq!(saved.dropped, [dropped], "it stays away from the music brought here");
+        }
+        let mut state = PlayerState::default();
+        state.hydrate_restored_session(vec![song("a")], 0, PlaybackStatus::Paused);
+        let mut saved = SavedLocalPlayerState::new(state, 42.0, 180.0);
+        saved.take_out("a");
+        assert!(saved.needs_another_song(), "nothing is left to play");
+    }
+
+    #[test]
     fn acquire_autoplay_respects_requesting_connect_device() {
         assert!(should_autoplay_acquired_track(None, None));
         assert!(should_autoplay_acquired_track(Some("phone-1"), Some("phone-1")));
@@ -13145,13 +13201,13 @@ pub(crate) mod tests {
         assert_eq!(renders.get(), 5);
 
         assert!(dom.in_scope(ScopeId::ROOT, || {
-            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Paused, true)
+            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Buffering, true)
         }));
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         assert_eq!(renders.get(), 6);
 
         assert!(!dom.in_scope(ScopeId::ROOT, || {
-            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Paused, true)
+            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Buffering, true)
         }));
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         assert_eq!(renders.get(), 6);

@@ -53,7 +53,9 @@
     "slot": "compact_pill",
     "max_chars": 18,
     "context": "Audio quality badge for lossless playback",
-    "protected_terms": ["Lossless"],
+    "protected_terms": [
+      "Lossless"
+    ],
     "android": "app"
   },
   "player.play": {
@@ -118,7 +120,10 @@
     "slot": "inspector_note",
     "max_chars": 80,
     "context": "Rich-text audio pipeline notice showing quality and backend",
-    "tags": ["strong", "code"]
+    "tags": [
+      "strong",
+      "code"
+    ]
   },
   "player.connect_reconnecting": {
     "slot": "status",
@@ -133,6 +138,11 @@
   "player.connect_lost": {
     "slot": "android_toast",
     "context": "The controlled device stayed away, and control ends",
+    "android": "app"
+  },
+  "player.connect_back_here": {
+    "slot": "android_toast",
+    "context": "The listener ends control while the other device is away, and nothing of its music is known here",
     "android": "app"
   },
   "player.devices_title": {
@@ -586,7 +596,12 @@
   "player.failed_no_server_detail": {
     "slot": "player_message_detail",
     "max_chars": 96,
-    "context": "Full sentence, tooltip and spoken text when no music server is connected or its sign-in ran out",
+    "context": "Full sentence, tooltip and spoken text when no music server is connected or its sign-in ran out"
+  },
+  "player.failed_no_server_tv": {
+    "slot": "player_message_detail",
+    "max_chars": 60,
+    "context": "Shown in two lines in Now Playing on Android and on TV, and spoken everywhere there. Only the website can connect a music server for them",
     "android": "media"
   },
   "player.failed_missing": {
@@ -639,6 +654,12 @@
     "slot": "error_toast",
     "max_chars": 96,
     "context": "The player went on to a downloaded song because this one is not on the device",
+    "android": "media"
+  },
+  "player.skipped_broken": {
+    "slot": "error_toast",
+    "max_chars": 96,
+    "context": "The player went on to a downloaded song because the file of this one could not be played",
     "android": "media"
   },
   "player.clear_up_next": {

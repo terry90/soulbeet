@@ -115,7 +115,7 @@ import org.soulbeet.app.musicPlace
 import org.soulbeet.app.R
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.LyricsSync
-import org.soulbeet.app.isDecisionOff
+import org.soulbeet.app.decisionsOff
 import org.soulbeet.app.playingSong
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -130,7 +130,6 @@ import org.soulbeet.app.ui.components.MusicStrip
 import org.soulbeet.app.ui.leavesItsPlaceEmpty
 import org.soulbeet.app.ui.components.PlaybackNoticeLine
 import org.soulbeet.app.ui.components.PlaybackSeekBar
-import org.soulbeet.app.ui.components.SWITCHED_OFF_ALPHA
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SoulbeetSliderThumb
 import org.soulbeet.app.ui.components.SoulbeetSliderTrack
@@ -139,6 +138,7 @@ import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.UndoNoticeBar
 import org.soulbeet.app.ui.components.overContent
 import org.soulbeet.app.ui.components.playControl
+import org.soulbeet.app.ui.components.switchedOff
 import org.soulbeet.app.ui.previewHintResource
 import org.soulbeet.media.FailureAction
 import kotlin.math.roundToInt
@@ -890,12 +890,12 @@ fun NowPlayingSheet(
                         rating = pb.userRating,
                         onRate = onRate,
                         buttonSize = starButtonSize,
-                        enabled = song == null || !state.isDecisionOff(song),
+                        off = song?.let(state.decisionsOff::of),
                     )
                 }
                 val curation: @Composable () -> Unit = curation@{
                     if (song == null) return@curation
-                    val off = state.isDecisionOff(song)
+                    val off = state.decisionsOff.of(song)
                     if (inlineRating) {
                         // A short, wide square can fit both groups without cutting a row in half.
                         Row(
@@ -948,7 +948,7 @@ fun NowPlayingSheet(
                                 modifier = Modifier.size(sideIconSize),
                             )
                         }
-                        IconButton(onClick = onSkipPrevious, modifier = Modifier.size(skipButtonSize)) {
+                        IconButton(onClick = onSkipPrevious, modifier = Modifier.size(skipButtonSize).switchedOff(away)) {
                             Icon(
                                 imageVector = Icons.Filled.SkipPrevious,
                                 contentDescription = stringResource(R.string.android_player_prev_cd),
@@ -967,7 +967,7 @@ fun NowPlayingSheet(
                             enabled = play.enabled,
                             color = if (activeTrackId == null && pb.queueTrackIds.isEmpty()) colors.surfaceHighest else colors.leafSolid,
                             shape = CircleShape,
-                            modifier = Modifier.size(playButtonSize).alpha(play.alpha),
+                            modifier = Modifier.size(playButtonSize).alpha(play.alpha).switchedOff(away),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 if (showBufferingRing) {
@@ -985,12 +985,12 @@ fun NowPlayingSheet(
                                 )
                             }
                         }
-                        IconButton(onClick = onSkipNext, enabled = !away, modifier = Modifier.size(skipButtonSize)) {
+                        IconButton(onClick = onSkipNext, modifier = Modifier.size(skipButtonSize).switchedOff(away)) {
                             Icon(
                                 imageVector = Icons.Filled.SkipNext,
                                 contentDescription = stringResource(R.string.android_player_next_cd),
                                 tint = colors.textPrimary,
-                                modifier = Modifier.size(skipIconSize).alpha(if (away) SWITCHED_OFF_ALPHA else 1f),
+                                modifier = Modifier.size(skipIconSize),
                             )
                         }
                         IconButton(onClick = onCycleRepeat, modifier = Modifier.size(sideButtonSize)) {

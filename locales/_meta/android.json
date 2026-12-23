@@ -905,6 +905,12 @@
     "context": "Widget button of a song that is a favorite",
     "android": "app"
   },
+  "android_widget_not_reached": {
+    "slot": "android_widget",
+    "max_chars": 26,
+    "context": "In place of the artist after a press on the widget that did not reach the controlled device",
+    "android": "app"
+  },
   "android_notif_channel_shared_music": {
     "slot": "android_notification",
     "max_chars": 28,

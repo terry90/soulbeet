@@ -15,7 +15,9 @@ use crate::{
 };
 
 use super::queue_panel::QueuePanel;
-use super::{ArtFallbackKind, CoverImage, DecisionSize, DiscoveryDecision, LyricsPanel};
+use super::{
+    use_decision_off, ArtFallbackKind, CoverImage, DecisionOff, DecisionSize, DiscoveryDecision, LyricsPanel,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrawerTab {
@@ -303,6 +305,7 @@ fn InspectorTabBody(
     let t = use_i18n();
     // A song kept here holds the places of its buttons until the panel shows another one.
     let mut picked = use_hook(|| CopyValue::new(None::<DecisionSong>));
+    let off = use_decision_off(track.as_ref().map(|track| DecisionSong::from(track).ids).unwrap_or_default());
     let Some(track) = track else {
         return rsx! {
             div { class: "h-full flex flex-col items-center justify-center text-center px-6 py-12 text-beet-text-tertiary space-y-2",
@@ -414,6 +417,7 @@ fn InspectorTabBody(
                     StarStrip {
                         rating: track.rating,
                         size: StarStripSize::Compact,
+                        off,
                         on_rate: move |r| on_rate.call((track_rate.clone(), r)),
                         aria_label: t.player_rate_track(&track.title),
                     }
@@ -458,8 +462,13 @@ fn InspectorTabBody(
                     div { class: "flex flex-wrap items-center gap-2",
                         button {
                             r#type: "button",
-                            class: "flex-auto min-w-fit inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
-                            onclick: move |_| on_start_radio.call(track_radio.clone()),
+                            aria_disabled: off.map(|_| "true"),
+                            class: "aria-disabled:opacity-40 aria-disabled:cursor-default flex-auto min-w-fit inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
+                            onclick: move |_| {
+                                if DecisionOff::takes_a_press(off) {
+                                    on_start_radio.call(track_radio.clone());
+                                }
+                            },
                             IconRadio { size: 13 }
                             span { class: "truncate", "{t.player_track_radio()}" }
                         }
@@ -643,8 +652,13 @@ fn InspectorTabBody(
 
                         button {
                             r#type: "button",
-                            class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-beet-crimson-text hover:border-beet-crimson-text/30 hover:bg-beet-crimson-surface text-[12px] font-medium cursor-pointer transition-colors",
-                            onclick: move |_| on_open_guard_modal.call(track_modal.clone()),
+                            aria_disabled: off.map(|_| "true"),
+                            class: "aria-disabled:opacity-40 aria-disabled:cursor-default w-full inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-beet-crimson-text hover:border-beet-crimson-text/30 hover:bg-beet-crimson-surface text-[12px] font-medium cursor-pointer transition-colors",
+                            onclick: move |_| {
+                                if DecisionOff::takes_a_press(off) {
+                                    on_open_guard_modal.call(track_modal.clone());
+                                }
+                            },
                             IconTrash2 { size: 13 }
                             span { "{t.player_delete_from_library()}" }
                         }
@@ -824,6 +838,57 @@ mod tests {
         assert!(!playing_html.contains("Play Now"), "{playing_html}");
         assert!(!playing_html.contains("Play Next"), "{playing_html}");
         assert!(!playing_html.contains("Add to Queue"), "{playing_html}");
+    }
+
+    #[test]
+    fn the_details_of_a_song_are_off_while_its_device_is_away() {
+        let off = |inspected: &'static str, discovery: bool, away: bool| {
+            let mut dom = VirtualDom::new_with_props(
+                |(inspected, discovery, away): (&'static str, bool, bool)| {
+                    let state = use_signal(|| {
+                        let mut there = PlayerState::default();
+                        let playing = vec![sample_track("there", "Paper Cranes")];
+                        there.hydrate_restored_session(playing, 0, PlaybackStatus::Playing);
+                        there.remote_device_id = Some("tv".into());
+                        there.remote_away = away;
+                        there
+                    });
+                    let (pos, dur) = (use_signal(|| 0.0f64), use_signal(|| 180.0f64));
+                    let track = PlayerTrack {
+                        is_discovery: discovery,
+                        ..sample_track(inspected, "Paper Cranes")
+                    };
+                    rsx! {
+                        PlayerProvider {
+                            state,
+                            position_secs: pos,
+                            duration_secs: dur,
+                            on_command: move |_: PlayerCommand| {},
+                            StudioRightDrawer {
+                                active_tab: Some(DrawerTab::Inspector),
+                                inspected_track: Some(track),
+                                on_select_tab: move |_| {},
+                                on_close: move |_| {},
+                                on_fetch_lyrics: move |_| {},
+                                on_refresh_guard: move |_| {},
+                                on_open_guard_modal: move |_| {},
+                                on_decide: move |_| {},
+                                on_rate: move |_| {},
+                                on_start_radio: move |_| {},
+                            }
+                        }
+                    }
+                },
+                (inspected, discovery, away),
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom).matches("aria-disabled=\"true\"").count()
+        };
+        let stars = 5;
+        assert_eq!(off("there", true, true), 3 + stars + 1, "three decisions, the stars and the radio");
+        assert_eq!(off("there", false, true), stars + 2, "the stars, the radio and Delete from library");
+        assert_eq!(off("there", true, false), 0);
+        assert_eq!(off("another", true, true), 0);
     }
 
     #[test]

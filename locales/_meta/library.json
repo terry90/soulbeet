@@ -1256,8 +1256,7 @@
   },
   "search.open_settings": {
     "slot": "button",
-    "context": "Opens the settings, also from the player when no server is connected",
-    "android": "media"
+    "context": "Opens the settings, also from the player when no server is connected"
   },
   "search.filters": {
     "slot": "android_button",

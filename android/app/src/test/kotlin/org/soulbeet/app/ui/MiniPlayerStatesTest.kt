@@ -23,10 +23,14 @@ import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isRoot
@@ -306,14 +310,22 @@ class MiniPlayerStatesTest {
             connectState = FfiConnectState(false, emptyList(), null, emptyMap()),
             awayDevice = there.controlledDevice,
         )
-        render("remote-away", gone, compose.onNodeWithText("Reconnecting to Living room…"))
+        val spoken = SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)
+        fun line(says: String) = compose.onNodeWithText(says)
+        render("remote-away", gone, line("Reconnecting to Living room…"))
+        assertEquals("nothing moves", before, places())
+        line("Reconnecting to Living room…").assert(spoken)
+        for (name in names + "Pause") compose.onNodeWithContentDescription(name).assertIsNotEnabled()
+        decide()
+        compose.onNodeWithContentDescription("Pause").performTouchInput { click(center) }
+        compose.runOnIdle { assertEquals("each press is answered", listOf("DROP", "KEEP", "DROP", "KEEP", "toggle"), taps) }
+        compose.runOnIdle { state.value = gone.copy(showNowPlayingSheet = true) }
+        line("Reconnecting to Living room…").assert(!spoken)
+        render("remote-dropped", there.copy(droppedThere = "there"), line("Playing on Living room"))
         assertEquals("nothing moves", before, places())
         decide()
-        render("remote-dropped", there.copy(droppedThere = "there"), compose.onNodeWithText("Playing on Living room"))
-        assertEquals("nothing moves", before, places())
-        decide()
-        compose.runOnIdle { assertEquals("a button that is off does nothing", 2, taps.size) }
-        render("remote-away-narrow", gone, compose.onNodeWithText("Reconnecting to Living room…"), 320)
+        compose.runOnIdle { assertEquals("a song that leaves takes no press", 5, taps.size) }
+        render("remote-away-narrow", gone, line("Reconnecting to Living room…"), 320)
     }
 
     @Test

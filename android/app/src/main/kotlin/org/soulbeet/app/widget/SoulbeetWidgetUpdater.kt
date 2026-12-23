@@ -54,6 +54,8 @@ data class WidgetPlaybackSnapshot(
     val devicePlatform: FfiDevicePlatform = FfiDevicePlatform.WEB,
     /** The phone looks for the device again. */
     val deviceAway: Boolean = false,
+    /** The last press did not reach that device. */
+    val notReached: Boolean = false,
 )
 
 object SoulbeetWidgetPrefs {
@@ -72,6 +74,7 @@ object SoulbeetWidgetPrefs {
     val KEY_DEVICE_NAME: Preferences.Key<String> = stringPreferencesKey("widget_device_name")
     val KEY_DEVICE_PLATFORM: Preferences.Key<String> = stringPreferencesKey("widget_device_platform")
     val KEY_DEVICE_AWAY: Preferences.Key<Boolean> = booleanPreferencesKey("widget_device_away")
+    val KEY_NOT_REACHED: Preferences.Key<Boolean> = booleanPreferencesKey("widget_not_reached")
 
     private const val TRYING = "trying"
     private const val RETRYING = "retrying"
@@ -105,6 +108,7 @@ object SoulbeetWidgetPrefs {
         deviceName = prefs[KEY_DEVICE_NAME].orEmpty(),
         devicePlatform = FfiDevicePlatform.entries.firstOrNull { it.name == prefs[KEY_DEVICE_PLATFORM] } ?: FfiDevicePlatform.WEB,
         deviceAway = prefs[KEY_DEVICE_AWAY] ?: false,
+        notReached = prefs[KEY_NOT_REACHED] ?: false,
     )
 }
 
@@ -123,6 +127,7 @@ object SoulbeetWidgetUpdater {
         state: MediaPlaybackUiState,
         isSignedIn: Boolean,
         coverArtPath: String = "",
+        notReached: Boolean = false,
     ): WidgetPlaybackSnapshot {
         val sleepBadge = when (state.sleepTimer.mode) {
             SleepTimerMode.OFF -> ""
@@ -146,6 +151,7 @@ object SoulbeetWidgetUpdater {
             sleepTimerBadge = sleepBadge,
             notice = state.notice,
             deviceName = state.sourceLabel.orEmpty().takeIf { state.isRemoteControlling }.orEmpty(),
+            notReached = notReached,
         )
     }
 
@@ -163,6 +169,7 @@ object SoulbeetWidgetUpdater {
                 offersDrop = incoming.offersDrop,
                 sleepTimerBadge = "",
                 notice = null,
+                notReached = incoming.notReached,
             )
         }
         // A new process looks the cover up later.
@@ -183,9 +190,10 @@ object SoulbeetWidgetUpdater {
                 isConfiguredFlow.distinctUntilChanged(),
                 repository.playbackState,
                 ControlledPlayer.current,
-            ) { isSignedIn, here, there ->
+                ControlledPlayer.notReached,
+            ) { isSignedIn, here, there, notReached ->
                 shownPlayback(here, there)?.let {
-                    mapPlaybackState(state = it, isSignedIn = isSignedIn, coverArtPath = coverPath(it, isSignedIn)).on(there)
+                    mapPlaybackState(it, isSignedIn, coverPath(it, isSignedIn), notReached).on(there)
                 }
             }
                 .filterNotNull()
@@ -236,6 +244,7 @@ object SoulbeetWidgetUpdater {
             state = state,
             isSignedIn = isSignedIn,
             coverArtPath = coverPath(state, isSignedIn),
+            notReached = ControlledPlayer.notReached.value,
         ).on(there)
         pushSnapshot(
             context = appContext,
@@ -289,6 +298,7 @@ object SoulbeetWidgetUpdater {
                                 this[SoulbeetWidgetPrefs.KEY_DEVICE_NAME] = effective.deviceName
                                 this[SoulbeetWidgetPrefs.KEY_DEVICE_PLATFORM] = effective.devicePlatform.name
                                 this[SoulbeetWidgetPrefs.KEY_DEVICE_AWAY] = effective.deviceAway
+                                this[SoulbeetWidgetPrefs.KEY_NOT_REACHED] = effective.notReached
                             }
                         }
                     }

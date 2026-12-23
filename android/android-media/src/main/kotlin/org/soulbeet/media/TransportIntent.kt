@@ -106,6 +106,10 @@ internal class TransportIntent {
     }
 }
 
+/** An error leaves ExoPlayer idle until something prepares it again. Only asks the player itself. */
+internal val Player.lostSource: Boolean
+    get() = playbackState == Player.STATE_IDLE && playerError != null
+
 /**
  * Media3 executes a modern controller's set, prepare and play as separate commands in
  * one interaction. A failed set leaves the old queue installed. Ignore its trailing
@@ -125,10 +129,6 @@ internal class SessionTransportPlayer(
     private var notice: String? = null
     private var failure: PlaybackException? = null
     private var stopped = false
-
-    /** An error leaves ExoPlayer idle until something prepares it again. */
-    private val lostSource: Boolean
-        get() = wrappedPlayer.playbackState == Player.STATE_IDLE && wrappedPlayer.playerError != null
 
     /**
      * Puts [text] in the artist's place in the notification, on the lock screen and in the car.
@@ -161,7 +161,7 @@ internal class SessionTransportPlayer(
 
     // An idle session loses its notification, and with it the way to try again.
     override fun getPlaybackState(): Int = when {
-        !lostSource || stopped -> super.getPlaybackState()
+        !wrappedPlayer.lostSource || stopped -> super.getPlaybackState()
         playWhenReady -> Player.STATE_BUFFERING
         else -> Player.STATE_READY
     }
@@ -180,12 +180,12 @@ internal class SessionTransportPlayer(
 
     private fun reopenLostSource() {
         stopped = false
-        if (lostSource) super.prepare()
+        if (wrappedPlayer.lostSource) super.prepare()
     }
 
     /** Another song starts right away when the listener leaves one that did not load. */
     private inline fun leavingLostSource(seek: () -> Unit) {
-        val lost = lostSource
+        val lost = wrappedPlayer.lostSource
         val failed = failure != null
         val from = currentMediaItemIndex
         seek()

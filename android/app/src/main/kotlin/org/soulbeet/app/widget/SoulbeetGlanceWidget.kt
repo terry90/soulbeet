@@ -22,13 +22,14 @@ import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
+import androidx.glance.LocalSize
 import androidx.glance.action.Action
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.CircularProgressIndicator
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
@@ -100,15 +101,19 @@ class SoulbeetGlanceWidget : GlanceAppWidget() {
     override val stateDefinition: GlanceStateDefinition<Preferences> =
         PreferencesGlanceStateDefinition
 
+    // The word on the Retry button depends on the width, also after the widget was resized.
+    override val sizeMode: SizeMode = SizeMode.Exact
+
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val localizedContext = LocalizedContext.wrap(context, LocalizedContext.readSavedLocaleTag(context))
-        val widthDp = AppWidgetManager.getInstance(context)
-            .getAppWidgetOptions(GlanceAppWidgetManager(context).getAppWidgetId(id))
-            .getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
         provideContent {
             val prefs = currentState<Preferences>()
             val snapshot = SoulbeetWidgetPrefs.readSnapshot(prefs)
-            SoulbeetWidgetContent(context = localizedContext, snapshot = snapshot, widthDp = widthDp)
+            SoulbeetWidgetContent(
+                context = localizedContext,
+                snapshot = snapshot,
+                widthDp = LocalSize.current.width.value.toInt(),
+            )
         }
     }
 }
@@ -215,7 +220,9 @@ internal fun SoulbeetWidgetContent(
                 context.getString(R.string.android_widget_ready_to_play)
             }
             val notice = snapshot.notice
-            val displaySubtitle = if (notice != null) {
+            val displaySubtitle = if (snapshot.notReached) {
+                context.getString(R.string.android_widget_not_reached)
+            } else if (notice != null) {
                 context.getString(notice.label)
             } else if (snapshot.deviceName.isNotBlank() && snapshot.deviceAway) {
                 context.resources.playsThere(shortName(snapshot.deviceName), playing = false, away = true)
@@ -306,13 +313,22 @@ internal fun SoulbeetWidgetContent(
                             text = displaySubtitle,
                             style = TextStyle(
                                 color = ColorProvider(
-                                    if (notice is PlaybackNotice.Failed) WidgetCrimsonText else WidgetTextSecondary,
+                                    if (snapshot.notReached || notice is PlaybackNotice.Failed) {
+                                        WidgetCrimsonText
+                                    } else {
+                                        WidgetTextSecondary
+                                    },
                                 ),
                                 fontSize = 12.sp,
                             ),
                             maxLines = 1,
                             modifier = GlanceModifier.semantics {
-                                contentDescription = notice?.let { context.getString(it.detail) } ?: displaySubtitle
+                                contentDescription = when {
+                                    snapshot.notReached && snapshot.deviceName.isNotBlank() ->
+                                        context.getString(R.string.player_connect_not_reached, snapshot.deviceName)
+                                    snapshot.notReached || notice == null -> displaySubtitle
+                                    else -> context.getString(notice.detail)
+                                }
                             },
                         )
                     }
@@ -525,7 +541,7 @@ private fun WidgetPlayButton(
         val word = context.getString(MediaR.string.errors_retry)
         val pill = 48 + textWidthDp(context, word, 13f) <= middleDp
         val name = when {
-            waiting -> context.getString(MediaR.string.player_retrying)
+            waiting -> context.getString(R.string.android_player_pause_cd)
             snapshot.title.isNotBlank() -> context.getString(MediaR.string.player_retry_song, snapshot.title)
             else -> word
         }
@@ -566,7 +582,6 @@ private fun WidgetPlayButton(
     val pause = snapshot.isPlaying || notice == PlaybackNotice.Trying
     val (icon, name) = when (failure?.action) {
         FailureAction.GO_ONLINE -> R.drawable.ic_widget_cloud_off to MediaR.string.player_go_online
-        FailureAction.OPEN_SETTINGS -> R.drawable.ic_widget_settings to MediaR.string.search_open_settings
         else -> if (pause) {
             R.drawable.ic_widget_pause to R.string.android_player_pause_cd
         } else {
@@ -578,7 +593,7 @@ private fun WidgetPlayButton(
             when {
                 failure == null -> clickable(actionRunCallback<WidgetPlayPauseAction>())
                 stuck -> this
-                // Going online and opening Settings happen in the app.
+                // Going online happens in the app.
                 else -> clickable(openAction)
             }
         },

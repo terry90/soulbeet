@@ -696,6 +696,9 @@
   .-me-\[6px\] {
     margin-inline-end: calc(6px * -1);
   }
+  .-mt-0\.5 {
+    margin-top: calc(var(--spacing) * -0.5);
+  }
   .-mt-1 {
     margin-top: calc(var(--spacing) * -1);
   }
@@ -848,6 +851,9 @@
   }
   .mr-\[28px\] {
     margin-right: 28px;
+  }
+  .-mb-0\.5 {
+    margin-bottom: calc(var(--spacing) * -0.5);
   }
   .-mb-2 {
     margin-bottom: calc(var(--spacing) * -2);
@@ -2019,9 +2025,6 @@
   .shrink-\[999\] {
     flex-shrink: 999;
   }
-  .shrink-\[9999\] {
-    flex-shrink: 9999;
-  }
   .flex-grow {
     flex-grow: 1;
   }
@@ -2033,6 +2036,9 @@
   }
   .grow-\[99999\] {
     flex-grow: 99999;
+  }
+  .grow-\[999999\] {
+    flex-grow: 999999;
   }
   .basis-0 {
     flex-basis: 0px;
@@ -2314,6 +2320,9 @@
   }
   .content-end {
     align-content: flex-end;
+  }
+  .content-start {
+    align-content: flex-start;
   }
   .items-baseline {
     align-items: baseline;
@@ -2638,6 +2647,9 @@
   }
   .overflow-y-auto {
     overflow-y: auto;
+  }
+  .overflow-y-clip {
+    overflow-y: clip;
   }
   .rounded {
     border-radius: 0.25rem;
@@ -4548,6 +4560,9 @@
   .opacity-25 {
     opacity: 25%;
   }
+  .opacity-40 {
+    opacity: 40%;
+  }
   .opacity-45 {
     opacity: 45%;
   }
@@ -6107,6 +6122,9 @@
   .aria-disabled\:cursor-wait[aria-disabled="true"] {
     cursor: wait;
   }
+  .aria-disabled\:opacity-40[aria-disabled="true"] {
+    opacity: 40%;
+  }
   .aria-disabled\:opacity-45[aria-disabled="true"] {
     opacity: 45%;
   }
@@ -6291,8 +6309,14 @@
     }
   }
   @media (width >= 1360px) {
+    .min-\[1360px\]\:inline {
+      display: inline;
+    }
     .min-\[1360px\]\:w-auto {
       width: auto;
+    }
+    .min-\[1360px\]\:px-\[13px\] {
+      padding-inline: 13px;
     }
   }
   @media (width >= 40rem) {
@@ -7298,6 +7322,9 @@
       border-bottom-style: var(--tw-border-style);
       border-bottom-width: 0px;
     }
+    .xl\:px-\[13px\] {
+      padding-inline: 13px;
+    }
   }
   @media (width >= 96rem) {
     .\32 xl\:inline-flex {
@@ -7320,6 +7347,11 @@
   @container (width < 310px) {
     .\@max-\[310px\]\:pr-\[6px\] {
       padding-right: 6px;
+    }
+  }
+  @container (width < 2px) {
+    .\@max-\[2px\]\:invisible {
+      visibility: hidden;
     }
   }
   @container (width >= 180px) {

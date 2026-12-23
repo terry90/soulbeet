@@ -293,9 +293,11 @@ pub trait MoveHost: Clone + 'static {
     fn let_go(&self);
     /// Play for a device that this client does not control.
     fn play_there(&self, device: &MoveEnd);
-    /// The device must not take the controls of this client by itself again.
-    fn keep_out(&self, device_id: Option<String>);
-    /// Plays or holds the music here, by the road of music that another device sent.
+    /// Neither the device that is controlled nor the one that plays takes the controls of this
+    /// client by itself again.
+    fn keep_out(&self);
+    /// Control ends, and the music plays or waits here, by the road of music that another device
+    /// sent.
     fn take_music(&self, from_device_id: String, music: PlaybackSnapshot);
     fn says_not_reached(&self, device: &str);
 }
@@ -420,10 +422,9 @@ pub trait MoveMusic: MoveHost {
         }
         if active.as_deref() != Some(from.device_id.as_str()) {
             // `ClaimActive` would bring the music of the active device, not the one that is shown.
-            self.take_music(from.device_id, music);
-            return self.keep_out(active);
+            return self.take_music(from.device_id, music);
         }
-        self.keep_out(active);
+        self.keep_out();
         let id = self.new_id();
         self.player().music_chosen();
         self.moves().ask(DeviceMove::new(id.clone(), Some(from), None, &music, monotonic_ms()));

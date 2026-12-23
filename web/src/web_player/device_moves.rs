@@ -10,10 +10,10 @@ use shared::device_move::MoveEnd;
 use ui::{Auth, DeviceMoves, MoveHost, PlaybackStatus, PlayerContext};
 
 #[cfg(feature = "web")]
-use super::connect::apply_remote_connect_command;
+use super::connect::take_command;
 use super::connect::{
     build_connect_snapshot, build_transfer_snapshot, enter_remote_control_state,
-    exit_remote_control_state, kept_music, local_snapshot, resolve_claim_active_suppression,
+    kept_music, leave_control, local_snapshot,
 };
 use super::session::{now_epoch_ms, persist_web_session_paused};
 use super::studio_context::WebStudioContext;
@@ -112,7 +112,7 @@ impl MoveHost for Tab {
         let mut connect = self.connect;
         let mut playback = self.playback;
         self.moves().forget();
-        self.keep_out(None);
+        connect.left_devices.write().clear();
         enter_remote_control_state(
             &self.studio,
             #[cfg(feature = "web")]
@@ -130,24 +130,8 @@ impl MoveHost for Tab {
     }
 
     fn let_go(&self) {
-        let mut connect = self.connect;
-        let mut playback = self.playback;
         self.moves().forget();
-        let active = resolve_claim_active_suppression(
-            &self.studio.connect_devices.peek(),
-            &self.studio.local_device_id.peek(),
-            self.connect.controlled_device_id.peek().as_deref(),
-        );
-        self.keep_out(active);
-        exit_remote_control_state(
-            &self.studio,
-            &mut connect.controlled_device_id,
-            &mut connect.remote_queue_window_offset,
-            &mut connect.local_backup,
-            &mut playback.player_state,
-            &mut playback.position_secs,
-            &mut playback.duration_secs,
-        );
+        leave_control(&self.studio, self.playback, self.connect);
     }
 
     fn play_there(&self, device: &MoveEnd) {
@@ -160,36 +144,46 @@ impl MoveHost for Tab {
         }
     }
 
-    fn keep_out(&self, device_id: Option<String>) {
-        let mut suppressed = self.connect.suppressed_auto_remote_id;
-        suppressed.set(device_id);
+    fn keep_out(&self) {
+        let mut left_devices = self.connect.left_devices;
+        left_devices.write().leave(&self.devices(), &self.here(), self.controlled().as_deref());
     }
 
-    fn take_music(&self, from_device_id: String, snapshot: PlaybackSnapshot) {
-        #[cfg(feature = "web")]
-        {
-            let mut connect = self.connect;
-            let mut playback = self.playback;
-            apply_remote_connect_command(
-                self.studio,
-                self.player,
-                Rc::clone(&self.audio),
-                &mut connect.controlled_device_id,
-                &mut connect.suppressed_auto_remote_id,
-                &mut connect.remote_queue_window_offset,
-                &mut connect.local_backup,
-                &mut playback.player_state,
-                &mut playback.position_secs,
-                &mut playback.duration_secs,
-                ConnectCommand::TransferPlayback {
-                    from_device_id,
-                    snapshot,
-                    move_id: None,
-                },
-            );
+    fn take_music(&self, from_device_id: String, shown: PlaybackSnapshot) {
+        let was_away = self.playback.player_state.peek().remote_away;
+        let music = if was_away {
+            let device = self.connect.last_seen_device.peek().clone();
+            device.filter(|device| device.device_id == from_device_id).and_then(|device| {
+                ui::last_seen_music(
+                    &device,
+                    *self.playback.position_secs.peek(),
+                    now_epoch_ms(),
+                    &self.studio.pending_drops.peek(),
+                    &self.studio.deleted_song_ids.peek(),
+                )
+            })
+        } else {
+            Some(shown)
+        };
+        leave_control(&self.studio, self.playback, self.connect);
+        let Some(music) = music else {
+            let mut studio = self.studio;
+            studio.show_toast(ui::current_translator().player_connect_back_here());
+            return;
+        };
+        if was_away {
+            let mut taken_music = self.connect.taken_music;
+            taken_music.set(Some(ui::TakenMusic::from_device(&from_device_id, &music)));
         }
-        #[cfg(not(feature = "web"))]
-        let _ = (from_device_id, snapshot);
+        #[cfg(feature = "web")]
+        take_command(
+            self.studio,
+            self.playback,
+            self.connect,
+            self.player,
+            Rc::clone(&self.audio),
+            ConnectCommand::TransferPlayback { from_device_id, snapshot: music, move_id: None },
+        );
     }
 
     fn says_not_reached(&self, device: &str) {
@@ -244,7 +238,9 @@ mod tests {
                     };
                     let connect = ConnectSignals {
                         controlled_device_id: studio.controlled_device_id,
-                        suppressed_auto_remote_id: Signal::new(None),
+                        left_devices: Signal::new(Default::default()),
+                        last_seen_device: Signal::new(None),
+                        taken_music: Signal::new(None),
                         remote_queue_window_offset: Signal::new(0),
                         local_backup: Signal::new(None),
                         remote_vol_debounce_gen: Signal::new(0),

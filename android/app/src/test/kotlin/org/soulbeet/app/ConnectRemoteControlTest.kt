@@ -1678,8 +1678,10 @@ class ConnectRemoteControlTest {
         override fun clearTransferListener() = Unit
         var onMove: () -> Unit = {}
         var claims = 0
+        var onClaim: suspend () -> Unit = {}
         override suspend fun connectClaimActive() {
             claims++
+            onClaim()
         }
         override suspend fun connectRenameDevice(name: String) = Unit
         var onSendCommand: suspend (FfiConnectCommand) -> Unit = {}

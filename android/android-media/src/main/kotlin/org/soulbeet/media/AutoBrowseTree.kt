@@ -803,8 +803,8 @@ object AutoBrowseTree {
     }
 
     /**
-     * Removes every non-current occurrence of [trackId] from [player]'s queue without
-     * interrupting or advancing the currently active media item (used for cross-device drops).
+     * Removes every occurrence of [trackId] from [player]'s queue without interrupting the one that
+     * plays (used for cross-device drops). In a paused player the next song takes its place.
      * Returns the number of removed queue entries.
      */
     fun removeUpcomingTrackFromQueue(player: Player, trackId: String): Int {
@@ -817,7 +817,18 @@ object AutoBrowseTree {
                 removed++
             }
         }
+        if (waitsWith(player, trackId)) {
+            removeTrackFromQueue(player, trackId)
+            removed++
+        }
         return removed
+    }
+
+    /** [trackId] is the current song of [player], and nothing is heard. */
+    fun waitsWith(player: Player, trackId: String): Boolean {
+        val current = player.currentMediaItemIndex
+        return !player.playWhenReady && !player.isPlaying && current in 0 until player.mediaItemCount &&
+            resolveTrackId(player.getMediaItemAt(current)) == trackId
     }
 
     internal fun isArtLocallyCached(core: CoreClient?, coverArtId: String?): Boolean {

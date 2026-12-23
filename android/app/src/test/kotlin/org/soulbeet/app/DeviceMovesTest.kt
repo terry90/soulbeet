@@ -62,7 +62,7 @@ class DeviceMovesTest {
         val playedThere = mutableListOf<String>()
         val notReached = mutableListOf<String>()
         val taken = mutableListOf<Pair<String, FfiPlaybackSnapshot>>()
-        var dismissed: String? = null
+        var keptOut = false
         var frozen = false
         val confirmed = mutableListOf<MoveEnd>()
         val moves = DeviceMoves(scope.backgroundScope) { scope.testScheduler.currentTime }
@@ -105,7 +105,7 @@ class DeviceMovesTest {
         override fun playThere(device: MoveEnd) { playedThere += device.deviceId }
         override fun control(deviceId: String) { controlledId = deviceId }
         override fun letGo() { controlledId = null }
-        override fun keepOut(deviceId: String?) { dismissed = deviceId }
+        override fun keepOut() { keptOut = true }
         override fun takeMusic(fromDeviceId: String, music: FfiPlaybackSnapshot) { taken += fromDeviceId to music }
         override fun saysNotReached(deviceName: String) { notReached += deviceName }
 
@@ -407,7 +407,7 @@ class DeviceMovesTest {
         runCurrent()
         assertEquals(1, phone.core.claims)
         assertEquals("kitchen" to "s5", phone.taken.single().let { (from, music) -> from to music.songId })
-        assertEquals("living", phone.dismissed)
+        assertTrue(phone.keptOut)
     }
 
     @Test

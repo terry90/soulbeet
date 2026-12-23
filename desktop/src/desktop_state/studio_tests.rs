@@ -221,8 +221,8 @@ fn Studio() -> Element {
     let shared = use_context::<Rc<Shared>>();
     let media_controls = use_signal(|| Arc::new(Mutex::new(MediaControlsBridge::default())));
     let mini_actions = use_signal(|| mpsc::unbounded_channel().0);
-    let studio = use_studio(shared.config.clone(), media_controls, mini_actions);
     let mut state = use_signal(PlayerState::default);
+    let studio = use_studio(shared.config.clone(), media_controls, mini_actions, state);
     let (position, duration) = (use_signal(|| 0.0), use_signal(|| 0.0));
     let offline_only = ui::use_offline_only_memo(state);
     let command = use_callback(move |command| {

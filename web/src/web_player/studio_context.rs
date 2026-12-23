@@ -38,6 +38,7 @@ use super::mix_context::LIVE_WEATHER_LOCATION_KEY;
 use super::mix_context::{local_browser_hour, local_browser_weekday};
 use super::sync_ws::{apply_acquire_response, AcquireEffect};
 use super::triage::{triage_press, TriagePress};
+use super::music_server::ServerQuestion;
 use super::types::{
     acquire_key, count_acquire_needs_attention, count_active_acquires,
     discovery_track_days_remaining, is_player_track_hidden_by_pending_drop, pick_ids,
@@ -50,6 +51,7 @@ use super::types::{
 pub struct WebStudioContext {
     pub bootstrap: Signal<Option<ClientBootstrap>>,
     pub bootstrap_loaded: Signal<bool>,
+    pub server_question: Signal<ServerQuestion>,
     pub browse_loaded: Signal<bool>,
     pub triage_loaded: Signal<bool>,
     pub mixes_loaded: Signal<bool>,
@@ -396,6 +398,7 @@ impl WebStudioContext {
         self.notices.clear();
         self.bootstrap.set(None);
         self.bootstrap_loaded.set(false);
+        self.server_question.write().forget();
         self.browse_loaded.set(false);
         self.triage_loaded.set(false);
         self.mixes_loaded.set(false);
@@ -446,19 +449,16 @@ impl WebStudioContext {
     }
 
     /// Applies an authoritative cross-device `CurationPatch` immediately in-memory without
-    /// interrupting, seeking, or resetting active playback. When `patch.dropped == Some(true)`,
-    /// removes all non-current/upcoming occurrences of `patch.song_id` from the queue so
-    /// playback never advances into a remotely dropped track. Returns `true` if any upcoming
-    /// queue entries were removed.
+    /// interrupting, seeking, or resetting active playback.
     #[cfg_attr(not(feature = "web"), allow(dead_code))]
     pub fn apply_remote_curation_patch(
         &mut self,
         mut player_state: Signal<PlayerState>,
         patch: &CurationPatch,
-    ) -> bool {
+    ) {
         let song_id = patch.song_id.trim();
         if song_id.is_empty() {
-            return false;
+            return;
         }
         let is_discovery = if patch.kept == Some(true) || patch.dropped == Some(true) {
             Some(false)
@@ -472,9 +472,7 @@ impl WebStudioContext {
             is_discovery,
         );
 
-        let mut removed_upcoming = false;
         // Patch active playback metadata badges in-place (audio-safe: never touch active audio).
-        // When remotely dropped, also purge all non-current/upcoming occurrences from the queue.
         {
             let needs_player_patch = {
                 let st = player_state.peek();
@@ -493,12 +491,7 @@ impl WebStudioContext {
                     if t.id != song_id {
                         return;
                     }
-                    if let Some(s) = patch.starred {
-                        t.starred = s;
-                    }
-                    if let Some(r) = patch.rating {
-                        t.rating = r.min(5);
-                    }
+                    t.set_marks(patch.starred, patch.rating);
                     if is_discovery == Some(false) {
                         t.is_discovery = false;
                         t.discovery_track_id = None;
@@ -510,16 +503,6 @@ impl WebStudioContext {
                 }
                 for item in st.queue.iter_mut() {
                     patch_track(item);
-                }
-                // Mirrored rows wait for the device itself: their places count in its queue.
-                if patch.dropped == Some(true) && st.remote_device_id.is_none() {
-                    let mut dummy_pos = 0.0;
-                    let mut dummy_dur = 0.0;
-                    removed_upcoming = st.remove_upcoming_track_from_queue(
-                        song_id,
-                        &mut dummy_pos,
-                        &mut dummy_dur,
-                    );
                 }
             }
         }
@@ -553,7 +536,6 @@ impl WebStudioContext {
         {
             self.deleted_song_ids.write().push(song_id.to_string());
         }
-        removed_upcoming
     }
 
     pub fn has_active_acquisitions(&self) -> bool {
@@ -697,12 +679,7 @@ impl WebStudioContext {
         }
         let mut explicit_is_discovery = None;
         if let Some(ov) = self.curation_overrides.read().get(&track.id).copied() {
-            if let Some(s) = ov.starred {
-                track.starred = s;
-            }
-            if let Some(r) = ov.rating {
-                track.rating = r.min(5);
-            }
+            track.set_marks(ov.starred, ov.rating);
             if let Some(is_disc) = ov.is_discovery {
                 explicit_is_discovery = Some(is_disc);
                 track.is_discovery = is_disc;
@@ -759,12 +736,7 @@ impl WebStudioContext {
         let mut inspected = self.inspected_track.write();
         if let Some(t) = inspected.as_mut() {
             if !t.id.is_empty() && t.id == song_id {
-                if let Some(s) = starred {
-                    t.starred = s;
-                }
-                if let Some(r) = rating {
-                    t.rating = r.min(5);
-                }
+                t.set_marks(starred, rating);
                 if let Some(disc) = is_discovery {
                     t.is_discovery = disc;
                     if !disc {
@@ -1143,6 +1115,7 @@ impl WebStudioContext {
             reason_label,
             replay_gain: None,
             origin: QueueItemOrigin::Manual,
+            untold: Default::default(),
         };
         self.apply_curation_overrides(&mut track);
         track
@@ -1216,6 +1189,7 @@ impl WebStudioContext {
             reason_label: ct.reason.as_ref().map(format_candidate_reason),
             replay_gain: None,
             origin: QueueItemOrigin::Manual,
+            untold: Default::default(),
         };
         self.apply_curation_overrides(&mut track);
         track
@@ -1254,6 +1228,7 @@ impl WebStudioContext {
             reason_label,
             replay_gain: t.replay_gain.and_then(ReplayGainInfo::sanitized),
             origin: QueueItemOrigin::Endless,
+            untold: Default::default(),
         };
         self.normalize_pending_discovery_track(&mut track);
         self.apply_curation_overrides(&mut track);

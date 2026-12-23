@@ -40,10 +40,10 @@ internal interface MovingPhone {
     /** The controls come back to the music of the phone. Nothing moves. */
     fun letGo()
 
-    /** The device must not take the controls of the phone by itself again. */
-    fun keepOut(deviceId: String?)
+    /** Neither the controlled device nor the one that plays takes the controls of the phone by itself again. */
+    fun keepOut()
 
-    /** Plays or holds the music here, by the road of music that another device sent. */
+    /** Control ends, and the music plays or waits here, by the road of music that another device sent. */
     fun takeMusic(fromDeviceId: String, music: FfiPlaybackSnapshot)
     fun saysNotReached(deviceName: String)
 }
@@ -183,10 +183,9 @@ internal class MusicMover(
         if (asksFirst(phone.deviceId, phone.ownMusic(), music, replaces)) return
         if (active != from.deviceId) {
             // `ClaimActive` would bring the music of the active device, not the one that is shown.
-            phone.takeMusic(from.deviceId, music.copy(receipt = null))
-            return phone.keepOut(active)
+            return phone.takeMusic(from.deviceId, music.copy(receipt = null))
         }
-        phone.keepOut(active)
+        phone.keepOut()
         val move = DeviceMove(
             id = newId(),
             from = from,

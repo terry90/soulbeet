@@ -156,6 +156,13 @@ impl PlayerState {
         self.autoplay_blocked = false;
         true
     }
+
+    /// `failure` stopped being true, so the song waits for Play like any other.
+    pub fn forget_failure(&mut self, failure: PlaybackFailure) {
+        if self.status == PlaybackStatus::Error(failure) {
+            self.status = PlaybackStatus::Paused;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -344,17 +351,70 @@ mod tests {
             state.status,
             PlaybackStatus::Error(PlaybackFailure::Missing)
         );
+    }
 
-        let mut arriving = playing(&[""], 0);
-        arriving.fail_playback(PlaybackFailure::NotReady);
-        run(&mut arriving, PlayerCommand::TogglePlayPause);
-        assert_eq!(
-            arriving.status,
-            PlaybackStatus::Error(PlaybackFailure::NotReady)
-        );
-        arriving.current_track = Some(song("ready"));
-        run(&mut arriving, PlayerCommand::TogglePlayPause);
-        assert_eq!(arriving.status, PlaybackStatus::Recovering(Recovery::Retry));
+    #[test]
+    fn a_reason_goes_when_it_stops_being_true() {
+        use PlaybackFailure::*;
+        for (failure, left) in [
+            (OfflineOnly, PlaybackStatus::Paused),
+            (NoServer, PlaybackStatus::Error(NoServer)),
+            (Load, PlaybackStatus::Error(Load)),
+        ] {
+            let mut state = playing(&["a"], 0);
+            state.offline_only = true;
+            state.fail_playback(failure);
+            run(&mut state, PlayerCommand::SetOfflineOnly(true));
+            assert_eq!(state.status, PlaybackStatus::Error(failure));
+            let position = run(&mut state, PlayerCommand::SetOfflineOnly(false));
+            assert_eq!(state.status, left, "Offline Only was switched off");
+            assert_eq!(position, 80.0);
+        }
+        let mut state = playing(&["a"], 0);
+        state.fail_playback(NoServer);
+        state.forget_failure(NoServer);
+        assert_eq!(state.status, PlaybackStatus::Paused);
+        run(&mut state, PlayerCommand::TogglePlayPause);
+        assert_eq!(state.status, PlaybackStatus::Playing);
+    }
+
+    #[test]
+    fn a_mix_or_playlist_looks_active_while_its_song_is_tried_again() {
+        for status in [
+            PlaybackStatus::Buffering,
+            PlaybackStatus::Recovering(Recovery::Automatic),
+            PlaybackStatus::Recovering(Recovery::Retry),
+        ] {
+            let mut state = playing(&["a"], 0);
+            state.source_mix_slug = Some("focus".into());
+            state.source_playlist_id = Some("p".into());
+            state.status = status;
+            assert_eq!(state.active_mix_slug(), Some("focus"));
+            assert_eq!(state.active_playlist_id(), Some("p"));
+            state.fail_playback(PlaybackFailure::Load);
+            assert_eq!(state.active_mix_slug(), None);
+            assert_eq!(state.active_playlist_id(), None);
+        }
+    }
+
+    #[test]
+    fn play_and_pause_from_elsewhere_fit_a_song_on_its_way() {
+        for status in [
+            PlaybackStatus::Loading,
+            PlaybackStatus::Playing,
+            PlaybackStatus::Recovering(Recovery::Automatic),
+            PlaybackStatus::Recovering(Recovery::Retry),
+        ] {
+            assert!(!status.needs_toggle(true), "{status:?} goes on");
+            assert!(status.needs_toggle(false), "{status:?} is paused");
+        }
+        for status in [
+            PlaybackStatus::Paused,
+            PlaybackStatus::Error(PlaybackFailure::Load),
+        ] {
+            assert!(status.needs_toggle(true), "{status:?} starts");
+            assert!(!status.needs_toggle(false), "{status:?} stays");
+        }
     }
 
     #[test]

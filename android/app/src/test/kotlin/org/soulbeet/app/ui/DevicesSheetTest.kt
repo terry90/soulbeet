@@ -216,6 +216,29 @@ class DevicesSheetTest {
     }
 
     @Test
+    fun aWayBackIsThereInEveryStateWhileAnotherDeviceIsControlled() {
+        val controls = here.controls("k")
+        val away = controls.copy(awayDevice = controls.controlledDevice)
+        fun connected(vararg devices: FfiConnectDevice) = FfiConnectState(true, devices.toList(), null, emptyMap())
+        val states = linkedMapOf(
+            "it is here" to controls,
+            "it is gone" to away.copy(connectState = connected(device("phone", "Pixel", FfiDevicePlatform.ANDROID))),
+            "an empty list" to away.copy(connectState = connected()),
+            "no connection" to away.copy(connectState = null),
+            "connecting" to away.copy(connectState = null, isConnectingConnectWs = true),
+        )
+        open(controls)
+        for ((what, now) in states) {
+            turn { state.value = now }
+            asked.clear()
+            row("This phone").performClick()
+            compose.onNodeWithContentDescription("More for This phone").performClick()
+            compose.onNodeWithText("Stop controlling Kitchen").performClick()
+            compose.runOnIdle { assertEquals(what, listOf("move phone null", "control null"), asked) }
+        }
+    }
+
+    @Test
     fun withoutAnotherDeviceItSaysWhy() {
         val alone = here.connectState!!.copy(devices = listOf(device("phone", "Pixel", FfiDevicePlatform.ANDROID)))
         open(here.copy(connectState = alone, knownDevices = listOf("phone")))

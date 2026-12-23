@@ -19,17 +19,17 @@
     <string name="player_failed_missing">Nicht mehr vorhanden</string>
     <string name="player_failed_missing_detail">Dieser Titel ist nicht mehr in deiner Mediathek.</string>
     <string name="player_failed_no_server">Kein Server verbunden</string>
-    <string name="player_failed_no_server_detail">Verbinde deinen Musikserver in den Einstellungen, um diesen Titel zu hören.</string>
+    <string name="player_failed_no_server_tv">Verbinde deinen Musikserver auf der Soulbeet-Website.</string>
     <string name="player_failed_offline">Du bist offline</string>
     <string name="player_failed_offline_detail">Dieses Gerät hat keine Verbindung.</string>
     <string name="player_failed_offline_only">Hier nicht gespeichert</string>
     <string name="player_failed_offline_only_detail">„Nur offline“ ist an und dieser Titel ist nicht auf diesem Gerät gespeichert.</string>
-    <string name="player_failed_server">Server offline</string>
+    <string name="player_failed_server">Server antwortet nicht</string>
     <string name="player_failed_server_detail">Dein Musikserver antwortet nicht.</string>
     <string name="player_go_online">Online gehen</string>
     <string name="player_retry_song">Erneut versuchen: %1$s</string>
     <string name="player_retrying">Lädt erneut…</string>
+    <string name="player_skipped_broken">%1$s ließ sich nicht abspielen. Es läuft ein gespeicherter Titel.</string>
     <string name="player_skipped_to_saved">%1$s ist hier nicht gespeichert. Es läuft ein gespeicherter Titel.</string>
     <string name="player_trying_again">Neuer Versuch…</string>
-    <string name="search_open_settings">Einstellungen öffnen</string>
 </resources>

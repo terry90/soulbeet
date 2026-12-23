@@ -78,6 +78,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -85,6 +86,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -105,7 +108,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.data.moodTrouble
-import org.soulbeet.app.isDecisionOff
+import org.soulbeet.app.decisionsOff
 import org.soulbeet.app.musicPlace
 import org.soulbeet.app.playingSong
 import org.soulbeet.app.ui.components.DecisionSize
@@ -138,7 +141,9 @@ import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.UndoNoticeBar
 import org.soulbeet.app.ui.components.hidesSongTools
+import org.soulbeet.app.ui.components.noticeWords
 import org.soulbeet.app.ui.components.playControl
+import org.soulbeet.app.ui.components.switchedOff
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
 import org.soulbeet.app.ui.screens.AlbumEditionsSheet
@@ -171,6 +176,8 @@ import org.soulbeet.app.ui.screens.SharedBatchSheet
 import org.soulbeet.app.ui.screens.TrackSoundSheet
 import org.soulbeet.app.ui.screens.TransfersSheet
 import org.soulbeet.media.FailureAction
+import org.soulbeet.media.PlaybackFailure
+import org.soulbeet.media.PlaybackNotice
 import kotlin.math.abs
 
 @Composable
@@ -1505,6 +1512,32 @@ private fun MiniPlayerButton(
     }
 }
 
+/** How the reasons fit into the bar. The longest decides, so nothing changes from one to the next. */
+private class MiniPlayerMessage(val castStays: Boolean, val style: TextStyle, val tryingFits: Boolean)
+
+/** [room] is what the words and the buttons next to them share. The buttons of the song leave [songPlaces] empty. */
+@Composable
+private fun rememberMiniPlayerMessage(room: Dp, cast: Boolean, songPlaces: Int, style: TextStyle): MiniPlayerMessage {
+    val reasons = (PlaybackFailure.entries.map { it.label } + PlaybackNotice.Retrying.label).map { stringResource(it) }
+    val trying = stringResource(PlaybackNotice.Trying.label)
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    return remember(room, cast, songPlaces, style, reasons, trying, density) {
+        fun fits(words: String, style: TextStyle, buttons: Int): Boolean {
+            val width = measurer.measure(words, style.noticeWords, softWrap = false).size.width
+            return with(density) { width.toDp() } <= room - 48.dp * buttons
+        }
+        val all = 1 + songPlaces + if (cast) 1 else 0
+        val small = style.copy(fontSize = 12.sp)
+        // Large letters may shrink further, but never below 12 dp.
+        val smallest = style.copy(fontSize = maxOf(10f, 12f / density.fontScale).sp)
+        val (buttons, size) = listOf(all to style, all to small, 1 to style, 1 to small)
+            .firstOrNull { (buttons, size) -> (cast || buttons == 1) && reasons.all { fits(it, size, buttons) } }
+            ?: (1 to smallest)
+        MiniPlayerMessage(castStays = buttons > 1, style = size, tryingFits = fits(trying, style, all))
+    }
+}
+
 private val MiniPlayerSecondary = Color(0xFFEDE6F5)
 
 @Composable
@@ -1538,20 +1571,18 @@ internal fun MiniPlayer(
     var playerHeightPx by remember { mutableIntStateOf(0) }
 
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("MiniPlayerCard")) {
-        val showConnect = !state.config.offlineOnly && maxWidth > 300.dp
         val song = state.playingSong
-        // On a narrow phone a message reaches into the places beside it. Their buttons go, nothing moves.
-        val connectGivesWay = showConnect && notice != null && maxWidth < 440.dp
-        val songPlaces = if (showConnect || song?.isDiscovery == true) 2 else 1
-        val freePlaces = when {
-            notice == null || showConnect && !connectGivesWay -> 0
-            else -> (if (connectGivesWay) 1 else 0) + when {
-                notice.hidesSongTools -> songPlaces
-                song?.isDiscovery == true -> 0
-                else -> songPlaces - 1
-            }
-        }
         val compact = maxWidth <= 276.dp
+        val artistStyle = if (compact) type.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp) else type.bodySm
+        val showConnect = !state.config.offlineOnly && maxWidth > 300.dp
+        val songPlaces = if (showConnect || song?.isDiscovery == true) 2 else 1
+        val message = rememberMiniPlayerMessage(maxWidth - if (compact) 66.dp else 82.dp, showConnect, songPlaces, artistStyle)
+        // A reason reaches into the places beside it. Their buttons go, nothing moves.
+        val connectGivesWay = showConnect && notice.hidesSongTools && !message.castStays
+        val freePlaces = when {
+            !notice.hidesSongTools || message.castStays -> 0
+            else -> songPlaces + if (showConnect) 1 else 0
+        }
         val trackPadding = if (maxHeight < 480.dp) 6.dp else 8.dp
         val stripPadding = if (maxHeight < 480.dp) 0.dp else 2.dp
         val topPadding = 6.dp
@@ -1638,15 +1669,16 @@ internal fun MiniPlayer(
                             color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            // The reason below is read with the title.
+                            modifier = Modifier.testTag("MiniPlayerTitle")
+                                .then(if (notice is PlaybackNotice.Failed) Modifier.clearAndSetSemantics {} else Modifier),
                         )
-                        val artistStyle = if (compact) type.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp) else type.bodySm
                         PlaybackNoticeLine(
                             notice = notice,
-                            // The row reads the title already.
-                            song = "",
-                            style = artistStyle,
+                            song = pb.title,
+                            style = if (notice.hidesSongTools) message.style else artistStyle,
                             modifier = Modifier.reachingBeside(48.dp * freePlaces),
-                            waitingColor = MiniPlayerSecondary,
+                            keepsLine = notice == PlaybackNotice.Trying && !message.tryingFits,
                             announce = !state.showNowPlayingSheet,
                         ) {
                             Row(
@@ -1697,7 +1729,7 @@ internal fun MiniPlayer(
                         song = song,
                         size = DecisionSize.CIRCLES,
                         modifier = Modifier.leavesItsPlaceEmpty(notice.hidesSongTools),
-                        off = state.isDecisionOff(song),
+                        off = state.decisionsOff.of(song),
                         keepsRoom = showConnect,
                         reachesUp = 4.dp,
                         quietHeart = MiniPlayerSecondary,
@@ -1708,6 +1740,7 @@ internal fun MiniPlayer(
                 val play = playControl(notice, pb.title, showPause)
                 MiniPlayerButton(
                     rowActive = rowActive,
+                    modifier = Modifier.switchedOff(state.awayDevice != null),
                     enabled = play.enabled,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1737,7 +1770,7 @@ internal fun MiniPlayer(
             }
         }
         SeamLightBar(
-            active = pb.isBuffering || state.activeAcquisitionsCount > 0,
+            active = pb.isBuffering || notice == PlaybackNotice.Trying || state.activeAcquisitionsCount > 0,
             modifier = Modifier.padding(horizontal = 16.dp),
         )
     }

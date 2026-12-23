@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.glance.GlanceId
@@ -26,6 +27,7 @@ import org.soulbeet.app.ControlledPlayer
 import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.SongDecision
 import org.soulbeet.app.SoulbeetApplication
+import org.soulbeet.app.ui.components.DOUBLE_PRESS_MS
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.AutoBrowseTree
@@ -76,16 +78,17 @@ private suspend fun pressedThere(
         return true
     }
     val name = shownBy(context, glanceId)?.deviceName.orEmpty()
-    if (name.isNotBlank()) openNotReached(context, name)
+    if (name.isNotBlank()) openNotReached(context, name) else ControlledPlayer.showNotReached(false)
     return name.isNotBlank()
 }
 
 /** Nobody knows the device of the widget any more. The app opens and says that nothing was changed. */
 private suspend fun openNotReached(context: Context, deviceName: String) {
-    SoulbeetWidgetUpdater.pushCurrentStateOnce(context)
     val app = context.applicationContext as? SoulbeetApplication
-    if (app != null) app.connectController.controlled.openNotReached(deviceName)
-    else context.startActivity(openPlayerIntent(context, hasSong = true))
+    if (app != null) return app.connectController.controlled.openNotReached(deviceName)
+    ControlledPlayer.showNotReached(true)
+    SoulbeetWidgetUpdater.pushCurrentStateOnce(context)
+    context.startActivity(openPlayerIntent(context, hasSong = true))
 }
 
 class WidgetPlayPauseAction : ActionCallback {
@@ -109,7 +112,7 @@ class WidgetPlayPauseAction : ActionCallback {
     }
 }
 
-/** A second tap while the song loads again must not pause it. */
+/** Retry, and Pause while the song loads again. The end of a double tap does not pause it. */
 class WidgetRetryAction : ActionCallback {
     override suspend fun onAction(
         context: Context,
@@ -118,10 +121,21 @@ class WidgetRetryAction : ActionCallback {
     ) {
         // Only a song of this phone can be tried again.
         if (pressedThere(context, glanceId) {}) return
+        val again = SystemClock.uptimeMillis() - pressedAtMs < DOUBLE_PRESS_MS
         val handled = withWidgetMediaController(context) { controller ->
-            if (!controller.playWhenReady) playFromWidget(context, controller)
+            if (!controller.playWhenReady) {
+                pressedAtMs = SystemClock.uptimeMillis()
+                playFromWidget(context, controller)
+            } else if (!again) {
+                controller.pause()
+            }
         }
         if (!handled) triggerMediaButtonPlay(context)
+    }
+
+    private companion object {
+        @Volatile
+        var pressedAtMs = -DOUBLE_PRESS_MS
     }
 }
 
@@ -248,6 +262,7 @@ private suspend fun decideFromWidget(
     // A song that is dropped has to leave the queue of the device as well.
     if (!playedHere && decision == SongDecision.DROP) return openNotReached(context, deviceName)
     val live = SoulbeetMediaRepository.shared.playbackState.value
+    if (playedHere) ControlledPlayer.showNotReached(false)
     if (playedHere && !live.currentTrackId.isNullOrBlank()) {
         if (live.currentTrackId != songId || !stillAsShown(live)) return
         val handled = withWidgetMediaController(context) { controller ->
@@ -278,5 +293,7 @@ private suspend fun decideFromWidget(
     runCatching {
         SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(context.applicationContext ?: context)
     }
-    SoulbeetWidgetUpdater.pushSnapshot(context = context, snapshot = after(shown), preserveTrackIfEmpty = false)
+    ControlledPlayer.showNotReached(false)
+    val decided = after(shown).copy(notReached = false)
+    SoulbeetWidgetUpdater.pushSnapshot(context = context, snapshot = decided, preserveTrackIfEmpty = false)
 }

@@ -821,6 +821,7 @@
     <string name="android_tv_sign_in">Inicia sesión en esta TV</string>
     <string name="android_tv_transfer_failed">Error al transferir. Revisa el otro dispositivo e inténtalo de nuevo.</string>
     <string name="android_tv_transferred_from">Transferido desde %1$s</string>
+    <string name="android_widget_not_reached">El dispositivo no responde</string>
     <string name="android_widget_ready_to_play">Listo para reproducir</string>
     <string name="android_widget_sign_in_sub">Toca para vincular tu biblioteca</string>
     <string name="android_widget_sign_in_title">Inicia sesión en Soulbeet</string>
@@ -1149,6 +1150,7 @@
         <item quantity="one">Se quitó %1$d canción</item>
         <item quantity="other">Se quitaron %1$d canciones</item>
     </plurals>
+    <string name="player_connect_back_here">Vuelves a este dispositivo.</string>
     <string name="player_connect_cancel_rename_aria">Cancelar cambio de nombre</string>
     <string name="player_connect_lost">%1$s se desconectó. Vuelves a este dispositivo.</string>
     <string name="player_connect_not_reached">%1$s no responde. No se cambió nada.</string>

@@ -821,6 +821,7 @@
     <string name="android_tv_sign_in">Connexion sur cette TV</string>
     <string name="android_tv_transfer_failed">Impossible de transférer la lecture. Vérifiez l’autre appareil et réessayez.</string>
     <string name="android_tv_transferred_from">Lecture transférée depuis %1$s</string>
+    <string name="android_widget_not_reached">Appareil injoignable</string>
     <string name="android_widget_ready_to_play">Prêt à écouter</string>
     <string name="android_widget_sign_in_sub">Touchez pour relier votre bibliothèque</string>
     <string name="android_widget_sign_in_title">Se connecter à Soulbeet</string>
@@ -1149,6 +1150,7 @@
         <item quantity="one">%1$d titre retiré</item>
         <item quantity="other">%1$d titres retirés</item>
     </plurals>
+    <string name="player_connect_back_here">Retour à cet appareil.</string>
     <string name="player_connect_cancel_rename_aria">Annuler le renommage</string>
     <string name="player_connect_lost">%1$s s’est déconnecté. Retour à cet appareil.</string>
     <string name="player_connect_not_reached">Impossible de joindre %1$s. Rien n’a changé.</string>
