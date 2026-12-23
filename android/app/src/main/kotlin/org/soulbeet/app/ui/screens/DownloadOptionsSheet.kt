@@ -39,7 +39,6 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -61,6 +60,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -68,10 +68,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -141,6 +143,7 @@ internal fun DownloadOptionsSheet(
     onDismiss: () -> Unit,
     notice: UiNotice? = null,
     onDismissNotice: () -> Unit = {},
+    isAdmin: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
     val isLow = LocalConfiguration.current.run { screenHeightDp < LowWindow * fontScale }
@@ -150,6 +153,7 @@ internal fun DownloadOptionsSheet(
         above = if (isLow) 16.dp else 56.dp,
         modifier = Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
         buttons = Modifier.navigationBarsPadding(),
+        isAdmin = isAdmin,
     )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -198,6 +202,8 @@ internal class PickFrame(
     val idle: @Composable () -> Unit = {},
     /** Told how high the bar is, for what stands above it. */
     val onBarHeight: (Dp) -> Unit = {},
+    /** The listener can switch services on. */
+    val isAdmin: Boolean = false,
 )
 
 @Composable
@@ -254,11 +260,50 @@ internal fun PickPage(
         }
     }
 
+    val count = remember { FocusRequester() }
+    val cardTitle = remember { FocusRequester() }
+    var askedAgain by remember(key) { mutableStateOf<AskedAgain?>(null) }
+    val tryAgain = { service: String? ->
+        if (shown != null) {
+            askedAgain = AskedAgain(service, shown.view)
+            if (service == null) shown.pick.searchAgain() else shown.pick.askAgain(service)
+        }
+    }
+    LaunchedEffect(now) {
+        val asked = askedAgain ?: return@LaunchedEffect
+        if (now == null || now == asked.before) return@LaunchedEffect
+        val isThere = when (val service = asked.service) {
+            null -> now.noAnswer != null && asked.before.noAnswer != null || now.nothingFound && asked.before.nothingFound
+            else -> hasUnavailable && now.unavailable.any { it.id == service }
+        }
+        if (!isThere || asked.hasMoved) {
+            withFrameNanos {}
+            val place = when {
+                isOther -> title
+                now.noAnswer != null || now.nothingFound -> cardTitle
+                else -> count
+            }
+            place.requestFocusIfPresent()
+            asked.hasMoved = true
+        }
+        if (!now.searching) askedAgain = null
+    }
+
+    val isPage = frame.controls != null
+    var asked by rememberSaveable { mutableStateOf(key) }
+    LaunchedEffect(key) {
+        if (key == asked) return@LaunchedEffect
+        asked = key
+        if (key == null || !isPage) return@LaunchedEffect
+        withFrameNanos {}
+        sources.show(1)
+    }
+
     val hasBar = now != null && (isOther || !now.nothingFound && now.noAnswer == null)
     val onBack = if (isOther) leaveOther else onDismiss
     PageLayout(
         frame,
-        scrollsHead = frame.controls != null && !isOther,
+        scrollsHead = isPage && !isOther,
         list = if (isOther) otherSources else sources,
         head = { Head(now, shown?.pick, title, frame, onBack) },
         words = { if (now != null && hasBar) BarWords(now, held, result) },
@@ -298,14 +343,14 @@ internal fun PickPage(
                 when (val missing = view.otherSource) {
                     // The card says it when nobody answered.
                     null -> if (view.noAnswer == null) {
-                        SourcesLine(view, unavailableOpen, onToggle = { unavailableOpen = !unavailableOpen })
+                        SourcesLine(view, unavailableOpen, isPage, count, onToggle = { unavailableOpen = !unavailableOpen })
                     }
                     else -> ForSongs(missing)
                 }
             }
             if (hasUnavailable) {
                 item(key = "unavailable") {
-                    Unavailable(view, held == null, Modifier.padding(bottom = 16.dp), onAsk = pick::askAgain)
+                    Unavailable(view, held == null, Modifier.padding(bottom = 16.dp), onAsk = tryAgain)
                 }
             }
             items(view.cards, key = { it.key }) { card ->
@@ -326,15 +371,15 @@ internal fun PickPage(
             }
             val noAnswer = view.noAnswer
             if (noAnswer != null) {
-                item(key = "missed") { NobodyAnswered(view, noAnswer, held, onSearch = pick::searchAgain) }
+                item(key = "missed") { NobodyAnswered(view, noAnswer, held, frame.isAdmin, cardTitle, onSearch = { tryAgain(null) }) }
             } else if (view.nothingFound) {
-                item(key = "nothing") { NothingFound(view, held, onSearch = pick::searchAgain) }
+                item(key = "nothing") { NothingFound(view, held, cardTitle, onSearch = { tryAgain(null) }) }
             }
             // Below the sources, so that none of them moves when a search ends.
             if (isOther && noAnswer == null && (view.searching || view.unavailable.isNotEmpty())) {
                 item(key = "still") {
                     val above = Modifier.padding(top = if (view.cards.isEmpty() && !view.nothingFound) 0.dp else 12.dp)
-                    if (view.searching) Searching(above) else Unavailable(view, held == null, above, pick::askAgain)
+                    if (view.searching) Searching(above) else Unavailable(view, held == null, above, tryAgain)
                 }
             }
             if (view.earlier.isNotEmpty()) {
@@ -362,6 +407,15 @@ internal fun PickPage(
     now?.cards?.find { it.key == details.value }?.let { SourceDetailsDialog(it, onClose = { details.value = null }) }
 }
 
+/** A press on Try again, whose button may be gone with the answer. */
+private class AskedAgain(
+    /** Null asks all of them. */
+    val service: String?,
+    val before: FfiPickView,
+) {
+    var hasMoved = false
+}
+
 /** The sources and the room they leave for a head that scrolls with them. */
 private class SourceList(val state: LazyListState, val headRoom: MutableIntState) {
     /** The list begins lower down without the [room], and the sources stay where they are on the screen. */
@@ -372,6 +426,18 @@ private class SourceList(val state: LazyListState, val headRoom: MutableIntState
         // Below the first item, which is the room, the place in the list has to change with it.
         val first = state.firstVisibleItemIndex
         if (first > 0) state.requestScrollToItem(first, state.firstVisibleItemScrollOffset - change)
+    }
+
+    /** Moves no further than it takes to have the item at [index] whole in sight. */
+    suspend fun show(index: Int) {
+        // It is as high as its words, which are not known before it is there.
+        repeat(2) {
+            val info = state.layoutInfo
+            val end = info.viewportEndOffset - info.afterContentPadding
+            val item = info.visibleItemsInfo.find { it.index == index }
+            if (item != null && item.offset + item.size <= end) return
+            state.scrollToItem(index, (item?.size ?: 0) - end)
+        }
     }
 
     /** Where the head stands, unless it is out of sight. */
@@ -663,17 +729,27 @@ private fun Searching(modifier: Modifier = Modifier) {
     }
 }
 
+/** The same on a page, with one distance to the sources for one and for two lines of text. */
+private val PageLine = Modifier
+    .fillMaxWidth()
+    .heightIn(min = 48.dp)
+    .padding(top = 8.dp, bottom = 12.dp)
+
 /**
  * How many sources there are. It is as high as its longest words from the start, so that the sources
  * do not move when the search ends.
  */
 @Composable
-private fun SourcesLine(view: FfiPickView, isOpen: Boolean, onToggle: () -> Unit) {
+private fun SourcesLine(view: FfiPickView, isOpen: Boolean, isPage: Boolean, focus: FocusRequester, onToggle: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val style = pickText(13, 20f)
     val canOpen = view.unavailable.isNotEmpty() && !view.searching
+    val takesFocus = Modifier.focusRequester(focus).focusable()
+    // While a finger is used, a button takes no focus by itself.
+    val isTouched = LocalInputModeManager.current.inputMode == InputMode.Touch
     val toggle = if (!canOpen) Modifier else {
         Modifier
+            .then(if (isTouched) takesFocus else Modifier.focusRequester(focus))
             .clip(SoulbeetShapes.sm)
             .clickable(role = Role.Button, onClick = onToggle)
             .semantics {
@@ -684,9 +760,12 @@ private fun SourcesLine(view: FfiPickView, isOpen: Boolean, onToggle: () -> Unit
                 }
             }
     }
-    Box(toggle.then(Line), contentAlignment = Alignment.CenterStart) {
+    Box(
+        modifier = toggle.then(if (isPage) PageLine else Line),
+        contentAlignment = if (isPage) Alignment.BottomStart else Alignment.CenterStart,
+    ) {
         ChangingWords(sourcesLines(view), showing = "", Modifier.padding(end = 20.dp).clearAndSetSemantics {}, style = style)
-        if (view.searching) return@Box Searching()
+        if (view.searching) return@Box Searching(takesFocus)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -697,6 +776,7 @@ private fun SourcesLine(view: FfiPickView, isOpen: Boolean, onToggle: () -> Unit
                 color = colors.textSecondary,
                 modifier = Modifier
                     .weight(1f, fill = false)
+                    .then(if (canOpen) Modifier else takesFocus)
                     .semantics { liveRegion = LiveRegionMode.Polite },
             )
             if (canOpen) {
@@ -773,14 +853,22 @@ internal fun WordButton(word: String, name: String, enabled: Boolean = true, onC
 
 /** Nobody could say whether there are sources, which is not the same as none. */
 @Composable
-private fun NobodyAnswered(view: FfiPickView, why: FfiPickNoAnswer, @StringRes held: Int?, onSearch: () -> Unit) {
-    val (title, detail) = noAnswerWords(view, why)
+private fun NobodyAnswered(
+    view: FfiPickView,
+    why: FfiPickNoAnswer,
+    @StringRes held: Int?,
+    isAdmin: Boolean,
+    focus: FocusRequester,
+    onSearch: () -> Unit,
+) {
+    val (title, detail) = noAnswerWords(view, why, isAdmin)
     // With another source to choose the button is in the bar.
     val button = NoticeButton.TryAgain(view.searching, onSearch).takeIf { view.otherSource == null }
     Box {
         NoticeCard(
             title = title,
             detail = detail,
+            focus = focus,
             isAway = true,
             button = button,
             held = held?.takeIf { button != null }?.let { stringResource(it) },
@@ -790,42 +878,20 @@ private fun NobodyAnswered(view: FfiPickView, why: FfiPickNoAnswer, @StringRes h
 }
 
 @Composable
-private fun NothingFound(view: FfiPickView, @StringRes held: Int?, onSearch: () -> Unit) {
-    val colors = LocalSoulbeetColors.current
-    Surface(
-        shape = SoulbeetShapes.md,
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(15.dp)) {
-            Column(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
-                Text(nothingFoundTitle(view), style = pickText(15, 20.25f, FontWeight.SemiBold), color = colors.textPrimary)
-                nothingFoundDetail(view)?.let { Note(it) }
-            }
-            // With another source to choose the button is in the bar.
-            if (view.otherSource == null) {
-                held?.let { Note(stringResource(it)) }
-                Button(
-                    onClick = onSearch,
-                    enabled = held == null,
-                    shape = SoulbeetShapes.full,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.leafSolid,
-                        contentColor = colors.leafInk,
-                        disabledContainerColor = colors.leafSolid,
-                        disabledContentColor = colors.leafInk,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    modifier = Modifier
-                        .padding(top = 14.dp)
-                        .heightIn(min = 48.dp)
-                        .alpha(if (held == null) 1f else 0.5f),
-                ) {
-                    Text(stringResource(R.string.android_search_search_again), style = pickText(15, 20f, FontWeight.SemiBold))
-                }
-            }
-        }
+private fun NothingFound(view: FfiPickView, @StringRes held: Int?, focus: FocusRequester, onSearch: () -> Unit) {
+    val title = nothingFoundTitle(view)
+    val detail = nothingFoundDetail(view)
+    // With another source to choose the button is in the bar.
+    val button = NoticeButton.TryAgain(working = false, onSearch).takeIf { view.otherSource == null }
+    Box {
+        NoticeCard(
+            title = title,
+            detail = detail,
+            focus = focus,
+            button = button,
+            held = held?.takeIf { button != null }?.let { stringResource(it) },
+        )
+        SpokenEnd(listOfNotNull(title, detail).joinToString(". "))
     }
 }
 

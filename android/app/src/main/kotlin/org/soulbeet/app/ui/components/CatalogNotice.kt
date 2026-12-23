@@ -2,6 +2,7 @@ package org.soulbeet.app.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -43,17 +46,16 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import org.soulbeet.app.CatalogEnd
-import org.soulbeet.app.CatalogTrouble
-import org.soulbeet.app.CatalogWhy
+import org.soulbeet.app.CatalogCard
 import org.soulbeet.app.R
 import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.screens.pickText
-import org.soulbeet.core.FfiCatalogOutcome
+import org.soulbeet.core.FfiCatalogEnd
+import org.soulbeet.core.FfiCatalogGap
+import org.soulbeet.core.FfiCatalogWhy
 import org.soulbeet.media.R as MediaR
 
 /** The one thing to do about it. */
@@ -79,8 +81,10 @@ internal data class NoticeLink(
 @Composable
 internal fun NoticeCard(
     title: String,
-    detail: String,
+    detail: String? = null,
     modifier: Modifier = Modifier,
+    /** With it the title can take the focus. */
+    focus: FocusRequester? = null,
     /** Something could not be reached. */
     isAway: Boolean = false,
     button: NoticeButton? = null,
@@ -109,10 +113,12 @@ internal fun NoticeCard(
                         text = title,
                         style = pickText(16, 24f, FontWeight.SemiBold),
                         color = colors.textPrimary,
-                        modifier = Modifier.semantics { heading() },
+                        modifier = Modifier
+                            .then(if (focus != null) Modifier.focusRequester(focus).focusable() else Modifier)
+                            .semantics { heading() },
                     )
                     val sentence = pickText(13, 20f)
-                    Text(detail, style = sentence, color = colors.textSecondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    detail?.let { Text(it, style = sentence, color = colors.textSecondary) }
                     held?.let { Text(it, style = sentence, color = colors.textSecondary) }
                 }
             }
@@ -133,6 +139,7 @@ internal fun NoticeCard(
 private fun MainButton(button: NoticeButton, isLocked: Boolean, isHeld: Boolean) {
     val colors = LocalSoulbeetColors.current
     val isWorking = (button as? NoticeButton.TryAgain)?.working == true
+    val isWaiting = isLocked && !isWorking && button is NoticeButton.TryAgain
     val busy = stringResource(R.string.android_common_loading)
     Button(
         // It keeps the focus while it waits.
@@ -146,7 +153,7 @@ private fun MainButton(button: NoticeButton, isLocked: Boolean, isHeld: Boolean)
             .alpha(if (isHeld) 0.5f else 1f)
             .semantics {
                 if (isWorking) stateDescription = busy
-                if (isHeld) disabled()
+                if (isHeld || isWaiting) disabled()
             },
     ) {
         if (button is NoticeButton.TryAgain) {
@@ -177,7 +184,9 @@ private fun Link(link: NoticeLink, isLocked: Boolean) {
                 .clip(SoulbeetShapes.sm)
                 .clickable(role = Role.Button) { if (!(link.asks && isLocked)) link.onClick() }
                 .heightIn(min = 48.dp)
-                .semantics(mergeDescendants = true) { if (link.working) stateDescription = busy },
+                .semantics(mergeDescendants = true) {
+                    if (link.working) stateDescription = busy else if (link.asks && isLocked) disabled()
+                },
         ) {
             Text(link.word, style = pickText(15, 20f, FontWeight.SemiBold), color = colors.leafText)
         }
@@ -190,34 +199,91 @@ private fun Link(link: NoticeLink, isLocked: Boolean) {
     }
 }
 
-/** Title and sentence of the card, and what a screen reader hears. */
+/** Below the rows, when a part of the page could not be asked for. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun catalogWords(why: CatalogWhy, tab: SearchFilter, query: String): Pair<String, String> = when (why) {
-    is CatalogWhy.Missed -> when (why.trouble) {
-        CatalogTrouble.TIMED_OUT ->
-            stringResource(R.string.search_catalog_too_long) to stringResource(R.string.search_catalog_retry_or_other, query)
-        CatalogTrouble.FAILED, CatalogTrouble.OFFLINE ->
-            stringResource(R.string.search_catalog_failed) to stringResource(R.string.search_catalog_retry_or_other, query)
-        CatalogTrouble.NOT_CONNECTED ->
-            stringResource(MediaR.string.player_failed_no_server) to stringResource(R.string.search_catalog_connect)
-        CatalogTrouble.NOT_THERE ->
-            stringResource(R.string.search_catalog_not_there) to stringResource(R.string.search_catalog_not_there_detail, query)
-    }
-    is CatalogWhy.Empty -> when (why.outcome) {
-        FfiCatalogOutcome.ALL_OWNED ->
-            stringResource(R.string.search_catalog_owned) to stringResource(R.string.search_catalog_owned_detail, query)
-        FfiCatalogOutcome.OTHER_TAB -> {
-            val title = when (tab) {
-                SearchFilter.TRACKS -> R.string.search_catalog_none_tracks
-                SearchFilter.ALBUMS -> R.string.search_catalog_none_albums
-                SearchFilter.ARTISTS -> R.string.search_catalog_none_artists
-                SearchFilter.ALL -> R.string.search_catalog_none
-            }
-            stringResource(title) to stringResource(R.string.search_catalog_other_tab, query)
-        }
-        else -> stringResource(R.string.search_catalog_none) to stringResource(R.string.search_catalog_none_detail, query)
+internal fun MissedLine(words: String, isWorking: Boolean, onTryAgain: () -> Unit, modifier: Modifier = Modifier) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = modifier) {
+        Text(
+            text = words,
+            style = pickText(14, 20f, FontWeight.Medium),
+            color = LocalSoulbeetColors.current.textSecondary,
+            modifier = Modifier.align(Alignment.CenterVertically),
+        )
+        val again = NoticeLink(
+            word = stringResource(R.string.downloads_try_again),
+            asks = true,
+            working = isWorking,
+            onClick = onTryAgain,
+        )
+        Link(again, isLocked = isWorking)
     }
 }
+
+@Composable
+internal fun gapWords(gap: FfiCatalogGap): String = stringResource(
+    when (gap) {
+        FfiCatalogGap.TRACKS -> R.string.search_gap_tracks
+        FfiCatalogGap.ALBUMS -> R.string.search_gap_albums
+        FfiCatalogGap.ARTISTS -> R.string.search_gap_artists
+        FfiCatalogGap.TRACKS_ALBUMS -> R.string.search_gap_tracks_albums
+        FfiCatalogGap.TRACKS_ARTISTS -> R.string.search_gap_tracks_artists
+        FfiCatalogGap.ALBUMS_ARTISTS -> R.string.search_gap_albums_artists
+    },
+)
+
+/** The title of the card, and the sentence under it. */
+@Composable
+internal fun catalogWords(end: FfiCatalogEnd, tab: SearchFilter): Pair<String, String?> = when (end.why) {
+    FfiCatalogWhy.TIMED_OUT ->
+        stringResource(R.string.search_catalog_too_long) to stringResource(R.string.search_catalog_retry_or_other, end.words)
+    FfiCatalogWhy.FAILED ->
+        stringResource(R.string.search_catalog_failed) to stringResource(R.string.search_catalog_retry_or_other, end.words)
+    FfiCatalogWhy.SIGNED_OUT -> stringResource(R.string.errors_session_expired) to null
+    FfiCatalogWhy.NOT_CONNECTED ->
+        stringResource(MediaR.string.player_failed_no_server) to stringResource(R.string.search_catalog_connect)
+    FfiCatalogWhy.NOT_THERE ->
+        stringResource(R.string.search_catalog_not_there) to stringResource(R.string.search_catalog_not_there_detail, end.words)
+    FfiCatalogWhy.NOTHING ->
+        stringResource(R.string.search_catalog_none) to stringResource(R.string.search_catalog_none_detail, end.words)
+    FfiCatalogWhy.ALL_OWNED -> stringResource(R.string.search_catalog_owned) to
+        if (end.offersAll) null else stringResource(R.string.search_catalog_owned_detail, end.words)
+    FfiCatalogWhy.OTHER_TAB -> {
+        val title = when (tab) {
+            SearchFilter.TRACKS -> R.string.search_catalog_none_tracks
+            SearchFilter.ALBUMS -> R.string.search_catalog_none_albums
+            SearchFilter.ARTISTS -> R.string.search_catalog_none_artists
+            SearchFilter.ALL -> R.string.search_catalog_none
+        }
+        stringResource(title) to stringResource(R.string.search_catalog_other_tab, end.words)
+    }
+}
+
+/** What a screen reader hears of it. */
+private fun says(words: Pair<String, String?>): String = words.second?.let { "${words.first}. $it" } ?: words.first
+
+/** Something could not be reached, and asking it again may help. */
+internal val FfiCatalogWhy.canRetry: Boolean
+    get() = this == FfiCatalogWhy.TIMED_OUT || this == FfiCatalogWhy.FAILED
+
+/** The server has to be connected first. */
+private val FfiCatalogWhy.needsServer: Boolean
+    get() = this == FfiCatalogWhy.SIGNED_OUT || this == FfiCatalogWhy.NOT_CONNECTED
+
+/** What was pressed in Search about the catalog: a button of the card, or a line below the rows. */
+internal enum class CatalogPress { TRY_AGAIN, MUSICBRAINZ, DEFAULT, SHOW_ALL, MISSED_LINE, MUSICBRAINZ_LINE }
+
+/** Whether the card has the button for [press]. */
+internal fun CatalogCard.offers(press: CatalogPress): Boolean = when (press) {
+    CatalogPress.TRY_AGAIN -> end.why.canRetry
+    CatalogPress.MUSICBRAINZ -> end.offersMusicbrainz
+    CatalogPress.DEFAULT -> offersDefault
+    CatalogPress.SHOW_ALL -> end.offersAll
+    CatalogPress.MISSED_LINE, CatalogPress.MUSICBRAINZ_LINE -> false
+}
+
+private val CatalogCard.offersDefault: Boolean
+    get() = end.wasMusicbrainz && !end.why.canRetry && !end.why.needsServer && !end.offersAll
 
 /** What the card of Search can do. */
 class CatalogNoticeActions(
@@ -233,71 +299,69 @@ class CatalogNoticeActions(
 
 /** Stands where the catalog's rows would, below what the library has. */
 @Composable
-internal fun CatalogNotice(end: CatalogEnd, tab: SearchFilter, query: String, actions: CatalogNoticeActions, modifier: Modifier = Modifier) {
-    val (title, detail) = catalogWords(end.why, tab, query)
-    val choose = NoticeLink(stringResource(R.string.search_choose_a_source), onClick = actions.onChooseSource)
-    var button: NoticeButton? = null
-    val links = when (val why = end.why) {
-        is CatalogWhy.Missed -> if (why.trouble == CatalogTrouble.NOT_CONNECTED) {
-            button = NoticeButton.OpenSettings(actions.onSettings)
-            emptyList()
-        } else {
-            button = NoticeButton.TryAgain(end.asking && !end.askingMusicBrainz, actions.onTryAgain)
-            val musicBrainz = stringResource(R.string.search_musicbrainz)
-            listOfNotNull(
-                NoticeLink(musicBrainz, asks = true, working = end.askingMusicBrainz, onClick = actions.onMusicBrainz)
-                    .takeIf { end.offersMusicBrainz },
-                choose,
-            )
-        }
-        is CatalogWhy.Empty -> if (why.outcome == FfiCatalogOutcome.OTHER_TAB) {
-            listOf(NoticeLink(stringResource(R.string.search_catalog_show_all), onClick = actions.onShowAll))
-        } else {
-            val back = stringResource(R.string.search_desktop_return_default)
-            listOfNotNull(NoticeLink(back, asks = true, onClick = actions.onDefault).takeIf { end.wasMusicBrainz }, choose)
-        }
+internal fun CatalogNotice(
+    card: CatalogCard,
+    tab: SearchFilter,
+    actions: CatalogNoticeActions,
+    focus: FocusRequester,
+    modifier: Modifier = Modifier,
+) {
+    val end = card.end
+    val (title, detail) = catalogWords(end, tab)
+    val button = when {
+        end.why.needsServer -> NoticeButton.OpenSettings(actions.onSettings)
+        end.why.canRetry -> NoticeButton.TryAgain(card.asking && !card.askingMusicBrainz, actions.onTryAgain)
+        else -> null
     }
-    NoticeCard(title, detail, modifier, isAway = end.why is CatalogWhy.Missed, button = button, links = links)
+    val musicBrainz = stringResource(R.string.search_musicbrainz)
+    val links = listOfNotNull(
+        NoticeLink(musicBrainz, asks = true, working = card.askingMusicBrainz, onClick = actions.onMusicBrainz)
+            .takeIf { end.offersMusicbrainz },
+        NoticeLink(stringResource(R.string.search_catalog_show_all), onClick = actions.onShowAll).takeIf { end.offersAll },
+        NoticeLink(stringResource(R.string.search_desktop_return_default), asks = true, onClick = actions.onDefault)
+            .takeIf { card.offersDefault },
+        NoticeLink(stringResource(R.string.search_choose_a_source), onClick = actions.onChooseSource)
+            .takeUnless { end.why.needsServer || end.why == FfiCatalogWhy.OTHER_TAB },
+    )
+    NoticeCard(title, detail, modifier, focus, isAway = button != null, button = button, links = links)
 }
 
 /** The same for an album or artist of the catalog that did not open. */
 @Composable
 internal fun CatalogPageNotice(
-    trouble: CatalogTrouble,
-    name: String,
+    miss: FfiCatalogEnd,
     /** It is asked for again, and this stays until the answer is there. */
     asking: Boolean,
     onTryAgain: () -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val (title, words) = catalogWords(CatalogWhy.Missed(trouble), SearchFilter.ALL, name)
-    val hasOwnWords = trouble == CatalogTrouble.NOT_THERE || trouble == CatalogTrouble.NOT_CONNECTED
-    val detail = if (hasOwnWords) words else stringResource(R.string.search_catalog_retry, name)
+    val (title, words) = catalogWords(miss, SearchFilter.ALL)
+    val detail = if (miss.why.canRetry) stringResource(R.string.search_catalog_retry, miss.words) else words
     Box(modifier) {
         NoticeCard(
             title = title,
             detail = detail,
-            isAway = trouble != CatalogTrouble.NOT_THERE,
-            button = when (trouble) {
-                CatalogTrouble.NOT_THERE -> null
-                CatalogTrouble.NOT_CONNECTED -> NoticeButton.OpenSettings(onSettings)
-                else -> NoticeButton.TryAgain(asking, onTryAgain)
+            isAway = miss.why != FfiCatalogWhy.NOT_THERE,
+            button = when {
+                miss.why.needsServer -> NoticeButton.OpenSettings(onSettings)
+                miss.why.canRetry -> NoticeButton.TryAgain(asking, onTryAgain)
+                else -> null
             },
             color = LocalSoulbeetColors.current.surface,
         )
-        SpokenEnd("$title. $detail".takeUnless { asking })
+        SpokenEnd(says(title to detail).takeUnless { asking })
     }
 }
 
 /** How a search ended, for [SpokenEnd]. Null while the listener still waits for it. */
 @Composable
-internal fun catalogSpoken(isWaiting: Boolean, end: CatalogEnd?, found: Int, tab: SearchFilter, query: String): String? = when {
+internal fun catalogSpoken(isWaiting: Boolean, end: FfiCatalogEnd?, gap: FfiCatalogGap?, found: Int, tab: SearchFilter): String? = when {
     isWaiting -> null
-    end != null -> catalogWords(end.why, tab, query).let { (title, detail) -> "$title. $detail" }
+    end != null -> says(catalogWords(end, tab))
     else -> {
         val matches = pluralStringResource(R.plurals.search_catalog_matches, found, found)
-        "${stringResource(R.string.search_catalog_heading)}. $matches"
+        listOfNotNull(stringResource(R.string.search_catalog_heading), matches, gap?.let { gapWords(it) }).joinToString(". ")
     }
 }
 

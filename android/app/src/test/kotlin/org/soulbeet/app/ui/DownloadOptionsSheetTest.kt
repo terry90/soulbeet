@@ -296,7 +296,7 @@ class DownloadOptionsSheetTest {
         compose.onNodeWithText("Previous matches, not available right now").assertIsDisplayed()
         compose.onNodeWithText("Driftwood Codes").assertIsDisplayed()
         button("Download").assertDoesNotExist()
-        button("Search again").assertHeightIsAtLeast(48.dp).performClick()
+        button("Try again").assertHeightIsAtLeast(48.dp).performClick()
         assertEquals(listOf("search"), pick.asked)
     }
 
@@ -711,7 +711,7 @@ class DownloadOptionsSheetTest {
         button("Choose another source").assertIsNotEnabled()
         turnTo(pickView(emptyList(), nothingFound = true))
         compose.onNodeWithText(offline).assertIsDisplayed()
-        button("Search again").assertIsNotEnabled()
+        button("Try again").assertIsNotEnabled()
     }
 
     @Test

@@ -113,16 +113,21 @@ private fun whyLeftOut(view: FfiPickView): String? = when (view.leftOut) {
     null -> null
 }
 
-/** Title and sentence of a page where nobody could say whether there are sources. */
+/** Title and sentence of a page where nobody could say whether there are sources. An admin can switch one on. */
 @Composable
-internal fun noAnswerWords(view: FfiPickView, why: FfiPickNoAnswer): Pair<String, String> {
+internal fun noAnswerWords(view: FfiPickView, why: FfiPickNoAnswer, isAdmin: Boolean): Pair<String, String> {
     val title = when (why) {
         FfiPickNoAnswer.NONE_ON -> R.string.search_no_source_on
         FfiPickNoAnswer.NONE_FITS -> R.string.search_no_source_fits
         FfiPickNoAnswer.TIMED_OUT -> R.string.search_direct_too_long
         FfiPickNoAnswer.FAILED -> R.string.search_direct_failed
     }
-    return stringResource(title) to (whyLeftOut(view) ?: stringResource(R.string.search_direct_retry))
+    val detail = if (isAdmin && view.leftOut == FfiPickLeftOut.NONE_ON) {
+        stringResource(R.string.search_no_source_on_admin)
+    } else {
+        whyLeftOut(view) ?: stringResource(R.string.search_direct_retry)
+    }
+    return stringResource(title) to detail
 }
 
 /** What a source has: the songs, when some are missing, the quality, the size and the speed. */

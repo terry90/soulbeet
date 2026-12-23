@@ -127,7 +127,7 @@ import org.soulbeet.core.FfiClientBootstrap
 import org.soulbeet.core.FfiNavidromeCredentials
 import org.soulbeet.core.FfiAutoDownloadEvent
 import org.soulbeet.core.FfiCacheStats
-import org.soulbeet.core.FfiCatalogMiss
+import org.soulbeet.core.FfiCatalogEnd
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectRepeatMode
@@ -360,7 +360,7 @@ data class RemoteAlbumDetailUi(
     val tracks: List<FfiOnlineTrackMatch> = emptyList(),
     val isLoading: Boolean = true,
     /** Why the songs are not there. It stays while they are asked for again. */
-    val miss: CatalogTrouble? = null,
+    val miss: FfiCatalogEnd? = null,
     val returnToArtist: FfiOnlineArtistMatch? = null,
 )
 
@@ -369,7 +369,7 @@ data class RemoteArtistDetailUi(
     val detail: FfiRemoteArtistDetail? = null,
     val isLoading: Boolean = true,
     /** Why the page is empty. It stays while the artist is asked for again. */
-    val miss: CatalogTrouble? = null,
+    val miss: FfiCatalogEnd? = null,
 )
 
 sealed interface TrackAcquireState {
@@ -7475,7 +7475,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun runRemoteSearch(ask: CatalogAsk, gen: Long) {
         try {
-            val core = coreClientProvider() ?: throw FfiCatalogMiss.Failed(false)
+            val core = checkNotNull(coreClientProvider())
             val remote = withContext(ioDispatcher) {
                 core.searchRemote(query = ask.query, provider = ask.provider, limit = 20u)
             }
@@ -7492,7 +7492,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         remote = remote,
                     ),
                     ownedRemoteTrackIds = state.ownedRemoteTrackIds + resolvedOwned,
-                    catalog = state.catalog.answered(remote.outcomes),
+                    catalog = state.catalog.answered(remote.tabs),
                 )
             }
         } catch (e: CancellationException) {
@@ -7501,11 +7501,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             awaitLibraryAnswer()
             if (remoteSearchGen.get() != gen) return
             _uiState.update { state ->
-                val catalog = state.catalog.missed(catalogMiss(e))
+                val catalog = state.catalog.missed(catalogMiss(e, ask.query))
                 state.copy(
                     catalog = catalog,
                     // Rows of other words go with them.
-                    searchResults = when (catalog.outcomes) {
+                    searchResults = when (catalog.tabs) {
                         null -> state.searchResults?.withoutCatalog()
                         else -> state.searchResults
                     },
@@ -7541,9 +7541,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val gen = remoteAlbumGen.incrementAndGet()
         remoteAlbumJob = viewModelScope.launch {
             try {
-                val core = coreClientProvider() ?: throw FfiCatalogMiss.Failed(false)
+                val core = checkNotNull(coreClientProvider())
                 val detail: FfiRemoteAlbumDetail = withContext(ioDispatcher) {
-                    core.getRemoteAlbum(album.id)
+                    core.getRemoteAlbum(album.id, album.title)
                 }
                 if (remoteAlbumGen.get() != gen) return@launch
                 val ownedTracks = withContext(ioDispatcher) {
@@ -7571,7 +7571,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     state.copy(
                         remoteAlbumDetail = current.copy(
                             isLoading = false,
-                            miss = catalogMiss(e).trouble,
+                            miss = catalogMiss(e, album.title),
                         ),
                     )
                 }
@@ -7757,12 +7757,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val gen = remoteArtistGen.incrementAndGet()
         remoteArtistJob = viewModelScope.launch {
             try {
-                val core = coreClientProvider() ?: throw FfiCatalogMiss.Failed(false)
+                val core = checkNotNull(coreClientProvider())
                 val detail = withContext(ioDispatcher) {
                     core.getRemoteArtist(artistId = artist.id, name = artist.name)
                 }
                 if (remoteArtistGen.get() != gen) return@launch
-                val ownedTracks = if (detail != null && detail.topTracks.isNotEmpty()) {
+                val ownedTracks = if (detail.topTracks.isNotEmpty()) {
                     withContext(ioDispatcher) {
                         resolveOwnedRemoteTracks(core, detail.topTracks, emptyList())
                     }
@@ -7772,24 +7772,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (remoteArtistGen.get() != gen) return@launch
                 _uiState.update { state ->
                     val current = state.remoteArtistDetail ?: return@update state
-                    if (detail != null) {
-                        state.copy(
-                            remoteArtistDetail = current.copy(
-                                artist = detail.artist,
-                                detail = detail,
-                                isLoading = false,
-                                miss = null,
-                            ),
-                            ownedRemoteTrackIds = state.ownedRemoteTrackIds + ownedTracks,
-                        )
-                    } else {
-                        state.copy(
-                            remoteArtistDetail = current.copy(
-                                isLoading = false,
-                                miss = CatalogTrouble.NOT_THERE,
-                            ),
-                        )
-                    }
+                    state.copy(
+                        remoteArtistDetail = current.copy(
+                            artist = detail.artist,
+                            detail = detail,
+                            isLoading = false,
+                            miss = null,
+                        ),
+                        ownedRemoteTrackIds = state.ownedRemoteTrackIds + ownedTracks,
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -7800,7 +7791,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     state.copy(
                         remoteArtistDetail = current.copy(
                             isLoading = false,
-                            miss = catalogMiss(e).trouble,
+                            miss = catalogMiss(e, artist.name),
                         ),
                     )
                 }

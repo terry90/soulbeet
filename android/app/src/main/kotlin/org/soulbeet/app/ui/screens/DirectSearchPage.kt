@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -65,6 +67,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -102,6 +105,8 @@ internal fun DirectSearchPage(
     shown: SourcePickUi?,
     /** Why nothing can be searched for or sent now. */
     @StringRes held: Int?,
+    /** The listener can switch services on. */
+    isAdmin: Boolean,
     actions: DirectSearchActions,
     /** How far the player and the tabs stand in front of the page. */
     pageEnd: Dp,
@@ -130,14 +135,17 @@ internal fun DirectSearchPage(
             Controls(direct, words, isSearching = shown?.view?.searching == true, field = field, actions = actions)
         },
         idle = {
-            NoticeCard(
-                title = stringResource(R.string.search_direct_empty_title),
-                detail = stringResource(R.string.search_direct_empty_body),
-            )
+            if (direct.isSettled) {
+                NoticeCard(
+                    title = stringResource(R.string.search_direct_empty_title),
+                    detail = stringResource(R.string.search_direct_empty_body),
+                )
+            }
         },
         onBarHeight = onBarHeight,
+        isAdmin = isAdmin,
     )
-    PickPage(shown, frame, held, actions.onViewTransfers, actions.onBack)
+    PickPage(shown.takeIf { direct.isSettled }, frame, held, actions.onViewTransfers, actions.onBack)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -167,7 +175,7 @@ private fun Controls(
                 services.forEach { ServiceBox(it, direct.isTicked(it), onToggle = { actions.onService(it.id) }) }
             }
         }
-        if (services.any { it.isSlow && direct.isTicked(it) }) {
+        if (services.any { it.isSlow }) {
             Text(stringResource(R.string.search_dc_rate_note), style = pickText(12, 18f), color = colors.textMuted)
         }
         if (direct.hasNoneTicked) {
@@ -188,6 +196,7 @@ private fun Field(words: String, isSearching: Boolean, focus: FocusRequester, ac
     var hasFocus by remember { mutableStateOf(false) }
     val name = stringResource(R.string.search_direct_input_aria)
     val button = stringResource(R.string.search_sources_btn)
+    val busy = stringResource(R.string.android_common_loading)
     val buttonStyle = pickText(14, 20f, FontWeight.SemiBold)
     val search = {
         focusManager.clearFocus()
@@ -204,12 +213,16 @@ private fun Field(words: String, isSearching: Boolean, focus: FocusRequester, ac
                 .background(colors.surface, FieldShape)
                 .border(1.dp, if (hasFocus) colors.leafSolid else colors.borderDefault, FieldShape),
         ) {
-            Box(if (hasWords) Modifier.padding(start = 14.dp, end = 10.dp).size(18.dp) else Modifier.width(14.dp)) {
-                if (hasWords && isSearching) {
-                    CircularProgressIndicator(Modifier.size(18.dp), colors.leafText, strokeWidth = 2.dp)
-                } else if (hasWords) {
-                    Icon(Icons.Outlined.Search, contentDescription = null, tint = colors.textMuted)
-                }
+            // The same margin as in the field of Search.
+            if (hasWords) {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.padding(start = 12.dp, end = 10.dp).size(20.dp),
+                )
+            } else {
+                Spacer(Modifier.width(12.dp))
             }
             BasicTextField(
                 value = words,
@@ -264,20 +277,28 @@ private fun Field(words: String, isSearching: Boolean, focus: FocusRequester, ac
                     .heightIn(min = 48.dp)
                     .padding(4.dp)
                     .background(colors.leafSolid, HalfShape)
-                    .semantics { contentDescription = button },
+                    .semantics {
+                        contentDescription = button
+                        if (isSearching) stateDescription = busy
+                    },
             ) {
                 Box(Modifier.widthIn(min = 40.dp).heightIn(min = 40.dp), contentAlignment = Alignment.Center) {
+                    // Its words keep their room, so that the field stays as wide as it is.
                     if (hasWords) {
                         Text(
                             text = button,
                             style = buttonStyle,
                             color = colors.leafInk,
                             softWrap = false,
-                            modifier = Modifier.padding(horizontal = 14.dp).clearAndSetSemantics {},
+                            modifier = Modifier
+                                .padding(horizontal = 14.dp)
+                                .alpha(if (isSearching) 0f else 1f)
+                                .clearAndSetSemantics {},
                         )
-                    } else if (isSearching) {
+                    }
+                    if (isSearching) {
                         CircularProgressIndicator(Modifier.size(18.dp), colors.leafInk, strokeWidth = 2.dp)
-                    } else {
+                    } else if (!hasWords) {
                         Icon(
                             imageVector = Icons.Outlined.Search,
                             contentDescription = null,

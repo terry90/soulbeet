@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.History
@@ -40,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,7 +68,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import org.soulbeet.app.AppUiState
-import org.soulbeet.app.CatalogEnd
+import org.soulbeet.app.CatalogCard
 import org.soulbeet.app.MUSICBRAINZ
 import org.soulbeet.app.R
 import org.soulbeet.app.SearchFilter
@@ -80,6 +82,8 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.CatalogNotice
 import org.soulbeet.app.ui.components.CatalogNoticeActions
+import org.soulbeet.app.ui.components.CatalogPress
+import org.soulbeet.app.ui.components.MissedLine
 import org.soulbeet.app.ui.components.PlaylistArtwork
 import org.soulbeet.app.ui.components.SongGap
 import org.soulbeet.app.ui.components.SongHeight
@@ -90,6 +94,8 @@ import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.WidePage
 import org.soulbeet.app.ui.components.catalogSpoken
+import org.soulbeet.app.ui.components.gapWords
+import org.soulbeet.app.ui.components.offers
 import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.saidOnce
@@ -98,6 +104,7 @@ import org.soulbeet.app.ui.components.tabListPadding
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
+import org.soulbeet.core.FfiCatalogGap
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineArtistMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
@@ -147,26 +154,47 @@ internal fun SearchScreen(
     // Held back until the library has answered, so that the card never moves.
     val waitsForLibrary = state.isSearching || results == null && state.catalog.ask == null
     val isAsking = state.catalog.isRunning || waitsForLibrary
-    val catalogEnd = state.catalog.end(state.searchFilter, hasRows = catalogFound.rows > 0)
+    val card = state.catalog.card(state.searchFilter, hasRows = catalogFound.rows > 0)
         .takeUnless { waitsForLibrary || state.config.offlineOnly }
+    val gap = state.catalog.gap(state.searchFilter).takeIf { catalogFound.rows > 0 }
+    val offersMusicBrainz = catalogFound.rows > 0 && card == null && (!isAsking || gap != null) &&
+        !catalogFound.provider.equals(MUSICBRAINZ, ignoreCase = true)
+    val list = rememberLazyListState()
     val catalogHeading = remember { FocusRequester() }
-    // A press on the card, whose button goes away once there are rows.
-    var pressedFor by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(state.catalog, query) {
-        if (pressedFor == null || state.catalog.isRunning) return@LaunchedEffect
-        val isSame = pressedFor == query
-        pressedFor = null
-        if (isSame && catalogEnd == null) catalogHeading.requestFocusIfPresent()
+    val cardTitle = remember { FocusRequester() }
+    // The words and the button that was pressed for them.
+    var pressed by remember { mutableStateOf<Pair<String, CatalogPress>?>(null) }
+    LaunchedEffect(state.catalog, state.searchFilter, query, isAsking) {
+        val (words, press) = pressed ?: return@LaunchedEffect
+        if (words != query || !isAsking) pressed = null
+        val isThere = when (press) {
+            CatalogPress.MISSED_LINE -> gap != null
+            CatalogPress.MUSICBRAINZ_LINE -> offersMusicBrainz
+            else -> card?.offers(press) == true
+        }
+        if (words != query || isThere) return@LaunchedEffect
+        withFrameNanos {}
+        if (card != null) {
+            cardTitle.requestFocusIfPresent()
+        } else if (!catalogHeading.requestFocusIfPresent()) {
+            // Below a long library it is out of sight.
+            val below = catalogFound.items + listOf(gap != null, offersMusicBrainz).count { it }
+            val info = list.layoutInfo
+            val tabs = info.visibleItemsInfo.find { it.key == "tabs" }?.size ?: 0
+            list.scrollToItem((info.totalItemsCount - below - 1).coerceAtLeast(0), -tabs)
+            withFrameNanos {}
+            catalogHeading.requestFocusIfPresent()
+        }
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val spoken = catalogSpoken(
             isWaiting = query.isEmpty() || state.config.offlineOnly || isAsking,
-            end = catalogEnd,
+            end = card?.end,
+            gap = gap,
             found = catalogFound.rows,
             tab = state.searchFilter,
-            query = state.catalog.ask?.query.orEmpty(),
-        ).takeIf { catalogEnd != null || state.catalog.outcomes != null }
+        ).takeIf { card != null || state.catalog.tabs != null }
         SpokenEnd(saidOnce(state.catalog to state.searchFilter, spoken))
         // Keep room for the tabs and a complete result above the player.
         val pinTabs = maxHeight - bottomContentPadding.calculateBottomPadding() >= 200.dp
@@ -183,6 +211,7 @@ internal fun SearchScreen(
         }
 
         LazyColumn(
+            state = list,
             modifier = Modifier.fillMaxSize(),
             contentPadding = bottomContentPadding.tabListPadding(top = 0.dp),
             verticalArrangement = Arrangement.spacedBy(SongGap),
@@ -311,18 +340,25 @@ internal fun SearchScreen(
                     catalogResults(
                         found = catalogFound,
                         isAsking = isAsking,
-                        end = catalogEnd,
+                        card = card,
+                        gap = gap,
+                        offersMusicBrainz = offersMusicBrainz,
                         state = state,
                         states = states,
                         actions = catalog,
                         wide = wide,
                         first = !showsLibrary,
                         heading = catalogHeading,
+                        cardTitle = cardTitle,
                         onSearchMusicBrainz = {
-                            pressedFor = query
+                            pressed = query to CatalogPress.MUSICBRAINZ_LINE
                             onSearchDeepCatalog()
                         },
-                        noticeActions = noticeActions.pressing { pressedFor = query },
+                        onMissedAgain = {
+                            pressed = query to CatalogPress.MISSED_LINE
+                            noticeActions.onTryAgain()
+                        },
+                        noticeActions = noticeActions.pressing { pressed = query to it },
                     )
                 }
             }
@@ -510,6 +546,9 @@ private class CatalogFound(
     val provider: String?,
 ) {
     val rows = artists.size + songs.size + albums.size
+
+    /** How many of the page's items they take. */
+    val items = (if (artists.isEmpty()) 0 else 2) + listOf(songs, albums).sumOf { if (it.isEmpty()) 0 else it.size + 1 }
 }
 
 private fun foundInCatalog(state: AppUiState, results: FfiSearchResults?, library: LibraryFound): CatalogFound {
@@ -538,20 +577,24 @@ private fun foundInCatalog(state: AppUiState, results: FfiSearchResults?, librar
 private fun LazyListScope.catalogResults(
     found: CatalogFound,
     isAsking: Boolean,
-    end: CatalogEnd?,
+    card: CatalogCard?,
+    gap: FfiCatalogGap?,
+    offersMusicBrainz: Boolean,
     state: AppUiState,
     states: CatalogStates,
     actions: CatalogActions,
     wide: Boolean,
     first: Boolean,
     heading: FocusRequester,
+    cardTitle: FocusRequester,
     onSearchMusicBrainz: () -> Unit,
+    onMissedAgain: () -> Unit,
     noticeActions: CatalogNoticeActions,
 ) {
     val (artists, songs, albums) = Triple(found.artists, found.songs, found.albums)
     val hasRows = found.rows > 0
 
-    if (hasRows || isAsking && end == null) {
+    if (hasRows || isAsking && card == null) {
         item(key = "catalog") {
             SearchHeading(
                 title = stringResource(R.string.search_catalog_heading),
@@ -594,16 +637,19 @@ private fun LazyListScope.catalogResults(
             CatalogAlbum(album, states.of(album), state.folder, actions)
         }
     }
-    if (hasRows && !isAsking && end == null && !found.provider.equals(MUSICBRAINZ, ignoreCase = true)) {
+    if (gap != null) {
+        item(key = "missed") { MissedLine(gapWords(gap), isWorking = isAsking, onTryAgain = onMissedAgain) }
+    }
+    if (offersMusicBrainz) {
         item(key = "musicbrainz") { SearchMusicBrainz(onSearchMusicBrainz) }
     }
-    if (end != null) {
+    if (card != null) {
         item(key = "catalog_notice") {
             CatalogNotice(
-                end = end,
+                card = card,
                 tab = state.searchFilter,
-                query = state.catalog.ask?.query.orEmpty(),
                 actions = noticeActions,
+                focus = cardTitle,
                 modifier = Modifier.partHeading(first && !hasRows),
             )
         }
@@ -611,13 +657,13 @@ private fun LazyListScope.catalogResults(
 }
 
 /** The same with [note] before each press. */
-private fun CatalogNoticeActions.pressing(note: () -> Unit) = CatalogNoticeActions(
-    onTryAgain = { note(); onTryAgain() },
-    onMusicBrainz = { note(); onMusicBrainz() },
-    onDefault = { note(); onDefault() },
+private fun CatalogNoticeActions.pressing(note: (CatalogPress) -> Unit) = CatalogNoticeActions(
+    onTryAgain = { note(CatalogPress.TRY_AGAIN); onTryAgain() },
+    onMusicBrainz = { note(CatalogPress.MUSICBRAINZ); onMusicBrainz() },
+    onDefault = { note(CatalogPress.DEFAULT); onDefault() },
     onChooseSource = onChooseSource,
     onSettings = onSettings,
-    onShowAll = { note(); onShowAll() },
+    onShowAll = { note(CatalogPress.SHOW_ALL); onShowAll() },
 )
 
 @Composable

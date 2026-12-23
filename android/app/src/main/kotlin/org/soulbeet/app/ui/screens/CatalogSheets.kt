@@ -2,6 +2,7 @@ package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,9 +28,16 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -42,7 +50,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.soulbeet.app.AppUiState
-import org.soulbeet.app.CatalogTrouble
 import org.soulbeet.app.R
 import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.RemoteArtistDetailUi
@@ -62,8 +69,11 @@ import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.SongGap
 import org.soulbeet.app.ui.components.SongReach
 import org.soulbeet.app.ui.components.WidePage
+import org.soulbeet.app.ui.components.canRetry
 import org.soulbeet.app.ui.components.reachesOver
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.sheetSection
+import org.soulbeet.core.FfiCatalogEnd
 import org.soulbeet.core.FfiOnlineArtistMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
 
@@ -83,6 +93,8 @@ internal fun RemoteAlbumDetailSheet(
     val album = detail.album
     val states = rememberCatalogStates(state)
     val slot = states.of(album)
+    val title = remember { FocusRequester() }
+    val tryAgain = rememberTryAgain(detail.miss, detail.isLoading, title, onRetry)
     val artistId = album.artistId?.takeIf { it.isNotBlank() }
         ?: detail.tracks.firstNotNullOfOrNull { song -> song.artistId?.takeIf { it.isNotBlank() } }
     CatalogSheet(onDismiss, state.notice, onDismissNotice, pickNotice, contentKey = album.provider to album.id) { wide ->
@@ -92,6 +104,7 @@ internal fun RemoteAlbumDetailSheet(
             }
             CatalogDetailHead(
                 title = album.title,
+                focus = title,
                 artist = album.artist,
                 imageUrl = album.coverUrl,
                 facts = listOf(formatRemoteAlbumMeta(album), providerName(album.provider)),
@@ -103,7 +116,7 @@ internal fun RemoteAlbumDetailSheet(
             ) { AlbumEntries(album, slot, state.folder, actions, onAlbumPage = true) }
         }
         when {
-            detail.miss != null -> missed(detail.miss, album.title, detail.isLoading, onRetry, onSettings)
+            detail.miss != null -> missed(detail.miss, detail.isLoading, tryAgain, onSettings)
             detail.isLoading -> loadingSongs(album.trackCount?.toInt(), R.string.android_search_loading_tracklist)
             detail.tracks.isEmpty() -> item { SheetNote(stringResource(R.string.android_search_no_tracks_release)) }
             else -> {
@@ -145,6 +158,8 @@ internal fun RemoteArtistDetailSheet(
     val loaded = detail.detail
     val artist = loaded?.artist ?: detail.artist
     val states = rememberCatalogStates(state)
+    val title = remember { FocusRequester() }
+    val tryAgain = rememberTryAgain(detail.miss, detail.isLoading, title, onRetry)
     CatalogSheet(onDismiss, state.notice, onDismissNotice, pickNotice, contentKey = artist.provider to artist.id) { wide ->
         sheetSection {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -160,7 +175,7 @@ internal fun RemoteArtistDetailSheet(
                         text = artist.name,
                         style = type.titleMd,
                         color = colors.textPrimary,
-                        modifier = Modifier.semantics { heading() },
+                        modifier = Modifier.focusRequester(title).focusable().semantics { heading() },
                     )
                     Text(
                         text = listOfNotNull(
@@ -186,7 +201,7 @@ internal fun RemoteArtistDetailSheet(
             }
         }
         when {
-            detail.miss != null -> missed(detail.miss, artist.name, detail.isLoading, onRetry, onSettings)
+            detail.miss != null -> missed(detail.miss, detail.isLoading, tryAgain, onSettings)
             detail.isLoading -> loadingSongs(null, R.string.android_search_loading_artist)
             loaded == null -> Unit
             loaded.topTracks.isEmpty() && loaded.albums.isEmpty() ->
@@ -315,6 +330,8 @@ private fun CatalogDetailHead(
     folder: FolderCheck,
     onArtist: () -> Unit,
     onSlot: () -> Unit,
+    /** With it the title can take the focus. */
+    focus: FocusRequester? = null,
     entries: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -334,7 +351,9 @@ private fun CatalogDetailHead(
                     text = title,
                     style = type.titleMd,
                     color = colors.textPrimary,
-                    modifier = Modifier.semantics { heading() },
+                    modifier = Modifier
+                        .then(if (focus != null) Modifier.focusRequester(focus).focusable() else Modifier)
+                        .semantics { heading() },
                 )
                 if (artist.isNotBlank()) {
                     val open = stringResource(R.string.android_search_open_artist_cd)
@@ -404,13 +423,24 @@ private fun LazyListScope.loadingSongs(count: Int?, label: Int) = item(key = "lo
 }
 
 private fun LazyListScope.missed(
-    trouble: CatalogTrouble,
-    name: String,
+    miss: FfiCatalogEnd,
     asking: Boolean,
     onRetry: () -> Unit,
     onSettings: () -> Unit,
 ) = item(key = "miss") {
-    CatalogPageNotice(trouble, name, asking, onRetry, onSettings, Modifier.padding(top = 12.dp))
+    CatalogPageNotice(miss, asking, onRetry, onSettings, Modifier.padding(top = 12.dp))
+}
+
+/** Asks again. The focus goes to the [title] once the button is gone. */
+@Composable
+private fun rememberTryAgain(miss: FfiCatalogEnd?, isAsking: Boolean, title: FocusRequester, onRetry: () -> Unit): () -> Unit {
+    var isPressed by remember { mutableStateOf(false) }
+    LaunchedEffect(miss, isAsking) {
+        if (!isPressed || isAsking) return@LaunchedEffect
+        isPressed = false
+        if (miss?.why?.canRetry != true) title.requestFocusIfPresent()
+    }
+    return { isPressed = true; onRetry() }
 }
 
 @Composable

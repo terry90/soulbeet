@@ -482,12 +482,12 @@ open class FakeCoreClient : CoreClient {
         provider: String?,
         limit: UInt,
     ): FfiRemoteCatalogResults = throw UnsupportedOperationException()
-    override suspend fun getRemoteAlbum(albumId: String): FfiRemoteAlbumDetail =
+    override suspend fun getRemoteAlbum(albumId: String, title: String): FfiRemoteAlbumDetail =
         throw UnsupportedOperationException()
     override suspend fun getRemoteArtist(
         artistId: String,
         name: String?,
-    ): FfiRemoteArtistDetail? = null
+    ): FfiRemoteArtistDetail = throw UnsupportedOperationException()
     override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String =
         throw UnsupportedOperationException()
     override suspend fun setCachePolicy(policy: FfiCachePolicy) = Unit

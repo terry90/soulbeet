@@ -22,8 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.core.FfiCatalogMiss
-import org.soulbeet.core.FfiCatalogOutcome
-import org.soulbeet.core.FfiCatalogOutcomes
+import org.soulbeet.core.FfiCatalogWhy
 import org.soulbeet.core.FfiDirectScope
 import org.soulbeet.core.FfiDirectService
 import org.soulbeet.core.FfiOnlineAlbumMatch
@@ -43,11 +42,11 @@ class CatalogSearchViewModelTest {
         fun misses(why: FfiCatalogMiss) = answer.completeExceptionally(why)
 
         fun finds(vararg albums: FfiOnlineAlbumMatch) {
-            val outcome = if (albums.isEmpty()) FfiCatalogOutcome.NOTHING else FfiCatalogOutcome.FOUND
+            val end = if (albums.isEmpty()) catalogEnd(FfiCatalogWhy.NOTHING) else null
             answer.complete(
                 FfiRemoteCatalogResults(
                     query, provider ?: "deezer", false, emptyList(), albums.toList(), emptyList(),
-                    FfiCatalogOutcomes(outcome, outcome, outcome, outcome),
+                    catalogTabs(end),
                 ),
             )
         }
@@ -58,17 +57,22 @@ class CatalogSearchViewModelTest {
     )
     private val questions = mutableListOf<Question>()
     private val albumAnswers = ArrayDeque<CompletableDeferred<FfiRemoteAlbumDetail>>()
-    private var services = listOf(FfiDirectService("slskd", "Soulseek", false), FfiDirectService("airdcpp", "Direct Connect", true))
+    private var lookUps = 0
+    private var services: List<FfiDirectService>? = listOf(FfiDirectService("slskd", "Soulseek", false), FfiDirectService("airdcpp", "Direct Connect", true))
     private val stub = ConnectRemoteControlTest.StubCoreClient(emptyMap())
     private val core = object : CoreClient by stub {
         // Answers even when nobody waits for it any more, as the core can.
         override suspend fun searchRemote(query: String, provider: String?, limit: UInt) =
             Question(query, provider).also(questions::add).answer.await()
 
-        override suspend fun getRemoteAlbum(albumId: String) =
+        override suspend fun getRemoteAlbum(albumId: String, title: String) =
             CompletableDeferred<FfiRemoteAlbumDetail>().also(albumAnswers::add).await()
 
-        override suspend fun directSearchServices() = services
+        override suspend fun directSearchServices(): List<FfiDirectService> {
+            lookUps += 1
+            services?.let { return it }
+            throw IllegalStateException("no answer")
+        }
     }
 
     private fun test(body: suspend TestScope.(MainViewModel) -> Unit) = runTest {
@@ -91,7 +95,7 @@ class CatalogSearchViewModelTest {
         }
     }
 
-    private val MainViewModel.end get() = uiState.value.run { catalog.end(searchFilter) }
+    private val MainViewModel.card get() = uiState.value.run { catalog.card(searchFilter) }
     private val MainViewModel.albums get() = uiState.value.searchResults?.onlineAlbums.orEmpty()
 
     private fun TestScope.search(model: MainViewModel, words: String): Question {
@@ -102,34 +106,34 @@ class CatalogSearchViewModelTest {
 
     @Test
     fun aCatalogThatDidNotAnswerIsNotCalledEmpty() = test { model ->
-        search(model, "driftwood").misses(FfiCatalogMiss.TimedOut(false))
+        search(model, "driftwood").misses(catalogMissed(FfiCatalogWhy.TIMED_OUT))
         advanceUntilIdle()
-        assertEquals(CatalogWhy.Missed(CatalogTrouble.TIMED_OUT), model.end?.why)
+        assertEquals(FfiCatalogWhy.TIMED_OUT, model.card?.end?.why)
 
         search(model, "codes").finds()
         advanceUntilIdle()
-        assertEquals(CatalogWhy.Empty(FfiCatalogOutcome.NOTHING), model.end?.why)
+        assertEquals(FfiCatalogWhy.NOTHING, model.card?.end?.why)
     }
 
     @Test
     fun tryAgainAsksTheSameOnceAndDownloadsNothing() = test { model ->
-        search(model, "driftwood").misses(FfiCatalogMiss.Failed(false))
+        search(model, "driftwood").misses(catalogMissed(FfiCatalogWhy.FAILED))
         advanceUntilIdle()
         repeat(3) { model.askCatalogAgain() }
         model.askMusicBrainzInstead()
         advanceUntilIdle()
         assertEquals(listOf("driftwood" to null, "driftwood" to null), questions.map { it.query to it.provider })
-        assertTrue(model.end!!.asking)
+        assertTrue(model.card!!.asking)
 
-        questions.last().misses(FfiCatalogMiss.Failed(false))
+        questions.last().misses(catalogMissed(FfiCatalogWhy.FAILED))
         advanceUntilIdle()
-        assertFalse(model.end!!.asking)
+        assertFalse(model.card!!.asking)
         model.askMusicBrainzInstead()
         advanceUntilIdle()
         assertEquals("driftwood" to MUSICBRAINZ, questions.last().run { query to provider })
         questions.last().finds(album)
         advanceUntilIdle()
-        assertNull(model.end)
+        assertNull(model.card)
         assertEquals(listOf(album), model.albums)
         assertEquals(emptyList<Any>(), stub.picks.opened)
         assertEquals(emptyMap<String, Any>(), model.uiState.value.albumDownloadStates)
@@ -140,16 +144,16 @@ class CatalogSearchViewModelTest {
         val old = search(model, "driftwood")
         search(model, "codes").finds(album)
         advanceUntilIdle()
-        old.misses(FfiCatalogMiss.Failed(false))
+        old.misses(catalogMissed(FfiCatalogWhy.FAILED))
         advanceUntilIdle()
-        assertNull(model.end)
+        assertNull(model.card)
         assertEquals(listOf(album), model.albums)
 
         for (leave in listOf<suspend () -> Unit>(
             { model.onSearchQueryChanged("") },
             { model.toggleOfflineOnly().join() },
         )) {
-            search(model, "harbor").misses(FfiCatalogMiss.TimedOut(false))
+            search(model, "harbor").misses(catalogMissed(FfiCatalogWhy.TIMED_OUT))
             advanceUntilIdle()
             model.askCatalogAgain()
             advanceUntilIdle()
@@ -173,7 +177,7 @@ class CatalogSearchViewModelTest {
 
     @Test
     fun anAnswerAfterSigningOutChangesNothing() = test { model ->
-        search(model, "harbor").misses(FfiCatalogMiss.TimedOut(false))
+        search(model, "harbor").misses(catalogMissed(FfiCatalogWhy.TIMED_OUT))
         advanceUntilIdle()
         model.openDirectSearch()
         advanceUntilIdle()
@@ -194,23 +198,23 @@ class CatalogSearchViewModelTest {
     fun anAlbumThatDidNotOpenIsAskedForAgain() = test { model ->
         model.openRemoteAlbum(album)
         advanceUntilIdle()
-        albumAnswers.last().completeExceptionally(FfiCatalogMiss.Failed(false))
+        albumAnswers.last().completeExceptionally(catalogMissed(FfiCatalogWhy.FAILED))
         advanceUntilIdle()
-        assertEquals(CatalogTrouble.FAILED, model.uiState.value.remoteAlbumDetail?.miss)
+        assertEquals(FfiCatalogWhy.FAILED, model.uiState.value.remoteAlbumDetail?.miss?.why)
 
         repeat(2) { model.retryRemoteAlbum() }
         advanceUntilIdle()
         assertEquals(2, albumAnswers.size)
-        assertEquals("the card stays meanwhile", CatalogTrouble.FAILED, model.uiState.value.remoteAlbumDetail?.miss)
+        assertEquals("the card stays meanwhile", FfiCatalogWhy.FAILED, model.uiState.value.remoteAlbumDetail?.miss?.why)
         model.closeRemoteAlbum()
-        albumAnswers.last().completeExceptionally(FfiCatalogMiss.NotThere())
+        albumAnswers.last().completeExceptionally(catalogMissed(FfiCatalogWhy.NOT_THERE))
         advanceUntilIdle()
         assertNull(model.uiState.value.remoteAlbumDetail)
     }
 
     @Test
     fun directSearchOpensWithTheWordsAndSearchesOnlyWhenAsked() = test { model ->
-        search(model, "driftwood").misses(FfiCatalogMiss.TimedOut(false))
+        search(model, "driftwood").misses(catalogMissed(FfiCatalogWhy.TIMED_OUT))
         advanceUntilIdle()
         model.openDirectSearch()
         advanceUntilIdle()
@@ -228,6 +232,10 @@ class CatalogSearchViewModelTest {
         assertEquals(listOf(words), stub.picks.opened.map { it.target })
         assertEquals("the catalog is not asked for them", 1, questions.size)
 
+        stub.picks.opened.single().shows(pickView(searching = true))
+        advanceUntilIdle()
+        model.searchDirect()
+        assertEquals("the same is asked once while it runs", 1, stub.picks.opened.size)
         model.direct.toggle("slskd")
         model.searchDirect()
         assertTrue(model.direct.ui.value.hasNoneTicked)
@@ -238,7 +246,7 @@ class CatalogSearchViewModelTest {
         model.setDirectSearchWords("driftwood")
         model.leaveDirectSearch()
         advanceUntilIdle()
-        assertEquals(CatalogWhy.Missed(CatalogTrouble.TIMED_OUT), model.end?.why)
+        assertEquals(FfiCatalogWhy.TIMED_OUT, model.card?.end?.why)
         assertEquals(1, questions.size)
         model.openDirectSearch()
         assertNull("what was found for other words is gone", model.direct.picks.shown.value)
@@ -246,6 +254,69 @@ class CatalogSearchViewModelTest {
         model.leaveDirectSearch()
         advanceUntilIdle()
         assertEquals("codes", questions.last().query)
+    }
+
+    @Test
+    fun somethingElseMayBeSearchedForAtOnce() = test { model ->
+        model.openDirectSearch()
+        model.setDirectSearchWords("driftwood")
+        advanceUntilIdle()
+        val search = {
+            model.searchDirect()
+            stub.picks.opened.last().shows(pickView(searching = true))
+            advanceUntilIdle()
+        }
+        search()
+        for (change in listOf<() -> Unit>(
+            { model.setDirectSearchWords("codes") },
+            { model.direct.setScope(FfiDirectScope.FILES) },
+            { model.direct.toggle("airdcpp") },
+        )) {
+            change()
+            repeat(2) { search() }
+        }
+        assertEquals(4, stub.picks.opened.size)
+        stub.picks.opened.last().answers(oneNotShared)
+        advanceUntilIdle()
+        model.searchDirect()
+        assertEquals("once it ended it can be asked again", 5, stub.picks.opened.size)
+    }
+
+    @Test
+    fun clearIsNoSearchWithoutASource() = test { model ->
+        model.openDirectSearch()
+        model.setDirectSearchWords("driftwood")
+        advanceUntilIdle()
+        services!!.forEach { model.direct.toggle(it.id) }
+        model.clearDirectSearch()
+        assertFalse(model.direct.ui.value.hasNoneTicked)
+        model.searchDirect()
+        assertFalse("an empty field is no search", model.direct.ui.value.hasNoneTicked)
+    }
+
+    @Test
+    fun theServicesAreAskedForWhenThePageComesIntoSightAndWhenTheyAreMissing() = test { model ->
+        val known = services!!
+        services = null
+        model.openDirectSearch()
+        assertFalse("nothing may stand below them yet", model.direct.ui.value.isSettled)
+        advanceUntilIdle()
+        assertTrue("nobody could say", model.direct.ui.value.isSettled)
+        assertNull(model.direct.ui.value.services)
+
+        services = known
+        model.setDirectSearchWords("driftwood")
+        model.searchDirect()
+        advanceUntilIdle()
+        assertEquals(known, model.direct.ui.value.services)
+        assertEquals(2, lookUps)
+
+        services = known.take(1)
+        model.direct.cameIntoSight()
+        assertTrue("the old ones stay until then", model.direct.ui.value.isSettled)
+        assertEquals(known, model.direct.ui.value.services)
+        advanceUntilIdle()
+        assertEquals(known.take(1), model.direct.ui.value.services)
     }
 
     @Test

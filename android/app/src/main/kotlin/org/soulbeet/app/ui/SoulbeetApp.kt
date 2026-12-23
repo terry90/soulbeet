@@ -349,6 +349,9 @@ private fun MainStudioShell(
     val pickNotice by viewModel.sourcePicks.notice.collectAsStateWithLifecycle()
     val direct by viewModel.direct.ui.collectAsStateWithLifecycle()
     val isDirect = direct.isOpen && state.selectedTab == AppTab.SEARCH
+    // Known before its page opens, so that nothing has to move there.
+    val asksServices = state.selectedTab == AppTab.SEARCH && state.config.isConfigured && !state.config.offlineOnly
+    LaunchedEffect(asksServices) { if (asksServices) viewModel.direct.lookForServices() }
     // The bar of Direct search, which nothing may cover.
     var directBar by remember { mutableStateOf(0.dp) }
     val viewTransfers = { viewModel.setShowTransfersSheet(true) }
@@ -630,12 +633,13 @@ private fun MainStudioShell(
 
                 AppTab.SEARCH -> if (isDirect) {
                     val found by viewModel.direct.picks.shown.collectAsStateWithLifecycle()
-                    LaunchedEffect(Unit) { viewModel.direct.picks.cameIntoSight() }
+                    LaunchedEffect(Unit) { viewModel.direct.cameIntoSight() }
                     DirectSearchPage(
                         direct = direct,
                         words = state.searchQuery,
                         shown = found,
                         held = whyHeld("direct", state.transferSnapshot?.connected == true, state.config.offlineOnly),
+                        isAdmin = state.isAdmin,
                         actions = DirectSearchActions(
                             onWords = viewModel::setDirectSearchWords,
                             onClear = viewModel::clearDirectSearch,
@@ -1192,6 +1196,7 @@ private fun MainStudioShell(
             onDismiss = viewModel.sourcePicks::hide,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
+            isAdmin = state.isAdmin,
         )
     }
 

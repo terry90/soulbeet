@@ -21,6 +21,8 @@ data class DirectSearchUi(
     val scope: FfiDirectScope = FfiDirectScope.FOLDERS,
     /** The services it can ask. Null until the server said. */
     val services: List<FfiDirectService>? = null,
+    /** The services are known, or nobody could say. Before that nothing stands below them. */
+    val isSettled: Boolean = false,
     /** Those the listener does not want to ask. */
     val unticked: Set<String> = emptySet(),
     /** It should search with every service unticked. */
@@ -57,7 +59,13 @@ class DirectSearch internal constructor(
     fun open() {
         picks.hide()
         state.update { it.copy(isOpen = true, hasNoneTicked = false) }
-        asking?.cancel()
+        lookForServices()
+    }
+
+    /** Asks which services there are. They change while the app is open. */
+    internal fun lookForServices() {
+        if (asking?.isActive == true) return
+        state.update { it.copy(isSettled = it.services != null) }
         asking = scope.launch {
             val on = try {
                 withContext(dispatcher()) { core()?.directSearchServices() }
@@ -67,8 +75,13 @@ class DirectSearch internal constructor(
                 // The search asks for them by itself.
                 null
             }
-            if (on != null) state.update { it.copy(services = on) }
+            state.update { it.copy(services = on ?: it.services, isSettled = true) }
         }
+    }
+
+    internal fun cameIntoSight() {
+        picks.cameIntoSight()
+        lookForServices()
     }
 
     fun leave() = state.update { it.copy(isOpen = false) }
@@ -84,18 +97,24 @@ class DirectSearch internal constructor(
 
     internal fun typed() = state.update { it.copy(hasNoneTicked = false) }
 
-    /** Looks for [words], or takes the results away when there are none. */
+    /** Looks for [words], unless it does so already, or takes the results away when there are none. */
     fun search(words: String) {
+        if (words.isBlank()) {
+            typed()
+            return picks.hide()
+        }
         val now = state.value
+        if (now.services == null) lookForServices()
         val services = now.services.orEmpty()
         val ticked = services.filter(now::isTicked)
         val hasNoneTicked = ticked.isEmpty() && services.isNotEmpty()
         state.update { it.copy(hasNoneTicked = hasNoneTicked) }
-        if (words.isBlank()) return picks.hide()
         val core = core()
         if (hasNoneTicked || core == null) return
-        searches += 1
         val target = FfiPickTarget.Words(words.trim(), now.scope, ticked.map { it.id })
+        val running = picks.shown.value?.takeIf { it.view.searching }
+        if (running?.of?.target == target) return
+        searches += 1
         picks.open(core, SourcePickFor("direct $searches", target))
     }
 

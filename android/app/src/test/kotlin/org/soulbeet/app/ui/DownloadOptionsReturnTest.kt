@@ -189,7 +189,7 @@ class DownloadOptionsReturnTest {
             "result" to (result to "Choose another source"),
             "other source" to (otherSource to "Download (1)"),
             "other source, sending" to (otherSource.copy(sending = true) to "Starting…"),
-            "nothing found" to (pickView(emptyList(), nothingFound = true) to "Search again"),
+            "nothing found" to (pickView(emptyList(), nothingFound = true) to "Try again"),
         )
         for (text in listOf(1f, 2f)) for ((step, expected) in steps) {
             val (view, button) = expected
