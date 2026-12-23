@@ -13,6 +13,7 @@ mod library_imports;
 mod local_album;
 mod media_controls;
 mod mini_player;
+mod playlist_imports;
 mod source_picks;
 mod vibe_api;
 mod views;

@@ -1166,7 +1166,7 @@ fn refusal_kept(body: &str) -> Option<KeptImport> {
 }
 
 /// The body can be a page of a proxy, so only a refusal of the server's own is read.
-fn transfer_refused(status: u16, body: &str) -> CoreError {
+pub(crate) fn transfer_refused(status: u16, body: &str) -> CoreError {
     match error_details(body).filter(|details| !details.is_null()) {
         Some(details) => CoreError::TransferRefused {
             reason: TransferRefusal::of(&details),

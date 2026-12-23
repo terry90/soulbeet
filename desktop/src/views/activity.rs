@@ -11,8 +11,9 @@ use client_core::models::OutboxRow;
 use client_core::{ShareDirection, ShareHistoryEntry};
 use dioxus::prelude::*;
 use ui::{
-    use_i18n, use_player, IconClock, IconDownload, IconLibrary, IconRefreshCw, SharedMusicMessage,
-    StripTab, TabBadge, TabBadgeTone, TabStrip, Translator,
+    imports_tab_badge, use_i18n, use_player, use_playlist_imports, IconClock, IconDownload,
+    IconLibrary, IconRefreshCw, SharedMusicMessage, StripTab, TabBadge, TabBadgeTone, TabStrip,
+    Translator,
 };
 
 use self::imports::ServerImports;
@@ -20,6 +21,7 @@ pub use self::transfers::DesktopTransfersDrawer;
 use self::transfers::ServerTransfers;
 use crate::desktop_state::{use_desktop_studio, SyncUiStatus};
 use crate::library_imports::DesktopImports;
+use crate::playlist_imports::use_playlist_requests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActivityTab {
@@ -63,8 +65,7 @@ impl StripTab for ActivityTab {
 fn tabs(
     needs_attention: u32,
     active: u32,
-    // The songs of imports that need their listener, and the imports that are not over.
-    (open_songs, imports): (usize, usize),
+    imports: Option<TabBadge>,
     sync: &SyncUiStatus,
 ) -> Vec<(ActivityTab, Option<TabBadge>)> {
     vec![
@@ -75,13 +76,7 @@ fn tabs(
                 (active as usize, TabBadgeTone::Active),
             ]),
         ),
-        (
-            ActivityTab::Imports,
-            TabBadge::first([
-                (open_songs, TabBadgeTone::Attention),
-                (imports, TabBadgeTone::Active),
-            ]),
-        ),
+        (ActivityTab::Imports, imports),
         (
             ActivityTab::Offline,
             TabBadge::first([
@@ -153,13 +148,16 @@ pub fn ActivityView() -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
     let imports = use_context::<DesktopImports>();
+    let server = studio.server.read().clone();
+    let is_asked = server.base_url.is_some() && !server.offline_only;
+    let playlists = use_playlist_imports(is_asked.then_some(server), use_playlist_requests());
     let tab = (studio.activity_tab)();
     let tabs = {
         let transfers = studio.transfers_snapshot.read();
         tabs(
             transfers.needs_attention_count,
             transfers.active_count,
-            (imports.open_songs(), imports.unfinished()),
+            imports_tab_badge(imports.open_songs(), imports.unfinished(), playlists),
             &studio.sync_status.read(),
         )
     };
@@ -188,7 +186,7 @@ pub fn ActivityView() -> Element {
                 aria_labelledby: "activity-tab-{tab.id()}",
                 match tab {
                     ActivityTab::Transfers => rsx! { ServerTransfers {} },
-                    ActivityTab::Imports => rsx! { ServerImports {} },
+                    ActivityTab::Imports => rsx! { ServerImports { playlists } },
                     ActivityTab::Offline => rsx! { OfflineChanges {} },
                     ActivityTab::History => rsx! { SharedMusic {} },
                 }
@@ -553,28 +551,27 @@ mod tests {
     fn each_tab_has_the_number_of_what_waits_behind_it() {
         use TabBadgeTone::*;
         let badge = |count, tone| Some(TabBadge { count, tone });
-        for (transfers, imports, sync, badges) in [
-            ((0, 0), (0, 0), waiting(0, 0), [None, None, None]),
+        for (transfers, imports, sync, [first, second, offline]) in [
+            ((0, 0), None, waiting(0, 0), [None, None, None]),
             (
                 (2, 3),
-                (0, 1),
+                badge(1, Active),
                 waiting(4, 0),
                 [badge(2, Attention), badge(1, Active), badge(4, Active)],
             ),
             (
                 (0, 3),
-                (5, 1),
+                badge(5, Attention),
                 waiting(4, 1),
                 [badge(3, Active), badge(5, Attention), badge(1, Error)],
             ),
         ] {
             let (attention, active) = transfers;
-            let [transfers, open_songs, offline] = badges;
             assert_eq!(
                 tabs(attention, active, imports, &sync),
                 [
-                    (ActivityTab::Transfers, transfers),
-                    (ActivityTab::Imports, open_songs),
+                    (ActivityTab::Transfers, first),
+                    (ActivityTab::Imports, second),
                     (ActivityTab::Offline, offline),
                     (ActivityTab::History, None),
                 ]

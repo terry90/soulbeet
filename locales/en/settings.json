@@ -155,6 +155,7 @@
   "settings.desktop.activity.offline_transfers_hint": "Offline Only mode is active. Switch back online to watch server downloads.",
   "settings.desktop.activity.connect_imports_hint": "Connect a Soulbeet server in Settings to import music into its library.",
   "settings.desktop.activity.offline_imports_hint": "Offline Only mode is active. Switch back online to see your imports.",
+  "settings.desktop.activity.no_playlist_imports": "No playlist imports yet. Import a playlist on the website, and its songs show here.",
   "settings.desktop.activity.pending_offline_title": "Pending Offline Changes",
   "settings.desktop.activity.pending_offline_empty": "All offline changes are synced. Scrobbles, favorites, and ratings are up to date.",
   "settings.desktop.activity.retries_count": {

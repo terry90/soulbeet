@@ -155,6 +155,7 @@
   "settings.desktop.activity.offline_transfers_hint": "Der Offline-Modus ist aktiv. Gehe wieder online, um Server-Downloads zu verfolgen.",
   "settings.desktop.activity.connect_imports_hint": "Verbinde einen Soulbeet-Server in den Einstellungen, um Musik in seine Mediathek zu importieren.",
   "settings.desktop.activity.offline_imports_hint": "Der Offline-Modus ist aktiv. Gehe wieder online, um deine Importe zu sehen.",
+  "settings.desktop.activity.no_playlist_imports": "Noch keine Playlist-Importe. Importiere eine Playlist auf der Website, dann stehen ihre Titel hier.",
   "settings.desktop.activity.pending_offline_title": "Ausstehende Offline-Änderungen",
   "settings.desktop.activity.pending_offline_empty": "Alle Offline-Änderungen sind synchronisiert. Scrobbles, Favoriten und Bewertungen sind aktuell.",
   "settings.desktop.activity.retries_count": {

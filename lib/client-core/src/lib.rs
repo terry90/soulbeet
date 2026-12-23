@@ -15,6 +15,7 @@ pub mod resume;
 pub mod models;
 pub mod notifications;
 pub mod outbox;
+mod playlist_imports;
 pub mod search;
 pub mod share;
 pub mod source_pick;
@@ -32,6 +33,7 @@ pub use crate::mixes::{
 };
 pub use crate::models::ActiveDiscoveryPlay;
 pub use crate::notifications::NotificationsClient;
+pub use crate::playlist_imports::PlaylistImportsClient;
 pub use crate::share::{
     ShareClient, ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient,
     ShareTargetCheck, ShareTrackEntry, ShareTracksRequest, ShareTracksResponse,
@@ -100,6 +102,7 @@ pub struct SoulbeetCore {
     connect: Arc<ConnectClient>,
     transfers: Arc<TransfersClient>,
     library_imports: LibraryImportsClient,
+    playlist_imports: PlaylistImportsClient,
 }
 
 pub(crate) fn normalize_base_url(url: Option<String>) -> Option<String> {
@@ -225,6 +228,11 @@ impl SoulbeetCore {
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         ));
+        let playlist_imports = PlaylistImportsClient::new(
+            http.clone(),
+            config.soulbeet_base_url.clone(),
+            soulbeet_auth.clone(),
+        );
         let library_imports = LibraryImportsClient::new(
             http,
             config.soulbeet_base_url.clone(),
@@ -267,6 +275,7 @@ impl SoulbeetCore {
             connect,
             transfers,
             library_imports,
+            playlist_imports,
         })
     }
 
@@ -321,6 +330,11 @@ impl SoulbeetCore {
 
     pub fn library_imports(&self) -> &LibraryImportsClient {
         &self.library_imports
+    }
+
+    /// The songs of playlist imports.
+    pub fn playlist_imports(&self) -> &PlaylistImportsClient {
+        &self.playlist_imports
     }
 
     pub fn is_offline_only(&self) -> bool {
