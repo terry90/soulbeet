@@ -299,6 +299,10 @@ class SoulbeetConnectController internal constructor(
 
     internal val tvConnect = appContext?.takeIf { it.isTelevision }?.let(::TvConnect)
 
+    /** The move of the music that was asked for on this device. */
+    val moves = DeviceMoves(appScope)
+    private val arrivals = MoveArrivals()
+
     private val _connectState = MutableStateFlow<FfiConnectState?>(null)
     val connectState: StateFlow<FfiConnectState?> = _connectState.asStateFlow()
 
@@ -500,6 +504,10 @@ class SoulbeetConnectController internal constructor(
     }
 
     internal fun enqueueConnectCommand(command: FfiConnectCommand, sender: String = "") {
+        if (command is FfiConnectCommand.TransferPlayback) {
+            if (!arrivals.take(command.moveId, command.snapshot)) return
+            moves.forget()
+        }
         val gen = when (command) {
             is FfiConnectCommand.Pause,
             is FfiConnectCommand.LoadQueue,
@@ -609,6 +617,12 @@ class SoulbeetConnectController internal constructor(
             }
         }
 
+        // Whoever starts the music here has decided about an open move, also without the app.
+        appScope.launch {
+            mediaRepository.playbackState.map { it.playWhenReady }.distinctUntilChanged()
+                .collect { plays -> if (plays) moves.forget() }
+        }
+
         // Observe MediaControllerBridge triggers (seek, shuffle, repeat, queue edits, timeline updates).
         appScope.launch {
             playbackBridge.snapshotTriggerFlow.collect {
@@ -689,6 +703,7 @@ class SoulbeetConnectController internal constructor(
                     if (!attached.get()) return
                     val wasConnected = _connectState.value?.connected == true
                     _connectState.value = state
+                    moves.listed(state)
                     if (state.connected) {
                         _isConnectingConnectWs.value = false
                         if (!wasConnected) {
@@ -702,6 +717,9 @@ class SoulbeetConnectController internal constructor(
 
                 override fun onConnectEvent(event: FfiConnectEvent) {
                     if (!attached.get()) return
+                    if (event is FfiConnectEvent.PlaybackUpdated) {
+                        moves.heard(event.deviceId, event.snapshot)
+                    }
                     if (event is FfiConnectEvent.Command && !tvIdle()) {
                         enqueueConnectCommand(event.command, event.fromDeviceId)
                     }
@@ -808,6 +826,8 @@ class SoulbeetConnectController internal constructor(
      */
     fun detachAndDisconnect(core: CoreClient? = null) {
         attached.set(false)
+        moves.forget()
+        arrivals.forget()
         tvConnect?.cancelClaim()
         commandGeneration.incrementAndGet()
         cancelDialJobs()
@@ -1175,7 +1195,13 @@ class SoulbeetConnectController internal constructor(
     suspend fun pushPlaybackSnapshotNow() {
         val core = coreGetProvider() ?: return
         if (core.isOfflineOnly() || _connectState.value?.connected != true) return
-        val snap = buildLocalPlaybackSnapshot()
+        val pb = mediaRepository.playbackState.value
+        val receipt = arrivals.answer(
+            songId = pb.currentTrackId,
+            playing = pb.isPlaying,
+            held = !pb.isPlaying && !pb.playWhenReady,
+        )
+        val snap = buildLocalPlaybackSnapshot(pb).copy(receipt = receipt)
         runCatching { core.connectUpdateState(snap) }
     }
 

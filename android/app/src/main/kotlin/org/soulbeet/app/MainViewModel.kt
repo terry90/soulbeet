@@ -112,6 +112,7 @@ import org.soulbeet.app.tv.TvHandoff
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.normalizeMixSlug
+import org.soulbeet.app.tv.tvPlaybackActive
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.PlaylistImportActions
 import org.soulbeet.app.ui.screens.isCleartextNonPrivateUrl
@@ -1229,7 +1230,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     /** Every start passes here, on this phone or on a device it controls. */
-    private val musicChosen: () -> Unit = { libraryTracks.dropQueue() }
+    private val musicChosen: () -> Unit = {
+        libraryTracks.dropQueue()
+        connectController.moves.forget()
+    }
     internal val discoveryMixEditor = DiscoveryMixEditor(
         viewModelScope,
         dispatcher = { ioDispatcher },
@@ -1570,6 +1574,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             connectController.connectState.collect { st ->
                 onConnectStateUpdated(st)
+            }
+        }
+        viewModelScope.launch {
+            connectController.moves.confirmed.collect { to ->
+                setControlledDeviceInternal(to.deviceId, clearDismissed = true)
             }
         }
         viewModelScope.launch {
@@ -9514,105 +9523,100 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * Claims active playback on this phone (pausing any other active device and transferring its
-     * queue here) and switches controls back to local mode.
-     */
-    fun claimActiveConnectDevice() {
-        val activeRemoteId = _uiState.value.connectState?.activeDeviceId
-            ?.takeIf { it != _uiState.value.config.deviceId }
-        userDismissedRemoteAutoForDeviceId = activeRemoteId ?: _controlledDeviceId.value
-        setControlledDeviceInternal(null, clearDismissed = false)
+    private val musicMover = MusicMover(
+        scope = viewModelScope,
+        dispatcher = { ioDispatcher },
+        core = { coreClientProvider() },
+        moves = connectController.moves,
+        phone = PhoneMoving(),
+    )
+
+    /** The move that is still open, for the screens. */
+    val deviceMove: StateFlow<DeviceMove?> = connectController.moves.open
+
+    /** The device with music of its own that the listener has tapped. */
+    val moveQuestion: StateFlow<MoveQuestion?> = connectController.moves.question
+
+    fun closeMoveQuestion() = connectController.moves.askWhich(null)
+
+    /** Brings the music of the controlled device, or of the one that plays, to this phone. */
+    fun claimActiveConnectDevice() = transferPlaybackToDevice(_uiState.value.config.deviceId)
+
+    /** Moves what the phone shows to [targetDeviceId], its own music or that of the controlled device. */
+    fun transferPlaybackToDevice(targetDeviceId: String, replaces: String? = null) {
+        // The listener decides about the music there now, so the list alone ends no control.
+        automaticRemote = false
         _uiState.update { it.copy(showConnectSheet = false) }
-        viewModelScope.launch(Dispatchers.IO) {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            runCatching { core.connectClaimActive() }
-                .onSuccess {
-                    withContext(Dispatchers.Main) {
-                        showNotice("Playing on this phone")
-                    }
-                }
-                .onFailure { err ->
-                    withContext(Dispatchers.Main) {
-                        showNotice(err.localizedMessage ?: "Could not claim playback", isError = true)
-                    }
-                }
-        }
+        musicMover.moveTo(targetDeviceId, replaces)
     }
 
-    /**
-     * Transfers playback atomically to [targetDeviceId] and enters Remote Control Mode for
-     * [targetDeviceId]. When already in Remote Control Mode, transfers the controlled remote
-     * device's interpolated snapshot instead of stale local ExoPlayer state; when transferring
-     * from local phone playback, pauses local ExoPlayer only after the transfer send succeeds.
-     */
-    fun transferPlaybackToDevice(targetDeviceId: String) {
-        val state = _uiState.value
-        val selfId = state.config.deviceId
-        if (targetDeviceId.isBlank() || targetDeviceId == selfId) {
-            claimActiveConnectDevice()
-            return
+    fun moveMusicAgain() = musicMover.moveAgain()
+
+    fun keepMusicHere() = musicMover.stay()
+
+    private inner class PhoneMoving : MovingPhone {
+        override val deviceId get() = _uiState.value.config.deviceId
+        override val controlledId get() = _controlledDeviceId.value
+        override val controlledName get() = _uiState.value.run { controlledDevice?.name ?: awayDevice?.name }
+        override val connectState get() = _uiState.value.connectState
+        override val isOffline get() = _uiState.value.config.offlineOnly
+        override val isPlayingHere get() = mediaRepository.playbackState.value.tvPlaybackActive
+
+        override fun musicNow(): FfiPlaybackSnapshot {
+            val state = _uiState.value
+            return resolveTransferPlaybackSource(
+                isRemoteControlling = state.isRemoteControlling,
+                controlledSnapshot = state.controlledSnapshot,
+                receivedAtWallMs = remoteSnapshotReceivedWallMs,
+                optimisticRemoteSeek = optimisticRemoteSeek,
+                buildLocalSnapshot = { connectController.buildLocalPlaybackSnapshot() },
+            )
         }
-        if (state.isRemoteControlling && state.controlledDeviceId == targetDeviceId) {
-            _uiState.update { it.copy(showConnectSheet = false) }
-            return
+
+        override fun ownMusic() = connectController.buildLocalPlaybackSnapshot()
+
+        override suspend fun pauseHere(): Boolean {
+            mediaBridge.pause()
+            return withTimeoutOrNull(1_000L) {
+                mediaRepository.playbackState.first { !it.tvPlaybackActive }
+            } != null
         }
-        val targetName = state.connectState?.devices
-            ?.firstOrNull { it.deviceId == targetDeviceId }?.name ?: "remote device"
-        val source = resolveTransferPlaybackSource(
-            isRemoteControlling = state.isRemoteControlling,
-            controlledSnapshot = state.controlledSnapshot,
-            receivedAtWallMs = remoteSnapshotReceivedWallMs,
-            optimisticRemoteSeek = optimisticRemoteSeek,
-            buildLocalSnapshot = {
-                val localPb = state.playback
-                val localPosMs = resolveLocalPlaybackPositionMs(
-                    bridgeConnected = mediaBridge.isConnected.value,
-                    bridgePositionMs = mediaBridge.playbackPositionMs.value,
-                    repositoryPositionMs = localPb.positionMs,
-                )
-                connectController.buildLocalPlaybackSnapshot(localPb, localPosMs)
-            },
-        )
-        viewModelScope.launch(Dispatchers.IO) {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            val transferring = source.snapshot.activePlay?.playId?.takeIf { source.fromLocalPlayback }
-            val transfer = try {
-                val frozen = transferring?.let {
-                    withContext(Dispatchers.Main) { mediaRepository.freezeTransfer(it, true) }
-                }
-                executeConnectTransfer(
-                    core = core,
-                    targetDeviceId = targetDeviceId,
-                    source = if (frozen == null) source else source.copy(
-                        snapshot = source.snapshot.copy(activePlay = frozen),
-                    ),
-                    pauseLocalPlayback = {
-                        withContext(Dispatchers.Main) {
-                            mediaBridge.pause()
-                        }
-                    },
-                    onConnectStateRefreshed = { st ->
-                        connectController.updateCachedConnectState(st)
-                    },
-                )
+
+        override suspend fun handOver(send: suspend (FfiPlaybackSnapshot) -> Unit) {
+            val music = connectController.buildLocalPlaybackSnapshot()
+            val playId = music.activePlay?.playId ?: return send(music)
+            try {
+                val counted = mediaRepository.freezeTransfer(playId, true)
+                send(if (counted == null) music else music.copy(activePlay = counted))
             } finally {
-                if (transferring != null) withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
-                    mediaRepository.freezeTransfer(transferring, false)
-                }
-            }
-            transfer.onSuccess {
-                withContext(Dispatchers.Main) {
-                    setControlledDeviceInternal(targetDeviceId, clearDismissed = true)
-                    _uiState.update { it.copy(showConnectSheet = false) }
-                    showNotice("Playing on $targetName")
-                }
-            }.onFailure { err ->
-                withContext(Dispatchers.Main) {
-                    showNotice(err.localizedMessage ?: "Transfer failed", isError = true)
-                }
+                mediaRepository.freezeTransfer(playId, false)
             }
         }
+
+        override fun musicChosen() = this@MainViewModel.musicChosen()
+
+        override fun playHere() = mediaBridge.play()
+
+        override fun playThere(device: MoveEnd) {
+            val sent = remoteCommands.send(device.deviceId, listOf(FfiConnectCommand.Play))
+            viewModelScope.launch { if (!sent.await()) showNotReached(device.name) }
+        }
+
+        override fun control(deviceId: String) = setControlledDeviceInternal(deviceId, clearDismissed = true)
+
+        override fun letGo() = switchToLocalControl()
+
+        override fun keepOut(deviceId: String?) {
+            userDismissedRemoteAutoForDeviceId = deviceId
+        }
+
+        override fun takeMusic(fromDeviceId: String, music: FfiPlaybackSnapshot) {
+            setControlledDeviceInternal(null, clearDismissed = false)
+            val command = FfiConnectCommand.TransferPlayback(fromDeviceId, music, moveId = null)
+            connectController.enqueueConnectCommand(command, fromDeviceId)
+        }
+
+        override fun saysNotReached(deviceName: String) = showNotReached(deviceName)
     }
 
     /**
@@ -9832,6 +9836,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun setControlledDeviceInternal(deviceId: String?, clearDismissed: Boolean) {
         automaticRemote = false
+        connectController.moves.forget()
         waitForMissingDevice(missing = false)
         if (clearDismissed) {
             userDismissedRemoteAutoForDeviceId = null
@@ -11781,11 +11786,6 @@ internal fun resolveRemoteControlTarget(
 internal fun FfiPlaybackSnapshot.hasTransferableContent(): Boolean =
     !songId.isNullOrBlank() || queueSongIds.isNotEmpty() || queueTracks.isNotEmpty()
 
-internal data class ResolvedTransferSource(
-    val snapshot: FfiPlaybackSnapshot,
-    val fromLocalPlayback: Boolean,
-)
-
 /**
  * Resolves the authoritative snapshot to transfer to another Connect device.
  * When in Remote Control Mode with an active remote snapshot, interpolates the controlled device's
@@ -11799,7 +11799,7 @@ internal fun resolveTransferPlaybackSource(
     optimisticRemoteSeek: Pair<Long, Long>?,
     nowMs: Long = System.currentTimeMillis(),
     buildLocalSnapshot: () -> FfiPlaybackSnapshot,
-): ResolvedTransferSource {
+): FfiPlaybackSnapshot {
     if (isRemoteControlling && controlledSnapshot != null && controlledSnapshot.hasTransferableContent()) {
         val interpolatedPosMs = if (optimisticRemoteSeek != null && nowMs - optimisticRemoteSeek.second < 1_500L) {
             if (controlledSnapshot.isPlaying) {
@@ -11817,42 +11817,13 @@ internal fun resolveTransferPlaybackSource(
                 receivedAtWallMs = receivedAtWallMs,
             )
         }.coerceAtLeast(0L)
-        return ResolvedTransferSource(
-            snapshot = controlledSnapshot.copy(
-                positionMs = interpolatedPosMs.toULong(),
-                updatedAtMs = nowMs,
-                updatedAtUnix = nowMs / 1_000L,
-            ),
-            fromLocalPlayback = false,
+        return controlledSnapshot.copy(
+            positionMs = interpolatedPosMs.toULong(),
+            updatedAtMs = nowMs,
+            updatedAtUnix = nowMs / 1_000L,
         )
     }
-    return ResolvedTransferSource(
-        snapshot = buildLocalSnapshot(),
-        fromLocalPlayback = true,
-    )
-}
-
-/**
- * Executes a Connect playback transfer and pauses local ExoPlayer ONLY after the transfer succeeds
- * AND only when transferring from local phone playback.
- */
-internal suspend fun executeConnectTransfer(
-    core: CoreClient,
-    targetDeviceId: String,
-    source: ResolvedTransferSource,
-    pauseLocalPlayback: suspend () -> Unit,
-    onConnectStateRefreshed: (FfiConnectState) -> Unit,
-): Result<Unit> {
-    val result = runCatching {
-        core.connectTransferPlaybackTo(targetDeviceId, source.snapshot)
-    }
-    if (result.isSuccess) {
-        if (source.fromLocalPlayback) {
-            pauseLocalPlayback()
-        }
-        runCatching { core.connectState() }.getOrNull()?.let(onConnectStateRefreshed)
-    }
-    return result
+    return buildLocalSnapshot()
 }
 
 internal data class RemoteHydrationKey(

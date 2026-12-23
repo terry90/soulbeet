@@ -14,7 +14,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +24,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.soulbeet.core.FfiMoveReceipt
 import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.core.CoreEventListener
 import org.soulbeet.core.FfiAlbum
@@ -710,7 +713,7 @@ class ConnectRemoteControlTest {
             assertTrue(bridge.playQueueCalls.isEmpty())
             assertEquals(listOf("local", "next"), controller.buildLocalPlaybackSnapshot().queueSongIds)
 
-            listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.TransferPlayback("web", snapshot)))
+            listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.TransferPlayback("web", snapshot, moveId = null)))
             advanceUntilIdle()
             val transfer = bridge.playQueueCalls.single()
             assertEquals(ids, transfer.tracks.map { it.id })
@@ -721,10 +724,121 @@ class ConnectRemoteControlTest {
             assertFalse(transfer.autoPlay)
 
             val legacy = snapshot.copy(songId = null, isPendingDiscovery = true, activePlay = null)
-            listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.TransferPlayback("web", legacy)))
+            listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.TransferPlayback("web", legacy, moveId = null)))
             advanceUntilIdle()
             assertEquals(2, bridge.playQueueCalls.size)
             assertEquals(PlaybackContinuation(null, true), bridge.playQueueCalls.last().continuation)
+        } finally {
+            controller.detachAndDisconnect(core)
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun aSongThatArrivesIsStartedOnceAndConfirmedWhenItCanBeHeard() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val phone = SoulbeetMediaRepository()
+        val bridge = FakeConnectPlaybackBridge()
+        val core = StubCoreClient(tracks = listOf("a", "x").associateWith { sampleTrack(it, it, "Artist") })
+        val controller = SoulbeetConnectController(
+            appContext = null,
+            appScope = scope,
+            playbackBridge = bridge,
+            mediaRepository = phone,
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            coreAwaitProvider = { core },
+            coreGetProvider = { core },
+        )
+        fun shows(song: String, playing: Boolean, ready: Boolean = playing) {
+            phone.updateActiveTrack(song, song, "", "", null, 200_000, listOf(song), 0, false, false, 0, false, null)
+            phone.updatePlaybackStatus(playing, isBuffering = false, 0, 200_000, playWhenReady = ready)
+        }
+        suspend fun said(): FfiMoveReceipt? {
+            controller.pushPlaybackSnapshotNow()
+            return core.published.last().receipt
+        }
+        try {
+            controller.attachCore(core)
+            val listener = requireNotNull(core.capturedEventListener)
+            val sent = sampleSnapshot(songId = "a", isPlaying = true, queueSongIds = listOf("a"))
+            val web = FfiConnectDevice("web", "PC", FfiDevicePlatform.WEB, true, 1L, null)
+            listener.onConnectStateChanged(FfiConnectState(true, listOf(web), "web", emptyMap()))
+            shows("x", playing = true)
+            assertNull(said())
+
+            val move = FfiConnectEvent.Command("web", FfiConnectCommand.TransferPlayback("web", sent, "m1"))
+            listener.onConnectEvent(move)
+            runCurrent()
+            assertNull("the song from before still plays", said())
+            shows("a", playing = false, ready = true)
+            assertEquals(FfiMoveReceipt("m1", false), said())
+            shows("a", playing = true)
+            advanceTimeBy(1_000)
+            assertEquals("told by itself", FfiMoveReceipt("m1", true), core.published.last().receipt)
+            listener.onConnectEvent(move)
+            runCurrent()
+            assertEquals("the same move once more", 1, bridge.playQueueCalls.size)
+
+            val paused = sent.copy(isPlaying = false)
+            listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.TransferPlayback("web", paused, "m2")))
+            runCurrent()
+            assertFalse(bridge.playQueueCalls.last().autoPlay)
+            shows("a", playing = false)
+            assertEquals(FfiMoveReceipt("m2", true), said())
+
+            controller.detachAndDisconnect(core)
+            controller.attachCore(core)
+            core.published.clear()
+            requireNotNull(core.capturedEventListener)
+                .onConnectStateChanged(FfiConnectState(true, listOf(web), "web", emptyMap()))
+            assertNull("another account", said())
+        } finally {
+            controller.detachAndDisconnect(core)
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun aMoveFromHereEndsWhenMusicStartsOrArrivesHereOrTheAccountLeaves() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val phone = SoulbeetMediaRepository()
+        val core = StubCoreClient(tracks = emptyMap())
+        val controller = SoulbeetConnectController(
+            appContext = null,
+            appScope = scope,
+            playbackBridge = FakeConnectPlaybackBridge(),
+            mediaRepository = phone,
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            coreAwaitProvider = { core },
+            coreGetProvider = { core },
+        )
+        val sent = sampleSnapshot(songId = "a", isPlaying = true, queueSongIds = listOf("a"))
+        try {
+            controller.attachCore(core)
+            val listener = requireNotNull(core.capturedEventListener)
+            val kitchen = FfiConnectDevice("kitchen", "Kitchen", FfiDevicePlatform.WEB, true, 1L, sent)
+            for (end in listOf<() -> Unit>(
+                { phone.updatePlaybackStatus(true, isBuffering = false, 0, 200_000, playWhenReady = true) },
+                { listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.TransferPlayback("web", sent, "m9"))) },
+                { listener.onConnectEvent(FfiConnectEvent.PlaybackUpdated("kitchen", sent.copy(receipt = FfiMoveReceipt("m1", true)))) },
+                { listener.onConnectStateChanged(FfiConnectState(true, listOf(kitchen), "kitchen", mapOf("kitchen" to sent.copy(receipt = FfiMoveReceipt("m1", true))))) },
+                { controller.detachAndDisconnect(core) },
+            )) {
+                phone.updatePlaybackStatus(false, isBuffering = false, 0, 200_000, playWhenReady = false)
+                runCurrent()
+                controller.moves.ask(
+                    DeviceMove("m1", null, MoveEnd("kitchen", "Kitchen"), "a", "a", true, 0L, controller.moves.clock()),
+                )
+                runCurrent()
+                assertNotNull(controller.moves.open.value)
+                end()
+                advanceTimeBy(MOVE_SHOWN_MS + 100)
+                assertNull(controller.moves.open.value)
+            }
         } finally {
             controller.detachAndDisconnect(core)
             scope.cancel()
@@ -775,6 +889,7 @@ class ConnectRemoteControlTest {
                     command = FfiConnectCommand.TransferPlayback(
                         fromDeviceId = "desk-1",
                         snapshot = transferSnap,
+                        moveId = null,
                     ),
                 ),
             )
@@ -963,6 +1078,7 @@ class ConnectRemoteControlTest {
                     command = FfiConnectCommand.TransferPlayback(
                         fromDeviceId = "desk-1",
                         snapshot = transferSnap,
+                        moveId = null,
                     ),
                 ),
             )
@@ -981,6 +1097,7 @@ class ConnectRemoteControlTest {
                     command = FfiConnectCommand.TransferPlayback(
                         fromDeviceId = "desk-1",
                         snapshot = transferSnap.copy(endless = false),
+                        moveId = null,
                     ),
                 ),
             )
@@ -1087,7 +1204,7 @@ class ConnectRemoteControlTest {
     }
 
     @Test
-    fun transferPlaybackInRemoteControlModeTransfersRemoteSnapshotAndGuardsLocalPause() = runTest {
+    fun whatMovesIsTheMusicOnTheScreenAndNotTheOldSongOfThePhone() {
         val remoteSnap = sampleSnapshot(
             songId = "remote-song-55",
             title = "Remote Track",
@@ -1121,32 +1238,14 @@ class ConnectRemoteControlTest {
             },
         )
         assertFalse(localBuilderCalled)
-        assertFalse(remoteSource.fromLocalPlayback)
-        assertEquals("remote-song-55", remoteSource.snapshot.songId)
-        assertEquals(43_000uL, remoteSource.snapshot.positionMs)
-        assertEquals(5_003_000L, remoteSource.snapshot.updatedAtMs)
-        assertEquals(5_003L, remoteSource.snapshot.updatedAtUnix)
-        assertEquals(54u, remoteSource.snapshot.queueWindowStart)
-        assertEquals(50u, remoteSource.snapshot.queueTracksOffset)
+        assertEquals("remote-song-55", remoteSource.songId)
+        assertEquals(43_000uL, remoteSource.positionMs)
+        assertEquals(5_003_000L, remoteSource.updatedAtMs)
+        assertEquals(5_003L, remoteSource.updatedAtUnix)
+        assertEquals(54u, remoteSource.queueWindowStart)
+        assertEquals(50u, remoteSource.queueTracksOffset)
 
-        // Executing transfer in Remote Control Mode sends remote snapshot and never pauses local playback
-        val coreSuccess = StubCoreClient(emptyMap())
-        var localPauseCount = 0
-        val remoteResult = executeConnectTransfer(
-            core = coreSuccess,
-            targetDeviceId = "web-2",
-            source = remoteSource,
-            pauseLocalPlayback = { localPauseCount++ },
-            onConnectStateRefreshed = {},
-        )
-        assertTrue(remoteResult.isSuccess)
-        assertEquals(0, localPauseCount)
-        assertEquals(1, coreSuccess.transferredSnapshots.size)
-        assertEquals("web-2", coreSuccess.transferredSnapshots[0].first)
-        assertEquals("remote-song-55", coreSuccess.transferredSnapshots[0].second.songId)
-
-        // Executing transfer from local playback: failure must NOT pause local playback
-        val localSource = resolveTransferPlaybackSource(
+        val local = resolveTransferPlaybackSource(
             isRemoteControlling = false,
             controlledSnapshot = null,
             receivedAtWallMs = null,
@@ -1154,28 +1253,7 @@ class ConnectRemoteControlTest {
             nowMs = 5_003_000L,
             buildLocalSnapshot = { staleLocalSnap },
         )
-        assertTrue(localSource.fromLocalPlayback)
-        val coreFail = StubCoreClient(emptyMap(), transferFailure = IllegalStateException("offline"))
-        val failResult = executeConnectTransfer(
-            core = coreFail,
-            targetDeviceId = "desk-1",
-            source = localSource,
-            pauseLocalPlayback = { localPauseCount++ },
-            onConnectStateRefreshed = {},
-        )
-        assertTrue(failResult.isFailure)
-        assertEquals(0, localPauseCount)
-
-        // Executing transfer from local playback: success DOES pause local playback afterwards
-        val okLocalResult = executeConnectTransfer(
-            core = coreSuccess,
-            targetDeviceId = "desk-1",
-            source = localSource,
-            pauseLocalPlayback = { localPauseCount++ },
-            onConnectStateRefreshed = {},
-        )
-        assertTrue(okLocalResult.isSuccess)
-        assertEquals(1, localPauseCount)
+        assertEquals(staleLocalSnap, local)
     }
 
     @Test
@@ -1551,7 +1629,6 @@ class ConnectRemoteControlTest {
     internal class StubCoreClient(
         private val tracks: Map<String, FfiTrack>,
         private val onGetTracksByIds: (suspend (List<String>) -> Unit)? = null,
-        private val transferFailure: Throwable? = null,
         private val remoteTracks: Map<String, FfiTrack> = emptyMap(),
         private val onSongSync: (suspend () -> Unit)? = null,
     ) : CoreClient {
@@ -1559,7 +1636,8 @@ class ConnectRemoteControlTest {
         val syncedSongIds = mutableListOf<String>()
         var capturedEventListener: CoreEventListener? = null
         var getTracksByIdsCalls: Int = 0
-        val transferredSnapshots = mutableListOf<Pair<String, FfiPlaybackSnapshot>>()
+        val moves = mutableListOf<Triple<String, FfiPlaybackSnapshot, String?>>()
+        val published = mutableListOf<FfiPlaybackSnapshot>()
         val sentCommands = mutableListOf<Pair<String, FfiConnectCommand>>()
         val deletedTrackIds = mutableListOf<String>()
         val enqueuedMutations = mutableListOf<FfiOutboxMutation>()
@@ -1592,7 +1670,11 @@ class ConnectRemoteControlTest {
         override fun clearEventListener() { capturedEventListener = null }
         override suspend fun clearNavidromeCredentials() = Unit
         override fun clearTransferListener() = Unit
-        override suspend fun connectClaimActive() = Unit
+        var onMove: () -> Unit = {}
+        var claims = 0
+        override suspend fun connectClaimActive() {
+            claims++
+        }
         override suspend fun connectRenameDevice(name: String) = Unit
         var onSendCommand: suspend (FfiConnectCommand) -> Unit = {}
         override suspend fun connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) {
@@ -1605,12 +1687,18 @@ class ConnectRemoteControlTest {
             activeDeviceId = null,
             snapshots = emptyMap(),
         )
-        override suspend fun connectTransferPlaybackTo(targetDeviceId: String, snapshot: FfiPlaybackSnapshot) {
-            transferFailure?.let { throw it }
-            transferredSnapshots.add(targetDeviceId to snapshot)
+        override suspend fun connectTransferPlaybackTo(
+            targetDeviceId: String,
+            snapshot: FfiPlaybackSnapshot,
+            moveId: String?,
+        ) {
+            onMove()
+            moves.add(Triple(targetDeviceId, snapshot, moveId))
         }
         override suspend fun connectTransfersWs() = Unit
-        override suspend fun connectUpdateState(snapshot: FfiPlaybackSnapshot) = Unit
+        override suspend fun connectUpdateState(snapshot: FfiPlaybackSnapshot) {
+            published.add(snapshot)
+        }
         override suspend fun connectWs(heartbeatIntervalSecs: ULong) = Unit
         override suspend fun coverArtLocalPath(coverArtId: String): String? = null
         override fun coverArtLocalPathSync(coverArtId: String): String? = null
