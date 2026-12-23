@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { type BrowserContext, expect, type Locator, type Page, test, type WebSocketRoute } from '@playwright/test';
 import { freshSession } from '../helpers/app.js';
 import { e2eRoot } from '../helpers/env.js';
+import { shot } from '../helpers/shots.js';
 
 const ok = (data: Record<string, unknown>) => ({
   json: { 'subsonic-response': { status: 'ok', version: '1.16.1', ...data } },
@@ -822,6 +823,53 @@ for (const { what, entry, check, drop, answers } of removals) {
   }
 }
 
+/** What speaks against a deletion: two playlists, or what somebody else did with the song. */
+const against = {
+  playlists: { ...nobody, song_id: 's0', can_delete: true, sole_owner: true, own_playlists: ['Slow Evenings', 'Rain on the Roof'] },
+  listeners: {
+    ...nobody, song_id: 's0', can_delete: false, sole_owner: false, other_listeners: [
+      { kind: 'other_listener_mark', summary: 'Another listener gave this song 5 stars' },
+      { kind: 'other_listener_playlist', summary: 'Another listener has it in a playlist' },
+    ],
+  },
+  album: {
+    ...noSong, deletable_tracks: 23, protected_tracks: 1, deletable_bytes: 118_000_000, own_playlists: ['Slow Evenings', 'Rain on the Roof'],
+    other_listeners: [{ kind: 'other_listener_mark', summary: 'Another listener gave Song 4 5 stars' }],
+  },
+};
+for (const locale of ['en', 'de', 'fr', 'ru']) {
+  for (const [width, height] of [[320, 640], [390, 844], [844, 390], [1280, 800]] as const) {
+    test.describe(`${width} px in ${locale}`, () => {
+      test.use({ locale, viewport: { width, height } });
+
+      test('what speaks against a deletion is in sight without scrolling', async ({ context, page }) => {
+        const t = inLanguage(locale);
+        await openLibrary(context, page);
+        await page.goto('/album/night');
+        for (const [what, found] of Object.entries(against)) {
+          const isAlbum = what === 'album';
+          await page.route(removals[isAlbum ? 0 : 1]!.check, (route) => route.fulfill({ json: found }));
+          const dots = page.getByRole('main').getByRole('button', {
+            name: isAlbum ? t['library.album_actions']! : t['track_row.more_actions_for']!.replace('{title}', 'Song 1'), exact: true,
+          });
+          await dots.click();
+          await page.getByRole('menuitem', { name: t[isAlbum ? 'guard.delete_album_btn' : 'player.delete_from_library']! }).click();
+          const dialog = page.getByRole('dialog');
+          await expect(dialog.getByRole('listitem').first()).toBeAttached();
+          const hidden = await dialog.locator('[id$="-body"]').evaluate((body) => {
+            const end = body.getBoundingClientRect().bottom;
+            return Math.max(...Array.from(body.querySelectorAll('li'), (line) => Math.round(line.getBoundingClientRect().bottom - end)));
+          });
+          expect.soft(hidden, what).toBeLessThanOrEqual(0);
+          await shot(dialog, `guard-${what}-${locale}-${width}`);
+          await page.keyboard.press('Escape');
+          await expect(dialog).toHaveCount(0);
+        }
+      });
+    });
+  }
+}
+
 /** A refusal of the server, whose own words nobody reads. */
 const refusal = (code: string) => {
   const error = { message: 'said in English', code: 409, details: { code, stage: 'input', message: 'said in English', retry: 'not_retryable' } };
@@ -993,7 +1041,7 @@ test('after the last look the album is still there, and the server is not called
 });
 
 const inLanguage = (locale: string): Record<string, string> =>
-  Object.assign({}, ...['errors', 'library'].map((file) =>
+  Object.assign({}, ...['errors', 'library', 'player'].map((file) =>
     JSON.parse(readFileSync(join(e2eRoot, '..', 'locales', locale, `${file}.json`), 'utf8'))));
 
 for (const locale of ['en', 'de', 'fr', 'es', 'ru']) {

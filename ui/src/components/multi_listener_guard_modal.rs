@@ -62,6 +62,9 @@ pub fn protection_kind_label_localized(
     }
 }
 
+/// What speaks against a deletion. It comes first where the window is too low for the whole room.
+const DECIDES: &str = "low-window:order-first max-sm:[@media(max-height:800px)]:order-first max-[390px]:[@media(max-height:990px)]:order-first";
+
 /// The frame of both dialogs, from the check to its answer. Title, findings and buttons have the
 /// room of every answer from the start: Cancel never moves, and nothing else comes to its place.
 #[component]
@@ -78,7 +81,7 @@ fn GuardDialog(
     /// Everything that button can offer.
     offers: Vec<String>,
     busy: bool,
-    /// The height the findings get, as classes. Longer ones scroll.
+    /// The height the findings get, as classes: what the longest ones need in every language.
     room: &'static str,
     on_confirm: EventHandler<()>,
     on_cancel: EventHandler<()>,
@@ -180,7 +183,7 @@ fn GuardDialog(
             // Stays while its words change, so that the answer is read out as well.
             div { role: "status", class: "{room}",
                 // Longer findings reach over the end of the room and need the space below them again.
-                div { class: "pb-10 space-y-4 text-[14px] leading-[1.5]", {children} }
+                div { class: "pb-[16px] md:pb-[20px] flex flex-col gap-4 text-[14px] leading-[1.5]", {children} }
             }
         }
     }
@@ -255,7 +258,7 @@ pub fn MultiListenerGuardModal(
                 .map(String::from)
                 .to_vec(),
             busy,
-            room: "h-[126px] sm:h-[104px]",
+            room: "h-[412px] min-[390px]:h-[294px] sm:h-[204px]",
             on_confirm,
             on_cancel,
 
@@ -283,7 +286,7 @@ fn SongGuardFindings(preview: DeleteGuardPreview, one_star: OneStarDeletion) -> 
                     "{t.guard_delete_body()}"
                 }
                 if !preview.own_playlists.is_empty() {
-                    div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5",
+                    div { class: "{DECIDES} p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5",
                         p { class: "text-[11px] tabular-nums-mono font-semibold uppercase tracking-wider text-beet-text-tertiary",
                             "{t.guard_also_in_playlists()}"
                         }
@@ -301,7 +304,7 @@ fn SongGuardFindings(preview: DeleteGuardPreview, one_star: OneStarDeletion) -> 
                     OneStarMayDelete { one_star }
                 }
                 ul {
-                    class: "space-y-2",
+                    class: "{DECIDES} space-y-2",
                     aria_label: t.guard_listeners_aria(),
                     for (idx, item) in preview.other_listeners.iter().enumerate() {
                         li {
@@ -322,13 +325,13 @@ fn SongGuardFindings(preview: DeleteGuardPreview, one_star: OneStarDeletion) -> 
                     "{t.guard_unavailable_body()}"
                 }
                 if let Some(reason) = preview.block_reason.as_deref().filter(|r| !r.trim().is_empty()) {
-                    div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-[13px] text-beet-text-primary",
+                    div { class: "{DECIDES} p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-[13px] text-beet-text-primary",
                         "{reason}"
                     }
                 }
                 if !preview.other_listeners.is_empty() {
                     ul {
-                        class: "space-y-2",
+                        class: "{DECIDES} space-y-2",
                         aria_label: t.guard_reasons_aria(),
                         for (idx, item) in preview.other_listeners.iter().enumerate() {
                             li {
@@ -607,7 +610,7 @@ pub fn AlbumDeleteGuardModal(
                 .chain(counts)
                 .collect::<Vec<_>>(),
             busy,
-            room: "h-[190px] sm:h-[150px]",
+            room: "h-[588px] min-[390px]:h-[466px] sm:h-[384px]",
             on_confirm,
             on_cancel,
 
@@ -635,7 +638,7 @@ fn AlbumGuardFindings(preview: AlbumDeleteGuardPreview, one_star: OneStarDeletio
     };
 
     rsx! {
-        div { class: "space-y-4 text-[14px] leading-[1.5]",
+        div { class: "flex flex-col gap-4",
             match mode {
                 AlbumGuardModalMode::DeleteAll => rsx! {
                     p { class: "text-beet-text-secondary",
@@ -702,7 +705,7 @@ fn AlbumGuardFindings(preview: AlbumDeleteGuardPreview, one_star: OneStarDeletio
             }
 
             if !preview.own_playlists.is_empty() {
-                div { class: "p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5",
+                div { class: "{DECIDES} p-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle space-y-1.5",
                     p { class: "text-[11px] tabular-nums-mono font-semibold uppercase tracking-wider text-beet-text-tertiary",
                         "{t.guard_also_in_playlists()}"
                     }
@@ -716,7 +719,7 @@ fn AlbumGuardFindings(preview: AlbumDeleteGuardPreview, one_star: OneStarDeletio
 
             if !preview.other_listeners.is_empty() {
                 ul {
-                    class: "space-y-2",
+                    class: "{DECIDES} space-y-2",
                     aria_label: t.guard_album_listeners_aria(),
                     for (idx, item) in preview.other_listeners.iter().enumerate() {
                         li {
@@ -734,7 +737,7 @@ fn AlbumGuardFindings(preview: AlbumDeleteGuardPreview, one_star: OneStarDeletio
             }
 
             if !preview.block_reasons.is_empty() {
-                div { class: "space-y-1.5",
+                div { class: "{DECIDES} space-y-1.5",
                     for (idx, reason) in preview.block_reasons.iter().enumerate() {
                         div {
                             key: "blk-{idx}",
