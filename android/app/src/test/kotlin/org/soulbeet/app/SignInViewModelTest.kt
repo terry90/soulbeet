@@ -35,6 +35,7 @@ import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.core.FfiClientBootstrap
 import org.soulbeet.core.FfiException
 import org.soulbeet.corebindings.SoulbeetCoreProvider
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -42,6 +43,7 @@ import java.util.concurrent.TimeUnit
 
 private const val SERVER = "https://music.example.com"
 private const val LOGIN = "/api/auth/login"
+private const val ME = "/api/auth/me"
 private const val EXCHANGE = "/api/auth/handoff/exchange"
 private const val REDEEM = "/api/auth/pairing/redeem"
 private val PAIRING_LINK = "soulbeet://pair?v=1&s=https%3A%2F%2Fmusic.example.com&t=${"a".repeat(32)}"
@@ -85,6 +87,10 @@ class SignInViewModelTest {
     /** Paths the server turns down, with the status it gives. */
     private val refused = ConcurrentHashMap<String, Int>()
 
+    /** Who has the session or the key that the server sees. */
+    @Volatile
+    private var listener = "mara"
+
     /** What was asked of the server to sign in. */
     private fun signInsAsked() = asked.filter { it.startsWith("/api/auth/") }
 
@@ -101,7 +107,7 @@ class SignInViewModelTest {
                     .message("")
                     .header("Set-Cookie", "auth_token=session; Path=/")
                     .body(
-                        """{"auth_token":"t","auth_kind":"bearer","user_id":"u","username":"mara","role":"user"}"""
+                        """{"auth_token":"t","auth_kind":"bearer","user_id":"u","username":"$listener","role":"user"}"""
                             .toResponseBody("application/json".toMediaType()),
                     )
                     .build()
@@ -298,6 +304,77 @@ class SignInViewModelTest {
         answer.countDown()
         model.uiState.first { it.config.isConfigured && it.connecting == null }
         assertEquals(listOf(REDEEM), signInsAsked())
+    }
+
+    @Test
+    fun whatWaitsOfAnotherAccountIsGoneBeforeTheNextOneOpensTheLibrary() = runTest(dispatcher) {
+        val dir = File(ApplicationProvider.getApplicationContext<Application>().filesDir, "soulbeet_core")
+        val files = listOf("client_core.db", "client_core.db-wal", "client_core.db-shm").map { File(dir, it) }
+        fun leave() = files.onEach { it.parentFile!!.mkdirs() }.forEach { it.writeText("one star") }
+        val model = model(bootstrap = null)
+        var found: List<File>? = null
+        model.openCoreAction = {
+            found = files.filter(File::exists)
+            core
+        }
+        leave()
+        model.connectWithPassword(SERVER, "mara", "secret")
+        model.uiState.first { it.config.isConfigured && it.connecting == null }
+        assertEquals(emptyList<File>(), found)
+
+        // Signing out could not delete it, and it still cannot be deleted.
+        store.clearSession()
+        found = null
+        File(files.first(), "in use").mkdirs()
+        val next = model(bootstrap = null)
+        next.openCoreAction = {
+            found = emptyList()
+            core
+        }
+        next.connectWithPassword(SERVER, "mara", "secret")
+        assertEquals(FailedSignIn(SignInPlace.PASSWORD, SignInFailure.Unavailable, 1), next.failure())
+        assertNull("nobody opens it", found)
+        assertFalse(next.uiState.value.config.isConfigured)
+        files.first().deleteRecursively()
+
+        // The same listener comes back after the key on the phone was lost.
+        store.saveSession(SERVER, StoredAuthKind.COOKIE, "", "mara", null, "user")
+        leave()
+        next.connectWithPassword(SERVER, "mara", "secret")
+        next.uiState.first { it.config.isConfigured && it.connecting == null }
+        assertEquals(files, files.filter(File::exists))
+        files.forEach(File::delete)
+    }
+
+    @Test
+    fun aKeyOpensTheLibraryAgainOnlyForTheListenerItBelongsTo() = runTest(dispatcher) {
+        val dir = File(ApplicationProvider.getApplicationContext<Application>().filesDir, "soulbeet_core")
+        val waiting = File(dir, "client_core.db")
+        for ((name, stays) in listOf("mara" to true, "ada" to false)) {
+            // The key on the phone was lost, the name was not.
+            store.saveSession(SERVER, StoredAuthKind.BEARER, "", "mara", null, "user")
+            dir.mkdirs()
+            waiting.writeText("one star")
+            val model = model(bootstrap = null)
+            var found: Boolean? = null
+            model.openCoreAction = {
+                found = waiting.exists()
+                core
+            }
+            refused[ME] = 401
+            model.connectWithToken(SERVER, "wrong", isBearer = true)
+            assertEquals(FailedSignIn(SignInPlace.KEY, SignInFailure.Key, 1), model.failure())
+            assertNull("nobody opens it", found)
+            assertTrue("a wrong key costs nothing", waiting.exists())
+
+            refused.clear()
+            listener = name
+            model.connectWithToken(SERVER, "a-key", isBearer = true)
+            model.uiState.first { it.config.isConfigured && it.connecting == null }
+            assertEquals(name, stays, found)
+            store.clearSession()
+            waiting.delete()
+        }
     }
 
     @Test

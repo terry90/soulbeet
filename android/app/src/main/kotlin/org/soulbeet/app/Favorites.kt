@@ -7,8 +7,10 @@ import kotlinx.coroutines.sync.withLock
 import org.soulbeet.core.DeletionRefusal
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.HeartRefusal
+import org.soulbeet.core.RatingRefusal
 import org.soulbeet.core.RefusedDeletion
 import org.soulbeet.core.RefusedHeart
+import org.soulbeet.core.RefusedRating
 
 /** What is known about the favorites beside the songs. */
 data class FavoritesStatus(
@@ -130,6 +132,19 @@ internal fun undeletedText(context: Context, songs: List<RefusedDeletion>): Stri
         return context.resources.getQuantityString(R.plurals.undo_deletes_failed, songs.size, songs.size, reason)
     }
     return context.getString(R.string.undo_delete_failed, reason, first.title)
+}
+
+/** One notice for all [ratings] that waited and were not sent. */
+internal fun unsentRatingsText(context: Context, ratings: List<RefusedRating>): String? {
+    val first = ratings.firstOrNull() ?: return null
+    if (ratings.size > 1) {
+        return context.resources.getQuantityString(R.plurals.player_ratings_not_sent, ratings.size, ratings.size)
+    }
+    val text = when (first.reason) {
+        RatingRefusal.NEWER -> R.string.player_rating_newer_kept
+        RatingRefusal.UNSURE -> R.string.player_rating_old_star_not_sent
+    }
+    return context.getString(text, first.title)
 }
 
 /** A heart keeps a song of Discovery. [song] is for when no list has it. */

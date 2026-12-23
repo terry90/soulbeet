@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use chrono::DateTime;
 use reqwest::header::HeaderMap;
@@ -25,6 +25,7 @@ use crate::models::{
     DrainReport, DroppedSong, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary,
     RefusedDecision, SoulbeetAuth,
 };
+use crate::ratings::{self, RatingRefusal};
 use crate::refusals;
 use crate::subsonic::SubsonicClient;
 use crate::sync::{ask_for_full_sync, SyncEngine};
@@ -35,6 +36,8 @@ const CREDENTIAL_RETRY_SECS: i64 = 300;
 /// Longer than the notice with Undo stands, so that Undo always comes in time. The end of the notice
 /// sends the change, and this does when the app is closed before.
 const UNDO_SECS: i64 = 10;
+/// A rating that is older than this when it is sent has waited.
+const JUST_RATED_SECS: i64 = 15;
 /// Between two tries once the server has stayed away for long, so that a phone can sleep.
 const AWAY_RETRY_SECS: i64 = 3600;
 
@@ -62,6 +65,8 @@ enum DispatchError {
     Permanent(CoreError),
     /// A Drop came too late: the song was kept meanwhile.
     SongStays,
+    /// The song keeps the rating it has.
+    RatingStays(ratings::Stays),
 }
 
 /// A dropped song is kept with what it was called, because the library forgets it at once.
@@ -106,6 +111,14 @@ async fn drop_payload(
 enum Server {
     Soulbeet,
     Music,
+}
+
+/// What the song of a rating was asked before it is sent.
+#[derive(Default)]
+struct CheckedRating {
+    title: String,
+    /// What the song may have when the rating arrives. Empty if nothing is compared.
+    replaces: Vec<u8>,
 }
 
 /// Why nothing was decided about a change, as its count of tries is called beside the payload.
@@ -188,6 +201,8 @@ pub struct MutationOutbox {
     press_lock: Arc<TokioMutex<()>>,
     /// The rating on its way to the server. A newer one waits for it and does not replace it.
     sending: Arc<Mutex<Option<i64>>>,
+    /// Ratings given since the app started that nobody has tried to send.
+    untried: Arc<Mutex<HashSet<i64>>>,
 }
 
 /// Clears the mark also when the drain is dropped half-way.
@@ -227,6 +242,7 @@ impl MutationOutbox {
             drain_lock: Arc::new(TokioMutex::new(DrainState::default())),
             press_lock: Arc::default(),
             sending: Arc::default(),
+            untried: Arc::default(),
         }
     }
 
@@ -253,7 +269,12 @@ impl MutationOutbox {
         mutation: OutboxMutation,
         idempotency_key: String,
     ) -> CoreResult<i64> {
-        self.enqueue_at(mutation, idempotency_key, 0).await
+        self.enqueue_at(mutation, idempotency_key, 0, None).await
+    }
+
+    /// A rating that waited for Undo. The listener gave it to a song that showed `saw`.
+    pub(crate) async fn enqueue_rating(&self, rating: OutboxMutation, saw: u8) -> CoreResult<i64> {
+        self.enqueue_at(rating, Uuid::new_v4().to_string(), 0, Some(saw)).await
     }
 
     /// Takes a heart off and holds it back while the listener can still press Undo. Undo presses the
@@ -265,7 +286,7 @@ impl MutationOutbox {
             discovery_track_id: None,
         };
         let due = now_unix().saturating_add(UNDO_SECS);
-        self.enqueue_at(off, Uuid::new_v4().to_string(), due).await?;
+        self.enqueue_at(off, Uuid::new_v4().to_string(), due, None).await?;
         Ok(())
     }
 
@@ -274,6 +295,7 @@ impl MutationOutbox {
         mutation: OutboxMutation,
         idempotency_key: String,
         due: i64,
+        saw: Option<u8>,
     ) -> CoreResult<i64> {
         if let OutboxMutation::Rate { rating, .. } = &mutation {
             if *rating > 5 {
@@ -308,7 +330,7 @@ impl MutationOutbox {
         // These read before they write.
         let mut tx = if auth.is_some()
             || is_drop
-            || matches!(mutation, OutboxMutation::Star { .. })
+            || matches!(mutation, OutboxMutation::Star { .. } | OutboxMutation::Rate { .. })
             || refusals::can_be_given_back(&mutation)
         {
             self.pool.begin_with("BEGIN IMMEDIATE").await?
@@ -352,6 +374,9 @@ impl MutationOutbox {
         if let Some(with_song) = refusals::payload(&mut tx, &mutation).await? {
             payload_json = with_song;
         }
+        if let Some(with_ratings) = ratings::payload(&mut tx, &mutation, saw).await? {
+            payload_json = with_ratings;
+        }
         let res = sqlx::query(
             r#"
             INSERT OR IGNORE INTO mutation_outbox (
@@ -381,6 +406,9 @@ impl MutationOutbox {
         }
 
         let seq = res.last_insert_rowid();
+        if matches!(mutation, OutboxMutation::Rate { .. }) {
+            self.untried().insert(seq);
+        }
         refusals::decided_again(&mut tx, &mutation).await?;
         hearts::forget(&mut tx, replaced).await?;
 
@@ -523,6 +551,7 @@ impl MutationOutbox {
                 .bind(discovery_track_id)
                 .execute(&mut *tx)
                 .await?;
+                ratings::rated_again(&mut tx, song_id).await?;
                 let clamped = i64::from((*rating).min(5));
                 sqlx::query("UPDATE tracks SET user_rating = ?, updated_at = ? WHERE id = ?")
                     .bind(clamped)
@@ -619,8 +648,10 @@ impl MutationOutbox {
     }
 
     pub(crate) async fn send_now(&self, mutation: &OutboxMutation) -> CoreResult<()> {
-        match self.dispatch(&Uuid::new_v4().to_string(), mutation).await {
+        match self.dispatch(&Uuid::new_v4().to_string(), mutation, CheckedRating::default()).await {
             Ok(()) | Err(DispatchError::SongStays) => Ok(()),
+            // Only a rating that waited is ever compared.
+            Err(DispatchError::RatingStays(_)) => Ok(()),
             Err(DispatchError::AwaitingCredentials) => {
                 Err(CoreError::NotConfigured("navidrome credentials"))
             }
@@ -950,7 +981,7 @@ impl MutationOutbox {
                 report.remaining += total - idx;
                 break;
             }
-            let server = self.server_of(&row.kind);
+            let mut server = self.server_of(&row.kind);
             let turn = (row.song_id.clone(), server);
             if blocked.contains(&turn) {
                 report.remaining += 1;
@@ -980,7 +1011,9 @@ impl MutationOutbox {
             };
 
             // Two songs in a row reached nobody there: it is the server, not the song.
-            if unreached_in_a_row.get(&server) == Some(&2) {
+            let is_away = |server| unreached_in_a_row.get(&server) == Some(&2);
+            let is_star = matches!(mutation, OutboxMutation::Rate { rating: 1, .. });
+            if is_away(server) || (is_star && is_away(Server::Music)) {
                 blocked.insert(turn);
                 report.remaining += 1;
                 continue;
@@ -1048,16 +1081,29 @@ impl MutationOutbox {
             if matches!(mutation, OutboxMutation::Star { .. }) && !hearts::ask(&self.pool, &row).await? {
                 continue;
             }
+            let checked = match &mutation {
+                OutboxMutation::Rate { song_id, rating, .. } => {
+                    self.check_rating(&row, song_id, *rating, &mut server).await?
+                }
+                _ => Ok(CheckedRating::default()),
+            };
             let _sending = if matches!(mutation, OutboxMutation::Rate { .. }) {
                 let sending = Sending::start(&self.sending, row.seq);
-                if !self.is_waiting(row.seq).await? {
+                let is_waiting = match checked {
+                    Ok(_) => hearts::ask(&self.pool, &row).await?,
+                    Err(_) => self.is_waiting(row.seq).await?,
+                };
+                if !is_waiting {
                     continue;
                 }
                 Some(sending)
             } else {
                 None
             };
-            let answer = self.dispatch(&row.idempotency_key, &mutation).await;
+            let answer = match checked {
+                Ok(checked) => self.dispatch(&row.idempotency_key, &mutation, checked).await,
+                Err(problem) => Err(problem),
+            };
             if let Err(problem) = &answer {
                 if self.drop_replaced_rating(row.seq, &mutation).await? {
                     match problem {
@@ -1081,6 +1127,8 @@ impl MutationOutbox {
                     unreached_in_a_row.remove(&server);
                     if matches!(mutation, OutboxMutation::Star { .. }) {
                         hearts::delivered(&self.pool, &row).await?;
+                    } else if let OutboxMutation::Rate { rating, .. } = &mutation {
+                        ratings::delivered(&self.pool, &row, *rating).await?;
                     } else {
                         sqlx::query("DELETE FROM mutation_outbox WHERE seq = ?")
                             .bind(row.seq)
@@ -1191,6 +1239,12 @@ impl MutationOutbox {
                     tx.commit().await?;
                     report.replayed += 1;
                 }
+                Err(DispatchError::RatingStays(stays)) => {
+                    answered.insert(server);
+                    unreached_in_a_row.remove(&server);
+                    ratings::refuse(&self.pool, &row, stays).await?;
+                    report.replayed += 1;
+                }
             }
         }
 
@@ -1264,10 +1318,118 @@ impl MutationOutbox {
         .await?)
     }
 
+    fn untried(&self) -> MutexGuard<'_, HashSet<i64>> {
+        self.untried.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether this is what the listener chose just now: the first try, soon after the press, by a
+    /// clock that goes on while the computer sleeps.
+    fn was_just_rated(&self, row: &OutboxRow) -> bool {
+        let age = now_unix().saturating_sub(row.created_at);
+        self.untried().remove(&row.seq) && (0..JUST_RATED_SECS).contains(&age)
+    }
+
+    /// Whether a rating may be sent, or whether the song has a newer one by now. What the listener
+    /// chose just now wins, except for one star, which can cost the file. An older server does not
+    /// compare, and without one nobody else does, so the song is asked first. `server` becomes the
+    /// one that was asked for nothing.
+    async fn check_rating(
+        &self,
+        row: &OutboxRow,
+        song_id: &str,
+        rating: u8,
+        server: &mut Server,
+    ) -> CoreResult<Result<CheckedRating, DispatchError>> {
+        if self.was_just_rated(row) && rating != 1 {
+            return Ok(Ok(CheckedRating::default()));
+        }
+        let stored = ratings::replaces(&self.pool, row).await?;
+        let is_doubtful = stored.as_ref().map_or(rating == 1, |replaces| !replaces.is_empty());
+        let mut checked = CheckedRating {
+            title: String::new(),
+            replaces: stored.clone().unwrap_or_default(),
+        };
+        if !is_doubtful || song_id.is_empty() {
+            return Ok(Ok(checked));
+        }
+        let (title, has) = match self.rating_of(song_id).await {
+            Ok(song) => song,
+            // There is no file to lose, and the server says what it says.
+            Err(CoreError::Subsonic { code: 70, .. }) => {
+                checked.replaces.push(rating);
+                return Ok(Ok(checked));
+            }
+            Err(err) if rating == 1 => {
+                *server = Server::Music;
+                return Ok(Err(DispatchError::Unreached {
+                    err,
+                    retry_after_secs: None,
+                }));
+            }
+            Err(_) => return Ok(Ok(checked)),
+        };
+        checked.title = title;
+        let reason = if has == rating {
+            // It arrived before, and the answer was lost.
+            checked.replaces.push(rating);
+            None
+        } else if stored.is_some() {
+            (!checked.replaces.contains(&has)).then_some(RatingRefusal::Newer)
+        } else {
+            match self.deletes_one_star().await {
+                Ok(deletes) => deletes.then_some(RatingRefusal::Unsure),
+                Err(problem) => return Ok(Err(problem)),
+            }
+        };
+        Ok(match reason {
+            Some(reason) => Err(DispatchError::RatingStays(ratings::Stays {
+                title: checked.title,
+                rating,
+                has,
+                reason,
+            })),
+            None => Ok(checked),
+        })
+    }
+
+    /// Whether a song may be deleted for one star. Also true when the server does not say.
+    async fn deletes_one_star(&self) -> Result<bool, DispatchError> {
+        let said = match &self.session {
+            Some(session) => session.sync.fetch_bootstrap().await,
+            None => Ok(None),
+        };
+        match said {
+            Ok(said) => Ok(said.and_then(|said| said.auto_delete_enabled) != Some(false)),
+            Err(err) => match classify_subsonic_error(err) {
+                problem @ (DispatchError::Unreached { .. } | DispatchError::Later { .. }) => Err(problem),
+                _ => Ok(true),
+            },
+        }
+    }
+
+    async fn music(&self) -> CoreResult<SubsonicClient> {
+        let creds = (self.navidrome.read().await.clone())
+            .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
+        Ok(SubsonicClient::with_session_auth(
+            self.subsonic_http.clone(),
+            creds,
+            self.soulbeet_auth.clone(),
+            self.soulbeet_base_url.as_deref(),
+        ))
+    }
+
+    /// The title of a song and the rating it has now.
+    async fn rating_of(&self, song_id: &str) -> CoreResult<(String, u8)> {
+        let song = self.music().await?.get_song(song_id).await?;
+        let has = song.user_rating.unwrap_or_default().clamp(0, 5) as u8;
+        Ok((song.title, has))
+    }
+
     async fn dispatch(
         &self,
         idempotency_key: &str,
         mutation: &OutboxMutation,
+        checked: CheckedRating,
     ) -> Result<(), DispatchError> {
         match mutation {
             OutboxMutation::Scrobble {
@@ -1355,38 +1517,30 @@ impl MutationOutbox {
                 rating,
                 discovery_track_id,
             } => {
-                if self.soulbeet_base_url.is_some() {
-                    self.post_soulbeet(
-                        "/api/curation/rate",
-                        idempotency_key,
-                        &json!({
-                            "req": {
-                                "song_id": song_id,
-                                "rating": rating,
-                                "discovery_track_id": discovery_track_id,
-                            }
-                        }),
-                    )
-                    .await
-                    .map(drop)
-                } else {
-                    let creds = self
-                        .navidrome
-                        .read()
-                        .await
-                        .clone()
-                        .ok_or_else(|| {
-                            classify_subsonic_error(CoreError::NotConfigured("navidrome credentials"))
-                        })?;
-                    SubsonicClient::with_session_auth(
-                        self.subsonic_http.clone(),
-                        creds,
-                        self.soulbeet_auth.clone(),
-                        self.soulbeet_base_url.as_deref(),
-                    )
-                    .set_rating(song_id, *rating)
-                    .await
-                    .map_err(classify_subsonic_error)
+                if self.soulbeet_base_url.is_none() {
+                    let music = self.music().await.map_err(classify_subsonic_error)?;
+                    let rated = music.set_rating(song_id, *rating).await;
+                    return rated.map_err(classify_subsonic_error);
+                }
+                let CheckedRating { title, replaces } = checked;
+                let mut req = json!({
+                    "song_id": song_id,
+                    "rating": rating,
+                    "discovery_track_id": discovery_track_id,
+                });
+                if !replaces.is_empty() {
+                    req["replaces"] = json!(replaces);
+                }
+                let body = json!({ "req": req });
+                let answer = self.post_soulbeet("/api/curation/rate", idempotency_key, &body).await?;
+                match newer_rating(&answer) {
+                    Some(has) => Err(DispatchError::RatingStays(ratings::Stays {
+                        title,
+                        rating: *rating,
+                        has,
+                        reason: RatingRefusal::Newer,
+                    })),
+                    None => Ok(()),
                 }
             }
             OutboxMutation::Drop {
@@ -1476,6 +1630,13 @@ impl MutationOutbox {
 fn asks_first(answer: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(answer)
         .is_ok_and(|answer| answer["action"] == "confirmation_required")
+}
+
+/// The rating that the song has and that the server kept, if it did.
+fn newer_rating(answer: &str) -> Option<u8> {
+    let answer: serde_json::Value = serde_json::from_str(answer).ok()?;
+    (answer["action"] == "newer_rating_kept")
+        .then(|| answer["rating"].as_u64().unwrap_or_default().min(5) as u8)
 }
 
 /// The pick was kept, or another client decides about it at this moment.

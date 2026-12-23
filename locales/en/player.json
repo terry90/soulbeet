@@ -7,6 +7,12 @@
   "player.keep_failed": "Couldn’t keep “{title}”: {error}",
   "player.rating_failed": "Couldn’t rate “{title}”: {error}",
   "player.decisions_failed": "Some choices couldn’t be saved. Those songs are what they were before.",
+  "player.rating_newer_kept": "“{title}” got a newer rating elsewhere, and that one was kept.",
+  "player.rating_old_star_not_sent": "One star given earlier to “{title}” wasn’t sent, because its file could be deleted for it.",
+  "player.ratings_not_sent": {
+    "one": "{count} older rating wasn’t sent. The song keeps the one it has.",
+    "other": "{count} older ratings weren’t sent. The songs keep the ones they have."
+  },
   "player.change_not_saved": "This change wasn’t saved. Try again in a moment.",
   "player.share": "Share",
   "player.inspector_tab": "Inspector",

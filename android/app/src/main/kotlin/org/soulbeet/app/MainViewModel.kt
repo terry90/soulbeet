@@ -129,6 +129,7 @@ import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WaitingRemovalStore
 import org.soulbeet.app.data.WeatherConditionUi
 import org.soulbeet.app.data.allowsChanges
+import org.soulbeet.app.data.deleteCoreStore
 import org.soulbeet.app.data.holdsRequests
 import org.soulbeet.app.data.deletionLooks
 import org.soulbeet.app.data.deletionWords
@@ -2290,7 +2291,14 @@ class MainViewModel @JvmOverloads constructor(
             var fetchedBootstrap = false
             var resolvedRoleFromBoot = role
             val (core, resolvedUserFromBoot, resolvedNavidrome) = withContext(Dispatchers.IO) {
+                // What waits belongs to the account it was made with. Signing out forgets the name.
+                val isKnown = baseSnapshot.username.isNotBlank() &&
+                    baseSnapshot.normalizedServerUrl() == candidateConfig.normalizedServerUrl()
+                // A key does not say whose it is.
+                val isSameAccount = isKnown &&
+                    username.ifBlank { apiClient.accountName(candidateConfig) } == baseSnapshot.username
                 SoulbeetCoreProvider.clear(closeExisting = true)
+                check(isSameAccount || deleteCoreStore(appContext)) { "The library of another account is still here" }
                 val opened = openCoreAction(candidateConfig)
                 opened.setActiveLocale(
                     LocalizedContext.effectiveBcp47(appContext, candidateConfig.localePreference),
@@ -2634,10 +2642,7 @@ class MainViewModel @JvmOverloads constructor(
                 runCatching { shareNotificationStateStore.clearForSignOut() }
 
                 // 4. Wipe local SQLite mirror/outbox and offline caches so another user never sees previous account data
-                val dbDir = File(appContext.filesDir, "soulbeet_core")
-                listOf("client_core.db", "client_core.db-wal", "client_core.db-shm").forEach { name ->
-                    runCatching { File(dbDir, name).delete() }
-                }
+                deleteCoreStore(appContext)
                 runCatching {
                     File(appContext.filesDir, "audio_cache").listFiles()?.forEach { it.deleteRecursively() }
                 }
@@ -7002,7 +7007,8 @@ class MainViewModel @JvmOverloads constructor(
                 runCatching { core.takeRefusedDeletions() }.getOrDefault(emptyList()),
             )
         }
-        if (keeps.isEmpty() && hearts.isEmpty() && deletions.isEmpty()) return@withLock false
+        val ratings = withContext(ioDispatcher) { runCatching { core.takeRefusedRatings() }.getOrDefault(emptyList()) }
+        if (keeps.isEmpty() && hearts.isEmpty() && deletions.isEmpty() && ratings.isEmpty()) return@withLock false
         for (heart in hearts) {
             if (!heartPresses.waitsFor(heart.songId)) {
                 _uiState.update { showHeart(it, heart.songId, !heart.starred) }
@@ -7022,6 +7028,12 @@ class MainViewModel @JvmOverloads constructor(
             decisions.cameBack()
         }
         deletions.forEach { bringBackDeleted(it.songId) }
+        for (song in ratings) {
+            // One star that waits for Undo is newer.
+            if (song.songId in oneStarRatings.waiting.value) continue
+            showRating(song.songId, song.has.toInt())
+            mediaRepository.applyCuration(FfiCurationPatch(song.songId, null, song.has, null, null))
+        }
         // The server may know more, for example that the song is gone.
         if (keeps.isNotEmpty() || deletions.isNotEmpty()) scheduleCoreDomainSync()
         val words = LocalizedContext.wrapSaved(appContext)
@@ -7030,7 +7042,12 @@ class MainViewModel @JvmOverloads constructor(
             1 -> words.getString(R.string.player_keep_failed, keeps.single().title, words.getString(R.string.errors_try_again))
             else -> words.getString(R.string.player_decisions_failed)
         }
-        val told = listOfNotNull(undeletedText(words, deletions), notKept, heartsBackText(words, hearts))
+        val told = listOfNotNull(
+            undeletedText(words, deletions),
+            notKept,
+            heartsBackText(words, hearts),
+            unsentRatingsText(words, ratings),
+        )
         showNotice(told.joinToString(" "), isError = true)
         true
     }

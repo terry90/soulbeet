@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use client_core::error::CoreResult;
 use client_core::models::{OutboxMutation, RefusedDecision};
-use client_core::{DeletionRefusal, HeartRefusal, RefusedDeletion, RefusedHeart, SoulbeetCore};
+use client_core::{
+    DeletionRefusal, HeartRefusal, RatingRefusal, RefusedDeletion, RefusedHeart, RefusedRating,
+    SoulbeetCore,
+};
 use dioxus::prelude::*;
 use ui::{
     heart_undo_key, hearts_back_text, song_ids, HeartBack, HeartReason, PendingDropItem, PlayerContext,
@@ -144,6 +147,16 @@ fn undeleted_text(t: Translator, songs: &[RefusedDeletion]) -> Option<String> {
     })
 }
 
+/// One notice for all ratings that waited and were not sent.
+fn unsent_ratings_text(t: Translator, ratings: &[RefusedRating]) -> Option<String> {
+    Some(match ratings {
+        [] => return None,
+        [one] if one.reason == RatingRefusal::Newer => t.player_rating_newer_kept(&one.title),
+        [one] => t.player_rating_old_star_not_sent(&one.title),
+        _ => t.player_ratings_not_sent(ratings.len() as u64),
+    })
+}
+
 /// Shows how many changes wait and how many failed.
 pub(super) async fn count_changes(
     core: &SoulbeetCore,
@@ -170,6 +183,7 @@ struct Refused {
     keeps: Vec<RefusedDecision>,
     hearts: Vec<RefusedHeart>,
     deletions: Vec<RefusedDeletion>,
+    ratings: Vec<RefusedRating>,
 }
 
 /// What went back since the last look. The listener hears of it now, so it counts as failed no more.
@@ -182,6 +196,7 @@ async fn take_refused(
         keeps: core.take_refused_decisions().await?,
         hearts: core.take_refused_hearts().await?,
         deletions: core.take_refused_deletions().await?,
+        ratings: core.take_refused_ratings().await?,
     };
     count_changes(core, status, current).await;
     Ok(refused)
@@ -350,7 +365,7 @@ impl DesktopStudio {
         }
         let account = self.account();
         let taken = take_refused(core, self.sync_status, || self.is_current_core(core)).await;
-        let Refused { keeps, hearts, deletions } = match taken {
+        let Refused { keeps, hearts, deletions, ratings } = match taken {
             Ok(refused) => refused,
             Err(err) => {
                 tracing::warn!("Could not read which changes were refused: {err}");
@@ -389,6 +404,9 @@ impl DesktopStudio {
                 player.restore_to_queue(cut);
             }
         }
+        for song in &ratings {
+            self.show_kept_rating(player, song);
+        }
         let t = self.settings_translator();
         let hearts: Vec<HeartBack> = hearts.iter().map(back).collect();
         let not_kept = match keeps.as_slice() {
@@ -396,7 +414,12 @@ impl DesktopStudio {
             [one] => Some(t.player_keep_failed(&one.title, t.errors_try_again())),
             _ => Some(t.player_decisions_failed().to_string()),
         };
-        let told = [undeleted_text(t, &deletions), not_kept, hearts_back_text(t, &hearts)];
+        let told = [
+            undeleted_text(t, &deletions),
+            not_kept,
+            hearts_back_text(t, &hearts),
+            unsent_ratings_text(t, &ratings),
+        ];
         let told: Vec<String> = told.into_iter().flatten().collect();
         if told.is_empty() {
             return false;

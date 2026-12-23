@@ -19,6 +19,7 @@ mod insights;
 mod library_imports;
 pub mod locale;
 mod mixes;
+mod ratings;
 mod refusals;
 pub mod resume;
 pub mod models;
@@ -49,6 +50,7 @@ pub use crate::models::ActiveDiscoveryPlay;
 pub use crate::notifications::NotificationsClient;
 pub use crate::playlist_import::PlaylistImportClient;
 pub use crate::playlist_imports::PlaylistImportsClient;
+pub use crate::ratings::{RatingRefusal, RefusedRating};
 pub use crate::share::{
     ShareClient, ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient,
     ShareTargetCheck, ShareTrackEntry, ShareTracksRequest, ShareTracksResponse,
@@ -952,6 +954,12 @@ impl SoulbeetCore {
         self.outbox.enqueue(mutation).await
     }
 
+    /// A rating that waited for Undo. The listener gave it to a song that showed `saw`, and the song
+    /// may have another one by now.
+    pub async fn enqueue_rating(&self, rating: OutboxMutation, saw: u8) -> CoreResult<i64> {
+        self.outbox.enqueue_rating(rating, saw).await
+    }
+
     pub async fn enqueue_mutation_with_key(
         &self,
         mutation: OutboxMutation,
@@ -1001,6 +1009,11 @@ impl SoulbeetCore {
     /// The songs the server did not delete, each told once. They are in the library again.
     pub async fn take_refused_deletions(&self) -> CoreResult<Vec<RefusedDeletion>> {
         deletions::take_refused(&self.pool).await
+    }
+
+    /// The ratings that waited and were not sent, each told once. The songs keep what they have.
+    pub async fn take_refused_ratings(&self) -> CoreResult<Vec<RefusedRating>> {
+        ratings::take_refused(&self.pool).await
     }
 
     /// Takes a song out of the favorites here and tells the server once Undo is over, see

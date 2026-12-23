@@ -470,6 +470,12 @@ class SoulbeetApiClient(
         }
     }
 
+    /** The name of the account that the key or session of [config] belongs to. */
+    suspend fun accountName(config: PersistedAppConfig): String = withContext(Dispatchers.IO) {
+        val request = signInRequest(config.serverUrl, "api/auth/me").applyAuth(config).build()
+        sendSignIn(request) { _, rawBody -> JSONObject(rawBody).getString("username") }
+    }
+
     suspend fun logout(config: PersistedAppConfig): Unit = withContext(Dispatchers.IO) {
         if (!config.isConfigured) return@withContext
         runCatching {

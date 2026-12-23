@@ -1107,6 +1107,43 @@ async fn a_refused_deletion_returns_and_is_told_once_with_its_reason() {
     }
 }
 
+#[tokio::test]
+async fn one_star_from_a_time_without_a_connection_leaves_five_from_elsewhere_and_is_told_once() {
+    let mut app = App::new(two_playlists()).await;
+    let said = app.t().player_rating_newer_kept("a");
+    let core = app.core.clone();
+    core.set_offline_only(true);
+    core.enqueue_mutation(OutboxMutation::Rate { song_id: "a".into(), rating: 1, discovery_track_id: None })
+        .await
+        .unwrap();
+    let player = app.player;
+    app.on_page(|_| {
+        let song = PlayerTrack { id: "a".into(), title: "a".into(), rating: 1, ..Default::default() };
+        player.state_signal().write().hydrate_restored_session(vec![song], 0, PlaybackStatus::Paused);
+    });
+    let five = json!({ "status": "ok", "song": { "id": "a", "title": "a", "userRating": 5 } });
+    app.server.library().replies.insert("/rest/getSong", (200, json!({ "subsonic-response": five })));
+    core.set_offline_only(false);
+    app.on_page(|mut studio| {
+        spawn(async move { studio.send_curation(&core).await });
+    });
+    app.until(&said, |app| app.html().contains(&said)).await;
+    app.rest().await;
+    assert_eq!(app.html().matches(&said).count(), 1);
+    assert_eq!(app.server.was_asked("/api/curation/rate"), 0);
+    let shown = |app: &App| app.dom.in_scope(ScopeId::APP, || app.player.state_signal().peek().queue[0].rating);
+    assert_eq!(shown(&app), 5);
+
+    let mut app = app.start_again().await;
+    let core = app.core.clone();
+    app.on_page(|mut studio| {
+        spawn(async move { studio.send_curation(&core).await });
+    });
+    app.rest().await;
+    assert!(!app.html().contains(&said), "once is enough");
+    assert_eq!(app.server.was_asked("/api/curation/rate"), 0);
+}
+
 /// What the server says when it refuses, with the reason in `code`.
 fn refusal(code: &str) -> (u16, Value) {
     let details = json!({ "code": code, "stage": "input", "message": "said in English" });

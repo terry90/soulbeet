@@ -1472,6 +1472,12 @@
     <string name="player_queue_place">%1$s von %2$d</string>
     <string name="player_radio">Radio</string>
     <string name="player_rating_failed">„%1$s“ konnte nicht bewertet werden: %2$s</string>
+    <string name="player_rating_newer_kept">„%1$s“ wurde inzwischen anderswo neu bewertet, und diese Bewertung bleibt.</string>
+    <string name="player_rating_old_star_not_sent">Ein früher vergebener Stern für „%1$s“ wurde nicht gesendet, weil die Datei dafür gelöscht werden könnte.</string>
+    <plurals name="player_ratings_not_sent">
+        <item quantity="one">%1$d ältere Bewertung wurde nicht gesendet. Der Titel behält seine jetzige.</item>
+        <item quantity="other">%1$d ältere Bewertungen wurden nicht gesendet. Die Titel behalten ihre jetzigen.</item>
+    </plurals>
     <string name="player_refresh_songs">Neue Titel suchen</string>
     <string name="player_remove">Entfernen</string>
     <string name="player_remove_from_queue">Aus Warteschlange entfernen</string>
@@ -1831,7 +1837,6 @@
     <string name="settings_common_copy">Kopieren</string>
     <string name="settings_common_not_saved">Nicht gespeichert.</string>
     <string name="settings_desktop_offline">Geh online, um dein Konto zu bearbeiten.</string>
-    <string name="settings_desktop_shares_offline_hint">Geh online, um diese Einstellung zu ändern.</string>
     <string name="settings_discovery_expires_after_label">Tage zum Anhören</string>
     <string name="settings_discovery_invalid_name">Gib einen Playlist-Namen mit 1 bis 255 Zeichen ein.</string>
     <string name="settings_discovery_last_mix">Deaktiviere „Entdecken-Mixe“, um alle Mixe zu stoppen.</string>
@@ -1904,6 +1909,7 @@
     <string name="settings_scope_account">Dein Konto</string>
     <string name="settings_scope_device">Dieses Gerät</string>
     <string name="settings_sharing_auto_delete_desc">Beim Abgleich der Bewertungen können Dateien endgültig gelöscht werden, auch von Titeln, die schon einen Stern von dir haben. Es kann auch deine eigenen Favoriten treffen.</string>
+    <string name="settings_sharing_auto_delete_offline">Offline wartet ein einzelner Stern und wird nur gesendet, wenn der Titel keine neuere Bewertung hat.</string>
     <string name="settings_sharing_auto_delete_protected">Ein Titel bleibt, solange ihn jemand anderes als Favorit oder in einer normalen Playlist hat oder mit mehr als einem Stern bewertet hat.</string>
     <string name="settings_sharing_auto_delete_title">Titel aus meiner Mediathek löschen, die ich mit einem Stern bewerte</string>
     <string name="settings_status_connected">Verbunden</string>

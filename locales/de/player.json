@@ -7,6 +7,12 @@
   "player.keep_failed": "„{title}“ konnte nicht behalten werden: {error}",
   "player.rating_failed": "„{title}“ konnte nicht bewertet werden: {error}",
   "player.decisions_failed": "Einige Entscheidungen konnten nicht gespeichert werden. Diese Titel sind wieder wie vorher.",
+  "player.rating_newer_kept": "„{title}“ wurde inzwischen anderswo neu bewertet, und diese Bewertung bleibt.",
+  "player.rating_old_star_not_sent": "Ein früher vergebener Stern für „{title}“ wurde nicht gesendet, weil die Datei dafür gelöscht werden könnte.",
+  "player.ratings_not_sent": {
+    "one": "{count} ältere Bewertung wurde nicht gesendet. Der Titel behält seine jetzige.",
+    "other": "{count} ältere Bewertungen wurden nicht gesendet. Die Titel behalten ihre jetzigen."
+  },
   "player.change_not_saved": "Die Änderung wurde nicht gespeichert. Versuche es gleich noch einmal.",
   "player.share": "Teilen",
   "player.inspector_tab": "Inspector",
