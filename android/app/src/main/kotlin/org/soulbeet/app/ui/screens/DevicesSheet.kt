@@ -93,6 +93,8 @@ import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text as spokenText
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -117,6 +119,7 @@ import org.soulbeet.app.givesWay
 import org.soulbeet.app.inOrderOfArrival
 import org.soulbeet.app.movesTo
 import org.soulbeet.app.musicPlace
+import org.soulbeet.app.nameAndNumber
 import org.soulbeet.app.playsHere
 import org.soulbeet.app.playsOn
 import org.soulbeet.app.playsThere
@@ -968,10 +971,7 @@ private fun DeviceRowView(
             ) {
                 DeviceTile(devicePlatformIcon(row.platform), colors.textPrimary, colors.surfaceHighest)
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                    Text(
-                        name, style = text(15, 20, FontWeight.SemiBold), color = colors.textPrimary,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
+                    DeviceName(name)
                     Text(
                         state, style = text(13, 18), color = colors.textSecondary,
                         maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -996,6 +996,21 @@ private fun DeviceRowView(
             }
         }
         if (question != null) WhichMusic(row, question.held, words, hasMusic, press, { focus.at = place }, actions)
+    }
+}
+
+/** On one line. The name gives way, never the number behind it. */
+@Composable
+private fun DeviceName(name: String) {
+    val (words, number) = nameAndNumber(name)
+    val style = text(15, 20, FontWeight.SemiBold)
+    val color = LocalSoulbeetColors.current.textPrimary
+    Row(Modifier.clearAndSetSemantics { spokenText = AnnotatedString(name) }) {
+        Text(
+            words, Modifier.weight(1f, fill = false), style = style, color = color,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        if (number.isNotEmpty()) Text(number, style = style, color = color, maxLines = 1)
     }
 }
 

@@ -65,9 +65,14 @@ private val NUMBERED = Regex("""(.*\S)( \(\d+\))""", RegexOption.DOT_MATCHES_ALL
 
 /** A name that leaves room for what is said about the device. The number behind it is never cut. */
 internal fun shortName(name: String, longest: Int = LONGEST_NAME): String {
-    val clean = name.trim()
-    val (words, number) = NUMBERED.matchEntire(clean)?.destructured ?: return cut(clean, longest)
+    val (words, number) = nameAndNumber(name)
     return cut(words, (longest - number.length).coerceAtLeast(2)) + number
+}
+
+/** The number has the space before it, and is empty for a name that has none. */
+internal fun nameAndNumber(name: String): Pair<String, String> {
+    val clean = name.trim()
+    return NUMBERED.matchEntire(clean)?.destructured?.toList()?.let { (words, number) -> words to number } ?: (clean to "")
 }
 
 private fun cut(name: String, longest: Int): String {

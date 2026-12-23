@@ -512,6 +512,31 @@ class DevicesSheetTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun theNumberOfALongNameCanBeRead() = checkTheNumber(1f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun theNumberOfALongNameCanBeReadInLargeText() = checkTheNumber(2f)
+
+    private fun checkTheNumber(text: Float) {
+        val long = "Samsung Internet on Android"
+        val devices = listOf(device("a", long), device("b", long), device("c", "Kitchen"))
+        open(here.copy(connectState = here.connectState!!.copy(devices = devices)).known(), text = text)
+        row(long).assertExists()
+        val row = row("$long (2)").performScrollTo().getUnclippedBoundsInRoot()
+        compose.saveScreen("devices-long-names-$text")
+        val number = compose.onNode(hasText(" (2)"), useUnmergedTree = true)
+        val drawn = mutableListOf<TextLayoutResult>()
+        number.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(drawn) }
+        val line = drawn.single()
+        val measured = "${line.lineCount} line to ${line.getLineRight(0)} in ${line.size}"
+        // hasVisualOverflow is also true for a short text in a wide row.
+        assertTrue(measured, line.lineCount == 1 && line.getLineRight(0) <= line.size.width)
+        assertTrue(number.getUnclippedBoundsInRoot().right <= row.right - 36.dp)
+    }
+
+    @Test
     fun nothingMovesWhileTheMusicDoes() = checkNothingMoves("plain", 1f)
 
     @Test
