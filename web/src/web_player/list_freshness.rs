@@ -9,6 +9,7 @@ pub struct ListFreshness {
     shown: Signal<Freshness>,
     /// Tells the timer of an earlier change that it is not needed any more.
     turn: Signal<u64>,
+    lists: Signal<u32>,
 }
 
 pub fn use_list_freshness() -> ListFreshness {
@@ -16,6 +17,7 @@ pub fn use_list_freshness() -> ListFreshness {
         watch: use_signal(FreshnessWatch::default),
         shown: use_signal(Freshness::default),
         turn: use_signal(|| 0),
+        lists: use_signal(|| 0),
     }
 }
 
@@ -31,6 +33,11 @@ impl ListFreshness {
     pub fn shown(self) -> ReadSignal<Freshness> {
         self.shown.into()
     }
+
+    /// How many complete lists came. Whatever changed before the last one may have been missed.
+    pub fn lists(self) -> u32 {
+        (self.lists)()
+    }
 }
 
 #[cfg(feature = "web")]
@@ -43,6 +50,7 @@ impl ListFreshness {
 
     pub fn listed(mut self) {
         self.watch.write().listed();
+        self.lists += 1;
         self.settle();
     }
 

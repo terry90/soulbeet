@@ -656,17 +656,6 @@ fn ImportSources(
     }
 }
 
-/// How far the lists of the Imports tab are behind: what changes on them comes over the
-/// connection of the transfers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Behind {
-    No,
-    /// The connection is gone, or did not come about yet.
-    Missing,
-    /// It is back, and the lists are asked for again.
-    Loading,
-}
-
 fn is_active_import_state(state: &str) -> bool {
     !matches!(state, "done" | "failed" | "cancelled" | "dismissed")
 }
@@ -1133,31 +1122,35 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         }
     });
 
-    // What changed while the connection was gone was missed. The loads end with this page.
+    // What changed before a complete list of transfers may have been missed, also after a sleep.
+    // The first one says nothing new, unless it came late.
     let freshness = use_freshness();
-    let mut behind = use_signal(|| Behind::No);
-    use_effect(use_reactive!(|(freshness,)| match freshness {
-        Freshness::Unanswered | Freshness::Stale => behind.set(Behind::Missing),
-        Freshness::Live if *behind.peek() == Behind::Missing => {
+    let lists = studio.list_freshness.lists();
+    let mut loaded_at = use_signal(|| lists.max(1));
+    let mut is_loading_again = use_signal(|| false);
+    use_effect(use_reactive!(|(freshness, lists)| {
+        if freshness == Freshness::Unanswered {
+            loaded_at.set(0);
+        } else if lists > *loaded_at.peek() {
             load_library_batches.call(());
             load_import_jobs.restart();
             let opened = expanded_batch.peek().clone();
             if let Some(batch) = opened {
                 load_expanded_items.call((batch, *expanded_filter.peek()));
             }
-            behind.set(Behind::Loading);
+            loaded_at.set(lists);
+            is_loading_again.set(true);
         }
-        _ => {}
     }));
     use_effect(move || {
         let is_loading = library_batches_loading()
             || expanded_loading()
             || *load_import_jobs.state().read() == UseResourceState::Pending;
-        if behind() == Behind::Loading && !is_loading {
-            behind.set(Behind::No);
+        if is_loading_again() && !is_loading {
+            is_loading_again.set(false);
         }
     });
-    let loads_again = freshness == Freshness::Live && behind() != Behind::No;
+    let loads_again = freshness == Freshness::Live && (lists > loaded_at() || is_loading_again());
 
     let load_matches: ChoicesLoader = use_callback(move |job_id: String| {
         Box::pin(async move {

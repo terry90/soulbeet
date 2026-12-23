@@ -60,6 +60,25 @@ async function lose(updates: Updates): Promise<void> {
   await updates.drop();
 }
 
+/** What `letsPageGoAway` gives a page. */
+type Away = { hide: (hidden: boolean) => void; sleepFor: (ms: number) => void };
+
+/** Lets a test hide the page, or put its computer to sleep: the clock goes on, and nothing else does. */
+const letsPageGoAway = (page: Page) => page.addInitScript(() => {
+  let isHidden = false;
+  let slept = 0;
+  const now = Date.now.bind(Date);
+  Date.now = () => now() + slept;
+  Object.defineProperty(document, 'hidden', { get: () => isHidden });
+  Object.assign(window, {
+    hide: (hidden: boolean) => {
+      isHidden = hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    },
+    sleepFor: (ms: number) => { slept += ms; },
+  });
+});
+
 /** Everything the page asks the server to do with downloads from now on. */
 function noteChanges(page: Page): string[] {
   const asked: string[] = [];
@@ -253,16 +272,7 @@ test('what changes something waits, says why, and is not done later by itself', 
 });
 
 test('presses, the network and a page that comes back make one connection between them', async ({ context, page }) => {
-  await page.addInitScript(() => {
-    let isHidden = false;
-    Object.defineProperty(document, 'hidden', { get: () => isHidden });
-    Object.assign(window, {
-      hide: (hidden: boolean) => {
-        isHidden = hidden;
-        document.dispatchEvent(new Event('visibilitychange'));
-      },
-    });
-  });
+  await letsPageGoAway(page);
   const updates = await open(context, page, mixed);
   await expect(rows(main(page))).toHaveCount(5);
   const asked = noteChanges(page);
@@ -277,7 +287,7 @@ test('presses, the network and a page that comes back make one connection betwee
   const before = updates.made();
   await page.evaluate(() => {
     const button = document.querySelector<HTMLElement>('main [data-testid=transfers-status] button')!;
-    const { hide } = window as unknown as { hide: (hidden: boolean) => void };
+    const { hide } = window as unknown as Away;
     for (let i = 0; i < 5; i++) {
       button.click();
       hide(true);
@@ -472,16 +482,11 @@ test('a press while an attempt runs that fails is followed by another one at onc
 });
 
 test('a computer that slept knows it as soon as it is awake', async ({ context, page }) => {
-  await page.addInitScript(() => {
-    const now = Date.now.bind(Date);
-    let slept = 0;
-    Date.now = () => now() + slept;
-    Object.assign(window, { sleepFor: (ms: number) => { slept += ms; } });
-  });
+  await letsPageGoAway(page);
   const updates = await open(context, page, [antenna(41)]);
   await expect(main(page).getByText('Downloading 41%')).toBeVisible();
   const made = updates.made();
-  await page.evaluate(() => (window as unknown as { sleepFor: (ms: number) => void }).sleepFor(3_600_000));
+  await page.evaluate(() => (window as unknown as Away).sleepFor(3_600_000));
   await expect.poll(updates.made, { timeout: 4_000 }).toBeGreaterThan(made);
 });
 
@@ -795,6 +800,45 @@ test('the sources of a playlist import wait too, until its list is loaded again'
   await expect(main(page).getByRole('button', { name: /^Try again/ })).not.toHaveAttribute('aria-disabled', 'true');
   expect(asked).toEqual([]);
 });
+
+const folderImport = (over: Record<string, unknown> = {}) => ({
+  id: 'import-1', user_id: 'listener', target_folder_id: 'folder', target_path: '/music', source_path: '/old music',
+  mode: 'tag_in_place', status: 'running', total_units: 100, total_files: 100, completed_units: 57, imported_units: 57,
+  needs_decision_units: 0, skipped_units: 0, failed_units: 0, already_indexed_files: 0, origin: 'ui', error: null,
+  created_at: '2026-12-22T00:00:00Z', updated_at: '2026-12-22T00:00:00Z', finished_at: null, ...over,
+});
+
+for (const how of ['the computer slept', 'the page was out of sight'] as const) {
+  test(`an import that ended while ${how} is not shown as running`, async ({ context, page }) => {
+    await letsPageGoAway(page);
+    let batch = folderImport();
+    let loaded = 0;
+    await page.route('**/api/library-import/batches', async (route) => {
+      loaded += 1;
+      await route.fulfill({ json: [batch] });
+    });
+    const updates = await open(context, page, []);
+    await main(page).getByRole('tab', { name: /^Imports/ }).click();
+    const pause = main(page).getByRole('button', { name: /^Pause/ });
+    await expect(pause).toBeEnabled();
+    expect(loaded, 'the first list says nothing new').toBe(1);
+
+    const made = updates.made();
+    batch = folderImport({
+      status: 'completed', completed_units: 100, imported_units: 100, finished_at: '2026-12-22T00:30:00Z',
+    });
+    await page.evaluate((isHidden) => {
+      const { hide, sleepFor } = window as unknown as Away;
+      hide(isHidden);
+      sleepFor(3_600_000);
+      hide(false);
+    }, how === 'the page was out of sight');
+    await expect.poll(updates.made, { timeout: 4_000 }).toBe(made + 1);
+    await expect(pause).toHaveCount(0);
+    await expect(main(page).getByText('100 / 100')).toBeVisible();
+    expect(loaded, 'once for each list').toBe(2);
+  });
+}
 
 test('an answer for a page that was left changes nothing on the next one', async ({ context, page }) => {
   let hold: Promise<void> | null = null;
