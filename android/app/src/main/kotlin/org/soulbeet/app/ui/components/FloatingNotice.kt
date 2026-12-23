@@ -62,7 +62,7 @@ internal class NoticePosition(private val topInset: Int) : PopupPositionProvider
 }
 
 @Composable
-internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit) {
+internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit, onTap: () -> Unit = {}) {
     // When sheets are stacked, only the front window should show and announce the message.
     if (notice == null || notice.message.isBlank() || !LocalWindowInfo.current.isWindowFocused) return
 
@@ -94,7 +94,10 @@ internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit) {
             shadowElevation = 6.dp,
         ) {
             val interaction = if (!notice.isError) Modifier else {
-                Modifier.clickable(onClick = onDismiss).verticalScroll(key(notice) { rememberScrollState() })
+                Modifier.clickable {
+                    onTap()
+                    onDismiss()
+                }.verticalScroll(key(notice) { rememberScrollState() })
             }
             Row(
                 modifier = interaction.padding(start = 12.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),

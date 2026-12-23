@@ -320,9 +320,10 @@ fun SettingsSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        FloatingNotice(notice, onDismissNotice)
-        BackHandler(onBack = back)
         val presses = rememberPagePresses()
+        // It lies in a window of its own, so the page does not hear a tap on it.
+        FloatingNotice(notice, onDismissNotice, onTap = presses::pressed)
+        BackHandler(onBack = back)
         SheetUnderOneStarNotice(
             notice = state.undoNotice,
             onUndo = onUndo,

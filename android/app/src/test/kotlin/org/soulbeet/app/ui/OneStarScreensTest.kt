@@ -66,10 +66,16 @@ import org.soulbeet.media.R as MediaR
 
 /** The settings in one state. What they ask for is noted in [asked]. */
 @Composable
-internal fun SettingsOf(state: AppUiState, asked: MutableList<String>, onShortcut: (LibrarySecondaryAction) -> Unit = {}) {
+internal fun SettingsOf(
+    state: AppUiState,
+    asked: MutableList<String>,
+    onDismissNotice: () -> Unit = {},
+    onShortcut: (LibrarySecondaryAction) -> Unit = {},
+) {
     SoulbeetTheme {
         SettingsSheet(
             state = state,
+            onDismissNotice = onDismissNotice,
             onDismiss = { asked += "dismiss" },
             onToggleOled = {},
             onSelectAutoSecondaryAction = onShortcut,

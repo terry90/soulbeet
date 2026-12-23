@@ -23,6 +23,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -33,6 +34,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.NotSaved
 import org.soulbeet.app.data.OneStarUi
 import org.soulbeet.core.FfiCacheStats
@@ -53,7 +55,7 @@ class DeletionPressTest {
     private fun box(of: androidx.compose.ui.test.SemanticsNodeInteraction): Rect = of.fetchSemanticsNode().boundsInRoot
 
     private fun show() {
-        compose.setContent { SettingsOf(state, asked) }
+        compose.setContent { SettingsOf(state, asked, onDismissNotice = { state = state.copy(notice = null) }) }
         compose.focusSheet()
         compose.mainClock.autoAdvance = false
     }
@@ -146,6 +148,27 @@ class DeletionPressTest {
         tap(box(shares).center)
         tap(box(switch).center)
         assertEquals("Off counts at once", listOf("accept false", "accept false", "delete false"), asked)
+    }
+
+    @Test
+    fun aDoubleTapOnAMessageOverTheSwitchOnlyClosesTheMessage() {
+        show()
+        openLibrary()
+        val message = "Could not reach the server."
+        becomes(state.copy(notice = UiNotice(message, isError = true)), after = 700)
+        compose.onNodeWithText(message).performTouchInput {
+            down(center)
+            advanceEventTime(40)
+            up()
+        }
+        compose.mainClock.advanceTimeBy(150)
+        assertNull(state.notice)
+        val at = box(switch).center
+        tap(at)
+        assertEquals(emptyList<String>(), asked)
+        compose.mainClock.advanceTimeBy(500)
+        tap(at)
+        assertEquals(listOf("delete true"), asked)
     }
 
     @Test
