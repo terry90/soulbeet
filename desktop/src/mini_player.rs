@@ -705,7 +705,7 @@ mod tests {
         assert_eq!(*shown.sent.borrow(), [MiniPlayerAction::ShowDevices]);
         assert_eq!(*shown.drags.borrow(), 0);
 
-        let still = "beet-eq-bar [animation-play-state:paused]";
+        let still = "[animation-play-state:paused]";
         assert!(!page.contains(still));
         let away = Shown {
             snap: on_kitchen(MiniPlayerSnapshot { off: true, away: true, ..shown.snap.clone() }),
