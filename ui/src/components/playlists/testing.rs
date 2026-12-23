@@ -30,6 +30,8 @@ pub(super) struct Server {
     /// The next retry answers when this does.
     pub held_retry: RefCell<Option<oneshot::Receiver<()>>>,
     pub no_folder: RefCell<bool>,
+    /// The names of the playlists the listener has.
+    pub playlists: RefCell<Vec<String>>,
     pub offline: RefCell<bool>,
     /// The names of the playlists the review showed.
     pub opened: RefCell<Vec<String>>,
@@ -69,6 +71,10 @@ impl ImportCalls for Calls {
     fn has_folder(&self) -> ImportAnswer<bool> {
         let has_folder = !*self.0.no_folder.borrow();
         Box::pin(async move { Ok(has_folder) })
+    }
+
+    fn has_playlist(&self, name: &str) -> bool {
+        self.0.playlists.borrow().iter().any(|list| list == name)
     }
 
     fn library_notice(&self) -> Option<String> {
@@ -280,10 +286,13 @@ impl Page {
         self.open(Open::Window)
     }
 
+    pub fn kept(&self) -> KeptImports {
+        (self.dom).in_scope(ScopeId::APP, || consume_context::<PageProps>().0.kept())
+    }
+
     pub fn sign_out(&mut self) {
-        self.dom.in_scope(ScopeId::APP, || {
-            consume_context::<PageProps>().0.kept().clear();
-        });
+        let kept = self.kept();
+        self.dom.in_scope(ScopeId::APP, || kept.clear());
         settle(&mut self.dom);
     }
 

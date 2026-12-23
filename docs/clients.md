@@ -102,9 +102,9 @@ The web player uses the connection details returned by `/api/client/bootstrap` t
 
 - Every song starts selected. Each row says what importing does: **In library**, **Download**, or **Check match** when your library only has a similar recording. A song Soulbeet could not look up says **Not checked** and is looked up again during the import.
 - If something is in the way, such as a missing name, a name you already use or a server you cannot reach, the line above the button says so. Your selection stays.
-- Pressing the button twice makes one playlist. If the connection drops and no answer arrives, press **Check again**: within an hour you get the answer of the first import. Later, or after the server restarted, Soulbeet says that the playlist is there and offers to open it.
-- You can close the window while an import runs. It goes on, and a notice tells you how it ended. On Android, swiping the sheet down keeps your review with its name and selection until you open another link.
-- When some songs could not start, press **Review songs** to see why and try them again. They go to their original place in the playlist. If you close the result first, **Import Playlist** shows a line about the last such import above the link. It stays until every song started, you dismiss it or you sign out. Closing the app or reloading the page also clears it.
+- Pressing the button twice makes one playlist. If the connection drops and no answer arrives, press **Check again**: within an hour you get the answer of the first import. Later, or after the server restarted, Soulbeet says that the playlist is there and offers to open it. If you already had a playlist with that name, it asks for another name instead.
+- You can close the window while an import runs. It goes on, and a notice tells you how it ended. On Android, swiping the sheet down or tapping beside it keeps your review with its name and selection, or the link you pasted, until you open another link.
+- When some songs could not start, press **Review songs** to see why and try them again. They go to their original place in the playlist. If you close the result first, **Import Playlist** shows a line about the last such import above the link. It stays until every song started, you press **Dismiss** or you sign out. **Undo** brings it back while the window is open. Closing the app or reloading the page also clears it.
 
 ### Navidrome URL, built-in proxy, and CORS
 

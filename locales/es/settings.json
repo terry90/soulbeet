@@ -452,6 +452,7 @@
   "settings.link_device.too_many_wait": "Demasiados códigos en poco tiempo. Puedes volver a intentarlo en {time}.",
   "settings.link_device.too_many": "Demasiados códigos en poco tiempo. Ya puedes volver a intentarlo.",
   "settings.link_device.choose_password": "Elige primero tu propia contraseña. Después podrás vincular un dispositivo.",
+  "settings.link_device.other_account": "Ahora hay otra cuenta con la sesión iniciada. Recarga esta página.",
   "settings.import.title": "Importar biblioteca existente",
   "settings.import.subtitle": "Escanea tu carpeta de música en busca de álbumes y canciones sin indexar.",
   "settings.import.unindexed_albums": {

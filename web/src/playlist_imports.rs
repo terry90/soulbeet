@@ -26,7 +26,10 @@ pub fn import_failure(error: &ServerFnError) -> ImportFailure {
     match error {
         ServerFnError::ServerError { code, details, .. } => {
             let failure = (details.clone()).and_then(|d| serde_json::from_value::<Failure>(d).ok());
-            ImportFailure::of_status(*code, failure.as_ref())
+            match (code, &failure) {
+                (&api::FORBIDDEN_CODE, None) => ImportFailure::OtherAccount,
+                _ => ImportFailure::of_status(*code, failure.as_ref()),
+            }
         }
         ServerFnError::Request(dioxus::fullstack::RequestError::Status(_, code)) => {
             ImportFailure::of_status(*code, None)
@@ -96,6 +99,14 @@ impl ImportCalls for WebImports {
 
     fn has_folder(&self) -> ImportAnswer<bool> {
         self.ask(async { Ok(api::get_user_folder().await?.is_some()) })
+    }
+
+    fn has_playlist(&self, name: &str) -> bool {
+        let Some(info) = self.studio.navidrome_info() else {
+            return false;
+        };
+        (self.studio.playlists.peek().iter())
+            .any(|list| list.name == name && list.owner.eq_ignore_ascii_case(&info.username))
     }
 
     fn library_notice(&self) -> Option<String> {
@@ -201,5 +212,16 @@ mod tests {
             import_failure(&ServerFnError::Request(lost)),
             ImportFailure::NoAnswer
         );
+    }
+
+    #[test]
+    fn an_import_from_the_page_of_another_account_says_so() {
+        let refused = |code| ServerFnError::ServerError {
+            message: "The signed-in account has changed.".into(),
+            code,
+            details: None,
+        };
+        assert_eq!(import_failure(&refused(403)), ImportFailure::OtherAccount);
+        assert_eq!(import_failure(&refused(500)), ImportFailure::Other);
     }
 }

@@ -17,6 +17,7 @@ use shared::playlist_import::{
 
 use super::import_calls::{ImportEnd, ImportFailure, ImportService};
 use super::kept_import::KeptImport;
+use crate::components::simple::{use_press_place, PressPlace};
 
 /// What the review shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,17 +254,27 @@ struct Sent {
     request: CommitPlaylistImportRequest,
     preview: PlaylistImportPreview,
     picked: Vec<ImportPreviewTrack>,
+    /// The listener had a playlist of this name before the first try.
+    had_name: bool,
 }
 
 impl Sent {
-    /// `repeated` after a try without an answer: a name taken now is taken by that try.
+    fn name(&self) -> &str {
+        match &self.request.target {
+            PlaylistImportTarget::Create { name, .. } => name,
+            PlaylistImportTarget::Existing { .. } => "",
+        }
+    }
+
+    /// `after_lost`: a try of the same name had no answer, so it may have made the playlist.
     fn end(
         &self,
         answer: Result<CommitPlaylistImportResponse, ImportFailure>,
-        repeated: bool,
+        after_lost: bool,
     ) -> ImportEnd {
         let answer = answer.map_err(|failure| match failure {
-            ImportFailure::NameTaken if repeated => ImportFailure::AlreadyThere,
+            ImportFailure::NameTaken if after_lost && !self.had_name => ImportFailure::AlreadyThere,
+            ImportFailure::Unreachable if after_lost => ImportFailure::NoAnswer,
             failure => failure,
         });
         let result = answer
@@ -276,12 +287,8 @@ impl Sent {
             preview: self.preview.clone(),
             result,
         });
-        let playlist_name = match &self.request.target {
-            PlaylistImportTarget::Create { name, .. } => name.clone(),
-            PlaylistImportTarget::Existing { .. } => String::new(),
-        };
         ImportEnd {
-            playlist_name,
+            playlist_name: self.name().to_string(),
             answer,
             unseen: false,
             kept,
@@ -305,8 +312,9 @@ pub struct PlaylistReview {
     checking: Signal<bool>,
     /// What went wrong last, until something changes.
     pub(super) trouble: Signal<Option<ImportFailure>>,
-    /// The request sent last, repeated as it is when nothing came back.
-    sent: Signal<Option<Sent>>,
+    /// The last request nothing came back for, until its name has an answer. Repeated as it is
+    /// while the review still asks for the same.
+    lost: Signal<Option<Sent>>,
     pub(super) result: Signal<Option<ImportResult>>,
     /// The positions picked to try again.
     pub(super) again: Signal<HashSet<usize>>,
@@ -314,6 +322,10 @@ pub struct PlaylistReview {
     pub(super) still_refused: Signal<usize>,
     /// Counts what is shown, so that an answer for an earlier link is not.
     shown: Signal<u64>,
+    /// Where Preview or Review songs is pressed and the rows of the songs come.
+    place: PressPlace,
+    /// A press on a row counted, so the next ones do however quickly they come.
+    ticking: Signal<bool>,
     /// Runs in the review's own scope: its tasks live as long as the review, not as the button
     /// that was pressed.
     act: Callback<(PlaylistReview, Act)>,
@@ -336,11 +348,13 @@ pub fn use_playlist_review(service: ImportService) -> PlaylistReview {
     let folder = use_signal(|| None);
     let checking = use_signal(|| false);
     let trouble = use_signal(|| None);
-    let sent = use_signal(|| None);
+    let lost = use_signal(|| None);
     let result = use_signal(|| None);
     let again = use_signal(HashSet::new);
     let still_refused = use_signal(|| 0);
     let shown = use_signal(|| 0u64);
+    let place = use_press_place();
+    let ticking = use_signal(|| false);
     let act = use_callback(|(review, act): (PlaylistReview, Act)| match act {
         Act::Import => review.run_import(),
         Act::Check => review.run_check(),
@@ -356,11 +370,13 @@ pub fn use_playlist_review(service: ImportService) -> PlaylistReview {
         folder,
         checking,
         trouble,
-        sent,
+        lost,
         result,
         again,
         still_refused,
         shown,
+        place,
+        ticking,
         act,
     };
     use_future(move || {
@@ -373,6 +389,7 @@ pub fn use_playlist_review(service: ImportService) -> PlaylistReview {
 impl PlaylistReview {
     /// The link is being looked up.
     pub fn read(mut self, link: &str) {
+        self.press_before_rows();
         self.reset();
         self.link.set(link.to_string());
         self.stage.set(ReviewStage::Reading);
@@ -400,7 +417,7 @@ impl PlaylistReview {
     fn reset(&mut self) {
         *self.shown.write() += 1;
         self.trouble.set(None);
-        self.sent.set(None);
+        self.lost.set(None);
         self.result.set(None);
         self.preview.set(None);
         self.checking.set(false);
@@ -412,6 +429,17 @@ impl PlaylistReview {
 
     pub fn stage(&self) -> ReviewStage {
         *self.stage.read()
+    }
+
+    /// Counts what the listener works on: the songs of the link, the result, then the songs that
+    /// could not start, with and without another try.
+    pub(super) fn step(&self) -> u8 {
+        match self.stage() {
+            ReviewStage::Reading | ReviewStage::Choosing | ReviewStage::Importing => 1,
+            ReviewStage::Result => 2,
+            _ if self.result.read().as_ref().is_some_and(|r| r.can_retry()) => 3,
+            ReviewStage::Refused | ReviewStage::Retrying => 4,
+        }
     }
 
     /// The playlist's name once it was made, for the title of the place the review stands in.
@@ -428,14 +456,36 @@ impl PlaylistReview {
             )
     }
 
-    /// Something changed, so what went wrong before no longer holds. Only looking at the library
-    /// again tells whether that answers.
+    /// Something changed, so what went wrong before no longer holds. Before the import only
+    /// looking at the library again tells whether that answers, and only another name is free.
     fn trouble_is_over(&mut self) {
+        let choosing = *self.stage.peek() == ReviewStage::Choosing;
         let trouble = *self.trouble.peek();
-        if trouble.is_some_and(|trouble| trouble != ImportFailure::LibraryAway) {
+        if trouble.is_some_and(|trouble| {
+            !choosing
+                || !matches!(
+                    trouble,
+                    ImportFailure::LibraryAway | ImportFailure::NameTaken
+                )
+        }) {
             self.trouble.set(None);
         }
         self.still_refused.set(0);
+    }
+
+    /// A press on what stands where the rows of the songs come.
+    pub(super) fn press_before_rows(mut self) {
+        self.place.press();
+        self.ticking.set(false);
+    }
+
+    /// Whether a press on a song's row was meant for it.
+    pub(super) fn press_row(mut self) -> bool {
+        if !*self.ticking.peek() {
+            let counts = self.place.press();
+            self.ticking.set(counts);
+        }
+        *self.ticking.peek()
     }
 
     pub(super) fn is_checking(&self) -> bool {
@@ -477,6 +527,10 @@ impl PlaylistReview {
             return;
         }
         self.trouble_is_over();
+        let is_other = name.trim() != self.name.peek().trim();
+        if is_other && *self.trouble.peek() == Some(ImportFailure::NameTaken) {
+            self.trouble.set(None);
+        }
         self.name.set(name);
     }
 
@@ -541,6 +595,7 @@ impl PlaylistReview {
     }
 
     pub(super) fn open_refused(mut self) {
+        self.press_before_rows();
         let result = self.result.peek().clone();
         let songs = result.iter().flat_map(|r| &r.refused_songs);
         (self.again).set(songs.filter(|s| s.can_retry).map(|s| s.position).collect());
@@ -566,45 +621,41 @@ impl PlaylistReview {
     }
 
     fn run_import(mut self) {
-        let trouble = *self.trouble.peek();
-        let unanswered = trouble == Some(ImportFailure::NoAnswer);
         if *self.stage.peek() != ReviewStage::Choosing
-            || trouble == Some(ImportFailure::AlreadyThere)
+            || *self.trouble.peek() == Some(ImportFailure::AlreadyThere)
             || self.blocker().is_some()
         {
             return;
         }
-        let kept = unanswered.then(|| self.sent.peek().clone()).flatten();
-        let sent = match kept {
-            Some(sent) => sent,
-            None => {
-                let preview = self.preview.peek();
-                let Some(preview) = preview.as_ref() else {
-                    return;
-                };
-                let chosen = self.chosen.peek();
-                let picked: Vec<_> = (preview.tracks.iter())
-                    .filter(|t| chosen.contains(&t.index))
-                    .cloned()
-                    .collect();
-                Sent {
-                    request: request_of(preview, &picked, &self.name.peek()),
-                    preview: preview.clone(),
-                    picked,
-                }
-            }
+        let Some(preview) = self.preview.peek().clone() else {
+            return;
         };
-        self.sent.set(Some(sent.clone()));
+        let service = self.service.peek().clone();
+        let name = self.name.peek().trim().to_string();
+        let picked: Vec<_> = (preview.tracks.iter())
+            .filter(|t| self.chosen.peek().contains(&t.index))
+            .cloned()
+            .collect();
+        let lost = (self.lost.peek().clone()).filter(|lost| lost.name() == name);
+        let after_lost = lost.is_some();
+        let new = Sent {
+            request: request_of(&preview, &picked, &name),
+            preview,
+            picked,
+            had_name: (lost.as_ref()).map_or_else(|| service.has_playlist(&name), |l| l.had_name),
+        };
+        let sent = lost
+            .filter(|lost| lost.request.tracks == new.request.tracks)
+            .unwrap_or(new);
         self.trouble.set(None);
         self.stage.set(ReviewStage::Importing);
         let shown = *self.shown.peek();
-        let service = self.service.peek().clone();
         let answer = service.commit(sent.request.clone());
-        let picked = sent.picked.clone();
+        let asked = sent.clone();
         let (tell, told) = oneshot::channel();
         let app = service.clone();
         spawn_forever(async move {
-            if let Err(end) = tell.send(sent.end(answer.await, unanswered)) {
+            if let Err(end) = tell.send(sent.end(answer.await, after_lost)) {
                 app.ended(ImportEnd {
                     unseen: true,
                     ..end
@@ -619,9 +670,15 @@ impl PlaylistReview {
             if unseen {
                 return;
             }
+            match &answer {
+                Ok(_) | Err(ImportFailure::NameTaken) => self.lost.set(None),
+                Err(ImportFailure::NoAnswer) => self.lost.set(Some(asked.clone())),
+                Err(_) => {}
+            }
             match answer {
                 Ok(answer) => {
-                    self.result.set(Some(ImportResult::new(answer, &picked)));
+                    let result = ImportResult::new(answer, &asked.picked);
+                    self.result.set(Some(result));
                     self.stage.set(ReviewStage::Result);
                 }
                 Err(failure) => {
@@ -908,6 +965,26 @@ mod tests {
         let commits = page.server.commits.borrow();
         assert_eq!(titles(&commits[0]), ["Cold Frame", "Wisteria"]);
         assert_eq!(commits[0].tracks[1].duration_s, Some(201));
+    }
+
+    #[test]
+    fn a_press_on_a_song_right_after_preview_or_review_songs_does_not_count() {
+        let mut page = Page::new(Server::default());
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(520));
+        page.act(|review| review.read("https://open.spotify.com/playlist/1"));
+        page.act(|review| review.show(night_walk()));
+        assert!(!page.act(|review| review.press_row()));
+        wait();
+        assert!(page.act(|review| review.press_row()));
+        assert!(page.act(|review| review.press_row()), "ticking goes fast");
+        page.act(|review| review.import());
+        page.answer(Ok(one_refused(true)));
+        page.act(|review| review.open_refused());
+        assert!(!page.act(|review| review.press_row()));
+        wait();
+        assert!(page.act(|review| review.press_row()));
+        page.act(|review| review.press_before_rows());
+        assert!(!page.act(|review| review.press_row()), "on a grey row");
     }
 
     #[test]

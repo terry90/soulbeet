@@ -60,6 +60,7 @@ pub fn PlaylistImportModal(
     });
     let show_kept = use_callback(move |()| {
         if let Some(import) = kept.peek() {
+            kept.told();
             review.show_kept(import);
             editing.set(false);
         }
@@ -83,6 +84,7 @@ pub fn PlaylistImportModal(
         Modal {
             on_close: move |()| on_close.call(()),
             tall: !editing(),
+            step: if editing() { 0 } else { review.step() },
             header: rsx! {
                 h2 { class: "text-beet-text-primary truncate", "{title}" }
                 if !editing() {
@@ -125,7 +127,7 @@ pub fn link_failure_line(t: soulbeet_i18n::Translator, failure: ImportFailure) -
     match failure {
         failure if is_link_wrong(failure) => t.playlists_review_link_unusable(),
         ImportFailure::ServiceAway => t.playlists_review_link_away(),
-        ImportFailure::NoAnswer => t.errors_server_unreachable(),
+        ImportFailure::NoAnswer | ImportFailure::Unreachable => t.errors_server_unreachable(),
         _ => t.errors_try_again(),
     }
 }

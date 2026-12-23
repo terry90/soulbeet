@@ -8,7 +8,7 @@ use soulbeet_i18n::{use_i18n, Translator};
 use super::import_calls::{ImportEnd, ImportFailure, ImportService};
 use super::import_modal::PlaylistImportModal;
 use super::import_review::ImportResult;
-use crate::{IconX, Notices, UndoSnackbar};
+use crate::{sleep_ms, IconX, Notices};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeptImport {
@@ -30,6 +30,8 @@ impl KeptImport {
 #[derive(Clone, Copy, PartialEq)]
 pub struct KeptImports {
     last: Signal<Option<KeptImport>>,
+    /// The listener is done with it. Undo takes that back.
+    dismissed: Signal<bool>,
     /// It ended unseen, so a notice has to tell of it.
     untold: Signal<bool>,
 }
@@ -37,28 +39,41 @@ pub struct KeptImports {
 pub fn use_kept_imports() -> KeptImports {
     KeptImports {
         last: use_signal(|| None),
+        dismissed: use_signal(|| false),
         untold: use_signal(|| false),
+    }
+}
+
+/// An answer can come after the listener signed out and all of this is gone.
+fn write<T: 'static>(mut signal: Signal<T>, value: T) {
+    if let Ok(mut now) = signal.try_write() {
+        *now = value;
     }
 }
 
 impl KeptImports {
     pub(super) fn peek(self) -> Option<KeptImport> {
-        self.last.peek().clone()
+        (self.last.peek().clone()).filter(|_| !*self.dismissed.peek())
     }
 
     fn set(self, import: Option<KeptImport>, untold: bool) {
-        let (mut last, mut told) = (self.last, self.untold);
-        // An answer can come after the listener signed out and all of this is gone.
-        if let Ok(mut last) = last.try_write() {
-            *last = import;
-        }
-        if let Ok(mut told) = told.try_write() {
-            *told = untold;
-        };
+        write(self.last, import);
+        write(self.dismissed, false);
+        write(self.untold, untold);
     }
 
     pub fn clear(self) {
         self.set(None, false);
+    }
+
+    /// The listener has it in view, so no notice has to tell of it.
+    pub(super) fn told(self) {
+        write(self.untold, false);
+    }
+
+    fn dismiss(self, dismissed: bool) {
+        write(self.dismissed, dismissed);
+        self.told();
     }
 
     /// Keeps the songs of an import that could not start. One where all did changes nothing.
@@ -78,7 +93,9 @@ impl KeptImports {
         let last = (self.last.try_peek().ok()).and_then(|last| last.clone());
         if let Some(mut import) = last.filter(|import| import.result.is_of(batch)) {
             import.result.learn(answer);
-            self.set((import.result.refused > 0).then_some(import), unseen);
+            write(self.last, (import.result.refused > 0).then_some(import));
+            let dismissed = self.dismissed.try_peek().is_ok_and(|dismissed| *dismissed);
+            write(self.untold, unseen && !dismissed);
         }
     }
 }
@@ -94,22 +111,19 @@ pub fn KeptImportNotice(
     let t = use_i18n();
     let mut open = use_signal(|| false);
     let kept = service.kept();
-    let mut untold = kept.untold;
     // Behind a dialog its button could not be pressed, so it waits.
-    let import = (kept.last.read().clone()).filter(|_| untold() && !notices.behind_dialog());
+    let import = (kept.last.read().clone()).filter(|_| (kept.untold)() && !notices.behind_dialog());
     rsx! {
-        if let Some(import) = import {
-            div { class: "fixed z-[1000] inset-x-0 mx-auto top-[calc(var(--beet-window-top)+env(safe-area-inset-top,0px)+10px)] px-[16px] w-full max-w-md",
-                UndoSnackbar {
-                    message: import.line(t),
-                    action_label: import.open_word(t),
-                    duration_ms: 8000,
-                    on_undo: move |_| {
-                        untold.set(false);
-                        open.set(true);
-                    },
-                    on_dismiss: move |_| untold.set(false),
-                }
+        // Another import needs another element, whose time starts anew.
+        for import in import {
+            RefusedNotice {
+                key: "{import.line(t)}",
+                import,
+                on_open: move |_| {
+                    kept.told();
+                    open.set(true);
+                },
+                on_end: move |_| kept.told(),
             }
         }
         if open() {
@@ -126,54 +140,106 @@ pub fn KeptImportNotice(
     }
 }
 
+const NOTICE_MS: u32 = 8000;
+
+#[component]
+fn RefusedNotice(import: KeptImport, on_open: EventHandler, on_end: EventHandler) -> Element {
+    let t = use_i18n();
+    use_future(move || async move {
+        sleep_ms(NOTICE_MS).await;
+        on_end.call(());
+    });
+    rsx! {
+        div {
+            role: "status",
+            aria_live: "polite",
+            aria_atomic: "true",
+            class: "fixed z-[1000] inset-x-0 mx-auto top-[calc(var(--beet-window-top,0px)+env(safe-area-inset-top,0px)+10px)] px-[16px] w-full max-w-md",
+            div { class: "beet-undo-in relative overflow-hidden flex items-center min-h-[48px] pl-[14px] rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-lg",
+                p { class: "min-w-0 flex-1 py-[10px] break-words text-[14px] leading-[20px] font-medium text-beet-text-primary",
+                    "{import.line(t)}"
+                }
+                button {
+                    r#type: "button",
+                    class: "shrink-0 self-stretch min-h-[44px] pl-[14px] pr-[8px] text-[14px] leading-[20px] font-semibold text-beet-leaf-text hover:bg-beet-leaf-surface transition-colors duration-150 cursor-pointer",
+                    onclick: move |_| on_open.call(()),
+                    "{import.open_word(t)}"
+                }
+                button {
+                    r#type: "button",
+                    aria_label: t.modal_dismiss_notification(),
+                    title: t.modal_dismiss(),
+                    class: "shrink-0 self-stretch w-[44px] min-h-[44px] flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary transition-colors duration-150 cursor-pointer",
+                    onclick: move |_| on_end.call(()),
+                    IconX { size: 15 }
+                }
+                div {
+                    aria_hidden: "true",
+                    class: "absolute inset-x-0 bottom-0 h-[2px] bg-beet-leaf-solid beet-countdown-rail",
+                    style: "--beet-countdown-duration:{NOTICE_MS}ms;",
+                }
+            }
+        }
+    }
+}
+
+const LINE_WORD: &str = "relative font-semibold text-beet-text-primary underline underline-offset-2 cursor-pointer after:absolute after:-inset-x-[8px] after:-inset-y-[13px]";
+
 /// The kept import as one line above the link field. It is there when the window opens or not at
 /// all, and its place stays when it is dismissed, so nothing below it moves.
 #[component]
 pub(super) fn KeptLine(kept: KeptImports, shown: KeptImport, on_open: EventHandler) -> Element {
     let t = use_i18n();
-    let now = kept.last.read();
-    let gone = now.is_none();
-    // It also goes when its songs started meanwhile, which leaves nothing to undo.
-    let mut dropped = use_signal(|| false);
-    let import = now.as_ref().unwrap_or(&shown);
-    let (line, open) = (import.line(t), import.open_word(t));
-    let back = shown.clone();
+    let last = kept.last.read();
+    let dismissed = (kept.dismissed)();
+    let gone = dismissed || last.is_none();
+    let mut undone = use_signal(|| false);
+    let import = last.as_ref().unwrap_or(&shown);
     rsx! {
-        div { class: "relative flex items-start gap-[12px] mb-[16px]",
-            p {
-                class: "min-w-0 flex-1 py-[13px] text-[13px] leading-[18px] tabular-nums text-beet-gold [overflow-wrap:anywhere]",
-                class: if gone { "invisible" },
-                aria_hidden: gone,
-                "{line} "
-                button {
-                    r#type: "button",
-                    class: "relative font-semibold text-beet-text-primary underline underline-offset-2 cursor-pointer after:absolute after:-inset-x-[8px] after:-inset-y-[13px]",
-                    disabled: gone,
-                    onclick: move |_| on_open.call(()),
-                    "{open}"
+        // Its own room to press reaches into the margin of the window.
+        div { class: "relative -mt-[13px] mb-[16px]",
+            for gone in [gone] {
+                div {
+                    key: "{gone}",
+                    class: "flex flex-wrap gap-x-[12px] gap-y-[8px] py-[13px] text-[13px] leading-[18px]",
+                    class: if gone { "invisible" },
+                    aria_hidden: gone,
+                    p { class: "min-w-0 tabular-nums text-beet-gold [overflow-wrap:anywhere]", "{import.line(t)}" }
+                    // Ends before the place where Back of the review was pressed.
+                    div { class: "flex flex-wrap gap-x-[20px] gap-y-[8px] mr-[clamp(0px,100%-200px,72px)]",
+                        button {
+                            r#type: "button",
+                            class: LINE_WORD,
+                            disabled: gone,
+                            onmounted: move |opener| async move {
+                                if !gone && undone() {
+                                    _ = opener.set_focus(true).await;
+                                }
+                            },
+                            onclick: move |_| on_open.call(()),
+                            "{import.open_word(t)}"
+                        }
+                        button {
+                            r#type: "button",
+                            class: LINE_WORD,
+                            disabled: gone,
+                            onclick: move |_| kept.dismiss(true),
+                            "{t.modal_dismiss()}"
+                        }
+                    }
                 }
             }
-            button {
-                r#type: "button",
-                class: "shrink-0 -mr-[8px] h-[44px] w-[44px] inline-flex items-center justify-center rounded-full text-beet-text-tertiary hover:text-beet-text-primary cursor-pointer transition-colors",
-                class: if gone { "invisible" },
-                aria_label: t.modal_dismiss(),
-                title: t.modal_dismiss(),
-                disabled: gone,
-                onclick: move |_| {
-                    dropped.set(true);
-                    kept.clear();
-                },
-                IconX { size: 16 }
-            }
-            if gone && dropped() {
+            if dismissed && last.is_some() {
                 button {
                     r#type: "button",
                     class: "absolute left-0 top-0 min-h-[44px] text-[13px] font-semibold text-beet-text-secondary hover:text-beet-text-primary underline underline-offset-2 cursor-pointer transition-colors",
                     onmounted: move |undo| async move {
                         _ = undo.set_focus(true).await;
                     },
-                    onclick: move |_| kept.set(Some(back.clone()), false),
+                    onclick: move |_| {
+                        undone.set(true);
+                        kept.dismiss(false);
+                    },
                     "{t.modal_undo()}"
                 }
             }
@@ -220,7 +286,9 @@ mod tests {
         page
     }
 
-    const LINE: &str = "&#34;Night Walk&#34; imported. 1 song couldn&#39;t start. Review song";
+    const TOLD: &str = "&#34;Night Walk&#34; imported. 1 song couldn&#39;t start. Review song";
+    const LINE: &str =
+        "&#34;Night Walk&#34; imported. 1 song couldn&#39;t start. Review song Dismiss";
 
     #[test]
     fn a_refused_song_outlives_the_window_and_opens_again() {
@@ -245,12 +313,60 @@ mod tests {
         let undo = page.click(window[4]);
         has(&page, "Undo Playlist URL");
         assert!(page.html().contains("Night Walk"), "it holds its place");
-        page.click(undo[0]);
+        let line = page.click(*undo.last().expect("Undo"));
         has(&page, LINE);
-        page.click(window[4]);
+        page.click(line[1]);
         page.close();
         page.open_window();
         assert!(!page.html().contains("Night Walk"));
+    }
+
+    #[test]
+    fn undo_gives_back_what_was_dismissed_and_not_what_the_window_opened_with() {
+        let mut page = ended(Server::default());
+        page.close();
+        let window = page.open_window();
+        let kept = page.kept();
+        page.act(|_| {
+            let mut newer = kept.peek().expect("it is kept");
+            newer.result.playlist_name = "Late Trains".into();
+            kept.set(Some(newer), true);
+        });
+        let undo = page.click(window[4]);
+        assert!(!page.text().contains("couldn"));
+        page.click(*undo.last().expect("Undo"));
+        has(&page, "&#34;Late Trains&#34; imported.");
+        assert!(!page.html().contains("Night Walk"));
+    }
+
+    #[test]
+    fn a_try_that_ends_after_dismissing_leaves_nothing_to_undo_and_tells_nothing() {
+        let mut page = ended(Server::default());
+        page.close();
+        let window = page.open_window();
+        page.click(window[4]);
+        has(&page, "Undo Playlist URL");
+        let kept = page.kept();
+        page.act(|_| kept.learn("batch", &Ok(vec![refused_again()]), true));
+        has(&page, "Undo Playlist URL");
+        page.act(|_| kept.learn("batch", &Ok(vec![queued()]), true));
+        assert!(!page.text().contains("Undo"));
+        page.close();
+        assert!(!page.html().contains("Night Walk"));
+    }
+
+    #[tokio::test]
+    async fn an_import_opened_from_its_line_is_not_told_once_more() {
+        let mut page = Page::with(Server::default(), night_walk());
+        page.act(|review| review.import());
+        page.close();
+        page.answer(Ok(one_refused(true)));
+        has(&page, TOLD);
+        let window = page.open_window();
+        page.click(window[3]);
+        has(&page, "7 of 8 songs added or queued");
+        page.close();
+        assert!(!page.text().contains("imported."), "{}", page.text());
     }
 
     // Without a runtime the notice's time is over at once.
@@ -260,7 +376,7 @@ mod tests {
         page.act(|review| review.import());
         page.close();
         let notice = page.answer(Ok(one_refused(true)));
-        has(&page, LINE);
+        has(&page, TOLD);
         page.click(notice[0]);
         has(&page, "7 of 8 songs added or queued");
         assert!(!page.text().contains("imported."), "the notice is gone");
@@ -279,7 +395,7 @@ mod tests {
         page.close();
         _ = answer.send(());
         let notice = page.settled();
-        has(&page, LINE);
+        has(&page, TOLD);
         // The foot of a window is made before its body.
         let result = page.click(notice[0]);
         let refused = page.click(*result.last().expect("a button in the body"));

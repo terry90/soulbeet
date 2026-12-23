@@ -452,6 +452,7 @@
   "settings.link_device.too_many_wait": "Trop de codes en peu de temps. Vous pourrez réessayer dans {time}.",
   "settings.link_device.too_many": "Trop de codes en peu de temps. Vous pouvez réessayer maintenant.",
   "settings.link_device.choose_password": "Choisissez d'abord votre propre mot de passe. Vous pourrez ensuite associer un appareil.",
+  "settings.link_device.other_account": "Un autre compte est maintenant connecté. Rechargez cette page.",
   "settings.import.title": "Importer une bibliothèque existante",
   "settings.import.subtitle": "Analysez votre dossier musical pour trouver les albums et titres non indexés.",
   "settings.import.unindexed_albums": {

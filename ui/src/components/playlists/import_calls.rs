@@ -19,6 +19,8 @@ use super::kept_import::{KeptImport, KeptImports};
 pub enum ImportFailure {
     /// Nothing came back, so the server may or may not have done it.
     NoAnswer,
+    /// The server was not reached, so it has done nothing.
+    Unreachable,
     /// The link or what was asked for cannot be used as it is.
     Unusable,
     /// What was asked for is not kept, or cannot be opened.
@@ -31,6 +33,8 @@ pub enum ImportFailure {
     FolderRequired,
     /// Navidrome cannot be asked now.
     LibraryAway,
+    /// Somebody else signed in in this browser since the page was loaded.
+    OtherAccount,
     Other,
 }
 
@@ -100,6 +104,7 @@ pub fn import_end_notice(t: Translator, end: &ImportEnd) -> Option<String> {
         ),
         Err(ImportFailure::NoAnswer) => t.playlists_review_toast_unknown(name),
         Err(ImportFailure::AlreadyThere) => t.playlists_review_already_there().to_string(),
+        Err(ImportFailure::OtherAccount) => t.settings_link_device_other_account().to_string(),
         Err(_) => t.playlists_review_toast_failed(name),
     })
 }
@@ -117,6 +122,8 @@ pub trait ImportCalls {
     fn retry(&self, request: RetryPlaylistImportRequest) -> ImportAnswer<Vec<ImportOutcome>>;
     /// Whether the listener has a folder for new songs.
     fn has_folder(&self) -> ImportAnswer<bool>;
+    /// Whether the app knows a playlist of the listener that is called `name`.
+    fn has_playlist(&self, name: &str) -> bool;
     /// Why the library cannot be checked, when the app knows more than that.
     fn library_notice(&self) -> Option<String>;
     /// The listener switched to offline only.

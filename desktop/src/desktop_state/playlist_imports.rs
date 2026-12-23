@@ -42,6 +42,7 @@ fn import_failure(error: &CoreError) -> ImportFailure {
         CoreError::ServerHttp { status, .. } => {
             ImportFailure::of_status(*status, refusal_of(error).as_ref())
         }
+        CoreError::Http(error) if error.is_connect() => ImportFailure::Unreachable,
         CoreError::Http(_) => ImportFailure::NoAnswer,
         _ => ImportFailure::Other,
     }
@@ -80,6 +81,17 @@ impl ImportCalls for DesktopImports {
 
     fn has_folder(&self) -> ImportAnswer<bool> {
         self.ask(async |client| client.has_folder().await)
+    }
+
+    fn has_playlist(&self, name: &str) -> bool {
+        let user = self.studio.current_username();
+        let owns = |owner: Option<&String>| match (owner, &user) {
+            (Some(owner), Some(user)) => owner.eq_ignore_ascii_case(user),
+            _ => true,
+        };
+        (self.studio.playlists.peek().iter())
+            .map(|list| &list.playlist)
+            .any(|list| list.name == name && owns(list.owner.as_ref()))
     }
 
     fn library_notice(&self) -> Option<String> {
@@ -182,5 +194,21 @@ mod tests {
         assert_eq!(import_failure(&http(409, taken)), ImportFailure::NameTaken);
         let silent = http(504, "<html>Gateway timeout</html>");
         assert_eq!(import_failure(&silent), ImportFailure::NoAnswer);
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_has_asked_for_nothing_and_a_lost_answer_may_have() {
+        let http = client_core::api_http_client_builder().build().unwrap();
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ask = http.post(format!("http://{}", server.local_addr().unwrap()));
+        let again = ask.try_clone().unwrap();
+
+        let lost = tokio::join!(ask.send(), async { drop(server.accept().await) }).0;
+        let lost = import_failure(&lost.unwrap_err().into());
+        assert_eq!(lost, ImportFailure::NoAnswer);
+
+        drop(server);
+        let refused = import_failure(&again.send().await.unwrap_err().into());
+        assert_eq!(refused, ImportFailure::Unreachable);
     }
 }
