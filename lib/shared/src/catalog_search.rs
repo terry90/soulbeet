@@ -1,14 +1,27 @@
 //! What became of a question to the catalog, told the same way on every client.
 
 use serde::{Deserialize, Serialize};
+use unicode_segmentation::UnicodeSegmentation;
 
-use crate::failure::{Failure, FailureCode};
+use crate::failure::{Failure, FailureCode, Service};
 use crate::metadata::{CatalogProvider, UnifiedCatalogSearch};
 
 /// How long a client waits for the catalog before it says that it took too long.
 pub const CATALOG_WAIT_SECS: u64 = 12;
 /// An album or artist can take several questions to a slow catalog.
 pub const CATALOG_PAGE_WAIT_SECS: u64 = 30;
+
+/// How much of what the listener typed fits into a sentence about it.
+const SHOWN_LETTERS: usize = 60;
+
+/// `words` as a sentence repeats them. A letter is never cut in two.
+pub fn short_words(words: &str) -> String {
+    if words.graphemes(true).nth(SHOWN_LETTERS).is_none() {
+        return words.to_string();
+    }
+    let start: String = words.graphemes(true).take(SHOWN_LETTERS - 1).collect();
+    format!("{}…", start.trim_end())
+}
 
 /// One kind of row a catalog answers with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -24,7 +37,9 @@ pub enum CatalogSection {
 pub enum CatalogTrouble {
     TimedOut,
     Failed,
-    /// No server, or none that knows this device.
+    /// The server does not know this device any more.
+    SignedOut,
+    /// There is no server.
     NotConnected,
     /// Offline Only is on.
     Offline,
@@ -35,8 +50,7 @@ pub enum CatalogTrouble {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogMiss {
     pub trouble: CatalogTrouble,
-    /// The server asks MusicBrainz second, so what it calls unavailable is MusicBrainz too, and
-    /// asking there only repeats the question.
+    /// MusicBrainz was asked already, so asking there only repeats the question.
     pub musicbrainz_tried: bool,
 }
 
@@ -51,11 +65,19 @@ impl CatalogMiss {
     /// `failure` is what the server said about it, None when something in front of it answered or
     /// nothing did.
     pub fn of_failure(failure: Option<&Failure>) -> Self {
-        match failure.map(|f| f.code) {
-            None => Self::new(CatalogTrouble::Failed),
-            Some(FailureCode::SearchTimeout) => Self::new(CatalogTrouble::TimedOut),
-            Some(FailureCode::MetadataNotFound) => Self::new(CatalogTrouble::NotThere),
-            Some(_) => Self {
+        let Some(failure) = failure else {
+            return Self::new(CatalogTrouble::Failed);
+        };
+        match failure.code {
+            // The server names whom it waited for.
+            FailureCode::SearchTimeout => Self {
+                trouble: CatalogTrouble::TimedOut,
+                musicbrainz_tried: (failure.cause.as_ref())
+                    .is_some_and(|cause| cause.service == Service::Musicbrainz),
+            },
+            FailureCode::MetadataNotFound => Self::new(CatalogTrouble::NotThere),
+            // It asks MusicBrainz second, so what it calls unavailable is MusicBrainz too.
+            _ => Self {
                 trouble: CatalogTrouble::Failed,
                 musicbrainz_tried: true,
             },
@@ -65,7 +87,7 @@ impl CatalogMiss {
     /// An answer that is not a success, with what the server said in it.
     pub fn of_status(status: u16, failure: Option<&Failure>) -> Self {
         match (status, failure) {
-            (401 | 403, None) => Self::new(CatalogTrouble::NotConnected),
+            (401, None) => Self::new(CatalogTrouble::SignedOut),
             (408 | 504, None) => Self::new(CatalogTrouble::TimedOut),
             _ => Self::of_failure(failure),
         }
@@ -75,6 +97,8 @@ impl CatalogMiss {
 /// How many rows of each kind there are to show.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CatalogRows {
+    /// Who answered.
+    pub provider: Option<CatalogProvider>,
     pub tracks: usize,
     pub albums: usize,
     pub artists: usize,
@@ -96,33 +120,76 @@ pub enum CatalogOutcome {
     Unanswered,
 }
 
+/// The kinds of rows that are missing beside those that were found. Never all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogGap {
+    Tracks,
+    Albums,
+    Artists,
+    TracksAlbums,
+    TracksArtists,
+    AlbumsArtists,
+}
+
 impl CatalogRows {
     /// `tab` is None for the tab that shows every kind.
     pub fn outcome(&self, tab: Option<CatalogSection>) -> CatalogOutcome {
-        let (all, here) = (self.of(None), self.of(tab));
-        let unanswered = match tab {
-            None => !self.unanswered.is_empty(),
-            Some(section) => self.unanswered.contains(&section),
-        };
+        let owned = self.owned_tracks + self.owned_albums;
         let owned_here = match tab {
             Some(CatalogSection::Tracks) => self.owned_tracks,
             Some(CatalogSection::Albums) => self.owned_albums,
             Some(CatalogSection::Artists) => 0,
-            None => self.owned_tracks + self.owned_albums,
+            None => owned,
         };
-        if here > 0 {
+        if self.of(tab) > 0 {
             CatalogOutcome::Found
-        } else if unanswered {
+        } else if tab.map_or(self.has_unanswered(), |tab| self.unanswered.contains(&tab)) {
             CatalogOutcome::Unanswered
         } else if owned_here > 0 {
             CatalogOutcome::AllOwned
-        } else if all > 0 {
+        } else if self.of(None) > 0 {
             CatalogOutcome::OtherTab
-        } else if self.owned_tracks + self.owned_albums > 0 {
+        } else if owned > 0 {
             CatalogOutcome::AllOwned
+        } else if self.has_unanswered() {
+            CatalogOutcome::Unanswered
         } else {
             CatalogOutcome::Nothing
         }
+    }
+
+    fn has_unanswered(&self) -> bool {
+        !self.unanswered.is_empty()
+    }
+
+    /// What a page that shows every kind has to say beside its rows.
+    pub fn gap(&self) -> Option<CatalogGap> {
+        use CatalogSection::*;
+        let is_missing = |section| self.unanswered.contains(&section);
+        if self.of(None) == 0 {
+            return None;
+        }
+        match (is_missing(Tracks), is_missing(Albums), is_missing(Artists)) {
+            (true, false, false) => Some(CatalogGap::Tracks),
+            (false, true, false) => Some(CatalogGap::Albums),
+            (false, false, true) => Some(CatalogGap::Artists),
+            (true, true, false) => Some(CatalogGap::TracksAlbums),
+            (true, false, true) => Some(CatalogGap::TracksArtists),
+            (false, true, true) => Some(CatalogGap::AlbumsArtists),
+            (false, false, false) | (true, true, true) => None,
+        }
+    }
+
+    /// The same, when the songs and albums of `tab` stand on the page already as part of the library.
+    pub fn with_owned(&self, tab: Option<CatalogSection>) -> Self {
+        let mut rows = self.clone();
+        if tab.is_none_or(|tab| tab == CatalogSection::Tracks) {
+            rows.owned_tracks += std::mem::take(&mut rows.tracks);
+        }
+        if tab.is_none_or(|tab| tab == CatalogSection::Albums) {
+            rows.owned_albums += std::mem::take(&mut rows.albums);
+        }
+        rows
     }
 
     /// How many rows `tab` shows.
@@ -158,6 +225,7 @@ impl CatalogAnswer {
     /// The page still shows `tracks` and `albums` of it.
     pub fn rows(&self, tracks: usize, albums: usize) -> CatalogRows {
         CatalogRows {
+            provider: Some(self.found.provider),
             tracks,
             albums,
             artists: self.found.artists.len(),
@@ -190,13 +258,57 @@ pub enum CatalogWhy {
     Empty(CatalogOutcome),
 }
 
-/// What stands in the place of the rows.
+/// What stands in the place of the rows, and the ways on from there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogEnd {
     pub why: CatalogWhy,
     pub offers_musicbrainz: bool,
     /// Only MusicBrainz was asked, as the listener wanted.
     pub was_musicbrainz: bool,
+    /// Another tab has something, or could not be asked.
+    pub offers_all: bool,
+}
+
+impl CatalogAsk {
+    fn is_musicbrainz(&self) -> bool {
+        self.provider == Some(CatalogProvider::Musicbrainz)
+    }
+
+    /// How it ended without an answer. None when the page says that itself.
+    pub fn missed(&self, miss: CatalogMiss) -> Option<CatalogEnd> {
+        use CatalogTrouble::*;
+        let could_ask = matches!(miss.trouble, TimedOut | Failed) && !miss.musicbrainz_tried;
+        (miss.trouble != Offline).then_some(CatalogEnd {
+            why: CatalogWhy::Missed(miss.trouble),
+            offers_musicbrainz: could_ask && !self.is_musicbrainz(),
+            was_musicbrainz: self.is_musicbrainz(),
+            offers_all: false,
+        })
+    }
+
+    /// How it ended under `tab`. None with rows to show there.
+    pub fn answered(&self, rows: &CatalogRows, tab: Option<CatalogSection>) -> Option<CatalogEnd> {
+        let outcome = rows.outcome(tab);
+        let has_more = rows.of(None) > 0 || rows.has_unanswered();
+        let is_missed = outcome == CatalogOutcome::Unanswered;
+        let by_musicbrainz =
+            self.is_musicbrainz() || rows.provider == Some(CatalogProvider::Musicbrainz);
+        (outcome != CatalogOutcome::Found).then_some(CatalogEnd {
+            why: match is_missed {
+                true => CatalogWhy::Missed(CatalogTrouble::Failed),
+                false => CatalogWhy::Empty(outcome),
+            },
+            offers_musicbrainz: is_missed && !by_musicbrainz,
+            was_musicbrainz: self.is_musicbrainz(),
+            offers_all: !is_missed && tab.is_some() && has_more,
+        })
+    }
+}
+
+/// `end` while the page may be asking again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogCard {
+    pub end: CatalogEnd,
     /// Try again is on its way, and what was said before stays until then.
     pub asking: bool,
     pub asking_musicbrainz: bool,
@@ -327,48 +439,35 @@ impl<A> CatalogSearch<A> {
         self.miss
     }
 
+    /// A new question, whose answer takes the place of everything that was said.
+    fn is_new_question(&self) -> bool {
+        self.is_running() && !self.is_repeat
+    }
+
     /// None while there is nothing to say: rows to show, or no answer yet. `rows` is what is left
     /// of the answer.
     pub fn end(
         &self,
         rows: Option<&CatalogRows>,
         tab: Option<CatalogSection>,
-    ) -> Option<CatalogEnd> {
-        if self.is_running() && !self.is_repeat {
-            return None;
-        }
-        let why = match (self.miss, rows) {
-            // The page says that itself.
-            (Some(miss), _) if miss.trouble == CatalogTrouble::Offline => return None,
-            (Some(miss), _) => CatalogWhy::Missed(miss.trouble),
-            (None, None) => return None,
-            (None, Some(rows)) => match rows.outcome(tab) {
-                CatalogOutcome::Found => return None,
-                CatalogOutcome::Unanswered => CatalogWhy::Missed(CatalogTrouble::Failed),
-                outcome => CatalogWhy::Empty(outcome),
-            },
+    ) -> Option<CatalogCard> {
+        let ask = self.ask.as_ref().filter(|_| !self.is_new_question())?;
+        let end = match self.miss {
+            Some(miss) => ask.missed(miss),
+            None => ask.answered(rows?, tab),
         };
-        Some(CatalogEnd {
-            why,
-            offers_musicbrainz: self.offers_musicbrainz(),
-            was_musicbrainz: self.asked() == Some(CatalogProvider::Musicbrainz),
+        end.map(|end| CatalogCard {
+            end,
             asking: self.is_running(),
             asking_musicbrainz: self.is_asking_musicbrainz(),
         })
     }
 
-    /// MusicBrainz was not asked about these words when they were missed.
-    pub fn offers_musicbrainz(&self) -> bool {
-        self.miss.is_some_and(|miss| {
-            matches!(
-                miss.trouble,
-                CatalogTrouble::TimedOut | CatalogTrouble::Failed
-            ) && !miss.musicbrainz_tried
-        }) && self.asked() != Some(CatalogProvider::Musicbrainz)
-    }
-
-    fn asked(&self) -> Option<CatalogProvider> {
-        self.ask.as_ref()?.provider
+    /// The kinds that are missing beside the `rows` of a page that shows every kind. None while a
+    /// card says more.
+    pub fn gap(&self, rows: Option<&CatalogRows>) -> Option<CatalogGap> {
+        let says_nothing_else = self.miss.is_none() && !self.is_new_question();
+        rows.filter(|_| says_nothing_else)?.gap()
     }
 }
 
@@ -404,7 +503,8 @@ mod tests {
             CatalogTrouble::NotThere
         );
         for (status, expected) in [
-            (401, CatalogTrouble::NotConnected),
+            (401, CatalogTrouble::SignedOut),
+            (403, CatalogTrouble::Failed),
             (503, CatalogTrouble::Failed),
             (504, CatalogTrouble::TimedOut),
         ] {
@@ -451,6 +551,107 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(rows.outcome(Some(Tracks)), CatalogOutcome::AllOwned);
+
+        let rows = CatalogRows {
+            unanswered: vec![Albums],
+            ..Default::default()
+        };
+        assert_eq!(
+            rows.outcome(Some(Artists)),
+            CatalogOutcome::Unanswered,
+            "nobody knows yet that there is nothing"
+        );
+    }
+
+    #[test]
+    fn a_tab_leads_to_the_others_when_they_have_more() {
+        use CatalogSection::*;
+        let ends = |rows: &CatalogRows, tab| {
+            let end = ask("driftwood").answered(rows, tab).unwrap();
+            (end.why, end.offers_all)
+        };
+        let owned = CatalogWhy::Empty(CatalogOutcome::AllOwned);
+        let mut rows = CatalogRows {
+            owned_tracks: 2,
+            ..Default::default()
+        };
+        assert_eq!(ends(&rows, Some(Tracks)), (owned, false));
+        assert_eq!(ends(&rows, None), (owned, false));
+        rows.unanswered = vec![Artists];
+        assert_eq!(ends(&rows, Some(Tracks)), (owned, true), "or may have");
+        rows.unanswered.clear();
+        rows.albums = 1;
+        assert_eq!(ends(&rows, Some(Tracks)), (owned, true));
+        let other = CatalogWhy::Empty(CatalogOutcome::OtherTab);
+        assert_eq!(ends(&rows, Some(Artists)), (other, true));
+
+        // The album stands above already, as part of the library.
+        assert_eq!(ask("driftwood").answered(&rows, Some(Albums)), None);
+        let above = rows.with_owned(Some(Albums));
+        assert_eq!(ends(&above, Some(Albums)), (owned, false));
+        assert_eq!(ends(&rows.with_owned(None), None), (owned, false));
+        rows.artists = 1;
+        assert_eq!(
+            ends(&rows.with_owned(Some(Albums)), Some(Albums)),
+            (owned, true)
+        );
+    }
+
+    #[test]
+    fn a_page_of_every_kind_names_those_that_could_not_be_asked() {
+        use CatalogSection::*;
+        let mut search = CatalogSearch::default();
+        let round = search.begin(ask("driftwood"));
+        let rows = CatalogRows {
+            provider: Some(CatalogProvider::Deezer),
+            tracks: 1,
+            unanswered: vec![Artists, Albums],
+            ..Default::default()
+        };
+        assert_eq!(search.gap(Some(&rows)), None, "still searching");
+        search.settle(round, Ok(()));
+        let gap = Some(CatalogGap::AlbumsArtists);
+        assert_eq!(search.gap(Some(&rows)), gap);
+        assert_eq!(search.end(Some(&rows), None), None, "its rows stay");
+        let on_albums = search.end(Some(&rows), Some(Albums)).unwrap();
+        assert!(on_albums.end.offers_musicbrainz, "it was not asked");
+        let by_musicbrainz = CatalogRows {
+            provider: Some(CatalogProvider::Musicbrainz),
+            ..rows.clone()
+        };
+        let on_albums = search.end(Some(&by_musicbrainz), Some(Albums)).unwrap();
+        assert!(!on_albums.end.offers_musicbrainz);
+
+        let (round, asked) = search.again().unwrap();
+        assert_eq!(asked, ask("driftwood"));
+        assert_eq!(search.gap(Some(&rows)), gap, "it stays while it is asked");
+        search.settle(round, Err(CatalogMiss::new(CatalogTrouble::Failed)));
+        assert!(search.end(Some(&rows), None).is_some());
+        assert_eq!(search.gap(Some(&rows)), None, "the card says it");
+
+        let nothing = CatalogRows {
+            unanswered: vec![Albums],
+            ..Default::default()
+        };
+        assert_eq!(nothing.gap(), None, "the card says it");
+    }
+
+    #[test]
+    fn long_words_are_shortened_between_two_letters() {
+        assert_eq!(short_words("driftwood"), "driftwood");
+        let sixty = "a".repeat(60);
+        assert_eq!(short_words(&sixty), sixty);
+        assert_eq!(
+            short_words(&format!("{sixty}a")),
+            format!("{}…", &sixty[1..])
+        );
+        // A letter with two accents, and a family of four people joined to one sign.
+        for letter in ["e\u{301}\u{323}", "👨\u{200d}👩\u{200d}👧\u{200d}👦"] {
+            let shown = short_words(&letter.repeat(61));
+            assert_eq!(shown, format!("{}…", letter.repeat(59)));
+        }
+        let spaced = format!("{} {}", "a".repeat(58), "b".repeat(9));
+        assert_eq!(short_words(&spaced), format!("{}…", "a".repeat(58)));
     }
 
     #[test]
@@ -496,22 +697,24 @@ mod tests {
     #[test]
     fn the_place_of_the_rows_says_how_the_search_ended() {
         use CatalogSection::*;
-        let missed = |trouble, asking| CatalogEnd {
-            why: CatalogWhy::Missed(trouble),
-            offers_musicbrainz: trouble == CatalogTrouble::TimedOut,
-            was_musicbrainz: false,
-            asking,
-            asking_musicbrainz: false,
-        };
         let mut search = CatalogSearch::<()>::default();
         assert_eq!(search.end(None, None), None, "nothing was asked");
         let round = search.begin(ask("driftwood"));
         assert_eq!(search.end(None, None), None, "still searching");
         search.settle(round, Err(CatalogMiss::new(CatalogTrouble::TimedOut)));
-        let slow = missed(CatalogTrouble::TimedOut, false);
+        let slow = CatalogCard {
+            end: CatalogEnd {
+                why: CatalogWhy::Missed(CatalogTrouble::TimedOut),
+                offers_musicbrainz: true,
+                was_musicbrainz: false,
+                offers_all: false,
+            },
+            asking: false,
+            asking_musicbrainz: false,
+        };
         assert_eq!(search.end(None, None), Some(slow));
         let (round, _) = search.again().unwrap();
-        let again = CatalogEnd {
+        let again = CatalogCard {
             asking: true,
             ..slow
         };
@@ -523,21 +726,20 @@ mod tests {
             unanswered: vec![Albums],
             ..Default::default()
         };
-        assert_eq!(search.end(Some(&partly), None), None);
-        assert_eq!(
-            search.end(Some(&partly), Some(Albums)),
-            Some(missed(CatalogTrouble::Failed, false))
-        );
-        assert!(search.again().is_some(), "that tab can try again too");
-        assert_eq!(
-            search.end(Some(&partly), Some(Albums)),
-            Some(missed(CatalogTrouble::Failed, true))
-        );
-        let empty = |tab| match search.end(Some(&partly), tab).unwrap().why {
-            CatalogWhy::Empty(outcome) => outcome,
-            other => panic!("{other:?}"),
+        let on_albums = |search: &CatalogSearch<()>| {
+            let card = search.end(Some(&partly), Some(Albums)).unwrap();
+            (card.end.why, card.asking)
         };
-        assert_eq!(empty(Some(Artists)), CatalogOutcome::OtherTab);
+        let failed = CatalogWhy::Missed(CatalogTrouble::Failed);
+        assert_eq!(on_albums(&search), (failed, false));
+        assert!(search.again().is_some(), "that tab can try again too");
+        assert_eq!(on_albums(&search), (failed, true));
+    }
+
+    #[test]
+    fn a_page_that_is_offline_says_so_itself() {
+        let miss = CatalogMiss::new(CatalogTrouble::Offline);
+        assert_eq!(ask("driftwood").missed(miss), None);
     }
 
     #[test]
@@ -550,43 +752,46 @@ mod tests {
             provider: Some(CatalogProvider::Musicbrainz),
         });
         search.settle(deeper, Err(CatalogMiss::new(CatalogTrouble::Failed)));
-        assert!(search.end(None, None).unwrap().was_musicbrainz);
+        let end = search.end(None, None).unwrap().end;
+        assert!(end.was_musicbrainz && !end.offers_musicbrainz);
         assert_eq!(search.answer(), Some(&"rows"));
         assert!(search.miss().is_some());
-        assert!(!search.offers_musicbrainz());
     }
 
     #[test]
     fn musicbrainz_is_offered_only_when_it_was_not_asked() {
-        let offers = |provider, miss| {
-            let mut search = CatalogSearch::<()>::default();
-            let round = search.begin(CatalogAsk {
-                query: "driftwood".into(),
-                provider,
-            });
-            search.settle(round, Err(miss));
-            search.offers_musicbrainz()
+        let by_musicbrainz = CatalogAsk {
+            provider: Some(CatalogProvider::Musicbrainz),
+            ..ask("driftwood")
         };
-        let slow = CatalogMiss::of_failure(Some(&failure(FailureCode::SearchTimeout)));
-        let both_down = CatalogMiss::of_failure(Some(&failure(FailureCode::MetadataUnavailable)));
-        let proxy = CatalogMiss::of_failure(None);
-        assert!(offers(None, slow));
-        assert!(offers(None, proxy));
-        assert!(!offers(None, both_down));
-        assert!(!offers(Some(CatalogProvider::Musicbrainz), slow));
-        assert!(!offers(
-            None,
-            CatalogMiss::new(CatalogTrouble::NotConnected)
-        ));
+        let offers = |ask: &CatalogAsk, miss| ask.missed(miss).unwrap().offers_musicbrainz;
+        let refused = |failure: Failure| CatalogMiss::of_failure(Some(&failure));
+        let slow = refused(failure(FailureCode::SearchTimeout));
+        assert!(offers(&ask("driftwood"), slow));
+        assert!(offers(&ask("driftwood"), CatalogMiss::of_failure(None)));
+        assert!(!offers(&by_musicbrainz, slow));
+        let both_down = refused(failure(FailureCode::MetadataUnavailable));
+        let waited_for_it =
+            failure(FailureCode::SearchTimeout).with_cause(Service::Musicbrainz, None, "slow");
+        let waited_for_it = refused(waited_for_it);
+        assert_eq!(waited_for_it.trouble, CatalogTrouble::TimedOut);
+        for miss in [
+            both_down,
+            waited_for_it,
+            CatalogMiss::new(CatalogTrouble::NotConnected),
+            CatalogMiss::new(CatalogTrouble::SignedOut),
+        ] {
+            assert!(!offers(&ask("driftwood"), miss), "{miss:?}");
+        }
 
         let mut search = CatalogSearch::<()>::default();
         let round = search.begin(ask("driftwood"));
         search.settle(round, Err(slow));
-        let (_, ask) = search.ask_musicbrainz().unwrap();
-        assert_eq!(ask.query, "driftwood");
-        assert_eq!(ask.provider, Some(CatalogProvider::Musicbrainz));
+        let (_, asked) = search.ask_musicbrainz().unwrap();
+        assert_eq!(asked, by_musicbrainz);
         assert_eq!(search.ask_musicbrainz(), None);
-        assert!(search.is_asking_musicbrainz() && search.offers_musicbrainz());
+        let card = search.end(None, None).unwrap();
+        assert!(card.asking_musicbrainz && card.end.offers_musicbrainz);
     }
 
     #[test]
@@ -595,9 +800,9 @@ mod tests {
         let round = search.begin(ask("driftwood"));
         search.settle(round, Err(CatalogMiss::new(CatalogTrouble::TimedOut)));
         let (round, _) = search.ask_musicbrainz().unwrap();
-        let before = (search.miss(), search.offers_musicbrainz());
+        let before = search.miss();
         assert!(search.settle(round, Err(CatalogMiss::new(CatalogTrouble::Failed))));
-        assert_eq!((search.miss(), search.offers_musicbrainz()), before);
+        assert_eq!(search.miss(), before);
         let (round, again) = search.again().unwrap();
         assert_eq!(again, ask("driftwood"), "Try again keeps the first choice");
         assert!(!search.is_asking_musicbrainz());
@@ -617,6 +822,10 @@ mod tests {
         let read: UnifiedCatalogSearch = serde_json::from_str(older).unwrap();
         assert!(read.unanswered.is_empty() && read.is_empty());
         assert!(!serde_json::to_string(&read).unwrap().contains("unanswered"));
+
+        let later = older.replace("}", r#","unanswered":["podcasts","albums",{"of":1}]}"#);
+        let later: UnifiedCatalogSearch = serde_json::from_str(&later).unwrap();
+        assert_eq!(later.unanswered, [CatalogSection::Albums]);
 
         /// What an app of before `unanswered` reads.
         #[derive(Deserialize)]

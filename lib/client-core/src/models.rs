@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use shared::catalog_search::{CatalogRows, CatalogSection};
 pub use shared::client::ActiveDiscoveryPlay;
 
+use crate::parse_catalog_provider;
+
 /// OpenSubsonic connection parameters scoped to a user (no plaintext password stored).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NavidromeCredentials {
@@ -647,6 +649,7 @@ pub struct RemoteCatalogResults {
 impl RemoteCatalogResults {
     pub fn rows(&self) -> CatalogRows {
         CatalogRows {
+            provider: parse_catalog_provider(Some(&self.provider)).unwrap_or_default(),
             tracks: self.tracks.len(),
             albums: self.albums.len(),
             artists: self.artists.len(),
