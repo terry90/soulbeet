@@ -7312,7 +7312,6 @@ body {
 }
 .beet-undo-page {
   position: relative;
-  z-index: 60;
   flex: none;
   height: 0;
 }

@@ -6,8 +6,9 @@ use crate::{UndoNotices, UndoPlace};
 const GAP: f64 = 8.0;
 
 /// The messages at the lower end of the page: `children` above the notice with Undo, so that a
-/// message never covers what can still be taken back. `--beet-notices-h` on `:root` is the height
-/// that others at this end have to leave free.
+/// message never covers what can still be taken back. Only that notice lies over Now Playing and
+/// the drawers, a message stays with the page below them. `--beet-notices-h` on `:root` is the
+/// height that others at this end have to leave free.
 #[component]
 pub fn PageNotices(children: Element) -> Element {
     let mut height = use_signal(|| 0.0);
@@ -23,8 +24,8 @@ pub fn PageNotices(children: Element) -> Element {
                         height.set(now);
                     }
                 },
-                {children}
-                UndoNotices { place: UndoPlace::Page, class: "not-empty:mt-[8px]" }
+                div { class: "relative z-30", {children} }
+                UndoNotices { place: UndoPlace::Page, class: "relative z-[60] not-empty:mt-[8px]" }
             }
         }
     }
