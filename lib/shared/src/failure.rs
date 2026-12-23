@@ -18,6 +18,12 @@ pub struct Failure {
     pub user_action: Option<UserAction>,
 }
 
+/// Whether a proxy answers with this status for a server that is not there or takes too long. The
+/// server can still be at work.
+pub fn is_from_a_proxy(status: u16) -> bool {
+    matches!(status, 408 | 502..=504 | 520..=524)
+}
+
 impl Failure {
     /// cause, retry_after_seconds and user_action start as None.
     pub fn new(

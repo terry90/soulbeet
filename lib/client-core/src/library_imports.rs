@@ -8,7 +8,7 @@ use reqwest::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use shared::download::ImportChoice;
-use shared::failure::Failure;
+use shared::failure::{is_from_a_proxy, Failure};
 use shared::import_card::{ImportControl, ImportRefusal, OpenKind};
 use shared::import_list::{
     ImportAnswer, ImportCall, ImportList, ImportRequest, ImportsView, MOST_AT_ONCE,
@@ -383,8 +383,7 @@ impl LibraryImportsClient {
         Err(
             match error_details(&body).filter(|details| !details.is_null()) {
                 Some(details) => Refused::Details(details),
-                // A proxy answers for a server that is not there.
-                None if (502..=504).contains(&status) => Refused::NoAnswer,
+                None if is_from_a_proxy(status) => Refused::NoAnswer,
                 None => Refused::Other,
             },
         )
@@ -779,9 +778,12 @@ mod tests {
             Err(ImportRefusal::AnotherRunning)
         );
 
-        refusal(503, "<html>Bad gateway</html>".into());
-        let paused = of.imports.control("one", ImportControl::Pause).await;
-        assert_eq!(paused, Err(ImportRefusal::NoAnswer));
+        for silent in [503, 408, 524] {
+            look_at_the_song().await;
+            refusal(silent, "<html>Bad gateway</html>".into());
+            let paused = of.imports.control("one", ImportControl::Pause).await;
+            assert_eq!(paused, Err(ImportRefusal::NoAnswer), "{silent}");
+        }
 
         look_at_the_song().await;
         refusal(500, "panicked at main.rs".into());

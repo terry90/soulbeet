@@ -10,7 +10,7 @@ use shared::library_import::{
     LibraryImportMode, LibraryImportOrigin,
 };
 use shared::matching::{ImportWay, MatchDraft};
-use shared::transfers::TransferAction;
+use shared::transfers::{TransferAction, TransferRefusal};
 
 use super::*;
 
@@ -692,4 +692,34 @@ fn a_list_that_is_not_there_says_why() {
     let failed = of(ImportsLoad::Failed(ImportRefusal::NoAnswer));
     assert!(failed.contains("role=\"alert\""), "{failed}");
     assert!(texts(&failed).contains(&"Try again"), "{failed}");
+}
+
+#[test]
+fn an_answer_of_a_proxy_leaves_open_what_became_of_a_song() {
+    use dioxus::fullstack::RequestError;
+    use dioxus::prelude::ServerFnError;
+    let told = |code| {
+        let message = "<html>Bad gateway</html>".to_string();
+        library_import_refusal(&ServerFnError::ServerError { message, code, details: None })
+    };
+    let bare = |code| {
+        let error = RequestError::Status("<html>".into(), code);
+        library_import_refusal(&ServerFnError::Request(error))
+    };
+    for code in [408, 502, 503, 504, 520, 521, 522, 523, 524] {
+        assert_eq!(told(code), ImportRefusal::NoAnswer, "{code}");
+        assert_eq!(bare(code), ImportRefusal::NoAnswer, "{code}");
+    }
+    let refused = ImportRefusal::Said(TransferRefusal::Other);
+    for code in [404, 500] {
+        assert_eq!(told(code), refused, "{code}");
+        assert_eq!(bare(code), refused, "{code}");
+    }
+    for silent in [
+        RequestError::Decode("a page instead of data".into()),
+        RequestError::Timeout("60 s".into()),
+    ] {
+        let refusal = library_import_refusal(&ServerFnError::Request(silent));
+        assert_eq!(refusal, ImportRefusal::NoAnswer);
+    }
 }
