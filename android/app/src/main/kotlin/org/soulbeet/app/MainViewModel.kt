@@ -9772,8 +9772,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val prevControlledSnap = _uiState.value.controlledSnapshot
         val there = nextControlled?.let { state?.deviceNow(it) }
-        if (there != null) lastSeenDevice = there
-        val away = lastSeenDevice?.takeIf { there == null && it.deviceId == nextControlled }
+        val wasAway = _uiState.value.awayDevice != null
+        // A device that is back but has not said what it plays is still away.
+        val isHeard = there != null && (there.snapshot != null || !wasAway)
+        if (isHeard) lastSeenDevice = there
+        val away = lastSeenDevice?.takeIf { !isHeard && it.deviceId == nextControlled }
         val nextSnap = if (away != null) {
             away.snapshot
         } else {
@@ -9838,7 +9841,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         updateRemotePositionTicker()
-        waitForMissingDevice(missing = away != null && state?.connected == true)
+        waitForMissingDevice(missing = away != null && there == null && state?.connected == true)
     }
 
     /** Ends control when the device stays away. Time without a connection of this phone does not count. */

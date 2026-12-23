@@ -182,13 +182,11 @@ impl DesktopStudio {
     pub(super) fn wait_for_controlled_device(
         &mut self,
         player: PlayerContext,
-        connected: bool,
+        device_id: &str,
         device_break: &mut DeviceBreak,
     ) {
         let mut state = player.state_signal();
-        if !connected {
-            device_break.reset();
-        } else if device_break.missing(ui::monotonic_ms()) {
+        if device_break.is_over(&self.connect_devices.peek(), device_id, ui::monotonic_ms()) {
             let device = state.peek().remote_device_name.clone().unwrap_or_default();
             device_break.reset();
             self.leave_control(player);

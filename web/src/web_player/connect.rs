@@ -1931,9 +1931,11 @@ pub(super) fn use_connect_ws(
                                         }
                                     }
                                     _ = position_sync.select_next_some() => {
-                                        if !player_state.peek().remote_away {
-                                            device_break.reset();
-                                        } else if device_break.missing(ui::monotonic_ms()) {
+                                        let waits_for = controlled_device_id.peek().clone();
+                                        if waits_for.is_some_and(|id| {
+                                            player_state.peek().remote_away
+                                                && device_break.is_over(&studio.connect_devices.peek(), &id, ui::monotonic_ms())
+                                        }) {
                                             let device = player_state.peek().remote_device_name.clone().unwrap_or_default();
                                             leave_control(&studio, playback, connect);
                                             studio.show_toast(ui::current_translator().player_connect_lost(&device));
@@ -2002,7 +2004,8 @@ pub(super) fn use_connect_ws(
                                                         // If the currently controlled device disconnected, auto-exit back to local.
                                                         let current_controlled = controlled_device_id.peek().clone();
                                                         if let Some(cid) = current_controlled {
-                                                            if let Some(controlled_dev) = devices.iter().find(|d| d.device_id == cid) {
+                                                            let away = player_state.peek().remote_away;
+                                                            if let Some(controlled_dev) = ui::heard_device(&devices, &cid, away) {
                                                                 mirror_remote_device_into_ui(
                                                                     &studio,
                                                                     controlled_dev,
@@ -2014,7 +2017,7 @@ pub(super) fn use_connect_ws(
                                                                 );
                                                                 device_break.reset();
                                                             } else {
-                                                                device_break.missing(ui::monotonic_ms());
+                                                                device_break.is_over(&devices, &cid, ui::monotonic_ms());
                                                                 wait_for_controlled_device(controlled_device_id, player_state);
                                                             }
                                                         }

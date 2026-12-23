@@ -15,13 +15,17 @@ pub struct DeviceBreak {
 }
 
 impl DeviceBreak {
-    /// This app itself has no connection, or the device is here.
+    /// This app itself has lost its connection.
     pub fn reset(&mut self) {
         self.missing_since = None;
     }
 
-    /// We are connected and the device is not. True when waiting is over.
-    pub fn missing(&mut self, now_ms: u64) -> bool {
+    /// True when waiting is over: we are connected and the device has not come back in time.
+    pub fn is_over(&mut self, devices: &[ConnectDevice], device_id: &str, now_ms: u64) -> bool {
+        if devices.is_empty() || devices.iter().any(|d| d.device_id == device_id) {
+            self.reset();
+            return false;
+        }
         let since = *self.missing_since.get_or_insert(now_ms);
         now_ms.saturating_sub(since) >= DEVICE_RETURNS_WITHIN_MS
     }
@@ -37,14 +41,21 @@ pub enum Reach {
     Nobody,
 }
 
+/// The device, unless it is away. That lasts until it is back and has said what it plays.
+pub fn heard_device<'a>(
+    devices: &'a [ConnectDevice],
+    device_id: &str,
+    away: bool,
+) -> Option<&'a ConnectDevice> {
+    devices.iter().find(|d| d.device_id == device_id && (!away || d.snapshot.is_some()))
+}
+
 impl Reach {
-    /// `away` lasts until a device that came back has said what it plays.
     pub fn of(devices: &[ConnectDevice], device_id: &str, away: bool) -> Self {
-        let device = devices.iter().find(|d| d.device_id == device_id);
         if devices.is_empty() {
             // With a connection this app itself is in the list.
             Self::Nobody
-        } else if device.is_some_and(|d| !away || d.snapshot.is_some()) {
+        } else if heard_device(devices, device_id, away).is_some() {
             Self::Device
         } else {
             Self::DeviceGone
@@ -440,22 +451,31 @@ mod tests {
 
     #[test]
     fn control_ends_only_after_the_device_stayed_away_while_this_app_was_connected() {
+        let here = [device("me", true, None)];
         let mut away = DeviceBreak::default();
-        assert!(!away.missing(1_000));
-        assert!(!away.missing(1_000 + DEVICE_RETURNS_WITHIN_MS - 1));
+        let mut over = |devices: &[ConnectDevice], now_ms| away.is_over(devices, "tv", now_ms);
+        assert!(!over(&here, 1_000));
+        assert!(!over(&here, 1_000 + DEVICE_RETURNS_WITHIN_MS - 1));
 
         // The app slept or lost its own connection for a long time.
-        away.reset();
-        assert!(!away.missing(900_000));
-        assert!(!away.missing(900_000 + DEVICE_RETURNS_WITHIN_MS - 1));
-        assert!(away.missing(900_000 + DEVICE_RETURNS_WITHIN_MS));
+        assert!(!over(&[], 800_000));
+        assert!(!over(&here, 900_000));
+        assert!(!over(&here, 900_000 + DEVICE_RETURNS_WITHIN_MS - 1));
+        assert!(over(&here, 900_000 + DEVICE_RETURNS_WITHIN_MS));
     }
 
     #[test]
-    fn a_device_that_came_back_gets_its_whole_time_again() {
+    fn a_device_that_is_back_but_silent_is_still_away_and_has_all_the_time() {
+        let back = [device("me", true, None), device("tv", false, None)];
         let mut away = DeviceBreak::default();
-        assert!(!away.missing(0));
-        away.reset();
-        assert!(!away.missing(DEVICE_RETURNS_WITHIN_MS));
+        assert!(!away.is_over(&back[..1], "tv", 0));
+        assert!(!away.is_over(&back, "tv", DEVICE_RETURNS_WITHIN_MS));
+        assert!(!away.is_over(&back[..1], "tv", DEVICE_RETURNS_WITHIN_MS + 1), "its whole time again");
+
+        assert_eq!(Reach::of(&back, "tv", true), Reach::DeviceGone);
+        assert_eq!(Reach::of(&back, "tv", false), Reach::Device, "it never said that it plays");
+        let mut spoken = back;
+        spoken[1].snapshot = Some(state(serde_json::json!({"song_id": "a"})));
+        assert_eq!(Reach::of(&spoken, "tv", true), Reach::Device);
     }
 }

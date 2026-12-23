@@ -396,6 +396,34 @@ class RemoteDecisionTest {
     }
 
     @Test
+    fun aTvThatIsBackIsStillAwayUntilItSaysWhatItPlays() = controlling {
+        controlTv(snapshot(listOf("a", "b")))
+        val pc = device("pc", "Studio", null)
+        vm.onConnectStateUpdated(online(pc))
+        val before = vm.uiState.value
+        passes(DEVICE_RETURNS_WITHIN_MS - 1)
+
+        val silent = online(device("tv", "Living room", null), pc)
+        vm.onConnectStateUpdated(silent)
+        passes(2 * DEVICE_RETURNS_WITHIN_MS)
+        val meanwhile = vm.uiState.value
+        assertEquals("the same song stays", before.effectivePlayback, meanwhile.effectivePlayback)
+        assertEquals("Living room", meanwhile.awayDevice?.name)
+        assertTrue(meanwhile.isDecisionOff(song))
+        assertTrue("it is in the list, so no time runs", meanwhile.isRemoteControlling)
+
+        tvShows(snapshot(listOf("a", "b")))
+        assertEquals(null, vm.uiState.value.awayDevice)
+        assertFalse(vm.uiState.value.isDecisionOff(song))
+
+        // One that never played has nothing to say, and is no device that is away.
+        vm.selectRemoteDeviceToControl("pc")
+        vm.onConnectStateUpdated(silent)
+        assertEquals(null, vm.uiState.value.awayDevice)
+        assertEquals("pc", vm.uiState.value.controlledDevice?.deviceId)
+    }
+
+    @Test
     fun aSongThatDoesNotPlayThereCanStillBeDecided() = controlling {
         controlTv(snapshot(listOf("a")))
         vm.onConnectStateUpdated(offline)

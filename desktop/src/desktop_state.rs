@@ -5037,11 +5037,12 @@ impl DesktopStudio {
                 // Reconcile Remote Control Mode with the live Connect device list.
                 let current_controlled = studio.controlled_device_id.peek().clone();
                 if let Some(ctrl_id) = current_controlled {
-                    if let Some(ctrl_dev) = next_devices.iter().find(|d| d.device_id == ctrl_id) {
+                    let away = player.state_signal().peek().remote_away;
+                    if let Some(device) = ui::heard_device(&next_devices, &ctrl_id, away) {
                         device_break.reset();
-                        studio.mirror_remote_device_into_player(player, ctrl_dev);
+                        studio.mirror_remote_device_into_player(player, device);
                     } else {
-                        studio.wait_for_controlled_device(player, snap.connected, device_break);
+                        studio.wait_for_controlled_device(player, &ctrl_id, device_break);
                     }
                 } else {
                     let local_is_active = player.state_signal().peek().status.is_active();
@@ -5144,8 +5145,9 @@ impl DesktopStudio {
                         {
                             studio.connect_status.set(ui::ConnectHubStatus::Unavailable);
                         }
-                        if player.state_signal().peek().remote_away {
-                            studio.wait_for_controlled_device(player, was_connected, &mut device_break);
+                        let waits_for = studio.controlled_device_id.peek().clone();
+                        if let Some(id) = waits_for.filter(|_| player.state_signal().peek().remote_away) {
+                            studio.wait_for_controlled_device(player, &id, &mut device_break);
                         }
                     }
                 }
