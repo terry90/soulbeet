@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
@@ -48,6 +49,9 @@ import org.soulbeet.app.AppUiState
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.LibraryTracksQueue
 import org.soulbeet.app.LibraryTracksStatus
+import org.soulbeet.app.LocalSongDecisions
+import org.soulbeet.app.SongDecision
+import org.soulbeet.app.SongDecisions
 import org.soulbeet.app.libraryTracksQuery
 import org.soulbeet.app.sampleTrack
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -124,6 +128,9 @@ class LibraryTracksScreenTest {
 
     private val state = mutableStateOf(listed)
     private val asked = mutableListOf<String>()
+    private val decisions = SongDecisions { song, decision ->
+        if (decision == SongDecision.FAVORITE) asked += "star ${song.trackId}"
+    }
     private lateinit var root: View
 
     private fun open(first: AppUiState = listed) {
@@ -132,7 +139,7 @@ class LibraryTracksScreenTest {
             SoulbeetTheme {
                 root = LocalView.current
                 Box(Modifier.fillMaxSize().background(LocalSoulbeetColors.current.canvas)) {
-                    LibraryScreen(
+                    CompositionLocalProvider(LocalSongDecisions provides decisions) { LibraryScreen(
                         state = state.value,
                         artAuthority = "org.soulbeet.app.art",
                         bottomContentPadding = PaddingValues(0.dp),
@@ -160,7 +167,7 @@ class LibraryTracksScreenTest {
                         onSubmitLibraryTrackQuery = { asked += "submit" },
                         onPlayLibraryTrack = { asked += "song $it" },
                         onPlayShuffledLibraryTracks = { asked += "shuffle" },
-                    )
+                    ) }
                 }
             }
         }

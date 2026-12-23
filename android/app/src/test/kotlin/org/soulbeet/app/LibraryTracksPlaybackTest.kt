@@ -154,6 +154,7 @@ class LibraryTracksPlaybackTest {
         vm.playLibraryTrack("moth")
         vm.updateUiStateForTest { it.copy(libraryTrackQuery = "") }
         vm.playLibraryTrack("salt")
+        runCurrent()
         val command = sent.poll(5, TimeUnit.SECONDS) as FfiConnectCommand.LoadQueue
         assertEquals(songs.map { it.id } to 2u, command.songIds to command.startIndex)
         assertNull(sent.poll(100, TimeUnit.MILLISECONDS))

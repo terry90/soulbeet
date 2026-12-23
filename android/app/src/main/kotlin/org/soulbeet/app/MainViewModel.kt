@@ -783,6 +783,8 @@ data class AppUiState(
     val undoNotice: UndoNotice? = null,
     /** Songs whose removal can still be taken back or is on its way. */
     val removals: List<PendingDropAction> = emptyList(),
+    /** A song that is dropped for good while the controlled device still shows it. */
+    val droppedThere: String? = null,
     val saveQueue: SaveQueueUi? = null,
     val shareSheet: ShareSheetUiState? = null,
     val shareHistory: ShareHistoryUiState = ShareHistoryUiState(),
@@ -6346,7 +6348,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             SongDecision.DROP -> when {
                 !song.isDiscovery -> requestLibraryTrackRemoval(song.trackId, song.title, song.artist)
                 // A second press must not cut short the time to undo the first.
-                !waitsForUndo(known.ids) && decisions.begin(known, decision) ->
+                !state.isDecisionOff(known) && decisions.begin(known, decision) ->
                     dropDiscoveryTrackWithUndo(known.trackId, known.title, known.discoveryTrackId)
             }
             SongDecision.REMOVE -> requestLibraryTrackRemoval(song.trackId, song.title, song.artist)
@@ -6361,7 +6363,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Keeps a Discovery song, [favorite] also as a favorite. Without a connection it counts all the same. */
     private fun keepPick(song: DecisionSong, favorite: Boolean) {
         val decision = if (favorite) SongDecision.FAVORITE_AND_KEEP else SongDecision.KEEP
-        if (waitsForUndo(song.ids) || !decisions.begin(song, decision)) return
+        if (_uiState.value.isDecisionOff(song) || !decisions.begin(song, decision)) return
         val sent = SentKeep(song, before = _uiState.value)
         hiddenTriageIds.update { it + song.ids }
         showKept(song, favorite)
@@ -6990,7 +6992,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 tracks = container.tracks.filterNot { it.id == action.trackId },
                             )
                         },
-                    )
+                    ).afterDrop(action.trackId)
                 }
             }
             refreshLibrarySnapshot()
@@ -9710,6 +9712,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 remoteTrackDetails = if (nextControlled == null) null else cur.remoteTrackDetails,
                 remoteDiscoveryInfo = if (nextControlled == null) null else cur.remoteDiscoveryInfo,
                 remoteQueueTracks = if (nextControlled == null) emptyList() else cur.remoteQueueTracks,
+                droppedThere = cur.droppedThere?.takeIf { it == nextSnap?.songId },
             )
         }
 
@@ -9757,6 +9760,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 remoteTrackDetails = if (deviceId == null || switchedDevice) null else cur.remoteTrackDetails,
                 remoteDiscoveryInfo = if (deviceId == null || switchedDevice) null else cur.remoteDiscoveryInfo,
                 remoteQueueTracks = if (deviceId == null || switchedDevice) emptyList() else cur.remoteQueueTracks,
+                droppedThere = if (deviceId == null || switchedDevice) null else cur.droppedThere,
             )
         }
 

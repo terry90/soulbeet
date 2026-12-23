@@ -123,6 +123,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.hasTransferableContent
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.LyricsSync
+import org.soulbeet.app.isDecisionOff
 import org.soulbeet.app.playingSong
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -940,6 +941,7 @@ fun NowPlayingSheet(
                 }
                 val curation: @Composable () -> Unit = curation@{
                     if (song == null) return@curation
+                    val off = state.isDecisionOff(song)
                     if (inlineRating) {
                         // A short, wide square can fit both groups without cutting a row in half.
                         Row(
@@ -947,11 +949,11 @@ fun NowPlayingSheet(
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            DiscoveryCurationRow(song, DecisionSize.WORDS, Modifier.weight(1f))
+                            DiscoveryCurationRow(song, DecisionSize.WORDS, Modifier.weight(1f), off)
                             rating()
                         }
                     } else {
-                        DiscoveryCurationRow(song, DecisionSize.WORDS, Modifier.fillMaxWidth())
+                        DiscoveryCurationRow(song, DecisionSize.WORDS, Modifier.fillMaxWidth(), off)
                     }
                 }
                 val ratingBelow: @Composable () -> Unit = {

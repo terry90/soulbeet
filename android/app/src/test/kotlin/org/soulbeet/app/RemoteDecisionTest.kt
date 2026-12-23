@@ -1,0 +1,168 @@
+package org.soulbeet.app
+
+import android.app.Application
+import androidx.lifecycle.viewModelScope
+import androidx.test.core.app.ApplicationProvider
+import java.time.Duration
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import org.soulbeet.core.FfiConnectCommand
+import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectQueueItem
+import org.soulbeet.core.FfiConnectRepeatMode
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiOutboxMutation
+import org.soulbeet.core.FfiPlaybackSnapshot
+import org.soulbeet.media.SongDecisionLock.Companion.NEXT_SONG_LOCK_MS
+
+/** Drop, Keep, the favorite, the stars and Undo while this phone controls a TV. */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class RemoteDecisionTest {
+    private val testDispatcher = StandardTestDispatcher()
+    private lateinit var vm: MainViewModel
+    private lateinit var core: ConnectRemoteControlTest.StubCoreClient
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+        vm = MainViewModel(ApplicationProvider.getApplicationContext<Application>())
+        core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
+        vm.coreClientProvider = { core }
+        vm.ioDispatcher = testDispatcher
+        vm.queueCuts = FakeQueueCuts()
+        vm.remoteCommandSender = { core.sentCommands.add("tv" to it) }
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private fun snapshot(queue: List<String>, at: Int = 0, pending: Boolean = true, playing: Boolean = true) =
+        FfiPlaybackSnapshot(
+            songId = queue.getOrNull(at),
+            title = queue.getOrNull(at),
+            artist = "Artist",
+            album = "Album",
+            coverArtId = null,
+            isPlaying = playing,
+            positionMs = 10_000uL,
+            durationMs = 180_000uL,
+            queueSongIds = queue,
+            queueEndless = emptyList(),
+            queueIndex = at.toUInt(),
+            queueWindowStart = 0u,
+            volume = 0.8f,
+            isPendingDiscovery = pending,
+            updatedAtUnix = 1_000L,
+            updatedAtMs = 1_000_000L,
+            shuffle = false,
+            repeatMode = FfiConnectRepeatMode.OFF,
+            muted = false,
+            queueTracks = queue.map { FfiConnectQueueItem(it, it, "Artist", "Album", null, 180_000uL) },
+            queueTracksOffset = 0u,
+            endless = false,
+        )
+
+    private fun device(id: String, name: String, shown: FfiPlaybackSnapshot?) =
+        FfiConnectDevice(id, name, FfiDevicePlatform.ANDROID, id == "tv", 1_000L, shown)
+
+    private fun online(vararg devices: FfiConnectDevice) = FfiConnectState(
+        connected = true,
+        devices = devices.toList(),
+        activeDeviceId = devices.firstOrNull { it.isActive }?.deviceId,
+        snapshots = emptyMap(),
+    )
+
+    private fun tvShows(shown: FfiPlaybackSnapshot) =
+        vm.onConnectStateUpdated(online(device("tv", "Living room", shown), device("pc", "Studio", null)))
+
+    private fun controlTv(shown: FfiPlaybackSnapshot) {
+        tvShows(shown)
+        vm.selectRemoteDeviceToControl("tv")
+        assertTrue(vm.uiState.value.isRemoteControlling)
+    }
+
+    private val song: DecisionSong get() = checkNotNull(vm.uiState.value.playingSong)
+
+    private fun press(decision: SongDecision) = vm.decisions.decide(song, decision)
+
+    private val sent get() = core.sentCommands.toList()
+
+    private fun TestScope.passes(ms: Long) {
+        ShadowSystemClock.advanceBy(Duration.ofMillis(ms))
+        advanceTimeBy(ms)
+        runCurrent()
+    }
+
+    /** The clock of a song that plays on the TV never rests, so it ends with the test. */
+    private fun controlling(body: suspend TestScope.() -> Unit) = runTest(testDispatcher) {
+        try {
+            body()
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    /** The commit of a removal starts on a real thread, outside the test scheduler. */
+    private fun TestScope.waitFor(what: () -> Boolean) {
+        val end = System.nanoTime() + 5_000_000_000
+        runCurrent()
+        while (!what() && System.nanoTime() < end) {
+            Thread.sleep(5)
+            runCurrent()
+        }
+        assertTrue(what())
+    }
+
+    @Test
+    fun aDroppedSongTakesNoSecondDecisionWhileTheTvStillShowsIt() = controlling {
+        controlTv(snapshot(listOf("a", "b")))
+        press(SongDecision.DROP)
+        runCurrent()
+        assertTrue(vm.uiState.value.isDecisionOff(song))
+        for (again in listOf(SongDecision.DROP, SongDecision.KEEP, SongDecision.FAVORITE_AND_KEEP)) {
+            passes(NEXT_SONG_LOCK_MS)
+            press(again)
+            runCurrent()
+        }
+        assertEquals(1, sent.size)
+
+        passes(5_000)
+        waitFor { vm.uiState.value.removals.isEmpty() }
+        val drop = FfiOutboxMutation.Drop("a", discoveryTrackId = null, confirmDelete = false)
+        assertEquals(listOf<FfiOutboxMutation>(drop), core.enqueuedMutations)
+        press(SongDecision.DROP)
+        press(SongDecision.KEEP)
+        passes(6_000)
+        assertEquals("the song is gone and the TV has not heard of it yet", 1, sent.size)
+        assertEquals(1, core.enqueuedMutations.size)
+
+        tvShows(snapshot(listOf("b")))
+        assertFalse(vm.uiState.value.isDecisionOff(song))
+        press(SongDecision.DROP)
+        runCurrent()
+        assertEquals(2, sent.size)
+    }
+}
