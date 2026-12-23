@@ -29,6 +29,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -167,6 +168,8 @@ class LibraryImportCardsTest {
     private fun holdEnds() {
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(500)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(500))
+        compose.waitForIdle()
     }
 
     /** Android ends the activity, and a new one of the other shape shows what was kept. */
@@ -582,9 +585,10 @@ class LibraryImportCardsTest {
         val open = openSongs(FfiOpenKind.FAILED, failedSong("Low Water"), failed = 2)
         val lost = "Reconnecting…"
         show(libraryImports(importCard(open = open)))
-        compose.onAllNodesWithText(lost).assertCountEquals(0)
+        compose.onAllNodesWithContentDescription(lost).assertCountEquals(0)
         becomes(libraryImports(importCard(open = open), isHeld = true, isOffline = true))
-        compose.onAllNodesWithText(lost).assertCountEquals(1)
+        compose.onAllNodesWithContentDescription(lost).assertCountEquals(1)
+        compose.onAllNodesWithText(lost).assertCountEquals(0)
         for (button in listOf("Pause import: Incoming", "Try again: Low Water")) {
             assertEquals(button, lost, named(button).spoken().stateDescription)
         }
