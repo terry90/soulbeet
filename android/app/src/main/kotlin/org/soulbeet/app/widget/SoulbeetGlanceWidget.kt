@@ -76,8 +76,9 @@ private const val WIDGET_NEXT_DP = 46
 /** The buttons with the gap above and the edge below them. */
 private const val WIDGET_ROW_DP = 54
 
-/** The icon and the edges of the device, and the gap before it. */
-private const val WIDGET_DEVICE_DP = 42
+/** The icon of the device and the bars, each with its gap. */
+private const val WIDGET_MARKS_DP = 38
+private const val WIDGET_LONGEST_NAME = 24
 
 private val WidgetBgSurface = Color(0xFF1C0D2E)
 private val WidgetArtBg = Color(0xFF26133D)
@@ -217,8 +218,6 @@ internal fun SoulbeetWidgetContent(
             val notice = snapshot.notice
             val displaySubtitle = if (notice != null) {
                 context.getString(notice.label)
-            } else if (snapshot.deviceName.isNotBlank() && snapshot.deviceAway) {
-                context.resources.playsThere(shortName(snapshot.deviceName), playing = false, away = true)
             } else if (hasTrack) {
                 snapshot.artist.ifBlank { context.getString(R.string.android_widget_your_library) }
             } else {
@@ -279,9 +278,7 @@ internal fun SoulbeetWidgetContent(
                                 maxLines = 1,
                                 modifier = GlanceModifier.defaultWeight(),
                             )
-                            if (snapshot.deviceName.isNotBlank()) {
-                                WidgetDevice(context, snapshot, (widthDp - WIDGET_EDGES_DP - WIDGET_COVER_DP) / 2)
-                            } else if (snapshot.sleepTimerBadge.isNotBlank()) {
+                            if (snapshot.sleepTimerBadge.isNotBlank()) {
                                 Spacer(GlanceModifier.width(6.dp))
                                 Box(
                                     modifier = GlanceModifier
@@ -302,7 +299,9 @@ internal fun SoulbeetWidgetContent(
                             }
                         }
                         Spacer(GlanceModifier.height(2.dp))
-                        Text(
+                        if (snapshot.deviceName.isNotBlank() && notice == null) {
+                            WidgetPlace(context, snapshot, hasTrack, widthDp - WIDGET_EDGES_DP - WIDGET_COVER_DP)
+                        } else Text(
                             text = displaySubtitle,
                             style = TextStyle(
                                 color = ColorProvider(
@@ -361,48 +360,34 @@ internal fun SoulbeetWidgetContent(
     }
 }
 
-/**
- * The device that plays the song, beside the title: the line below stays free for the artist and for
- * what went wrong, and nothing moves between them.
- */
+/** Where the song plays, in the line of the artist. A failure takes the same line while it lasts. */
 @Composable
-private fun WidgetDevice(context: Context, snapshot: WidgetPlaybackSnapshot, roomDp: Int) {
-    val whole = context.resources.playsThere(snapshot.deviceName, snapshot.isPlaying, snapshot.deviceAway)
+private fun WidgetPlace(context: Context, snapshot: WidgetPlaybackSnapshot, hasMusic: Boolean, roomDp: Int) {
+    fun says(name: String) = context.resources.playsThere(name, snapshot.isPlaying, snapshot.deviceAway, hasMusic)
     val icon = when (snapshot.devicePlatform) {
         FfiDevicePlatform.DESKTOP -> R.drawable.ic_device_computer
         FfiDevicePlatform.WEB -> R.drawable.ic_device_browser
         FfiDevicePlatform.ANDROID -> R.drawable.ic_device_phone
         FfiDevicePlatform.ANDROID_AUTO -> R.drawable.ic_device_car
     }
-    val name = fitted(context, snapshot.deviceName, roomDp - WIDGET_DEVICE_DP, 12f)
-    Spacer(GlanceModifier.width(8.dp))
+    // The name gives way, never its number or a word of the sentence.
+    val names = (WIDGET_LONGEST_NAME downTo 4).asSequence().map { shortName(snapshot.deviceName, it) }
+    val line = names.map(::says).firstOrNull { textWidthDp(context, it, 12f) <= roomDp - WIDGET_MARKS_DP }
+        ?: says(shortName(snapshot.deviceName))
     Row(
-        modifier = GlanceModifier
-            .cornerRadius(99.dp)
-            .background(ColorProvider(WidgetLeafSurface))
-            .padding(horizontal = 8.dp, vertical = 2.dp)
-            .semantics { contentDescription = whole },
+        modifier = GlanceModifier.fillMaxWidth().semantics { contentDescription = says(snapshot.deviceName) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Image(provider = ImageProvider(icon), contentDescription = null, modifier = GlanceModifier.size(14.dp))
-        Spacer(GlanceModifier.width(4.dp))
+        Spacer(GlanceModifier.width(6.dp))
+        Image(ImageProvider(R.drawable.ic_widget_bars), contentDescription = null, modifier = GlanceModifier.size(12.dp))
+        Spacer(GlanceModifier.width(6.dp))
         Text(
-            text = name,
+            text = line,
             style = TextStyle(color = ColorProvider(WidgetLeafText), fontSize = 12.sp, fontWeight = FontWeight.Medium),
             maxLines = 1,
         )
     }
-}
-
-/** The widget cannot cut a text by itself without taking the room of the title. */
-internal fun fitted(context: Context, text: String, roomDp: Int, sizeSp: Float): String {
-    val clean = text.trim()
-    if (textWidthDp(context, clean, sizeSp) <= roomDp) return clean
-    var end = clean.length
-    while (end > 1 && textWidthDp(context, clean.take(end).trimEnd() + "…", sizeSp) > roomDp) {
-        end = clean.offsetByCodePoints(end, -1)
-    }
-    return clean.take(end).trimEnd() + "…"
 }
 
 /** The word of the one button, or null where two circles stand: beside Drop there is no room for a word. */
