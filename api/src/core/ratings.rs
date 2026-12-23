@@ -2146,7 +2146,7 @@ mod tests {
             (listed[0].title.as_str(), listed[0].message.as_str()),
             (
                 "Silent Night",
-                "Another listener rated, starred or kept this track in a playlist"
+                "Another listener rated this track or has it in their favorites or a playlist"
             )
         );
         DeletionBlockRow::replace_in(&lib.db, "alice", &[])
@@ -2626,7 +2626,7 @@ mod tests {
             (listed[0].title.as_str(), listed[0].message.as_str()),
             (
                 "Silent Night",
-                "Another listener rated, starred or kept this track in a playlist"
+                "Another listener rated this track or has it in their favorites or a playlist"
             )
         );
         assert_eq!(report.kept_not_stored, None);

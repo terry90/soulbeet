@@ -2,12 +2,13 @@
 
 use serde::Serialize;
 
-/// Posts to a server function whose only argument is called `req`.
-pub(crate) fn send(path: &str, req: &impl Serialize) {
+/// Posts to a server function whose only argument is called `req`. False if the browser did not
+/// take the request. True does not say that it arrived.
+pub(crate) fn send(path: &str, req: &impl Serialize) -> bool {
     #[cfg(feature = "web")]
     {
         let Ok(body) = serde_json::to_string(&serde_json::json!({ "req": req })) else {
-            return;
+            return false;
         };
         let options = web_sys::BlobPropertyBag::new();
         options.set_type("application/json");
@@ -15,14 +16,18 @@ pub(crate) fn send(path: &str, req: &impl Serialize) {
         let Some((window, blob)) = web_sys::window()
             .zip(web_sys::Blob::new_with_str_sequence_and_options(&parts, &options).ok())
         else {
-            return;
+            return false;
         };
-        let _ = window
+        window
             .navigator()
-            .send_beacon_with_opt_blob(path, Some(&blob));
+            .send_beacon_with_opt_blob(path, Some(&blob))
+            .unwrap_or(false)
     }
     #[cfg(not(feature = "web"))]
-    let _ = (path, req);
+    {
+        let _ = (path, req);
+        false
+    }
 }
 
 /// Runs when the tab closes, reloads or goes to another site.

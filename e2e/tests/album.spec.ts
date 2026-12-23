@@ -368,7 +368,7 @@ test('a list of waiting songs that cannot be read leaves the hearts and says not
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.route('**/api/discovery/pending', (route) => route.fulfill({ status: 500, body: '' }));
   await openAlbum(context, page, [coldFrame, staged('moth', 'Moth Lantern'), song('wisteria', 'Wisteria')]);
-  await expect(rows(page).nth(2).getByRole('button', { name: 'Favorite Wisteria' })).toBeVisible();
+  await expect(rows(page).nth(2).getByRole('button', { name: 'Add Wisteria to favorites' })).toBeVisible();
   await expect(rows(page).nth(1).getByRole('button', { name: 'Drop', exact: true })).toBeVisible();
   await rows(page).nth(2).getByRole('button', { name: /^More actions for/ }).click();
   await expect(page.getByRole('menuitem', { name: 'Add to Queue' })).toBeVisible();

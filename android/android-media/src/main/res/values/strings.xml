@@ -10,10 +10,11 @@
     <string name="auto_action_star">Add to favorites</string>
     <string name="auto_action_track_radio">Track Radio</string>
     <string name="auto_action_unstar">Remove from favorites</string>
-    <string name="auto_browse_starred_favorites">Starred</string>
+    <string name="auto_browse_starred_favorites">Favorites</string>
     <string name="auto_continue_listening">Continue listening</string>
     <string name="auto_radio_no_similar">I couldn\'t find similar songs. Try another song.</string>
     <string name="errors_retry">Retry</string>
+    <string name="player_change_not_saved">This change wasn’t saved. Try again in a moment.</string>
     <string name="player_failed_load">Couldn\'t load this song</string>
     <string name="player_failed_load_detail">This song couldn\'t be loaded.</string>
     <string name="player_failed_missing">Removed from library</string>

@@ -73,8 +73,12 @@ class WidgetFailureTest {
     )
     private val load = PlaybackNotice.Failed(PlaybackFailure.LOAD)
 
-    private fun draw(name: String, notice: PlaybackNotice?, widthDp: Int): View =
-        drawWidget(name, song.copy(notice = notice, isPlaying = notice == null), widthDp)
+    private fun draw(
+        name: String,
+        notice: PlaybackNotice?,
+        widthDp: Int,
+        song: WidgetPlaybackSnapshot = this.song,
+    ): View = drawWidget(name, song.copy(notice = notice, isPlaying = notice == null), widthDp)
 
     private fun View.all(): List<View> =
         listOf(this) + if (this is ViewGroup) (0 until childCount).flatMap { getChildAt(it).all() } else emptyList()
@@ -169,6 +173,16 @@ class WidgetFailureTest {
     @Test
     fun theWidgetIsDrawnAgainForItsNewSize() {
         assertEquals(SizeMode.Exact, SoulbeetGlanceWidget().sizeMode)
+    }
+
+    @Test
+    fun theHeartKeepsItsNameForScreenReadersAndMovesNothing() {
+        val hearted = song.copy(isStarred = true)
+        for ((state, name) in listOf(song to "Favorite", hearted to "Favorited")) {
+            assertNotNull(draw("heart-${state.isStarred}", null, 250, state).named(name))
+        }
+        val before = checkNotNull(draw("heart-false", null, 250).named("Next track")).place()
+        assertEquals(before, checkNotNull(draw("heart-true", null, 250, hearted).named("Next track")).place())
     }
 
     @Test

@@ -34,7 +34,8 @@
   "discover.triage_skip": {
     "slot": "triage_action",
     "max_chars": 16,
-    "context": "Action to skip to the next triage track without keeping or dropping"
+    "context": "Action to skip to the next triage track without keeping or dropping",
+    "android": "app"
   },
   "discover.continue_listening": {
     "slot": "section_title",
@@ -562,6 +563,12 @@
     "slot": "android_toast",
     "max_chars": 80,
     "context": "Notice on Discover",
+    "android": "app"
+  },
+  "discover.preview_stop": {
+    "slot": "android_a11y",
+    "max_chars": 32,
+    "context": "Name of the button on the New pick that plays while the queue from before waits. A press brings that queue back",
     "android": "app"
   },
   "vibe.energy.quiet": {

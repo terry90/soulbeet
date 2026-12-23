@@ -14,6 +14,7 @@
     <string name="auto_continue_listening">Lecture continue</string>
     <string name="auto_radio_no_similar">Aucun titre similaire trouvé. Essayez-en un autre.</string>
     <string name="errors_retry">Réessayer</string>
+    <string name="player_change_not_saved">Ce changement n’a pas été enregistré. Réessaie dans un instant.</string>
     <string name="player_failed_load">Lecture impossible</string>
     <string name="player_failed_load_detail">Ce titre n\'a pas pu être chargé.</string>
     <string name="player_failed_missing">Titre supprimé</string>

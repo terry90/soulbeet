@@ -1117,12 +1117,11 @@ pub fn IconMinus(#[props(default = 18)] size: u32, #[props(default)] class: Stri
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
-            stroke_width: "1.75",
-            stroke_linecap: "round",
-            stroke_linejoin: "round",
+            // Two whole pixels at the size of 16, as bright there as on a sharper screen.
+            stroke_width: "3",
             "aria-hidden": "true",
             class: "shrink-0 {class}",
-            path { d: "M5 12h14" }
+            path { d: "M4.5 12h15" }
         }
     }
 }

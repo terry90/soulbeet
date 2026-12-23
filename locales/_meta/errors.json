@@ -116,8 +116,6 @@
     "android": "app"
   },
   "errors.code.rate_limited": {
-    "slot": "error_detail",
-    "context": "FailureCode::RateLimited localized message",
     "android": "app"
   },
   "errors.code.backend_not_configured": {
@@ -256,5 +254,8 @@
     "protected_terms": [
       "Beets"
     ]
+  },
+  "errors.permission_denied": {
+    "android": "app"
   }
 }

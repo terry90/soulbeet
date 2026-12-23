@@ -227,6 +227,7 @@ mod tests {
         ClientBootstrap {
             user_id: "u".into(),
             username: "listener".into(),
+            account_key: None,
             is_admin: false,
             navidrome: connected.then(|| NavidromeSessionInfo {
                 base_url: "https://music.test".into(),

@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::playlist_import::{
     CommitPlaylistImportRequest, CommitPlaylistImportResponse, ImportOutcome, ImportOutcomeStatus,
@@ -13,9 +14,11 @@ use shared::playlist_import::{
 };
 use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
+use tracing::warn;
 
+use super::fill::{self, PlaylistTarget};
 use super::import::{cancel_created_jobs, ensure_import, wanted_track};
-use super::{fill, lock};
+use super::lock;
 use crate::auth::UserCtx;
 use crate::core::database_failure;
 use crate::core::folders::for_user_in;
@@ -28,12 +31,56 @@ use crate::ledger::OrderEntry;
 
 /// How long a request sent again still gets the first one's answer.
 const ANSWER_KEPT: Duration = Duration::from_secs(60 * 60);
+/// How many answers a user has at most. The oldest goes first, one still awaited never.
+const ANSWERS_PER_USER: usize = 8;
 
 type Answer = Arc<OnceCell<CommitPlaylistImportResponse>>;
-type Answers = HashMap<(String, String), (Instant, Answer)>;
 
-/// The answer to each user's request, by the whole request: another selection is another import.
-static ANSWERS: LazyLock<Mutex<Answers>> = LazyLock::new(Default::default);
+struct Kept {
+    /// Hash of the whole request: another selection is another import.
+    request: [u8; 32],
+    since: Instant,
+    answer: Answer,
+}
+
+static ANSWERS: LazyLock<Mutex<HashMap<String, Vec<Kept>>>> = LazyLock::new(Default::default);
+
+fn answers() -> MutexGuard<'static, HashMap<String, Vec<Kept>>> {
+    ANSWERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The place for the answer to `request` of `user_id`, the one it already has when it was sent before.
+fn answer_to(user_id: &str, request: [u8; 32]) -> Answer {
+    let mut answers = answers();
+    answers.retain(|_, kept| {
+        kept.retain(|k| k.since.elapsed() < ANSWER_KEPT);
+        !kept.is_empty()
+    });
+    let kept = answers.entry(user_id.to_string()).or_default();
+    if let Some(same) = kept.iter().find(|k| k.request == request) {
+        return same.answer.clone();
+    }
+    if kept.len() >= ANSWERS_PER_USER {
+        if let Some(oldest) = kept.iter().position(|k| k.answer.initialized()) {
+            kept.remove(oldest);
+        }
+    }
+    let answer = Answer::default();
+    kept.push(Kept {
+        request,
+        since: Instant::now(),
+        answer: answer.clone(),
+    });
+    answer
+}
+
+/// Takes the place of a request that failed away, unless the same request waits for it.
+fn forget(user_id: &str, failed: &Answer) {
+    if let Some(kept) = answers().get_mut(user_id) {
+        // The list and `failed` itself.
+        kept.retain(|k| !Arc::ptr_eq(&k.answer, failed) || Arc::strong_count(failed) > 2);
+    }
+}
 
 /// Runs `commit` to its end even when the browser leaves, and once per `request_id`: the same
 /// request sent again waits for the first and gets its answer. A failed one runs again.
@@ -46,21 +93,19 @@ where
     F: FnOnce(CommitPlaylistImportRequest) -> Fut + Send + 'static,
     Fut: Future<Output = Result<CommitPlaylistImportResponse, Failure>> + Send + 'static,
 {
-    let key = (req.request_id.as_ref())
-        .and_then(|_| serde_json::to_string(&req).ok())
-        .map(|request| (ctx.user_id.clone(), request));
-    let answer = key.map(|key| {
-        let mut answers = ANSWERS.lock().unwrap_or_else(PoisonError::into_inner);
-        answers.retain(|_, (since, _)| since.elapsed() < ANSWER_KEPT);
-        let (_, answer) =
-            (answers.entry(key)).or_insert_with(|| (Instant::now(), Answer::default()));
-        answer.clone()
-    });
+    let user_id = ctx.user_id.clone();
+    let answer = (req.request_id.as_ref())
+        .and_then(|_| serde_json::to_vec(&req).ok())
+        .map(|request| answer_to(&user_id, Sha256::digest(request).into()));
     tokio::spawn(async move {
-        match answer {
-            Some(answer) => answer.get_or_try_init(|| commit(req)).await.cloned(),
-            None => commit(req).await,
+        let Some(answer) = answer else {
+            return commit(req).await;
+        };
+        let answered = answer.get_or_try_init(|| commit(req)).await.cloned();
+        if answered.is_err() {
+            forget(&user_id, &answer);
         }
+        answered
     })
 }
 
@@ -157,6 +202,9 @@ pub(crate) async fn retry_refused(
     if !items.is_empty() {
         let folder = for_user_in(&acquire.db, &ctx.user_id).await?;
         let navi = navidrome_for(navidrome, ctx, Stage::Playlist).await?;
+        // A playlist that went or fills itself is refused before any download starts.
+        let target = PlaylistTarget::Existing(playlist_id.clone());
+        drop((fill::prepare(&navi, ctx, &target).await).map_err(|refusal| refusal.failure())?);
         let ensured =
             ensure_import(acquire, navidrome, ctx, &folder.id, None, items, false).await?;
         let put = fill::put_back(
@@ -172,6 +220,10 @@ pub(crate) async fn retry_refused(
         if let Err(refusal) = put {
             cancel_created_jobs(acquire, ctx, &ensured.items).await;
             return Err(refusal.failure());
+        }
+        // An earlier failure to fill the playlist would keep these songs out of it.
+        if let Err(e) = acquire.ledger.set_playlist_failure(&batch, None).await {
+            warn!("Could not clear the playlist failure of batch {batch}: {e}");
         }
         for (position, item) in places.iter().zip(&ensured.items) {
             if matches!(item, EnsureItem::Refused(..)) {
@@ -215,7 +267,7 @@ mod tests {
     use crate::core::test_ctx;
     use crate::test_navidrome::{
         native_playlist, native_song, native_songs, playlist_body, playlist_rows, playlists_body,
-        NavidromeFor, NavidromeStub, ADVENT, HOLY,
+        subsonic_failed, NavidromeFor, NavidromeStub, ADVENT, HOLY,
     };
 
     fn track(title: &str) -> CommitPlaylistImportTrack {
@@ -303,6 +355,38 @@ mod tests {
         });
         assert!(failed.await.unwrap().is_err());
         assert!(slow("alice", req, &runs).await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn only_the_last_few_answers_of_a_listener_are_kept() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let failed = commit_once(
+            &test_ctx("carol"),
+            request(Some("failed"), &["One"]),
+            |_| async { Err(invalid("Navidrome is away")) },
+        );
+        assert!(failed.await.unwrap().is_err());
+        let kept = || answers().get("carol").map_or(0, Vec::len);
+        assert_eq!(kept(), 0);
+
+        let nth = |n: usize| request(Some(&n.to_string()), &["One"]);
+        for n in 0..=ANSWERS_PER_USER {
+            slow("carol", nth(n), &runs).await.unwrap().unwrap();
+        }
+        assert_eq!(kept(), ANSWERS_PER_USER);
+        let made = runs.load(Ordering::SeqCst);
+        slow("carol", nth(1), &runs).await.unwrap().unwrap();
+        assert_eq!(runs.load(Ordering::SeqCst), made);
+        slow("carol", nth(0), &runs).await.unwrap().unwrap();
+        assert_eq!(runs.load(Ordering::SeqCst), made + 1, "the oldest went");
+    }
+
+    #[test]
+    fn a_song_over_the_download_limit_says_so() {
+        let (failure, facts) = crate::core::jobs::over_limit(50);
+        let refused = outcome_of(3, &EnsureItem::Refused(failure, facts), true);
+        assert_eq!(refused.reason, Some(ImportRefusal::DownloadLimit));
+        assert!(refused.can_retry);
     }
 
     const SNOW: (&str, &str) = ("6fKp2sQzR8vXyB3nMwLc1T", "Snow Lantern");
@@ -401,6 +485,11 @@ mod tests {
             assert_eq!(outcomes.len(), 1);
             assert_eq!(outcomes[0].status, ImportOutcomeStatus::Queued);
         }
+        // The second try waited for the first and found the place taken.
+        let lookups = (back.asked().iter())
+            .filter(|path| *path == "/rest/getPlaylist")
+            .count();
+        assert_eq!(lookups, 1);
         let jobs = store::jobs_of(&acquire.db, &alice.id(), None, None, &[])
             .await
             .unwrap();
@@ -409,6 +498,67 @@ mod tests {
         assert_eq!(order[0].job_id.as_deref(), Some(jobs[0].id.as_str()));
         assert!(!order[0].settled);
         assert_eq!(order[1].song_ids, [HOLY.0]);
+    }
+
+    /// An import of two songs whose first one was refused, and its batch.
+    async fn one_refused(acquire: &Arc<Acquire>) -> String {
+        let away = library(&[HOLY]);
+        away.answer_when("/api/song", "title=Marrow+Choir+Snow", 500, "busy");
+        let navidrome = NavidromeFor(Ok(away.client()));
+        let req = request(None, &["Snow Lantern", HOLY.1]);
+        let answer = commit_playlist_import(acquire, &navidrome, &test_ctx("alice"), req).await;
+        answer.unwrap().batch_id.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_retry_starts_nothing_when_the_playlist_is_gone() {
+        let (acquire, _effects) = Acquire::for_alice().await;
+        let _hold = acquire.searches.hold_turn_for_test().await;
+        let alice = test_ctx("alice");
+        let batch = one_refused(&acquire).await;
+        let back = library(&[HOLY]);
+        back.answer_when("/api/song", "title=Marrow+Choir+Snow", 200, "[]");
+        back.answer(
+            "/rest/getPlaylist",
+            &[&subsonic_failed(70, "playlist not found")],
+        );
+        let refused = retry_refused(
+            &acquire,
+            &NavidromeFor(Ok(back.client())),
+            &alice,
+            retry(&batch, &[(0, "Snow Lantern")]),
+        )
+        .await;
+        assert_eq!(refused.unwrap_err().code, FailureCode::PlaylistNotFound);
+        let jobs = store::jobs_of(&acquire.db, &alice.id(), None, None, &[])
+            .await
+            .unwrap();
+        assert!(jobs.is_empty(), "{jobs:?}");
+    }
+
+    #[tokio::test]
+    async fn a_retry_lets_the_playlist_be_filled_again_after_a_failure() {
+        let (acquire, _effects) = Acquire::for_alice().await;
+        let _hold = acquire.searches.hold_turn_for_test().await;
+        let alice = test_ctx("alice");
+        let batch = one_refused(&acquire).await;
+        let earlier = invalid("the playlist could not be filled");
+        (acquire.ledger.set_playlist_failure(&batch, Some(earlier)))
+            .await
+            .unwrap();
+        let back = library(&[HOLY]);
+        back.answer_when("/api/song", "title=Marrow+Choir+Snow", 200, "[]");
+        let outcomes = retry_refused(
+            &acquire,
+            &NavidromeFor(Ok(back.client())),
+            &alice,
+            retry(&batch, &[(0, "Snow Lantern")]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcomes[0].status, ImportOutcomeStatus::Queued);
+        let kept = order_of_batch(&acquire, &alice, &batch).await.unwrap();
+        assert_eq!(kept.failure, None);
     }
 
     #[tokio::test]
@@ -436,7 +586,7 @@ mod tests {
         let after = playlist_rows(&[(1, SNOW.0, SNOW.1, false), (2, HOLY.0, HOLY.1, false)]);
         back.answer(
             &format!("/api/playlist/{ADVENT}/tracks"),
-            &[&before, &after],
+            &[&before, &before, &after],
         );
         back.answer(
             &format!("/api/playlist/{ADVENT}"),

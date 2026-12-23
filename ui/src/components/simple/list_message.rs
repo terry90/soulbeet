@@ -12,6 +12,8 @@ const PLACE: &str = "grid grid-cols-1 justify-items-center text-center";
 const TITLE: &str = "text-[14px] font-medium leading-[20px] text-balance break-words";
 const LINE: &str = "mt-[4px] text-[13px] leading-[20px] text-balance break-words";
 const BUTTON: &str = "mt-[20px] inline-flex min-h-[44px] items-center justify-center rounded-full border px-[20px] text-[14px] font-semibold";
+const QUIET: &str = "border-beet-border-default bg-beet-surface-high text-beet-text-primary not-aria-disabled:hover:border-beet-border-strong not-aria-disabled:hover:bg-beet-surface-highest";
+const MAIN: &str = "gap-[8px] border-transparent bg-beet-leaf-solid text-beet-leaf-ink not-aria-disabled:hover:brightness-105";
 
 /// Something a [`ListMessage`] can say besides a failure.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +36,9 @@ pub fn ListMessage(
     #[props(default, into)]
     action: Option<String>,
     #[props(default)] on_action: Option<EventHandler<()>>,
+    /// 16 px. With it the button is the main one of the page.
+    #[props(default)]
+    action_icon: Option<Element>,
     /// The list is on its way. The button is held back.
     #[props(default)]
     busy: bool,
@@ -86,6 +91,7 @@ pub fn ListMessage(
         }
     });
     let cut = failed && room_for.is_some();
+    let look = if action_icon.is_some() { MAIN } else { QUIET };
     rsx! {
         div { class: "{PLACE} {space}",
             {unseen(room_for, room_for_hints)}
@@ -126,7 +132,8 @@ pub fn ListMessage(
                 if let Some(action) = action {
                     button {
                         r#type: "button",
-                        class: "{BUTTON} border-beet-border-default bg-beet-surface-high text-beet-text-primary cursor-pointer transition-colors not-aria-disabled:hover:border-beet-border-strong not-aria-disabled:hover:bg-beet-surface-highest aria-disabled:cursor-wait aria-disabled:opacity-50 {FOCUS_RING}",
+                        class: "{BUTTON} cursor-pointer transition-colors aria-disabled:cursor-wait aria-disabled:opacity-50 {FOCUS_RING}",
+                        class: "{look}",
                         aria_busy: busy.then_some("true"),
                         aria_disabled: busy.then_some("true"),
                         onfocus: {
@@ -139,6 +146,7 @@ pub fn ListMessage(
                                 on_action.call(());
                             }
                         },
+                        {action_icon}
                         "{action}"
                     }
                 }

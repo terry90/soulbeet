@@ -28,6 +28,7 @@ pub mod shell;
 pub mod shortcuts_modal;
 pub mod undo_queue;
 mod wide_bar;
+pub mod waiting_removals;
 
 pub use collection_actions::{use_collection_presses, CollectionActions, CollectionCircle};
 pub use command_palette::{
@@ -71,3 +72,4 @@ pub use undo_queue::{
     use_decision_off, use_pending_drops, withdraw_removals, DecisionOff, OtherDevice, PendingDropItem,
     PendingDropQueue, Removal, SongRemovals,
 };
+pub use waiting_removals::{not_removed_notice, still_in_library, WaitingRemovals};

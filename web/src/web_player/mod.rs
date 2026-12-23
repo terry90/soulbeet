@@ -5,6 +5,8 @@
 mod connect;
 mod curation;
 mod device_moves;
+mod favorites;
+mod hearts;
 mod mix_context;
 mod music_server;
 mod player_host;
@@ -17,7 +19,7 @@ mod studio_context;
 mod sync_ws;
 mod triage;
 mod types;
-mod waiting_drops;
+mod waiting_removals;
 
 #[cfg(test)]
 mod tests;
@@ -42,7 +44,7 @@ use ui::{
 
 use crate::auth::use_auth;
 use crate::navidrome_web::{
-    fetch_playlists, fetch_recent_albums, fetch_starred_tracks, SubsonicAlbumSummary,
+    fetch_playlists, fetch_recent_albums, SubsonicAlbumSummary,
     SubsonicPlaylistSummary,
 };
 
@@ -50,6 +52,7 @@ pub use mix_context::{
     fetch_browser_coarse_coords, fetch_contextual_mixes_at, fetch_contextual_mixes_with_context,
     BrowserGeoResult,
 };
+pub use favorites::FavoritesState;
 pub use session::clear_persisted_web_session;
 pub use share_inbox::use_shared_songs_requests;
 pub use studio_context::{play_inspected, use_studio, WebStudioContext};
@@ -61,6 +64,7 @@ pub use types::{
     TrackCurationOverride,
 };
 
+use hearts::Hearts;
 use connect::{load_or_create_device_id, load_or_detect_device_name};
 use mix_context::load_live_weather_location;
 use session::{
@@ -189,11 +193,15 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let retag_modal_song_id = use_signal(|| None::<String>);
     let library_care_backfill = use_signal(|| None::<shared::library_care::BackfillJobStatus>);
     let notices = ui::use_notices();
+    let kept_imports = ui::use_kept_imports();
     let playlists = use_signal(Vec::<SubsonicPlaylistSummary>::new);
     let playlists_refresh_tick = use_signal(|| 0u64);
     let selected_playlist_id = use_signal(|| None::<String>);
     let recent_albums = use_signal(Vec::<SubsonicAlbumSummary>::new);
     let starred_tracks = use_signal(Vec::<PlayerTrack>::new);
+    let favorites = use_signal(FavoritesState::default);
+    let favorites_request = use_signal(|| 0u64);
+    let hearts = use_signal(Hearts::default);
     let triage_tracks = use_signal(Vec::<DiscoveryTrack>::new);
     let triage_loaded_for = use_signal(|| None::<String>);
     let triage_request = use_signal(|| 0u64);
@@ -302,11 +310,15 @@ pub fn WebStudioProvider(children: Element) -> Element {
         retag_modal_song_id,
         library_care_backfill,
         notices,
+        kept_imports,
         playlists,
         playlists_refresh_tick,
         selected_playlist_id,
         recent_albums,
         starred_tracks,
+        favorites,
+        favorites_request,
+        hearts,
         triage_tracks,
         triage_loaded_for,
         triage_request,
@@ -436,13 +448,17 @@ pub fn WebStudioProvider(children: Element) -> Element {
     )
     .with_queue_notices(notices, controlled_device_id);
 
+    favorites::use_favorites(auth, studio, player_ctx);
     ui::use_queue_undo_host(player_ctx, undo);
+    let mut listener = use_hook(|| CopyValue::new(auth.peek_user_id().unwrap_or_default()));
     #[cfg(feature = "web")]
-    crate::beacon::use_page_leave(move || undo.leave());
+    crate::beacon::use_page_leave(move || studio.leave_removals(&listener.peek()));
+    // Also when the session ends without signing out.
+    use_drop(move || studio.leave_removals(&listener.peek()));
     // The socket is up again as soon as the server can be reached.
     use_effect(move || {
         if ws_connected() && auth.user_id().is_some() {
-            spawn(studio.send_waiting_drops(auth, player_ctx));
+            spawn(studio.settle_waiting_removals(auth, player_ctx));
         }
     });
     // Media keys and the lock screen start music like the buttons of the page do.
@@ -626,10 +642,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
             }
             studio.bootstrap_loaded.set(true);
             spawn(async move {
-                let (pl_res, alb_res, star_res) = futures::future::join3(
+                let (pl_res, alb_res) = futures::future::join(
                     fetch_playlists(&nav),
                     fetch_recent_albums(&nav, 12),
-                    fetch_starred_tracks(&nav),
                 )
                 .await;
                 if *boot_gen.peek() != my_boot_gen {
@@ -666,13 +681,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
                         nav_err.get_or_insert(e);
                     }
                 }
-                match star_res {
-                    Ok(stars) => studio.starred_tracks.set(stars),
-                    Err(e) => {
-                        warn!("Navidrome getStarred2 failed: {e}");
-                        nav_err.get_or_insert(e);
-                    }
-                }
                 if let Some(err) = nav_err {
                     studio.show_toast(format!("Navidrome browse warning: {err}"));
                 }
@@ -703,7 +711,8 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 let _ = engine.take_pending_restore();
                 player_host::clear_web_audio(engine);
             }
-            ui::withdraw_removals(undo);
+            undo.withdraw_all();
+            listener.set(current_uid.clone().unwrap_or_default());
             dispatcher.call(PlayerCommand::ClearQueue);
             let mut s = studio;
             s.reset_session_slices();
@@ -837,6 +846,8 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     // Publish the configured player, including the listener's queue feedback.
     use_context_provider(|| player_ctx);
-    ui::use_queue_after_preview(player_ctx);
+    ui::use_queue_after_preview(player_ctx, move || {
+        (studio.connect_hydration_gen)() == Some((studio.transfer_gen)())
+    });
     rsx! { {children} }
 }

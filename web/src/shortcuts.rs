@@ -23,6 +23,7 @@ pub fn use_studio_shortcuts() {
     let player = use_player();
     let mut studio = use_studio();
     let nav = use_navigator();
+    let undo = ui::use_undo();
 
     use_hook(move || {
         use wasm_bindgen::closure::Closure;
@@ -47,7 +48,13 @@ pub fn use_studio_shortcuts() {
                 let notifications_open = *studio.inbox.is_open.peek();
                 let (tag_name, role, is_editable, dom_dialog_open, native_dialog_open) =
                     inspect_dom_focus(&win_for_cb);
-                let dialog_open = dom_dialog_open || downloads_open || notifications_open;
+                // The notice lies in front of drawers and sheets, only a native dialog covers it.
+                let undoes = ui::is_undo_chord(&key, ctrl_or_meta, shift, evt.alt_key());
+                let dialog_open = if undoes {
+                    native_dialog_open
+                } else {
+                    dom_dialog_open || downloads_open || notifications_open
+                };
 
                 if ui::should_ignore_shortcut_target(
                     &tag_name,
@@ -58,6 +65,13 @@ pub fn use_studio_shortcuts() {
                     &key,
                     ctrl_or_meta,
                 ) {
+                    return;
+                }
+
+                if undoes {
+                    if !evt.repeat() && undo.undo_latest() {
+                        evt.prevent_default();
+                    }
                     return;
                 }
 
@@ -99,11 +113,10 @@ pub fn use_studio_shortcuts() {
                 }
 
                 // A key that is held down decides once.
-                if matches!(key.as_str(), "s" | "S" | "p" | "P" | "x" | "X") {
-                    if evt.repeat() {
-                        return;
-                    }
-                    studio.decisions.by_key();
+                if evt.repeat()
+                    && matches!(key.as_str(), "s" | "S" | "p" | "P" | "x" | "X" | "r" | "R")
+                {
+                    return;
                 }
 
                 match key.as_str() {

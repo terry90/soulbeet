@@ -299,6 +299,10 @@ fn scroll_lyric_line_script(idx: usize) -> String {
     )
 }
 
+/// Under a low cover a line of two rows is still whole: the edges are soft only beside its middle,
+/// where the line that is sung stands, and the lines are too far apart to show two at once.
+const LOW_BOX: &str = "[@container(max-height:150px)]:py-[calc(50cqh_-_23px)] [@container(max-height:150px)]:space-y-[14px] [@container(max-height:150px)]:[mask-image:linear-gradient(to_bottom,transparent,black_max(4px,50%_-_24px),black_min(100%_-_4px,50%_+_24px),transparent)]";
+
 /// Interactive karaoke / plain lyrics drawer panel.
 /// Subscribes directly to `player.position_signal()` so 4-10Hz audio ticks only re-render
 /// this panel when visible, never the outer studio shell.
@@ -310,6 +314,9 @@ pub fn LyricsPanel(
     #[props(default)] error: Option<String>,
     #[props(default)] has_track: bool,
     #[props(default)] on_fetch: Option<EventHandler<()>>,
+    /// In the full player: fills its box, the head stays and the text begins on the line of the page.
+    #[props(default)]
+    in_player: bool,
 ) -> Element {
     let t = use_i18n();
     let player = use_player();
@@ -414,10 +421,16 @@ pub fn LyricsPanel(
 
     let (is_synced, lines) = normalized.read().clone();
     let active_idx = active_idx();
+    // As high as its words at least, so that a low box scrolls to all of them.
+    let middle = if in_player {
+        "h-full overflow-y-auto studio-scrollbar flex flex-col items-center *:first:mt-auto *:last:mb-auto text-center px-[20px]"
+    } else {
+        "h-full flex flex-col items-center justify-center text-center px-6 py-12"
+    };
 
     if !has_track {
         return rsx! {
-            div { class: "h-full flex flex-col items-center justify-center text-center px-6 py-12 text-beet-text-tertiary space-y-2",
+            div { class: "{middle} text-beet-text-tertiary space-y-2",
                 IconMic2 { size: 28, class: "text-beet-text-disabled".to_string() }
                 p { class: "text-[14px] font-medium text-beet-text-secondary",
                     "{t.player_lyrics_no_track_title()}"
@@ -431,7 +444,7 @@ pub fn LyricsPanel(
 
     if loading {
         return rsx! {
-            div { class: "p-[16px] space-y-3",
+            div { class: if in_player { "h-full overflow-hidden px-[20px] pt-[8px] space-y-3" } else { "p-[16px] space-y-3" },
                 div { class: "flex items-center gap-2 text-[12px] tabular-nums-mono text-beet-accent-text",
                     IconLoader { size: 14 }
                     span { "{t.player_lyrics_fetching()}" }
@@ -449,7 +462,7 @@ pub fn LyricsPanel(
 
     if let Some(err) = error {
         return rsx! {
-            div { class: "h-full flex flex-col items-center justify-center text-center px-6 py-10 space-y-3",
+            div { class: "{middle} space-y-3",
                 IconMic2 { size: 26, class: "text-beet-crimson-text".to_string() }
                 p { class: "text-[13px] text-beet-text-secondary", "{err}" }
                 if let Some(fetch_cb) = on_fetch {
@@ -467,7 +480,7 @@ pub fn LyricsPanel(
 
     if lines.is_empty() {
         return rsx! {
-            div { class: "h-full flex flex-col items-center justify-center text-center px-6 py-12 space-y-3",
+            div { class: "{middle} space-y-3",
                 IconMic2 { size: 28, class: "text-beet-text-disabled".to_string() }
                 div { class: "space-y-1",
                     p { class: "text-[14px] font-medium text-beet-text-primary",
@@ -501,8 +514,11 @@ pub fn LyricsPanel(
     }
 
     rsx! {
-        div { class: "p-[16px] space-y-4",
-            div { class: "flex items-center justify-between gap-2 pb-2 border-b border-beet-border-subtle",
+        div { class: if in_player { "h-full flex flex-col" } else { "p-[16px] space-y-4" },
+            div {
+                class: "flex items-center justify-between gap-2",
+                // The words come first where there is no room for both.
+                class: if in_player { "shrink-0 h-[36px] px-[20px] [@container(max-height:110px)]:hidden" } else { "pb-2 border-b border-beet-border-subtle" },
                 span { class: "inline-flex items-center gap-1.5 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                     if is_synced {
                         span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow" }
@@ -516,7 +532,9 @@ pub fn LyricsPanel(
                         r#type: "button",
                         title: "{t.player_lyrics_refresh()}",
                         aria_label: "{t.player_lyrics_refresh()}",
-                        class: "w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                        class: "rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                        // Its arrows, not its target, end on the margin.
+                        class: if in_player { "size-[44px] shrink-0 -my-[4px] -mr-[15px]" } else { "w-9 h-9" },
                         onclick: move |_| fetch_cb.call(()),
                         IconRefreshCw { size: 14 }
                     }
@@ -524,7 +542,15 @@ pub fn LyricsPanel(
             }
 
             // Reserve room for both the active line's scale and its 4px focus ring.
-            div { class: "space-y-1.5 pt-[5px] pb-12 pl-[5px] pr-[calc(4%+4px)] motion-reduce:pr-[5px] overflow-x-clip",
+            div {
+                class: "space-y-1.5 overflow-x-clip",
+                // Soft edges, so that no line is cut through its letters. The first and the last one
+                // stand clear of them.
+                class: if in_player {
+                    "flex-1 min-h-0 overflow-y-auto studio-scrollbar pt-[12px] pb-[32px] pl-[6px] pr-[calc(4%+6px)] [mask-image:linear-gradient(to_bottom,transparent,black_12px,black_calc(100%-32px),transparent)] {LOW_BOX}"
+                } else {
+                    "pt-[5px] pb-12 pl-[5px] pr-[calc(4%+4px)] motion-reduce:pr-[5px]"
+                },
                 for (idx, line) in lines.iter().enumerate() {
                     {
                         let is_active = active_idx == Some(idx);
@@ -549,7 +575,8 @@ pub fn LyricsPanel(
                                     key: "{idx}-{start_ms}",
                                     id: "beet-lyric-line-{idx}",
                                     r#type: "button",
-                                    class: "w-full text-left rounded-[6px] leading-[1.45] font-semibold text-[16px] border-l-2 pl-3 pr-2 py-1.5 cursor-pointer origin-left transition-all duration-[280ms] ease-out motion-reduce:transition-none {line_class}",
+                                    class: "w-full text-left rounded-[6px] leading-[1.45] font-semibold text-[16px] border-l-2 pl-[12px] pr-2 py-1.5 cursor-pointer origin-left transition-all duration-[280ms] ease-out motion-reduce:transition-none {line_class}",
+                                    class: if in_player { "[@container(max-height:150px)]:py-0" },
 
                                     onclick: move |_| player.seek(seek_secs),
                                     "{display_text}"
@@ -559,7 +586,8 @@ pub fn LyricsPanel(
                             rsx! {
                                 p {
                                     key: "{idx}",
-                                    class: "text-[14px] text-beet-text-secondary leading-[1.55] px-2 py-0.5",
+                                    class: "text-[14px] text-beet-text-secondary leading-[1.55] py-0.5",
+                                    class: if in_player { "pl-[14px] pr-[8px]" } else { "px-2" },
                                     "{display_text}"
                                 }
                             }

@@ -8,6 +8,7 @@ use ui::{
     use_player, use_song_list, web_cover_art_url, DecisionSong, IconCloudOff, IconMusic,
     ListMessage, PlayerTrack, SongDecision, SongListEmpty, SongListHandle, SongListLimits, SongListMore, SongListPlace,
     SongListTools, SongPage, SongQueue, SongSource, TrackRow, TrackRowState,
+    SONG_ROWS,
 };
 
 use super::library::LibraryEmptyActions;
@@ -205,7 +206,7 @@ pub(super) fn LibrarySongsPanel(
                 }
             } else {
                 div {
-                    class: "space-y-1",
+                    class: SONG_ROWS,
                     role: "list",
                     "data-song-rows": "true",
                     aria_label: if other_words { t.library_previous_tracks_aria() } else { t.library_tracks_aria() },

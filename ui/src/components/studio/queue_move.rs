@@ -91,6 +91,12 @@ const stop = () => {
     cancelAnimationFrame(drag.frame);
     drag = null;
 };
+let givenUp = null;
+const giveUp = () => {
+    if (drag?.moved) givenUp = drag.id;
+    stop();
+    settle();
+};
 const begin = () => {
     const { row } = drag;
     const min = +row.dataset.min, max = +row.dataset.max;
@@ -139,11 +145,14 @@ const place = () => {
     own.row.style.transform = `translateY(${dy}px)`;
     drag.to = to;
 };
+const over = new AbortController();
+const signal = over.signal;
 list.addEventListener("pointerdown", (event) => {
     const handle = event.target.closest("[data-queue-handle]");
     const row = handle?.closest("[data-min]");
     if (!row || drag || event.button !== 0) return;
     settle();
+    givenUp = null;
     drag = { row, id: event.pointerId, from: event.clientY, at: event.clientY, scroll: list.scrollTop, moved: false };
     handle.setPointerCapture(event.pointerId);
 });
@@ -154,15 +163,22 @@ list.addEventListener("pointermove", (event) => {
     if (!drag.moved) begin();
     place();
 });
+// The click that follows a drag must not open the dialog as well, also when the drag was given up.
+const swallowClick = () => {
+    const swallow = (click) => { click.stopPropagation(); click.preventDefault(); };
+    window.addEventListener("click", swallow, { capture: true, once: true });
+    setTimeout(() => window.removeEventListener("click", swallow, true), 0);
+};
 const release = (event) => {
+    if (event.pointerId === givenUp) {
+        givenUp = null;
+        return swallowClick();
+    }
     if (event.pointerId !== drag?.id) return;
     const { moved, own, to, row } = drag;
     stop();
     if (!moved) return;
-    // The click that follows a drag must not open the dialog as well.
-    const swallow = (click) => { click.stopPropagation(); click.preventDefault(); };
-    window.addEventListener("click", swallow, { capture: true, once: true });
-    setTimeout(() => window.removeEventListener("click", swallow, true), 0);
+    swallowClick();
     if (event.type !== "pointerup" || to === own.slot) return settle();
     dioxus.send({ at: own.slot, id: row.dataset.song, to });
     setTimeout(settle, 400);
@@ -170,18 +186,28 @@ const release = (event) => {
 list.addEventListener("pointerup", release);
 list.addEventListener("pointercancel", release);
 window.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || !drag?.moved || !list.isConnected) return;
+    if (event.key !== "Escape" || !drag?.moved) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    stop();
-    settle();
-}, true);
+    giveUp();
+}, { capture: true, signal });
 // The queue changed: what was drawn no longer holds. After a drop this is the new order arriving.
-new MutationObserver(() => { stop(); settle(); }).observe(list, { childList: true, subtree: true });
-await new Promise(() => {});
+const changes = new MutationObserver(giveUp);
+changes.observe(list, { childList: true, subtree: true });
+// Nothing outside the list may hold on to it once it is gone.
+const gone = new MutationObserver(() => {
+    if (list.isConnected) return;
+    giveUp();
+    over.abort();
+    changes.disconnect();
+    gone.disconnect();
+});
+gone.observe(document.body, { childList: true, subtree: true });
+await new Promise((end) => signal.addEventListener("abort", end));
 "#;
 
-/// Names the song and moves it one place at a time, for the keyboard and for fingers.
+/// Names the song and moves it one place at a time, for the keyboard and for fingers. Its rows stay
+/// where they were when it opened, whatever a move makes of the song.
 #[component]
 pub(super) fn MoveSongDialog(
     song: QueuedSong,
@@ -206,6 +232,9 @@ pub(super) fn MoveSongDialog(
         .find(|e| e.display_index == song.at && e.track.id == song.id)
         .cloned();
 
+    // Moving it up among the queued songs already adds it to them.
+    let came_from_endless = use_hook(|| endless);
+
     // It started playing or left the queue.
     let gone = entry.is_none();
     use_effect(use_reactive!(|gone| {
@@ -221,7 +250,9 @@ pub(super) fn MoveSongDialog(
     let up = range.is_some_and(|r| song.at > r.first);
     let down = range.is_some_and(|r| song.at < r.last);
     let (at, queue_index) = (song.at, entry.queue_index);
-    let row = "w-full flex items-center gap-[12px] min-h-[44px] px-[12px] -mx-[12px] box-content rounded-[8px] text-left text-[14px] leading-[20px] font-medium transition-colors duration-150 cursor-pointer enabled:hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-default";
+    let place = t.player_queue_place((at + 1) as u64, state.queue.len() as u64);
+    // An icon is empty for 3 px on its left, so that its strokes start below the title.
+    let row = "w-full flex items-center gap-[12px] min-h-[44px] pl-[9px] pr-[15px] -mx-[12px] box-content rounded-[8px] text-left text-[14px] leading-[20px] font-medium transition-colors duration-150 cursor-pointer enabled:hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-default";
 
     rsx! {
         Modal {
@@ -234,12 +265,19 @@ pub(super) fn MoveSongDialog(
                     "{entry.track.title}"
                 }
                 p { class: "text-[13px] leading-[18px] text-beet-text-secondary truncate", "{entry.track.artist}" }
+                p {
+                    role: "status",
+                    aria_live: "polite",
+                    class: "text-[13px] leading-[18px] text-beet-text-secondary tabular-nums",
+                    "{place}"
+                }
             },
             div { class: "overflow-x-clip -mx-[12px] px-[12px]",
-                if endless {
+                if came_from_endless {
                     button {
                         r#type: "button",
                         class: "{row} text-beet-text-primary",
+                        disabled: !endless,
                         onclick: move |_| on_promote.call(queue_index),
                         IconListPlus { size: 16 }
                         "{t.player_add_to_up_next()}"

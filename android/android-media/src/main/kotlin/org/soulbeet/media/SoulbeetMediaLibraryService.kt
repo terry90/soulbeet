@@ -66,6 +66,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import org.soulbeet.core.FfiAutoNodeKind
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiEndlessFeel
@@ -941,6 +942,7 @@ internal object MediaLibraryResolver {
         val isAlbumContext: Boolean,
         val isEndless: Boolean = false,
         val reasonLabel: String? = null,
+        val isNewPick: Boolean = false,
     )
 
     /** Prefer structured Assistant fields over a potentially ambiguous transcription. */
@@ -1011,6 +1013,7 @@ internal object MediaLibraryResolver {
                         trackIds = match.trackIds,
                         sourceLabel = match.label,
                         isAlbumContext = match.kind == FfiVoiceMatchKind.ALBUM,
+                        isNewPick = match.targetId == AutoBrowseTree.FOR_YOU_TRIAGE,
                         out = resolvedTracks,
                     )
                     continue
@@ -1045,6 +1048,7 @@ internal object MediaLibraryResolver {
                         trackIds = ids,
                         sourceLabel = label,
                         isAlbumContext = mediaId.startsWith(AutoBrowseTree.PREFIX_ALBUM),
+                        isNewPick = mediaId == AutoBrowseTree.FOR_YOU_TRIAGE,
                         out = resolvedTracks,
                     )
                 }
@@ -1138,6 +1142,7 @@ internal object MediaLibraryResolver {
                                 isAlbumContext = isAlbumCtx,
                                 isEndless = isEndless,
                                 reasonLabel = reasonLabel,
+                                isNewPick = AutoBrowseTree.isNewPick(item),
                             ),
                         )
                     }
@@ -1162,6 +1167,7 @@ internal object MediaLibraryResolver {
                 isAlbumContext = spec.isAlbumContext,
                 isEndless = spec.isEndless,
                 reasonLabel = spec.reasonLabel,
+                isNewPick = spec.isNewPick,
             )
         }
     }
@@ -1278,7 +1284,7 @@ internal object MediaLibraryResolver {
         providedTitle?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
         return when {
             containerId == AutoBrowseTree.FOR_YOU_DRIVE_MIX -> "Drive Mix"
-            containerId == AutoBrowseTree.PLAYLIST_STARRED -> "Starred"
+            containerId == AutoBrowseTree.PLAYLIST_STARRED -> "Favorites"
             containerId == AutoBrowseTree.LIB_OFFLINE -> "Downloads"
             containerId == AutoBrowseTree.FOR_YOU_TRIAGE -> "New Picks"
             containerId == AutoBrowseTree.RADIO_SHUFFLE -> "Library Shuffle"
@@ -1359,6 +1365,7 @@ internal object MediaLibraryResolver {
                     }
                 },
                 isAlbumContext = isAlbumContainer,
+                isNewPick = containerId == AutoBrowseTree.FOR_YOU_TRIAGE,
             )
         }
     }
@@ -1431,11 +1438,12 @@ internal object MediaLibraryResolver {
         sourceLabel: String?,
         isAlbumContext: Boolean,
         out: MutableList<HydratedTrackSpec>,
+        isNewPick: Boolean = false,
     ) {
         val byId = loadTracksById(core, trackIds)
         for (id in trackIds) {
             val track = byId[id] ?: continue
-            out.add(HydratedTrackSpec(track, sourceLabel, isAlbumContext))
+            out.add(HydratedTrackSpec(track, sourceLabel, isAlbumContext, isNewPick = isNewPick))
         }
     }
 }
@@ -1496,12 +1504,15 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private val queueCommandMutex = Mutex()
 
     /** What Undo can still bring back, by key. Emptied when another queue takes over. */
-    private val queueCuts = LinkedHashMap<String, KeptCut>()
+    private val queueCuts = OpenQueueCuts()
     private var isCuttingQueue = false
-    private val behindPicks = QueueBehindPicks()
-    private var shuffleDeal = 0L
-    private var endlessEdition = 0L
-    private var endlessHold: EndlessHold? = null
+    private val behindPicks = QueueBehindPicks { waits ->
+        repository.updateQueueWaits(waits)
+        sessionPlayer.publishCommands()
+    }
+
+    /** Another device is controlled, or a newer queue is on its way. */
+    private var behindPicksHasToWait = false
     private var endlessJob: Job? = null
     private var endlessEnabled: Boolean = true
     private var endlessFeel: FfiEndlessFeel = FfiEndlessFeel.BALANCED
@@ -1694,7 +1705,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             onQueueCleared = {
                 dataSourceFactory?.clearAllPinnedSources()
                 supersedePlayback(queueReplaced = true)
+                behindPicks.forget()
             },
+            queueFollows = { behindPicks.isWaiting && !behindPicksHasToWait },
+            onNextAfterLast = { QueueBehindPicks.isLast(exoPlayer) && endPicks(exoPlayer) },
         )
         serviceScope.launch {
             combine(
@@ -1704,6 +1718,20 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 val text = notice?.let { localizedContext().getString(it.label) }
                 sessionPlayer.showNotice(text, failed = notice is PlaybackNotice.Failed)
             }
+        }
+        serviceScope.launch {
+            combine(
+                repository.playbackState.map { it.isRemoteControlling }.distinctUntilChanged(),
+                repository.isQueueComing,
+            ) { isRemote, isComing -> isRemote || isComing }
+                .distinctUntilChanged()
+                .collectLatest { hasToWait ->
+                    behindPicksHasToWait = hasToWait
+                    sessionPlayer.publishCommands()
+                    // Media3 has the request for the newer queue in its own handler message.
+                    yield()
+                    showQueueBehindPicks(exoPlayer)
+                }
         }
         val sessionBuilder = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
         val openApp = packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
@@ -1749,6 +1777,14 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             }
         }
 
+        // What the app decides about the song shows on the lock screen, in the car and in the notification too.
+        serviceScope.launch {
+            repository.playbackState
+                .map { it.toTrackActionContext() }
+                .distinctUntilChanged()
+                .collect(::followShownSong)
+        }
+
         // Refresh Android Auto & lockscreen custom layouts live when Settings change the secondary library action.
         serviceScope.launch {
             repository.playbackState
@@ -1757,6 +1793,22 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 .drop(1)
                 .collect { (secondaryAction, _) ->
                     publishControllerCustomLayouts(currentTrackContext, secondaryAction)
+                }
+        }
+
+        // A heart that changed in the app shows in the notification and the car too, and the next
+        // press there turns over the right one.
+        serviceScope.launch {
+            repository.playbackState
+                .map { it.currentTrackId to it.isStarred }
+                .distinctUntilChanged()
+                .collect { (trackId, starred) ->
+                    val context = currentTrackContext?.takeIf { it.trackId == trackId && it.isStarred != starred }
+                        ?: return@collect
+                    val updated = context.copy(isStarred = starred, isPendingDiscovery = !starred && context.isPendingDiscovery)
+                    currentTrackContext = updated
+                    refreshActiveMetadata(updated)
+                    publishControllerCustomLayouts(updated, repository.playbackState.value.librarySecondaryAction)
                 }
         }
 
@@ -1976,6 +2028,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         player = null
         repository.sequentialTrackId = null
         repository.sourceLost = false
+        repository.updateQueueWaits(false)
         clearStreamBaseOffset()
         dataSourceFactory?.clearAllPinnedSources()
         dataSourceFactory = null
@@ -2182,40 +2235,43 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 val offline = isOfflineBrowser(controller)
                 val preparedPin = pendingPinnedShuffleStart?.takeIf { it.generation == queueGeneration.get() }
                 pendingPinnedShuffleStart = null
-                val resolved = transportIntent.resolveSelection(
-                    request = request,
-                    clear = mediaItems.isEmpty(),
-                    onRejected = { error ->
-                        // Media3 can identify a legacy System UI request as the notification controller.
-                        if (!mediaSession.isMediaNotificationController(controller)) {
-                            sessionPlayer.rejectSelection(controller)
+                val resolved = repository.whileQueueComes {
+                    transportIntent.resolveSelection(
+                        request = request,
+                        clear = mediaItems.isEmpty(),
+                        onRejected = { error ->
+                            // Media3 can identify a legacy System UI request as the notification controller.
+                            if (!mediaSession.isMediaNotificationController(controller)) {
+                                sessionPlayer.rejectSelection(controller)
+                            }
+                            if (error != null) {
+                                mediaSession.sendError(controller, error)
+                                if (waitsForAttempt) tryAgainSoon()
+                            }
+                            // Media3 controllers optimistically show the requested queue. Reapplying
+                            // the current commands republishes PlayerInfo after the failed request
+                            // is acknowledged, without changing the player's position or play state.
+                            refreshControllerCommands(mediaSession, controller)
+                        },
+                    ) {
+                        withContext(Dispatchers.IO) {
+                            val core = awaitCore() ?: return@withContext null
+                            MediaLibraryResolver.resolveSetMediaItems(
+                                core = core,
+                                requestedItems = mediaItems,
+                                startIndex = startIndex,
+                                startPositionMs = startPositionMs,
+                                artAuthority = artAuthority,
+                                offlineScope = offline,
+                                context = localizedContext(),
+                            )
                         }
-                        if (error != null) {
-                            mediaSession.sendError(controller, error)
-                            if (waitsForAttempt) tryAgainSoon()
-                        }
-                        // Media3 controllers optimistically show the requested queue. Reapplying
-                        // the current commands republishes PlayerInfo after the failed request
-                        // is acknowledged, without changing the player's position or play state.
-                        refreshControllerCommands(mediaSession, controller)
-                    },
-                ) {
-                    withContext(Dispatchers.IO) {
-                        val core = awaitCore() ?: return@withContext null
-                        MediaLibraryResolver.resolveSetMediaItems(
-                            core = core,
-                            requestedItems = mediaItems,
-                            startIndex = startIndex,
-                            startPositionMs = startPositionMs,
-                            artAuthority = artAuthority,
-                            offlineScope = offline,
-                            context = localizedContext(),
-                        )
                     }
                 }
 
                 // Commit only a current selection, on the same thread that delivers it to Media3.
                 untouchedPhoneQueue = null
+                putQueueBehind(resolved.items)
                 val gen = queueGeneration.incrementAndGet()
                 cancelEndlessJob()
                 consecutiveEndlessFailures = 0
@@ -2317,6 +2373,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 if (!transportIntent.isCurrent(request)) {
                     throw UnsupportedOperationException("Playback resumption superseded")
                 }
+                putQueueBehind(restored.items)
                 continuation = restored.continuation
                 prepareRestoredShuffle(restored.items, restored.shuffleOrder)
                 MediaSession.MediaItemsWithStartPosition(
@@ -2347,11 +2404,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             if (action == AutoCustomActions.ACTION_PREPARE_PINNED_SHUFFLE) {
                 return@future handlePreparePinnedShuffle(args, customCommand.customExtras)
             }
-            if (action == AutoCustomActions.ACTION_HOLD_QUEUE_BEHIND_PICKS ||
-                action == AutoCustomActions.ACTION_LEAVE_PICKS
-            ) {
-                return@future handlePicks(leave = action == AutoCustomActions.ACTION_LEAVE_PICKS)
-            }
+            if (action == AutoCustomActions.ACTION_LEAVE_PICKS) return@future leavePicks()
             if (isSleepTimerCustomAction(action)) {
                 return@future handleSleepTimerCustomCommand(action, args, customCommand.customExtras)
             }
@@ -2362,14 +2415,17 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 } else {
                     transportIntent.queueReplacementGeneration
                 }
-                return@future queueCommandMutex.withLock {
-                    fun isRequestCurrent(): Boolean =
-                        if (isReplace) transportIntent.isCurrent(request) else transportIntent.isQueueCurrent(request)
-                    if (!isRequestCurrent()) return@withLock SessionResult(SessionError.ERROR_INVALID_STATE)
-                    val core = resolveCore()
-                    if (!isRequestCurrent()) return@withLock SessionResult(SessionError.ERROR_INVALID_STATE)
-                    handleQueueCustomCommand(action, args, customCommand.customExtras, core, request)
+                val edit: suspend () -> SessionResult = {
+                    queueCommandMutex.withLock {
+                        fun isRequestCurrent(): Boolean =
+                            if (isReplace) transportIntent.isCurrent(request) else transportIntent.isQueueCurrent(request)
+                        if (!isRequestCurrent()) return@withLock SessionResult(SessionError.ERROR_INVALID_STATE)
+                        val core = resolveCore()
+                        if (!isRequestCurrent()) return@withLock SessionResult(SessionError.ERROR_INVALID_STATE)
+                        handleQueueCustomCommand(action, args, customCommand.customExtras, core, request)
+                    }
                 }
+                return@future if (isReplace) repository.whileQueueComes(edit) else edit()
             }
             if (isQueueCutAction(action)) {
                 return@future handleQueueCutCommand(action, args)
@@ -2475,6 +2531,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         fun skip(): Boolean {
             val next = currentPlayer.nextMediaItemIndex
             if (next == C.INDEX_UNSET) {
+                if (endPicks(currentPlayer)) return true
                 currentPlayer.pause()
                 return false
             }
@@ -2483,6 +2540,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
         if (action == AutoCustomActions.ACTION_SKIP_DISCOVERY) {
             skip()
+            decisionLock.close()
             return SessionResult(SessionResult.RESULT_SUCCESS)
         }
         val core = resolveCore()
@@ -2523,12 +2581,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             },
             onSkipToNext = ::skip,
             onRemoveTrackFromQueue = { trackId ->
-                val copies = QueueCutter.indicesOf(currentPlayer, QueuePick.Copies(trackId))
-                changeQueue(currentPlayer) { QueueCutter.cut(currentPlayer, copies) }
+                // There is no Undo here, and the queue behind New picks can come back in this call.
+                repository.songIsGone(trackId)
+                cutQueue(currentPlayer, key = null, QueuePick.Copies(trackId))
                 currentPlayer.mediaItemCount > 0
             },
             onStartTrackRadio = { seedTrackId ->
-                startArtistRadioForTrack(core, seedTrackId, radioRequest)
+                repository.whileQueueComes { startArtistRadioForTrack(core, seedTrackId, radioRequest) }
             },
             onMutationEnqueued = {
                 runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(applicationContext) }
@@ -2536,14 +2595,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         )
 
         val result = handler.handle(action)
-        if (result.resultCode == SessionResult.RESULT_SUCCESS &&
-            (action == AutoCustomActions.ACTION_DROP_DISCOVERY || action == AutoCustomActions.ACTION_DISLIKE_SKIP)
-        ) {
+        // Another button or another song stands under the finger now.
+        if (result.resultCode == SessionResult.RESULT_SUCCESS && action in AutoCustomActions.MOVES_THE_BUTTONS) {
             decisionLock.close()
         }
         if (result.resultCode != SessionResult.RESULT_SUCCESS && isCurrent()) {
             val message = result.extras.getString(AutoCustomActions.EXTRA_ERROR_MESSAGE)
-                ?: "I couldn’t save that change. Try again in a moment."
+                ?: localizedContext().getString(R.string.player_change_not_saved)
             session.sendError(controller, SessionError(result.resultCode, message))
         }
         return result
@@ -2556,6 +2614,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             repository.sourceLost = currentPlayer.lostSource
             if (currentPlayer.playerError != null || repository.playbackState.value.notice != null) {
                 sessionPlayer.publishNotice()
+            }
+            if (behindPicks.isWaiting && events.contains(Player.EVENT_AVAILABLE_COMMANDS_CHANGED)) {
+                sessionPlayer.publishCommands()
             }
             if (events.containsAny(
                     Player.EVENT_TIMELINE_CHANGED,
@@ -2664,7 +2725,6 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     }
                 }
                 hadLiveQueue = currentPlayer.mediaItemCount > 0
-                behindPicks.queueChanged(currentPlayer, cut = isCuttingQueue)
                 applyRestoredShuffle(currentPlayer)
             }
             val pendingPin = pendingPinnedShuffleStart
@@ -2684,7 +2744,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     if (pendingPin != null && currentPlayer.shuffleModeEnabled && !isApplyingCustomShuffleOrder) {
                         val pinnedIdx = pendingPin.startIndex.coerceIn(0, currentPlayer.mediaItemCount - 1)
                         val endlessIndices = collectEndlessRawIndices(currentPlayer)
-                        shuffleDeal++
+                        queueCuts.onShuffled()
                         val order = ShuffleOrderHelper.buildFreshShuffleOrder(
                             count = currentPlayer.mediaItemCount,
                             currentIndex = pinnedIdx,
@@ -2699,6 +2759,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             }
             syncRepositoryQueueFromPlayer(currentPlayer)
             if (currentPlayer.mediaItemCount == 0) {
+                if (!isCuttingQueue) behindPicks.forget()
                 supersedePlayback(queueReplaced = true)
                 queueGeneration.incrementAndGet()
                 cancelEndlessJob()
@@ -2726,7 +2787,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             ) {
                 val curIdx = currentPlayer.currentMediaItemIndex.coerceIn(0, currentPlayer.mediaItemCount - 1)
                 val endlessIndices = collectEndlessRawIndices(currentPlayer)
-                shuffleDeal++
+                queueCuts.onShuffled()
                 val order = ShuffleOrderHelper.buildFreshShuffleOrder(
                     count = currentPlayer.mediaItemCount,
                     currentIndex = curIdx,
@@ -2779,6 +2840,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             repository.updatePlay(scrobbleTracker.snapshot())
 
             if (isPlaying) {
+                behindPicks.isOver = false
                 if (untouchedPhoneQueue != null) maybeTriggerEndlessRefill(currentPlayer, autoResumeIfEnded = false)
                 pendingAutoResumeOnEndlessAppend = false
                 repository.setNotice(null)
@@ -2866,10 +2928,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             if (endedDueToSleepTimer) {
                 sleepTimerController?.onPlaybackEnded()
             }
-            if (playbackState == Player.STATE_ENDED && currentPlayer.playWhenReady && behindPicks.hasEnded(currentPlayer)) {
-                bringBackQueueBehindPicks(currentPlayer)
-                return
-            }
+            // Also when the sleep timer paused it at this end. A cut brings the queue back itself.
+            if (playbackState == Player.STATE_ENDED && !isCuttingQueue && endPicks(currentPlayer)) return
             if (playbackState == Player.STATE_ENDED &&
                 currentPlayer.playWhenReady &&
                 !endedDueToSleepTimer &&
@@ -3085,7 +3145,11 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     if (trackContextGeneration == expectedGeneration && coreOrNull() === core &&
                         currentTrackContext?.trackId == refreshedContext.trackId
                     ) {
-                        currentTrackContext = refreshedContext
+                        // A decision made while the song was read is newer than the answer.
+                        val decided = currentTrackContext?.takeUnless { it.sameControls(baseContext) }
+                        val shownContext = decided?.copy(discoveryTrackId = refreshedContext.discoveryTrackId)
+                            ?: refreshedContext
+                        currentTrackContext = shownContext
                         if (freshRg != null) {
                             currentTrackReplayGain = freshRg
                             updateReplayGainTarget(player)
@@ -3098,10 +3162,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                         }
                         scrobbleTracker.onTick()?.let(::dispatchScrobbleEvent)
                         repository.updatePlay(scrobbleTracker.snapshot())
-                        repository.updateTrackContext(refreshedContext)
-                        refreshActiveMetadata(refreshedContext)
+                        repository.updateTrackContext(shownContext)
+                        refreshActiveMetadata(shownContext)
                         publishControllerCustomLayouts(
-                            trackContext = refreshedContext,
+                            trackContext = shownContext,
                             secondaryAction = repository.playbackState.value.librarySecondaryAction,
                         )
                     }
@@ -3519,6 +3583,21 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val item = active.currentMediaItem ?: return
         val updated = AutoCustomActions.withTrackContext(item, context)
         if (updated !== item) active.replaceMediaItem(active.currentMediaItemIndex, updated)
+    }
+
+    /** The repository holds the state of the song for every surface, whoever changed it. */
+    private fun followShownSong(shown: TrackActionContext?) {
+        val known = currentTrackContext ?: return
+        if (shown == null || shown.trackId != known.trackId || shown.sameControls(known)) return
+        if (known.isPendingDiscovery) {
+            // It began as a preview and stays one.
+            confirmPreview(known.trackId, known.discoveryTrackId)
+            repository.updatePlay(scrobbleTracker.snapshot())
+        }
+        val updated = shown.copy(discoveryTrackId = known.discoveryTrackId)
+        currentTrackContext = updated
+        refreshActiveMetadata(updated)
+        publishControllerCustomLayouts(updated, repository.playbackState.value.librarySecondaryAction)
     }
 
     private fun refreshControllerCommands(session: MediaSession, controller: MediaSession.ControllerInfo) {
@@ -3970,6 +4049,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 isMutatingEndlessTail = true
                 try {
                     replaceUpcomingItemsOnPlayer(currentPlayer, items)
+                    behindPicks.forget()
                     syncRepositoryQueueFromPlayer(currentPlayer)
                 } finally {
                     isMutatingEndlessTail = false
@@ -3981,103 +4061,103 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
     }
 
-    private class KeptCut(val cut: QueueCut, val shuffleDeal: Long?, val endlessEdition: Long)
-
-    /** Keeps Endless from filling a cleared queue while it can still be brought back. */
-    private class EndlessHold(val key: String, val untilMs: Long)
-
     private fun isQueueCutAction(action: String): Boolean =
         action == AutoCustomActions.ACTION_CUT_QUEUE ||
             action == AutoCustomActions.ACTION_RESTORE_QUEUE_CUT ||
             action == AutoCustomActions.ACTION_FORGET_QUEUE_CUT
 
-    private fun isEndlessHeld(): Boolean = endlessHold.let { it != null && SystemClock.elapsedRealtime() < it.untilMs }
-
-    private fun currentShuffleDeal(currentPlayer: Player): Long? =
-        shuffleDeal.takeIf { currentPlayer.shuffleModeEnabled }
-
     private fun dropQueueCuts() {
         queueCuts.clear()
-        endlessHold = null
         repository.updateQueueCuts(emptySet())
     }
 
     private fun handleQueueCutCommand(action: String, args: Bundle): SessionResult {
         val currentPlayer = player ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
+        // Songs that are taken out without a key do not come back.
         val key = args.getString(AutoCustomActions.EXTRA_CUT_KEY)
-            ?: return SessionResult(SessionError.ERROR_BAD_VALUE)
-        val trackId = args.getString(AutoBrowseTree.EXTRA_TRACK_ID).orEmpty()
-        if (endlessHold?.key == key) endlessHold = null
-        when (action) {
-            AutoCustomActions.ACTION_CUT_QUEUE -> cutQueue(
-                currentPlayer,
-                key,
-                when {
-                    args.getBoolean(AutoCustomActions.EXTRA_CUT_UP_NEXT) -> QueuePick.UpNext
-                    args.containsKey(AutoCustomActions.EXTRA_INDEX) ->
-                        QueuePick.Entry(args.getInt(AutoCustomActions.EXTRA_INDEX), trackId)
-                    else -> QueuePick.Copies(trackId)
-                },
-            )
-            AutoCustomActions.ACTION_RESTORE_QUEUE_CUT -> {
-                val kept = queueCuts.remove(key)
-                    ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
-                changeQueue(currentPlayer) {
-                    QueueCutter.restore(
-                        player = currentPlayer,
-                        cut = kept.cut,
-                        keepEndless = endlessEnabled && kept.endlessEdition == endlessEdition,
-                        sameShuffle = kept.shuffleDeal != null &&
-                            kept.shuffleDeal == currentShuffleDeal(currentPlayer),
-                    ) { order -> applyCustomShuffleOrder(currentPlayer, order) }
-                }
+        val done = when (action) {
+            AutoCustomActions.ACTION_CUT_QUEUE -> cutQueue(currentPlayer, key, QueuePick.from(args))
+            AutoCustomActions.ACTION_RESTORE_QUEUE_CUT -> key != null && restoreQueueCut(currentPlayer, key)
+            else -> {
+                key?.let(queueCuts::forget)
+                true
             }
-            else -> queueCuts.remove(key)
         }
-        repository.updateQueueCuts(queueCuts.keys.toSet())
+        repository.updateQueueCuts(queueCuts.keys)
         maybeTriggerEndlessRefill(
             currentPlayer = currentPlayer,
             autoResumeIfEnded = currentPlayer.playbackState == Player.STATE_ENDED && currentPlayer.playWhenReady,
         )
-        return SessionResult(SessionResult.RESULT_SUCCESS)
+        return SessionResult(if (done) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE)
     }
 
-    private fun cutQueue(currentPlayer: ExoPlayer, key: String, pick: QueuePick) {
-        val indices = QueueCutter.indicesOf(currentPlayer, pick)
-        if (indices.isEmpty()) return
+    private fun restoreQueueCut(currentPlayer: ExoPlayer, key: String): Boolean {
+        val behind = queueCuts.behind(key)
+        val restored = changeQueue(currentPlayer) {
+            queueCuts.restore(currentPlayer, key, endlessEnabled) { order ->
+                applyCustomShuffleOrder(currentPlayer, order)
+            }
+        }
+        if (!restored) return false
+        behind?.let(behindPicks::putBack)
+        behindPicks.isOver = false
+        return true
+    }
+
+    private fun cutQueue(currentPlayer: ExoPlayer, key: String?, pick: QueuePick): Boolean {
+        val leaving = QueueCutter.indicesOf(currentPlayer, pick)
+        val isLastOne = currentPlayer.currentMediaItemIndex in leaving &&
+            QueueBehindPicks.isLast(currentPlayer, leaving)
+        val behind = behindPicks.kept.takeIf { pick == QueuePick.UpNext }
+        if (!changeQueue(currentPlayer) { queueCuts.cut(currentPlayer, key, pick, behind) }) return false
         if (pick == QueuePick.UpNext) {
             cancelEndlessJob()
-            endlessHold = EndlessHold(key, SystemClock.elapsedRealtime() + ENDLESS_HOLD_MS)
+            behindPicks.forget()
         }
-        val deal = currentShuffleDeal(currentPlayer)
-        val cut = changeQueue(currentPlayer) { QueueCutter.cut(currentPlayer, indices) } ?: return
         if (currentPlayer.mediaItemCount == 0) repository.clearActiveTrack()
-        queueCuts[key] = KeptCut(cut, deal, endlessEdition)
-        if (pick is QueuePick.Copies) behindPicks.forget(pick.trackId)
-        if (behindPicks.hasEnded(currentPlayer)) bringBackQueueBehindPicks(currentPlayer)
+        if (isLastOne) endPicks(currentPlayer)
+        return true
     }
 
-    /** New picks start, or the one that plays was tapped again. */
-    internal fun handlePicks(leave: Boolean): SessionResult {
-        val currentPlayer = player ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
-        when {
-            !leave -> behindPicks.hold(currentPlayer, effectivePositionMs(currentPlayer))
-            behindPicks.isWaiting(currentPlayer) && behindPicks.playsOnlyPicks(currentPlayer) ->
-                bringBackQueueBehindPicks(currentPlayer)
-            else -> currentPlayer.pause()
+    /** [next] takes over. The queue from before waits behind New picks, anything else is newer than it. */
+    private fun putQueueBehind(next: List<MediaItem>) {
+        val currentPlayer = player ?: return
+        if (next.isEmpty() || !next.all(AutoBrowseTree::isNewPick)) {
+            behindPicks.forget()
+        } else if (behindPicks.hold(currentPlayer, effectivePositionMs(currentPlayer))) {
+            repository.forgetGoneSongs()
         }
+    }
+
+    /** The pick that plays was pressed again. */
+    internal fun leavePicks(): SessionResult {
+        val currentPlayer = player ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
+        if (!QueueBehindPicks.playsOnlyPicks(currentPlayer) || !endPicks(currentPlayer)) currentPlayer.pause()
         return SessionResult(SessionResult.RESULT_SUCCESS)
     }
 
-    private fun bringBackQueueBehindPicks(currentPlayer: ExoPlayer) {
-        val kept = behindPicks.take() ?: return
+    /** No pick is left to play. True when the queue from before came back. */
+    private fun endPicks(currentPlayer: ExoPlayer): Boolean {
+        behindPicks.isOver = behindPicks.isWaiting
+        return showQueueBehindPicks(currentPlayer)
+    }
+
+    private fun showQueueBehindPicks(currentPlayer: ExoPlayer): Boolean {
+        if (!behindPicks.isOver || behindPicksHasToWait) return false
+        val kept = behindPicks.take(repository.goneSongIds.value) ?: return false
         currentPlayer.pause()
         supersedePlayback(queueReplaced = true)
-        queueGeneration.incrementAndGet()
+        val generation = queueGeneration.incrementAndGet()
         cancelEndlessJob()
-        prepareRestoredShuffle(kept.items, if (currentPlayer.shuffleModeEnabled) kept.order else emptyList())
+        pendingPinnedShuffleStart = null
+        if (kept.order.isNotEmpty()) {
+            prepareRestoredShuffle(kept.items, if (currentPlayer.shuffleModeEnabled) kept.order else emptyList())
+        } else if (currentPlayer.shuffleModeEnabled) {
+            pendingPinnedShuffleStart = PendingPinnedShuffle(generation, kept.index, kept.items.size)
+        }
         currentPlayer.setMediaItems(kept.items, kept.index, kept.positionMs)
         currentPlayer.prepare()
+        return true
     }
 
     private fun <T> changeQueue(currentPlayer: ExoPlayer, change: () -> T): T {
@@ -4126,8 +4206,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     }
 
     private fun stripUnplayedEndlessItems(currentPlayer: ExoPlayer) {
-        endlessEdition++
-        endlessHold = null
+        queueCuts.onEndlessStripped()
         val indicesToRemove = EndlessQueueHelper.collectUnplayedEndlessIndicesDescending(currentPlayer)
         if (indicesToRemove.isEmpty()) return
         isMutatingEndlessTail = true
@@ -4290,7 +4369,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     ) {
         if (!endlessEnabled) return
         // Endless would go on after the last pick, and the queue would never come back.
-        if (isEndlessHeld() || behindPicks.isWaiting(currentPlayer)) return
+        if (queueCuts.holdsEndless || behindPicks.isWaiting) return
         if (installingPhoneQueue) return
         if (untouchedPhoneQueue != null && !currentPlayer.isPlaying && !forceBypassCooldown) return
         if (currentPlayer.repeatMode != Player.REPEAT_MODE_OFF) return
@@ -4448,6 +4527,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         queueGeneration.incrementAndGet()
         cancelEndlessJob()
         dropQueueCuts()
+        behindPicks.forget()
         pendingAutoResumeOnEndlessAppend = false
         consecutiveEndlessFailures = 0
         lastEndlessFailureMs = 0L
@@ -4605,6 +4685,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 emptyList()
             },
             endlessIndices = collectEndlessRawIndices(currentPlayer).toList(),
+            pickIndices = queueIds.indices.filter { AutoBrowseTree.isNewPick(currentPlayer.getMediaItemAt(it)) },
             activePlay = scrobbleTracker.snapshot(),
         )
         // Viewing a downloads-only subset must not replace the full saved queue.
@@ -4657,15 +4738,16 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         } else {
             emptyList()
         }
-        repository.updateQueue(queueIds, currentIdx, queueMetas, shuffleOrder)
+        repository.updateQueue(
+            queueIds, currentIdx, queueMetas, shuffleOrder,
+            hasOnlyPicks = QueueBehindPicks.playsOnlyPicks(currentPlayer),
+        )
     }
 
     companion object {
         const val ACTION_RESTORE_PHONE_QUEUE: String = "org.soulbeet.media.RESTORE_PHONE_QUEUE"
         const val ACTION_SEEK_NON_SEEKABLE_STREAM: String = "org.soulbeet.media.SEEK_NON_SEEKABLE_STREAM"
         const val EXTRA_SEEK_TARGET_MS: String = "target_ms"
-        /** Longer than Undo lasts, in case the app never says that it is over. */
-        private const val ENDLESS_HOLD_MS: Long = 10_000L
         private const val BACK_BUFFER_DURATION_MS: Int = 30_000
         private const val UNIFIED_RADIO_LIMIT: UInt = 20u
         private const val PROGRESS_POLL_INTERVAL_MS: Long = 1_000L

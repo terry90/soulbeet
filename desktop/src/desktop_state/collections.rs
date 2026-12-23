@@ -218,6 +218,7 @@ impl DesktopStudio {
             let err = match done {
                 Ok(done) => {
                     for id in &done.protected_song_ids {
+                        player.song_is_gone(id);
                         player
                             .state_signal()
                             .write()
@@ -289,6 +290,7 @@ impl DesktopStudio {
         song_ids: &[String],
     ) -> bool {
         for id in song_ids {
+            player.song_is_gone(id);
             player.remove_track_from_queue(id);
         }
         self.push_mini_snapshot(player);

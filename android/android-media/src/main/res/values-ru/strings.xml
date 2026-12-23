@@ -14,6 +14,7 @@
     <string name="auto_continue_listening">Продолжить</string>
     <string name="auto_radio_no_similar">Похожие треки не найдены. Попробуйте другой трек.</string>
     <string name="errors_retry">Повторить</string>
+    <string name="player_change_not_saved">Изменение не сохранено. Попробуй ещё раз чуть позже.</string>
     <string name="player_failed_load">Не удалось загрузить</string>
     <string name="player_failed_load_detail">Не удалось загрузить этот трек.</string>
     <string name="player_failed_missing">Трек удалён</string>

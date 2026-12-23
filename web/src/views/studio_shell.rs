@@ -27,9 +27,8 @@ use crate::source_picks::request_refusal;
 use crate::views::settings::{focus_settings_group, SettingsFocus};
 use crate::views::{SearchRouteQuery, SettingsTab, SsoLinkNotice};
 use crate::web_player::{
-    clear_persisted_web_session, play_inspected, use_shared_songs_requests, use_studio,
-    AcquireTrackState, ManualChoiceModalState, PlaylistModalState, WebStudioContext,
-    WebStudioProvider,
+    play_inspected, use_shared_songs_requests, use_studio, AcquireTrackState, ManualChoiceModalState,
+    PlaylistModalState, WebStudioContext, WebStudioProvider,
 };
 use crate::Route;
 
@@ -67,6 +66,7 @@ fn SheetLyrics() -> Element {
             fetched: (studio.lyrics_fetched)(),
             error: (studio.lyrics_error)(),
             has_track: player.current_track().is_some(),
+            in_player: true,
             on_fetch: move |()| {
                 if let Some(track) = player.current_track() {
                     studio.fetch_lyrics_for(auth, track);
@@ -234,7 +234,7 @@ pub fn StudioShell() -> Element {
 #[component]
 fn StudioShellContent() -> Element {
     let t = use_i18n();
-    let mut auth = use_auth();
+    let auth = use_auth();
     let settings = ui::use_settings();
     let player = use_player();
     let mut studio = use_studio();
@@ -365,19 +365,11 @@ fn StudioShellContent() -> Element {
         _ => Vec::new(),
     };
 
+    let crate::AfterSignOut(after_sign_out) = use_context();
     let mut logout_error = use_signal(|| None::<String>);
     let do_logout = move || {
         spawn(async move {
-            // Send what Undo still holds back and unregister Web Push on the server
-            // (short timeout so offline sign-out never blocks) before ending the session.
-            // Only remove the local browser subscription once `auth.logout()` succeeds.
-            studio.undo.flush().await;
-            crate::push_bridge::best_effort_unregister_push_on_server(1500).await;
-            let failed = auth.logout().await.err();
-            if failed.is_none() {
-                crate::push_bridge::unsubscribe_local_best_effort();
-                clear_persisted_web_session();
-            }
+            let failed = studio.sign_out(auth, after_sign_out).await.err();
             logout_error.set(failed.map(|e| t.library_sign_out_failed(friendly_error(&e))));
         });
     };
@@ -780,6 +772,7 @@ fn StudioShellContent() -> Element {
             }
 
             ui::FloatingNotice { notices: studio.notices }
+            crate::playlist_imports::ImportNotice {}
 
             // Opens at once and keeps its buttons in place when the check answers
             if let Some(modal_state) = current_guard_modal {
@@ -1815,7 +1808,7 @@ fn SaveQueue(song_ids: Vec<String>) -> Element {
                             studio.refresh_playlists();
                             studio.notices.confirm(t.library_created_playlist_toast(&saved.name));
                         }
-                        Err(err) => error.set(Some(ui::friendly_error(&err))),
+                        Err(err) => error.set(Some(ui::failure_reason(&err, t))),
                     }
                 });
             },

@@ -52,10 +52,11 @@ internal fun LivingMixFilterTab.localizedLabel(): String = when (this) {
 internal fun LibraryCategory.localizedLabel(): String = when (this) {
     LibraryCategory.PLAYLISTS -> stringResource(R.string.android_library_cat_playlists)
     LibraryCategory.TRACKS -> stringResource(R.string.android_library_cat_tracks)
-    LibraryCategory.ARTISTS -> stringResource(R.string.android_library_cat_artists)
     LibraryCategory.ALBUMS -> stringResource(R.string.android_library_cat_albums)
+    LibraryCategory.ARTISTS -> stringResource(R.string.android_library_cat_artists)
     LibraryCategory.STARRED -> stringResource(R.string.android_library_cat_starred)
-    LibraryCategory.DISCOVERY -> stringResource(R.string.android_library_cat_discovery)
+    LibraryCategory.DISCOVERY -> stringResource(R.string.library_tab_discovery)
+    LibraryCategory.STATS -> stringResource(R.string.library_tab_stats)
     LibraryCategory.OFFLINE -> stringResource(R.string.android_library_cat_cached)
 }
 

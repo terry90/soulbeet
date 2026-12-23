@@ -45,13 +45,13 @@ import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiMoveReceipt
 import org.soulbeet.core.FfiOutboxMutation
-import org.soulbeet.core.FfiOutboxRow
+import org.soulbeet.core.FfiRefusedDecision
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.ElsewhereAct
 import org.soulbeet.media.MediaPlaybackUiState
-import org.soulbeet.media.SongDecisionLock.Companion.NEXT_SONG_LOCK_MS
 import org.soulbeet.media.SoulbeetMediaRepository
+import org.soulbeet.media.SongDecisionLock.Companion.NEXT_SONG_LOCK_MS
 
 /** Drop, Keep, the favorite, the stars and Undo while this phone controls a TV. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -79,6 +79,8 @@ class RemoteDecisionTest {
     @After
     fun tearDown() {
         ControlledPlayer.show(null)
+        SoulbeetApplication.setForegroundForTesting(false)
+        SoulbeetMediaRepository.shared.reset()
     }
 
     private fun snapshot(queue: List<String>, at: Int = 0, pending: Boolean = true, playing: Boolean = true) =
@@ -211,15 +213,15 @@ class RemoteDecisionTest {
         controlTv(snapshot(listOf("a")))
         press(SongDecision.KEEP)
         runCurrent()
-        core.refusedMutations = listOf(FfiOutboxRow(1L, "key", "keep", "a", "{}", 0L, 1L, "gone", 0L, true))
-        vm.giveBackRefusedKeeps()
+        assertFalse(vm.uiState.value.effectivePlayback.isPendingDiscovery)
+        core.refused = listOf(FfiRefusedDecision("a", null, "a", "Artist", waitsAgain = true))
+        SoulbeetApplication.setForegroundForTesting(true)
+        vm.showRefusedChanges(core)
         assertTrue(vm.uiState.value.effectivePlayback.isPendingDiscovery)
     }
 
     @Test
     fun theHeartChangesWhatTheListenerSeesAndNotTheSongThatIsPausedHere() = controlling {
-        val here = mutableListOf<String>()
-        vm.toggleStarHere = { here.add(it) }
         controlTv(snapshot(listOf("a"), pending = false))
         for (shown in listOf(true, false)) {
             vm.updateUiStateForTest {
@@ -230,8 +232,8 @@ class RemoteDecisionTest {
             }
             press(SongDecision.FAVORITE)
             runCurrent()
+            assertEquals(!shown, vm.uiState.value.playback.isStarred)
         }
-        assertEquals(emptyList<String>(), here)
         assertEquals(
             listOf(FfiOutboxMutation.Unstar("a", null), FfiOutboxMutation.Star("a", null)),
             core.enqueuedMutations,
@@ -239,10 +241,17 @@ class RemoteDecisionTest {
 
         vm.switchToLocalControl()
         passes(NEXT_SONG_LOCK_MS)
-        vm.updateUiStateForTest { it.copy(playback = MediaPlaybackUiState(currentTrackId = "a")) }
+        SoulbeetMediaRepository.shared.updateActiveTrack(
+            trackId = "a", title = "a", artist = "Artist", album = "Album", coverArtId = null,
+            durationMs = 180_000L, queueTrackIds = listOf("a"), currentIndex = 0,
+            isPendingDiscovery = false, isStarred = false, userRating = 0, isOfflineCached = false, sourceLabel = null,
+        )
+        vm.updateUiStateForTest { it.copy(playback = SoulbeetMediaRepository.shared.playbackState.value) }
         press(SongDecision.FAVORITE)
         runCurrent()
-        assertEquals("the player here answers for its own song", listOf("a"), here)
+        assertTrue("the song that plays here again", vm.uiState.value.playback.isStarred)
+        assertEquals(FfiOutboxMutation.Star("a", null), core.enqueuedMutations.last())
+        assertEquals(3, core.enqueuedMutations.size)
     }
 
     @Test
@@ -391,8 +400,6 @@ class RemoteDecisionTest {
 
     @Test
     fun theTvStaysControlledThroughABreakAndNothingIsDecidedMeanwhile() = controlling {
-        val here = mutableListOf<String>()
-        vm.toggleStarHere = { here.add(it) }
         vm.updateUiStateForTest {
             it.copy(playback = MediaPlaybackUiState(currentTrackId = "mine", isPendingDiscovery = true))
         }
@@ -430,7 +437,6 @@ class RemoteDecisionTest {
         }
         assertEquals(emptyList<Any>(), sent)
         assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
-        assertEquals("the paused song of the phone is left alone", emptyList<String>(), here)
 
         tvShows(snapshot(listOf("a", "b")))
         assertEquals(null, vm.uiState.value.awayDevice)

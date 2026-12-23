@@ -18,10 +18,10 @@ use ui::i18n::{
 };
 use ui::soulbeet_i18n::use_locale_signal;
 use ui::{
-    normalize_mix_slug, song_ids, use_i18n, use_mood_mixer, use_player, CoverArtMode,
+    normalize_mix_slug, use_i18n, use_mood_mixer, use_player, CoverArtMode,
     DiscoverSubPanel, IconListMusic, IconLoader, IconRefreshCw, IconSettings, LivingMixesStudio,
     Locale, MixSleeveCard, MixSleeveLayout, MoodSource, MoodStart, MoodStartEnd, NewPick, NewPicks,
-    NoAnswer, NoNewPicks, PendingDropItem, PlayAMoodPanel, PlayerTrack, SeasonalHeroCard,
+    NoAnswer, NoNewPicks, PlayAMoodPanel, PlayerTrack, SeasonalHeroCard,
     StudioNavSection, TasteDnaBar, Translator, YourSoundPortraitPanel,
 };
 
@@ -133,14 +133,7 @@ pub fn DiscoverView() -> Element {
 
     let (raw_tracks, local_genres) = pending_res.read().clone().unwrap_or_default();
 
-    let picks: Vec<_> = raw_tracks
-        .into_iter()
-        .filter(|(track, _)| {
-            let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
-            !studio.pending_drops.read().waits(&PendingDropItem::from(track))
-                && !studio.decisions.leaves_picks(&ids)
-        })
-        .collect();
+    let picks = studio.undecided(raw_tracks);
     let visible_tracks: Vec<PlayerTrack> =
         picks.iter().map(|(track, _)| track.clone()).collect();
 

@@ -69,7 +69,15 @@ fn use_silent_studio(player: Signal<PlayerState>) -> DesktopStudio {
     let offline = offline_mode::use_offline_mode();
     let core = use_signal(|| None);
     let inbox = share_inbox::use_desktop_share_inbox(core);
+    let kept_imports = ui::use_kept_imports();
     use_hook(|| DesktopStudio {
+        removal_file: Signal::new(RemovalFile::beside(Path::new("/dev/null/config.json"))),
+        taken_out: Signal::default(),
+        telling: Signal::default(),
+        kept_imports,
+        heart_bumps: Signal::default(),
+        pressed_hearts: Signal::default(),
+        refreshing_favorites: Signal::default(),
         config,
         server,
         bootstrap: Signal::new(None),

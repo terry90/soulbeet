@@ -58,6 +58,7 @@ import org.soulbeet.app.ui.components.DecisionIcons
 import org.soulbeet.app.ui.components.DecisionSize
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
 import org.soulbeet.app.ui.components.TrackArtwork
+import org.soulbeet.app.ui.components.keptFree
 import org.soulbeet.app.ui.localizedDiscoveryProfileLabel
 import org.soulbeet.app.ui.localizedMixTitle
 
@@ -113,7 +114,7 @@ internal fun NewPicks(
     var savedId by rememberSaveable {
         mutableStateOf(picks.firstOrNull { it.discovery.songId == playing && playing != null }?.discovery?.id)
     }
-    var left by remember { mutableStateOf<String?>(null) }
+    var left by rememberSaveable { mutableStateOf<String?>(null) }
     val shown = ShownPick(savedAt, savedId, left).follow(ids)
     fun show(pick: ShownPick) {
         savedAt = pick.at
@@ -122,6 +123,9 @@ internal fun NewPicks(
     }
     SideEffect { show(shown) }
     val card = picks.getOrNull(shown.at)
+    // Room for a reason stands in every card or in none, so that the buttons stay where they are.
+    var reasons by rememberSaveable { mutableStateOf(false) }
+    if (!reasons && remember(picks) { picks.any { it.reason() != null } }) reasons = true
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -159,7 +163,7 @@ internal fun NewPicks(
                 ) {
                     Icon(DecisionIcons.Skip, null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
                     Text(
-                        text = stringResource(R.string.android_common_skip),
+                        text = stringResource(R.string.discover_triage_skip),
                         style = small.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.textSecondary,
                     )
@@ -172,6 +176,8 @@ internal fun NewPicks(
                 mix = mixes.rollingMixFor(card.discovery.profileSlug, card.discovery.mixSlug),
                 artAuthority = artAuthority,
                 isPlaying = playing != null && playing == card.discovery.songId,
+                pressEndsPreview = state.effectivePlayback.pressEndsPreview,
+                keepsReason = reasons,
                 onPreview = { onPreview(card) },
             )
             !state.hasLoadedLibrarySnapshot || state.isCompletingInitialSync -> NoPick(
@@ -200,12 +206,16 @@ internal fun NewPicks(
     }
 }
 
+private fun TriageCardItem.reason(): String? = FormattingUtils.parseDiscoveryReason(discovery.reasonJson)
+
 @Composable
 private fun PickCard(
     pick: TriageCardItem,
     mix: ContextualMixUi?,
     artAuthority: String,
     isPlaying: Boolean,
+    pressEndsPreview: Boolean,
+    keepsReason: Boolean,
     onPreview: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -215,7 +225,7 @@ private fun PickCard(
         runCatching { Instant.parse(discovery.expiresAt.orEmpty().trim()) }.getOrNull()
             ?.let { it.toEpochMilli() - System.currentTimeMillis() <= 24L * 60L * 60L * 1_000L } ?: false
     }
-    val reason = remember(discovery.reasonJson) { FormattingUtils.parseDiscoveryReason(discovery.reasonJson) }
+    val reason = remember(discovery.reasonJson) { pick.reason() }
     val album = discovery.album?.trim()
         ?.takeIf { it.isNotEmpty() && !it.equals(discovery.title.trim(), ignoreCase = true) }
 
@@ -227,10 +237,8 @@ private fun PickCard(
     ) {
         Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                PickCover(pick, artAuthority, isPlaying, onPreview)
+                PickCover(pick, artAuthority, isPlaying, pressEndsPreview, onPreview)
                 Column(modifier = Modifier.weight(1f)) {
-                    // One line of tags and two of the reason, always, so that the buttons stay where
-                    // they are when the next song comes.
                     Row(
                         modifier = Modifier.heightIn(min = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -274,7 +282,7 @@ private fun PickCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Row(
+                    if (keepsReason) Row(
                         modifier = Modifier.padding(top = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -300,18 +308,28 @@ private fun PickCard(
             DiscoveryCurationRow(
                 song = DecisionSong.of(discovery),
                 size = DecisionSize.WORDS,
-                modifier = Modifier.widthIn(max = 420.dp),
+                modifier = Modifier.keptFree().widthIn(max = 420.dp),
             )
         }
     }
 }
 
 @Composable
-private fun PickCover(pick: TriageCardItem, artAuthority: String, isPlaying: Boolean, onPreview: () -> Unit) {
+private fun PickCover(
+    pick: TriageCardItem,
+    artAuthority: String,
+    isPlaying: Boolean,
+    pressEndsPreview: Boolean,
+    onPreview: () -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     val haptics = LocalHapticFeedback.current
     val name = stringResource(
-        if (isPlaying) R.string.android_discover_pause_preview_cd else R.string.android_discover_play_preview_cd,
+        when {
+            isPlaying && pressEndsPreview -> R.string.discover_preview_stop
+            isPlaying -> R.string.android_discover_pause_preview_cd
+            else -> R.string.android_discover_play_preview_cd
+        },
     )
     Box(
         contentAlignment = Alignment.Center,

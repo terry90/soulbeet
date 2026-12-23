@@ -122,7 +122,7 @@
   "errors.code.delete_path_unresolved": "Impossible de résoudre le chemin du fichier sur le disque.",
   "errors.code.delete_outside_library": "Suppression refusée pour un fichier situé hors de votre bibliothèque.",
   "errors.code.delete_not_a_track": "Suppression refusée car ce chemin n'est pas un titre audio.",
-  "errors.code.delete_blocked_by_other_user": "Conservé car un autre membre du foyer a noté, aimé ou gardé ce titre.",
+  "errors.code.delete_blocked_by_other_user": "Conservé car un autre membre du foyer a noté ce titre, l'a ajouté aux favoris ou l'a gardé.",
   "errors.code.delete_veto_unknown": "Conservé car un autre compte du foyer n'a pas pu être vérifié en sécurité.",
   "errors.code.delete_in_use": "Ce titre est en cours d'utilisation et ne peut pas encore être supprimé.",
   "errors.code.delete_changed_since_preview": "Les fichiers ont changé depuis l'aperçu de suppression. Relancez l'aperçu.",

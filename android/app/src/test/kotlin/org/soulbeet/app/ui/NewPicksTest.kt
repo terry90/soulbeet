@@ -39,6 +39,7 @@ import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.NewPicks
 import org.soulbeet.app.ui.screens.ShownPick
 import org.soulbeet.core.FfiDiscoveryTrack
+import org.soulbeet.media.MediaPlaybackUiState
 
 /** The one card for new songs on Discover. SOULBEET_SCREENSHOT_DIR saves it. */
 @RunWith(RobolectricTestRunner::class)
@@ -126,6 +127,48 @@ class NewPicksTest {
         compose.onNodeWithText("Skip").assertDoesNotExist()
         compose.runOnIdle { assertEquals("nothing else was asked for", 1, asked.size) }
         assertEquals(SongDecision.KEEP.name, asked.single().substringBefore(' '))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w390dp-h844dp-xhdpi")
+    fun aCardWithoutAReasonKeepsNoRoomForOneAndGoesOnInTheWordsOfTheWebsite() {
+        val state = mutableStateOf(AppUiState(isBooting = false, hasLoadedLibrarySnapshot = true, triageDeck = listOf(pick("a"), pick("b"))))
+        compose.setContent {
+            SoulbeetTheme {
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    NewPicks(state.value, mixes = emptyList(), artAuthority = "test.art", onPreview = {})
+                }
+            }
+        }
+        fun gap(): Float {
+            val cover = compose.onNodeWithText("Song a").getUnclippedBoundsInRoot().bottom
+            return (compose.onNodeWithTag("Decision0").getUnclippedBoundsInRoot().top - cover).value
+        }
+        compose.onNodeWithText("Weiter").assertIsDisplayed()
+        val without = gap()
+        assertTrue("artist, 16 and the edge of the target: $without", without <= 40f)
+        compose.runOnIdle {
+            val long = """{"summary":"Weil du oft Avery Lane hörst"}"""
+            state.value = state.value.copy(triageDeck = listOf(pick("a"), pick("b", long)))
+        }
+        compose.waitForIdle()
+        assertTrue("the same room for every song of a list with reasons", gap() > without + 30f)
+    }
+
+    @Test
+    fun theButtonOfThePickThatPlaysSaysWhatAPressDoes() {
+        val plays = MediaPlaybackUiState(currentTrackId = "song-a", isPlaying = true, queueWaits = true)
+        val state = mutableStateOf(
+            AppUiState(isBooting = false, hasLoadedLibrarySnapshot = true, triageDeck = listOf(pick("a"), pick("b")), playback = plays),
+        )
+        compose.setContent {
+            SoulbeetTheme { NewPicks(state.value, mixes = emptyList(), artAuthority = "test.art", onPreview = {}) }
+        }
+        compose.onNodeWithContentDescription("Pause preview").assertIsDisplayed()
+        compose.runOnIdle { state.value = state.value.copy(playback = plays.copy(hasOnlyPicks = true)) }
+        compose.onNodeWithContentDescription("Stop preview").assertIsDisplayed()
+        compose.onNodeWithText("Skip").performClick()
+        compose.onNodeWithContentDescription("Play preview").assertIsDisplayed()
     }
 
     private fun card(name: String, width: Int, below: Boolean) {

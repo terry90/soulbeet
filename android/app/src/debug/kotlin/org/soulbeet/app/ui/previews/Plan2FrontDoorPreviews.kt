@@ -73,7 +73,6 @@ fun ShareCapturePlaylistPreview() {
                 rawText = "https://music.youtube.com/playlist?list=PL123",
                 review = PlaylistReviewUi(
                     ResolvedShareUrlUi.Collection(
-                        collectionKind = "playlist",
                         platform = "you_tube_music",
                         sourceUrl = "https://music.youtube.com/playlist?list=PL123",
                         title = "Late Night Tokyo Jazz",

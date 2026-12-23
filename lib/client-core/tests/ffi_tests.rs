@@ -248,6 +248,7 @@ fn non_tokio_thread_sync_and_async_calls_never_panic() {
             queue_track_ids: vec!["trk-1".into(), "trk-2".into()],
             shuffle_order: vec![1, 0],
             endless_indices: vec![0],
+            pick_indices: vec![1],
             current_index: 1,
             position_ms: 42_500,
             is_playing: true,
@@ -383,7 +384,8 @@ async fn library_queries_auto_browse_voice_search_and_outbox_roundtrip() {
         .unwrap();
 
     let summary = handle.outbox_summary().await.unwrap();
-    assert_eq!(summary.pending_count, 4);
+    // The second press took the first one back before anything was sent.
+    assert_eq!(summary.pending_count, 2);
     assert_eq!(summary.dead_letter_count, 0);
     assert!(summary.oldest_pending_at.is_some());
 

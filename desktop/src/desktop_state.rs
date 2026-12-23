@@ -16,18 +16,19 @@ use client_core::models::{
     AudioQualityProfile, CachePolicy, CacheStats, ClientConfig, ConnectCommandDto,
     ConnectDeviceDto, ConnectQueueItemDto, ConnectRepeatMode as CoreConnectRepeatMode,
     ConnectServerEventDto, DevicePlatform as CoreDevicePlatform, LocalAlbum, LocalArtist,
-    LocalDiscoveryTrack, LocalPlaylist, LocalTrack, NavidromeCredentials, OutboxMutation,
+    LocalDiscoveryTrack, LocalPlaylist, LocalTrack, NavidromeCredentials, OutboxMutation, OutboxRow,
     PersistedPlaybackSession, PinTarget, PlaybackSnapshotDto, PlaybackSource, RemoteCatalogAlbum,
     RemoteCatalogTrack, SoulbeetAuth, SyncReport, TrackListQuery,
 };
 use client_core::{
-    EndlessSettings, EndlessSync, ShareDirection, ShareHistoryPage, ShareRecipient, ShareTracksRequest,
+    EndlessSettings, EndlessSync, OpenedLibrary, ShareDirection, ShareHistoryPage, ShareRecipient, ShareTracksRequest,
     ShareTracksResponse, SoulbeetCore, TransferEvent, TransferSnapshot,
 };
 use directories::ProjectDirs;
 use dioxus::prelude::*;
 use dioxus_desktop::wry::http::{header, Response as HttpResponse, StatusCode};
 use dioxus_desktop::{use_asset_handler, DesktopContext};
+use futures::future::{FutureExt, LocalBoxFuture, Shared};
 use serde::{Deserialize, Serialize};
 use shared::client::{
     ClientBootstrap, ConnectDevice, ConnectQueueItem as SharedConnectQueueItem,
@@ -49,10 +50,10 @@ use shared::transfers::misses_in_library;
 use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
-    percent_encode_param, withdraw_removals, AcquireStageBadge, Decisions, DrawerTab, GuardModalMode,
-    MoveMusic, PendingDropItem, PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand,
-    PlayerContext, PlayerState, PlayerTrack, Removal, RepeatMode, ShareModalTarget,
-    SidebarPlaylistItem, SignInFailure, SongDecision, SongRemovals, StudioNavSection, Untold,
+    percent_encode_param, song_ids, withdraw_removals, AcquireStageBadge, Decisions, DrawerTab, GuardModalMode,
+    LibrarySection, MoveMusic, PendingDropItem, PendingDropQueue, PlaybackFailure, PlaybackStatus,
+    PlayerCommand, PlayerContext, PlayerState, PlayerTrack, QueueCut, Removal, RepeatMode,
+    ShareModalTarget, SidebarPlaylistItem, SignInFailure, SongDecision, SongRemovals, StudioNavSection, Untold,
 };
 use uuid::Uuid;
 
@@ -69,10 +70,13 @@ use crate::media_controls::{
 };
 use crate::mini_player::open_mini_player_window;
 use crate::views::ActivityTab;
+use crate::waiting_removals::RemovalFile;
 
+mod account;
 mod collections;
 mod decisions;
 mod device_moves;
+mod hearts;
 mod history;
 pub(crate) mod lyrics;
 mod offline_mode;
@@ -87,7 +91,7 @@ use collections::OfflineWork;
 use history::ScrobbleTracker;
 pub use offline_mode::{OfflineMode, OfflineStep};
 use other_device::ToldCuration;
-pub use playlist_imports::use_import_service;
+pub use playlist_imports::{use_import_service, ImportNotice};
 pub use share_inbox::use_shared_songs_requests;
 
 /// Authentication scheme persisted for Soulbeet server calls.
@@ -326,6 +330,12 @@ pub struct DesktopConfig {
     pub endless_include_discovery: bool,
     #[serde(default)]
     pub locale: Option<String>,
+    /// What the session above opened, see [`client_core::OpenedLibrary`].
+    #[serde(default)]
+    library: Option<OpenedLibrary>,
+    /// What the server calls the account of the session above.
+    #[serde(default)]
+    account_key: Option<String>,
 }
 
 fn default_device_id() -> String {
@@ -386,6 +396,8 @@ impl Default for DesktopConfig {
             endless_trigger_remaining: default_endless_trigger_remaining(),
             endless_include_discovery: false,
             locale: None,
+            library: None,
+            account_key: None,
         }
     }
 }
@@ -551,6 +563,12 @@ impl DesktopConfig {
     /// Writes config atomically with strict owner-only permissions (`0o700` dir, `0o600` file)
     /// on Unix so persisted authentication tokens are never world-readable.
     pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("serialize config JSON: {e}"))?;
+        Self::write_private(path, &json)
+    }
+
+    pub(crate) fn write_private(path: &Path, json: &str) -> Result<(), String> {
         use std::io::Write;
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -563,8 +581,6 @@ impl DesktopConfig {
                 }
             }
         }
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| format!("serialize config JSON: {e}"))?;
         let tmp = path.with_extension("json.tmp");
 
         #[cfg(unix)]
@@ -1265,7 +1281,7 @@ pub async fn load_local_top_genres(core: &SoulbeetCore) -> Vec<String> {
     .unwrap_or_default()
 }
 
-const HOME_STARRED_PREVIEW: i64 = 10;
+pub const HOME_STARRED_PREVIEW: i64 = 10;
 
 pub enum StarredPlay {
     All,
@@ -1273,15 +1289,14 @@ pub enum StarredPlay {
     Track(String),
 }
 
-pub async fn load_library_starred_tracks(core: &SoulbeetCore) -> Vec<PlayerTrack> {
+pub async fn load_library_starred_tracks(core: &SoulbeetCore) -> CoreResult<Vec<PlayerTrack>> {
+    let songs = core.list_starred_tracks().await?;
     let cached_ids = load_cached_track_ids(core).await;
     let disc_map = load_pending_discovery_map(core).await;
-    core.list_starred_tracks()
-        .await
-        .unwrap_or_default()
+    Ok(songs
         .iter()
         .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
-        .collect()
+        .collect())
 }
 
 pub async fn load_home_snapshot(core: &SoulbeetCore, offline_only: bool) -> HomeSnapshot {
@@ -1574,6 +1589,19 @@ async fn songs_of_album(
         .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
         .collect();
     (songs, ui::numbers_of_files(&files))
+}
+
+pub async fn load_tracks_by_ids(core: &SoulbeetCore, ids: &[String]) -> Vec<PlayerTrack> {
+    let rows = core.get_tracks_by_ids(ids).await.unwrap_or_default();
+    let disc_map = load_pending_discovery_map(core).await;
+    let cached_ids = core
+        .auto_browse()
+        .offline_track_set_for(ids.iter().map(String::as_str))
+        .await
+        .unwrap_or_default();
+    rows.iter()
+        .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
+        .collect()
 }
 
 pub async fn load_tracks_for_playlist(core: &SoulbeetCore, playlist_id: &str) -> Vec<PlayerTrack> {
@@ -2319,11 +2347,15 @@ pub enum RemoteAlbumDownloadState {
     Failed(String),
 }
 
+type Ending = Shared<LocalBoxFuture<'static, ()>>;
+
 // Setup and the shell unmount each other. Account work belongs to their shared provider.
 #[derive(Default)]
 struct AccountTasks {
     generation: watch::Sender<u64>,
     cleanup: Option<watch::Receiver<bool>>,
+    /// What closing the app still waits for.
+    ending: Option<Ending>,
 }
 
 impl AccountTasks {
@@ -2350,19 +2382,49 @@ impl AccountTasks {
         });
     }
 
-    fn finish(mut owner: Signal<Self>, work: impl std::future::Future<Output = ()> + 'static) {
+    /// Ends the session. `then` only follows while the app stays open.
+    fn finish<T: 'static>(
+        mut owner: Signal<Self>,
+        work: impl std::future::Future<Output = T> + 'static,
+        then: impl FnOnce(T) + 'static,
+    ) {
         owner.peek().invalidate();
         let (done, pending) = watch::channel(false);
-        let previous = owner.write().cleanup.replace(pending);
+        let (send, result) = tokio::sync::oneshot::channel();
+        let earlier = owner.peek().ending.clone();
+        let ending = async move {
+            if let Some(earlier) = earlier {
+                earlier.await;
+            }
+            let _ = send.send(work.await);
+        };
+        let ending = ending.boxed_local().shared();
+        let previous = owner.with_mut(|tasks| {
+            tasks.ending = Some(ending.clone());
+            tasks.cleanup.replace(pending)
+        });
         dioxus::core::Runtime::current().in_scope(owner.origin_scope(), || {
             spawn(async move {
                 if let Some(mut pending) = previous {
                     let _ = pending.wait_for(|done| *done).await;
                 }
-                work.await;
+                ending.await;
+                if let Ok(result) = result.await {
+                    then(result);
+                }
                 done.send_replace(true);
             });
         });
+    }
+
+    /// The end of the session as far as it is still running, for [`LEAVE_LIMIT`] at most.
+    fn ending(&self) -> impl std::future::Future<Output = ()> {
+        let ending = self.ending.clone();
+        async move {
+            if let Some(ending) = ending {
+                let _ = tokio::time::timeout(LEAVE_LIMIT, ending).await;
+            }
+        }
     }
 }
 
@@ -2477,6 +2539,7 @@ fn desktop_session(state: &PlayerState, position_secs: f64) -> PersistedPlayback
             .filter(|(_, track)| track.origin == QueueItemOrigin::Endless)
             .map(|(idx, _)| idx as u32)
             .collect(),
+        pick_indices: Vec::new(),
         updated_at: Utc::now().timestamp(),
     }
 }
@@ -2690,16 +2753,6 @@ pub enum StorageSave {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DesktopLibraryTab {
-    Playlists,
-    Tracks,
-    Albums,
-    Artists,
-    Starred,
-    Care,
-}
-
 /// Shared Dioxus context controlling the entire Desktop Studio app.
 #[derive(Clone, Copy)]
 pub struct DesktopStudio {
@@ -2713,7 +2766,7 @@ pub struct DesktopStudio {
     pub http_client: Signal<reqwest::Client>,
     pub active_section: Signal<StudioNavSection>,
     pub activity_tab: Signal<ActivityTab>,
-    pub requested_library_tab: Signal<Option<DesktopLibraryTab>>,
+    pub requested_library_tab: Signal<Option<LibrarySection>>,
     pub discover_panel: Signal<ui::DiscoverSubPanel>,
     pub vibe_initial_filter: Signal<Option<shared::vibe::VibeFilter>>,
     pub vibe_editing_mix: Signal<Option<shared::recommendation::ContextualMixDefinition>>,
@@ -2741,6 +2794,11 @@ pub struct DesktopStudio {
     pub contextual_mixes: Signal<Vec<ContextualMixSummary>>,
     pub discovery_progress: Signal<Option<DiscoveryProgress>>,
     pub pending_drops: Signal<PendingDropQueue>,
+    removal_file: Signal<RemovalFile>,
+    /// What deletions that are on their way took out of the queue, by song.
+    taken_out: Signal<HashMap<String, QueueCut>>,
+    /// One look for refused changes at a time, so that each is told once.
+    telling: Signal<Arc<tokio::sync::Mutex<()>>>,
     pub undo: ui::UndoHost,
     pub decisions: Decisions,
     pub discovery_generating: Signal<bool>,
@@ -2773,7 +2831,12 @@ pub struct DesktopStudio {
     pub inspector_sound_profile_offline: Signal<bool>,
     pub sound_profile_req_id: Signal<Arc<AtomicU64>>,
     pub notices: ui::Notices,
+    pub kept_imports: ui::KeptImports,
     pub library_revision: Signal<u64>,
+    /// How many of these a heart alone was the reason for.
+    heart_bumps: Signal<u64>,
+    pub pressed_hearts: Signal<hearts::PressedHearts>,
+    pub refreshing_favorites: Signal<bool>,
     pub mpv_cmd_tx: Signal<Option<mpsc::Sender<MpvCommand>>>,
     pub mpv_error: Signal<Option<String>>,
     pub load_gen: Signal<Arc<AtomicU64>>,
@@ -2934,34 +2997,230 @@ fn spawn_studio_task<T: 'static>(
     dioxus::core::Runtime::current().in_scope(owner.origin_scope(), || spawn(task));
 }
 
+fn removal_mutations(item: &PendingDropItem, removal: Removal) -> Vec<OutboxMutation> {
+    let song_id = item.song_id.clone();
+    if removal == Removal::Hide {
+        return vec![
+            OutboxMutation::Star {
+                song_id: song_id.clone(),
+                starred: false,
+                discovery_track_id: None,
+            },
+            OutboxMutation::Rate {
+                song_id,
+                rating: 1,
+                discovery_track_id: None,
+            },
+        ];
+    }
+    vec![OutboxMutation::Drop {
+        song_id,
+        discovery_track_id: item.discovery_track_id.clone(),
+        confirm_delete: removal == Removal::Delete,
+    }]
+}
+
 async fn enqueue_removal(
     core: &SoulbeetCore,
     item: &PendingDropItem,
     removal: Removal,
 ) -> Result<(), CoreError> {
-    let song_id = item.song_id.clone();
-    if removal == Removal::Hide {
-        core.enqueue_mutation(OutboxMutation::Star {
-            song_id: song_id.clone(),
-            starred: false,
-            discovery_track_id: None,
-        })
-        .await?;
-        core.enqueue_mutation(OutboxMutation::Rate {
-            song_id,
-            rating: 1,
-            discovery_track_id: None,
-        })
-        .await?;
-        return Ok(());
+    for mutation in removal_mutations(item, removal) {
+        core.enqueue_mutation(mutation).await?;
     }
-    core.enqueue_mutation(OutboxMutation::Drop {
-        song_id,
-        discovery_track_id: item.discovery_track_id.clone(),
-        confirm_delete: removal == Removal::Delete,
-    })
-    .await?;
     Ok(())
+}
+
+/// Sends a removal while the app closes or the session ends. It stays written down until the
+/// server has answered: a Drop goes out at the next start, of the rest the listener is told.
+fn send_last_removal(
+    core: Arc<SoulbeetCore>,
+    left: RemovalFile,
+    account: String,
+    item: PendingDropItem,
+    removal: Removal,
+    may_send: bool,
+) -> impl std::future::Future<Output = ()> {
+    left.remember(&account, &item, removal);
+    async move {
+        if !may_send {
+            return;
+        }
+        for mutation in removal_mutations(&item, removal) {
+            if let Err(err) = core.send_mutation_now(&mutation).await {
+                tracing::warn!("Failed to send a removal at the end: {err}");
+                return;
+            }
+        }
+        left.forget(&account, &item);
+    }
+}
+
+/// Sends what the outbox holds and starts nothing new after `end`. A play that is on its way then
+/// has another second, because without its answer it would go out again.
+async fn drain_until(core: &SoulbeetCore, end: tokio::time::Instant) {
+    let is_over = AtomicBool::new(false);
+    let mut drain = std::pin::pin!(core.drain_outbox_last(&is_over));
+    if tokio::time::timeout_at(end, &mut drain).await.is_err() {
+        is_over.store(true, Ordering::SeqCst);
+        let _ = tokio::time::timeout(Duration::from_secs(1), drain).await;
+    }
+}
+
+/// What signing out gave up.
+struct GivenUp {
+    known: Vec<(PendingDropItem, Removal)>,
+    /// Songs the outbox only knows by their id.
+    others: usize,
+}
+
+/// Gives the server what is left while the sign-in still counts, and gives up the Drops and
+/// deletions that do not get through, so that they cannot reach the next account.
+async fn end_removals(
+    core: &SoulbeetCore,
+    leaving: impl std::future::Future<Output = ()>,
+    server: &RemovalServer,
+    left: &RemovalFile,
+    account: &str,
+) -> GivenUp {
+    let end = tokio::time::Instant::now() + LEAVE_LIMIT;
+    tokio::join!(leaving, drain_until(core, end));
+    core.set_soulbeet_auth(None).await;
+    let waited = core.discard_removals().await.unwrap_or_else(|err| {
+        tracing::warn!("Failed to give up the waiting removals: {err}");
+        Vec::new()
+    });
+    // Before the server is asked: a deletion that arrived after all is no longer noted then.
+    let noted = left.of_account(account);
+    let others = waited
+        .iter()
+        .filter(|id| !noted.iter().any(|(item, _)| item.song_id == **id))
+        .count();
+    let mut known = lost_removals(core, server, left, account, end).await;
+    known.extend(noted.into_iter().filter(|(_, removal)| *removal == Removal::Drop));
+    GivenUp { known, others }
+}
+
+/// Where to ask what became of a deletion.
+struct RemovalServer {
+    client: reqwest::Client,
+    base: String,
+    auth: Option<SoulbeetAuth>,
+}
+
+impl RemovalServer {
+    /// None if the server cannot tell now.
+    async fn still_has(&self, song_id: &str) -> Option<bool> {
+        let url = format!(
+            "{}/api/curation/guard-preview/{}",
+            self.base.trim_end_matches('/'),
+            percent_encode_param(song_id)
+        );
+        let mut req = self.client.get(&url);
+        if let Some(auth) = &self.auth {
+            let (name, value) = auth.header_name_and_value();
+            req = req.header(name, value);
+        }
+        let resp = req.send().await.ok()?;
+        if resp.status().is_success() {
+            return ui::still_in_library(Ok(&resp.json().await.ok()?));
+        }
+        let refusal: serde_json::Value = resp.json().await.ok()?;
+        ui::still_in_library(Err(ui::refusal_details(&refusal)))
+    }
+}
+
+/// Drops the last run could not send go on their way.
+async fn take_up_drops(core: &SoulbeetCore, left: &RemovalFile, account: &str) {
+    for (item, removal) in left.of_account(account) {
+        if removal != Removal::Drop {
+            continue;
+        }
+        match enqueue_removal(core, &item, removal).await {
+            Ok(()) => {
+                left.forget(account, &item);
+            }
+            Err(err) => tracing::warn!("Failed to take up a waiting Drop: {err}"),
+        }
+    }
+}
+
+/// Whether a Drop or deletion of the song still waits for the server.
+async fn is_on_its_way(core: &SoulbeetCore, song_id: &str) -> bool {
+    let waits = |row: &OutboxRow| row.kind == "drop" && row.song_id == song_id;
+    core.pending_outbox().await.map_or(true, |rows| rows.iter().any(waits))
+}
+
+/// Gives the removal to the outbox, which keeps it from here. The note of a deletion stays until
+/// the server has answered.
+async fn hand_over(
+    core: &SoulbeetCore,
+    left: &RemovalFile,
+    account: &str,
+    item: &PendingDropItem,
+    removal: Removal,
+) -> Result<(), CoreError> {
+    if removal == Removal::Delete {
+        left.remember(account, item, removal);
+    }
+    let sent = enqueue_removal(core, item, removal).await;
+    if removal != Removal::Delete || sent.is_err() {
+        left.forget(account, item);
+    }
+    sent
+}
+
+async fn forget_if_answered(
+    core: &SoulbeetCore,
+    left: &RemovalFile,
+    account: &str,
+    item: &PendingDropItem,
+) {
+    if !is_on_its_way(core, &item.song_id).await {
+        left.forget(account, item);
+    }
+}
+
+/// The removals that are over and did not happen. A deletion may have arrived without an answer, so
+/// the server is asked, and as long as it cannot tell the deletion stays written down.
+async fn lost_removals(
+    core: &SoulbeetCore,
+    server: &RemovalServer,
+    left: &RemovalFile,
+    account: &str,
+    until: tokio::time::Instant,
+) -> Vec<(PendingDropItem, Removal)> {
+    let asked = left.of_account(account).into_iter().map(|(item, removal)| async move {
+        let there = match removal {
+            Removal::Drop => None,
+            Removal::Hide => Some(true),
+            Removal::Delete if is_on_its_way(core, &item.song_id).await => None,
+            Removal::Delete => {
+                let answer = tokio::time::timeout_at(until, server.still_has(&item.song_id));
+                answer.await.ok().flatten()
+            }
+        };
+        (item, removal, there)
+    });
+    let mut lost = Vec::new();
+    for (item, removal, there) in futures::future::join_all(asked).await {
+        match there {
+            Some(true) => lost.push((item, removal)),
+            Some(false) => {
+                left.forget(account, &item);
+            }
+            None => {}
+        }
+    }
+    lost
+}
+
+/// How long signing out and closing the app wait for the server.
+const LEAVE_LIMIT: Duration = Duration::from_millis(ui::LEAVE_MS as u64);
+
+/// Blocks until `work` is done. The window is gone by then and nothing else runs on this thread.
+fn finish_before_exit(work: impl std::future::Future<Output = ()>) {
+    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(work));
 }
 
 fn truncate_error_text(text: &str, max_chars: usize) -> String {
@@ -3074,6 +3333,23 @@ pub fn use_desktop_studio() -> DesktopStudio {
     use_context::<DesktopStudio>()
 }
 
+/// Goes on after a song that has ended, once there is something behind it. Until then the player
+/// waits for more, also when Undo has only brought back a song from Earlier.
+fn go_on_after_the_end(mut player: PlayerContext, mut awaited: Signal<bool>) -> bool {
+    let mut pos = *player.position_signal().peek();
+    let mut dur = *player.duration_signal().peek();
+    let went_on = *awaited.peek()
+        && player
+            .state_signal()
+            .write()
+            .advance_after_endless_append(&mut pos, &mut dur);
+    if went_on {
+        awaited.set(false);
+        player.set_progress(pos, dur);
+    }
+    went_on
+}
+
 fn next_gapless_id(state: &PlayerState) -> Option<&str> {
     state.effective_cursor()?;
     let track = if state.repeat == RepeatMode::One {
@@ -3146,11 +3422,26 @@ impl DesktopStudio {
         self.active_section.set(StudioNavSection::Library);
     }
 
-    pub fn open_starred_library(&mut self) {
-        self.open_library_tab(DesktopLibraryTab::Starred);
+    /// Without the songs that were just kept or dropped here.
+    pub fn undecided(
+        &self,
+        picks: Vec<(PlayerTrack, Option<String>)>,
+    ) -> Vec<(PlayerTrack, Option<String>)> {
+        let leaving = self.pending_drops.read();
+        picks
+            .into_iter()
+            .filter(|(track, _)| {
+                let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
+                !leaving.waits(&PendingDropItem::from(track)) && !self.decisions.leaves_picks(&ids)
+            })
+            .collect()
     }
 
-    pub fn open_library_tab(&mut self, tab: DesktopLibraryTab) {
+    pub fn open_starred_library(&mut self) {
+        self.open_library_tab(LibrarySection::Starred);
+    }
+
+    pub fn open_library_tab(&mut self, tab: LibrarySection) {
         self.selected_playlist_id.set(None);
         self.selected_album_id.set(None);
         self.selected_artist_id.set(None);
@@ -3517,7 +3808,7 @@ impl DesktopStudio {
     ) {
         let playable = filter_tracks_for_offline_play(tracks, player.offline_only());
         if playable.is_empty() {
-            self.notices.show(t.home_no_playable_playlist_toast(t.library_tab_starred()));
+            self.notices.show(t.home_no_playable_playlist_toast(t.library_favorites()));
             return;
         }
         match action {
@@ -4247,7 +4538,7 @@ impl DesktopStudio {
             | PlayerCommand::RefreshEndless
             | PlayerCommand::PromoteToManual(_)
             | PlayerCommand::ClearUpNext
-            | PlayerCommand::ReleaseEndless
+            | PlayerCommand::ReleaseEndless(_)
             | PlayerCommand::SetEndlessLoading(_) => {}
             // It left the queue of this computer before another device was controlled.
             cmd @ PlayerCommand::RestoreToQueue(_) => {
@@ -4659,7 +4950,7 @@ impl DesktopStudio {
                 }
                 self.maybe_trigger_endless_refill(player);
             }
-            PlayerCommand::ReleaseEndless => {
+            PlayerCommand::ReleaseEndless(_) => {
                 publish_connect_now = false;
                 self.maybe_trigger_endless_refill(player);
             }
@@ -4678,22 +4969,12 @@ impl DesktopStudio {
     }
 
     /// Songs were added behind the current one: go on with them if it has already ended.
-    fn play_on_or_prefetch(&mut self, mut player: PlayerContext) {
-        if *self.resume_on_endless_append.peek() {
-            self.resume_on_endless_append.set(false);
-            let mut pos = *player.position_signal().peek();
-            let mut dur = *player.duration_signal().peek();
-            let advanced = player
-                .state_signal()
-                .write()
-                .advance_after_endless_append(&mut pos, &mut dur);
-            if advanced {
-                player.set_progress(pos, dur);
-                if let Some(track) = player.current_track() {
-                    self.load_current_track_in_mpv(player, track, false, None);
-                }
-                return;
+    fn play_on_or_prefetch(&mut self, player: PlayerContext) {
+        if go_on_after_the_end(player, self.resume_on_endless_append) {
+            if let Some(track) = player.current_track() {
+                self.load_current_track_in_mpv(player, track, false, None);
             }
+            return;
         }
         self.schedule_gapless_prefetch(player);
     }
@@ -5302,6 +5583,7 @@ impl DesktopStudio {
                 }
 
                 if became_connected {
+                    studio.drain_outbox_bg();
                     if matches!(*studio.endless_sync.peek(), EndlessSync::Failed | EndlessSync::Unavailable) {
                         studio.retry_endless_settings(player);
                     }
@@ -5476,6 +5758,7 @@ impl DesktopStudio {
             let domain_sync_gen = Arc::new(AtomicU64::new(0));
             let pending_import_titles: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
             let mut last_server_epoch: Option<String> = None;
+            let mut first_answer = false;
             let mut applied_revisions = shared::events::DomainRevisions::default();
             let mut last_local_hour: u32 = chrono::Timelike::hour(&chrono::Local::now());
             let mut mixes_valid_until_ms: Option<i64> =
@@ -5507,14 +5790,20 @@ impl DesktopStudio {
                         gen_arc_sync.load(Ordering::SeqCst) == my_gen
                             && !core_sync.is_offline_only()
                     };
-                    let status = studio_sync.sync_status;
-                    if silent_sync::sync_silently(&core_sync, status, current).await {
+                    let config = studio_sync.config.peek().clone();
+                    let (account, status) = (studio_sync.bootstrap, studio_sync.sync_status);
+                    let tell = studio_sync.tell_lost_removals(&core_sync);
+                    let show = async {
                         studio_sync.adopt_history(&core_sync);
                         studio_sync.sync_locale_from_core(&core_sync, Some(player));
                         studio_sync.refresh_cache_and_playlists().await;
                         studio_sync.bump_library();
-                        studio_sync.refresh_pinned_downloads(core_sync, None);
-                    }
+                        studio_sync.refresh_pinned_downloads(core_sync.clone(), None);
+                    };
+                    silent_sync::sync_silently(
+                        &core_sync, &config, account, status, current, show, tell,
+                    )
+                    .await;
                 });
             };
 
@@ -5596,6 +5885,7 @@ impl DesktopStudio {
                                 server_epoch,
                                 revisions,
                             }) => {
+                                first_answer |= last_server_epoch.is_none();
                                 let missed = silent_sync::missed(
                                     &mut last_server_epoch,
                                     &mut applied_revisions,
@@ -5631,12 +5921,17 @@ impl DesktopStudio {
                                     studio.refresh_discovery_history();
                                     continue;
                                 }
-                                if let Some(ref patch) = curation_patch {
+                                if let Some(mut patch) = curation_patch {
+                                    if patch.starred.is_some()
+                                        && hearts::is_older(&core, &patch.song_id).await
+                                    {
+                                        patch.starred = None;
+                                    }
                                     apply_desktop_remote_curation_patch(
                                         &mut studio,
                                         player,
                                         &core,
-                                        patch,
+                                        &patch,
                                     );
                                 }
                                 applied_revisions.set(domain, rev);
@@ -5739,7 +6034,28 @@ impl DesktopStudio {
                             Err(broadcast::error::RecvError::Closed) => break,
                         }
                     }
-                    _ = liveness_interval.tick() => {}
+                    _ = liveness_interval.tick() => {
+                        if first_answer {
+                            let missed = silent_sync::missed_the_start(&studio.sync_status.peek());
+                            first_answer = missed.is_none();
+                            match missed {
+                                Some(true) => trigger_silent_domain_sync(
+                                    &domain_sync_gen,
+                                    &core,
+                                    &gen_arc,
+                                    my_gen,
+                                    studio,
+                                    player,
+                                ),
+                                // That sync may have needed Navidrome only.
+                                Some(false) => {
+                                    let core = core.clone();
+                                    spawn(async move { studio.tell_lost_removals(&core).await });
+                                }
+                                None => {}
+                            }
+                        }
+                    }
                     _ = boundary_interval.tick() => {
                         let cur_hour = chrono::Timelike::hour(&chrono::Local::now());
                         let now_ms = Utc::now().timestamp_millis();
@@ -6052,15 +6368,25 @@ impl DesktopStudio {
 
     async fn finish_curation(&mut self, core: &Arc<SoulbeetCore>) {
         self.bump_library();
+        self.send_curation(core).await;
+    }
+
+    async fn send_curation(&mut self, core: &Arc<SoulbeetCore>) {
         self.refresh_outbox_counts().await;
         if !self.is_current_core(core) {
             return;
         }
-        if !core.is_offline_only() {
-            let _ = core.drain_outbox().await;
-            if self.is_current_core(core) {
-                self.refresh_outbox_counts().await;
-            }
+        // The server may know more about a refused song, for example that it is gone.
+        if !core.is_offline_only()
+            && self.send_outbox(core).await
+        {
+            let studio = *self;
+            let config = self.config.peek().clone();
+            let show = async { self.bump_library() };
+            let tell = studio.tell_lost_removals(core);
+            let current = || studio.is_current_core(core);
+            let (account, status) = (studio.bootstrap, studio.sync_status);
+            silent_sync::sync_silently(core, &config, account, status, current, show, tell).await;
         }
     }
 
@@ -6072,6 +6398,7 @@ impl DesktopStudio {
         let prev_rating = track.rating;
         let song_id = track.id.clone();
         let disc_id = track.discovery_track_id.clone();
+        let title = track.title.clone();
 
         // Pure 1-5 rating everywhere (never promotes or drops discovery tracks!)
         self.change_players(player, |state| {
@@ -6136,7 +6463,9 @@ impl DesktopStudio {
                     }
                 }
                 studio.push_mini_snapshot(player);
-                studio.notices.show(format!("Rating update failed: {err}"));
+                let t = studio.settings_translator();
+                let reason = discard_error(t, &err);
+                studio.notices.show(t.player_rating_failed(&title, &reason));
                 return;
             }
             studio.finish_curation(&core).await;
@@ -6150,7 +6479,7 @@ impl DesktopStudio {
         };
         let studio = *self;
         let item = PendingDropItem::from(&track);
-        let (sent, left) = (item.clone(), item.clone());
+        let (undone, sent, last) = (item.clone(), item.clone(), item.clone());
         let last_core = core.clone();
         let removals = self.removals(player);
         if let Some(device) = removals.plays_on(&item).filter(|d| !self.reaches_device(&d.id)) {
@@ -6159,11 +6488,15 @@ impl DesktopStudio {
             return;
         }
         let home = core.clone();
-        removals.offer(
+        let account = self.account();
+        let (of_undone, of_last) = (account.clone(), account.clone());
+        let offered = removals.offer(
             &item,
             removal,
             self.settings_translator(),
             move |in_queue, there| {
+                studio.decisions.undone(&song_ids(track.discovery_track_id.as_deref(), &track.id));
+                studio.removal_file.peek().forget(&of_undone, &undone);
                 studio.push_mini_snapshot(player);
                 match there {
                     Some(device) => studio.bring_back(home, track, device, removal),
@@ -6173,25 +6506,76 @@ impl DesktopStudio {
                     }
                 }
             },
-            move |_| studio.send_removal(player, core, sent, removal),
-            move || {
-                tokio::task::block_in_place(|| {
-                    tokio::runtime::Handle::current().block_on(async {
-                        if let Err(err) = enqueue_removal(&last_core, &left, removal).await {
-                            tracing::warn!("Failed to keep a removal while closing: {err}");
-                        }
-                    })
-                });
+            move |cut| studio.send_removal(player, core, sent, removal, cut),
+            move |may_send| {
+                let left = studio.removal_file.peek().clone();
+                send_last_removal(last_core, left, of_last, last, removal, may_send)
             },
         );
+        if offered && removal == Removal::Drop {
+            self.removal_file.peek().remember(&account, &item, removal);
+        }
         self.push_mini_snapshot(player);
     }
 
-    fn removals(self, player: PlayerContext) -> SongRemovals {
+    /// Whose waiting removals the notes are.
+    fn account(&self) -> String {
+        self.config.peek().account()
+    }
+
+    fn removal_server(&self) -> RemovalServer {
+        let config = self.config.peek();
+        RemovalServer {
+            client: self.http_client(),
+            base: config.soulbeet_base_url.clone().unwrap_or_default(),
+            auth: config.soulbeet_auth(),
+        }
+    }
+
+    /// Says which deletions did not happen, as soon as the server can tell. What it refused during
+    /// the sync before comes first.
+    async fn tell_lost_removals(self, core: &Arc<SoulbeetCore>) {
+        self.tell_refused_changes(core).await;
+        let (left, account) = (self.removal_file.peek().clone(), self.account());
+        let until = tokio::time::Instant::now() + Duration::from_secs(15);
+        let mut known = lost_removals(core, &self.removal_server(), &left, &account, until).await;
+        if self.account() != account {
+            return;
+        }
+        let telling = self.telling.peek().clone();
+        let _alone = telling.lock().await;
+        // What the server refused is told with its reason, see `tell_refused_changes`.
+        let Ok(refused) = core.dead_letter_outbox().await else {
+            return;
+        };
+        let open = self.pending_drops.peek().clone();
+        known.retain(|(item, _)| {
+            let is_refused = |row: &OutboxRow| row.kind == "drop" && row.song_id == item.song_id;
+            !open.waits(item) && !refused.iter().any(is_refused)
+        });
+        self.tell_not_removed(&account, GivenUp { known, others: 0 });
+    }
+
+    fn tell_not_removed(self, account: &str, given_up: GivenUp) {
+        let GivenUp { mut known, others } = given_up;
+        let left = self.removal_file.peek().clone();
+        known.retain(|(item, _)| left.forget(account, item));
+        let t = self.settings_translator();
+        let text = match others {
+            0 => ui::not_removed_notice(t, &known),
+            _ => Some(t.undo_not_removed((known.len() + others) as u64)),
+        };
+        if let Some(text) = text {
+            self.notices.show(text);
+        }
+    }
+
+    fn removals(self, player: PlayerContext) -> SongRemovals<impl Fn() -> String + Copy + 'static> {
         SongRemovals {
             player,
             undo: self.undo,
             waiting: self.pending_drops,
+            listener: move || self.account(),
         }
     }
 
@@ -6208,8 +6592,14 @@ impl DesktopStudio {
         core: Arc<SoulbeetCore>,
         item: PendingDropItem,
         removal: Removal,
+        cut: Option<QueueCut>,
     ) {
-        let sent = enqueue_removal(&core, &item, removal).await;
+        let (account, left) = (self.account(), self.removal_file.peek().clone());
+        if let (Removal::Delete, Some(cut)) = (removal, &cut) {
+            // Whoever hears first that it was refused puts the song back.
+            self.taken_out.write().insert(item.song_id.clone(), cut.clone());
+        }
+        let sent = hand_over(&core, &left, &account, &item, removal).await;
         if !self.is_current_core(&core) {
             return;
         }
@@ -6225,13 +6615,24 @@ impl DesktopStudio {
                     self.take_out_of_saved_player(&item.song_id);
                 }
                 self.finish_curation(&core).await;
-                // The lists have read the library again by now, so no row comes back for a moment.
-                if self.is_current_core(&core) {
-                    self.pending_drops.write().show(&item);
+                if !self.is_current_core(&core) {
+                    return;
                 }
+                if removal == Removal::Delete {
+                    self.taken_out.write().remove(&item.song_id);
+                }
+                forget_if_answered(&core, &left, &account, &item).await;
+                // The lists have read the library again by now, so no row comes back for a moment.
+                self.pending_drops.write().show(&item);
             }
             Err(err) => {
+                item.ids().for_each(|id| player.song_is_back(id));
+                self.taken_out.write().remove(&item.song_id);
                 self.pending_drops.write().show(&item);
+                self.decisions.came_back();
+                if let Some(cut) = cut {
+                    player.restore_to_queue(cut);
+                }
                 let t = self.settings_translator();
                 let reason = refusal_reason(t, &err);
                 self.notices.show(removal.failure(t, &item.title, &reason));
@@ -6924,19 +7325,7 @@ impl DesktopStudio {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        let pending = core.outbox().pending_count().await.unwrap_or(0);
-        let dead = core
-            .outbox()
-            .dead_lettered()
-            .await
-            .map(|v| v.len())
-            .unwrap_or(0);
-        if !self.is_current_core(&core) {
-            return;
-        }
-        let mut st = self.sync_status.write();
-        st.pending_outbox_count = pending;
-        st.dead_letter_count = dead;
+        hearts::count_changes(&core, self.sync_status, || self.is_current_core(&core)).await;
     }
 
     pub async fn refresh_cache_and_playlists(&mut self) {
@@ -6971,17 +7360,10 @@ impl DesktopStudio {
         let cfg = self.config.peek().clone();
         let mut studio = *self;
         AccountTasks::run(self.account_tasks, async move {
-            if let Ok(Some(boot)) = verify_desktop_config(&cfg).await {
-                if let Some(nav) = &boot.navidrome {
-                    core.set_navidrome_credentials(bootstrap_credentials(nav)).await;
-                }
-                studio.bootstrap.set(Some(boot));
-            }
+            let current = || studio.is_current_core(&core);
+            silent_sync::ask_about_account(&core, &cfg, studio.bootstrap, current).await;
             studio.drain_preview_history(core.clone());
-            let drain = core.drain_outbox().await;
-            if let Err(err) = drain {
-                tracing::warn!("outbox drain before sync failed: {err}");
-            }
+            studio.drain_outbox(&core).await;
             let sync_result = core.sync_now(force_full).await;
             if sync_result.is_ok() {
                 studio.history_fetch_failed.set(false);
@@ -7000,21 +7382,36 @@ impl DesktopStudio {
                     studio.refresh_cache_and_playlists().await;
                     studio.spawn_refresh_contextual_mixes();
                     studio.bump_library();
-                    studio.notices.show(format!(
-                        "Synced {} tracks, {} albums, {} playlists",
-                        report.tracks_synced, report.albums_synced, report.playlists_synced
-                    ));
-                    studio.refresh_pinned_downloads(core, None);
+                    studio
+                        .end_of_sync(
+                            &core,
+                            format!(
+                                "Synced {} tracks, {} albums, {} playlists",
+                                report.tracks_synced, report.albums_synced, report.playlists_synced
+                            ),
+                        )
+                        .await;
+                    studio.refresh_pinned_downloads(core.clone(), None);
+                    studio.tell_lost_removals(&core).await;
                 }
                 Err(err) => {
                     studio.refresh_outbox_counts().await;
-                    let mut st = studio.sync_status.write();
-                    st.syncing = false;
-                    st.last_error = Some(err.to_string());
-                    studio.notices.show(format!("Sync failed: {err}"));
+                    {
+                        let mut st = studio.sync_status.write();
+                        st.syncing = false;
+                        st.last_error = Some(err.to_string());
+                    }
+                    studio.end_of_sync(&core, format!("Sync failed: {err}")).await;
                 }
             }
         });
+    }
+
+    /// There is one place for notices, and what was refused is told only once.
+    async fn end_of_sync(&mut self, core: &Arc<SoulbeetCore>, result: String) {
+        if !self.tell_refused_changes(core).await {
+            self.notices.mention(result);
+        }
     }
 
     pub fn open_activity(&mut self, tab: ActivityTab) {
@@ -7032,9 +7429,34 @@ impl DesktopStudio {
         self.drain_preview_history(core.clone());
         let mut studio = *self;
         spawn(async move {
-            let _ = core.drain_outbox().await;
+            if let Err(err) = core.send_waiting().await {
+                tracing::warn!("outbox drain failed: {err}");
+            }
             studio.refresh_outbox_counts().await;
+            studio.tell_refused_changes(&core).await;
         });
+    }
+
+    /// Sends the failed changes once more. An old decision goes out only when the listener asks.
+    pub fn retry_failed_bg(&mut self) {
+        let Some(core) = self.core.peek().clone() else {
+            return;
+        };
+        if core.is_offline_only() {
+            return;
+        }
+        let mut studio = *self;
+        spawn(async move {
+            if let Err(err) = core.retry_dead_letters().await {
+                tracing::warn!("failed changes could not wait again: {err}");
+            }
+            studio.send_outbox(&core).await;
+        });
+    }
+
+    /// The player that the provider of the studio hands to everything below it.
+    fn player(&self) -> PlayerContext {
+        dioxus::core::Runtime::current().in_scope(self.core.origin_scope(), consume_context)
     }
 
     fn is_current_core(&self, core: &Arc<SoulbeetCore>) -> bool {
@@ -7366,7 +7788,7 @@ impl DesktopStudio {
                     tracing::warn!("Song check failed: {err}");
                     blocked(&song_id, match err {
                         CoreError::Http(_) | CoreError::Offline(_) => t.errors_server_unreachable(),
-                        _ => t.guard_check_failed(),
+                        _ => t.guard_song_check_failed(),
                     })
                 }
             });
@@ -8011,18 +8433,34 @@ impl DesktopStudio {
     /// paused into `libmpv` at the exact saved position so pressing Play immediately resumes!
     pub fn connect_with_config(
         &mut self,
-        next_config: DesktopConfig,
+        mut next_config: DesktopConfig,
         initial_bootstrap: Option<ClientBootstrap>,
         player: PlayerContext,
     ) {
+        if let Some(told) = &initial_bootstrap {
+            next_config = next_config.signed_in(told);
+        }
         if let Err(err) = next_config.save_to_disk() {
             tracing::warn!("Could not save the sign-in: {err}");
             self.local_files_failed.set(true);
             return;
         }
+        self.start(next_config, initial_bootstrap, player);
+    }
+
+    fn start(
+        &mut self,
+        next_config: DesktopConfig,
+        initial_bootstrap: Option<ClientBootstrap>,
+        player: PlayerContext,
+    ) {
         self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
         self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.reset_discovery_history();
+        if self.account() != next_config.account() {
+            self.undo.withdraw_all();
+            self.pending_drops.set(PendingDropQueue::default());
+        }
         self.config.set(next_config.clone());
         let mut client_cfg = next_config.to_client_config();
         if let Some(nav) = initial_bootstrap
@@ -8047,17 +8485,28 @@ impl DesktopStudio {
         self.playlist_mutating.set(false);
         self.sync_status.set(SyncUiStatus::default());
         AccountTasks::run(self.account_tasks, async move {
-            match SoulbeetCore::init(client_cfg).await {
-                Ok(core) => {
+            match next_config.open_library(client_cfg).await {
+                Ok((core, library)) => {
+                    if next_config.library.as_ref() != Some(&library) {
+                        let mut cfg = studio.config.write();
+                        cfg.library = Some(library);
+                        if let Err(err) = cfg.save_to_disk() {
+                            tracing::warn!("Could not note which library is open: {err}");
+                        }
+                    }
                     let core = Arc::new(core);
                     studio.pin_downloads.peek().cancel(None);
                     studio.collections.clear();
                     studio.inbox.reset();
                     studio.decisions.end_all();
+                    studio.kept_imports.clear();
                     withdraw_removals(studio.undo);
                     studio.undo.withdraw_group(UNDO_OFFLINE);
                     studio.pending_drops.set(PendingDropQueue::default());
+                    studio.taken_out.write().clear();
                     studio.endless_sync.set(EndlessSync::Loading);
+                    let left = studio.removal_file.peek().clone();
+                    take_up_drops(&core, &left, &studio.account()).await;
                     studio.core.set(Some(core.clone()));
                     studio.adopt_history(&core);
                     // Align embedded SoulbeetCore locale with DesktopConfig / initial bootstrap.
@@ -8146,7 +8595,6 @@ impl DesktopStudio {
                     {
                         tracing::warn!("Failed to restore desktop playback session: {err}");
                     }
-
                     // Start supervised Connect & Transfers WS loops when online
                     if !core.is_offline_only() && next_config.soulbeet_base_url.is_some() {
                         studio.start_supervised_connect(core.clone(), player);
@@ -8154,8 +8602,12 @@ impl DesktopStudio {
                     }
 
                     // Initial background sync when online
-                    if !core.is_offline_only() {
+                    if core.is_offline_only() {
+                        // Refused just before the app was closed the last time.
+                        studio.tell_refused_changes(&core).await;
+                    } else {
                         studio.sync_now(false);
+                        studio.tell_lost_removals(&core).await;
                     }
                 }
                 Err(err) => {
@@ -8171,10 +8623,11 @@ impl DesktopStudio {
         self.inbox.reset();
         self.endless_sync.set(EndlessSync::Unavailable);
         self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
-        // What can still be undone must not enter the shared outbox during a switch of accounts.
-        withdraw_removals(self.undo);
-        self.undo.withdraw_group(UNDO_OFFLINE);
+        let (account, left) = (self.account(), self.removal_file.peek().clone());
+        let server = self.removal_server();
+        let leaving = self.undo.leave();
         self.pending_drops.set(PendingDropQueue::default());
+        self.taken_out.write().clear();
         self.decisions.end_all();
         self.offline.reset();
         self.acquiring_tracks.write().clear();
@@ -8197,14 +8650,21 @@ impl DesktopStudio {
             .peek()
             .store(false, Ordering::SeqCst);
         let old_core = self.core.peek().clone();
-        AccountTasks::finish(self.account_tasks, async move {
-            if let Some(core) = old_core {
-                core.set_soulbeet_auth(None).await;
-                if let Err(err) = core.clear_locale_state().await {
-                    tracing::warn!("Failed to clear locale state on disconnect: {err}");
-                }
-                core.connect_client().disconnect().await;
-                core.disconnect_transfers_ws().await;
+        let studio = *self;
+        let ended_account = account.clone();
+        let ending = async move {
+            let core = old_core?;
+            let given_up = end_removals(&core, leaving, &server, &left, &account).await;
+            if let Err(err) = core.clear_locale_state().await {
+                tracing::warn!("Failed to clear locale state on disconnect: {err}");
+            }
+            core.connect_client().disconnect().await;
+            core.disconnect_transfers_ws().await;
+            Some(given_up)
+        };
+        AccountTasks::finish(self.account_tasks, ending, move |given_up| {
+            if let Some(given_up) = given_up {
+                studio.tell_not_removed(&ended_account, given_up);
             }
         });
         self.controlled_device_id.set(None);
@@ -8237,6 +8697,8 @@ impl DesktopStudio {
         cfg.auth_token = None;
         cfg.navidrome = None;
         cfg.locale = None;
+        cfg.library = None;
+        cfg.account_key = None;
         let _ = cfg.save_to_disk();
         self.config.set(cfg);
         if let Some(mut ctx) = self.locale_ctx {
@@ -8252,10 +8714,20 @@ impl DesktopStudio {
         self.core.set(None);
         self.storage_save.set(StorageSave::Idle);
         self.cache_stats.set(None);
+        self.kept_imports.clear();
         self.playlists.set(Vec::new());
         self.selected_playlist_id.set(None);
         self.selected_album_id.set(None);
         self.selected_artist_id.set(None);
+        self.pressed_hearts.set(Default::default());
+        self.refreshing_favorites.set(false);
+        self.inspected_track.set(None);
+        self.active_drawer.set(None);
+        self.guard_modal_track.set(None);
+        self.guard_preview.set(None);
+        self.search_seed_query.set(String::new());
+        self.vibe_initial_filter.set(None);
+        self.vibe_editing_mix.set(None);
         self.collections.clear();
         self.share_modal.set(None);
         self.share_submitting.set(false);
@@ -8332,7 +8804,7 @@ impl DesktopStudio {
         run_playlist_change(self.account_tasks, self.playlist_mutating, async move {
             let url = format!("{}/api/playlists/create", base.trim_end_matches('/'));
             let payload = serde_json::json!({
-                "name": trimmed,
+                "name": &trimmed,
                 "comment": comment,
                 "public": public,
                 "song_ids": song_ids,
@@ -8371,12 +8843,12 @@ impl DesktopStudio {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     let body = resp.text().await.unwrap_or_default();
-                    let (msg, _) = parse_server_error_message(&body, status);
-                    failed(msg);
+                    tracing::warn!("Failed to create a playlist: {status} {body}");
+                    failed(ui::refusal_reason(status, &body, t));
                 }
                 Err(err) => {
-                    tracing::warn!("Could not create playlist: {err}");
-                    failed(t.errors_server_unreachable().to_string());
+                    tracing::warn!("Failed to create a playlist: {err}");
+                    failed(t.errors_server_unreachable().into());
                 }
             }
         });
@@ -8681,6 +9153,7 @@ fn apply_desktop_remote_curation_patch(
     }
 
     if patch.dropped == Some(true) {
+        player.song_is_gone(song_id);
         if studio.controlled_device_id.peek().is_none() {
             let leaves = player.state_signal().peek().without_dropped(song_id);
             if let Some(command) = leaves {
@@ -9739,7 +10212,7 @@ fn use_studio(
     let local_files_failed = use_signal(|| false);
     let http_client = use_signal(build_desktop_http_client);
     let active_section = use_signal(|| StudioNavSection::Home);
-    let requested_library_tab = use_signal(|| None::<DesktopLibraryTab>);
+    let requested_library_tab = use_signal(|| None::<LibrarySection>);
     let selected_playlist_id = use_signal(|| None::<String>);
     let selected_album_id = use_signal(|| None::<String>);
     let selected_artist_id = use_signal(|| None::<String>);
@@ -9764,6 +10237,9 @@ fn use_studio(
     let contextual_mixes = use_signal(Vec::<ContextualMixSummary>::new);
     let discovery_progress = use_signal(|| None::<DiscoveryProgress>);
     let pending_drops = ui::use_pending_drops();
+    let removal_file = use_signal(|| RemovalFile::beside(&DesktopConfig::config_file_path()));
+    let taken_out = use_signal(HashMap::new);
+    let telling = use_signal(Default::default);
     let undo = ui::use_undo_host();
     let decisions = ui::use_decisions_provider();
     let discovery_generating = use_signal(|| false);
@@ -9789,7 +10265,11 @@ fn use_studio(
     let guard_preview = use_signal(|| None::<DeleteGuardPreview>);
     let guard_loading = use_signal(|| false);
     let notices = ui::use_notices();
+    let kept_imports = ui::use_kept_imports();
     let library_revision = use_signal(|| 0u64);
+    let heart_bumps = use_signal(|| 0u64);
+    let pressed_hearts = use_signal(hearts::PressedHearts::default);
+    let refreshing_favorites = use_signal(|| false);
     let mpv_cmd_tx = use_signal(|| None::<mpsc::Sender<MpvCommand>>);
     let mpv_error = use_signal(|| None::<String>);
     let load_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
@@ -9890,6 +10370,9 @@ fn use_studio(
         contextual_mixes,
         discovery_progress,
         pending_drops,
+        removal_file,
+        taken_out,
+        telling,
         undo,
         decisions,
         discovery_generating,
@@ -9921,7 +10404,11 @@ fn use_studio(
         inspector_sound_profile_offline,
         sound_profile_req_id,
         notices,
+        kept_imports,
         library_revision,
+        heart_bumps,
+        pressed_hearts,
+        refreshing_favorites,
         mpv_cmd_tx,
         mpv_error,
         load_gen,
@@ -10088,7 +10575,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     // write here, including when Clear or a paused seek immediately preceded Close.
     use_drop(move || {
         let mut st = studio;
-        st.undo.leave();
+        let (leaving, ending) = (st.undo.leave(), st.account_tasks.peek().ending());
+        finish_before_exit(async {
+            tokio::join!(leaving, ending);
+        });
         st.close_mini_player();
         st.finish_session(player_ctx);
     });
@@ -10097,7 +10587,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     #[cfg(target_os = "macos")]
     dioxus_desktop::use_wry_event_handler(move |event, _| {
         if matches!(event, dioxus_desktop::tao::event::Event::LoopDestroyed) {
-            studio.undo.leave();
+            let (leaving, ending) = (studio.undo.leave(), studio.account_tasks.peek().ending());
+            finish_before_exit(async {
+                tokio::join!(leaving, ending);
+            });
             studio.finish_session(player_ctx);
         }
     });
@@ -10379,7 +10872,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
 
     // Publish the configured player, including the listener's queue feedback.
     use_context_provider(|| player_ctx);
-    ui::use_queue_after_preview(player_ctx);
+    ui::use_queue_after_preview(player_ctx, move || {
+        let generation = studio.connect_cmd_gen.peek().load(Ordering::SeqCst);
+        !player_ctx.offline_only() && studio.connect_queue_edits.read().is_loading(generation)
+    });
     rsx! { {children} }
 }
 
@@ -10539,10 +11035,11 @@ pub(crate) mod tests {
         });
         dom.process_events();
         dom.in_scope(shell, || {
-            AccountTasks::finish(owner, async move {
+            let ending = async move {
                 wait_close.await.unwrap();
                 assert_eq!(dioxus::core::current_scope_id(), ScopeId::APP);
-            });
+            };
+            AccountTasks::finish(owner, ending, |()| ());
             visible.set(false);
         });
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
@@ -10556,6 +11053,36 @@ pub(crate) mod tests {
         close.send(()).unwrap();
         dom.process_events();
         assert_eq!(ready.try_recv(), Ok(()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_the_app_waits_for_a_sign_out_that_is_still_running() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        let owner = dom.in_scope(ScopeId::APP, || Signal::new(AccountTasks::default()));
+        let (ended, told) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (at_end, at_told) = (ended.clone(), told.clone());
+        let ending = dom.in_scope(ScopeId::APP, || {
+            let work = async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                at_end.store(true, Ordering::SeqCst);
+            };
+            AccountTasks::finish(owner, work, move |()| at_told.store(true, Ordering::SeqCst));
+            owner.peek().ending()
+        });
+        dom.process_events();
+        assert!(!ended.load(Ordering::SeqCst));
+        finish_before_exit(ending);
+        assert!(ended.load(Ordering::SeqCst));
+        assert!(!told.load(Ordering::SeqCst), "nobody reads a notice of a closed app");
+
+        let silent = dom.in_scope(ScopeId::APP, || {
+            AccountTasks::finish(owner, std::future::pending::<()>(), |()| ());
+            owner.peek().ending()
+        });
+        let started = Instant::now();
+        finish_before_exit(silent);
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[test]
@@ -12050,6 +12577,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn undo_of_an_earlier_song_leaves_an_ended_queue_waiting_for_endless() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut state = PlayerState::default();
+            state.endless = true;
+            state.hydrate_restored_session(vec![song("earlier"), song("last")], 1, PlaybackStatus::Paused);
+            let mut state = Signal::new(state);
+            let player = PlayerContext::new(
+                state,
+                Signal::new(180.0),
+                Signal::new(180.0),
+                Memo::new(|| false),
+                Callback::new(|_| ()),
+            );
+            let awaited = Signal::new(true);
+            assert!(!go_on_after_the_end(player, awaited));
+            assert!(*awaited.peek(), "the songs of Endless are still to come");
+
+            let mut more = song("more");
+            more.origin = QueueItemOrigin::Endless;
+            state.write().queue.push(more);
+            assert!(go_on_after_the_end(player, awaited));
+            assert_eq!(player.current_track().unwrap().id, "more");
+            assert!(!*awaited.peek());
+        });
+    }
+
+    #[test]
     fn delayed_gapless_event_rechecks_queue_order_and_load_generation() {
         let mut state = PlayerState::default();
         state.hydrate_restored_session(
@@ -12749,6 +13304,415 @@ pub(crate) mod tests {
         assert_eq!(sent[2..], hidden);
     }
 
+    type Requests = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+    /// Keeps the path and body of every request. Without a reply to its path the caller waits forever.
+    async fn curation_server(
+        reply: impl Fn(&str) -> Option<(u16, serde_json::Value)> + Send + 'static,
+    ) -> (String, Requests) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Requests::default();
+        let log = seen.clone();
+        tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok((client, _)) = listener.accept().await {
+                let mut client = tokio::io::BufReader::new(client);
+                let (mut path, mut length) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    client.read_line(&mut line).await.unwrap();
+                    let line = line.trim_end().to_ascii_lowercase();
+                    if path.is_empty() {
+                        path = line.split(' ').nth(1).unwrap().to_string();
+                    } else if let Some(value) = line.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    } else if line.is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                client.read_exact(&mut body).await.unwrap();
+                let answer = reply(&path);
+                log.lock().unwrap().push((path, String::from_utf8(body).unwrap()));
+                if let Some((status, reply)) = answer {
+                    let reply = reply.to_string();
+                    let answer = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                    client.write_all(answer.as_bytes()).await.unwrap();
+                }
+                open.push(client);
+            }
+        });
+        (base, seen)
+    }
+
+    async fn signed_in(dir: &Path, base: &str) -> (Arc<SoulbeetCore>, RemovalFile) {
+        let mut cfg = test_client_config(dir);
+        cfg.offline_only = false;
+        cfg.soulbeet_base_url = Some(base.into());
+        cfg.soulbeet_auth = Some(SoulbeetAuth::Bearer("first".into()));
+        let core = Arc::new(SoulbeetCore::init(cfg).await.unwrap());
+        (core, RemovalFile::beside(&dir.join("config.json")))
+    }
+
+    fn leaving_song(id: &str) -> PendingDropItem {
+        PendingDropItem {
+            song_id: id.into(),
+            discovery_track_id: None,
+            title: id.into(),
+        }
+    }
+
+    // Nothing listens on this port any more.
+    async fn unreachable_server() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    }
+
+    #[tokio::test]
+    async fn closing_sends_a_confirmed_deletion_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, asked) = curation_server(|_| Some((200, serde_json::json!({})))).await;
+        let (core, left) = signed_in(tmp.path(), &base).await;
+        let last = |id, removal, may_send| {
+            send_last_removal(core.clone(), left.clone(), base.clone(), leaving_song(id), removal, may_send)
+        };
+        last("deleted", Removal::Delete, true).await;
+        last("dropped", Removal::Drop, true).await;
+
+        let seen = asked.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        assert!(seen.iter().all(|(path, _)| path == "/api/curation/drop"));
+        assert!(seen[0].1.contains("\"deleted\"") && seen[0].1.contains("\"confirm_delete\":true"));
+        assert!(seen[1].1.contains("\"dropped\"") && seen[1].1.contains("\"confirm_delete\":false"));
+        assert!(left.of_account(&base).is_empty());
+        assert!(core.pending_outbox().await.unwrap().is_empty());
+
+        // Someone else is signed in by now: it is only written down for the listener who pressed.
+        last("late", Removal::Delete, false).await;
+        assert_eq!(left.of_account(&base).len(), 1);
+        assert_eq!(asked.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_next_start_sends_a_drop_and_only_tells_about_a_deletion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = unreachable_server().await;
+        let (core, left) = signed_in(tmp.path(), &base).await;
+        for (id, removal) in [("deleted", Removal::Delete), ("dropped", Removal::Drop)] {
+            let item = leaving_song(id);
+            send_last_removal(core.clone(), left.clone(), base.clone(), item, removal, true).await;
+        }
+        assert!(core.pending_outbox().await.unwrap().is_empty(), "the outbox would carry it out");
+
+        take_up_drops(&core, &left, &base).await;
+        let queued = core.pending_outbox().await.unwrap();
+        assert_eq!(queued.len(), 1);
+        assert!(queued[0].payload_json.contains("dropped"));
+
+        assert!(lost(&core, &left, &base).await.is_empty());
+        assert_eq!(left.of_account(&base).len(), 1, "it is told as soon as the server answers");
+    }
+
+    async fn lost(core: &SoulbeetCore, left: &RemovalFile, base: &str) -> Vec<(PendingDropItem, Removal)> {
+        let until = tokio::time::Instant::now() + LEAVE_LIMIT;
+        lost_removals(core, &asking(base), left, base, until).await
+    }
+
+    fn asking(base: &str) -> RemovalServer {
+        RemovalServer { client: reqwest::Client::new(), base: base.into(), auth: None }
+    }
+
+    fn still_there(can_delete: bool) -> Option<(u16, serde_json::Value)> {
+        let preview = DeleteGuardPreview {
+            can_delete,
+            ..fail_closed_guard_preview("a".into(), String::new())
+        };
+        Some((200, serde_json::to_value(preview).unwrap()))
+    }
+
+    fn unknown_song() -> Option<(u16, serde_json::Value)> {
+        let failure = shared::failure::Failure::new(
+            shared::failure::FailureCode::UnknownHandle,
+            shared::failure::Stage::Input,
+            shared::failure::RetryAdvice::NotRetryable,
+            "Song not found",
+        );
+        Some((409, serde_json::json!({ "message": "", "code": 409, "data": {
+            "ServerError": { "message": "", "code": 409, "details": failure }
+        }})))
+    }
+
+    #[tokio::test]
+    async fn a_deletion_is_only_called_lost_while_the_song_is_there() {
+        let cases = [
+            (still_there(true), 1, 1),
+            (still_there(false), 0, 1),
+            (unknown_song(), 0, 0),
+            (Some((503, serde_json::json!({}))), 0, 1),
+        ];
+        for (reply, told, noted) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let (base, _) = curation_server(move |_| reply.clone()).await;
+            let (core, left) = signed_in(tmp.path(), &base).await;
+            left.remember(&base, &leaving_song("a"), Removal::Delete);
+            let lost = lost(&core, &left, &base).await;
+            assert_eq!((lost.len(), left.of_account(&base).len()), (told, noted));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deletion_stays_written_down_until_the_server_has_answered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let is_down = Arc::new(AtomicBool::new(true));
+        let down = is_down.clone();
+        let (base, _) = curation_server(move |path| match path {
+            "/api/curation/drop" if down.load(Ordering::SeqCst) => Some((503, serde_json::json!({}))),
+            "/api/curation/drop" => Some((200, serde_json::json!({}))),
+            _ => still_there(true),
+        })
+        .await;
+        let (core, left) = signed_in(tmp.path(), &base).await;
+        let (deleted, dropped) = (leaving_song("deleted"), leaving_song("dropped"));
+        hand_over(&core, &left, &base, &deleted, Removal::Delete).await.unwrap();
+        hand_over(&core, &left, &base, &dropped, Removal::Drop).await.unwrap();
+        assert_eq!(left.of_account(&base), [(deleted.clone(), Removal::Delete)]);
+
+        core.drain_outbox().await.unwrap();
+        forget_if_answered(&core, &left, &base, &deleted).await;
+        assert_eq!(left.of_account(&base).len(), 1);
+        assert!(lost(&core, &left, &base).await.is_empty(), "it is still on its way");
+
+        is_down.store(false, Ordering::SeqCst);
+        core.drain_outbox_last(&AtomicBool::new(false)).await.unwrap();
+        forget_if_answered(&core, &left, &base, &deleted).await;
+        assert!(left.of_account(&base).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_server_that_was_away_is_asked_about_a_deletion_when_it_is_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let is_away = Arc::new(AtomicBool::new(true));
+        let away = is_away.clone();
+        let (base, _) = curation_server(move |path| match path {
+            _ if away.load(Ordering::SeqCst) => Some((503, serde_json::json!({}))),
+            path if path.starts_with("/api/curation/") => still_there(true),
+            path if path.starts_with("/rest/") => Some(empty_library()),
+            _ => Some((404, serde_json::json!({}))),
+        })
+        .await;
+        let (core, left) = signed_in(tmp.path(), &base).await;
+        core.set_navidrome_credentials(music_sign_in(&base)).await;
+        left.remember(&base, &leaving_song("a"), Removal::Delete);
+        let dom = VirtualDom::new(|| rsx! {});
+        let (account, status) = dom.in_scope(ScopeId::ROOT, || {
+            (Signal::new(None), Signal::new(SyncUiStatus::default()))
+        });
+        let config = DesktopConfig::default();
+        let told = std::cell::RefCell::new(Vec::new());
+        let sync = || {
+            let tell = async {
+                let lost = lost(&core, &left, &base).await;
+                told.borrow_mut().extend(lost);
+            };
+            silent_sync::sync_silently(&core, &config, account, status, || true, async {}, tell)
+        };
+
+        sync().await;
+        assert!(told.borrow().is_empty());
+        is_away.store(false, Ordering::SeqCst);
+        sync().await;
+        assert_eq!(*told.borrow(), [(leaving_song("a"), Removal::Delete)]);
+    }
+
+    fn music_sign_in(base: &str) -> NavidromeCredentials {
+        NavidromeCredentials {
+            base_url: base.into(),
+            username: "listener".into(),
+            subsonic_salt: "salt".into(),
+            subsonic_token: "token".into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        }
+    }
+
+    fn empty_library() -> (u16, serde_json::Value) {
+        let library = serde_json::json!({
+            "status": "ok", "artists": {}, "albumList2": {}, "playlists": {}, "starred2": {},
+            "genres": {}, "searchResult3": {},
+        });
+        (200, serde_json::json!({ "subsonic-response": library }))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_play_that_is_on_its_way_at_the_limit_is_not_sent_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, seen) = curation_server(|_| {
+            std::thread::sleep(Duration::from_millis(400));
+            Some(empty_library())
+        })
+        .await;
+        let mut cfg = test_client_config(tmp.path());
+        cfg.offline_only = false;
+        cfg.navidrome = Some(music_sign_in(&base));
+        let core = SoulbeetCore::init(cfg).await.unwrap();
+        for song_id in ["first", "second"] {
+            let play = OutboxMutation::Scrobble {
+                song_id: song_id.into(),
+                submission: true,
+                played_at_unix: Utc::now().timestamp(),
+            };
+            core.enqueue_mutation(play).await.unwrap();
+        }
+        drain_until(&core, tokio::time::Instant::now() + Duration::from_millis(100)).await;
+
+        assert_eq!(seen.lock().unwrap().len(), 1, "nothing new starts after the limit");
+        let waiting = core.pending_outbox().await.unwrap();
+        assert_eq!(waiting.iter().map(|row| row.song_id.as_str()).collect::<Vec<_>>(), ["second"]);
+    }
+
+    #[tokio::test]
+    async fn signing_out_sends_what_is_open_while_the_sign_in_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, seen) = curation_server(|_| Some((200, serde_json::json!({})))).await;
+        let (core, left) = signed_in(tmp.path(), &base).await;
+        let item = leaving_song("deleted");
+        let leaving = send_last_removal(core.clone(), left.clone(), base.clone(), item, Removal::Delete, true);
+        let given_up = end_removals(&core, leaving, &asking(&base), &left, &base).await;
+        assert!(given_up.known.is_empty() && given_up.others == 0);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn signing_out_gives_up_removals_only_and_counts_each_of_them_once() {
+        for (answer, known) in [(still_there(true), 1), (unknown_song(), 0)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (base, _) = curation_server(move |path| match path {
+                path if path.contains("guard-preview") => answer.clone(),
+                _ => Some((503, serde_json::json!({}))),
+            })
+            .await;
+            let (core, left) = signed_in(tmp.path(), &base).await;
+            let deleted = leaving_song("deleted");
+            hand_over(&core, &left, &base, &deleted, Removal::Delete).await.unwrap();
+            for id in ["one", "two"] {
+                hand_over(&core, &left, &base, &leaving_song(id), Removal::Drop).await.unwrap();
+            }
+            hand_over(&core, &left, &base, &leaving_song("three"), Removal::Hide).await.unwrap();
+
+            let given_up = end_removals(&core, async {}, &asking(&base), &left, &base).await;
+            assert_eq!((given_up.known.len(), given_up.others), (known, 2));
+            let kept = core.pending_outbox().await.unwrap();
+            assert_eq!(kept.iter().map(|row| row.kind.as_str()).collect::<Vec<_>>(), ["star", "rate"]);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn signing_out_takes_two_seconds_at_most_and_calls_nothing_lost_without_an_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, _) = curation_server(|_| None).await;
+        let (core, left) = signed_in(tmp.path(), &base).await;
+        let started = Instant::now();
+        let work = |item, removal| {
+            let work = send_last_removal(core.clone(), left.clone(), base.clone(), item, removal, true);
+            async move { drop(tokio::time::timeout(LEAVE_LIMIT, work).await) }
+        };
+        let (deleted, dropped) = (leaving_song("deleted"), leaving_song("dropped"));
+        let open = [work(deleted.clone(), Removal::Delete), work(dropped.clone(), Removal::Drop)];
+        let leaving = async { drop(futures::future::join_all(open).await) };
+        let given_up = end_removals(&core, leaving, &asking(&base), &left, &base).await;
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!((given_up.known.as_slice(), given_up.others), (&[(dropped, Removal::Drop)][..], 0));
+        assert!(left.of_account(&base).contains(&(deleted, Removal::Delete)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waiting_hearts_go_out_when_the_same_listener_signs_in_again_and_never_for_another() {
+        let tmp = tempfile::tempdir().unwrap();
+        let is_away = Arc::new(AtomicBool::new(false));
+        let away = is_away.clone();
+        let (base, seen) = curation_server(move |path| match path {
+            _ if away.load(Ordering::SeqCst) => None,
+            path if path.starts_with("/rest/") => Some(empty_library()),
+            _ => Some((200, serde_json::json!({}))),
+        })
+        .await;
+        let sign_in = |listener: &str| {
+            let config = DesktopConfig {
+                soulbeet_base_url: Some(base.clone()),
+                auth_token: Some(listener.into()),
+                auth_kind: DesktopAuthKind::Bearer,
+                ..Default::default()
+            };
+            let client = ClientConfig {
+                soulbeet_base_url: Some(base.clone()),
+                soulbeet_auth: config.soulbeet_auth(),
+                navidrome: Some(music_sign_in(&base)),
+                offline_only: false,
+                ..test_client_config(tmp.path())
+            };
+            async move {
+                let core = config.open_library(client).await.unwrap().0;
+                // As the studio does after every sign-in.
+                core.drain_outbox().await.unwrap();
+                core.sync_now(false).await.unwrap();
+                (core, config.account())
+            }
+        };
+        let hearts = || {
+            let seen = seen.lock().unwrap();
+            let hearts = seen.iter().filter(|(path, _)| path == "/api/curation/star");
+            hearts.map(|(_, body)| body.clone()).collect::<Vec<_>>()
+        };
+
+        let (core, account) = sign_in("anna").await;
+        let left = RemovalFile::beside(&tmp.path().join("config.json"));
+        let on = |song_id: &str| OutboxMutation::Star {
+            song_id: song_id.into(),
+            starred: true,
+            discovery_track_id: None,
+        };
+        core.enqueue_mutation(on("off")).await.unwrap();
+        core.drain_outbox().await.unwrap();
+        assert_eq!(hearts().len(), 1, "the server has this heart");
+        is_away.store(true, Ordering::SeqCst);
+        core.enqueue_mutation(on("pressed")).await.unwrap();
+        core.take_heart_off_with_undo("off").await.unwrap();
+        // Nobody heard of this heart, so once it is off again there is nothing to say.
+        core.enqueue_mutation(on("never sent")).await.unwrap();
+        core.take_heart_off_with_undo("never sent").await.unwrap();
+        let waiting = core.pending_outbox().await.unwrap();
+        assert_eq!(waiting.iter().map(|row| row.song_id.as_str()).collect::<Vec<_>>(), ["pressed", "off"]);
+        hand_over(&core, &left, &account, &leaving_song("dropped"), Removal::Drop).await.unwrap();
+        let leaving = async { core.send_heart("off").await.unwrap() };
+        let given_up = end_removals(&core, leaving, &asking(&base), &left, &account).await;
+        assert_eq!((given_up.known.len(), given_up.others), (0, 1), "only the Drop is given up");
+        drop(core);
+        is_away.store(false, Ordering::SeqCst);
+        let sent = hearts().len();
+        let asked = seen.lock().unwrap().len();
+
+        let (core, _) = sign_in("ben").await;
+        assert!(core.pending_outbox().await.unwrap().is_empty());
+        assert_eq!(hearts().len(), sent, "another listener sends nothing of it");
+        drop(core);
+
+        let (core, _) = sign_in("anna").await;
+        assert!(core.pending_outbox().await.unwrap().is_empty());
+        let now = hearts().split_off(sent);
+        assert_eq!(now.len(), 2, "{now:?}");
+        for (song, starred) in [("pressed", true), ("off", false)] {
+            let said = [format!("\"{song}\""), format!("\"starred\":{starred}")];
+            assert!(now.iter().any(|body| said.iter().all(|part| body.contains(part))), "{song}: {now:?}");
+        }
+        let after = seen.lock().unwrap().split_off(asked);
+        assert!(after.iter().all(|(path, _)| path != "/api/curation/drop"), "what was given up stays so");
+    }
+
     #[tokio::test]
     async fn play_now_in_the_details_says_that_a_pick_has_no_song_and_changes_nothing() {
         let mut dom = VirtualDom::new(|| {
@@ -12884,7 +13848,7 @@ pub(crate) mod tests {
             .unwrap();
         }
 
-        let library_starred = load_library_starred_tracks(&core).await;
+        let library_starred = load_library_starred_tracks(&core).await.unwrap();
         assert_eq!(library_starred.len(), 30);
         assert_eq!(library_starred.first().unwrap().id, "star-29");
         assert_eq!(library_starred.last().unwrap().id, "star-00");

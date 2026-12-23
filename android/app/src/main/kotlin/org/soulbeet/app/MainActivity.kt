@@ -31,6 +31,8 @@ import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.tv.SoulbeetTv
 import org.soulbeet.app.ui.SoulbeetApp
 import org.soulbeet.app.ui.components.LocalAppStart
+import org.soulbeet.app.ui.components.LocalUndoWindows
+import org.soulbeet.app.ui.components.UndoWindows
 
 internal val Context.isTelevision: Boolean
     get() = resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK == Configuration.UI_MODE_TYPE_TELEVISION ||
@@ -67,6 +69,7 @@ class MainActivity : AppCompatActivity() {
                     LocalSongDecisions provides viewModel.decisions,
                     LocalDecisionsOff provides off,
                     LocalAppStart provides viewModel.startId,
+                    LocalUndoWindows provides remember { UndoWindows() },
                 ) {
                     SoulbeetApp(
                         viewModel = viewModel,

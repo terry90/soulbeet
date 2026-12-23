@@ -3,6 +3,7 @@ package org.soulbeet.app
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -29,13 +30,18 @@ import org.soulbeet.app.data.ImportBlocker
 import org.soulbeet.app.data.ImportFailure
 import org.soulbeet.app.data.ImportRefusal
 import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.data.PlaylistImportEnd
 import org.soulbeet.app.data.PlaylistReviewUi
+import org.soulbeet.app.data.ResolvedShareUrlUi
 import org.soulbeet.app.data.ReviewStage
 import org.soulbeet.app.data.ReviewTotals
 import org.soulbeet.app.data.ShareCaptureController
+import org.soulbeet.app.data.ShareCaptureUiState
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
 import java.io.IOException
+import java.net.ConnectException
+import java.net.UnknownHostException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -51,10 +57,13 @@ class PlaylistImportControllerTest {
 
     private val resolved = ArrayDeque<String>()
     private val commits = ArrayDeque<() -> Pair<Int, String>>()
-    private val retries = ArrayDeque<Pair<Int, String>>()
+    private val retries = ArrayDeque<() -> Pair<Int, String>>()
     private val sent = mutableListOf<JSONObject>()
     private var folder = "\"/music/alice\""
     private var hold: CompletableDeferred<Unit>? = null
+
+    /** Holds the next link only. */
+    private var holdLink: CompletableDeferred<Unit>? = null
 
     private val controller = ShareCaptureController(
         SoulbeetApiClient(
@@ -63,7 +72,11 @@ class PlaylistImportControllerTest {
                     val path = chain.request().url.encodedPath
                     val body = Buffer().also { chain.request().body?.writeTo(it) }.readUtf8()
                     val (code, answer) = when (path) {
-                        "/api/share/resolve" -> 200 to resolved.removeFirst()
+                        "/api/share/resolve" -> {
+                            val answer = resolved.removeFirst()
+                            holdLink?.also { holdLink = null }?.let { runBlocking { it.await() } }
+                            200 to answer
+                        }
                         "/api/folder" -> 200 to folder
                         "/api/playlists/import/commit" -> {
                             sent += JSONObject(body).getJSONObject("req")
@@ -72,7 +85,8 @@ class PlaylistImportControllerTest {
                         }
                         "/api/playlists/import/retry-refused" -> {
                             sent += JSONObject(body).getJSONObject("req")
-                            retries.removeFirst()
+                            hold?.let { runBlocking { it.await() } }
+                            retries.removeFirst()()
                         }
                         else -> error("asked for $path")
                     }
@@ -84,6 +98,8 @@ class PlaylistImportControllerTest {
     )
 
     private val review: PlaylistReviewUi get() = controller.state.value.review!!
+
+    private val state get() = controller.state.value
 
     private fun preview(
         songs: List<String> = titles,
@@ -196,6 +212,8 @@ class PlaylistImportControllerTest {
         controller.importSongs(config)
         assertEquals(ImportBlocker.NAME_TAKEN, review.blocker)
         assertNull("the same name is not sent again", controller.importSongs(config))
+        controller.updateReview { it.toggle(0).toggle(0).rename("Night Walk ") }
+        assertEquals("only another name is free", ImportBlocker.NAME_TAKEN, review.blocker)
 
         controller.updateReview { it.rename("Night Walk 2") }
         assertNull(review.blocker)
@@ -238,7 +256,7 @@ class PlaylistImportControllerTest {
         assertEquals(ImportRefusal.DOWNLOAD_LIMIT, review.result!!.refusedSongs[0].reason)
 
         controller.updateReview { it.toggle(1) }
-        retries += 200 to JSONArray(listOf(outcome(3, "queued"))).toString()
+        retries += { 200 to JSONArray(listOf(outcome(3, "queued"))).toString() }
         controller.retryRefusedSongs(config)
         assertEquals("batch-1", sent.last().getString("batch_id"))
         val track = sent.last().getJSONArray("tracks").getJSONObject(0)
@@ -248,7 +266,7 @@ class PlaylistImportControllerTest {
         assertEquals(2 to 1, review.result!!.queued to review.result!!.refused)
 
         controller.updateReview { it.toggle(1) }
-        retries += refusal("unknown_handle")
+        retries += { refusal("unknown_handle") }
         controller.retryRefusedSongs(config)
         assertFalse("the server forgot the import", review.result!!.canRetry)
     }
@@ -266,14 +284,14 @@ class PlaylistImportControllerTest {
     }
 
     @Test
-    fun aPossibleMatchCountsAsADownloadAndAnUnansweredSongAsNeither() = runTest {
+    fun everySongCountsOnceInTheTotals() = runTest {
         open(
             preview {
                 put("match_status", if (it == 0) "fuzzy" else "missing")
                 if (it == 1) put("lookup_failed", true)
             },
         )
-        assertEquals(ReviewTotals(toDownload = 3, possible = 1, unchecked = 1), review.totals)
+        assertEquals(ReviewTotals(toDownload = 2, toCheck = 1, unchecked = 1), review.totals)
     }
 
     @Test
@@ -282,11 +300,462 @@ class PlaylistImportControllerTest {
         controller.changeLink("https://example.com/none")
         resolved += "not json"
         withContext(Dispatchers.Default) { controller.retryResolve(config) }
-        val state = controller.state.value
         assertTrue(state.isEditingLink)
         assertEquals("https://example.com/none", state.rawText)
         assertEquals(ImportFailure.OTHER, state.linkFailure)
         controller.changeLink(link)
-        assertNull(controller.state.value.linkFailure)
+        assertNull(state.linkFailure)
+    }
+
+    @Test
+    fun aPastedLinkToOneSongStaysInItsFieldAndASharedOneOpensTheSong() = runTest {
+        val song = """{"kind":"track","platform":"spotify","source_url":"$link","artist":"Hollow Pines","title":"Wisteria"}"""
+        controller.openImport()
+        controller.changeLink(link)
+        resolved += song
+        controller.retryResolve(config)
+        assertTrue(state.isEditingLink)
+        assertEquals(link to ImportFailure.UNUSABLE, state.rawText to state.linkFailure)
+        assertNull(state.resolved)
+
+        open(song)
+        assertFalse(state.isEditingLink)
+        assertEquals("Wisteria", (state.resolved as ResolvedShareUrlUi.Track).title)
+    }
+
+    /** Asks for a link, does [meanwhile] before its answer comes, then lets it come. */
+    private suspend fun lateAnswer(meanwhile: suspend () -> Unit) = coroutineScope {
+        val gate = CompletableDeferred<Unit>().also { holdLink = it }
+        resolved += preview(songs = listOf("Too late"))
+        val first = async { controller.handleIncomingSharedText(link, config) }
+        while (resolved.isNotEmpty()) yield()
+        meanwhile()
+        gate.complete(Unit)
+        first.await()
+    }
+
+    @Test
+    fun aLateAnswerForAnEarlierLinkIsDropped() = runTest {
+        lateAnswer {
+            resolved += preview()
+            controller.handleIncomingSharedText("$link-2", config)
+        }
+        assertEquals("$link-2", state.rawText)
+        assertEquals(titles, review.collection.tracks.map { it.title })
+    }
+
+    @Test
+    fun aLateAnswerForTheSameLinkSharedTwiceIsDropped() = runTest {
+        lateAnswer { open() }
+        assertEquals(titles, review.collection.tracks.map { it.title })
+    }
+
+    @Test
+    fun aLateAnswerDoesNotOpenAClosedSheetAgain() = runTest {
+        lateAnswer { controller.dismiss() }
+        assertEquals(ShareCaptureUiState(), state)
+    }
+
+    @Test
+    fun aReviewPutAsideKeepsItsNameAndPicksUntilAnotherLink() = runTest {
+        open()
+        controller.updateReview { it.rename("Mine").toggle(1) }
+        controller.putAside()
+        assertFalse(state.isOpen)
+        controller.openImport()
+        assertTrue(state.isOpen)
+        assertEquals("Mine" to setOf(0, 2, 3), review.name to review.chosen)
+
+        controller.putAside()
+        controller.handleIncomingSharedText(link, config)
+        assertEquals("the same link again", "Mine", review.name)
+
+        controller.putAside()
+        resolved += preview()
+        controller.handleIncomingSharedText("$link-2", config)
+        assertEquals("Night Walk", review.name)
+
+        controller.dismiss()
+        controller.openImport()
+        assertTrue("closed for good", state.isEditingLink)
+        assertNull(state.review)
+    }
+
+    /** An import that ends while its sheet is put aside. */
+    private suspend fun endAside(answer: () -> Pair<Int, String>): PlaylistImportEnd = coroutineScope {
+        open()
+        val gate = CompletableDeferred<Unit>().also { hold = it }
+        commits += answer
+        val import = async { controller.importSongs(config) }
+        while (sent.isEmpty()) yield()
+        controller.putAside()
+        gate.complete(Unit)
+        hold = null
+        import.await()!!
+    }
+
+    @Test
+    fun anImportPutAsideComesBackOnlyWhenItFailed() = runTest {
+        assertTrue(endAside { 200 to done("in_library", "queued", "queued", "queued").toString() }.unseen)
+        assertNull(state.review)
+
+        sent.clear()
+        val failed = endAside { refusal("playlist_name_taken") }
+        assertTrue(failed.unseen)
+        assertNull(failed.kept)
+        controller.openImport()
+        assertEquals(ImportBlocker.NAME_TAKEN, review.blocker)
+    }
+
+    @Test
+    fun anImportPutAsideBehindAResultComesBackWhenItFailed() = runTest {
+        importWithOneRefused()
+        controller.dismiss()
+        sent.clear()
+        resolved += preview()
+        controller.handleIncomingSharedText("$link-2", config)
+        val gate = CompletableDeferred<Unit>().also { hold = it }
+        commits += { refusal("playlist_name_taken") }
+        val import = async { controller.importSongs(config) }
+        while (sent.isEmpty()) yield()
+        controller.putAside()
+        controller.openKept()
+        gate.complete(Unit)
+        assertTrue(import.await()!!.unseen)
+        assertEquals("the result stays", ReviewStage.RESULT, review.stage)
+        controller.dismiss()
+        controller.openImport()
+        assertEquals(ImportBlocker.NAME_TAKEN, review.blocker)
+        assertEquals("$link-2", state.rawText)
+    }
+
+    @Test
+    fun aReviewPutAsideOutlivesTheResultOfAnotherImport() = runTest {
+        importWithOneRefused()
+        controller.dismiss()
+        resolved += preview()
+        controller.handleIncomingSharedText("$link-2", config)
+        controller.updateReview { it.rename("Mine").toggle(1) }
+        for (close in listOf(controller::dismiss, controller::putAside)) {
+            controller.putAside()
+            controller.openKept()
+            assertEquals(ReviewStage.RESULT, review.stage)
+            close()
+            assertFalse(state.isOpen)
+            controller.openImport()
+            assertEquals("Mine" to setOf(0, 2, 3), review.name to review.chosen)
+        }
+
+        controller.putAside()
+        controller.openKept()
+        controller.handleIncomingSharedText("$link-2", config)
+        assertEquals("the same link again", "Mine", review.name)
+
+        controller.putAside()
+        controller.openKept()
+        open()
+        controller.dismiss()
+        controller.openImport()
+        assertNull("another link took its place", state.review)
+    }
+
+    @Test
+    fun aLinkInItsFieldIsKeptUntilTheSheetIsClosedForGood() = runTest {
+        controller.openImport()
+        controller.changeLink(link)
+        controller.putAside()
+        assertFalse(state.isOpen)
+        controller.openImport()
+        assertEquals(link to true, state.rawText to state.isEditingLink)
+
+        controller.putAside()
+        controller.forget()
+        assertEquals("the next listener", ShareCaptureUiState(), state)
+
+        controller.openImport()
+        controller.changeLink(link)
+        controller.dismiss()
+        controller.openImport()
+        assertEquals("", state.rawText)
+    }
+
+    @Test
+    fun aLinkInItsFieldOutlivesTheResultOpenedAboveIt() = runTest {
+        importWithOneRefused()
+        controller.dismiss()
+        controller.openImport()
+        controller.changeLink("$link-2")
+        controller.openKept()
+        controller.putAside()
+        controller.openImport()
+        assertEquals("$link-2" to true, state.rawText to state.isEditingLink)
+    }
+
+    private suspend fun importWithOneRefused() {
+        open()
+        commits += { 200 to done("in_library", "refused", "queued", "queued").toString() }
+        controller.importSongs(config)
+    }
+
+    @Test
+    fun aRefusedSongOutlivesTheSheet() = runTest {
+        importWithOneRefused()
+        controller.updateReview { it.openRefused() }
+        controller.dismiss()
+        controller.openImport()
+        assertTrue(state.isEditingLink)
+        assertEquals("Wisteria", state.offered!!.result.refusedSongs.single().track.title)
+
+        controller.dropKept()
+        assertNull(state.kept)
+        controller.bringBackKept()
+        controller.openKept()
+        assertEquals(ReviewStage.RESULT, review.stage)
+        controller.updateReview { it.openRefused() }
+        retries += { 200 to JSONArray(listOf(outcome(1, "queued"))).toString() }
+        assertNull(controller.retryRefusedSongs(config))
+        assertNull("every song started", state.kept)
+
+        controller.dismiss()
+        controller.openImport()
+        assertNull(state.offered)
+    }
+
+    @Test
+    fun anotherTryThatEndsAfterClosingIsKeptToo() = runTest {
+        importWithOneRefused()
+        controller.updateReview { it.openRefused() }
+        val gate = CompletableDeferred<Unit>().also { hold = it }
+        val library = outcome(1, "refused").put("reason", "library_check")
+        retries += { 200 to JSONArray(listOf(library)).toString() }
+        val retry = async { controller.retryRefusedSongs(config) }
+        while (sent.size < 2) yield()
+        controller.dismiss()
+        gate.complete(Unit)
+        val told = retry.await()!!
+        assertEquals(ImportRefusal.LIBRARY_CHECK, told.result.refusedSongs.single().reason)
+        assertEquals(told, state.kept)
+    }
+
+    /** Imports, closes the sheet while refused songs are tried again and opens it at the link. */
+    private suspend fun duringARetry(answer: List<JSONObject>, meanwhile: () -> Unit) = coroutineScope {
+        open()
+        commits += { 200 to done("in_library", "refused", "refused", "queued").toString() }
+        controller.importSongs(config)
+        controller.updateReview { it.openRefused() }
+        val gate = CompletableDeferred<Unit>().also { hold = it }
+        retries += { 200 to JSONArray(answer).toString() }
+        val retry = async { controller.retryRefusedSongs(config) }
+        while (sent.size < 2) yield()
+        controller.dismiss()
+        controller.openImport()
+        meanwhile()
+        gate.complete(Unit)
+        retry.await()
+    }
+
+    @Test
+    fun undoGivesBackWhatWasDismissedAndNotWhatTheSheetOpenedWith() = runTest {
+        duringARetry(listOf(outcome(1, "queued"), outcome(2, "refused"))) {}
+        assertEquals(2 to 1, state.offered!!.result.refused to state.kept!!.result.refused)
+        val shown = state.kept
+        controller.dropKept()
+        controller.bringBackKept()
+        assertEquals(shown, state.kept)
+    }
+
+    @Test
+    fun aTryThatEndsAfterDismissingTellsNothingAndIsLearned() = runTest {
+        val told = duringARetry(listOf(outcome(1, "queued"), outcome(2, "refused"))) { controller.dropKept() }
+        assertNull(told)
+        assertNull(state.kept)
+        controller.bringBackKept()
+        assertEquals(1, state.kept!!.result.refused)
+    }
+
+    @Test
+    fun nothingIsLeftToUndoWhenEveryDismissedSongStarted() = runTest {
+        duringARetry(listOf(outcome(1, "queued"), outcome(2, "queued"))) { controller.dropKept() }
+        assertNull(state.dismissed)
+        controller.bringBackKept()
+        assertNull(state.kept)
+    }
+
+    @Test
+    fun theReasonOfARefusedTryGoesWithWhatComesNext() = runTest {
+        importWithOneRefused()
+        controller.updateReview { it.openRefused() }
+        val changes = listOf<(PlaylistReviewUi) -> PlaylistReviewUi>(
+            { it.toggle(1).toggle(1) },
+            { it.backToResult().openRefused() },
+        )
+        for (change in changes) {
+            retries += { refusal("navidrome_unreachable") }
+            controller.retryRefusedSongs(config)
+            assertEquals(ImportFailure.LIBRARY_AWAY, review.trouble)
+            controller.updateReview(change)
+            assertNull(review.trouble)
+        }
+        val gate = CompletableDeferred<Unit>().also { hold = it }
+        retries += { refusal("navidrome_unreachable") }
+        val retry = async { controller.retryRefusedSongs(config) }
+        while (review.stage != ReviewStage.RETRYING) yield()
+        assertNull("while it is tried again", review.trouble)
+        gate.complete(Unit)
+        retry.await()
+        assertEquals(ImportFailure.LIBRARY_AWAY, review.trouble)
+    }
+
+    @Test
+    fun aSongRefusedAgainSaysSoUntilSomethingChanges() = runTest {
+        importWithOneRefused()
+        controller.updateReview { it.openRefused() }
+        retries += { 200 to JSONArray(listOf(outcome(1, "refused"))).toString() }
+        assertNull("the sheet says it", controller.retryRefusedSongs(config))
+        assertEquals(1, review.stillRefused)
+        controller.updateReview { it.toggle(1) }
+        assertEquals(0, review.stillRefused)
+    }
+
+    @Test
+    fun nothingOfOneListenerIsKeptForTheNext() = runTest {
+        importWithOneRefused()
+        controller.dismiss()
+        controller.forget()
+        assertEquals(ShareCaptureUiState(), state)
+
+        sent.clear()
+        open()
+        val gate = CompletableDeferred<Unit>().also { hold = it }
+        commits += { 200 to done("refused").toString() }
+        val import = async { controller.importSongs(config) }
+        while (sent.isEmpty()) yield()
+        controller.forget()
+        gate.complete(Unit)
+        assertNull(import.await())
+        assertEquals("an answer after signing out", ShareCaptureUiState(), state)
+    }
+
+    @Test
+    fun aServerThatWasNeverReachedLeavesTheReviewOpen() = runTest {
+        open()
+        commits += { throw UnknownHostException("music.example.com") }
+        controller.importSongs(config)
+        assertEquals(ImportFailure.UNREACHABLE to false, review.trouble to review.locked)
+
+        controller.updateReview { it.rename("Mine") }
+        commits += { throw ConnectException().apply { addSuppressed(IOException("connection reset")) } }
+        controller.importSongs(config)
+        assertEquals("the attempt before it may have been sent", ImportFailure.NO_ANSWER, review.trouble)
+        commits += { throw ConnectException() }
+        controller.importSongs(config)
+        assertEquals("so may the first request", ImportFailure.NO_ANSWER, review.trouble)
+        assertTrue(review.locked)
+    }
+
+    @Test
+    fun aNameTheLostAnswerTookIsThePlaylistItself() = runTest {
+        open()
+        commits += { throw IOException("connection reset") }
+        controller.importSongs(config)
+        commits += { refusal("playlist_name_taken") }
+        val end = controller.importSongs(config)!!
+        assertEquals(ImportFailure.ALREADY_THERE, end.failure)
+        assertEquals(null to true, review.blocker to review.locked)
+        assertNull("it is not imported again", controller.importSongs(config))
+        assertEquals(2, sent.size)
+    }
+
+    /** The first request has no answer, the second finds no library, then the library is looked at. */
+    private suspend fun lostThenAway() {
+        commits += { throw IOException("connection reset") }
+        controller.importSongs(config)
+        commits += { refusal("navidrome_unreachable") }
+        controller.importSongs(config)
+        assertEquals(ImportBlocker.LIBRARY_UNCHECKED, review.blocker)
+        resolved += preview()
+        controller.checkReviewAgain(config)
+        assertNull(review.blocker)
+    }
+
+    @Test
+    fun aLostAnswerIsRememberedUntilItsNameHasOne() = runTest {
+        open()
+        lostThenAway()
+        commits += { refusal("playlist_name_taken") }
+        assertEquals(ImportFailure.ALREADY_THERE, controller.importSongs(config)!!.failure)
+        assertEquals("the same request", 1, sent.map { it.getString("request_id") }.toSet().size)
+    }
+
+    @Test
+    fun otherSongsAfterALostAnswerAreAnotherRequest() = runTest {
+        open()
+        lostThenAway()
+        controller.updateReview { it.toggle(3) }
+        commits += { refusal("playlist_name_taken") }
+        assertEquals(ImportFailure.ALREADY_THERE, controller.importSongs(config)!!.failure)
+        assertEquals(3, sent.last().getJSONArray("tracks").length())
+        assertNotEquals(sent[0].getString("request_id"), sent.last().getString("request_id"))
+    }
+
+    @Test
+    fun anotherNameAfterALostAnswerHasNoneOfItsOwn() = runTest {
+        open()
+        lostThenAway()
+        controller.updateReview { it.rename("Night Walk 2") }
+        commits += { refusal("playlist_name_taken") }
+        assertEquals(ImportFailure.NAME_TAKEN, controller.importSongs(config)!!.failure)
+        assertEquals(ImportBlocker.NAME_TAKEN, review.blocker)
+    }
+
+    @Test
+    fun aPlaylistTheListenerHadBeforeIsNotSaidToBeThereNow() = runTest {
+        open()
+        val playlists = mutableListOf("Night Walk")
+        commits += { throw IOException("connection reset") }
+        controller.importSongs(config) { it in playlists }
+        commits += { refusal("playlist_name_taken") }
+        assertEquals(ImportFailure.NAME_TAKEN, controller.importSongs(config) { it in playlists }!!.failure)
+
+        controller.updateReview { it.rename("Night Walk 2") }
+        commits += { throw IOException("connection reset") }
+        controller.importSongs(config) { it in playlists }
+        playlists += "Night Walk 2"
+        commits += { refusal("playlist_name_taken") }
+        assertEquals(
+            "it came with the lost request",
+            ImportFailure.ALREADY_THERE,
+            controller.importSongs(config) { it in playlists }!!.failure,
+        )
+    }
+
+    @Test
+    fun aFailureGoesWithItsCause() = runTest {
+        open()
+        commits += { refusal("folder_required") }
+        controller.importSongs(config)
+        assertEquals(ImportBlocker.FOLDER, review.blocker)
+        controller.checkReviewAgain(config)
+        assertNull(review.blocker)
+        assertNull(review.trouble)
+
+        commits += { refusal("internal") }
+        controller.importSongs(config)
+        assertEquals(ImportFailure.OTHER, review.trouble)
+        controller.updateReview { it.toggle(1) }
+        assertNull(review.trouble)
+    }
+
+    @Test
+    fun aReviewOpenedAgainOfflineSaysSoAndSendsNothing() = runTest {
+        open()
+        controller.putAside()
+        controller.openImport(offlineOnly = true)
+        assertEquals(ImportBlocker.OFFLINE, review.blocker)
+        assertNull(controller.importSongs(config.copy(offlineOnly = true)))
+        controller.putAside()
+        controller.openImport()
+        assertNull(review.blocker)
+        assertTrue(sent.isEmpty())
     }
 }

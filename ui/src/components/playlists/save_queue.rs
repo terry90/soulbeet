@@ -44,7 +44,11 @@ pub fn SaveQueueDialog(
                     button {
                         r#type: "button",
                         aria_disabled: saving.then_some("true"),
-                        class: button_classes(ButtonVariant::Ghost, ButtonSize::Lg, ButtonShape::Pill),
+                        // Its word starts on the line of the title.
+                        class: format!(
+                            "{} -ml-5",
+                            button_classes(ButtonVariant::Ghost, ButtonSize::Lg, ButtonShape::Pill),
+                        ),
                         onclick: move |_| close(()),
                         "{t.modal_cancel()}"
                     }
@@ -87,8 +91,11 @@ pub fn SaveQueueDialog(
                     class: "{FIELD_CLASS} min-h-[44px]",
                     oninput: move |evt| name.set(evt.value()),
                 }
-                if let Some(problem) = error.or(blocked) {
-                    p { role: "alert", class: "mt-[8px] text-[13px] leading-[18px] text-beet-crimson-text", "{problem}" }
+                // Always as high as two lines, so that the buttons stay where they are.
+                div { role: "alert", class: "mt-[8px] min-h-[36px] text-[13px] leading-[18px] text-beet-crimson-text",
+                    if let Some(problem) = error.or(blocked) {
+                        p { "{problem}" }
+                    }
                 }
             }
         }
@@ -141,9 +148,14 @@ mod tests {
         assert!(first.contains("Save playlist</h2>"), "{first}");
         assert!(first.contains("4 songs in queue order"), "{first}");
         assert_eq!(said(&first), "Save", "{first}");
-        assert!(!first.contains("role=\"alert\""), "{first}");
+        let room = |html: &str| {
+            let alert = &html[html.find("role=\"alert\"").unwrap()..];
+            alert[..alert.find('>').unwrap()].to_string()
+        };
         let failed = html(false, Some("Navidrome did not answer"), None);
         assert!(failed.contains("Navidrome did not answer</p>"), "{failed}");
+        assert!(room(&first).contains("min-h-[36px]"), "two lines from the start: {first}");
+        assert_eq!(room(&first), room(&failed));
         assert_eq!(said(&failed), "Retry", "{failed}");
     }
 

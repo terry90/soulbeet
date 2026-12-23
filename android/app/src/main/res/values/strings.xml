@@ -63,7 +63,6 @@
     <string name="android_common_save_changes">Save Changes</string>
     <string name="android_common_share">Share</string>
     <string name="android_common_shuffle">Shuffle</string>
-    <string name="android_common_skip">Skip</string>
     <string name="android_common_starting">Starting…</string>
     <string name="android_common_syncing">Syncing...</string>
     <string name="android_common_try_again">Try Again</string>
@@ -170,7 +169,7 @@
     <string name="android_guard_protected_title">Protected Library Track</string>
     <string name="android_guard_remove_title">Remove from Library?</string>
     <string name="android_guard_row_drop_staging">Drop from Discovery staging</string>
-    <string name="android_guard_row_kept_hide">Kept on disk · unstar &amp; hide</string>
+    <string name="android_guard_row_kept_hide">Kept on disk · remove favorite &amp; hide</string>
     <string name="android_guard_row_perm_delete">Permanent delete from disk &amp; Beets</string>
     <string name="android_guard_row_unavailable">Unavailable (skipped)</string>
     <string name="android_guard_shared_title">Shared Household Track</string>
@@ -196,9 +195,8 @@
     <string name="android_library_cat_albums">Albums</string>
     <string name="android_library_cat_artists">Artists</string>
     <string name="android_library_cat_cached">Cached</string>
-    <string name="android_library_cat_discovery">Discovery</string>
     <string name="android_library_cat_playlists">Playlists</string>
-    <string name="android_library_cat_starred">Starred</string>
+    <string name="android_library_cat_starred">Favorites</string>
     <string name="android_library_cat_tracks">Tracks</string>
     <string name="android_library_delete_album">Delete Album</string>
     <string name="android_library_delete_playlist">Delete Playlist</string>
@@ -214,12 +212,11 @@
     <string name="android_library_empty_discovery">No pending discovery tracks.</string>
     <string name="android_library_empty_playlist_tracks">No tracks in this playlist.</string>
     <string name="android_library_empty_playlists">No custom playlists yet. Tap + New Playlist to create one.</string>
-    <string name="android_library_empty_starred">No starred tracks yet.</string>
     <string name="android_library_loading_albums">Loading albums...</string>
     <string name="android_library_loading_artists">Loading artists...</string>
     <string name="android_library_loading_cached">Loading cached tracks...</string>
     <string name="android_library_loading_playlists">Loading playlists...</string>
-    <string name="android_library_loading_starred">Loading starred tracks...</string>
+    <string name="android_library_loading_starred">Loading favorites...</string>
     <string name="android_library_no_downloads_offline">No downloads yet</string>
     <string name="android_library_no_downloads_offline_hint">When you\'re online, download an album or playlist to listen here.</string>
     <string name="android_library_offline_cache_header">OFFLINE CACHE · %1$s</string>
@@ -247,7 +244,6 @@
     <string name="android_library_syncing_artists">Syncing artists...</string>
     <string name="android_library_syncing_cached">Syncing cached tracks...</string>
     <string name="android_library_syncing_playlists">Syncing playlists...</string>
-    <string name="android_library_syncing_starred">Syncing starred tracks...</string>
     <string name="android_library_syncing_tracks">Syncing tracks...</string>
     <string name="android_library_top_tracks_upper">TOP TRACKS</string>
     <string name="android_living_active_summary">%1$s of %2$s active</string>
@@ -274,7 +270,7 @@
     <string name="android_lyrics_fetch">Fetch Lyrics</string>
     <string name="android_lyrics_none_saved">No synced lyrics saved yet</string>
     <string name="android_lyrics_not_found">No lyrics found for this track</string>
-    <string name="android_mix_awaiting_body">Play or star songs to help Soulbeet choose music for you. New picks will appear here.</string>
+    <string name="android_mix_awaiting_body">Play songs or add favorites to help Soulbeet choose music for you. New picks will appear here.</string>
     <string name="android_mix_awaiting_fill">Waiting for picks</string>
     <string name="android_mix_awaiting_title">Waiting for picks</string>
     <string name="android_mix_badge_mix">MIX</string>
@@ -386,7 +382,6 @@
     <string name="android_player_audio_fallback">AUDIO</string>
     <string name="android_player_bitrate_kbps">%1$s kbps</string>
     <string name="android_player_bitrate_variable">Variable</string>
-    <string name="android_player_cached_upper">CACHED</string>
     <string name="android_player_collapse_cd">Collapse Now Playing</string>
     <string name="android_player_devices">Devices</string>
     <string name="android_player_lyrics">Lyrics</string>
@@ -395,11 +390,10 @@
     <string name="android_player_next_cd">Next track</string>
     <string name="android_player_nothing_playing">Nothing playing</string>
     <string name="android_player_pause_cd">Pause</string>
-    <string name="android_player_pick_track">Pick a track to begin</string>
+    <string name="android_player_pick_track">Pick a track</string>
     <string name="android_player_play_cd">Play</string>
     <string name="android_player_play_here">Play here</string>
     <string name="android_player_prev_cd">Previous track</string>
-    <string name="android_player_preview">Preview</string>
     <string name="android_player_preview_can_count">This preview can count in your listening history.</string>
     <string name="android_player_preview_cd">Waiting for Keep or Drop</string>
     <string name="android_player_preview_info_banner">Waiting for Keep or Drop</string>
@@ -561,7 +555,7 @@
     <string name="android_settings_autopin_seasonal">Seasonal mixes</string>
     <string name="android_settings_autopin_seasonal_sub">Download current seasonal mixes.</string>
     <string name="android_settings_autopin_starred">Favorites</string>
-    <string name="android_settings_autopin_starred_sub">Save songs you star for offline listening.</string>
+    <string name="android_settings_autopin_starred_sub">Save your favorites for offline listening.</string>
     <string name="android_settings_autopin_wifi">Unmetered networks only</string>
     <string name="android_settings_autopin_wifi_sub">Skip metered connections, including metered Wi-Fi. Manual downloads can still use mobile data.</string>
     <string name="android_settings_cache_summary">%1$s · %2$s (%3$s temporary)</string>
@@ -762,7 +756,7 @@
     <string name="android_sound_signature_sounds">Signature Sounds</string>
     <string name="android_sound_signature_sub">Tap any style to open a mood session around it</string>
     <string name="android_sound_stat_explored">Library Explored</string>
-    <string name="android_sound_stat_favorites">Starred Favorites</string>
+    <string name="android_sound_stat_favorites">Favorites</string>
     <string name="android_sound_stat_plays">Total Plays</string>
     <string name="android_sound_stat_songs">Songs in Library</string>
     <string name="android_sound_subtitle">What you return to, what is rising, and the eras that anchor your library.</string>
@@ -858,11 +852,35 @@
         <item quantity="one">Too many attempts. Try again in %1$d second.</item>
         <item quantity="other">Too many attempts. Try again in %1$d seconds.</item>
     </plurals>
+    <plurals name="care_n_plays">
+        <item quantity="one">%1$d play</item>
+        <item quantity="other">%1$d plays</item>
+    </plurals>
+    <string name="dashboard_albums_and_artists">%1$s · %2$s</string>
+    <string name="dashboard_empty_title">Your library has no indexed tracks yet</string>
+    <string name="dashboard_genres_title">Genres</string>
+    <string name="dashboard_most_played_tracks">Most Played Tracks</string>
+    <string name="dashboard_no_artist_plays">No artist play history recorded yet.</string>
+    <string name="dashboard_no_genres_indexed">No genre tags indexed yet.</string>
+    <string name="dashboard_no_genres_yet">No genre tags yet</string>
+    <string name="dashboard_no_plays_yet">No plays yet</string>
+    <string name="dashboard_no_track_plays">No track play history recorded yet.</string>
+    <string name="dashboard_rated_unrated">%1$s rated · %2$s unrated</string>
+    <string name="dashboard_rating_dist">Rating Distribution</string>
+    <string name="dashboard_rating_health">Rating Health</string>
+    <string name="dashboard_runtime">%1$s runtime</string>
+    <string name="dashboard_top_artist">Top: %1$s</string>
+    <string name="dashboard_top_genre_line">Top genre: %1$s</string>
+    <string name="dashboard_top_genres">Top Genres</string>
+    <string name="dashboard_top_played_artists">Top Played Artists</string>
+    <string name="dashboard_total_plays">Total Plays</string>
     <string name="discover_new_picks_heading">New picks</string>
     <string name="discover_offline_only_active">Offline only is on.</string>
     <string name="discover_pick_of">%1$s of %2$d</string>
     <string name="discover_preview_pending">This pick isn\'t ready yet.</string>
+    <string name="discover_preview_stop">Stop preview</string>
     <string name="discover_saved_living_mix_toast">Saved Living Mix \"%1$s\"</string>
+    <string name="discover_triage_skip">Skip</string>
     <plurals name="downloads_adding_count">
         <item quantity="one">%1$d adding</item>
         <item quantity="other">%1$d adding</item>
@@ -988,7 +1006,7 @@
     <string name="errors_code_backend_not_configured">The download backend is not configured.</string>
     <string name="errors_code_backend_response_unreadable">The download backend returned an unexpected response.</string>
     <string name="errors_code_backend_unreachable">Could not reach the download backend.</string>
-    <string name="errors_code_delete_blocked_by_other_user">Kept because another household listener rated, starred, or saved this track.</string>
+    <string name="errors_code_delete_blocked_by_other_user">Kept because another household listener rated this track, added it to favorites, or saved it.</string>
     <string name="errors_code_delete_changed_since_preview">Files changed since the deletion preview. Run the preview again.</string>
     <string name="errors_code_delete_failed">Could not remove the file from disk.</string>
     <string name="errors_code_delete_in_use">This track is currently in use and cannot be deleted yet.</string>
@@ -1016,6 +1034,7 @@
     <string name="errors_code_slskd_too_old">Your slskd version is too old. Please upgrade slskd.</string>
     <string name="errors_code_unknown_handle">The requested item reference is unknown.</string>
     <string name="errors_invalid_credentials">Invalid username or password</string>
+    <string name="errors_permission_denied">You don\'t have permission for this action.</string>
     <string name="errors_server_unreachable">Could not reach the server. Check your connection.</string>
     <string name="errors_session_expired">Session expired. Please log in again.</string>
     <string name="errors_sso_failed">Single sign-on failed. Try again or sign in with your password.</string>
@@ -1033,8 +1052,16 @@
     <string name="guard_hide_from_mixes">Hide from my mixes</string>
     <string name="guard_protected_body">The song stays in the library. You’ll remove it from your favorites and set your rating to 1 star.</string>
     <string name="library_added_to_playlist_toast">Added to \"%1$s\"</string>
+    <plurals name="library_album_count">
+        <item quantity="one">%1$d album</item>
+        <item quantity="other">%1$d albums</item>
+    </plurals>
     <string name="library_album_deleted_toast">Deleted: %1$s</string>
     <string name="library_album_still_there_toast">Still in the library. You can try again: %1$s</string>
+    <plurals name="library_artist_count">
+        <item quantity="one">%1$d artist</item>
+        <item quantity="other">%1$d artists</item>
+    </plurals>
     <string name="library_clear_filter">Clear filter</string>
     <string name="library_copy_suffix">%1$s (Copy)</string>
     <string name="library_created_playlist_toast">Created playlist \"%1$s\"</string>
@@ -1042,6 +1069,15 @@
     <string name="library_duplicate">Duplicate</string>
     <string name="library_empty_tracks_none">No tracks found in your Navidrome library</string>
     <string name="library_empty_tracks_query">No tracks match “%1$s”</string>
+    <string name="library_favorites_connect">Connect Navidrome</string>
+    <string name="library_favorites_failed">Couldn’t load favorites</string>
+    <string name="library_favorites_failed_hint">Your music server didn’t respond. Try again in a moment.</string>
+    <string name="library_favorites_find">Find a song</string>
+    <string name="library_favorites_none_hint">Tap the heart on any song to find it here.</string>
+    <string name="library_favorites_offline_hint">No favorite is saved on this device. Go online to see them all.</string>
+    <string name="library_favorites_refresh_failed">Couldn’t refresh</string>
+    <string name="library_favorites_unlinked">Connect your music library</string>
+    <string name="library_favorites_unlinked_hint">Link Navidrome to see your favorite songs.</string>
     <string name="library_filter_tracks_aria">Filter tracks by title, artist, or album</string>
     <string name="library_filter_tracks_placeholder">Title, artist, album</string>
     <string name="library_imported_playlist_toast">Imported \"%1$s\": %2$s in library, %3$s queued.</string>
@@ -1050,6 +1086,8 @@
     <string name="library_load_more_tracks_of">Load More Tracks (%1$s of %2$s)</string>
     <string name="library_load_tracks_failed">Couldn\'t load your tracks</string>
     <string name="library_loading_all_tracks">Loading all tracks…</string>
+    <string name="library_loading_stats">Loading library stats...</string>
+    <string name="library_no_starred_yet">Your favorite songs</string>
     <string name="library_offline_incomplete">Download the rest (%1$s of %2$s)</string>
     <string name="library_offline_keep">Keep offline</string>
     <string name="library_offline_keep_failed_toast">Couldn’t keep “%1$s” offline. Try again.</string>
@@ -1069,10 +1107,19 @@
     <string name="library_refresh_failed">Couldn\'t refresh. Last updated %1$s</string>
     <string name="library_search_failed">Couldn\'t search for “%1$s”</string>
     <string name="library_searching_for">Searching for “%1$s”…</string>
+    <string name="library_sections_aria">Library sections</string>
     <string name="library_sort_asc_short">Asc</string>
     <string name="library_sort_desc_short">Desc</string>
     <string name="library_sort_failed">Couldn\'t sort your tracks</string>
     <string name="library_sorting_tracks">Sorting…</string>
+    <plurals name="library_starred_track_count">
+        <item quantity="one">%1$s song</item>
+        <item quantity="other">%1$s songs</item>
+    </plurals>
+    <string name="library_stats_failed">Couldn’t load statistics</string>
+    <string name="library_tab_discovery">Discovery</string>
+    <string name="library_tab_stats">Stats</string>
+    <string name="library_title">Library</string>
     <string name="mix_detail_actions_menu_aria">Mix actions</string>
     <string name="mix_detail_refresh_failed_toast">Refresh failed: %1$s</string>
     <string name="mix_detail_refresh_mix">Refresh Mix</string>
@@ -1082,6 +1129,7 @@
     <string name="modal_back">Back</string>
     <string name="modal_cancel">Cancel</string>
     <string name="modal_close">Close</string>
+    <string name="modal_dismiss">Dismiss</string>
     <string name="modal_done">Done</string>
     <string name="modal_edit">Edit</string>
     <string name="modal_loading_more">Loading more...</string>
@@ -1148,8 +1196,8 @@
     <string name="player_available_offline">Available offline</string>
     <string name="player_clear_up_next">Clear up next</string>
     <plurals name="player_cleared_songs">
-        <item quantity="one">Removed %1$d song</item>
-        <item quantity="other">Removed %1$d songs</item>
+        <item quantity="one">Cleared %1$d song</item>
+        <item quantity="other">Cleared %1$d songs</item>
     </plurals>
     <string name="player_connect_back_here">You’re back on this device.</string>
     <string name="player_connect_cancel_rename_aria">Cancel rename</string>
@@ -1161,6 +1209,7 @@
     <string name="player_connect_rename_aria">Rename this device</string>
     <string name="player_connect_save_name_aria">Save device name</string>
     <string name="player_days_left_short">%1$dd left</string>
+    <string name="player_decisions_failed">Some choices couldn’t be saved. Those songs are what they were before.</string>
     <string name="player_devices_already_here">Already here, paused.</string>
     <string name="player_devices_already_there">Already there.</string>
     <string name="player_devices_comes_from">Moves here from %1$s.</string>
@@ -1224,9 +1273,19 @@
     <string name="player_endless_toggle_aria">Keep playing when the queue ends</string>
     <string name="player_expires_today">Expires today</string>
     <string name="player_favorite_and_keep">Favorite &amp; keep</string>
-    <string name="player_favorite_failed">Couldn’t change the favorite “%1$s”: %2$s</string>
     <string name="player_favorite_short">Favorite</string>
     <string name="player_favorited">Favorited</string>
+    <string name="player_heart_add_failed">Couldn’t add “%1$s” to favorites. %2$s</string>
+    <string name="player_heart_reason_gone">It is no longer in your library.</string>
+    <string name="player_heart_reason_refused">Your server didn’t accept the change.</string>
+    <string name="player_heart_reason_unsaved">It couldn’t be saved on this device.</string>
+    <string name="player_heart_reason_unsent">Your server couldn’t be reached.</string>
+    <string name="player_heart_remove_failed">Couldn’t remove “%1$s” from favorites. %2$s</string>
+    <plurals name="player_hearts_failed">
+        <item quantity="one">Couldn’t change %1$d favorite. %2$s</item>
+        <item quantity="other">Couldn’t change %1$d favorites. %2$s</item>
+    </plurals>
+    <string name="player_hearts_reason_gone">They are no longer in your library.</string>
     <string name="player_keep">Keep</string>
     <string name="player_keep_failed">Couldn’t keep “%1$s”: %2$s</string>
     <string name="player_kept">Kept</string>
@@ -1234,7 +1293,10 @@
     <string name="player_move_down">Move down</string>
     <string name="player_move_song">Move %1$s</string>
     <string name="player_move_up">Move up</string>
+    <string name="player_not_on_this_device">Not on this device</string>
+    <string name="player_now_playing">Now playing</string>
     <string name="player_on_device_badge">On %1$s</string>
+    <string name="player_on_this_device">On this device</string>
     <string name="player_play_here">Play here</string>
     <string name="player_playing_from">Playing from</string>
     <string name="player_playing_on">Playing on %1$s</string>
@@ -1242,6 +1304,7 @@
     <string name="player_queue_empty_remote_hint">Play any track, album, or mix to start listening on %1$s.</string>
     <string name="player_queue_empty_remote_title">Queue on %1$s is empty</string>
     <string name="player_queue_empty_title">Queue is empty</string>
+    <string name="player_queue_place">%1$s of %2$d</string>
     <string name="player_radio">Radio</string>
     <string name="player_refresh_songs">Refresh songs</string>
     <string name="player_remove">Remove</string>
@@ -1266,11 +1329,15 @@
     <string name="playlists_preview_btn">Preview</string>
     <string name="playlists_public_only_hint">Public playlists only. Tracks already in your library are added right away and missing tracks are queued automatically.</string>
     <string name="playlists_queue_playlist_default">Queue Playlist</string>
+    <string name="playlists_review_already_there">This playlist is there now. Open it to see its songs.</string>
     <string name="playlists_review_check_again">Check again</string>
     <string name="playlists_review_clear">Clear selection</string>
     <string name="playlists_review_fact_library">%1$d in your library</string>
     <string name="playlists_review_fact_queued">%1$d queued</string>
-    <string name="playlists_review_fact_running">%1$d downloading</string>
+    <plurals name="playlists_review_fact_running">
+        <item quantity="one">%1$d downloading</item>
+        <item quantity="other">%1$d downloading</item>
+    </plurals>
     <string name="playlists_review_failed">The import could not start. Try again.</string>
     <plurals name="playlists_review_first_songs">
         <item quantity="one">First %1$d song shown</item>
@@ -1283,12 +1350,14 @@
     <string name="playlists_review_import_none">Import songs</string>
     <string name="playlists_review_library_away">Soulbeet could not check your library.</string>
     <string name="playlists_review_link_away">The music service isn\'t answering. Try again in a moment.</string>
+    <string name="playlists_review_link_no_playlist">This link doesn\'t lead to a playlist with songs.</string>
     <string name="playlists_review_link_unusable">This link can\'t be opened. Check that it is complete and public.</string>
     <string name="playlists_review_match_note">Closest in library: %1$s. Importing may download another version.</string>
     <string name="playlists_review_name_taken">You already have a playlist with this name. Choose another name.</string>
     <string name="playlists_review_no_answer">No answer from the server. The import may have started. Checking again never imports twice.</string>
     <string name="playlists_review_none_started">No songs could start</string>
     <string name="playlists_review_offline">Offline only is on. Go online to import.</string>
+    <string name="playlists_review_open_playlist">Open playlist</string>
     <plurals name="playlists_review_open_refused">
         <item quantity="one">Review song</item>
         <item quantity="other">Review songs</item>
@@ -1313,6 +1382,10 @@
     <string name="playlists_review_retry_gone">This import is no longer kept. Search for the songs to add them.</string>
     <string name="playlists_review_retry_none">Try songs again</string>
     <string name="playlists_review_retry_note">Each song keeps its place in the playlist.</string>
+    <plurals name="playlists_review_retry_refused">
+        <item quantity="one">%1$d song still couldn\'t start</item>
+        <item quantity="other">%1$d songs still couldn\'t start</item>
+    </plurals>
     <string name="playlists_review_retrying">Trying again...</string>
     <string name="playlists_review_select_all">Select all</string>
     <plurals name="playlists_review_selected">
@@ -1340,10 +1413,13 @@
     <string name="playlists_review_total_download">%1$d to download</string>
     <string name="playlists_review_total_library">%1$d in library</string>
     <plurals name="playlists_review_total_possible">
-        <item quantity="one">%1$d possible match</item>
-        <item quantity="other">%1$d possible matches</item>
+        <item quantity="one">%1$d to check</item>
+        <item quantity="other">%1$d to check</item>
     </plurals>
-    <string name="playlists_review_total_unchecked">%1$d not checked</string>
+    <plurals name="playlists_review_total_unchecked">
+        <item quantity="one">%1$d not checked</item>
+        <item quantity="other">%1$d not checked</item>
+    </plurals>
     <string name="playlists_save_playlist_btn">Save playlist</string>
     <string name="playlists_select_one_track">Select at least one song to import.</string>
     <plurals name="playlists_songs_in_order">
@@ -1576,6 +1652,7 @@
     <string name="share_added_queue_single">Added to queue</string>
     <string name="share_capture_edit_link">Edit link</string>
     <string name="share_no_recipients_title">No recipients available</string>
+    <string name="share_play_all">Play All</string>
     <string name="share_playing_next_single">Playing next</string>
     <string name="share_recipients_failed">Could not load recipients</string>
     <string name="share_target_label">Import to Soulbeet</string>
@@ -1586,10 +1663,27 @@
     <string name="track_row_paused_number_aria">Paused, track %1$s, %2$s by %3$s</string>
     <string name="track_row_play_number_aria">Play track %1$s, %2$s by %3$s</string>
     <string name="undo_back_in_discover">“%1$s” is back in Discover</string>
+    <plurals name="undo_changes_not_saved">
+        <item quantity="one">%1$d change wasn’t saved</item>
+        <item quantity="other">%1$d changes weren’t saved</item>
+    </plurals>
+    <string name="undo_delete_failed">Not deleted. %1$s (%2$s)</string>
+    <plurals name="undo_deletes_failed">
+        <item quantity="one">Couldn’t delete %1$d song: %2$s</item>
+        <item quantity="other">Couldn’t delete %1$d songs: %2$s</item>
+    </plurals>
     <string name="undo_deleting">Deleting “%1$s” from Library</string>
     <string name="undo_dropped">Dropped “%1$s”</string>
     <string name="undo_hiding">Hiding “%1$s” from your mixes</string>
+    <string name="undo_not_deleted">“%1$s” wasn’t deleted</string>
+    <string name="undo_not_dropped">“%1$s” wasn’t dropped</string>
+    <string name="undo_not_hidden">“%1$s” wasn’t hidden</string>
+    <plurals name="undo_not_removed">
+        <item quantity="one">%1$d song wasn’t removed</item>
+        <item quantity="other">%1$d songs weren’t removed</item>
+    </plurals>
     <string name="undo_restored">Restored “%1$s”</string>
+    <string name="undo_unfavorited">Removed from Favorites: %1$s</string>
     <string name="vibe_energy_and_up">%1$s and up</string>
     <string name="vibe_energy_any">Any energy</string>
     <string name="vibe_energy_electric">Electric</string>

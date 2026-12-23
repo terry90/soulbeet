@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
@@ -56,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -103,6 +103,7 @@ import org.soulbeet.app.ContainerKind
 import org.soulbeet.app.DeviceMove
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.LibraryTracksQueue
+import org.soulbeet.app.LocalSongDecisions
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
@@ -141,7 +142,7 @@ import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.FloatingNotice
-import org.soulbeet.app.ui.components.UndoNoticeBar
+import org.soulbeet.app.ui.components.PageUndoNotice
 import org.soulbeet.app.ui.components.hidesSongTools
 import org.soulbeet.app.ui.components.noticeWords
 import org.soulbeet.app.ui.components.playControl
@@ -504,6 +505,7 @@ private fun MainStudioShell(
                         onOpenTriage = { viewModel.selectTab(AppTab.DISCOVER) },
                         onOpenPlaylist = viewModel::openPlaylistDetail,
                         onPlayTrack = { track -> viewModel.playTrack(track, sourceLabel = quickPlayLabel) },
+                        onQuickPlayHeart = viewModel::toggleQuickPlayHeart,
                         onAddToPlaylist = viewModel::openAddToPlaylist,
                         onShareTrack = viewModel::openShareTrack,
                         onPlayNextTrack = viewModel::enqueueTrackNext,
@@ -631,6 +633,8 @@ private fun MainStudioShell(
                     onPlayShuffledLibraryTracks = { viewModel.libraryTracks.play(LibraryTracksQueue.SHUFFLE) },
                     onSubmitLibraryTrackQuery = viewModel.libraryTracks::submit,
                     onPlayLibraryTrack = viewModel::playLibraryTrack,
+                    onTakeOffFavorites = viewModel::takeOffFavorites,
+                    onPlayStarredTrack = viewModel::playStarredTrack,
                     onPlayAllStarredTracks = viewModel::playAllStarredTracks,
                     onPlayShuffledStarredTracks = viewModel::playShuffledStarredTracks,
                     onOpenMix = viewModel::openMixDetail,
@@ -639,15 +643,17 @@ private fun MainStudioShell(
                             aboveTracks = viewModel.uiState.value.libraryCategory == LibraryCategory.TRACKS,
                         )
                     },
+                    onFindSong = { viewModel.selectTab(AppTab.SEARCH) },
+                    onRetryStats = viewModel::loadLibraryInsights,
+                    onPlaySong = viewModel::playSongFromStats,
                 )
             }
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                UndoNoticeBar(
-                    notice = state.undoNotice.takeUnless { state.showNowPlayingSheet },
-                    onUndo = viewModel::undo,
-                    modifier = Modifier.undoNoticePlace(contentPadding),
-                )
-            }
+            PageUndoNotice(
+                undoNotice = state.undoNotice,
+                onUndo = viewModel::undo,
+                page = contentPadding,
+                of = state.selectedTab,
+            )
         }
     }
 
@@ -904,6 +910,7 @@ private fun MainStudioShell(
             onDismissNotice = viewModel::dismissNotice,
             playlistMutationInFlight = state.playlistMutationInFlight,
             deletingPlaylistId = state.deletingPlaylistId,
+            onUndo = viewModel::undo,
             artAuthority = viewModel.artAuthority,
             onDismiss = viewModel::closeContainerDetail,
             onPlayAll = {
@@ -986,7 +993,6 @@ private fun MainStudioShell(
             onRemoveOfflineCopy = {
                 detail.pinTarget?.let { target -> viewModel.removeOfflineCopy(target, detail.title) }
             },
-            onUndo = viewModel::undo,
             onAddAllToQueue = { viewModel.enqueueTracksLast(detail.tracks, sourceLabel = detail.title) },
             onAddAllToPlaylist = {
                 viewModel.addSongsToPlaylist(detail.title, detail.artist, detail.tracks.map { it.id })
@@ -1481,6 +1487,16 @@ private fun Modifier.reachingBeside(free: Dp): Modifier = if (free == 0.dp) this
     layout(line.width.coerceAtMost(constraints.maxWidth), line.height) { line.place(0, 0) }
 }
 
+/**
+ * Lets the row reach over its end, so that the sign of Play ends 10 dp inside, as far as the cover
+ * begins on the other side. It takes no value: a new one would be measured again under the pointer.
+ */
+private fun Modifier.reachingToTheEdge(): Modifier = layout { measurable, constraints ->
+    val width = constraints.maxWidth + 8.5.dp.roundToPx()
+    val row = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+    layout(constraints.maxWidth, row.height) { row.placeRelative(0, 0) }
+}
+
 @Composable
 private fun MiniPlayerButton(
     rowActive: Boolean,
@@ -1571,21 +1587,35 @@ internal fun MiniPlayer(
     val hasConnectOnline = !state.config.offlineOnly && state.connectState?.connected == true
     val hasSiblingDevices = (state.connectState?.devices?.count { it.deviceId != state.config.deviceId } ?: 0) > 0
 
+    // Drop comes with the first song of a player that had none, where a tap has opened it until now.
+    val decisions = LocalSongDecisions.current
+    val wasIdle = remember { booleanArrayOf(idle) }
+    SideEffect {
+        if (wasIdle[0] && !idle) decisions.cameBack()
+        wasIdle[0] = idle
+    }
+
     var playerHeightPx by remember { mutableIntStateOf(0) }
 
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("MiniPlayerCard")) {
+        // The name of the song keeps at least 80 dp. The button is in the full player as well.
+        val showConnect = !state.config.offlineOnly && maxWidth >= 336.dp
+        val nameEnds = if (showConnect && maxWidth < 344.dp) 4.dp else 12.dp
         val song = state.playingSong
         val compact = maxWidth <= 276.dp
         val artistStyle = if (compact) type.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp) else type.bodySm
-        val showConnect = !state.config.offlineOnly && maxWidth > 300.dp
-        val songPlaces = if (showConnect || song?.isDiscovery == true) 2 else 1
+        // Drop and Keep have their two places with every song and with none.
+        val songPlaces = 2
         val message = rememberMiniPlayerMessage(maxWidth - if (compact) 66.dp else 82.dp, showConnect, songPlaces, artistStyle)
         // A reason reaches into the places beside it. Their buttons go, nothing moves.
         val connectGivesWay = showConnect && notice.hidesSongTools && !message.castStays
         val freePlaces = when {
+            idle && !showConnect -> songPlaces
             !notice.hidesSongTools || message.castStays -> 0
             else -> songPlaces + if (showConnect) 1 else 0
         }
+        // Without a song the words need the room of the empty cover.
+        val showsCover = !idle || maxWidth >= 440.dp
         val trackPadding = if (maxHeight < 480.dp) 6.dp else 8.dp
         val stripPadding = if (maxHeight < 480.dp) 0.dp else 2.dp
         val topPadding = 6.dp
@@ -1630,7 +1660,7 @@ internal fun MiniPlayer(
                     .clickable(interactionSource = expand, indication = null, role = Role.Button, onClick = onExpand)
                     .padding(start = 2.dp, end = 2.dp, top = topPadding)
                     .playerHighlight(if (rowActive) MiniPlayerHighlightAlpha else 0f, trackPadding)
-                    .padding(end = 2.dp),
+                    .reachingToTheEdge(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
@@ -1642,11 +1672,11 @@ internal fun MiniPlayer(
                             target = expand,
                             rowActive = rowActive,
                             verticalInset = trackPadding,
-                            padding = if (compact) PaddingValues(horizontal = 4.dp) else PaddingValues(start = 8.dp, end = 12.dp),
+                            padding = if (compact) PaddingValues(horizontal = 4.dp) else PaddingValues(start = 8.dp, end = nameEnds),
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (!idle || !compact) {
+                    if (showsCover) {
                         TrackArtwork(
                             coverArtId = pb.coverArtId,
                             artAuthority = artAuthority,
@@ -1675,6 +1705,7 @@ internal fun MiniPlayer(
                             overflow = TextOverflow.Ellipsis,
                             // The reason below is read with the title.
                             modifier = Modifier.testTag("MiniPlayerTitle")
+                                .reachingBeside(if (idle) 48.dp * freePlaces else 0.dp)
                                 .then(if (notice is PlaybackNotice.Failed) Modifier.clearAndSetSemantics {} else Modifier),
                         )
                         PlaybackNoticeLine(
@@ -1734,10 +1765,12 @@ internal fun MiniPlayer(
                         size = DecisionSize.CIRCLES,
                         modifier = Modifier.leavesItsPlaceEmpty(notice.hidesSongTools),
                         off = state.decisionsOff.of(song),
-                        keepsRoom = showConnect,
+                        keepsRoom = true,
                         reachesUp = 4.dp,
                         quietHeart = MiniPlayerSecondary,
                     )
+                } else {
+                    Spacer(Modifier.width(48.dp * songPlaces))
                 }
 
                 val showPause = pb.isPlaying || (!isRemote && pb.playWhenReady && (pb.isBuffering || pb.isSeekPending))

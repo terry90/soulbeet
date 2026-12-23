@@ -3,10 +3,11 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
+use super::studio::discovery_decision::DecisionPlaceholder;
 use super::studio::{ArtFallbackKind, CoverImage, DecisionSize, DiscoveryDecision};
 use crate::{
     use_player, DecisionSong, Decisions, IconDiscover, IconPause, IconPlay, IconSkipForward,
-    PlayerTrack, SongDecision,
+    PlayerTrack, SongDecision, UndoHost,
 };
 
 /// A Discovery song that waits for its decision.
@@ -46,7 +47,7 @@ impl Shown {
 pub fn NewPicks(
     picks: Vec<NewPick>,
     #[props(default)] loading: bool,
-    /// Plays the pick, `true` when a press on the one that plays is to pause it.
+    /// Plays the pick, `true` when a press on the one that plays is to end or pause it.
     on_play: EventHandler<(PlayerTrack, bool)>,
     on_decide: EventHandler<(PlayerTrack, SongDecision)>,
     /// What stands here while there is no pick.
@@ -60,11 +61,18 @@ pub fn NewPicks(
 
     let songs: Vec<_> = picks.iter().map(|pick| DecisionSong::from(&pick.track)).collect();
     let at = shown.write().follow(&songs);
+    // A list without any reason keeps no room for one, and once it was kept it stays.
+    let mut reasons = use_hook(|| CopyValue::new(false));
+    if picks.iter().any(|pick| reason(&pick.track).is_some()) {
+        reasons.set(true);
+    }
+    let reasons = reasons();
     let count = picks.len();
     let pick = picks.get(at).cloned();
     let playing = pick
         .as_ref()
         .is_some_and(|pick| !pick.track.id.is_empty() && player.is_track_playing(&pick.track.id));
+    let ends = playing && player.state_signal().read().plays_only_picks();
     let next = picks.get((at + 1) % count.max(1)).map(|pick| pick.track.clone());
 
     rsx! {
@@ -103,7 +111,9 @@ pub fn NewPicks(
             if let Some(NewPick { track, mix }) = pick {
                 PickCard {
                     playing,
+                    ends,
                     mix,
+                    reasons,
                     on_play: {
                         let track = track.clone();
                         move |()| on_play.call((track.clone(), true))
@@ -128,21 +138,36 @@ pub fn NewPicks(
 
 const CARD: &str = "p-[14px] md:p-[16px] rounded-[14px] bg-beet-surface border border-beet-border-default flex flex-wrap items-center gap-[16px]";
 /// The text keeps 200 px beside the cover, else the buttons go below it.
-const SONG: &str = "grow-[99999] shrink basis-[276px] md:basis-[292px] min-w-0 flex items-start gap-[12px] md:gap-[16px]";
+const SONG: &str = "grow-[99999] shrink basis-[276px] md:basis-[292px] min-w-0 flex items-start md:items-center gap-[12px] md:gap-[16px]";
 const COVER: &str = "size-[64px] md:size-[76px] shrink-0 rounded-[10px]";
 const TAG: &str = "h-[20px] px-[8px] inline-flex items-center rounded-full border text-[11px] font-semibold whitespace-nowrap";
+
+/// Why the song was picked, if that is known.
+fn reason(track: &PlayerTrack) -> Option<&str> {
+    track.reason_label.as_deref().map(str::trim).filter(|reason| !reason.is_empty())
+}
 
 #[component]
 fn PickCard(
     track: PlayerTrack,
     mix: Option<String>,
     playing: bool,
+    /// Keeps the line of the reason, also for a song without one.
+    reasons: bool,
+    /// A press brings back the queue that waits.
+    ends: bool,
     on_play: EventHandler<()>,
     on_decide: EventHandler<SongDecision>,
 ) -> Element {
     let t = use_i18n();
     let decisions = use_hook(try_consume_context::<Decisions>);
-    let reason = track.reason_label.as_deref().map(str::trim).filter(|reason| !reason.is_empty());
+    let undo = use_hook(try_consume_context::<UndoHost>);
+    use_drop(move || {
+        if let Some(undo) = undo {
+            undo.keep_free(None);
+        }
+    });
+    let reason = reason(&track);
     let album = track
         .album
         .as_deref()
@@ -165,7 +190,13 @@ fn PickCard(
             div { class: SONG,
                 button {
                     r#type: "button",
-                    aria_label: if playing { t.mix_card_pause_aria(&track.title) } else { t.mix_card_play_aria(&track.title) },
+                    aria_label: if ends {
+                        t.discover_preview_stop().to_string()
+                    } else if playing {
+                        t.mix_card_pause_aria(&track.title)
+                    } else {
+                        t.mix_card_play_aria(&track.title)
+                    },
                     class: "{COVER} relative overflow-hidden bg-beet-surface-low cursor-pointer group",
                     onclick: move |_| on_play.call(()),
                     CoverImage {
@@ -191,9 +222,10 @@ fn PickCard(
                     }
                 }
                 div { class: "min-w-0 flex-1",
-                    // One line of tags and two of the reason, always, so that the buttons stay
-                    // where they are when the next song comes.
-                    div { class: "h-[20px] mb-[6px] flex items-center gap-[6px] overflow-hidden",
+                    // One line of tags and two of the reason, on a wide page one, always, so that
+                    // the buttons stay where they are when the next song comes. On a wide page the four
+                    // lines are as high as the cover: 20, 22, 16 and 18.
+                    div { class: "h-[20px] mb-[6px] md:mb-0 flex items-center gap-[6px] overflow-hidden",
                         if expiring {
                             span { class: "{TAG} shrink-0 bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text",
                                 "{t.discover_expiring_soon()}"
@@ -212,13 +244,15 @@ fn PickCard(
                     p { class: "text-[16px] leading-[22px] font-semibold text-beet-text-primary truncate", title: "{track.title}",
                         "{track.title}"
                     }
-                    p { class: "text-[13px] leading-[18px] text-beet-text-secondary truncate", title: "{line}",
+                    p { class: "text-[13px] leading-[18px] md:leading-[16px] text-beet-text-secondary truncate", title: "{line}",
                         "{line}"
                     }
-                    p { class: "mt-[4px] min-h-[36px] flex items-start gap-[6px] text-[13px] leading-[18px] text-beet-text-secondary",
-                        if let Some(reason) = reason {
-                            IconDiscover { size: 14, class: "mt-[2px] shrink-0 text-beet-accent-text" }
-                            span { class: "min-w-0 wrap-anywhere line-clamp-2", title: "{reason}", "{reason}" }
+                    if reasons {
+                        p { class: "mt-[4px] md:mt-0 min-h-[36px] md:min-h-[18px] flex items-start gap-[6px] text-[13px] leading-[18px] text-beet-text-secondary",
+                            if let Some(reason) = reason {
+                                IconDiscover { size: 14, class: "mt-[2px] shrink-0 text-beet-accent-text" }
+                                span { class: "min-w-0 wrap-anywhere line-clamp-2 md:line-clamp-1", title: "{reason}", "{reason}" }
+                            }
                         }
                     }
                 }
@@ -227,6 +261,11 @@ fn PickCard(
                 song: DecisionSong::from(&track),
                 size: DecisionSize::Card,
                 on_decide,
+                onmounted: move |evt: MountedEvent| {
+                    if let Some(undo) = undo {
+                        undo.keep_free(Some(evt.data()));
+                    }
+                },
             }
         }
     }
@@ -261,16 +300,12 @@ fn PickPlaceholder() -> Element {
             class: "{CARD} animate-pulse motion-reduce:animate-none",
             div { class: SONG,
                 div { class: "{COVER} bg-beet-surface-high" }
-                div { class: "h-[106px] min-w-0 flex-1 pt-[28px] space-y-[8px]",
+                div { class: "h-[106px] md:h-[76px] min-w-0 flex-1 pt-[28px] md:pt-[23px] space-y-[8px]",
                     div { class: "h-[16px] w-[180px] max-w-[65%] rounded bg-beet-surface-high" }
                     div { class: "h-[12px] w-[130px] max-w-[45%] rounded bg-beet-surface-high/70" }
                 }
             }
-            div { class: "grow basis-[300px] max-w-[420px] flex gap-[8px]",
-                for i in 0..3 {
-                    div { key: "{i}", class: "h-[36px] flex-1 rounded-full bg-beet-surface-high" }
-                }
-            }
+            DecisionPlaceholder {}
         }
     }
 }
@@ -319,6 +354,58 @@ mod tests {
 
     type Asked = Rc<RefCell<Vec<(String, SongDecision)>>>;
     type List = Signal<Vec<&'static str>>;
+
+    /// With a queue behind the picks a press on the one that plays ends the preview.
+    #[test]
+    fn the_button_of_the_pick_that_plays_says_what_a_press_does() {
+        for (behind, added, name) in [
+            (false, false, "Pause Song a"),
+            (true, false, "Stop preview"),
+            (true, true, "Pause Song a"),
+        ] {
+            let mut dom = VirtualDom::new_with_props(
+                |(behind, added): (bool, bool)| {
+                    rsx! {
+                        LocaleProvider { initial_locale: Locale::En, initial_preference: Some(Locale::En),
+                            LocalPlayerProvider { Playing { behind, added } }
+                        }
+                    }
+                },
+                (behind, added),
+            );
+            dom.rebuild_in_place();
+            testing::settle(&mut dom);
+            let html = dioxus_ssr::render(&dom);
+            assert!(html.contains(&format!("aria-label=\"{name}\"")), "{name}: {html}");
+        }
+    }
+
+    #[component]
+    fn Playing(behind: bool, added: bool) -> Element {
+        let player = use_player();
+        let song = |id: &str| PlayerTrack {
+            id: id.into(),
+            title: format!("Song {id}"),
+            ..Default::default()
+        };
+        use_hook(|| {
+            if behind {
+                player.play_queue(vec![song("b")], 0);
+            }
+            player.preview(|| player.play_queue(vec![song("a")], 0));
+            if added {
+                player.enqueue_last(song("n"));
+            }
+            player.state_signal().write().status = crate::PlaybackStatus::Playing;
+        });
+        rsx! {
+            NewPicks {
+                picks: vec![NewPick { track: song("a"), mix: None }],
+                on_play: |_| {},
+                on_decide: |_| {},
+            }
+        }
+    }
 
     #[test]
     fn the_card_decides_about_its_own_song_and_goes_on_to_the_next() {
@@ -384,5 +471,56 @@ mod tests {
         testing::settle(&mut dom);
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("All caught up") && !html.contains("Skip"), "{html}");
+    }
+
+    #[test]
+    fn only_a_list_that_had_a_reason_keeps_room_for_one() {
+        type Reasons = Signal<Vec<Option<&'static str>>>;
+        let handle = Rc::new(RefCell::new(None::<Reasons>));
+        let mut dom = VirtualDom::new_with_props(
+            |handle: Rc<RefCell<Option<Reasons>>>| {
+                let reasons = use_signal(|| vec![None, None]);
+                use_hook(|| *handle.borrow_mut() = Some(reasons));
+                use_decisions_provider();
+                let picks = reasons()
+                    .iter()
+                    .enumerate()
+                    .map(|(at, reason)| NewPick {
+                        track: PlayerTrack {
+                            id: at.to_string(),
+                            is_discovery: true,
+                            reason_label: reason.map(str::to_string),
+                            ..Default::default()
+                        },
+                        mix: None,
+                    })
+                    .collect::<Vec<_>>();
+                rsx! {
+                    LocaleProvider { initial_locale: Locale::En, initial_preference: Some(Locale::En),
+                        LocalPlayerProvider {
+                            NewPicks { picks, on_play: |_| {}, on_decide: |_| {},
+                                NoNewPicks { title: "All caught up" }
+                            }
+                        }
+                    }
+                }
+            },
+            handle.clone(),
+        );
+        dom.rebuild_in_place();
+        let mut reasons = handle.borrow_mut().take().expect("the card is drawn");
+        let room = "md:min-h-[18px]";
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains(room), "{html}");
+
+        // The song on the card is still one without a reason.
+        dom.in_scope(ScopeId::ROOT, || reasons.set(vec![None, Some("Because of Avery Lane")]));
+        testing::settle(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains(room) && !html.contains("Avery Lane"), "{html}");
+        dom.in_scope(ScopeId::ROOT, || reasons.set(vec![None]));
+        testing::settle(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains(room), "the buttons stay where they are: {html}");
     }
 }

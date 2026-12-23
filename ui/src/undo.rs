@@ -6,13 +6,22 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::rc::Rc;
 
+use dioxus::html::geometry::{euclid::Point2D, PixelsRect, PixelsSize};
 use dioxus::prelude::*;
-use futures::future::{join_all, FutureExt, Shared};
+use futures::future::{join_all, select, FutureExt, Shared};
 
 use crate::sleep_ms;
 
 pub const UNDO_MS: u64 = 5_000;
+
+/// How long closing the app or signing out waits for what is still open.
+pub const LEAVE_MS: u32 = 2_000;
+
+/// How long the place of a notice takes no press after the notice has gone, so that a press meant
+/// for Undo cannot reach what lies behind it.
+pub const UNDO_REST_MS: u32 = 500;
 
 /// A clock that never jumps when the wall clock is corrected.
 #[cfg(target_arch = "wasm32")]
@@ -39,11 +48,42 @@ pub fn monotonic_ms() -> u64 {
 pub struct UndoNotice {
     pub key: String,
     pub message: String,
+    /// The song the message names, if it names one.
+    pub name: String,
     /// On the clock of [`monotonic_ms`].
     pub deadline_ms: u64,
 }
 
+/// A message around the name of a song, which is what gets shorter where the room ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NamedMessage<'a> {
+    pub before: &'a str,
+    pub open: &'a str,
+    pub name: &'a str,
+    pub close: &'a str,
+    pub after: &'a str,
+}
+
 impl UndoNotice {
+    /// The name with its quotation marks and the words on both sides. None if words can only be
+    /// cut behind the name anyway.
+    pub(crate) fn named(&self) -> Option<NamedMessage<'_>> {
+        const MARKS: [char; 5] = ['“', '”', '„', '«', '»'];
+        let (before, after) = self.message.split_once(&self.name)?;
+        let open = before.rfind(MARKS).unwrap_or(before.len());
+        let close = after.find(MARKS).map_or(0, |at| {
+            at + after[at..].chars().next().map_or(0, char::len_utf8)
+        });
+        let named = NamedMessage {
+            before: &before[..open],
+            open: &before[open..],
+            name: &self.name,
+            close: &after[..close],
+            after: &after[close..],
+        };
+        (!self.name.is_empty() && !named.after.is_empty()).then_some(named)
+    }
+
     /// How much of the five seconds is gone, for a rail that starts in the middle.
     pub fn elapsed_ms(&self, now: u64) -> u64 {
         UNDO_MS - self.deadline_ms.saturating_sub(now).min(UNDO_MS)
@@ -61,6 +101,7 @@ impl UndoStack {
         &mut self,
         key: String,
         message: String,
+        name: String,
         group: Option<&'static str>,
         alone: bool,
         now: u64,
@@ -72,6 +113,7 @@ impl UndoStack {
             UndoNotice {
                 key,
                 message,
+                name,
                 deadline_ms,
             },
             group,
@@ -95,10 +137,6 @@ impl UndoStack {
     /// Closes the action. False if it is no longer open.
     pub fn close(&mut self, key: &str) -> bool {
         !self.drain_where(|notice, _| notice.key == key).is_empty()
-    }
-
-    pub fn close_group(&mut self, group: &'static str) -> Vec<String> {
-        self.drain_where(|_, other| other == Some(group))
     }
 
     pub fn close_all(&mut self) -> Vec<String> {
@@ -148,11 +186,12 @@ type Work = Pin<Box<dyn Future<Output = ()>>>;
 pub struct UndoOffer {
     key: String,
     message: String,
+    name: String,
     group: Option<&'static str>,
     alone: bool,
     undo: Box<dyn FnOnce()>,
     commit: Box<dyn FnOnce() -> Work>,
-    leave: Option<Box<dyn FnOnce()>>,
+    leave: Option<Box<dyn FnOnce() -> Work>>,
 }
 
 impl UndoOffer {
@@ -160,12 +199,19 @@ impl UndoOffer {
         Self {
             key: key.into(),
             message: message.into(),
+            name: String::new(),
             group: None,
             alone: false,
             undo: Box::new(|| {}),
             commit: Box::new(|| Box::pin(async {})),
             leave: None,
         }
+    }
+
+    /// The song that the message names.
+    pub fn naming(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
     }
 
     /// Actions that lose their meaning together, see [`UndoHost::withdraw_group`].
@@ -194,9 +240,13 @@ impl UndoOffer {
         self
     }
 
-    /// Replaces `on_commit` when the window closes, where nothing can be awaited any more.
-    pub fn on_leave(mut self, leave: impl FnOnce() + 'static) -> Self {
-        self.leave = Some(Box::new(leave));
+    /// Replaces `on_commit` when the app closes. The closure itself always runs, its future only
+    /// where the client can still wait, see [`UndoHost::leave`].
+    pub fn on_leave<F: Future<Output = ()> + 'static>(
+        mut self,
+        leave: impl FnOnce() -> F + 'static,
+    ) -> Self {
+        self.leave = Some(Box::new(move || Box::pin(leave())));
         self
     }
 }
@@ -210,9 +260,25 @@ pub struct UndoHost {
     settle: Callback<Vec<String>>,
     watch: Callback<UndoNotice>,
     places: Signal<Vec<UndoPlace>>,
+    kept_free: CopyValue<Option<Rc<MountedData>>>,
+    /// Where the notice of the full player stands, in the window.
+    stands: Signal<Option<PixelsRect>>,
+    /// The notice that went less than [`UNDO_REST_MS`] ago.
+    gone: Signal<Option<UndoNotice>>,
+    rest: Callback<UndoNotice>,
+    height: Signal<f64>,
 }
 
-/// Creates the host and hands it to everything below.
+/// Room between the notice and what it must not hide.
+const APART: f64 = 8.0;
+
+/// How much of `free` a notice hides that stands at `notice` and leaves less than `APART` beside it.
+fn hides(notice: PixelsRect, free: PixelsRect) -> f64 {
+    notice.inflate(APART, APART).intersection(&free).map_or(0.0, |over| over.height())
+}
+
+/// Creates the host and hands it to everything below. The client calls [`UndoHost::leave`] when it
+/// closes.
 pub fn use_undo_host() -> UndoHost {
     let mut stack = use_signal(UndoStack::default);
     let mut offers = use_hook(|| CopyValue::new(HashMap::<String, UndoOffer>::new()));
@@ -232,6 +298,16 @@ pub fn use_undo_host() -> UndoHost {
             });
         }
     });
+    let mut gone = use_signal(|| None::<UndoNotice>);
+    let rest = use_callback(move |notice: UndoNotice| {
+        gone.set(Some(notice.clone()));
+        spawn(async move {
+            sleep_ms(UNDO_REST_MS).await;
+            if gone.peek().as_ref() == Some(&notice) {
+                gone.set(None);
+            }
+        });
+    });
     let watch = use_callback(move |notice: UndoNotice| {
         spawn(async move {
             // Timers may fire a little early against the monotonic clock.
@@ -244,6 +320,9 @@ pub fn use_undo_host() -> UndoHost {
             }
             let still_open = stack.peek().0.iter().any(|(open, _)| *open == notice);
             if still_open {
+                if stack.peek().latest() == Some(&notice) {
+                    rest.call(notice.clone());
+                }
                 stack.write().close(&notice.key);
                 settle.call(vec![notice.key]);
             }
@@ -251,16 +330,22 @@ pub fn use_undo_host() -> UndoHost {
     });
 
     let places = use_signal(Vec::new);
-    let host = use_context_provider(|| UndoHost {
+    let kept_free = use_hook(|| CopyValue::new(None));
+    let stands = use_signal(|| None);
+    let height = use_signal(|| 0.0);
+    use_context_provider(|| UndoHost {
         stack,
         offers,
         running,
         settle,
         watch,
         places,
-    });
-    use_drop(move || host.leave());
-    host
+        kept_free,
+        stands,
+        gone,
+        rest,
+        height,
+    })
 }
 
 pub fn use_undo() -> UndoHost {
@@ -273,6 +358,7 @@ impl UndoHost {
         let displaced = self.stack.write().open(
             key.clone(),
             offer.message.clone(),
+            offer.name.clone(),
             offer.group,
             offer.alone,
             monotonic_ms(),
@@ -290,6 +376,7 @@ impl UndoHost {
         if !self.stack.peek().is_open(key) {
             return false;
         }
+        self.leave_place(key);
         let in_time = self.stack.write().undo(key, monotonic_ms());
         if !in_time {
             self.commit(key);
@@ -302,58 +389,92 @@ impl UndoHost {
         in_time
     }
 
+    /// Takes back what the visible notice is about.
+    pub fn undo_latest(self) -> bool {
+        let key = self.stack.peek().latest().map(|notice| notice.key.clone());
+        key.is_some_and(|key| self.undo(&key))
+    }
+
+    fn leave_place(self, key: &str) {
+        let shown = self.stack.peek().latest().filter(|n| n.key == key).cloned();
+        if let Some(notice) = shown {
+            self.rest.call(notice);
+        }
+    }
+
     /// Ends the five seconds now.
     pub fn commit(mut self, key: &str) {
         if self.stack.peek().is_open(key) {
+            self.leave_place(key);
             self.stack.write().close(key);
             self.settle.call(vec![key.to_string()]);
         }
     }
 
     /// Drops an action that lost its meaning: neither taken back nor committed.
-    pub fn withdraw(mut self, key: &str) {
-        if self.stack.peek().is_open(key) {
-            self.stack.write().close(key);
-            self.offers.write().remove(key);
+    pub fn withdraw(self, key: &str) {
+        self.withdraw_where(|notice, _| notice.key == key);
+    }
+
+    pub fn withdraw_group(self, group: &'static str) {
+        self.withdraw_where(|_, other| other == Some(group));
+    }
+
+    /// For a change of account: what one listener pressed is never sent for the next one.
+    pub fn withdraw_all(self) {
+        self.withdraw_where(|_, _| true);
+    }
+
+    fn withdraw_where(mut self, matches: impl Fn(&UndoNotice, Option<&'static str>) -> bool) {
+        if !self.stack.peek().0.iter().any(|(notice, group)| matches(notice, *group)) {
+            return;
+        }
+        let shown = self.stack.peek().latest().cloned();
+        let keys = self.stack.write().drain_where(matches);
+        if let Some(notice) = shown.filter(|notice| keys.contains(&notice.key)) {
+            self.rest.call(notice);
+        }
+        let mut offers = self.offers.write();
+        for key in keys {
+            offers.remove(&key);
         }
     }
 
-    pub fn withdraw_group(mut self, group: &'static str) {
-        if self.stack.peek().0.iter().any(|(_, g)| *g == Some(group)) {
-            let keys = self.stack.write().close_group(group);
-            let mut offers = self.offers.write();
-            for key in keys {
-                offers.remove(&key);
-            }
-        }
-    }
-
-    /// Commits everything and waits for it, also for what was already on its way.
+    /// Commits everything and waits for it, also for what was already on its way, but never longer
+    /// than [`LEAVE_MS`].
     pub async fn flush(mut self) {
         let keys = self.stack.write().close_all();
         self.settle.call(keys);
-        let running = self.running.peek().clone();
-        join_all(running).await;
+        let running = join_all(self.running.peek().clone());
+        select(running, Box::pin(sleep_ms(LEAVE_MS))).await;
     }
 
-    /// The window closes: whatever is still open is handed over without waiting.
-    pub fn leave(mut self) {
-        let Ok(mut stack) = self.stack.try_write() else {
-            return;
-        };
-        let keys = stack.close_all();
-        drop(stack);
-        for key in keys {
-            let offer = self.offers.write().remove(&key);
-            if let Some(leave) = offer.and_then(|offer| offer.leave) {
-                leave();
-            }
+    /// The app closes: hands over whatever is still open. The future is what is left to wait for.
+    pub fn leave(mut self) -> impl Future<Output = ()> {
+        let keys = self
+            .stack
+            .try_write()
+            .map(|mut stack| stack.close_all())
+            .unwrap_or_default();
+        let mut offers = self.offers;
+        let work: Vec<Work> = keys
+            .iter()
+            .filter_map(|key| offers.write().remove(key)?.leave)
+            .map(|leave| leave())
+            .collect();
+        async move {
+            select(join_all(work), Box::pin(sleep_ms(LEAVE_MS))).await;
         }
     }
 
     /// The newest open action. Reading it subscribes the component.
     pub fn latest(self) -> Option<UndoNotice> {
         self.stack.read().latest().cloned()
+    }
+
+    /// The notice whose place is still at rest. Reading it subscribes the component.
+    pub fn gone(self) -> Option<UndoNotice> {
+        (self.gone)()
     }
 
     pub fn is_open(self, key: &str) -> bool {
@@ -365,9 +486,61 @@ impl UndoHost {
         self.stack.peek().find(key).cloned()
     }
 
+    /// How high the tallest notice was. It never gets less, so that a list with room for it at its
+    /// end stays where it is when the notice goes.
+    pub fn height(self) -> f64 {
+        (self.height)()
+    }
+
+    pub(crate) fn measured(mut self, height: f64) {
+        if height > *self.height.peek() {
+            self.height.set(height);
+        }
+    }
+
     /// The place in front, where the notice is shown.
     pub fn place(self) -> Option<UndoPlace> {
         self.places.read().iter().max().copied()
+    }
+
+    /// Names what the notice of the page may not cover: it stands under the title bar when it would,
+    /// unless it hides as much there. `None` when that is gone.
+    pub(crate) fn keep_free(mut self, place: Option<Rc<MountedData>>) {
+        if let Ok(mut kept_free) = self.kept_free.try_write() {
+            *kept_free = place;
+        }
+    }
+
+    /// Whether a notice of the page belongs under the title bar: low it hides more of what has to
+    /// stay free. It would begin at the first mark there and ends at the second one low.
+    pub(crate) async fn stands_high(self, notice: Rc<MountedData>, marks: [Rc<MountedData>; 2]) -> bool {
+        let Some(free) = self.kept_free.peek().clone() else {
+            return false;
+        };
+        let [high, low] = marks;
+        // The notice still moves while it comes, so only its height counts.
+        let (Ok(notice), Ok(high), Ok(low), Ok(free)) = (
+            notice.get_client_rect().await,
+            high.get_client_rect().await,
+            low.get_client_rect().await,
+            free.get_client_rect().await,
+        ) else {
+            return false;
+        };
+        let size = PixelsSize::new(low.width(), notice.height());
+        let at = |y: f64| PixelsRect::new(Point2D::new(low.min_x(), y), size);
+        hides(at(high.min_y()), free) < hides(at(low.min_y() - notice.height()), free)
+    }
+
+    /// Where the notice of the full player stands. What is said beside it stands below that.
+    pub(crate) fn stands(self) -> Option<PixelsRect> {
+        (self.stands)()
+    }
+
+    pub(crate) fn set_stands(mut self, stands: Option<PixelsRect>) {
+        if let Ok(mut now) = self.stands.try_write() {
+            *now = stands;
+        }
     }
 
     pub(crate) fn enter(mut self, place: UndoPlace) {
@@ -391,7 +564,7 @@ pub(crate) mod tests {
     use std::rc::Rc;
 
     fn open(stack: &mut UndoStack, key: &str, group: Option<&'static str>, now: u64) -> Vec<String> {
-        stack.open(key.into(), format!("Removed {key}"), group, group.is_some(), now)
+        stack.open(key.into(), format!("Removed {key}"), key.into(), group, group.is_some(), now)
     }
 
     #[test]
@@ -410,14 +583,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_notice_leaves_eight_pixels_beside_what_stays_free() {
+        let at = |y, height| PixelsRect::new(Point2D::new(16.0, y), PixelsSize::new(300.0, height));
+        let notice = at(64.0, 48.0);
+        assert_eq!(hides(notice, at(120.0, 36.0)), 0.0);
+        assert_eq!(hides(notice, at(112.0, 36.0)), 8.0);
+        assert_eq!(hides(notice, at(80.0, 36.0)), 36.0);
+        let beside = PixelsRect::new(Point2D::new(330.0, 64.0), PixelsSize::new(200.0, 36.0));
+        assert_eq!(hides(notice, beside), 0.0);
+    }
+
+    #[test]
     fn a_group_and_a_repeated_key_hand_the_older_action_back() {
         let mut stack = UndoStack::default();
         open(&mut stack, "queue", None, 0);
         open(&mut stack, "drop-1", Some("drop"), 0);
         assert_eq!(open(&mut stack, "drop-2", Some("drop"), 10), ["drop-1"]);
         assert_eq!(open(&mut stack, "queue", None, 20), ["queue"]);
-        assert_eq!(stack.close_group("drop"), ["drop-2"]);
-        assert_eq!(stack.close_all(), ["queue"]);
+        assert_eq!(stack.close_all(), ["drop-2", "queue"]);
+    }
+
+    #[test]
+    fn a_message_is_only_cut_in_the_name_of_the_song() {
+        let parts = |message: &str, name: &str| {
+            let notice = UndoNotice {
+                key: String::new(),
+                message: message.into(),
+                name: name.into(),
+                deadline_ms: 0,
+            };
+            let named = notice.named();
+            named.map(|m| [m.before, m.open, m.name, m.close, m.after].map(str::to_string))
+        };
+        assert_eq!(parts("Cold Frame entfernt", "Cold Frame").unwrap(), ["", "", "Cold Frame", "", " entfernt"]);
+        assert_eq!(
+            parts("Suppression de « Cold Frame » de la bibliothèque", "Cold Frame").unwrap(),
+            ["Suppression de ", "« ", "Cold Frame", " »", " de la bibliothèque"],
+        );
+        // The end of these is the name.
+        assert_eq!(parts("Removed Cold Frame", "Cold Frame"), None);
+        assert_eq!(parts("Dropped “Cold Frame”", "Cold Frame"), None);
+        assert_eq!(parts("3 Titel entfernt", ""), None);
     }
 
     pub(crate) type Log = Rc<RefCell<Vec<String>>>;
@@ -432,7 +638,13 @@ pub(crate) mod tests {
                 sleep_ms(300).await;
                 commit.borrow_mut().push(format!("sent {b}"));
             })
-            .on_leave(move || leave.borrow_mut().push(format!("leave {c}")))
+            .on_leave(move || {
+                leave.borrow_mut().push(format!("leave {c}"));
+                async move {
+                    sleep_ms(300).await;
+                    leave.borrow_mut().push(format!("left {c}"));
+                }
+            })
     }
 
     /// Runs `script` against a host whose pages come and go, on a clock that only the test moves.
@@ -566,11 +778,41 @@ pub(crate) mod tests {
             host.offer(logged(&log, "a"));
             host.offer(logged(&log, "b"));
             assert!(host.undo("a"));
-            host.leave();
-            host.leave();
+            host.leave().await;
+            host.leave().await;
             sleep_ms(6_000).await;
         });
-        assert_eq!(log, ["undo a", "leave b"]);
+        assert_eq!(log, ["undo a", "leave b", "left b"]);
+    }
+
+    #[test]
+    fn closing_and_signing_out_never_wait_longer_than_two_seconds() {
+        let silent = |log: &Log| {
+            let (commit, leave) = (log.clone(), log.clone());
+            UndoOffer::new("silent", "Removed")
+                .on_commit(move || async move {
+                    sleep_ms(60_000).await;
+                    commit.borrow_mut().push("answered".into());
+                })
+                .on_leave(move || async move {
+                    sleep_ms(60_000).await;
+                    leave.borrow_mut().push("answered".into());
+                })
+        };
+        let log = with_host(move |host, log, _| async move {
+            for signing_out in [true, false] {
+                host.offer(silent(&log));
+                let start = monotonic_ms();
+                if signing_out {
+                    host.flush().await;
+                } else {
+                    host.leave().await;
+                }
+                assert_eq!(monotonic_ms() - start, u64::from(LEAVE_MS));
+                assert!(host.latest().is_none());
+            }
+        });
+        assert!(log.is_empty());
     }
 
     #[test]
@@ -585,5 +827,27 @@ pub(crate) mod tests {
             sleep_ms(6_000).await;
         });
         assert!(log.is_empty());
+    }
+
+    #[test]
+    fn withdrawing_one_action_leaves_the_others_and_withdrawing_all_leaves_none() {
+        let log = with_host(|host, log, _| async move {
+            for key in ["a", "b", "c"] {
+                host.offer(logged(&log, key).group("ratings"));
+            }
+            host.withdraw("c");
+            host.withdraw("not there");
+            assert_eq!(host.latest().unwrap().key, "b", "the one before it is shown again");
+            assert_eq!(host.gone().unwrap().key, "c", "its place takes no press for a moment");
+            host.withdraw("a");
+            sleep_ms(6_000).await;
+            host.offer(logged(&log, "d"));
+            host.offer(logged(&log, "e").group("queue"));
+            host.withdraw_all();
+            assert!(host.latest().is_none());
+            host.leave().await;
+            sleep_ms(6_000).await;
+        });
+        assert_eq!(log, ["send b", "sent b"]);
     }
 }

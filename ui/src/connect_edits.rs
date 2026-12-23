@@ -53,7 +53,7 @@ impl ConnectQueueEdits {
     fn take_cuts(&mut self, song_id: &str, copies: usize) -> Vec<QueueCut> {
         let mut taken = Vec::new();
         for i in (0..self.cuts.len()).rev() {
-            if taken.len() < copies && self.cuts[i].first().is_some_and(|song| song.id == song_id) {
+            if taken.len() < copies && self.cuts[i].is_of(song_id) {
                 taken.extend(self.cuts.remove(i));
             }
         }
@@ -118,6 +118,11 @@ impl ConnectQueueEdits {
         state.row_to_remove(row - queue.first_row.min(row), Some(queue.song_in(row)?))
     }
 
+    /// The songs of another queue are still being looked up.
+    pub fn is_loading(&self, generation: u64) -> bool {
+        self.loading && self.generation == generation
+    }
+
     pub fn reserve(&mut self, generation: u64) -> u64 {
         if self.generation != generation {
             self.cancel();
@@ -163,7 +168,7 @@ impl ConnectQueueEdits {
     }
 
     pub fn defer_command(&mut self, generation: u64, cmd: PlayerCommand) -> bool {
-        if self.generation != generation || !self.loading {
+        if !self.is_loading(generation) {
             return false;
         }
         self.push(Some(cmd));
@@ -171,7 +176,7 @@ impl ConnectQueueEdits {
     }
 
     pub fn cancel_deferred_navigation(&mut self, generation: u64) {
-        if self.generation != generation || !self.loading {
+        if !self.is_loading(generation) {
             return;
         }
         self.pending.retain(|(_, cmd)| {
@@ -214,7 +219,7 @@ impl ConnectQueueEdits {
 
     /// On total metadata failure the original queue remains the destination.
     pub fn finish_load(&mut self, generation: u64, current: u64) -> Vec<PlayerCommand> {
-        if !self.loading || self.generation != generation {
+        if !self.is_loading(generation) {
             return Vec::new();
         }
         self.rebase(generation, current);

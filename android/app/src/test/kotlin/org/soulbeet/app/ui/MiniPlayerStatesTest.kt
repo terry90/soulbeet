@@ -28,6 +28,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -38,6 +39,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -47,6 +49,7 @@ import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.imageLoader
 import coil.memory.MemoryCache
@@ -66,6 +69,7 @@ import org.soulbeet.app.AppUiState
 import org.soulbeet.app.DeviceMove
 import org.soulbeet.app.MoveEnd
 import org.soulbeet.app.LocalSongDecisions
+import org.soulbeet.app.R
 import org.soulbeet.app.SongDecisions
 import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -78,7 +82,9 @@ import org.soulbeet.media.AutoArtworkRenderer
 import org.soulbeet.media.CoverArtContentProvider
 import org.soulbeet.media.MediaPlaybackUiState
 import java.io.File
+import java.time.Duration
 import kotlin.math.roundToInt
+import org.robolectric.shadows.ShadowSystemClock
 
 internal fun cachePlayerTestArtwork() {
     val context = RuntimeEnvironment.getApplication()
@@ -205,6 +211,126 @@ class MiniPlayerStatesTest {
         capture("local-no-song")
     }
 
+    /** Drop and Keep of a Discovery song stand where an own song leaves the bar empty or has its heart. */
+    private fun word(id: Int): String = RuntimeEnvironment.getApplication().getString(id)
+
+    private fun assertPlacesHold(name: String, first: AppUiState, widthDp: Int, least: Dp = 80.dp) {
+        fun show(app: AppUiState) = compose.runOnIdle { state.value = app; width.value = widthDp.dp }.also { compose.waitForIdle() }
+        fun box(id: Int) = compose.onNodeWithContentDescription(word(id)).getUnclippedBoundsInRoot()
+        fun words() = compose.onNodeWithText(checkNotNull(first.playback.title), useUnmergedTree = true).getUnclippedBoundsInRoot()
+            .also { assertTrue("$name: the name has ${it.right - it.left}", it.right - it.left >= least) }.right
+        fun playing(discovery: Boolean) = first.copy(playback = first.playback.copy(isPendingDiscovery = discovery))
+        show(playing(discovery = true))
+        val (drop, keep, pause) = listOf(box(R.string.player_drop), box(R.string.player_keep), box(R.string.android_player_pause_cd))
+        assertTrue("$name: no word reaches under Drop", words() <= drop.left)
+        show(playing(discovery = false))
+        assertEquals("$name: the heart has the place of Keep", keep, box(R.string.player_favorite_short))
+        assertEquals("$name: Play stays", pause, box(R.string.android_player_pause_cd))
+        assertTrue("$name: nothing of the title stands where Drop comes", words() <= drop.left)
+    }
+
+    @Test
+    fun theTwoPlacesAreHeldForEverySongAndForNone() {
+        val long = song.copy(title = "The Lights Across the Water All Night Long")
+        showPanel()
+        for (widthDp in listOf(390, 360, 359, 320)) {
+            val online = local.copy(playback = local.playback.copy(title = long.title))
+            assertPlacesHold("online at $widthDp", online, widthDp)
+            assertPlacesHold("offline only at $widthDp", online.copy(config = online.config.copy(offlineOnly = true)), widthDp)
+        }
+        // A device under control that plays nothing, and then its first song.
+        compose.runOnIdle { taps.clear(); width.value = 390.dp; state.value = remote(FfiDevicePlatform.DESKTOP, "Studio PC", MediaPlaybackUiState()) }
+        compose.waitForIdle()
+        fun devices() = compose.onNodeWithContentDescription("Connect devices").getUnclippedBoundsInRoot()
+        val devices = devices()
+        for (words in listOf("Nothing playing", "Pick a track")) {
+            val laid = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(words, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(laid) }
+            assertFalse("$words is cut", laid.single().isLineEllipsized(0))
+        }
+        compose.runOnIdle { state.value = remote(FfiDevicePlatform.DESKTOP, "Studio PC", long.copy(isPendingDiscovery = true)) }
+        compose.waitForIdle()
+        assertEquals("the button for devices stays", devices.left, devices().left)
+        compose.onNodeWithContentDescription("Drop").performTouchInput { click(center) }
+        compose.runOnIdle { assertEquals("no press counts at once", emptyList<String>(), taps) }
+        ShadowSystemClock.advanceBy(Duration.ofMillis(700))
+        compose.onNodeWithContentDescription("Drop").performTouchInput { click(center) }
+        compose.runOnIdle { assertEquals(listOf("DROP"), taps) }
+    }
+
+    /** A phone on its side gives the player the width the tabs leave: 275 dp. */
+    private fun assertHeldOnItsSide(widthDp: Int) {
+        width.value = widthDp.dp
+        showPanel()
+        val card = compose.onNodeWithTag("MiniPlayerCard", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("beside the tabs: $card", card.right - card.left <= 276.dp)
+        val long = local.copy(playback = song.copy(title = "The Lights Across the Water All Night Long"))
+        assertPlacesHold("on its side at $widthDp", long, widthDp, least = 75.dp)
+        capture("side-$widthDp-own")
+        compose.runOnIdle { taps.clear(); state.value = long.copy(playback = long.playback.copy(isPendingDiscovery = true)) }
+        compose.waitForIdle()
+        capture("side-$widthDp-waiting")
+        // Where Drop comes nothing answers for an own song but the player that opens.
+        val drop = compose.onNodeWithContentDescription("Drop").getUnclippedBoundsInRoot()
+        for (at in listOf("Drop", "Keep")) {
+            val box = compose.onNodeWithContentDescription(at).getUnclippedBoundsInRoot()
+            assertEquals("$at can be touched", 48f, (box.right - box.left).value, 0.6f)
+        }
+        compose.runOnIdle { state.value = local }
+        compose.waitForIdle()
+        assertTrue(compose.onNodeWithText("Night Drive", useUnmergedTree = true).getUnclippedBoundsInRoot().right <= drop.left)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w568dp-h320dp-land-xhdpi")
+    fun theTwoPlacesAreHeldOnASmallPhoneOnItsSide() = assertHeldOnItsSide(568)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w390dp-h844dp-xhdpi")
+    fun theNameHasRoomOnNarrowPhonesInGerman() = assertNarrowPhones("de")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ru-w390dp-h844dp-xhdpi")
+    fun theNameHasRoomOnNarrowPhonesInRussian() = assertNarrowPhones("ru")
+
+    private fun assertNarrowPhones(language: String) {
+        showPanel()
+        val connect = word(R.string.player_devices_title)
+        for (widthDp in listOf(320, 360)) {
+            assertPlacesHold("$language at $widthDp", local, widthDp)
+            compose.onAllNodesWithContentDescription(connect).assertCountEquals(if (widthDp < 360) 0 else 1)
+            capture("$language-$widthDp-own")
+            compose.runOnIdle { state.value = local.copy(playback = song.copy(isPendingDiscovery = true)) }
+            capture("$language-$widthDp-waiting")
+            compose.runOnIdle { state.value = remote(FfiDevicePlatform.DESKTOP, "Studio PC", MediaPlaybackUiState()) }
+            compose.waitForIdle()
+            capture("$language-$widthDp-idle")
+            for (id in listOf(R.string.android_player_nothing_playing, R.string.android_player_pick_track)) {
+                val laid = mutableListOf<TextLayoutResult>()
+                compose.onNodeWithText(word(id), useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(laid) }
+                assertFalse("${word(id)} is cut at $widthDp", laid.single().isLineEllipsized(0))
+            }
+        }
+    }
+
+    @Test
+    fun theSignOfPlayEndsAsFarInsideAsTheCoverBegins() {
+        showPanel()
+        val card = compose.onNodeWithTag("MiniPlayerCard", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val cover = compose.onNodeWithTag("MiniPlayerArtwork", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val button = compose.onNodeWithContentDescription("Pause").fetchSemanticsNode().boundsInRoot
+        assertTrue("the whole target can be touched: $button", button.width >= with(compose.density) { 40.dp.toPx() })
+        val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        compose.runOnIdle { view.draw(Canvas(picture)) }
+        val row = button.center.y.roundToInt()
+        fun mint(x: Int) = picture.getPixel(x, row).let { android.graphics.Color.green(it) > 230 && android.graphics.Color.red(it) < 140 }
+        val ink = (view.width - 1 downTo view.width / 2).first(::mint) + 1
+        val inside = with(compose.density) { (card.right - ink).toDp() }
+        val begins = with(compose.density) { (cover.left - card.left).toDp() }
+        assertEquals("the cover begins", 10f, begins.value, 0.6f)
+        assertEquals("the sign ends", 10f, inside.value, 1f)
+    }
+
     private fun remote(platform: FfiDevicePlatform, name: String, playback: MediaPlaybackUiState): AppUiState {
         val snapshot = buildPlaybackSnapshotFromState(playback, position.value, emptyList(), 0.7f, false, false, FfiConnectRepeatMode.OFF)
         val device = FfiConnectDevice("remote", name, platform, true, 100L, snapshot)
@@ -231,13 +357,13 @@ class MiniPlayerStatesTest {
         compose.onNodeWithText("Paused on Studio PC").assertIsDisplayed()
         render("remote-missing-artist", remote(FfiDevicePlatform.DESKTOP, "Studio PC", song.copy(artist = "")), "Pause")
         compose.onNodeWithText("Unknown artist").assertIsDisplayed()
-        compose.onNodeWithText("Pick a track to begin").assertDoesNotExist()
+        compose.onNodeWithText("Pick a track").assertDoesNotExist()
         render("remote-web-paused", remote(FfiDevicePlatform.WEB, "Kitchen", paused), "Play")
         render("remote-car-compact", remote(FfiDevicePlatform.ANDROID_AUTO, "Family car", song), "Pause", 320)
         compose.onNodeWithContentDescription("Devices").assertDoesNotExist()
         render("remote-long-name", remote(FfiDevicePlatform.DESKTOP, "Recording studio in the upstairs bedroom", paused), "Play", 320)
         render("remote-desktop-idle", remote(FfiDevicePlatform.DESKTOP, "Studio PC", MediaPlaybackUiState()), "Play")
-        compose.onNodeWithText("Pick a track to begin").assertIsDisplayed()
+        compose.onNodeWithText("Pick a track").assertIsDisplayed()
         compose.onNodeWithTag("MiniPlayerRail", useUnmergedTree = true).assertDoesNotExist()
         render("remote-phone-idle", remote(FfiDevicePlatform.ANDROID, "Phone", MediaPlaybackUiState()), "Play")
         compose.runOnIdle { input.requestInputMode(InputMode.Keyboard) }
@@ -299,14 +425,15 @@ class MiniPlayerStatesTest {
         render("layout-landscape-playing", remote(FfiDevicePlatform.DESKTOP, "Studio PC", song), "Pause", 560)
         val card = compose.onNodeWithTag("MiniPlayerCard", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertTrue("Cutout must be applied: $card", card.left >= with(compose.density) { 48.dp.toPx() })
-        assertFits(song.title)
-        assertFits(song.artist)
+        // The two places beside it are held, so of a larger text the name shows what 75 dp can hold.
+        val name = compose.onNodeWithText(song.title, useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("the name: $name", name.right - name.left >= 70.dp)
         assertFits("Discover")
         compose.onNodeWithContentDescription("Favorite").performTouchInput { click(center) }
         compose.onNodeWithContentDescription("Pause").performTouchInput { click(center) }
         render("layout-landscape-idle", remote(FfiDevicePlatform.DESKTOP, "Studio PC", MediaPlaybackUiState()), "Play", 560)
         assertFits("Nothing playing")
-        assertFits("Pick a track to begin")
+        assertFits("Pick a track")
         compose.onNodeWithText("Nothing playing on Studio PC").performTouchInput { click(center) }
         compose.onNodeWithContentDescription("Play").performTouchInput { click(center) }
         compose.onNodeWithText("Library").performTouchInput { click(center) }
@@ -319,7 +446,11 @@ class MiniPlayerStatesTest {
         val there = remote(FfiDevicePlatform.ANDROID, "Living room", waiting)
         val names = listOf("Drop", "Keep")
         fun places() = names.map { compose.onNodeWithContentDescription(it).getUnclippedBoundsInRoot() }
-        fun decide() = names.forEach { compose.onNodeWithContentDescription(it).performTouchInput { click(center) } }
+        fun decide() {
+            // Drop and Keep came where the heart was, and there no press counts at once.
+            ShadowSystemClock.advanceBy(Duration.ofMillis(700))
+            names.forEach { compose.onNodeWithContentDescription(it).performTouchInput { click(center) } }
+        }
         showPanel()
         render("remote-decide", there, compose.onNodeWithText("Playing on Living room"))
         val before = places()

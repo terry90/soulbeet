@@ -57,9 +57,14 @@ test('desktop v1.0 Studio showcase screenshots', async ({ page }) => {
   }
   const endlessList = page.getByRole('list', { name: 'Endless queue' });
   if (!(await endlessList.isVisible())) {
-    await page.getByRole('button', { name: 'Refresh Endless queue' }).click();
+    const endlessRow = page.getByRole('button', { name: /^Endless/ });
+    await endlessRow.click();
+    await page.getByRole('button', { name: 'Refresh songs' }).click();
+    await endlessRow.click();
   }
   await expect(endlessList.getByText('Paper Lanterns')).toBeVisible({ timeout: 15_000 });
+  // The notice of the last removal does not belong in the picture.
+  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toHaveCount(0, { timeout: 10_000 });
   // Give the album titles room alongside the open queue.
   const viewport = page.viewportSize()!;
   await page.setViewportSize({ width: 1440, height: 810 });

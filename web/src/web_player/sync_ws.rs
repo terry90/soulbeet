@@ -25,7 +25,7 @@ use ui::AcquireStageBadge;
 use ui::{Auth, PlayerContext};
 
 #[cfg(feature = "web")]
-use crate::navidrome_web::{fetch_playlists, fetch_recent_albums, fetch_starred_tracks};
+use crate::navidrome_web::{fetch_playlists, fetch_recent_albums};
 
 #[cfg(feature = "web")]
 use super::mix_context::fetch_contextual_mixes_with_context;
@@ -326,20 +326,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     s.dirty_domains.write().remove(&StateDomain::Curation);
                     let next_rev = s.curation_rev.peek().wrapping_add(1);
                     s.curation_rev.set(next_rev);
-                    if *s.browse_loaded.peek() {
-                        if let Some(info) = s.navidrome_info() {
-                            if let Ok(stars) = fetch_starred_tracks(&info).await {
-                                if *gen_sig.peek() == my_gen
-                                    && *s.session_gen.peek() == expected_session
-                                    && auth.peek_user_id().as_deref()
-                                        == Some(expected_user.as_str())
-                                    && *s.starred_tracks.peek() != stars
-                                {
-                                    s.starred_tracks.set(stars);
-                                }
-                            }
-                        }
-                    }
+                    s.load_favorites(auth).await;
                 });
             }
             StateDomain::Mixes => {
@@ -596,6 +583,9 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     }
                     if let Some(ref patch) = curation_patch {
                         s.apply_remote_curation_patch(player_state, patch);
+                        if patch.dropped == Some(true) {
+                            player_ctx.song_is_gone(&patch.song_id);
+                        }
                         // The rows of a controlled device wait for the device itself, and the
                         // player that waits here catches up when control ends.
                         let leaves = {

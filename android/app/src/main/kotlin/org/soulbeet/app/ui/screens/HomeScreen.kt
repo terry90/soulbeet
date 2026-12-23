@@ -68,6 +68,7 @@ import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
+import org.soulbeet.app.ui.components.songRow
 import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.app.ui.components.tabListPadding
 import org.soulbeet.core.FfiPinTarget
@@ -86,6 +87,7 @@ fun HomeScreen(
     onOpenTriage: () -> Unit,
     onOpenPlaylist: (FfiPlaylist) -> Unit,
     onPlayTrack: (FfiTrack) -> Unit,
+    onQuickPlayHeart: (FfiTrack) -> Unit = {},
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
     onPlayNextTrack: ((FfiTrack) -> Unit)? = null,
@@ -102,6 +104,7 @@ fun HomeScreen(
     val sections = remember(state.contextualMixes) {
         partitionDiscoverMixes(state.contextualMixes)
     }
+    val slid = slidSongs(state.recentTracks)
 
     val listPadding = bottomContentPadding.tabListPadding()
     LibraryRefreshBox(
@@ -438,7 +441,7 @@ fun HomeScreen(
                         modifier = Modifier.animateItem(),
                     )
                 }
-                items(state.recentTracks, key = { "recent_${it.id}" }) { track ->
+                itemsIndexed(state.recentTracks, key = { _, t -> "recent_${t.id}" }) { index, track ->
                     val isCached = state.offlineTrackIds.contains(track.id)
                     TrackRow(
                         title = track.title,
@@ -451,6 +454,7 @@ fun HomeScreen(
                         isUnavailableOffline = state.config.offlineOnly && !isCached,
                         song = DecisionSong.of(track),
                         userRating = track.userRating.toInt(),
+                        onHeart = { onQuickPlayHeart(track) },
                         onClick = { onPlayTrack(track) },
                         onAddToPlaylistClick = { onAddToPlaylist(track) },
                         onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
@@ -460,7 +464,9 @@ fun HomeScreen(
                         onSoundProfileClick = onSoundProfileTrack?.let { cb -> { cb(track) } },
                         onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
                         onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
-                        modifier = Modifier.animateItem(),
+                        modifier = Modifier.animateItem()
+                            .songRow(gap = 24.dp, last = index == state.recentTracks.lastIndex)
+                            .passedOver(track.id in slid),
                     )
                 }
             }

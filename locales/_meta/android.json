@@ -196,7 +196,7 @@
   "auto_browse_starred_favorites": {
     "slot": "android_auto_item",
     "max_chars": 24,
-    "context": "Android Auto playlist entry for starred favorite tracks",
+    "context": "The list of favorites in the car and as the name of what plays",
     "android": "media"
   },
   "auto_browse_mood_late_night_calm_sub": {
@@ -318,12 +318,6 @@
     "slot": "android_utility_button",
     "max_chars": 14,
     "context": "Now Playing utility button label for playback queue",
-    "android": "app"
-  },
-  "android_player_preview": {
-    "slot": "android_badge",
-    "max_chars": 14,
-    "context": "Compact pill badge indicating a pending discovery preview track",
     "android": "app"
   },
   "android_player_preview_cd": {
@@ -744,12 +738,6 @@
     "slot": "android_badge",
     "max_chars": 16,
     "context": "Waiting for offline downloads or mix preparation to start",
-    "android": "app"
-  },
-  "android_common_skip": {
-    "slot": "android_curation_pill",
-    "max_chars": 16,
-    "context": "Discovery curation skip button",
     "android": "app"
   },
   "android_plural_tracks": {
@@ -1442,13 +1430,7 @@
   "android_library_cat_starred": {
     "slot": "android_category_chip",
     "max_chars": 16,
-    "context": "Library category chip: Starred",
-    "android": "app"
-  },
-  "android_library_cat_discovery": {
-    "slot": "android_category_chip",
-    "max_chars": 18,
-    "context": "Library category chip: Discovery",
+    "context": "Library section with the favorites",
     "android": "app"
   },
   "android_library_cat_cached": {
@@ -1625,22 +1607,10 @@
     "context": "Empty albums list message",
     "android": "app"
   },
-  "android_library_syncing_starred": {
-    "slot": "android_status",
-    "max_chars": 44,
-    "context": "Syncing starred tracks state",
-    "android": "app"
-  },
   "android_library_loading_starred": {
     "slot": "android_status",
     "max_chars": 44,
-    "context": "Loading starred tracks state",
-    "android": "app"
-  },
-  "android_library_empty_starred": {
-    "slot": "android_empty_state",
-    "max_chars": 48,
-    "context": "Empty starred tracks message",
+    "context": "Favorites while they load",
     "android": "app"
   },
   "android_library_empty_discovery": {
@@ -2099,7 +2069,7 @@
   },
   "android_mix_awaiting_body": {
     "slot": "android_subtitle",
-    "max_chars": 88,
+    "max_chars": 96,
     "context": "Body when mix awaits first fill",
     "android": "app"
   },
@@ -2505,7 +2475,7 @@
   "android_sound_stat_favorites": {
     "slot": "android_stat_label",
     "max_chars": 24,
-    "context": "Your Sound stat: Starred Favorites",
+    "context": "Your Sound stat: number of favorites",
     "android": "app"
   },
   "android_sound_stat_explored": {
@@ -2859,13 +2829,13 @@
   "android_settings_autopin_starred": {
     "slot": "android_option",
     "max_chars": 24,
-    "context": "Auto-pin toggle: Starred Tracks",
+    "context": "Auto-pin toggle for the favorites",
     "android": "app"
   },
   "android_settings_autopin_starred_sub": {
     "slot": "android_option_sub",
     "max_chars": 60,
-    "context": "Auto-pin Starred Tracks subtitle",
+    "context": "Below the auto-pin toggle for the favorites",
     "android": "app"
   },
   "android_settings_autopin_radar": {
@@ -4422,12 +4392,6 @@
     "slot": "android_label",
     "max_chars": 38,
     "context": "Fallback artist subtitle in Now Playing when no track is loaded",
-    "android": "app"
-  },
-  "android_player_cached_upper": {
-    "slot": "android_badge",
-    "max_chars": 14,
-    "context": "Uppercase pill badge indicating a track is available in local offline cache",
     "android": "app"
   },
   "android_player_mute_remote_cd": {

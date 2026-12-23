@@ -466,6 +466,7 @@ class PlaybackSeekBarTest {
         val art = compose.onNodeWithTag("MiniPlayerArtwork", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val title = compose.onNodeWithText("Test song", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val play = compose.onNodeWithContentDescription("Play").fetchSemanticsNode().boundsInRoot
+        val card = compose.onNodeWithTag("MiniPlayerCard", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val rail = compose.onNodeWithTag("MiniPlayerRail", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val dp = compose.density.density
         val idle = sample()
@@ -475,8 +476,8 @@ class PlaybackSeekBarTest {
             val y = art.center.y
             assertTrue(lit(art.left - 6 * dp, y))
             assertTrue(lit(title.right + 20 * dp, y))
-            assertTrue(lit(play.right + 1 * dp, y))
-            assertTrue(!lit(play.right + 4 * dp, y))
+            assertTrue(lit(card.right - 3 * dp, y))
+            assertTrue(!lit(card.right - 1 * dp, y))
             assertTrue(!lit(art.left - 7 * dp, art.top - 5 * dp))
             assertTrue(!lit(rail.center.x, rail.center.y - 5 * dp))
         }
@@ -593,7 +594,7 @@ class PlaybackSeekBarTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun longSongLeavesSpaceBeforeTheFirstAction() {
         val song = "A song with a title that extends beyond the entire screen"
-        showMiniPlayer(width = 325.dp, name = song)
+        showMiniPlayer(width = 372.dp, name = song)
         val root = compose.onRoot()
         val title = compose.onNodeWithText(song, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val cast = compose.onNodeWithContentDescription("Devices").fetchSemanticsNode().boundsInRoot

@@ -27,7 +27,10 @@ use super::playback_failure::{
     DOUBLE_CLICK_MS,
 };
 use super::wide_bar::{BarRuler, DrawerButtons, GivenUp, SongMenu, CHOICES, COLUMNS};
-use super::{use_decision_off, DecisionOff, DecisionSize, DiscoveryDecision, DrawerTab};
+use super::{
+    restore_focus_to_trigger, use_decision_off, DecisionOff, DecisionSize, DiscoveryDecision, DrawerTab,
+    MenuTriggerRef,
+};
 
 pub(super) fn repeat_aria_label(mode: RepeatMode, t: Translator) -> &'static str {
     match mode {
@@ -759,6 +762,14 @@ pub fn StudioPlayerBar(
     let moves = moves.unwrap_or(own_moves);
     let mut now_playing_open = use_signal(move || initial_mobile_sheet_open);
     let own_lyrics_open = use_signal(|| false);
+    let mut lyrics_open = lyrics_open.unwrap_or(own_lyrics_open);
+    // What opened a sheet gets the focus back when it closes.
+    let mut song_button = use_signal(|| None::<MenuTriggerRef>);
+    let mut leave_now_playing = move || {
+        now_playing_open.set(false);
+        // Nobody sees them any more, so the next song needs none.
+        lyrics_open.set(false);
+    };
     let mut rating_popover_open = use_signal(|| false);
     let mut song_menu_open = use_signal(|| false);
     let palette_key = use_palette_key();
@@ -773,7 +784,7 @@ pub fn StudioPlayerBar(
     if *last_route_key.peek() != route_key {
         last_route_key.set(route_key.clone());
         if *now_playing_open.peek() {
-            now_playing_open.set(false);
+            leave_now_playing();
         }
         if *rating_popover_open.peek() {
             rating_popover_open.set(false);
@@ -879,7 +890,7 @@ pub fn StudioPlayerBar(
     let recover = use_callback(move |action: FailureAction| {
         player.recover_playback(action);
         if action == FailureAction::OpenSettings {
-            now_playing_open.set(false);
+            leave_now_playing();
             on_open_settings.call(());
         }
     });
@@ -984,9 +995,13 @@ pub fn StudioPlayerBar(
                     aria_label: "{t.player_expand_now_playing()}",
                     aria_expanded: if now_playing_open() { "true" } else { "false" },
                     class: "flex-1 min-w-0 h-[44px] flex items-center gap-[12px] text-left rounded-[8px] hover:bg-beet-surface/60 active:bg-beet-surface transition-colors cursor-pointer",
+                    onmounted: move |evt| song_button.set(Some(MenuTriggerRef(evt.data()))),
                     onclick: move |_| now_playing_open.set(true),
 
-                    div { class: "size-[44px] rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle shrink-0 flex items-center justify-center",
+                    div {
+                        class: "size-[44px] rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle shrink-0 flex items-center justify-center",
+                        // Without a song the words need the room of the empty cover.
+                        class: if current.is_none() { "max-[416px]:hidden" },
                         if let Some(ref url) = show_art {
                             {
                                 let failed_url = url.clone();
@@ -1022,7 +1037,8 @@ pub fn StudioPlayerBar(
                             }
                         }
                     } else {
-                        div { class: "min-w-0 flex-1",
+                        // On a narrow phone they reach over the two empty places, but only to be read.
+                        div { class: "min-w-0 flex-1 pointer-events-none max-[360px]:-mr-[96px]",
                             p { class: "text-[14px] font-medium text-beet-text-secondary truncate leading-tight",
                                 "{t.player_ready_to_listen()}"
                             }
@@ -1052,7 +1068,9 @@ pub fn StudioPlayerBar(
                         } else {
                             "relative size-[40px] rounded-full before:absolute before:content-[''] before:-inset-x-[4px] before:-inset-y-[2px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high active:scale-95 transition-colors cursor-pointer"
                         },
-                        // On a narrow phone the message needs this place too.
+                        // On the narrowest phones the name of the song needs this place, and the button is
+                        // in the full player. On other narrow ones the message needs it.
+                        class: "max-[360px]:hidden",
                         class: if !song_tools { "max-[410px]:invisible" },
                         onclick: move |_| connect_open.set(true),
                         if let Some((_, rplatform, _)) = remote_banner_info {
@@ -1067,18 +1085,18 @@ pub fn StudioPlayerBar(
                         }
                     }
 
-                    if let Some(track) = current.clone() {
-                        if song_tools {
-                            DiscoveryDecision {
-                                song: DecisionSong::from(&track),
-                                size: DecisionSize::Finger,
-                                keeps_room: true,
-                                shortcuts: true,
-                                on_decide: move |decision| on_decide.call((track.clone(), decision)),
-                            }
-                        } else {
-                            span { class: "w-[88px]", aria_hidden: "true" }
+                    // Their two places are held for every song and without one, so that nothing
+                    // moves under the finger when the next one comes.
+                    if let Some(track) = current.clone().filter(|_| song_tools) {
+                        DiscoveryDecision {
+                            song: DecisionSong::from(&track),
+                            size: DecisionSize::Finger,
+                            keeps_room: true,
+                            shortcuts: true,
+                            on_decide: move |decision| on_decide.call((track.clone(), decision)),
                         }
+                    } else {
+                        span { class: "w-[88px] shrink-0", aria_hidden: "true" }
                     }
 
                     PlayButton {
@@ -1618,7 +1636,7 @@ pub fn StudioPlayerBar(
                 on_share,
                 on_add_to_playlist,
                 on_inspect: move |()| {
-                    now_playing_open.set(false);
+                    leave_now_playing();
                     open_inspector();
                 },
                 on_artist_click,
@@ -1629,8 +1647,12 @@ pub fn StudioPlayerBar(
                 source,
                 on_open_source,
                 lyrics,
-                lyrics_open: lyrics_open.unwrap_or(own_lyrics_open),
-                on_close: move |()| now_playing_open.set(false),
+                lyrics_open,
+                on_close: move |()| {
+                    leave_now_playing();
+                    restore_focus_to_trigger(song_button());
+                },
+                on_leave: move |()| leave_now_playing(),
             }
         }
         DecisionRuler {}
@@ -2129,6 +2151,45 @@ mod tests {
             dialog_start > footer_end,
             "Now Playing dialog must be rendered outside <footer> stacking context: {html}"
         );
+    }
+
+    #[test]
+    fn the_way_to_the_settings_closes_the_lyrics_with_the_player() {
+        let mut dom = VirtualDom::new(|| {
+            let state = use_signal(|| {
+                let mut state = crate::PlayerState::default();
+                state.current_track = Some(PlayerTrack { id: "t2".into(), title: "Northern Line".into(), ..Default::default() });
+                state.status = crate::PlaybackStatus::Error(crate::PlaybackFailure::NoServer);
+                state
+            });
+            let (pos, dur) = (use_signal(|| 0.0f64), use_signal(|| 0.0f64));
+            let offline = crate::use_offline_only_memo(state);
+            let dispatcher = Callback::new(|_| {});
+            crate::use_undo_host();
+            use_context_provider(|| crate::PlayerContext::new(state, pos, dur, offline, dispatcher));
+            let lyrics_open = use_signal(|| true);
+            let mut settings = use_signal(|| false);
+            rsx! {
+                StudioPlayerBar {
+                    active_drawer_tab: None,
+                    on_toggle_drawer: |_| {},
+                    on_decide: |_| {},
+                    on_rate: |_| {},
+                    initial_mobile_sheet_open: true,
+                    lyrics: rsx! { "Line 2 of the song" },
+                    lyrics_open,
+                    on_open_settings: move |()| settings.set(true),
+                }
+                if lyrics_open() { "lyrics are open" }
+                if settings() { "settings are open" }
+            }
+        });
+        let button = crate::components::simple::element_with(&mut dom, "aria-label", "Open Settings");
+        assert!(dioxus_ssr::render(&dom).contains("lyrics are open"));
+        crate::components::simple::click(&mut dom, button);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("settings are open") && !html.contains("role=\"dialog\""), "{html}");
+        assert!(!html.contains("lyrics are open"), "nobody sees them any more");
     }
 
     #[derive(Clone, PartialEq)]

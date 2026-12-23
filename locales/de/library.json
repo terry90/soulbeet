@@ -32,12 +32,28 @@
   "undo.dropped_aria": "Rückgängig: „{title}“ verworfen",
   "undo.deleting": "„{title}“ wird aus der Mediathek gelöscht",
   "undo.hiding": "„{title}“ wird aus deinen Mixen ausgeblendet",
+  "undo.unfavorited": "Favorit entfernt: {title}",
   "undo.restored": "„{title}“ wiederhergestellt",
   "undo.back_in_discover": "„{title}“ ist wieder unter Entdecken",
   "undo.drop_failed": "„{title}“ konnte nicht verworfen werden: {error}",
   "undo.delete_failed": "Nicht gelöscht. {error} ({title})",
+  "undo.deletes_failed": {
+    "one": "{count} Titel konnte nicht gelöscht werden: {error}",
+    "other": "{count} Titel konnten nicht gelöscht werden: {error}"
+  },
   "undo.hide_failed": "Nicht ausgeblendet. {error} ({title})",
   "undo.drop_waiting": "„{title}“ wird verworfen, sobald dein Server wieder antwortet.",
+  "undo.not_dropped": "„{title}“ wurde nicht verworfen",
+  "undo.not_deleted": "„{title}“ wurde nicht gelöscht",
+  "undo.not_hidden": "„{title}“ wurde nicht ausgeblendet",
+  "undo.not_removed": {
+    "one": "{count} Titel wurde nicht entfernt",
+    "other": "{count} Titel wurden nicht entfernt"
+  },
+  "undo.changes_not_saved": {
+    "one": "{count} Änderung wurde nicht gespeichert",
+    "other": "{count} Änderungen wurden nicht gespeichert"
+  },
   "modal.ok": "OK",
   "modal.select_all": "Alle auswählen",
   "modal.deselect_all": "Auswahl aufheben",
@@ -160,6 +176,7 @@
   "guard.checking_album": "Albumdateien werden geprüft...",
   "guard.checking_album_body": "Titel auf der Festplatte und in Playlists werden geprüft...",
   "guard.check_failed": "Die Dateien konnten nicht geprüft werden. Es wurde nichts gelöscht.",
+  "guard.song_check_failed": "Der Titel konnte nicht geprüft werden. Es wurde nichts entfernt.",
   "guard.album_still_checking": "Der Server hat nicht gemeldet, ob das Album gelöscht wurde. Soulbeet prüft es weiter.",
   "guard.inspecting_protection": "Haushaltsschutz wird geprüft...",
   "guard.verifying_protection": "Haushaltsschutz wird überprüft...",
@@ -298,10 +315,11 @@
   "shortcuts.focus_search": "Such- oder Filterfeld fokussieren",
   "shortcuts.show_shortcuts": "Tastaturkürzel anzeigen",
   "shortcuts.close_modal": "Dialog oder Bereich schließen",
-  "shortcuts.favorite": "Aktuellen Titel zu Favoriten hinzufügen/entfernen",
+  "shortcuts.favorite": "Zu Favoriten hinzufügen oder daraus entfernen",
   "shortcuts.rate": "Aktuellen Titel mit 1 bis 5 Sternen bewerten",
   "shortcuts.keep": "Aktuellen Entdecken-Vorschlag behalten",
   "shortcuts.drop_remove": "Aktuellen Titel verwerfen oder entfernen",
+  "shortcuts.undo": "Rückgängig, solange es angeboten wird",
   "shortcuts.track_radio": "Titel-Radio vom aktuellen Titel starten",
   "shortcuts.toggle_queue": "Warteschlange ein- oder ausblenden",
   "shortcuts.toggle_lyrics": "Synchronisierte Liedtexte ein- oder ausblenden",
@@ -384,7 +402,6 @@
   "share.capture_input_label": "Link von Spotify, YouTube Music, Deezer oder ListenBrainz einfügen",
   "share.capture_lookup_btn": "Link prüfen",
   "share.capture_looking_up": "Geteilter Link wird geprüft...",
-  "share.capture_error_title": "Link konnte nicht geöffnet werden",
   "share.capture_search_soulbeet": "In Soulbeet suchen",
   "share.capture_edit_link": "Link ändern",
   "share.capture_cover_alt": "Cover von {title}",
@@ -476,23 +493,28 @@
   "playlists.review_clear": "Auswahl aufheben",
   "playlists.review_select_all": "Alle auswählen",
   "playlists.review_state_library": "In Mediathek",
-  "playlists.review_state_download": "Wird geladen",
+  "playlists.review_state_download": "Herunterladen",
   "playlists.review_state_match": "Version prüfen",
   "playlists.review_state_unchecked": "Nicht geprüft",
   "playlists.review_match_note": "Am ähnlichsten in der Mediathek: {label}. Der Import lädt vielleicht eine andere Version.",
   "playlists.review_total_library": "{count} in Mediathek",
   "playlists.review_total_download": "{count} zum Laden",
   "playlists.review_total_possible": {
-    "one": "{count} mögliche Übereinstimmung",
-    "other": "{count} mögliche Übereinstimmungen"
+    "one": "{count} zu prüfen",
+    "other": "{count} zu prüfen"
   },
-  "playlists.review_total_unchecked": "{count} nicht geprüft",
+  "playlists.review_total_unchecked": {
+    "one": "{count} nicht geprüft",
+    "other": "{count} nicht geprüft"
+  },
   "playlists.review_import": {
     "one": "{count} Titel importieren",
     "other": "{count} Titel importieren"
   },
   "playlists.review_import_none": "Titel importieren",
   "playlists.review_name_taken": "Du hast schon eine Playlist mit diesem Namen. Wähle einen anderen Namen.",
+  "playlists.review_already_there": "Diese Playlist ist jetzt da. Öffne sie, um ihre Titel zu sehen.",
+  "playlists.review_open_playlist": "Playlist öffnen",
   "playlists.review_offline": "„Nur offline“ ist an. Geh zum Importieren online.",
   "playlists.review_library_away": "Soulbeet konnte deine Mediathek nicht prüfen.",
   "playlists.review_check_again": "Erneut prüfen",
@@ -505,7 +527,10 @@
   "playlists.review_none_started": "Kein Titel konnte starten",
   "playlists.review_fact_library": "{count} in deiner Mediathek",
   "playlists.review_fact_queued": "{count} eingereiht",
-  "playlists.review_fact_running": "{count} im Download",
+  "playlists.review_fact_running": {
+    "one": "{count} im Download",
+    "other": "{count} im Download"
+  },
   "playlists.review_refused": {
     "one": "{count} Titel konnte nicht starten",
     "other": "{count} Titel konnten nicht starten"
@@ -531,7 +556,12 @@
   "playlists.review_retry_note": "Jeder Titel behält seinen Platz in der Playlist.",
   "playlists.review_retry_gone": "Dieser Import ist nicht mehr gespeichert. Suche die Titel, um sie hinzuzufügen.",
   "playlists.review_retry_failed": "Das hat nicht geklappt. Versuche es erneut.",
+  "playlists.review_retry_refused": {
+    "one": "{count} Titel konnte wieder nicht starten",
+    "other": "{count} Titel konnten wieder nicht starten"
+  },
   "playlists.review_link_unusable": "Dieser Link lässt sich nicht öffnen. Prüfe, ob er vollständig und öffentlich ist.",
+  "playlists.review_link_no_playlist": "Dieser Link führt zu keiner Playlist mit Titeln.",
   "playlists.review_link_away": "Der Musikdienst antwortet nicht. Versuche es gleich noch einmal.",
   "playlists.review_toast_refused": {
     "one": "„{name}“ importiert. {count} Titel konnte nicht starten.",
@@ -1366,7 +1396,7 @@
   "search.no_tracklist": "Keine Titelliste für diese Veröffentlichung verfügbar.",
   "search.loading_stations_aria": "Stationen und Favoriten werden geladen",
   "search.quick_stations": "Deine Mixe",
-  "search.recently_starred": "Zuletzt als Favorit markiert",
+  "search.recently_starred": "Neueste Favoriten",
   "search.empty_hint": "Gib einen Titel, ein Album oder einen Künstler ein, um Mediathek und Katalog gleichzeitig zu durchsuchen.",
   "search.in_your_library": "In deiner Mediathek",
   "search.matches_upper": {
@@ -1495,7 +1525,7 @@
   "activity.link_copy": "Kopie",
   "activity.link_copy_tip": "Vollständige Dateikopie",
   "activity.trigger_kept": "Behalten",
-  "activity.trigger_starred": "Favorisiert",
+  "activity.trigger_starred": "Favorit",
   "activity.trigger_promoted": "Übernommen",
   "activity.trigger_auto": "Auto-Upgrade",
   "activity.trigger_manual": "Manuelle Wiederholung",
@@ -1538,7 +1568,7 @@
   "activity.lossy_badge": "Lossy",
   "activity.skip": "Überspringen",
   "activity.archival_title": "Archiv-FLAC-Upgrades",
-  "activity.archival_desc": "Verlustbehaftete Schnell-Downloads werden automatisch zum verlustfreien Ersatz eingereiht, wenn sie behalten oder favorisiert werden.",
+  "activity.archival_desc": "Verlustbehaftete Schnell-Downloads werden automatisch zum verlustfreien Ersatz eingereiht, wenn du sie behältst oder zu Favoriten hinzufügst.",
   "activity.loading_upgrades": "FLAC-Upgrades werden geladen...",
   "activity.no_upgrades": "Noch keine Archiv-FLAC-Upgrades geplant.",
   "activity.already_lossless": "Bereits Lossless",
@@ -1567,7 +1597,6 @@
   "activity.received_from": "Empfangen von {user}",
   "activity.load_more_shares": "Weitere Teilungen laden",
   "library.sections_aria": "Mediathek-Bereiche",
-  "library.tab_starred": "Favoriten",
   "library.tab_discovery": "Entdecken",
   "library.tab_stats": "Statistiken",
   "library.matching_track_count": {
@@ -1582,13 +1611,14 @@
     "one": "{count} Album",
     "other": "{count} Alben"
   },
+  "library.album_count_more": "{formatted}+ Alben",
   "library.artist_count": {
     "one": "{count} Künstler",
     "other": "{count} Künstler"
   },
   "library.starred_track_count": {
-    "one": "{count} favorisierter Titel",
-    "other": "{count} favorisierte Titel"
+    "one": "{formatted} Titel",
+    "other": "{formatted} Titel"
   },
   "library.track_count_upper": {
     "one": "{count} TITEL",
@@ -1669,8 +1699,17 @@
   "library.previous_tracks_aria": "Titel der vorherigen Suche",
   "library.load_more_tracks_of": "Weitere Titel laden ({shown} von {total})",
   "library.loading_starred_aria": "Favoriten werden geladen",
-  "library.no_starred_yet": "Noch keine Favoriten. Drücke S bei einem laufenden Titel, um ihn zu favorisieren.",
-  "library.starred_tracks_aria": "Favorisierte Titel",
+  "library.no_starred_yet": "Deine Favoriten",
+  "library.favorites_none_hint": "Tippe bei einem Titel auf das Herz, dann findest du ihn hier.",
+  "library.favorites_find": "Titel suchen",
+  "library.favorites_unlinked": "Verbinde deine Mediathek",
+  "library.favorites_unlinked_hint": "Verknüpfe Navidrome, um deine Favoriten zu sehen.",
+  "library.favorites_connect": "Navidrome verbinden",
+  "library.favorites_failed": "Favoriten konnten nicht geladen werden",
+  "library.favorites_failed_hint": "Dein Musikserver hat nicht geantwortet. Versuche es gleich noch einmal.",
+  "library.favorites_refresh_failed": "Nicht aktualisiert",
+  "library.favorites_offline_hint": "Auf diesem Gerät ist kein Favorit gespeichert. Gehe online, um alle zu sehen.",
+  "library.starred_tracks_aria": "Favoriten",
   "library.loading_discovery_aria": "Entdecken-Titel werden geladen",
   "library.no_pending_discovery": "Derzeit keine offenen Entdecken-Titel.",
   "library.imported_playlist_toast": "„{name}“ importiert: {in_lib} in Mediathek, {queued} eingereiht.",
@@ -1681,6 +1720,7 @@
   "library.play_playlist": "Playlist abspielen",
   "library.rename_edit": "Umbenennen / Bearbeiten",
   "library.err_load_stats": "Mediathek-Statistiken konnten nicht geladen werden: {err}",
+  "library.stats_failed": "Statistiken konnten nicht geladen werden",
   "library.loading_stats": "Mediathek-Statistiken werden geladen...",
   "library.playing_next_toast": "„{title}“ als Nächstes",
   "library.added_queue_toast": "„{title}“ zur Warteschlange hinzugefügt",
@@ -1801,8 +1841,6 @@
   "library.desktop_awaiting_title": "Wartet auf Erstfüllung",
   "library.desktop_awaiting_hint": "Titel werden beim nächsten Entdecken-Refresh automatisch geladen.",
   "library.desktop_empty_pl": "Noch keine Titel in dieser Playlist. Nutze Zur Playlist hinzufügen bei einem Titel.",
-  "library.desktop_add_track_pl_aria": "{title} zur Playlist hinzufügen",
-  "library.desktop_remove_track_pl_aria": "{title} aus Playlist entfernen",
   "library.desktop_select_pl_hint": "Wähle eine Playlist, um Titel anzusehen, sie zu bearbeiten oder offline anzuheften.",
   "library.desktop_back_albums": "Zurück zu Alben",
   "library.desktop_back_artists": "Zurück zu Künstlern",

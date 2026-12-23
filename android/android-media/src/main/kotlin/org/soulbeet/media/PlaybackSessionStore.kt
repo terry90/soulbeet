@@ -32,6 +32,7 @@ internal data class SessionSnapshot(
     val sourceLabel: String?,
     val shuffleOrder: List<Int> = emptyList(),
     val endlessIndices: List<Int> = emptyList(),
+    val pickIndices: List<Int> = emptyList(),
     val activePlay: FfiActiveDiscoveryPlay? = null,
 ) {
     companion object {
@@ -62,6 +63,7 @@ object PlaybackSessionStore {
                     nowUnixSec = now,
                     shuffleOrder = snapshot.shuffleOrder,
                     endlessIndices = snapshot.endlessIndices,
+                    pickIndices = snapshot.pickIndices,
                     activePlay = snapshot.activePlay,
                 )
             } catch (e: CancellationException) {
@@ -90,6 +92,7 @@ object PlaybackSessionStore {
         nowUnixSec: Long = System.currentTimeMillis() / 1_000L,
         shuffleOrder: List<Int> = emptyList(),
         endlessIndices: List<Int> = emptyList(),
+        pickIndices: List<Int> = emptyList(),
         activePlay: FfiActiveDiscoveryPlay? = null,
     ) {
         core.savePlaybackSession(
@@ -102,6 +105,7 @@ object PlaybackSessionStore {
                 updatedAt = nowUnixSec,
                 shuffleOrder = shuffleOrder.map { it.toUInt() },
                 endlessIndices = endlessIndices.map { it.toUInt() },
+                pickIndices = pickIndices.map { it.toUInt() },
                 activePlay = activePlay,
             ),
         )
@@ -165,6 +169,7 @@ object PlaybackSessionStore {
         }
 
         val generated = saved.endlessIndices.mapTo(HashSet()) { it.toInt() }
+        val picks = saved.pickIndices.mapTo(HashSet()) { it.toInt() }
         val albumContext = AutoBrowseTree.inferAlbumContext(remaining.map { tracks.getValue(ids[it]) })
         val items = remaining.map { raw ->
             val track = tracks.getValue(ids[raw])
@@ -177,6 +182,7 @@ object PlaybackSessionStore {
                 isArtCached = AutoBrowseTree.isArtLocallyCached(core, track.coverArtId),
                 isAlbumContext = albumContext,
                 isEndless = raw in generated,
+                isNewPick = raw in picks,
                 offlineOnly = requireLocal,
             )
         }

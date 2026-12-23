@@ -8,7 +8,7 @@ use soulbeet_i18n::{use_i18n, Translator};
 use crate::{
     use_player, DecisionSong, FailureAction, IconChevronDown, IconDisc3, IconDiscover, IconInfo,
     IconLaptop, IconListMusic, IconListPlus, IconMic2, IconMusic, IconRepeat, IconRepeatOne,
-    IconShare2, IconShuffle, IconSkipBack, IconSkipForward, PlayerTrack, RepeatMode, SongDecision,
+    IconShare2, IconShuffle, IconSkipBack, IconSkipForward, IconUser, PlayerTrack, RepeatMode, SongDecision,
     StarStrip, StarStripSize, UndoNotices, UndoPlace,
 };
 
@@ -20,6 +20,25 @@ use super::player_bar::{repeat_aria_label, DevicePlatformIcon, PlayerScrubber};
 use super::{
     use_decision_off, DecisionSize, DiscoveryDecision, DrawerTab, StudioMenuButton, StudioMenuItem,
 };
+
+const SHEET_ID: &str = "now-playing";
+
+/// The least room for the cover. A window lower than 460 px has none.
+const COVER_ROOM: &str = "min-h-[88px] landscape:min-h-0 [@media(max-height:460px)]:portrait:min-h-[40px]";
+
+/// The least room for the lyrics: a line of two rows, the days left and the gaps. What does not fit
+/// below them any more scrolls.
+const LYRICS_ROOM: &str = "min-h-[108px] landscape:min-h-0";
+
+/// The box of the cover, and of the lyrics in its place. On its side it is no higher than the cover.
+const COVER_BOX: &str = "flex-initial min-h-0 w-full h-[260px] landscape:h-auto landscape:aspect-square landscape:max-h-[260px]";
+
+/// Lets Back of the phone close the sheet, see `back.js`. One that is `phone_only` also closes when
+/// the window gets wider than a phone.
+pub(super) fn close_on_back(sheet_id: &str, phone_only: bool) {
+    let script = include_str!("back.js");
+    document::eval(&format!("const id = \"{sheet_id}\";\nconst phone = {phone_only};\n{script}"));
+}
 
 /// "Discovery · 9d left", as far as the time is known.
 fn discovery_line(t: Translator, days_remaining: Option<u32>) -> String {
@@ -54,13 +73,17 @@ pub(super) fn NowPlayingSheet(
     /// The lyrics, which take the place of the cover while `lyrics_open`.
     lyrics: Option<Element>,
     lyrics_open: Signal<bool>,
+    /// The listener closes the player.
     on_close: EventHandler<()>,
+    /// A page, a drawer or the details open in its place.
+    on_leave: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
     let player = use_player();
     let state = player.snapshot();
     let mut lyrics_open = lyrics_open;
     let mut menu_open = use_signal(|| false);
+    let mut more_below = use_signal(|| false);
     // The songs that waited for a decision when they came: their line stays until the next one.
     let mut picked = use_hook(|| CopyValue::new(None::<DecisionSong>));
 
@@ -97,15 +120,19 @@ pub(super) fn NowPlayingSheet(
     let away = state.remote_away;
     let strip = place.alone.is_some();
     let off = use_decision_off(current.as_ref().map(|track| DecisionSong::from(track).ids).unwrap_or_default());
+    let room = if shows_lyrics { LYRICS_ROOM } else { COVER_ROOM };
+    let undo_top = if strip { "top-[52px]" } else { "top-[4px]" };
 
     rsx! {
         div {
+            id: SHEET_ID,
             role: "dialog",
             aria_modal: "true",
             aria_label: "{t.player_now_playing_section()}",
             tabindex: "-1",
             class: "fixed inset-0 h-dvh z-50 bg-beet-canvas flex flex-col overflow-hidden sm:hidden safe-top safe-bottom safe-x",
             onmounted: move |evt| {
+                close_on_back(SHEET_ID, true);
                 spawn(async move {
                     let _ = evt.set_focus(true).await;
                 });
@@ -113,6 +140,7 @@ pub(super) fn NowPlayingSheet(
             onkeydown: move |evt: KeyboardEvent| {
                 if evt.key() == Key::Escape {
                     evt.prevent_default();
+                    evt.stop_propagation();
                     on_close.call(());
                 }
             },
@@ -126,7 +154,7 @@ pub(super) fn NowPlayingSheet(
                     onclick: move |_| on_close.call(()),
                     IconChevronDown { size: 22 }
                 }
-                PlayingFrom { source, on_open_source, on_close }
+                PlayingFrom { source, on_open_source, on_leave }
                 if let Some(track) = current.clone() {
                     More {
                         track,
@@ -135,7 +163,8 @@ pub(super) fn NowPlayingSheet(
                         on_add_to_playlist,
                         on_inspect,
                         on_album_click,
-                        on_close,
+                        on_artist_click,
+                        on_leave,
                     }
                 } else {
                     div { class: "size-[44px] shrink-0" }
@@ -154,24 +183,28 @@ pub(super) fn NowPlayingSheet(
                 }
                 UndoNotices {
                     place: UndoPlace::NowPlaying,
-                    class: if strip { "absolute inset-x-[20px] top-[52px]" } else { "absolute inset-x-[20px] top-[4px]" },
+                    class: "absolute inset-x-[20px] {undo_top} max-w-[448px] mx-auto landscape:right-auto landscape:mx-0 landscape:w-[calc((100%-40px)*0.38-20px)]",
                 }
             }
 
             // On its side the phone shows the cover beside the rest.
-            div { class: "flex-1 min-h-0 w-full max-w-md landscape:max-w-none mx-auto px-[20px] pb-[8px] flex flex-col landscape:flex-row landscape:gap-[20px]",
-                div { class: "flex-1 min-h-[88px] landscape:min-h-0 min-w-0 flex flex-col items-center justify-center gap-[12px] py-[8px] [@media(max-height:460px)]:portrait:hidden",
+            div { class: "flex-1 min-h-0 w-full px-[20px] pb-[8px] flex flex-col landscape:flex-row landscape:gap-[20px]",
+                div {
+                    class: "{room} flex-1 min-w-0 flex flex-col items-center justify-center gap-[12px] py-[8px]",
                     // The cover only gives way to the strip when the band is too low for it.
                     if strip {
                         div {
-                            class: "min-h-[40px] landscape:hidden -mb-[12px]",
+                            class: "min-h-[40px] landscape:hidden [@media(max-height:460px)]:portrait:hidden -mb-[12px]",
                             class: if shows_lyrics { "shrink-0" } else { "flex-1" },
                         }
                     }
                     if shows_lyrics {
-                        div { class: "flex-1 min-h-0 w-full overflow-y-auto overflow-x-clip studio-scrollbar", {lyrics.clone()} }
+                        // As wide as the page, as the lines have a mark before their text.
+                        div { class: "{COVER_BOX} relative",
+                            div { class: "absolute inset-y-0 -inset-x-[20px]", style: "container-type: size;", {lyrics.clone()} }
+                        }
                     } else {
-                        div { class: "flex-initial min-h-0 w-full h-[260px] grid place-items-center", style: "container-type: size;",
+                        div { class: "{COVER_BOX} grid place-items-center [@media(max-height:460px)]:portrait:hidden", style: "container-type: size;",
                             div { class: "size-[min(100cqw,100cqh)] rounded-[16px] overflow-hidden bg-beet-surface border border-beet-border-default shadow-2xl grid place-items-center",
                                 if let Some(track) = current.as_ref() {
                                     CoverImage {
@@ -187,7 +220,7 @@ pub(super) fn NowPlayingSheet(
                         }
                     }
                     if had_line {
-                        div { class: "h-[24px] shrink-0",
+                        div { class: "h-[24px] shrink-0 flex items-center",
                             if let Some(track) = current.as_ref().filter(|track| track.is_discovery) {
                                 span {
                                     role: "img",
@@ -201,15 +234,17 @@ pub(super) fn NowPlayingSheet(
                         }
                     }
                     if strip && !shows_lyrics {
-                        div { class: "flex-1 min-h-0 landscape:hidden -mt-[12px]" }
+                        div { class: "flex-1 min-h-0 landscape:hidden [@media(max-height:460px)]:portrait:hidden -mt-[12px]" }
                     }
                 }
 
                 div { class: "min-h-0 min-w-0 flex flex-col landscape:justify-center landscape:w-[62%]",
                     // It cuts what stands out at its sides, so it leaves room for the ring of the focus.
-                    div { class: "min-h-0 overflow-y-auto overflow-x-clip studio-scrollbar -mx-[6px] px-[6px] flex flex-col gap-[12px] [@media(max-height:360px)]:landscape:gap-[4px] pb-[4px]",
+                    div {
+                        class: "min-h-0 overflow-y-auto overflow-x-clip studio-scrollbar -mx-[6px] px-[6px] flex flex-col gap-[12px] [@media(max-height:360px)]:landscape:gap-[4px] pb-[4px]",
+                        class: if more_below() { "[mask-image:linear-gradient(to_top,transparent,black_24px)]" },
                         if let Some(track) = current.clone() {
-                            Song { track, notice, on_artist_click, on_album_click, on_close }
+                            Song { track, notice, on_artist_click, on_album_click, on_leave }
                         } else {
                             div { class: "shrink-0 text-center",
                                 p { class: "text-[20px] leading-[28px] font-semibold text-beet-text-secondary", "{t.player_sheet_idle_title()}" }
@@ -244,6 +279,16 @@ pub(super) fn NowPlayingSheet(
                                     on_rate: move |rating| on_rate.call((track.clone(), rating)),
                                 }
                             }
+                        }
+                        div {
+                            class: "shrink-0 h-px -mt-[13px]",
+                            aria_hidden: "true",
+                            onvisible: move |evt| {
+                                let more = !evt.is_intersecting().unwrap_or(true);
+                                if *more_below.peek() != more {
+                                    more_below.set(more);
+                                }
+                            },
                         }
                     }
 
@@ -327,7 +372,7 @@ pub(super) fn NowPlayingSheet(
                                 if has_lyrics {
                                     lyrics_open.toggle();
                                 } else {
-                                    on_close.call(());
+                                    on_leave.call(());
                                     on_toggle_drawer.call(DrawerTab::Lyrics);
                                 }
                             },
@@ -339,7 +384,7 @@ pub(super) fn NowPlayingSheet(
                             aria_label: "{t.player_open_queue()}",
                             class: utility_button(false),
                             onclick: move |_| {
-                                on_close.call(());
+                                on_leave.call(());
                                 on_toggle_drawer.call(DrawerTab::Queue);
                             },
                             IconListMusic { size: 18 }
@@ -377,7 +422,7 @@ fn utility_button(on: bool) -> String {
 fn PlayingFrom(
     source: Option<String>,
     on_open_source: Option<EventHandler<()>>,
-    on_close: EventHandler<()>,
+    on_leave: EventHandler<()>,
 ) -> Element {
     const LINE: &str = "max-w-full truncate tabular-nums-mono text-[11px] leading-[14px] font-semibold uppercase";
     let t = use_i18n();
@@ -398,7 +443,7 @@ fn PlayingFrom(
                 r#type: "button",
                 class: "group min-w-0 h-[44px] px-[8px] flex flex-col items-center justify-center gap-[2px] rounded-[8px] cursor-pointer",
                 onclick: move |_| {
-                    on_close.call(());
+                    on_leave.call(());
                     open.call(());
                 },
                 {lines}
@@ -416,14 +461,25 @@ fn Song(
     notice: Option<crate::PlaybackNotice>,
     on_artist_click: Option<EventHandler<String>>,
     on_album_click: Option<EventHandler<String>>,
-    on_close: EventHandler<()>,
+    on_leave: EventHandler<()>,
 ) -> Element {
+    let t = use_i18n();
     let artist = track.artist.clone();
     let album = track.album.clone().filter(|album| !album.trim().is_empty());
     rsx! {
         div { class: "shrink-0 min-w-0",
-            h2 { class: "text-[22px] leading-[28px] font-bold tracking-[-0.02em] text-beet-text-primary truncate -mb-0.5",
-                "{track.title}"
+            div { class: "flex items-center gap-[8px] min-w-0 -mb-0.5",
+                h2 { class: "text-[22px] leading-[28px] font-bold tracking-[-0.02em] text-beet-text-primary truncate",
+                    "{track.title}"
+                }
+                if on_this_device(&track) {
+                    span {
+                        class: "size-[6px] rounded-full bg-beet-leaf-glow shrink-0",
+                        role: "img",
+                        title: t.player_available_offline(),
+                        aria_label: t.player_available_offline(),
+                    }
+                }
             }
             PlaybackNoticeLine { notice, class: "text-[14px] leading-[20px]",
                 div { class: "flex items-center gap-[6px] min-w-0 text-[14px] leading-[20px] text-beet-text-secondary",
@@ -432,7 +488,7 @@ fn Song(
                             r#type: "button",
                             class: "truncate text-left hover:text-beet-text-primary hover:underline cursor-pointer",
                             onclick: move |_| {
-                                on_close.call(());
+                                on_leave.call(());
                                 on_artist.call(artist.clone());
                             },
                             "{track.artist}"
@@ -449,7 +505,7 @@ fn Song(
                                 onclick: {
                                     let album = album.clone();
                                     move |_| {
-                                        on_close.call(());
+                                        on_leave.call(());
                                         on_album.call(album.clone());
                                     }
                                 },
@@ -465,6 +521,10 @@ fn Song(
     }
 }
 
+fn on_this_device(track: &PlayerTrack) -> bool {
+    !track.is_discovery && track.is_offline_cached
+}
+
 /// What the row of buttons has no place for. It closes when the song changes.
 #[component]
 fn More(
@@ -474,16 +534,34 @@ fn More(
     on_add_to_playlist: Option<EventHandler<PlayerTrack>>,
     on_inspect: Callback<()>,
     on_album_click: Option<EventHandler<String>>,
-    on_close: EventHandler<()>,
+    on_artist_click: Option<EventHandler<String>>,
+    on_leave: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
     let owned = !track.is_discovery && !track.id.is_empty();
     let album = track.album.clone().filter(|album| !album.trim().is_empty());
+    let artist = Some(track.artist.clone()).filter(|artist| !artist.trim().is_empty());
+    let place = if on_this_device(&track) {
+        t.player_on_this_device()
+    } else {
+        t.player_not_on_this_device()
+    };
+    let subtitle = match &artist {
+        Some(artist) => format!("{artist} · {place}"),
+        None => place.to_string(),
+    };
     rsx! {
         StudioMenuButton {
             label: t.track_row_more_actions_for(&track.title),
             title: track.title.clone(),
-            subtitle: track.artist.clone(),
+            subtitle: subtitle.clone(),
+            // The sheet has its own head with the same words.
+            header: rsx! {
+                div { class: "group-data-[form=sheet]/menu:hidden w-0 min-w-full px-[10px] pt-[6px] pb-[8px] mb-[6px] border-b border-beet-border-default",
+                    p { class: "text-[14px] leading-[20px] font-semibold text-beet-text-primary truncate", "{track.title}" }
+                    p { class: "text-[12px] leading-[17px] text-beet-text-secondary line-clamp-2", "{subtitle}" }
+                }
+            },
             class: "size-[44px] rounded-full text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface",
             size: 20,
             open,
@@ -517,8 +595,18 @@ fn More(
                     icon: rsx! { IconDisc3 { size: 16 } },
                     label: t.track_row_go_to_album(),
                     on_pick: move |_| {
-                        on_close.call(());
+                        on_leave.call(());
                         on_album.call(album.clone());
+                    },
+                }
+            }
+            if let (Some(on_artist), Some(artist)) = (on_artist_click, artist) {
+                StudioMenuItem {
+                    icon: rsx! { IconUser { size: 16 } },
+                    label: t.track_row_go_to_artist(),
+                    on_pick: move |_| {
+                        on_leave.call(());
+                        on_artist.call(artist.clone());
                     },
                 }
             }

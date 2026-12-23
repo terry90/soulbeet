@@ -1,6 +1,7 @@
+use dioxus::html::geometry::PixelsRect;
 use dioxus::prelude::*;
 
-use crate::{sleep_ms, use_i18n, IconCheck, PlayerCommand, Translator};
+use crate::{sleep_ms, use_i18n, IconCheck, PlayerCommand, Translator, UndoHost};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Message {
@@ -48,6 +49,15 @@ impl Message {
     fn is_confirmation(&self) -> bool {
         matches!(self, Self::Confirmation(_) | Self::Queue { .. })
     }
+
+    fn millis(&self) -> u32 {
+        match self {
+            Self::Confirmation(_) | Self::Queue { .. } => 1800,
+            Self::Disconnected => 3000,
+            // Long enough to read a reason, too.
+            Self::Status(text) => (text.chars().count() as u32 * 55).clamp(3000, 8000),
+        }
+    }
 }
 
 /// One slot per player. A new action replaces the previous message, even if its label is identical.
@@ -66,12 +76,7 @@ pub fn use_notices() -> Notices {
     use_resource(move || async move {
         let (id, message) = slot();
         if let Some(message) = message {
-            sleep_ms(if message.is_confirmation() {
-                1800
-            } else {
-                3000
-            })
-            .await;
+            sleep_ms(message.millis()).await;
             notices.expire(id);
         }
     });
@@ -92,6 +97,12 @@ impl Notices {
         self.post(Message::Status(text));
     }
 
+    /// News nobody waits for. It never takes the place of a message that is still read.
+    pub fn mention(self, text: String) {
+        if self.slot.peek().1.as_ref().is_none_or(Message::is_confirmation) {
+            self.show(text);
+        }
+    }
     pub fn confirm(self, text: String) {
         self.post(Message::Confirmation(text));
     }
@@ -146,6 +157,11 @@ impl Notices {
         self.dialogs.write().retain(|open| open != id);
     }
 
+    /// A dialog is open, so nothing outside it can be pressed.
+    pub(crate) fn behind_dialog(self) -> bool {
+        !self.dialogs.read().is_empty()
+    }
+
     fn expire(mut self, id: u64) {
         if self.slot.peek().0 == id {
             self.slot.write().1 = None;
@@ -156,6 +172,8 @@ impl Notices {
 #[component]
 pub fn FloatingNotice(notices: Notices, dialog: Option<String>) -> Element {
     let t = use_i18n();
+    let undo = use_hook(try_consume_context::<UndoHost>);
+    let mut stands = use_hook(|| CopyValue::new((0u64, None::<PixelsRect>)));
     // A native modal makes everything outside it inert, including live regions.
     if notices.dialogs.read().last() != dialog.as_ref() {
         return rsx! {};
@@ -165,11 +183,27 @@ pub fn FloatingNotice(notices: Notices, dialog: Option<String>) -> Element {
     };
     let label = message.label(t);
     let confirmation = message.is_confirmation();
+    // Below Undo of the full player with the same edges, and it stays there also when that has gone.
+    let below = undo.filter(|_| dialog.is_none()).and_then(UndoHost::stands);
+    let place = {
+        let mut stands = stands.write();
+        if stands.0 != id {
+            *stands = (id, None);
+        }
+        if below.map(|undo| undo.max_y()) > stands.1.map(|undo| undo.max_y()) {
+            stands.1 = below;
+        }
+        stands.1.map(|undo| {
+            let (top, left, width) = (undo.max_y() + 8.0, undo.min_x(), undo.width());
+            format!("inset: {top}px auto auto {left}px; width: {width}px; max-width: none; margin: 0;")
+        })
+    };
     rsx! {
         div {
             key: "{id}",
             id: "soulbeet-notice",
             class: "beet-notice",
+            style: place,
             role: "status",
             aria_live: "polite",
             aria_atomic: "true",
@@ -230,6 +264,19 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_stays_long_enough_to_be_read() {
+        let millis = |text: &str| Message::Status(text.into()).millis();
+        assert_eq!(millis("Saved"), 3000);
+        assert!(
+            millis(
+                "Couldn’t remove “Night Drive” from favorites. It is no longer in your library."
+            ) > 4000
+        );
+        assert_eq!(millis(&"a".repeat(900)), 8000);
+        assert_eq!(Message::Confirmation("a".repeat(900)).millis(), 1800);
+    }
+
+    #[test]
     fn replacement_survives_previous_timer_and_only_one_status_renders() {
         let mut dom = VirtualDom::new(|| {
             let notices = use_notices();
@@ -247,6 +294,32 @@ mod tests {
         assert_eq!(html.matches("beet-notice-check").count(), 1);
         assert!(html.contains("Second"));
         assert!(!html.contains("First"));
+    }
+
+    #[test]
+    fn news_of_its_own_accord_waits_behind_a_message_that_is_read() {
+        let shown = |says: fn(Notices)| {
+            let mut dom = VirtualDom::new_with_props(
+                |says: fn(Notices)| {
+                    let notices = use_notices();
+                    use_hook(move || says(notices));
+                    rsx! { FloatingNotice { notices } }
+                },
+                says,
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let html = shown(|notices| {
+            notices.show("Not kept".into());
+            notices.mention("Synced".into());
+        });
+        assert!(html.contains("Not kept") && !html.contains("Synced"), "{html}");
+        let html = shown(|notices| {
+            notices.confirm("Saved".into());
+            notices.mention("Synced".into());
+        });
+        assert!(html.contains("Synced") && !html.contains("Saved"), "{html}");
     }
 
     #[test]
@@ -307,6 +380,17 @@ mod tests {
         });
         assert!(html.contains("Added to queue"));
         assert_eq!(html.matches("beet-notice-check").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn news_nobody_waits_for_never_replaces_a_message() {
+        let html = shown_after(|notices| {
+            notices.mention("Synced".into());
+            assert_eq!(notices.slot.peek().1, Some(Message::Status("Synced".into())));
+            notices.show("Not deleted".into());
+            notices.mention("Synced".into());
+        });
+        assert!(html.contains("Not deleted"));
     }
 
     #[test]

@@ -60,6 +60,11 @@ impl DecisionSong {
     pub fn is(&self, ids: &[String]) -> bool {
         self.ids.iter().any(|id| ids.contains(id))
     }
+
+    /// A New pick that is still being added has no ID yet, so nothing can be decided about it.
+    pub fn is_ready(&self) -> bool {
+        !self.discovery || !self.ids.is_empty()
+    }
 }
 
 impl From<&PlayerTrack> for DecisionSong {
@@ -139,9 +144,10 @@ pub struct Decisions {
     kept: Signal<Vec<String>>,
     /// The last song a decision was made about, and when.
     last: CopyValue<Option<(Vec<String>, u64)>>,
-    locked_until: CopyValue<u64>,
-    /// Holds back the keys too.
-    switched_until: CopyValue<u64>,
+    /// In the time of [`monotonic_ms`]. Open to the tests of the apps, which must not wait for it.
+    pub locked_until: CopyValue<u64>,
+    /// The song whose Drop the listener has just undone.
+    undone: CopyValue<Vec<String>>,
     measures: Signal<DecisionMeasures>,
     /// What was decided, for a screen reader. The number makes the same word new again.
     said: Signal<(u32, String)>,
@@ -153,7 +159,7 @@ pub fn use_decisions_provider() -> Decisions {
     let kept = use_signal(Vec::new);
     let last = use_hook(|| CopyValue::new(None));
     let locked_until = use_hook(|| CopyValue::new(0));
-    let switched_until = use_hook(|| CopyValue::new(0));
+    let undone = use_hook(|| CopyValue::new(Vec::new()));
     let measures = use_signal(DecisionMeasures::default);
     let said = use_signal(|| (0, String::new()));
     use_context_provider(|| Decisions {
@@ -161,7 +167,7 @@ pub fn use_decisions_provider() -> Decisions {
         kept,
         last,
         locked_until,
-        switched_until,
+        undone,
         measures,
         said,
     })
@@ -172,7 +178,7 @@ impl Decisions {
     /// the lock holds: then nothing may be sent. A Drop is over at once, the others run until
     /// [`Self::end_kept`] or [`Self::end_refused`].
     pub fn begin(mut self, ids: &[String], decision: SongDecision) -> bool {
-        if self.is_locked() || self.is_running(ids) {
+        if !self.takes(ids, decision) || self.is_running(ids) {
             return false;
         }
         self.last.set(Some((ids.to_vec(), monotonic_ms())));
@@ -198,6 +204,18 @@ impl Decisions {
             self.kept.write().retain(|id| !ids.contains(id));
         }
         self.end(ids);
+        self.came_back();
+    }
+
+    /// A song is in the lists again and has moved the rows below it, so no press counts for a moment.
+    pub fn came_back(self) {
+        self.lock();
+    }
+
+    /// The listener took the Drop of this song back. Unlike anything else it can be kept at once.
+    pub fn undone(mut self, ids: &[String]) {
+        self.came_back();
+        self.undone.set(ids.to_vec());
     }
 
     fn end(mut self, ids: &[String]) {
@@ -258,8 +276,11 @@ impl Decisions {
     }
 
     /// A place that showed `before` shows `now`. Only a decision about one of them locks it: the
-    /// next song came, or a refused one came back.
+    /// next song came, or a refused one came back. A place that was only just opened locks nothing.
     pub(crate) fn place_changed(self, before: &DecisionSong, now: &DecisionSong) {
+        if before.ids.is_empty() {
+            return;
+        }
         let decided = self.last.peek().as_ref().is_some_and(|(ids, at)| {
             let ago = monotonic_ms().saturating_sub(*at);
             before.is(ids) && ago < 10_000 || now.is(ids) && ago < 60_000
@@ -267,12 +288,6 @@ impl Decisions {
         if decided {
             self.lock();
         }
-    }
-
-    /// A key is no pointer that a new song slides under: the next press counts at once.
-    pub fn by_key(mut self) {
-        let switched_until = *self.switched_until.peek();
-        self.locked_until.set(switched_until);
     }
 
     /// A list or another device may still say that a song waits which was kept here.
@@ -292,18 +307,24 @@ impl Decisions {
     }
 
     /// Control of another device began or ended: another song stands in every place of the player.
-    pub fn player_changed(mut self) {
+    pub fn player_changed(self) {
         self.lock();
-        let locked_until = *self.locked_until.peek();
-        self.switched_until.set(locked_until);
     }
 
     fn lock(mut self) {
         self.locked_until.set(monotonic_ms() + NEXT_SONG_LOCK_MS);
+        self.undone.set(Vec::new());
     }
 
     pub fn is_locked(self) -> bool {
         monotonic_ms() < *self.locked_until.peek()
+    }
+
+    /// Whether this decision about this song counts now. Buttons, keys, menus and other windows
+    /// all have to ask.
+    pub fn takes(self, ids: &[String], decision: SongDecision) -> bool {
+        let keeps = matches!(decision, SongDecision::Keep | SongDecision::FavoriteAndKeep);
+        !self.is_locked() || keeps && self.undone.peek().iter().any(|id| ids.contains(id))
     }
 
     /// Says a result once, politely.
@@ -420,6 +441,39 @@ mod tests {
     }
 
     #[test]
+    fn a_song_that_comes_back_late_locks_the_rows_that_it_moves() {
+        with_decisions(|decisions| {
+            let open = |decisions: Decisions| decisions.locked_until.clone().set(0);
+            assert!(decisions.begin(&ids("a"), SongDecision::Keep));
+            open(decisions);
+            assert!(decisions.begin(&ids("b"), SongDecision::Drop));
+            open(decisions);
+
+            decisions.end_refused(&ids("a"));
+            assert!(!decisions.begin(&ids("c"), SongDecision::Drop), "the row of c moved down");
+            open(decisions);
+
+            decisions.undone(&ids("b"));
+            for decision in [SongDecision::Drop, SongDecision::Radio] {
+                assert!(!decisions.takes(&ids("b"), decision));
+            }
+            assert!(!decisions.takes(&ids("c"), SongDecision::Keep));
+            assert!(decisions.begin(&ids("b"), SongDecision::Keep), "kept after all");
+            assert!(!decisions.takes(&ids("b"), SongDecision::Keep), "once");
+        });
+    }
+
+    #[test]
+    fn a_view_that_is_opened_on_the_song_decided_last_takes_a_press_at_once() {
+        with_decisions(|decisions| {
+            assert!(decisions.begin(&ids("a"), SongDecision::Keep));
+            decisions.locked_until.clone().set(0);
+            decisions.place_changed(&DecisionSong::default(), &song("a"));
+            assert!(!decisions.is_locked());
+        });
+    }
+
+    #[test]
     fn a_decision_locks_the_next_song_and_a_change_by_itself_does_not() {
         with_decisions(|decisions| {
             decisions.place_changed(&song("a"), &song("b"));
@@ -449,32 +503,11 @@ mod tests {
     }
 
     #[test]
-    fn a_key_is_not_held_back_and_still_decides_a_song_once() {
-        with_decisions(|decisions| {
-            assert!(decisions.begin(&ids("a"), SongDecision::Drop));
-            decisions.by_key();
-            assert!(decisions.begin(&ids("b"), SongDecision::Keep));
-            decisions.by_key();
-            assert!(!decisions.begin(&ids("b"), SongDecision::FavoriteAndKeep), "being kept");
-            assert!(!decisions.is_locked(), "nothing was decided");
-        });
-        with_decisions(|decisions| {
-            decisions.by_key();
-            assert!(decisions.begin(&ids("a"), SongDecision::Drop));
-            assert!(decisions.is_locked(), "a click right after the key may miss its song");
-        });
-    }
-
-    #[test]
-    fn when_control_begins_or_ends_no_press_counts_for_a_moment_and_no_key_either() {
+    fn when_control_begins_or_ends_no_press_and_no_key_counts_for_a_moment() {
         with_decisions(|decisions| {
             decisions.player_changed();
             assert!(!decisions.begin(&ids("a"), SongDecision::Drop));
-            decisions.by_key();
-            assert!(!decisions.begin(&ids("a"), SongDecision::Drop), "the key was meant for the other song");
-
             decisions.locked_until.clone().set(0);
-            decisions.switched_until.clone().set(0);
             assert!(decisions.begin(&ids("a"), SongDecision::Drop));
         });
     }
@@ -508,6 +541,23 @@ mod tests {
             decisions.settle(&mut track);
             assert!(track.is_discovery, "refused, so it waits again");
         });
+    }
+
+    #[test]
+    fn only_a_pick_without_any_id_is_not_ready() {
+        for (discovery_id, id, ready) in
+            [(None, "", false), (Some(""), "", false), (Some("d"), "", true), (None, "s", true)]
+        {
+            let mut track = PlayerTrack {
+                id: id.into(),
+                discovery_track_id: discovery_id.map(Into::into),
+                is_discovery: true,
+                ..Default::default()
+            };
+            assert_eq!(DecisionSong::from(&track).is_ready(), ready, "{discovery_id:?} {id:?}");
+            track.is_discovery = false;
+            assert!(DecisionSong::from(&track).is_ready());
+        }
     }
 
     #[test]

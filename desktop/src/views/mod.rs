@@ -3,6 +3,8 @@ pub mod discover;
 pub mod home;
 pub mod library;
 mod library_care;
+mod library_favorites;
+mod library_more;
 mod library_songs;
 mod offline_row;
 pub mod search;

@@ -32,12 +32,28 @@
   "undo.dropped_aria": "Undo: dropped “{title}”",
   "undo.deleting": "Deleting “{title}” from Library",
   "undo.hiding": "Hiding “{title}” from your mixes",
+  "undo.unfavorited": "Removed from Favorites: {title}",
   "undo.restored": "Restored “{title}”",
   "undo.back_in_discover": "“{title}” is back in Discover",
   "undo.drop_failed": "Couldn’t drop “{title}”: {error}",
   "undo.delete_failed": "Not deleted. {error} ({title})",
+  "undo.deletes_failed": {
+    "one": "Couldn’t delete {count} song: {error}",
+    "other": "Couldn’t delete {count} songs: {error}"
+  },
   "undo.hide_failed": "Not hidden. {error} ({title})",
   "undo.drop_waiting": "“{title}” will be dropped when your server answers again.",
+  "undo.not_dropped": "“{title}” wasn’t dropped",
+  "undo.not_deleted": "“{title}” wasn’t deleted",
+  "undo.not_hidden": "“{title}” wasn’t hidden",
+  "undo.not_removed": {
+    "one": "{count} song wasn’t removed",
+    "other": "{count} songs weren’t removed"
+  },
+  "undo.changes_not_saved": {
+    "one": "{count} change wasn’t saved",
+    "other": "{count} changes weren’t saved"
+  },
   "modal.ok": "OK",
   "modal.select_all": "Select all",
   "modal.deselect_all": "Deselect all",
@@ -152,7 +168,7 @@
   "guard.album_unavailable_body": "This album cannot be deleted right now. All files remain untouched on disk.",
   "guard.album_row_permanent": "Permanent removal from library & storage",
   "guard.album_row_discovery": "Remove from Discovery picks",
-  "guard.album_row_protected": "Kept on disk (other listeners) · unstar & hide",
+  "guard.album_row_protected": "Kept on disk (other listeners) · remove favorite & hide",
   "guard.album_row_unavailable": "Unavailable to delete (skipped)",
   "guard.album_listeners_aria": "Listeners protecting tracks in this album",
   "guard.checking_file": "Checking library file...",
@@ -160,6 +176,7 @@
   "guard.checking_album": "Checking album files...",
   "guard.checking_album_body": "Verifying tracks on disk and in playlists...",
   "guard.check_failed": "Couldn’t check the files. Nothing was deleted.",
+  "guard.song_check_failed": "Couldn’t check this song. Nothing was removed.",
   "guard.album_still_checking": "The server has not said whether the album was deleted. Soulbeet keeps checking.",
   "guard.inspecting_protection": "Inspecting household listener protection...",
   "guard.verifying_protection": "Verifying household listener protection...",
@@ -185,7 +202,7 @@
   "track_row.temp_discovery_tooltip": "Temporary discovery track ({expiry})",
   "track_row.rated_stars_title": "Rated {rating} out of 5 stars",
   "track_row.unfavorite_track_aria": "Remove {title} from favorites",
-  "track_row.favorite_track_aria": "Favorite {title}",
+  "track_row.favorite_track_aria": "Add {title} to favorites",
   "track_row.pick_source_manual": "Pick a source manually",
   "search.pick_source_manually": "Pick source manually",
   "track_row.pick_source_track_aria": "Pick source for {title}",
@@ -224,7 +241,7 @@
   },
   "palette.go_home": "Go to Home",
   "palette.go_home_sub": "Quick resume, seasonal hero & mixes",
-  "palette.go_home_desktop_sub": "Recent albums & starred favorites",
+  "palette.go_home_desktop_sub": "Recent albums & favorites",
   "palette.go_discover": "Go to Discover",
   "palette.go_discover_sub": "New picks, seasonal mixes & your taste",
   "palette.go_discover_desktop_sub": "New picks to review & seasonal mixes",
@@ -238,7 +255,7 @@
   "palette.go_search_sub": "Unified library + catalog Acquire & Play",
   "palette.go_search_desktop_sub": "Instant library search & music catalog",
   "palette.go_library": "Go to Library",
-  "palette.go_library_sub": "Playlists, albums, starred, care & stats",
+  "palette.go_library_sub": "Playlists, albums, favorites, care & stats",
   "palette.go_library_desktop": "Go to Library & Offline Cache",
   "palette.go_library_desktop_sub": "Playlists, albums, and offline pinning",
   "palette.go_care": "Go to Library Care",
@@ -298,10 +315,11 @@
   "shortcuts.focus_search": "Focus search or filter input",
   "shortcuts.show_shortcuts": "Show keyboard shortcuts",
   "shortcuts.close_modal": "Close modal or panel",
-  "shortcuts.favorite": "Favorite or unfavorite current track",
+  "shortcuts.favorite": "Add to or remove from favorites",
   "shortcuts.rate": "Rate current track 1 to 5 stars",
   "shortcuts.keep": "Keep current discovery pick",
   "shortcuts.drop_remove": "Drop or remove current track",
+  "shortcuts.undo": "Undo, while it is offered",
   "shortcuts.track_radio": "Start Track Radio from current track",
   "shortcuts.toggle_queue": "Toggle Up Next queue",
   "shortcuts.toggle_lyrics": "Toggle synced lyrics",
@@ -384,7 +402,6 @@
   "share.capture_input_label": "Paste a Spotify, YouTube Music, Deezer, or ListenBrainz link",
   "share.capture_lookup_btn": "Look Up Link",
   "share.capture_looking_up": "Looking up shared link...",
-  "share.capture_error_title": "Could not open that link",
   "share.capture_search_soulbeet": "Search in Soulbeet",
   "share.capture_edit_link": "Edit link",
   "share.capture_cover_alt": "{title} cover art",
@@ -483,16 +500,21 @@
   "playlists.review_total_library": "{count} in library",
   "playlists.review_total_download": "{count} to download",
   "playlists.review_total_possible": {
-    "one": "{count} possible match",
-    "other": "{count} possible matches"
+    "one": "{count} to check",
+    "other": "{count} to check"
   },
-  "playlists.review_total_unchecked": "{count} not checked",
+  "playlists.review_total_unchecked": {
+    "one": "{count} not checked",
+    "other": "{count} not checked"
+  },
   "playlists.review_import": {
     "one": "Import {count} song",
     "other": "Import {count} songs"
   },
   "playlists.review_import_none": "Import songs",
   "playlists.review_name_taken": "You already have a playlist with this name. Choose another name.",
+  "playlists.review_already_there": "This playlist is there now. Open it to see its songs.",
+  "playlists.review_open_playlist": "Open playlist",
   "playlists.review_offline": "Offline only is on. Go online to import.",
   "playlists.review_library_away": "Soulbeet could not check your library.",
   "playlists.review_check_again": "Check again",
@@ -505,7 +527,10 @@
   "playlists.review_none_started": "No songs could start",
   "playlists.review_fact_library": "{count} in your library",
   "playlists.review_fact_queued": "{count} queued",
-  "playlists.review_fact_running": "{count} downloading",
+  "playlists.review_fact_running": {
+    "one": "{count} downloading",
+    "other": "{count} downloading"
+  },
   "playlists.review_refused": {
     "one": "{count} song couldn't start",
     "other": "{count} songs couldn't start"
@@ -531,7 +556,12 @@
   "playlists.review_retry_note": "Each song keeps its place in the playlist.",
   "playlists.review_retry_gone": "This import is no longer kept. Search for the songs to add them.",
   "playlists.review_retry_failed": "That did not work. Try again.",
+  "playlists.review_retry_refused": {
+    "one": "{count} song still couldn't start",
+    "other": "{count} songs still couldn't start"
+  },
   "playlists.review_link_unusable": "This link can't be opened. Check that it is complete and public.",
+  "playlists.review_link_no_playlist": "This link doesn't lead to a playlist with songs.",
   "playlists.review_link_away": "The music service isn't answering. Try again in a moment.",
   "playlists.review_toast_refused": {
     "one": "\"{name}\" imported. {count} song couldn't start.",
@@ -753,7 +783,7 @@
   "care.audio_fallback": "Audio",
   "care.your_best_copy": "Your best copy",
   "care.other_folder": "Other folder",
-  "care.favorited": "Favorited",
+  "care.favorited": "Favorite",
   "care.n_stars": {
     "one": "{count} star",
     "other": "{count} stars"
@@ -1366,7 +1396,7 @@
   "search.no_tracklist": "No tracklist available for this release.",
   "search.loading_stations_aria": "Loading stations and favorites",
   "search.quick_stations": "Your mixes",
-  "search.recently_starred": "Recently Starred",
+  "search.recently_starred": "Recent favorites",
   "search.empty_hint": "Type any track, album, or artist to search your library and the remote catalog simultaneously.",
   "search.in_your_library": "In Your Library",
   "search.matches_upper": {
@@ -1495,7 +1525,7 @@
   "activity.link_copy": "Copy",
   "activity.link_copy_tip": "Full file copy",
   "activity.trigger_kept": "Kept",
-  "activity.trigger_starred": "Starred",
+  "activity.trigger_starred": "Favorite",
   "activity.trigger_promoted": "Promoted",
   "activity.trigger_auto": "Auto-upgrade",
   "activity.trigger_manual": "Manual retry",
@@ -1538,7 +1568,7 @@
   "activity.lossy_badge": "Lossy",
   "activity.skip": "Skip",
   "activity.archival_title": "Archival FLAC Upgrades",
-  "activity.archival_desc": "Lossy fast-acquired tracks automatically queued for lossless archival replacement when Kept or Starred.",
+  "activity.archival_desc": "Lossy fast-acquired tracks automatically queued for lossless archival replacement when kept or added to favorites.",
   "activity.loading_upgrades": "Loading archival upgrades...",
   "activity.no_upgrades": "No archival FLAC upgrade jobs scheduled yet.",
   "activity.already_lossless": "Already Lossless",
@@ -1567,7 +1597,6 @@
   "activity.received_from": "Received from {user}",
   "activity.load_more_shares": "Load More Shares",
   "library.sections_aria": "Library sections",
-  "library.tab_starred": "Starred",
   "library.tab_discovery": "Discovery",
   "library.tab_stats": "Stats",
   "library.matching_track_count": {
@@ -1582,13 +1611,14 @@
     "one": "{count} album",
     "other": "{count} albums"
   },
+  "library.album_count_more": "{formatted}+ albums",
   "library.artist_count": {
     "one": "{count} artist",
     "other": "{count} artists"
   },
   "library.starred_track_count": {
-    "one": "{count} starred track",
-    "other": "{count} starred tracks"
+    "one": "{formatted} song",
+    "other": "{formatted} songs"
   },
   "library.track_count_upper": {
     "one": "{count} TRACK",
@@ -1668,9 +1698,18 @@
   "library.tracks_aria": "Library tracks",
   "library.previous_tracks_aria": "Tracks from the previous search",
   "library.load_more_tracks_of": "Load More Tracks ({shown} of {total})",
-  "library.loading_starred_aria": "Loading starred tracks",
-  "library.no_starred_yet": "No starred tracks yet. Press S on any playing track to star it.",
-  "library.starred_tracks_aria": "Starred tracks",
+  "library.loading_starred_aria": "Loading favorites",
+  "library.no_starred_yet": "Your favorite songs",
+  "library.favorites_none_hint": "Tap the heart on any song to find it here.",
+  "library.favorites_find": "Find a song",
+  "library.favorites_unlinked": "Connect your music library",
+  "library.favorites_unlinked_hint": "Link Navidrome to see your favorite songs.",
+  "library.favorites_connect": "Connect Navidrome",
+  "library.favorites_failed": "Couldn’t load favorites",
+  "library.favorites_failed_hint": "Your music server didn’t respond. Try again in a moment.",
+  "library.favorites_refresh_failed": "Couldn’t refresh",
+  "library.favorites_offline_hint": "No favorite is saved on this device. Go online to see them all.",
+  "library.starred_tracks_aria": "Favorite songs",
   "library.loading_discovery_aria": "Loading pending discovery tracks",
   "library.no_pending_discovery": "No pending discovery tracks staged right now.",
   "library.imported_playlist_toast": "Imported \"{name}\": {in_lib} in library, {queued} queued.",
@@ -1681,6 +1720,7 @@
   "library.play_playlist": "Play Playlist",
   "library.rename_edit": "Rename / Edit",
   "library.err_load_stats": "Could not load library stats: {err}",
+  "library.stats_failed": "Couldn’t load statistics",
   "library.loading_stats": "Loading library stats...",
   "library.playing_next_toast": "Playing \"{title}\" next",
   "library.added_queue_toast": "Added \"{title}\" to queue",
@@ -1801,8 +1841,6 @@
   "library.desktop_awaiting_title": "Awaiting first fill",
   "library.desktop_awaiting_hint": "Tracks will be fetched automatically on the next Discovery refresh.",
   "library.desktop_empty_pl": "No tracks in this playlist yet. Use the Add to Playlist button on any track to populate it.",
-  "library.desktop_add_track_pl_aria": "Add {title} to playlist",
-  "library.desktop_remove_track_pl_aria": "Remove {title} from playlist",
   "library.desktop_select_pl_hint": "Select a playlist to inspect its tracks, edit it, or pin it for offline listening.",
   "library.desktop_back_albums": "Back to Albums",
   "library.desktop_back_artists": "Back to Artists",

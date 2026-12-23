@@ -186,6 +186,9 @@ const HINT: &str = "text-[13px] leading-[1.45] text-beet-text-secondary";
 /// The button of a heading, which is no higher than the heading itself.
 const HEADING_ACTION: &str = "-my-[7px] inline-flex items-center gap-[8px] h-[36px] px-[16px] shrink-0 rounded-full bg-beet-surface-high border border-beet-border-default text-[13px] font-medium whitespace-nowrap text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
 
+/// The button at the end of a line, which stays as high as its words.
+const LINE_ACTION: &str = "-my-[5px] inline-flex items-center h-[28px] shrink-0 text-[13px] font-medium whitespace-nowrap text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
+
 /// What was done without the server and is sent to it later.
 #[component]
 fn OfflineChanges() -> Element {
@@ -209,6 +212,7 @@ fn OfflineChanges() -> Element {
             sync: studio.sync_status.read().clone(),
             can_sync: !offline_only,
             on_sync: move |()| studio.drain_outbox_bg(),
+            on_retry: move |()| studio.retry_failed_bg(),
         }
     }
 }
@@ -219,6 +223,7 @@ fn ChangeList(
     sync: SyncUiStatus,
     can_sync: bool,
     on_sync: EventHandler,
+    on_retry: EventHandler,
 ) -> Element {
     let t = use_i18n();
     rsx! {
@@ -235,8 +240,17 @@ fn ChangeList(
                 }
             }
             if sync.dead_letter_count > 0 {
-                p { class: "text-[13px] leading-[1.45] text-beet-crimson-text",
-                    "{t.downloads_batch_failed(sync.dead_letter_count)}"
+                div { class: "flex items-center justify-between gap-[12px]",
+                    p { class: "text-[13px] leading-[1.45] text-beet-crimson-text",
+                        "{t.downloads_batch_failed(sync.dead_letter_count)}"
+                    }
+                    button {
+                        r#type: "button",
+                        disabled: !can_sync,
+                        class: LINE_ACTION,
+                        onclick: move |_| on_retry.call(()),
+                        "{t.downloads_try_again()}"
+                    }
                 }
             }
             if let Some(said) = sync.last_error {
@@ -574,7 +588,7 @@ mod tests {
                 ..waiting(1, 3)
             };
             use_context_provider(|| Signal::new(ui::Locale::De));
-            rsx! { ChangeList { rows: vec![row], sync, can_sync: true, on_sync: |()| {} } }
+            rsx! { ChangeList { rows: vec![row], sync, can_sync: true, on_sync: |()| {}, on_retry: |()| {} } }
         }
         let mut dom = VirtualDom::new(page);
         dom.rebuild_in_place();
@@ -589,6 +603,55 @@ mod tests {
                 before.rfind("<details") > before.rfind("</details>"),
                 "{said}"
             );
+        }
+    }
+
+    #[test]
+    fn try_again_stands_beside_the_failed_changes_and_nowhere_else() {
+        use dioxus::core::{ElementId, Mutation, NoOpMutations};
+        use dioxus::html::{PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData};
+        use std::{any::Any, cell::RefCell, rc::Rc};
+
+        #[component]
+        fn Page(failed: usize, pressed: Callback<&'static str>) -> Element {
+            use_context_provider(|| Signal::new(ui::Locale::En));
+            rsx! {
+                ChangeList {
+                    rows: Vec::new(),
+                    sync: waiting(1, failed),
+                    can_sync: true,
+                    on_sync: move |()| pressed.call("sync"),
+                    on_retry: move |()| pressed.call("retry"),
+                }
+            }
+        }
+        fn page((failed, pressed): (usize, Rc<RefCell<Vec<&'static str>>>)) -> Element {
+            let pressed = use_callback(move |what| pressed.borrow_mut().push(what));
+            rsx! { Page { failed, pressed } }
+        }
+        dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+        for (failed, buttons) in [(0, &["sync"][..]), (3, &["sync", "retry"])] {
+            let pressed = Rc::new(RefCell::new(Vec::new()));
+            let mut dom = VirtualDom::new_with_props(page, (failed, pressed.clone()));
+            let targets: Vec<ElementId> = dom
+                .rebuild_to_vec()
+                .edits
+                .into_iter()
+                .filter_map(|edit| match edit {
+                    Mutation::NewEventListener { name, id } if name == "click" => Some(id),
+                    _ => None,
+                })
+                .collect();
+            for target in targets {
+                let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
+                let event = Event::new(Rc::new(data) as Rc<dyn Any>, true);
+                dom.runtime().handle_event("click", event, target);
+                dom.render_immediate(&mut NoOpMutations);
+            }
+            pressed.borrow_mut().sort_by_key(|what| *what != "sync");
+            assert_eq!(*pressed.borrow(), buttons, "{failed} failed");
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(html.contains(">Try again<"), failed > 0, "{html}");
         }
     }
 

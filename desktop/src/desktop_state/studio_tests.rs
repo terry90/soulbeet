@@ -267,8 +267,25 @@ impl App {
     }
 
     async fn with_page(library: Library, page: fn() -> Element) -> Self {
-        let server = Server::start(library).await;
+        Self::open(Server::start(library).await, tempfile::tempdir().unwrap(), page).await
+    }
+
+    /// Closes the app and starts it again with a copy of its files: a run of the app opens each
+    /// store only once.
+    async fn start_again(self) -> Self {
+        let Self { dom, core, server, _dir: before, .. } = self;
+        drop(dom);
+        core.pool().close().await;
         let dir = tempfile::tempdir().unwrap();
+        for file in std::fs::read_dir(before.path()).unwrap().map(Result::unwrap) {
+            if file.file_type().unwrap().is_file() {
+                std::fs::copy(file.path(), dir.path().join(file.file_name())).unwrap();
+            }
+        }
+        Self::open(server, dir, || rsx! {}).await
+    }
+
+    async fn open(server: Server, dir: tempfile::TempDir, page: fn() -> Element) -> Self {
         let core = SoulbeetCore::init(ClientConfig {
             db_path: dir.path().join("studio.db"),
             cache_dir: dir.path().join("cache"),
@@ -302,7 +319,9 @@ impl App {
         let page = shared.page_scope.get().unwrap();
         let mut app = Self { dom, studio, player, showing, page, core, server, buttons: Vec::new(), _dir: dir };
         let core = app.core.clone();
+        let notes = RemovalFile::beside(&app._dir.path().join("config.json"));
         app.on_page(|mut studio| {
+            studio.removal_file.set(notes);
             studio.core.set(Some(core));
             spawn_studio_task(studio.playlists, async move { studio.refresh_cache_and_playlists().await });
             studio.spawn_refresh_contextual_mixes();
@@ -799,7 +818,9 @@ async fn a_copy_is_given_up_when_the_time_is_over_but_not_when_the_window_closes
             assert!(app.dom.in_scope(ScopeId::APP, || app.studio.undo.is_open(key)), "{key} was pushed away");
         }
         if closes {
-            app.on_page(|studio| studio.undo.leave());
+            app.on_page(|studio| {
+                spawn(studio.undo.leave());
+            });
             app.rest().await;
             assert_eq!(app.core.list_pinned_targets().await.unwrap().len(), 2);
             continue;
@@ -923,7 +944,7 @@ async fn the_check_of_a_song_answers_only_for_the_song_that_is_asked_about() {
     app.rest().await;
     assert_eq!(found(&app), ("z".into(), true, None));
 
-    for (song, reason) in [("wrong", t.guard_check_failed()), ("broken", t.guard_check_failed())] {
+    for (song, reason) in [("wrong", t.guard_song_check_failed()), ("broken", t.guard_song_check_failed())] {
         app.on_page(|mut studio| studio.audit_delete_guard(song.into()));
         app.until(song, |app| !*app.studio.guard_loading.peek()).await;
         assert_eq!(found(&app), (song.into(), false, Some(reason.to_string())));
@@ -976,6 +997,113 @@ async fn delete_album(app: &mut App) {
     app.until("the check", |app| app.deletion().is_some_and(|asked| asked.preview.is_some())).await;
     app.on_page(|mut studio| studio.confirm_album_deletion(player));
     app.until("the server is asked", |app| app.server.was_asked("/api/curation/drop-album") == 1).await;
+}
+
+/// Confirms the deletion of the song "a", as when Undo is over.
+fn delete_song(app: &mut App) {
+    let (player, core) = (app.player, app.core.clone());
+    app.on_page(|studio| {
+        let song = |id: &str| PlayerTrack { id: id.into(), title: id.into(), ..Default::default() };
+        player.state_signal().write().hydrate_restored_session(
+            vec![song("z"), song("a")],
+            0,
+            PlaybackStatus::Paused,
+        );
+        let item = PendingDropItem::from(&song("a"));
+        let cut = player.remove_track_from_queue("a");
+        assert!(cut.is_some());
+        spawn(studio.send_removal(player, core, item, Removal::Delete, cut));
+    });
+}
+
+fn queue(app: &App) -> Vec<String> {
+    app.dom.in_scope(ScopeId::APP, || {
+        app.player.state_signal().peek().queue.iter().map(|song| song.id.clone()).collect()
+    })
+}
+
+#[tokio::test]
+async fn a_deletion_without_a_connection_is_never_sent_at_the_next_start_and_told_once() {
+    for is_there in [true, false] {
+        let mut app = App::new(two_playlists()).await;
+        let said = app.t().undo_not_deleted("a");
+        app.server.library().replies.insert("/api/curation/drop", (503, json!(null)));
+        delete_song(&mut app);
+        app.until("the server is asked", |app| app.server.was_asked("/api/curation/drop") > 0).await;
+        app.rest().await;
+        assert!(!app.html().contains(&said), "it is still on its way");
+        assert_eq!(queue(&app), ["z"]);
+
+        let answer = if is_there { (200, song_check("a")) } else { refusal("unknown_handle") };
+        {
+            let mut library = app.server.library();
+            library.replies.insert("/api/curation/guard-preview/a", answer);
+            library.replies.insert("/api/curation/drop", (200, json!({})));
+            library.asked.clear();
+            if !is_there {
+                library.songs("mine").clear();
+            }
+        }
+        let mut app = app.start_again().await;
+        let tell = |app: &mut App| {
+            let core = app.core.clone();
+            app.on_page(|studio| {
+                spawn(async move { studio.tell_lost_removals(&core).await });
+            });
+        };
+        tell(&mut app);
+        app.rest().await;
+        assert_eq!(app.html().matches(&said).count(), usize::from(is_there));
+        assert_eq!(app.core.get_track("a").await.unwrap().is_some(), is_there);
+        app.on_page(|studio| studio.notices.clear());
+        app.on_page(|mut studio| studio.sync_now(true));
+        tell(&mut app);
+        app.rest().await;
+        assert!(!app.html().contains(&said), "once is enough");
+        assert_eq!(app.server.was_asked("/api/curation/drop"), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_refused_deletion_returns_and_is_told_once_with_its_reason() {
+    for is_late in [false, true] {
+        let mut library = two_playlists();
+        let refused = refusal("delete_blocked");
+        library.replies.insert("/api/curation/drop", if is_late { (503, json!(null)) } else { refused.clone() });
+        library.replies.insert("/api/curation/guard-preview/a", (200, song_check("a")));
+        let mut app = App::new(library).await;
+        let t = app.t();
+        let said = t.undo_delete_failed(t.player_heart_reason_refused(), "a");
+        let core = app.core.clone();
+        delete_song(&mut app);
+        assert_eq!(queue(&app), ["z"]);
+        if is_late {
+            app.until("the server is asked", |app| app.server.was_asked("/api/curation/drop") > 0).await;
+            app.rest().await;
+            app.server.library().replies.insert("/api/curation/drop", refused);
+            core.drain_outbox_last(&AtomicBool::new(false)).await.unwrap();
+            let core = core.clone();
+            app.on_page(|studio| {
+                spawn(async move {
+                    studio.tell_refused_changes(&core).await;
+                });
+            });
+        }
+        app.until(&said, |app| app.html().contains(&said)).await;
+        app.rest().await;
+        assert_eq!(app.html().matches(&said).count(), 1);
+        assert!(app.core.get_track("a").await.unwrap().is_some());
+        let in_queue = queue(&app);
+        assert!(is_late || in_queue == ["z", "a"], "{in_queue:?}");
+
+        app.on_page(|studio| studio.notices.clear());
+        app.on_page(|studio| {
+            spawn(async move { studio.tell_lost_removals(&core).await });
+        });
+        app.rest().await;
+        assert!(!app.html().contains("(a)") && !app.html().contains(&t.undo_not_deleted("a")));
+        assert_eq!(queue(&app), in_queue);
+    }
 }
 
 /// What the server says when it refuses, with the reason in `code`.
@@ -1181,7 +1309,7 @@ async fn the_room_of_a_deleted_album_goes_to_the_downloads_that_wait() {
 
 #[tokio::test]
 async fn entries_that_wait_for_another_change_say_so() {
-    let mut app = App::with_page(two_playlists(), || rsx! { crate::views::library::LibraryView {} }).await;
+    let mut app = App::with_page(two_playlists(), || rsx! { crate::views::library::LibraryView { settings: use_signal(|| None) } }).await;
     let t = app.t();
     app.server.held.send_replace(Some("/api/playlists/update"));
     app.on_page(|mut studio| {
@@ -1243,7 +1371,7 @@ async fn a_playlist_of_the_listener_named_like_a_mix_keeps_its_name_and_its_menu
         mixes: vec![("drive", "nav")],
         ..Default::default()
     };
-    let mut app = App::with_page(library, || rsx! { crate::views::library::LibraryView {} }).await;
+    let mut app = App::with_page(library, || rsx! { crate::views::library::LibraryView { settings: use_signal(|| None) } }).await;
     let t = app.t();
     app.until("the mixes are read", |app| app.studio.contextual_mixes.peek().len() == 1).await;
     let own_entries = [t.library_rename_edit(), t.library_duplicate(), t.library_delete_playlist()];

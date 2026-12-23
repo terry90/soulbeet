@@ -2539,3 +2539,30 @@ async fn play_now_in_the_details_says_that_a_pick_has_no_song_and_changes_nothin
     let (sent, _) = press("song-1");
     assert!(matches!(sent.as_slice(), [PlayerCommand::PlayTrack(track)] if track.id == "song-1"), "{sent:?}");
 }
+
+#[test]
+fn undo_of_an_earlier_song_leaves_an_ended_queue_waiting_for_endless() {
+    use super::player_host::go_on_after_restore;
+    use dioxus::prelude::*;
+
+    let song = |id: &str| PlayerTrack {
+        id: id.into(),
+        ..Default::default()
+    };
+    VirtualDom::new(|| rsx! {}).in_scope(ScopeId::ROOT, || {
+        let mut state = PlayerState::default();
+        state.endless = true;
+        state.hydrate_restored_session(vec![song("earlier"), song("last")], 1, PlaybackStatus::Paused);
+        let mut state = Signal::new(state);
+        let awaited = Signal::new(Some(7));
+        let (mut pos, mut dur) = (180.0, 180.0);
+        go_on_after_restore(state, awaited, &mut pos, &mut dur);
+        assert_eq!(*awaited.peek(), Some(7), "the songs of Endless are still to come");
+
+        // What was cleared behind the ended song is back.
+        state.write().queue.push(song("next"));
+        go_on_after_restore(state, awaited, &mut pos, &mut dur);
+        assert_eq!(state.peek().current_track.as_ref().unwrap().id, "next");
+        assert_eq!(*awaited.peek(), None);
+    });
+}

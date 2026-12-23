@@ -237,7 +237,8 @@ pub async fn upsert_album(pool: &SqlitePool, album: &LocalAlbum) -> CoreResult<(
 /// Inserts or updates a track in the local mirror using any SQLite executor/transaction.
 /// Preserves existing local `starred`, `user_rating`, and `is_discovery` values whenever
 /// `preserve_pending_curation` is true OR a live (non-dead-letter) outbox mutation exists
-/// for `tracks.id`, eliminating TOCTOU clobber races during long syncs.
+/// for `tracks.id`, eliminating TOCTOU clobber races during long syncs. A `heart:` mark keeps the
+/// heart alone, see [`crate::hearts::delivered`].
 /// Skips inserting/updating tracks that have a live pending `drop` outbox mutation, a
 /// `removed`/`removing`/`expired` tombstone in `discovery_tracks`, or a row in
 /// `dropped_song_tombstones` so concurrent or delta syncs can never resurrect a dropped or
@@ -304,7 +305,7 @@ where
                 WHEN ? OR EXISTS (
                     SELECT 1 FROM mutation_outbox
                     WHERE song_id = tracks.id AND dead_letter = 0
-                )
+                ) OR EXISTS (SELECT 1 FROM sync_cursor WHERE key = 'heart:' || tracks.id)
                 THEN tracks.starred
                 ELSE excluded.starred
             END,
@@ -312,7 +313,7 @@ where
                 WHEN ? OR EXISTS (
                     SELECT 1 FROM mutation_outbox
                     WHERE song_id = tracks.id AND dead_letter = 0
-                )
+                ) OR EXISTS (SELECT 1 FROM sync_cursor WHERE key = 'heart:' || tracks.id)
                 THEN tracks.starred_at
                 WHEN excluded.starred = 1
                 THEN COALESCE(excluded.starred_at, tracks.starred_at)
@@ -1667,6 +1668,9 @@ pub async fn library_stats(pool: &SqlitePool) -> CoreResult<LibraryStats> {
     })
 }
 
+/// The New picks of the saved queue, with the time of the session they belong to.
+const SESSION_PICKS: &str = "playback_session_picks";
+
 pub async fn save_playback_session(
     pool: &SqlitePool,
     session: &PersistedPlaybackSession,
@@ -1677,6 +1681,7 @@ pub async fn save_playback_session(
         .as_ref()
         .map(serde_json::to_string)
         .transpose()?;
+    let mut tx = pool.begin().await?;
     sqlx::query(
         r#"
         INSERT INTO playback_session (id, queue_json, current_index, position_ms, is_playing, source_label,
@@ -1703,8 +1708,15 @@ pub async fn save_playback_session(
     .bind(serde_json::to_string(&session.shuffle_order)?)
     .bind(serde_json::to_string(&session.endless_indices)?)
     .bind(active_play_json)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    sqlx::query("INSERT OR REPLACE INTO sync_cursor (key, value, updated_at) VALUES (?, ?, ?)")
+        .bind(SESSION_PICKS)
+        .bind(serde_json::to_string(&(session.updated_at, &session.pick_indices))?)
+        .bind(session.updated_at)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -1716,6 +1728,7 @@ pub async fn load_playback_session(
         queue_json: String,
         shuffle_order_json: String,
         endless_indices_json: String,
+        picks_json: Option<String>,
         active_play_json: Option<Vec<u8>>,
         current_index: i64,
         position_ms: i64,
@@ -1726,8 +1739,11 @@ pub async fn load_playback_session(
 
     let Some(row) = sqlx::query_as::<_, Row>(
         "SELECT queue_json, shuffle_order_json, endless_indices_json, current_index, position_ms,
-                is_playing, source_label, updated_at, active_play_json FROM playback_session WHERE id = 1",
+                is_playing, source_label, updated_at, active_play_json,
+                (SELECT value FROM sync_cursor WHERE key = ?) AS picks_json
+         FROM playback_session WHERE id = 1",
     )
+    .bind(SESSION_PICKS)
     .fetch_optional(pool)
     .await?
     else {
@@ -1750,8 +1766,16 @@ pub async fn load_playback_session(
         .as_deref()
         .and_then(|json| serde_json::from_slice::<ActiveDiscoveryPlay>(json).ok())
         .filter(|play| play.matches_song(queue_track_ids.get(current_index).map(String::as_str)));
+    // An older version saves a queue without them, so they can belong to the one before.
+    let pick_indices = row
+        .picks_json
+        .and_then(|json| serde_json::from_str::<(i64, Vec<u32>)>(&json).ok())
+        .filter(|(saved_at, _)| *saved_at == row.updated_at)
+        .map(|(_, picks)| picks)
+        .unwrap_or_default();
     Ok(Some(PersistedPlaybackSession {
         active_play,
+        pick_indices,
         queue_track_ids,
         shuffle_order: serde_json::from_str(&row.shuffle_order_json).unwrap_or_default(),
         endless_indices: serde_json::from_str(&row.endless_indices_json).unwrap_or_default(),
@@ -2004,7 +2028,7 @@ mod tests {
         assert_eq!(session.current_index, 2);
         assert_eq!(session.position_ms, 42_000);
         assert!(session.shuffle_order.is_empty());
-        assert!(session.endless_indices.is_empty());
+        assert!(session.endless_indices.is_empty() && session.pick_indices.is_empty());
         assert!(session.active_play.is_none());
 
         for invalid in ["{", r#"{"play_id":"missing fields"}"#] {

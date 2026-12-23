@@ -79,8 +79,59 @@ fn TabFace<T: StripTab>(tab: T, badge: Option<TabBadge>, named: bool) -> Element
     }
 }
 
-/// The tabs by name, or all but the selected one by icon where the names do not fit. A tab has the
-/// id `{page}-tab-{id}` and shows the panel `{page}-panel-{id}`.
+/// The buttons of a strip by their id, for the keys that go from one to the next.
+pub(super) type TabButtons = Signal<HashMap<&'static str, Rc<MountedData>>>;
+
+/// The button of one of `tabs`. It has the id `{page}-tab-{id}` and shows the panel
+/// `{page}-panel-{id}`.
+#[component]
+pub(super) fn TabButton<T: StripTab>(
+    page: &'static str,
+    tabs: Vec<T>,
+    nth: usize,
+    current: T,
+    on_select: Callback<T>,
+    mut buttons: TabButtons,
+    #[props(default)] title: Option<&'static str>,
+    /// Size and type.
+    class: String,
+    children: Element,
+) -> Element {
+    let tab = tabs[nth];
+    let is_current = current == tab;
+    let look = if is_current {
+        "bg-beet-surface-high border-beet-border-default text-beet-text-primary"
+    } else {
+        "border-transparent text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface/60"
+    };
+    rsx! {
+        button {
+            id: "{page}-tab-{tab.id()}",
+            r#type: "button",
+            role: "tab",
+            tabindex: if is_current { "0" } else { "-1" },
+            aria_selected: if is_current { "true" } else { "false" },
+            aria_controls: is_current.then(|| format!("{page}-panel-{}", tab.id())),
+            title,
+            class: "relative before:absolute before:inset-x-0 before:-inset-y-[4px] {class} transition-colors cursor-pointer {look}",
+            onmounted: move |e| {
+                buttons.write().insert(tab.id(), e.data());
+            },
+            onclick: move |_| on_select.call(tab),
+            onkeydown: move |e: Event<KeyboardData>| {
+                if let Some(next) = next_tab(&e.key(), nth, tabs.len()) {
+                    e.prevent_default();
+                    on_select.call(tabs[next]);
+                    // The next key goes on from the tab it selected.
+                    focus(buttons.peek().get(tabs[next].id()).cloned());
+                }
+            },
+            {children}
+        }
+    }
+}
+
+/// The tabs by name, or all but the selected one by icon where the names do not fit.
 #[component]
 pub fn TabStrip<T: StripTab>(
     page: &'static str,
@@ -98,8 +149,8 @@ pub fn TabStrip<T: StripTab>(
     let t = use_i18n();
     let mut room = use_signal(|| f64::INFINITY);
     let mut needed = use_signal(|| 0.0);
-    let mut buttons = use_signal(HashMap::<&'static str, Rc<MountedData>>::new);
-    let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
+    let buttons: TabButtons = use_signal(HashMap::new);
+    let width = crate::own_width;
     // Sizes are rounded to fractions of a pixel.
     let fits = use_memo(move || needed() <= room() + 0.5);
     let ids: Vec<T> = tabs.iter().map(|(tab, _)| *tab).collect();
@@ -133,39 +184,19 @@ pub fn TabStrip<T: StripTab>(
                 class: "{BAR} w-full sm:w-max bg-beet-surface-low border-beet-border-subtle",
                 class: if fits() { "gap-[4px]" },
                 for (nth, (tab, badge)) in tabs.iter().copied().enumerate() {
-                    button {
+                    TabButton {
                         key: "{tab.id()}",
-                        id: "{page}-tab-{tab.id()}",
-                        r#type: "button",
-                        role: "tab",
-                        tabindex: if current == tab { "0" } else { "-1" },
-                        aria_selected: if current == tab { "true" } else { "false" },
-                        aria_controls: (current == tab).then(|| format!("{page}-panel-{}", tab.id())),
+                        page,
+                        tabs: ids.clone(),
+                        nth,
+                        current,
+                        on_select,
+                        buttons,
                         title: (!fits() && current != tab).then(|| tab.label(t)),
                         class: format!(
-                            "relative before:absolute before:inset-x-0 before:-inset-y-[4px] {TAB} grow sm:grow-0 transition-colors cursor-pointer {} {}",
+                            "{TAB} grow sm:grow-0 {}",
                             if fits() || current == tab { NAMED } else { ICON },
-                            if current == tab {
-                                "bg-beet-surface-high border-beet-border-default text-beet-text-primary"
-                            } else {
-                                "border-transparent text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface/60"
-                            },
                         ),
-                        onmounted: move |e| {
-                            buttons.write().insert(tab.id(), e.data());
-                        },
-                        onclick: move |_| on_select.call(tab),
-                        onkeydown: {
-                            let ids = ids.clone();
-                            move |e: Event<KeyboardData>| {
-                                if let Some(next) = next_tab(&e.key(), nth, ids.len()) {
-                                    e.prevent_default();
-                                    on_select.call(ids[next]);
-                                    // The next key goes on from the tab it selected.
-                                    focus(buttons.peek().get(ids[next].id()).cloned());
-                                }
-                            }
-                        },
                         TabFace { tab, badge, named: fits() || current == tab }
                     }
                 }
@@ -188,6 +219,50 @@ fn next_tab(key: &Key, nth: usize, count: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{listeners, resize, IconMusic};
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Songs;
+
+    impl StripTab for Songs {
+        fn id(self) -> &'static str {
+            "songs"
+        }
+        fn label(self, _: Translator) -> &'static str {
+            "Songs"
+        }
+        fn icon(self) -> Element {
+            rsx! { IconMusic { size: 16 } }
+        }
+    }
+
+    #[test]
+    fn a_bar_without_room_for_every_name_closes_its_gaps() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                TabStrip::<Songs> {
+                    page: "library",
+                    aria_label: "Library",
+                    tabs: vec![(Songs, None)],
+                    current: Songs,
+                    on_select: |_| {},
+                }
+            }
+        });
+        let [room, names] = listeners(&mut dom, "resize")[..] else {
+            panic!("the bar and the names")
+        };
+        let closed = |dom: &VirtualDom| {
+            let html = dioxus_ssr::render(dom);
+            !crate::opening_tag(&html, "role=\"tablist\"").contains("gap-[4px]")
+        };
+        // In the order of the page. The desktop app hands each size on to the elements around.
+        for (width, expected) in [(300.0, false), (280.0, true)] {
+            resize(&mut dom, room, width);
+            resize(&mut dom, names, 300.0);
+            assert_eq!(closed(&dom), expected, "{width}");
+        }
+    }
 
     #[test]
     fn a_badge_says_what_waits_before_what_moves() {

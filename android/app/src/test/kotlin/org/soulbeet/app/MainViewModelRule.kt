@@ -20,6 +20,7 @@ import java.util.UUID
 /**
  * Main for tests with a [MainViewModel]. Its start reads settings on a real thread and comes back to
  * Main, also after a test that is over, so Main is given back only once everything has ended.
+ * Somebody looks at the app meanwhile.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResource() {
@@ -38,7 +39,10 @@ class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResour
         model.uiState.first { it.config.deviceName == name }
     }
 
-    override fun before() = Dispatchers.setMain(dispatcher)
+    override fun before() {
+        Dispatchers.setMain(dispatcher)
+        SoulbeetApplication.setForegroundForTesting(true)
+    }
 
     override fun after() {
         try {
@@ -47,6 +51,7 @@ class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResour
                 (ApplicationProvider.getApplicationContext<Application>() as? SoulbeetApplication)?.appScope?.end()
             }
         } finally {
+            SoulbeetApplication.setForegroundForTesting(false)
             Dispatchers.resetMain()
         }
     }

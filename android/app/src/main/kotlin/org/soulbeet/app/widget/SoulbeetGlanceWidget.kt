@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import org.soulbeet.app.SoulbeetApplication
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -160,6 +161,7 @@ internal fun SoulbeetWidgetContent(
     snapshot: WidgetPlaybackSnapshot,
     widthDp: Int,
 ) {
+    SideEffect { SoulbeetWidgetUpdater.drawn(snapshot) }
     val openAction = actionStartActivity(openPlayerIntent(context, hasSong = snapshot.trackId.isNotBlank()))
     val signedOut = !snapshot.isSignedIn && snapshot.trackId.isBlank()
 

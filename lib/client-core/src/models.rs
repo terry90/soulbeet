@@ -504,6 +504,17 @@ pub struct OutboxRow {
     pub dead_letter: bool,
 }
 
+/// A Keep that the server would not take. The song is what it was before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedDecision {
+    pub song_id: String,
+    pub discovery_track_id: Option<String>,
+    pub title: String,
+    pub artist: String,
+    /// It waits in Discovery again.
+    pub waits_again: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DrainReport {
     pub replayed: usize,
@@ -766,6 +777,9 @@ pub struct PersistedPlaybackSession {
     /// Raw indices of generated occurrences, including repeated track IDs.
     #[serde(default)]
     pub endless_indices: Vec<u32>,
+    /// Raw indices of the songs that were started as New picks.
+    #[serde(default)]
+    pub pick_indices: Vec<u32>,
     #[serde(
         default,
         deserialize_with = "ActiveDiscoveryPlay::deserialize_optional",
@@ -810,6 +824,8 @@ pub struct ClientBootstrapDto {
     pub scrobble_discovery_generation: Option<i64>,
     #[serde(default)]
     pub locale: Option<String>,
+    #[serde(default)]
+    pub account_key: Option<String>,
 }
 
 fn default_promote_threshold() -> u8 {

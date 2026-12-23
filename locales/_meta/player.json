@@ -29,9 +29,16 @@
     "context": "A Discovery song could not be kept. Its three buttons are back. {error} is a short sentence",
     "android": "app"
   },
-  "player.favorite_failed": {
-    "context": "The heart of a song could not be saved, it shows again what it was before. {error} is a short sentence",
+  "player.rating_failed": {
+    "context": "The stars of a song could not be saved, they show again what they were before. {error} is a short sentence"
+  },
+  "player.decisions_failed": {
+    "context": "The server refused several Keeps or hearts at once, often from a time without a connection. The songs wait for a decision again or have their old heart",
     "android": "app"
+  },
+  "player.change_not_saved": {
+    "context": "A button on the lock screen or in the car did nothing, because the change could not be written down on the phone",
+    "android": "media"
   },
   "player.share": {
     "slot": "now_playing_utility",
@@ -81,7 +88,8 @@
   "player.now_playing": {
     "slot": "panel_title",
     "max_chars": 24,
-    "context": "Heading for the active playback view"
+    "context": "Heading for the active playback view",
+    "android": "app"
   },
   "player.now_playing_upper": {
     "slot": "compact_pill",
@@ -507,6 +515,18 @@
     "context": "Spoken name of the dot beside the artist of a song on this device",
     "android": "app"
   },
+  "player.on_this_device": {
+    "slot": "status_subtitle",
+    "max_chars": 28,
+    "context": "Under the title at the top of the menu of the playing song, after its artist: the song is saved here and plays without a connection",
+    "android": "app"
+  },
+  "player.not_on_this_device": {
+    "slot": "status_subtitle",
+    "max_chars": 28,
+    "context": "In the same place: the song is not saved here",
+    "android": "app"
+  },
   "player.disc_badge": {
     "slot": "compact_pill",
     "max_chars": 18,
@@ -660,6 +680,43 @@
     "context": "The player went on to a downloaded song because this one is not on the device",
     "android": "media"
   },
+  "player.heart_add_failed": {
+    "context": "The song is shown as before. The reason is a sentence",
+    "android": "app"
+  },
+  "player.heart_remove_failed": {
+    "context": "The song is shown as before. The reason is a sentence",
+    "android": "app"
+  },
+  "player.heart_reason_gone": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.heart_reason_refused": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.heart_reason_unsent": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.heart_reason_unsaved": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.hearts_reason_gone": {
+    "context": "The reason after Could not change several favorites",
+    "android": "app"
+  },
+  "player.hearts_failed": {
+    "context": "Several songs are shown as before. The reason is a sentence",
+    "android": "app"
+  },
+  "player.heart_upgrade": {
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
   "player.skipped_broken": {
     "slot": "error_toast",
     "max_chars": 96,
@@ -694,6 +751,12 @@
     "slot": "accessibility",
     "max_chars": 80,
     "context": "Spoken when a song in the queue got a new place",
+    "android": "app"
+  },
+  "player.queue_place": {
+    "slot": "status_subtitle",
+    "max_chars": 24,
+    "context": "Under the artist in the dialog that moves a song: its place among the songs of the queue",
     "android": "app"
   },
   "player.endless_label": {

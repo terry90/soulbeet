@@ -3,22 +3,28 @@ package org.soulbeet.app.ui
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.SystemClock
+import android.view.View
+import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import java.io.File
@@ -26,6 +32,7 @@ import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -40,6 +47,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.SongDecision
 import org.soulbeet.app.SongDecisions
 import org.soulbeet.app.buildPlaybackSnapshotFromState
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.UndoMessage
 import org.soulbeet.app.data.UndoNotice
 import org.soulbeet.app.playingSong
@@ -144,9 +152,16 @@ class NowPlayingDecisionTest {
 
     private fun save(name: String) {
         val dir = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return
-        val view = WindowInspector.getGlobalWindowViews().last()
-        val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        compose.runOnUiThread { view.draw(Canvas(picture)) }
+        val all = WindowInspector.getGlobalWindowViews()
+        // The page and what floats over it, as a notice.
+        val windows = all.drop(all.indexOfLast { it.height == all.maxOf(View::getHeight) })
+        val picture = Bitmap.createBitmap(windows[0].width, windows[0].height, Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread {
+            for (window in windows) {
+                val at = (window.layoutParams as WindowManager.LayoutParams).takeIf { window != windows[0] }
+                window.draw(Canvas(picture).apply { translate((at?.x ?: 0).toFloat(), (at?.y ?: 0).toFloat()) })
+            }
+        }
         File(dir).mkdirs()
         File(dir, "$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
@@ -184,8 +199,16 @@ class NowPlayingDecisionTest {
         place(2).performClick()
         compose.runOnIdle { assertEquals(listOf("KEEP song-a"), asked) }
         compose.runOnIdle { assertTrue(decisions.begin(song, SongDecision.KEEP)) }
-        passes(400)
+        // The save reaches the screen first, and only then its time begins to run.
+        compose.waitForIdle()
+        // Endless animations only run while the test moves the clock itself.
+        compose.mainClock.autoAdvance = false
+        passes(1_100)
+        place(2).assertIsNotEnabled()
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo).and(hasAnyAncestor(hasTestTag("Decision2"))), useUnmergedTree = true)
+            .assertExists()
         save("now-saving")
+        compose.mainClock.autoAdvance = true
         assertEquals(before, places())
 
         show(::kept)
@@ -197,6 +220,7 @@ class NowPlayingDecisionTest {
         compose.onNodeWithContentDescription("Discovery", substring = true).assertDoesNotExist()
 
         passes(2_200)
+        show { it.copy(playback = it.playback.copy(userRating = 4)) }
         save("now-own")
         listOf("Remove", "Favorite", "Radio").forEachIndexed { at, word -> place(at).assertContentDescriptionEquals(word) }
         assertEquals(before, places())
@@ -242,6 +266,24 @@ class NowPlayingDecisionTest {
     }
 
     @Test
+    fun aRefusalPutsTheChoicesAndTheDaysLeftBackInTheirPlaces() {
+        show()
+        val before = places()
+        show(::kept)
+        compose.onNodeWithContentDescription("Discovery", substring = true).assertDoesNotExist()
+        // Only the window in front tells a notice.
+        compose.runOnUiThread { WindowInspector.getGlobalWindowViews().last().dispatchWindowFocusChanged(true) }
+        val words = "Couldn’t keep “Paper Lanterns”: Something went wrong. Try again."
+        show { waiting.copy(notice = UiNotice(words, isError = true)) }
+        compose.onNodeWithText(words).assertIsDisplayed()
+        passes(700)
+        listOf("Drop", "Favorite &\u00a0keep", "Keep").forEachIndexed { at, word -> place(at).assertContentDescriptionEquals(word) }
+        compose.onNodeWithContentDescription("Discovery · 9d left. Waiting for Keep or Drop").assertIsDisplayed()
+        assertEquals(before, places())
+        save("now-refused")
+    }
+
+    @Test
     fun aNoticeWithUndoLiesOverThePage() {
         show()
         val before = places()
@@ -251,27 +293,62 @@ class NowPlayingDecisionTest {
         assertEquals(before, places())
     }
 
+    private fun openMore() {
+        compose.onNodeWithContentDescription("More options", substring = true).performClick()
+        compose.waitForIdle()
+    }
+
     @Test
     fun whatTheRowHasNoPlaceForIsBehindTheDots() {
-        show()
-        for (entry in listOf("Add to Playlist", "Go to Album", "Go to Artist", "Share with Household")) {
-            compose.onNodeWithContentDescription("More options", substring = true).performClick()
-            compose.waitForIdle()
-            if (entry == "Go to Album") save("now-menu")
+        show(kept(waiting))
+        for (entry in listOf("Add to Playlist", "Share with Household", "Go to Album", "Go to Artist")) {
+            openMore()
+            if (entry == "Go to Album") save("now-menu-own")
             compose.onNode(hasTextIn(entry), useUnmergedTree = true).performClick()
             compose.waitForIdle()
         }
-        compose.runOnIdle { assertEquals(listOf("playlist", "album", "artist", "share"), opened) }
+        compose.runOnIdle { assertEquals(listOf("playlist", "share", "album", "artist"), opened) }
+    }
+
+    @Test
+    fun theDotsNameTheSongAndSayWhereItIs() {
+        show(kept(waiting))
+        openMore()
+        compose.onNode(hasTextIn("Static Harbor · On this device"), useUnmergedTree = true).assertIsDisplayed()
+        val menu = listOf("Static Harbor · On this device", "Add to Playlist", "Share with Household", "Go to Album", "Go to Artist")
+            .map { compose.onNode(hasTextIn(it), useUnmergedTree = true).getUnclippedBoundsInRoot().top.value }
+        assertEquals("the same order as on the website", menu.sorted(), menu)
+        show { it.copy(playback = it.playback.copy(isOfflineCached = false)) }
+        compose.onNode(hasTextIn("Static Harbor · Not on this device"), useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun aSongThatWaitsIsNotOfferedForAPlaylistOrForSharing() {
+        show()
+        openMore()
+        save("now-menu")
+        compose.onNode(hasTextIn("Go to Artist"), useUnmergedTree = true).assertIsDisplayed()
+        for (entry in listOf("Add to Playlist", "Share with Household")) {
+            compose.onNode(hasTextIn(entry), useUnmergedTree = true).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun theMarkOfASavedSongStandsBesideItsTitle() {
+        show()
+        val title = compose.onNodeWithText("Paper Lanterns", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val mark = compose.onNodeWithContentDescription("Available offline", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertEquals("beside the title", 8f, (mark.left - title.right).value, 0.6f)
+        assertEquals("on its line", ((title.top + title.bottom) / 2).value, ((mark.top + mark.bottom) / 2).value, 1f)
     }
 
     @Test
     fun theDotsCloseWhenTheSongChanges() {
         show()
-        compose.onNodeWithContentDescription("More options", substring = true).performClick()
-        compose.waitForIdle()
-        compose.onNode(hasTextIn("Add to Playlist"), useUnmergedTree = true).assertExists()
+        openMore()
+        compose.onNode(hasTextIn("Go to Album"), useUnmergedTree = true).assertExists()
         show { it.copy(playback = it.playback.copy(currentTrackId = "song-b", title = "Moth Lantern")) }
-        compose.onNode(hasTextIn("Add to Playlist"), useUnmergedTree = true).assertDoesNotExist()
+        compose.onNode(hasTextIn("Go to Album"), useUnmergedTree = true).assertDoesNotExist()
         compose.runOnIdle { assertTrue("nothing was opened for another song", opened.isEmpty()) }
     }
 
@@ -294,9 +371,29 @@ class NowPlayingDecisionTest {
     @Config(sdk = [34], qualifiers = "ru-w390dp-h844dp-xhdpi")
     fun theLongestLanguageFits() {
         show()
+        fun assertWhole(state: String) {
+            val shown = (0..2).map { place(it).assertIsDisplayed().getUnclippedBoundsInRoot() }
+            assertEquals("$state: three equal places", 1, shown.map { (it.right - it.left).value.toInt() }.distinct().size)
+            val words = compose.onAllNodes(
+                SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult)
+                    .and((0..2).map { hasAnyAncestor(hasTestTag("Decision$it")) }.reduce(SemanticsMatcher::or)),
+                useUnmergedTree = true,
+            )
+            for (word in words.fetchSemanticsNodes()) {
+                val laid = mutableListOf<TextLayoutResult>()
+                word.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(laid)
+                val text = laid.single()
+                assertFalse("$state: ${text.layoutInput.text} is cut", text.hasVisualOverflow || (0 until text.lineCount).any(text::isLineEllipsized))
+            }
+            assertEquals("$state: every place has its word", 3, words.fetchSemanticsNodes().size)
+            val pause = compose.onNodeWithContentDescription("Пауза").assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("$state: Pause stays above the edge: $pause", pause.bottom <= 844.dp)
+        }
+        assertWhole("waiting")
         save("now-waiting-ru")
         show(::kept)
         passes(700)
+        assertWhole("own")
         save("now-own-ru")
     }
 }

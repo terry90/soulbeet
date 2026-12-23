@@ -30,6 +30,8 @@ use crate::models::{
 use crate::subsonic::{SubsonicAlbumDetail, SubsonicClient, SubsonicSong};
 
 pub(crate) const CURSOR_LAST_FULL_SYNC: &str = "last_full_sync_unix";
+/// How often a full sync was asked for that has not finished yet.
+const CURSOR_FULL_SYNC_ASKED: &str = "full_sync_asked";
 pub const CURSOR_LAST_FULL_RECONCILE: &str = "last_full_reconcile_unix";
 pub const FULL_RECONCILE_INTERVAL_SECS: i64 = 86_400;
 const CURSOR_LAST_ALBUM_CREATED: &str = "last_album_created_at";
@@ -154,6 +156,19 @@ impl Drop for SingleSongSyncGuard {
 
 /// Synchronizes local SQLite mirror from Soulbeet (`/api/client/bootstrap`, Discovery)
 /// and Navidrome OpenSubsonic (`getArtists`, `getAlbumList2`, `getPlaylists`, `getStarred2`, `getGenres`).
+/// Lets the next sync read the whole library again.
+pub(crate) async fn ask_for_full_sync(tx: &mut sqlx::SqliteConnection) -> CoreResult<()> {
+    sqlx::query(
+        "INSERT INTO sync_cursor (key, value, updated_at) VALUES (?, '1', ?)
+         ON CONFLICT(key) DO UPDATE SET value = value + 1, updated_at = excluded.updated_at",
+    )
+    .bind(CURSOR_FULL_SYNC_ASKED)
+    .bind(now_unix())
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct SyncEngine {
     pool: SqlitePool,
@@ -168,6 +183,7 @@ pub struct SyncEngine {
     locale: Arc<LocaleState>,
     sync_lock: Arc<TokioMutex<()>>,
     single_song_protection: Arc<StdMutex<SingleSongSyncProtection>>,
+    reads: crate::hearts::Reads,
 }
 
 impl SyncEngine {
@@ -193,6 +209,7 @@ impl SyncEngine {
             locale: Arc::new(LocaleState::default()),
             sync_lock: Arc::new(TokioMutex::new(())),
             single_song_protection: Arc::new(StdMutex::new(SingleSongSyncProtection::default())),
+            reads: Default::default(),
         }
     }
 
@@ -383,6 +400,9 @@ impl SyncEngine {
                 "bootstrap returned navidrome=None; preserving existing cached Navidrome credentials"
             );
         }
+        if let Some(on_server) = &dto.account_key {
+            crate::accounts::learn(&self.pool, on_server).await?;
+        }
         drop(current);
         set_cursor(
             &self.pool,
@@ -447,6 +467,7 @@ impl SyncEngine {
         cancelled: &AtomicBool,
     ) -> CoreResult<SyncReport> {
         let _sync_guard = self.sync_lock.lock().await;
+        let _read = self.reads.begin(&self.pool).await?;
         let result = self.sync_locked(force_full, cancelled).await;
         if let Err(CoreError::Subsonic { code: 40, .. }) = &result {
             *self.navidrome.write().await = None;
@@ -471,6 +492,7 @@ impl SyncEngine {
             .await
             .clone()
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
+        let _read = self.reads.begin(&self.pool).await?;
         let subsonic = SubsonicClient::with_session_auth(
             self.subsonic_http.clone(),
             creds,
@@ -600,7 +622,8 @@ impl SyncEngine {
             None => true,
             Some(ts) => now.saturating_sub(ts) >= FULL_RECONCILE_INTERVAL_SECS,
         };
-        let full_sync = force_full || last_full.is_none() || reconcile_due;
+        let asked = get_cursor(&self.pool, CURSOR_FULL_SYNC_ASKED).await?;
+        let full_sync = force_full || last_full.is_none() || asked.is_some() || reconcile_due;
         report.full_sync = full_sync;
 
         // 1. Artists (batched in one transaction)
@@ -1127,6 +1150,9 @@ impl SyncEngine {
                               SELECT 1 FROM mutation_outbox
                               WHERE song_id = tracks.id AND dead_letter = 0
                           )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM sync_cursor WHERE key = 'heart:' || tracks.id
+                          )
                         "#,
                     )
                     .bind(now)
@@ -1220,6 +1246,12 @@ impl SyncEngine {
             let now_str = now.to_string();
             set_cursor(&self.pool, CURSOR_LAST_FULL_SYNC, &now_str).await?;
             set_cursor(&self.pool, CURSOR_LAST_FULL_RECONCILE, &now_str).await?;
+            // What was asked for meanwhile needs another one.
+            sqlx::query("DELETE FROM sync_cursor WHERE key = ? AND value = ?")
+                .bind(CURSOR_FULL_SYNC_ASKED)
+                .bind(asked)
+                .execute(&self.pool)
+                .await?;
         }
 
         // 4c. Incremental song reconciliation via paginated search3 (empty query):
@@ -3081,6 +3113,7 @@ impl SyncEngine {
         if !force && self.contextual_mixes_are_fresh().await? {
             return Ok(false);
         }
+        let _read = self.reads.begin(&self.pool).await?;
         self.sync_contextual_mixes(base, now_unix(), cancelled).await
     }
 

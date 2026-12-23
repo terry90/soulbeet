@@ -32,12 +32,34 @@
   "undo.dropped_aria": "Отменить: трек «{title}» убран",
   "undo.deleting": "Удаление «{title}» из медиатеки",
   "undo.hiding": "Скрытие «{title}» из ваших миксов",
+  "undo.unfavorited": "Убрано из избранного: {title}",
   "undo.restored": "Трек «{title}» возвращён",
   "undo.back_in_discover": "Трек «{title}» снова в Обзоре",
   "undo.drop_failed": "Не удалось убрать «{title}»: {error}",
   "undo.delete_failed": "Не удалено. {error} ({title})",
+  "undo.deletes_failed": {
+    "one": "Не удалось удалить {count} трек: {error}",
+    "few": "Не удалось удалить {count} трека: {error}",
+    "many": "Не удалось удалить {count} треков: {error}",
+    "other": "Не удалось удалить {count} трека: {error}"
+  },
   "undo.hide_failed": "Не скрыто. {error} ({title})",
   "undo.drop_waiting": "«{title}» будет убран, когда сервер снова ответит.",
+  "undo.not_dropped": "Трек «{title}» не убран",
+  "undo.not_deleted": "Трек «{title}» не удалён",
+  "undo.not_hidden": "Трек «{title}» не скрыт",
+  "undo.not_removed": {
+    "one": "{count} трек не убран",
+    "few": "{count} трека не убраны",
+    "many": "{count} треков не убраны",
+    "other": "{count} трека не убраны"
+  },
+  "undo.changes_not_saved": {
+    "one": "{count} изменение не сохранено",
+    "few": "{count} изменения не сохранены",
+    "many": "{count} изменений не сохранено",
+    "other": "{count} изменения не сохранено"
+  },
   "modal.ok": "ОК",
   "modal.select_all": "Выбрать все",
   "modal.deselect_all": "Снять выбор",
@@ -172,6 +194,7 @@
   "guard.checking_album": "Проверка файлов альбома...",
   "guard.checking_album_body": "Проверка треков на диске и в плейлистах...",
   "guard.check_failed": "Не удалось проверить файлы. Ничего не удалено.",
+  "guard.song_check_failed": "Не удалось проверить трек. Ничего не удалено.",
   "guard.album_still_checking": "Сервер не сообщил, удален ли альбом. Soulbeet продолжает проверку.",
   "guard.inspecting_protection": "Проверка защиты слушателей...",
   "guard.verifying_protection": "Проверка защиты слушателей...",
@@ -314,10 +337,11 @@
   "shortcuts.focus_search": "Перейти к поиску или фильтру",
   "shortcuts.show_shortcuts": "Показать горячие клавиши",
   "shortcuts.close_modal": "Закрыть окно или панель",
-  "shortcuts.favorite": "Добавить или убрать трек из избранного",
+  "shortcuts.favorite": "Добавить в избранное или убрать",
   "shortcuts.rate": "Оценить текущий трек от 1 до 5 звезд",
   "shortcuts.keep": "Сохранить текущий рекомендованный трек",
   "shortcuts.drop_remove": "Убрать или удалить текущий трек",
+  "shortcuts.undo": "Отменить, пока это доступно",
   "shortcuts.track_radio": "Запустить радио по текущему треку",
   "shortcuts.toggle_queue": "Показать или скрыть очередь",
   "shortcuts.toggle_lyrics": "Показать или скрыть синхронный текст",
@@ -416,7 +440,6 @@
   "share.capture_input_label": "Вставьте ссылку Spotify, YouTube Music, Deezer или ListenBrainz",
   "share.capture_lookup_btn": "Найти по ссылке",
   "share.capture_looking_up": "Поиск по ссылке...",
-  "share.capture_error_title": "Не удалось открыть ссылку",
   "share.capture_search_soulbeet": "Искать в Soulbeet",
   "share.capture_edit_link": "Изменить ссылку",
   "share.capture_cover_alt": "Обложка {title}",
@@ -533,12 +556,17 @@
   "playlists.review_total_library": "{count} в медиатеке",
   "playlists.review_total_download": "{count} к загрузке",
   "playlists.review_total_possible": {
-    "one": "{count} возможное совпадение",
-    "few": "{count} возможных совпадения",
-    "many": "{count} возможных совпадений",
-    "other": "{count} возможных совпадений"
+    "one": "{count} к проверке",
+    "few": "{count} к проверке",
+    "many": "{count} к проверке",
+    "other": "{count} к проверке"
   },
-  "playlists.review_total_unchecked": "{count} не проверено",
+  "playlists.review_total_unchecked": {
+    "one": "{count} не проверен",
+    "few": "{count} не проверены",
+    "many": "{count} не проверено",
+    "other": "{count} не проверено"
+  },
   "playlists.review_import": {
     "one": "Импортировать {count} трек",
     "few": "Импортировать {count} трека",
@@ -547,6 +575,8 @@
   },
   "playlists.review_import_none": "Импортировать треки",
   "playlists.review_name_taken": "Плейлист с таким названием уже есть. Выберите другое.",
+  "playlists.review_already_there": "Этот плейлист уже есть. Откройте его, чтобы увидеть треки.",
+  "playlists.review_open_playlist": "Открыть плейлист",
   "playlists.review_offline": "Включён режим «Только офлайн». Выйдите в сеть, чтобы импортировать.",
   "playlists.review_library_away": "Soulbeet не удалось проверить медиатеку.",
   "playlists.review_check_again": "Проверить снова",
@@ -561,7 +591,12 @@
   "playlists.review_none_started": "Ни один трек не удалось начать",
   "playlists.review_fact_library": "{count} в вашей медиатеке",
   "playlists.review_fact_queued": "{count} в очереди",
-  "playlists.review_fact_running": "{count} загружается",
+  "playlists.review_fact_running": {
+    "one": "{count} загружается",
+    "few": "{count} загружаются",
+    "many": "{count} загружаются",
+    "other": "{count} загружаются"
+  },
   "playlists.review_refused": {
     "one": "Не удалось начать {count} трек",
     "few": "Не удалось начать {count} трека",
@@ -595,7 +630,14 @@
   "playlists.review_retry_note": "Каждый трек сохранит своё место в плейлисте.",
   "playlists.review_retry_gone": "Этот импорт больше не хранится. Найдите треки через поиск, чтобы добавить их.",
   "playlists.review_retry_failed": "Не получилось. Попробуйте ещё раз.",
+  "playlists.review_retry_refused": {
+    "one": "{count} трек снова не удалось начать",
+    "few": "{count} трека снова не удалось начать",
+    "many": "{count} треков снова не удалось начать",
+    "other": "{count} треков снова не удалось начать"
+  },
   "playlists.review_link_unusable": "Не удалось открыть ссылку. Проверьте, что она полная и публичная.",
+  "playlists.review_link_no_playlist": "Эта ссылка не ведёт к плейлисту с треками.",
   "playlists.review_link_away": "Музыкальный сервис не отвечает. Попробуйте чуть позже.",
   "playlists.review_toast_refused": {
     "one": "Плейлист «{name}» импортирован. Не удалось начать {count} трек.",
@@ -1785,7 +1827,6 @@
   "activity.received_from": "Получено от {user}",
   "activity.load_more_shares": "Загрузить еще",
   "library.sections_aria": "Разделы медиатеки",
-  "library.tab_starred": "Избранное",
   "library.tab_discovery": "Рекомендации",
   "library.tab_stats": "Статистика",
   "library.matching_track_count": {
@@ -1806,6 +1847,7 @@
     "many": "{count} альбомов",
     "other": "{count} альбомов"
   },
+  "library.album_count_more": "{formatted}+ альбомов",
   "library.artist_count": {
     "one": "{count} исполнитель",
     "few": "{count} исполнителя",
@@ -1813,10 +1855,10 @@
     "other": "{count} исполнителей"
   },
   "library.starred_track_count": {
-    "one": "{count} избранный трек",
-    "few": "{count} избранных трека",
-    "many": "{count} избранных треков",
-    "other": "{count} избранных треков"
+    "one": "{formatted} трек",
+    "few": "{formatted} трека",
+    "many": "{formatted} треков",
+    "other": "{formatted} треков"
   },
   "library.track_count_upper": {
     "one": "{count} ТРЕК",
@@ -1905,7 +1947,16 @@
   "library.previous_tracks_aria": "Треки предыдущего поиска",
   "library.load_more_tracks_of": "Загрузить еще ({shown} из {total})",
   "library.loading_starred_aria": "Загрузка избранного",
-  "library.no_starred_yet": "Избранных треков еще нет. Нажмите S на играющем треке, чтобы добавить его.",
+  "library.no_starred_yet": "Ваши избранные треки",
+  "library.favorites_none_hint": "Нажмите на сердце у трека, и он появится здесь.",
+  "library.favorites_find": "Найти трек",
+  "library.favorites_unlinked": "Подключите медиатеку",
+  "library.favorites_unlinked_hint": "Привяжите Navidrome, чтобы видеть избранные треки.",
+  "library.favorites_connect": "Подключить Navidrome",
+  "library.favorites_failed": "Не удалось загрузить избранное",
+  "library.favorites_failed_hint": "Музыкальный сервер не ответил. Попробуйте ещё раз чуть позже.",
+  "library.favorites_refresh_failed": "Список устарел",
+  "library.favorites_offline_hint": "На этом устройстве нет сохранённых избранных треков. Выйдите в сеть, чтобы увидеть все.",
   "library.starred_tracks_aria": "Избранные треки",
   "library.loading_discovery_aria": "Загрузка рекомендованных треков",
   "library.no_pending_discovery": "Сейчас нет ожидающих треков из рекомендаций.",
@@ -1917,6 +1968,7 @@
   "library.play_playlist": "Включить плейлист",
   "library.rename_edit": "Переименовать / Изменить",
   "library.err_load_stats": "Не удалось загрузить статистику: {err}",
+  "library.stats_failed": "Не удалось загрузить статистику",
   "library.loading_stats": "Загрузка статистики...",
   "library.playing_next_toast": "Следующим: «{title}»",
   "library.added_queue_toast": "«{title}» добавлен в очередь",
@@ -2039,8 +2091,6 @@
   "library.desktop_awaiting_title": "Ожидание первого наполнения",
   "library.desktop_awaiting_hint": "Треки загрузятся автоматически при следующем обновлении рекомендаций.",
   "library.desktop_empty_pl": "В этом плейлисте еще нет треков. Нажмите «Добавить в плейлист» у любого трека.",
-  "library.desktop_add_track_pl_aria": "Добавить {title} в плейлист",
-  "library.desktop_remove_track_pl_aria": "Удалить {title} из плейлиста",
   "library.desktop_select_pl_hint": "Выберите плейлист, чтобы просмотреть треки, изменить его или закрепить офлайн.",
   "library.desktop_back_albums": "Назад к альбомам",
   "library.desktop_back_artists": "Назад к исполнителям",

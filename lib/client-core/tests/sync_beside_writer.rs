@@ -313,6 +313,7 @@ async fn while_playing<T>(
                 updated_at: 0,
                 shuffle_order: Vec::new(),
                 endless_indices: Vec::new(),
+                pick_indices: Vec::new(),
                 active_play: None,
             };
             while !done.load(Ordering::SeqCst) {

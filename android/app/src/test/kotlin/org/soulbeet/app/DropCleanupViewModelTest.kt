@@ -21,6 +21,7 @@ import org.robolectric.annotation.Config
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.PendingDropAction
 import org.soulbeet.app.data.PendingDropMode
+import org.soulbeet.core.DeletionRefusal
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectQueueItem
@@ -30,6 +31,8 @@ import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiPlaybackSnapshot
+import org.soulbeet.core.RefusedDeletion
+import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.media.SoulbeetMediaRepository
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -54,6 +57,8 @@ class DropCleanupViewModelTest {
     @Test
     fun applyRemoteCurationPatchDropPurgesUpcomingQueueAndDeletesLocalCache() = runTest(testDispatcher) {
         val (vm, core) = newViewModel()
+        val repo = SoulbeetMediaRepository()
+        vm.mediaRepository = repo
         val removedUpcoming = mutableListOf<String>()
         val removedAll = mutableListOf<String>()
         vm.removeUpcomingTrackFromQueueAction = { removedUpcoming.add(it) }
@@ -73,6 +78,54 @@ class DropCleanupViewModelTest {
         assertEquals(listOf("song-remote-drop"), removedUpcoming)
         assertTrue("Cross-device drop must not abruptly remove active slot", removedAll.isEmpty())
         assertEquals(listOf("song-remote-drop"), core.deletedTrackIds)
+        assertEquals(setOf("song-remote-drop"), repo.goneSongIds.value)
+    }
+
+    @Test
+    fun aSongIsGoneForTheQueueThatWaitsWhenUndoIsOverAndNotBefore() = runTest(testDispatcher) {
+        for (mode in PendingDropMode.entries) {
+            val (vm, _) = newViewModel()
+            val repo = SoulbeetMediaRepository()
+            vm.mediaRepository = repo
+            vm.queueCuts = FakeQueueCuts()
+            val left = mutableListOf<String>()
+            vm.removeTrackFromQueueAction = { left.add(it) }
+
+            vm.confirmGuardedRemoval(asked("undone", mode))
+            runCurrent()
+            vm.undo(checkNotNull(vm.uiState.value.undoNotice).key)
+            vm.confirmGuardedRemoval(asked("gone", mode))
+            advanceTimeBy(4_900)
+            assertEquals(mode.name, emptySet<String>(), repo.goneSongIds.value)
+
+            advanceUntilIdle()
+            waitUntil { left.isNotEmpty() }
+            assertEquals(mode.name, setOf("gone"), repo.goneSongIds.value)
+            assertEquals("it also leaves a queue that came back meanwhile", listOf("gone"), left)
+        }
+    }
+
+    @Test
+    fun theSongsOfADeletedAlbumAreGoneForTheQueueThatWaits() = runTest(testDispatcher) {
+        val (vm, _) = newViewModel()
+        val repo = SoulbeetMediaRepository()
+        vm.mediaRepository = repo
+        vm.removeTrackFromQueueAction = {}
+        vm.purgeAlbumDeletionFromQueue(listOf("deleted"), protectedSongIds = setOf("hidden"))
+        assertEquals(setOf("deleted", "hidden"), repo.goneSongIds.value)
+    }
+
+    @Test
+    fun aPickWithoutAnyIdSaysThatItIsNotReady() = runTest(testDispatcher) {
+        val (vm, core) = newViewModel()
+        for (decision in listOf(SongDecision.DROP, SongDecision.KEEP, SongDecision.FAVORITE_AND_KEEP)) {
+            vm.decisions.decide(DecisionSong(trackId = "", title = "Song", isDiscovery = true), decision)
+            assertEquals("This pick isn't ready yet.", vm.uiState.value.notice?.message)
+            assertNull(vm.uiState.value.undoNotice)
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.notice)
+        }
+        assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
     }
 
     @Test
@@ -153,9 +206,9 @@ class DropCleanupViewModelTest {
             ),
             core.enqueuedMutations,
         )
-        // DropDiscovery delegates local deletion to OutboxMutation.Drop to preserve the 'removed'
-        // tombstone, whereas DeleteFromLibrary also calls deleteTracksLocal immediately.
-        assertEquals(listOf("lib-song-2"), core.deletedTrackIds)
+        // OutboxMutation.Drop deletes the song here, too. A second time could hit one that the
+        // server refused to delete and that is back.
+        assertEquals(emptyList<String>(), core.deletedTrackIds)
     }
 
     @Test
@@ -338,13 +391,13 @@ class DropCleanupViewModelTest {
         vm.dropDiscoveryTrackWithUndo("third", "Third", "d3")
         advanceTimeBy(1_000)
         vm.dropDiscoveryTrackWithUndo("fourth", "Fourth", "d4")
+        settle(::runCurrent) { core.enqueuedMutations.isNotEmpty() }
         advanceTimeBy(1_000)
-        assertEquals("only the older Drop is sent early", listOf("third"), songsSent(core, 1))
+        assertEquals("only the older Drop is sent early", listOf("third"), core.enqueuedMutations.map(::songOf))
 
         vm.undo("removal:first")
-        advanceUntilIdle()
-        assertEquals(setOf("third", "second", "fourth"), songsSent(core, 3).toSet())
-        assertEquals(3, core.enqueuedMutations.size)
+        settle(::advanceUntilIdle) { vm.uiState.value.removals.isEmpty() }
+        assertEquals(setOf("third", "second", "fourth"), core.enqueuedMutations.map(::songOf).toSet())
     }
 
     @Test
@@ -362,15 +415,53 @@ class DropCleanupViewModelTest {
         assertEquals("“Quiet Antenna” is back in Discover", vm.uiState.value.notice?.message)
     }
 
-    /** Waits until [count] songs were sent. A commit starts on a real thread, outside the test scheduler. */
+    @Test
+    fun aRefusedDeletionPutsTheSongBackIntoTheQueue() = runTest(testDispatcher) {
+        val (vm, core) = newViewModel()
+        val cuts = FakeQueueCuts()
+        vm.queueCuts = cuts
+        val refused = object : CoreClient by core {
+            private var isTold = false
+            override suspend fun takeRefusedDeletions(): List<RefusedDeletion> {
+                val isSent = core.enqueuedMutations.any { songOf(it) == "kept" }
+                if (!isSent || isTold) return emptyList()
+                isTold = true
+                return listOf(RefusedDeletion("kept", "kept", DeletionRefusal.REFUSED))
+            }
+        }
+        vm.coreClientProvider = { refused }
+        vm.confirmGuardedRemoval(asked("gone", PendingDropMode.DeleteFromLibrary))
+        vm.confirmGuardedRemoval(asked("kept", PendingDropMode.DeleteFromLibrary))
+        settle(::advanceUntilIdle) { vm.uiState.value.removals.isEmpty() }
+        assertTrue(vm.uiState.value.removals.isEmpty())
+        assertEquals(setOf("gone", "kept"), core.enqueuedMutations.map(::songOf).toSet())
+        assertEquals(listOf("removal:kept"), cuts.restored)
+        assertEquals(emptySet<String>(), cuts.openCuts.value)
+    }
+
+    /** Waits until [count] songs were sent. */
     private fun TestScope.songsSent(core: ConnectRemoteControlTest.StubCoreClient, count: Int): List<String> {
+        waitUntil { core.enqueuedMutations.size >= count }
+        return core.enqueuedMutations.map(::songOf)
+    }
+
+    /** A commit starts on a real thread, outside the test scheduler. */
+    private fun TestScope.waitUntil(condition: () -> Boolean) {
         val end = System.nanoTime() + 5_000_000_000
         runCurrent()
-        while (core.enqueuedMutations.size < count && System.nanoTime() < end) {
+        while (!condition() && System.nanoTime() < end) {
             Thread.sleep(5)
             runCurrent()
         }
-        return core.enqueuedMutations.map(::songOf)
+    }
+
+    /** The end of a removal runs partly on a thread of the app, which the clock of the test does not wait for. */
+    private fun settle(run: () -> Unit, done: () -> Boolean) {
+        val end = System.nanoTime() + 5_000_000_000
+        while (!done() && System.nanoTime() < end) {
+            run()
+            Thread.sleep(5)
+        }
     }
 
     private fun songOf(mutation: FfiOutboxMutation) = (mutation as FfiOutboxMutation.Drop).songId

@@ -5,9 +5,9 @@ use shared::endless::EndlessFeel;
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    tab_after_key, use_player, use_queue_undo, IconChevronDown, IconListMusic, IconListPlus,
-    IconLoader, IconRefreshCw, IconShuffle, ListMessage, QueueDisplayEntry, RepeatMode, Toggle,
-    UndoNotices, UndoPlace,
+    monotonic_ms, sleep_ms, tab_after_key, use_player, use_queue_undo, use_undo, IconChevronDown,
+    IconListMusic, IconListPlus, IconLoader, IconRefreshCw, IconShuffle, ListMessage, PlayerState,
+    QueueDisplayEntry, QueueDisplaySections, RepeatMode, Toggle, UNDO_REST_MS,
 };
 
 use super::queue_move::{
@@ -17,6 +17,7 @@ use super::queue_row::{PlayingCard, QueueRow};
 
 const HEADING: &str = "text-[15px] leading-[20px] font-semibold text-beet-text-primary";
 const LIST_ID: &str = "queue-songs";
+const DONE_ID: &str = "queue-done";
 
 fn endless_feel_label(feel: EndlessFeel, t: Translator) -> &'static str {
     match feel {
@@ -39,26 +40,121 @@ fn row_keys(entries: &[QueueDisplayEntry]) -> Vec<String> {
         .collect()
 }
 
-/// Focuses the control of the row that took the place of a removed one, unless the listener has
-/// moved on in the meantime.
-fn focus_next_row(at: usize) {
+/// Remembers from the first queue on whether the last press anywhere came from the keyboard. A press
+/// of a mouse or a finger leaves the focus alone, so that Space still plays and pauses.
+const PRESS_SCRIPT: &str = r#"
+if (window.beetPress !== undefined) return;
+window.beetPress = "";
+document.addEventListener("click", (event) => {
+    window.beetPress = event.detail === 0 ? "keyboard" : "pointer";
+}, { capture: true });
+"#;
+
+/// Focuses what `find` returns after a press of the keyboard, unless the listener has moved on. An
+/// empty queue has nothing to focus, so Close of the drawer gets it.
+fn focus_after_press(find: &str) {
     document::eval(&format!(
         r#"setTimeout(() => {{
-            if (document.activeElement && document.activeElement !== document.body) return;
             const list = document.getElementById("{LIST_ID}");
-            const rows = [...list?.querySelectorAll("[data-focus-row]") ?? []];
-            const row = rows.find((row) => +row.dataset.slot >= {at}) ?? rows.at(-1);
-            (row?.querySelector("[data-queue-remove]") ?? list)?.focus({{ preventScroll: true }});
+            const now = document.activeElement;
+            const free = !now || now === document.body || now.disabled || !now.isConnected;
+            if (window.beetPress !== "keyboard" || !free) return;
+            ({find} ?? list ?? document.querySelector("[data-drawer-close]"))?.focus({{ preventScroll: true }});
         }}, 50);"#
     ));
 }
 
-fn focus_returned_row(queue_index: usize) {
-    document::eval(&format!(
-        r#"setTimeout(() => document
-            .querySelector('#{LIST_ID} [data-queue-index="{queue_index}"] [data-queue-play]')
-            ?.focus({{ preventScroll: true }}), 50);"#
+/// The minus of the row that took the place of a removed one, in the same part of the queue. The
+/// minus of the playing song never gets the focus by itself.
+fn focus_next_row(part: Part, at: usize) {
+    if part == Part::Playing {
+        return focus_after_press("null");
+    }
+    let part = part.id();
+    focus_after_press(&format!(
+        r#"((rows) => rows.find((row) => +row.dataset.slot >= {at}) ?? rows.at(-1))(
+                [...list?.querySelectorAll('[data-part="{part}"] [data-slot]') ?? []],
+            )?.querySelector("[data-queue-remove]")"#
     ));
+}
+
+fn focus_returned_row(queue_index: usize) {
+    focus_after_press(&format!(
+        r#"list?.querySelector('[data-queue-index="{queue_index}"] [data-queue-play]')"#
+    ));
+}
+
+/// The handle of a moved song, whose row is a new one if it left Endless. A song that is alone in
+/// its part has no handle.
+fn focus_moved_row(song: &QueuedSong) {
+    let (at, id) = (song.at, serde_json::json!(song.id));
+    focus_after_press(&format!(
+        r#"((row) => row?.querySelector("[data-queue-handle]") ?? row?.querySelector("[data-queue-play]"))(
+                ((rows) => rows.find((row) => +row.dataset.slot === {at})
+                    ?? rows.findLast((row) => row.closest('[data-part="up-next"]')))(
+                    [...list?.querySelectorAll("[data-song]") ?? []].filter((row) => row.dataset.song === {id}),
+                ),
+            )"#
+    ));
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Playing,
+    UpNext,
+    Endless,
+    Earlier,
+}
+
+impl Part {
+    /// Where a position in playback order belongs.
+    fn at(sections: &QueueDisplaySections, at: usize) -> Self {
+        let holds = |rows: &[QueueDisplayEntry]| rows.iter().any(|row| row.display_index == at);
+        if holds(&sections.up_next) {
+            Self::UpNext
+        } else if holds(&sections.endless) {
+            Self::Endless
+        } else if holds(&sections.earlier) {
+            Self::Earlier
+        } else {
+            Self::Playing
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Playing => "playing",
+            Self::UpNext => "up-next",
+            Self::Endless => "endless",
+            Self::Earlier => "earlier",
+        }
+    }
+}
+
+/// When the song changes by itself, every row moves up under the finger. No minus takes a press for
+/// as long as the place of a notice rests.
+#[derive(Clone, Copy, Default)]
+struct SongChange {
+    cursor: Option<usize>,
+    count: usize,
+    rest_until_ms: u64,
+}
+
+impl SongChange {
+    fn next(self, state: &PlayerState, now: u64) -> Self {
+        let (cursor, count) = (state.effective_cursor(), state.queue.len());
+        // A removal makes the queue shorter, and then the listener wants to go on removing.
+        let by_itself = self.count > 0 && cursor != self.cursor && count >= self.count;
+        Self {
+            cursor,
+            count,
+            rest_until_ms: if by_itself {
+                now + u64::from(UNDO_REST_MS)
+            } else {
+                self.rest_until_ms
+            },
+        }
+    }
 }
 
 #[component]
@@ -75,7 +171,10 @@ pub(super) fn QueuePanel(
     let mut editing = use_signal(|| false);
     let mut moving = use_signal(|| None::<QueuedSong>);
     let mut spoken = use_signal(String::new);
+    use_hook(|| document::eval(PRESS_SCRIPT));
 
+    // What came back while the queue was closed no longer asks for the focus.
+    use_hook(|| undo.settle());
     use_effect(move || {
         if let Some(index) = undo.returned() {
             focus_returned_row(index);
@@ -98,9 +197,34 @@ pub(super) fn QueuePanel(
     let mut say_place = move |title: &str, at: usize| {
         spoken.set(t.player_song_place(title, (at + 1) as u64, player.state_signal().peek().queue.len() as u64));
     };
-    let remove = move |at: usize, queue_index: usize| {
+    let mut change = use_hook(|| CopyValue::new(SongChange::default()));
+    let seen = change.peek().next(&state, monotonic_ms());
+    change.set(seen);
+    let mut playing_removed = use_signal(|| 0_usize);
+    let mut remove = move |part: Part, at: usize, queue_index: usize| {
         undo.remove(queue_index);
-        focus_next_row(at);
+        if part == Part::Playing {
+            playing_removed += 1;
+        }
+        focus_next_row(part, at);
+    };
+    // The dialog has closed under the pointer. What it lay over takes no second press.
+    let mut uncovered = use_signal(|| false);
+    let mut rest_below = move || {
+        uncovered.set(true);
+        spawn(async move {
+            sleep_ms(UNDO_REST_MS).await;
+            uncovered.set(false);
+        });
+    };
+    // Up next gets shorter, and the switch of Endless comes under a second press.
+    let mut switch_rests_until_ms = use_hook(|| CopyValue::new(0_u64));
+    let mut press_minus = move |part: Part, at: usize, queue_index: usize| {
+        let now = monotonic_ms();
+        switch_rests_until_ms.set(now + u64::from(UNDO_REST_MS));
+        if now >= change.peek().rest_until_ms {
+            remove(part, at, queue_index);
+        }
     };
 
     if count == 0 {
@@ -115,43 +239,43 @@ pub(super) fn QueuePanel(
             ),
         };
         return rsx! {
-            div { class: "relative flex-1 min-h-0 flex flex-col",
-                div { class: "flex-1 flex flex-col justify-center",
-                    ListMessage { icon: rsx! { IconListMusic { size: 28 } }, title, line }
-                }
-                UndoNotices { place: UndoPlace::Drawer, class: "absolute z-20 inset-x-[16px] bottom-[16px]" }
+            div { class: "flex-1 flex flex-col justify-center",
+                ListMessage { icon: rsx! { IconListMusic { size: 28 } }, title, line }
             }
         };
     }
 
+    // Always enough for a notice of two lines, and as much as the tallest one took.
+    let end_room = (use_undo().height() + 28.0).max(88.0);
     let sections = state.display_sections();
     let ranges = sections.clone();
     let has_upcoming = !sections.up_next.is_empty() || !sections.endless.is_empty();
-    let row = move |entry: QueueDisplayEntry, key: String, is_endless: bool| {
+    let row = move |entry: QueueDisplayEntry, key: String, part: Part| {
         let (at, queue_index) = (entry.display_index, entry.queue_index);
         rsx! {
             QueueRow {
                 key: "{key}",
                 range: (!remote).then(|| move_range(&ranges, at)).flatten(),
                 entry,
-                is_endless,
+                is_endless: part == Part::Endless,
                 on_artist_click,
                 on_move: move |song| moving.set(Some(song)),
-                on_remove: move |_| remove(at, queue_index),
+                on_remove: move |_| press_minus(part, at, queue_index),
             }
         }
     };
-    let rows = |entries: Vec<QueueDisplayEntry>, is_endless: bool| {
+    let rows = |entries: Vec<QueueDisplayEntry>, part: Part| {
         let keys = row_keys(&entries);
         entries
             .into_iter()
             .zip(keys)
-            .map(|(entry, key)| row(entry, key, is_endless))
+            .map(|(entry, key)| row(entry, key, part))
             .collect::<Vec<_>>()
     };
 
     rsx! {
-        div { class: "relative flex-1 min-h-0 flex flex-col [container-type:inline-size]",
+        div {
+            class: "flex-1 min-h-0 flex flex-col [container-type:inline-size]",
             QueueToolbar {
                 count,
                 device,
@@ -161,13 +285,12 @@ pub(super) fn QueuePanel(
                 on_save: on_save_queue_as_playlist,
                 on_clear: move |_| {
                     undo.clear_up_next();
-                    focus_next_row(0);
+                    focus_after_press(&format!(r#"document.getElementById("{DONE_ID}")"#));
                 },
             }
             div {
                 id: LIST_ID,
                 tabindex: "-1",
-                "data-focus-list": "true",
                 "data-editing": "{editing}",
                 "data-remote": "{remote}",
                 class: "beet-queue flex-1 min-h-0 overflow-y-auto overflow-x-hidden outline-none studio-scrollbar",
@@ -180,18 +303,20 @@ pub(super) fn QueuePanel(
                     }
                 },
                 // As wide as the drawer allows, whether or not a scrollbar takes room.
-                div { class: "w-[calc(100cqw-32px)] ml-[16px] pb-[88px]",
+                div {
+                    class: "w-[calc(100cqw-32px)] ml-[16px]",
+                    style: "padding-bottom:{end_room}px",
                     if let Some(entry) = sections.now_playing {
-                        div { role: "list", aria_label: "{t.player_now_playing()}",
-                            {
-                                let (at, queue_index) = (entry.display_index, entry.queue_index);
-                                rsx! {
-                                    PlayingCard {
-                                        entry,
-                                        is_playing: state.status.is_playing(),
-                                        on_artist_click,
-                                        on_remove: move |_| remove(at, queue_index),
-                                    }
+                        div { role: "list", "data-part": Part::Playing.id(), aria_label: "{t.player_now_playing()}",
+                            // After a removal the next song needs a minus without the focus, so
+                            // another element. Only a list reads keys.
+                            for (at , queue_index) in [(entry.display_index, entry.queue_index)] {
+                                PlayingCard {
+                                    key: "{playing_removed}",
+                                    entry: entry.clone(),
+                                    is_playing: state.status.is_playing(),
+                                    on_artist_click,
+                                    on_remove: move |_| press_minus(Part::Playing, at, queue_index),
                                 }
                             }
                         }
@@ -206,8 +331,8 @@ pub(super) fn QueuePanel(
                                 }
                             }
                         }
-                        div { class: "flex flex-col gap-[4px]", role: "list", aria_label: "{t.player_up_next()}",
-                            {rows(sections.up_next, false).into_iter()}
+                        div { class: "flex flex-col gap-[4px]", role: "list", "data-part": Part::UpNext.id(), aria_label: "{t.player_up_next()}",
+                            {rows(sections.up_next, Part::UpNext).into_iter()}
                         }
                     }
 
@@ -217,9 +342,14 @@ pub(super) fn QueuePanel(
                         finding: state.endless_loading,
                         paused: state.endless && state.repeat != RepeatMode::Off,
                         remote,
-                        on_toggle: move |on| match on_toggle_endless {
-                            Some(toggle) => toggle.call(on),
-                            None => player.set_endless(on),
+                        on_toggle: move |on| {
+                            if monotonic_ms() < *switch_rests_until_ms.peek() {
+                                return;
+                            }
+                            match on_toggle_endless {
+                                Some(toggle) => toggle.call(on),
+                                None => player.set_endless(on),
+                            }
                         },
                         on_feel: move |feel| match on_change_endless_feel {
                             Some(change) => change.call(feel),
@@ -231,43 +361,58 @@ pub(super) fn QueuePanel(
                         },
                     }
                     if !sections.endless.is_empty() {
-                        div { class: "flex flex-col gap-[4px]", role: "list", aria_label: "{t.player_endless_queue_aria()}",
-                            {rows(sections.endless, true).into_iter()}
+                        div { class: "flex flex-col gap-[4px]", role: "list", "data-part": Part::Endless.id(), aria_label: "{t.player_endless_queue_aria()}",
+                            {rows(sections.endless, Part::Endless).into_iter()}
                         }
                     }
 
                     if !sections.earlier.is_empty() {
                         h3 { class: "{HEADING} mt-[24px] mb-[8px]", "{t.player_earlier()}" }
-                        div { class: "flex flex-col gap-[4px]", role: "list", aria_label: "{t.player_earlier_aria()}",
-                            {rows(sections.earlier, false).into_iter()}
+                        div { class: "flex flex-col gap-[4px]", role: "list", "data-part": Part::Earlier.id(), aria_label: "{t.player_earlier_aria()}",
+                            {rows(sections.earlier, Part::Earlier).into_iter()}
                         }
                     }
                 }
             }
 
             p { class: "sr-only", role: "status", aria_live: "polite", "{spoken}" }
-            UndoNotices { place: UndoPlace::Drawer, class: "absolute z-20 inset-x-[16px] bottom-[16px]" }
 
             if let Some(song) = moving() {
                 MoveSongDialog {
                     song: song.clone(),
-                    on_move: move |to| {
-                        if let Some(title) = move_song(player, &song, to) {
-                            say_place(&title, to);
-                            moving.set(Some(QueuedSong { at: to, ..song.clone() }));
+                    on_move: {
+                        let song = song.clone();
+                        move |to| {
+                            if move_song(player, &song, to).is_some() {
+                                moving.set(Some(QueuedSong { at: to, ..song.clone() }));
+                            }
                         }
                     },
-                    on_promote: move |queue_index| {
-                        moving.set(None);
-                        player.promote_to_manual(queue_index);
+                    on_promote: {
+                        let song = song.clone();
+                        move |queue_index| {
+                            moving.set(None);
+                            rest_below();
+                            player.promote_to_manual(queue_index);
+                            focus_moved_row(&song);
+                        }
                     },
                     on_remove: move |queue_index| {
+                        let part = Part::at(&player.state_signal().peek().display_sections(), song.at);
                         moving.set(None);
-                        undo.remove(queue_index);
+                        rest_below();
+                        remove(part, song.at, queue_index);
                     },
-                    on_close: move |_| moving.set(None),
+                    on_close: move |_| {
+                        if let Some(song) = moving.take() {
+                            focus_moved_row(&song);
+                        }
+                    },
                 }
             }
+        }
+        if uncovered() {
+            div { aria_hidden: "true", "data-queue-rest": "true", class: "fixed inset-0 z-50" }
         }
     }
 }
@@ -402,6 +547,7 @@ fn QueueToolbar(
                         }
                     }
                     button {
+                        id: DONE_ID,
                         r#type: "button",
                         class: format!(
                             "group relative inline-flex items-center min-h-[44px] cursor-pointer {}",
@@ -556,10 +702,10 @@ fn EndlessRow(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::simple::{click, click_and_find, element_with};
+    use crate::components::simple::{click, click_and_find, element_with, elements_with};
     use crate::{
         use_queue_undo_host, use_undo_host, PlaybackStatus, PlayerCommand, PlayerProvider,
-        PlayerState, PlayerTrack,
+        PlayerTrack, UndoNotices, UndoPlace,
     };
     use shared::endless::QueueItemOrigin;
 
@@ -585,6 +731,7 @@ mod tests {
         use_queue_undo_host(use_player(), host);
         rsx! {
             QueuePanel { on_save_queue_as_playlist: move |_| {} }
+            UndoNotices { place: UndoPlace::Drawer }
         }
     }
 
@@ -720,7 +867,7 @@ mod tests {
         let clear = click_and_find(&mut dom, edit, "click")[0];
         let undo = click_and_find(&mut dom, clear, "click");
         let html = dioxus_ssr::render(&dom);
-        assert!(html.contains("Removed 3 songs"), "{html}");
+        assert!(html.contains("Cleared 3 songs"), "{html}");
         assert!(html.contains("Play Lantern") && html.contains("Play Opener"), "{html}");
         assert!(!html.contains("Play Frame") && !html.contains("Play Drift"), "{html}");
 
@@ -728,7 +875,7 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         let order = places(&html, &["Play Lantern", "Play Frame", "Play Wisteria", "Play Drift", "Play Opener"]);
         assert!(order.is_sorted(), "{html}");
-        assert!(!html.contains("Removed 3 songs</p>"), "{html}");
+        assert!(!html.contains("Cleared 3 songs</span></p>"), "{html}");
     }
 
     #[tokio::test]
@@ -744,6 +891,62 @@ mod tests {
         assert!(places(&html, &["Play Lantern", "Play Frame", "Play Wisteria"]).is_sorted());
     }
 
+    #[tokio::test]
+    async fn remove_in_the_dialog_works_right_after_the_song_has_changed() {
+        let mut dom = open(state());
+        let [handle, frame, minus] =
+            elements_with(&mut dom, "aria-label", ["Move Wisteria", "Play Frame", "Remove Drift from queue"]);
+        let dialog = click_and_find(&mut dom, handle, "click");
+        click(&mut dom, frame);
+        // The row may have moved under the pointer, the dialog has not.
+        click(&mut dom, minus);
+        assert!(dioxus_ssr::render(&dom).contains("Play Drift"));
+        click(&mut dom, *dialog.last().unwrap());
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("Play Wisteria") && html.contains("Removed Wisteria"), "{html}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_switch_of_endless_takes_no_press_right_after_a_minus() {
+        let mut dom = open(state());
+        let [minus, switch] =
+            elements_with(&mut dom, "aria-label", ["Remove Wisteria from queue", "Keep playing when the queue ends"]);
+        let is_on = |dom: &VirtualDom| {
+            let html = dioxus_ssr::render(dom);
+            let switch = &html[html.find("role=\"switch\"").unwrap()..];
+            switch[..switch.find('>').unwrap()].contains("aria-checked=\"true\"")
+        };
+        click(&mut dom, minus);
+        click(&mut dom, switch);
+        assert!(is_on(&dom), "the second press on the minus that was there");
+        tokio::time::advance(std::time::Duration::from_millis(500)).await;
+        click(&mut dom, switch);
+        assert!(!is_on(&dom));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_the_dialog_lay_over_takes_no_press_right_after_it_has_closed() {
+        for (title, from_the_end) in [("Wisteria", 0), ("Drift", 0), ("Drift", 1)] {
+            let mut dom = open(state());
+            let handle = element_with(&mut dom, "aria-label", &format!("Move {title}"));
+            let mut presses = click_and_find(&mut dom, handle, "click");
+            presses.truncate(presses.len() - from_the_end);
+            assert!(!dioxus_ssr::render(&dom).contains("data-queue-rest"));
+            click(&mut dom, *presses.last().unwrap());
+            let html = dioxus_ssr::render(&dom);
+            assert!(!html.contains("<dialog") && html.contains("data-queue-rest"), "{html}");
+            let half_a_second = std::time::Duration::from_millis(501);
+            let _ = tokio::time::timeout(half_a_second, async {
+                loop {
+                    dom.wait_for_work().await;
+                    dom.render_immediate(&mut dioxus::core::NoOpMutations);
+                }
+            })
+            .await;
+            assert!(!dioxus_ssr::render(&dom).contains("data-queue-rest"));
+        }
+    }
+
     #[test]
     fn the_handle_opens_a_dialog_whose_moves_stop_at_the_ends() {
         let html = after_click(state(), ("aria-label", "Move Frame"));
@@ -755,6 +958,58 @@ mod tests {
         assert!(!dialog.contains("Add to up next"), "{dialog}");
         let html = after_click(state(), ("aria-label", "Move Drift"));
         assert!(html[html.find("<dialog").unwrap()..].contains("Add to up next"), "{html}");
+    }
+
+    #[test]
+    fn the_dialog_keeps_its_rows_and_tells_the_place_after_a_move() {
+        let mut dom = open(state());
+        let handle = element_with(&mut dom, "aria-label", "Move Drift");
+        let rows = click_and_find(&mut dom, handle, "click");
+        let html = dioxus_ssr::render(&dom);
+        let words = ["Add to up next", "Move up", "Move down", "Remove from queue"];
+        let dialog = |html: &str| html[html.find("<dialog").unwrap()..].to_string();
+        assert!(places(&dialog(&html), &words).is_sorted(), "{html}");
+        assert!(dialog(&html).contains(">5 of 5<"), "{html}");
+
+        // The row only an Endless song has is rendered last: Move up, Move down, Remove, Add to up next.
+        // The song joins the queued ones and stays in its dialog.
+        let up = rows[rows.len() - 4];
+        click(&mut dom, up);
+        let html = dioxus_ssr::render(&dom);
+        let dialog = dialog(&html);
+        assert!(places(&dialog, &words).is_sorted(), "{dialog}");
+        assert!(dialog.contains(">4 of 5<"), "{dialog}");
+        let add = &dialog[..dialog.find("Add to up next").unwrap()];
+        assert!(add[add.rfind("<button").unwrap()..].contains(" disabled=true"), "{dialog}");
+    }
+
+    #[test]
+    fn only_a_song_that_changes_by_itself_makes_the_minus_rest() {
+        let mut playing = state();
+        let first = SongChange::default().next(&playing, 1_000);
+        assert_eq!(first.rest_until_ms, 0, "the queue was only opened");
+        assert_eq!(first.next(&playing, 2_000).rest_until_ms, 0);
+
+        playing.queue_index = Some(2);
+        let changed = first.next(&playing, 2_000);
+        assert_eq!(changed.rest_until_ms, 2_500);
+        assert_eq!(changed.next(&playing, 2_100).rest_until_ms, 2_500);
+
+        // Removing the song before it moves the playing one as well, but the listener did that.
+        playing.queue.remove(0);
+        playing.queue_index = Some(1);
+        assert_eq!(changed.next(&playing, 9_000).rest_until_ms, 2_500);
+    }
+
+    #[test]
+    fn a_removed_song_hands_the_focus_to_its_own_part() {
+        let sections = state().display_sections();
+        let parts = [0, 1, 2, 3, 4].map(|at| Part::at(&sections, at).id());
+        assert_eq!(parts, ["earlier", "playing", "up-next", "up-next", "endless"]);
+        let html = shown(state());
+        for part in ["playing", "up-next", "endless", "earlier"] {
+            assert_eq!(html.matches(&format!("data-part=\"{part}\"")).count(), 1, "{html}");
+        }
     }
 
     #[test]

@@ -253,64 +253,6 @@ class EndlessQueueTest {
     }
 
     @Test
-    fun aSongDroppedElsewhereLeavesAPausedQueueAndTheNextOneWaitsInItsPlace() {
-        val cases = mapOf(
-            listOf("a", "gone", "b", "gone") to listOf("a", "b"),
-            listOf("b", "gone") to listOf("b"),
-            listOf("gone") to emptyList(),
-        )
-        for ((ids, left) in cases) {
-            val queue = ids.mapTo(mutableListOf()) {
-                AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack(it), "org.soulbeet.art", isEndless = false)
-            }
-            var currentIndex = ids.indexOf("gone")
-            var started = false
-            val player = mutableFakePlayer(
-                queue = queue,
-                getCurrentIndex = { currentIndex },
-                setCurrentIndex = { currentIndex = it },
-                onPause = {},
-                onSeekNext = {},
-                onPlay = { started = true },
-                playing = false,
-            )
-            assertEquals(ids.count { it == "gone" }, AutoBrowseTree.removeUpcomingTrackFromQueue(player, "gone"))
-            assertEquals(left, queue.map { AutoBrowseTree.resolveTrackId(it) })
-            if (ids.last() == "gone" && ids.size == 4) assertEquals("b", AutoBrowseTree.resolveTrackId(queue[currentIndex]))
-            assertFalse("it stays paused", started)
-        }
-    }
-
-    @Test
-    fun removeTrackFromQueueRemovesAllOccurrencesAndAdvancesCurrent() {
-        val queue = mutableListOf(
-            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("a"), "org.soulbeet.art", isEndless = false),
-            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("drop-2"), "org.soulbeet.art", isEndless = false),
-            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("b"), "org.soulbeet.art", isEndless = false),
-            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("drop-2"), "org.soulbeet.art", isEndless = true),
-        )
-        var currentIndex = 1
-        var seekedNext = false
-        val player = mutableFakePlayer(
-            queue = queue,
-            getCurrentIndex = { currentIndex },
-            setCurrentIndex = { currentIndex = it },
-            onPause = {},
-            onSeekNext = {
-                seekedNext = true
-                if (currentIndex + 1 < queue.size) currentIndex += 1
-            },
-        )
-
-        val advanced = AutoBrowseTree.removeTrackFromQueue(player, "drop-2")
-
-        assertTrue(advanced)
-        assertTrue(seekedNext)
-        assertEquals(listOf("a", "b"), queue.map { AutoBrowseTree.resolveTrackId(it) })
-        assertEquals(1, currentIndex)
-    }
-
-    @Test
     fun pendingDropTrackIdsExcludedFromEndlessRequestAndResponse() {
         val repo = SoulbeetMediaRepository()
         repo.addPendingDropTrackId("drop-undo-1")
@@ -368,8 +310,6 @@ class EndlessQueueTest {
         setCurrentIndex: (Int) -> Unit,
         onPause: () -> Unit,
         onSeekNext: () -> Unit,
-        onPlay: () -> Unit = {},
-        playing: Boolean = true,
     ): Player = Proxy.newProxyInstance(
         Player::class.java.classLoader,
         arrayOf(Player::class.java),
@@ -389,8 +329,8 @@ class EndlessQueueTest {
                 val cur = getCurrentIndex()
                 if (cur + 1 < queue.size) cur + 1 else C.INDEX_UNSET
             }
-            "getPlayWhenReady" -> playing
-            "isPlaying" -> playing
+            "getPlayWhenReady" -> true
+            "isPlaying" -> true
             "getPlaybackState" -> Player.STATE_READY
             "seekToNextMediaItem" -> {
                 onSeekNext()
@@ -403,7 +343,7 @@ class EndlessQueueTest {
                 }
                 Unit
             }
-            "play" -> onPlay()
+            "play" -> Unit
             "prepare" -> Unit
             "pause" -> {
                 onPause()

@@ -505,18 +505,25 @@ where
     })
 }
 
+/// To a song, to what Endless adds, or to the queue behind New picks.
+pub fn next_leads_on(state: &PlayerState) -> bool {
+    let endless = state.endless
+        && state.repeat == RepeatMode::Off
+        && !state.offline_only
+        && state.current_track.is_some();
+    state.has_next_track() || endless || state.queue_waits()
+}
+
 pub fn build_media_actions(state: &PlayerState, remote_controlled: bool) -> BridgeMediaActions {
     if remote_controlled || state.current_track.is_none() {
         return BridgeMediaActions::default();
     }
     let timeline_active = !matches!(state.status, PlaybackStatus::Idle | PlaybackStatus::Error(_));
-    let has_next = state.has_next_track()
-        || (state.endless && state.repeat == RepeatMode::Off && !state.offline_only);
     BridgeMediaActions {
         play: true,
         pause: timeline_active,
         previoustrack: !state.queue.is_empty(),
-        nexttrack: has_next,
+        nexttrack: next_leads_on(state),
         seekto: timeline_active,
         stop: timeline_active,
     }
@@ -733,6 +740,7 @@ impl Drop for JsAudioBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dioxus::prelude::*;
 
     fn sample_track(id: &str, title: &str) -> PlayerTrack {
         PlayerTrack {
@@ -888,6 +896,38 @@ mod tests {
         state.repeat = RepeatMode::One;
         let actions_repeat_one = build_media_actions(&state, false);
         assert!(!actions_repeat_one.nexttrack);
+    }
+
+    #[test]
+    fn next_is_offered_on_the_last_new_pick_while_a_queue_waits() {
+        let offered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut dom = VirtualDom::new_with_props(
+            |offered: std::rc::Rc<std::cell::RefCell<Vec<bool>>>| {
+                rsx! { ui::LocalPlayerProvider { Presses { offered } } }
+            },
+            offered.clone(),
+        );
+        dom.rebuild_in_place();
+        assert_eq!(*offered.borrow(), [false, true, false]);
+    }
+
+    /// Whether Next is offered on the last pick alone, with a queue behind it, and after that.
+    #[component]
+    fn Presses(offered: std::rc::Rc<std::cell::RefCell<Vec<bool>>>) -> Element {
+        let player = ui::use_player();
+        use_hook(|| {
+            let next = || build_media_actions(&player.state_signal().peek(), false).nexttrack;
+            let pick = || player.play_queue(vec![sample_track("pick", "Pick")], 0);
+            player.state_signal().write().endless = false;
+            player.preview(pick);
+            offered.borrow_mut().push(next());
+            player.play_queue(vec![sample_track("song", "Song")], 0);
+            player.preview(pick);
+            offered.borrow_mut().push(next());
+            pick();
+            offered.borrow_mut().push(next());
+        });
+        rsx! {}
     }
 
     #[test]

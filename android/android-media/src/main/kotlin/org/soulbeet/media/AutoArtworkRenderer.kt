@@ -37,7 +37,7 @@ import kotlin.math.sin
  */
 object AutoArtworkRenderer {
 
-    const val RENDER_VERSION: Int = 3
+    const val RENDER_VERSION: Int = 4
 
     internal const val RENDER_SIZE_PX: Int = 512
     internal const val CACHE_DIR_NAME: String = "auto_sleeves_v$RENDER_VERSION"
@@ -2611,12 +2611,23 @@ object AutoArtworkRenderer {
     }
 
     private fun drawStarred(canvas: Canvas, vb: SquareViewBox, p: SleevePalette) {
-        val cx = vb.x(100f)
-        val cy = vb.y(102f) // Slight +2 virtual optical offset because 5-point stars feel visually top-heavy
         canvas.drawCircle(vb.x(100f), vb.y(100f), vb.s(74f), strokePaint(withAlpha(p.accentSoft, 0x62), vb.s(2.0f)))
-        val star = buildStarPath(cx, cy, vb.s(56f), vb.s(24f), 5)
-        canvas.drawPath(star, fillPaint(withAlpha(p.accent, 0x42)))
-        canvas.drawPath(star, strokePaint(withAlpha(p.accent, 0xE6), vb.s(3.4f)))
+        // The curves of ic_soulbeet_heart_filled, four times as large.
+        fun x(at: Float) = vb.x(100f + (at - 12f) * 4f)
+        fun y(at: Float) = vb.y(102f + (at - 12f) * 4f)
+        val heart = Path().apply {
+            moveTo(x(12f), y(21f))
+            lineTo(x(5f), y(14f))
+            cubicTo(x(3.5f), y(12.55f), x(2f), y(10.8f), x(2f), y(8.5f))
+            cubicTo(x(2f), y(5.46f), x(4.46f), y(3f), x(7.5f), y(3f))
+            cubicTo(x(9.26f), y(3f), x(10.5f), y(3.5f), x(12f), y(5f))
+            cubicTo(x(13.5f), y(3.5f), x(14.74f), y(3f), x(16.5f), y(3f))
+            cubicTo(x(19.54f), y(3f), x(22f), y(5.46f), x(22f), y(8.5f))
+            cubicTo(x(22f), y(10.79f), x(20.49f), y(12.54f), x(19f), y(14f))
+            close()
+        }
+        canvas.drawPath(heart, fillPaint(withAlpha(p.accent, 0x42)))
+        canvas.drawPath(heart, strokePaint(withAlpha(p.accent, 0xE6), vb.s(3.4f)))
     }
 
     private fun drawOffline(canvas: Canvas, vb: SquareViewBox, p: SleevePalette) {
@@ -2831,7 +2842,7 @@ object AutoArtworkRenderer {
 
         // Android Auto Browse Categories
         "triage" -> SleevePalette(0xFF16272B.toInt(), 0xFF24103B.toInt(), 0xFF110720.toInt(), 0.54f, 0xFF33FFB0.toInt(), 0xFFF472F4.toInt(), "triage")
-        "starred" -> SleevePalette(0xFF2E1E14.toInt(), 0xFF1E102C.toInt(), 0xFF110720.toInt(), 0.56f, 0xFFFFD166.toInt(), 0xFFFDBA74.toInt(), "starred")
+        "starred" -> SleevePalette(0xFF381236.toInt(), 0xFF1E102C.toInt(), 0xFF110720.toInt(), 0.56f, 0xFFF472F4.toInt(), 0xFFFBCFE8.toInt(), "starred")
         "offline" -> SleevePalette(0xFF0E2924.toInt(), 0xFF14112C.toInt(), 0xFF0D071B.toInt(), 0.58f, 0xFF33FFB0.toInt(), 0xFF6EE7B7.toInt(), "offline")
         "shuffle" -> SleevePalette(0xFF2A1042.toInt(), 0xFF181134.toInt(), 0xFF0E1B28.toInt(), 0.54f, 0xFFC084FC.toInt(), 0xFF33FFB0.toInt(), "shuffle")
         else -> SleevePalette(0xFF24103A.toInt(), 0xFF190C2E.toInt(), 0xFF110720.toInt(), 0.56f, 0xFFF472F4.toInt(), 0xFFD8C2F5.toInt(), "curated_mix")

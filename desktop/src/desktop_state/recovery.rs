@@ -297,7 +297,7 @@ impl DesktopStudio {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::rc::Rc;
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
@@ -314,6 +314,7 @@ mod tests {
     use super::super::{apply_connect_command, build_connect_snapshot_from_state};
     use super::*;
     use crate::audio_mpv::{MpvEngine, MpvPlaybackState, ReplayGainMode};
+    use crate::waiting_removals::RemovalFile;
 
     #[test]
     fn mpv_reports_never_hide_an_attempt_or_its_cause() {
@@ -434,6 +435,7 @@ mod tests {
         let offline = super::super::offline_mode::use_offline_mode();
         let core = use_signal(|| None::<Arc<SoulbeetCore>>);
         let inbox = super::super::share_inbox::use_desktop_share_inbox(core);
+        let kept_imports = ui::use_kept_imports();
         let slot = use_context::<Slot>();
         use_hook(move || {
             let (mpv, commands) = mpsc::channel(64);
@@ -459,7 +461,10 @@ mod tests {
                 volume_debounce_gen endless_in_flight endless_retry_after endless_empty_key
                 resume_on_endless_append endless_settings_gen radio_req_gen media_controls
                 scrobbler live_source_gen automatic_attempts discovery_history history_saving
-                history_loaded history_fetch_failed history_drain_id preview_can_count;
+                history_loaded history_fetch_failed history_drain_id preview_can_count taken_out
+                telling heart_bumps pressed_hearts refreshing_favorites;
+                removal_file: Signal::new(RemovalFile::beside(Path::new("/dev/null/config.json"))),
+                kept_imports: kept_imports,
                 config: config,
                 server: server,
                 core: core,

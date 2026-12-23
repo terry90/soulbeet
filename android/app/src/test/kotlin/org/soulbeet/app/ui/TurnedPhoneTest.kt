@@ -16,6 +16,8 @@ import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.isOff
+import androidx.compose.ui.test.isOn
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performScrollToNode
@@ -65,6 +67,7 @@ import org.soulbeet.app.SourcePickFor
 import org.soulbeet.app.SourcePickUi
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.AlbumEditionUi
+import org.soulbeet.app.data.CommitPlaylistImportResult
 import org.soulbeet.app.data.ContextualMixDefinitionUi
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
@@ -74,6 +77,10 @@ import org.soulbeet.app.data.DiscardReviewUiState
 import org.soulbeet.app.data.DiscardStep
 import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.FailedSignIn
+import org.soulbeet.app.data.ImportOutcomeStatus
+import org.soulbeet.app.data.ImportOutcomeUi
+import org.soulbeet.app.data.ImportRefusal
+import org.soulbeet.app.data.KeptImportUi
 import org.soulbeet.app.data.LinkDeviceState
 import org.soulbeet.app.data.LinkDeviceView
 import org.soulbeet.app.data.LinkPhase
@@ -84,6 +91,7 @@ import org.soulbeet.app.data.PairingCode
 import org.soulbeet.app.data.ParsedPairingUri
 import org.soulbeet.app.data.PlaylistReviewUi
 import org.soulbeet.app.data.ResolvedShareUrlUi
+import org.soulbeet.app.data.ReviewStage
 import org.soulbeet.app.data.ShareCaptureUiState
 import org.soulbeet.app.data.SharePreviewTrackUi
 import org.soulbeet.app.data.SignInFailure
@@ -368,10 +376,28 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
         )
 
         private val collection = ResolvedShareUrlUi.Collection(
-            collectionKind = "playlist", platform = "spotify", sourceUrl = "https://open.spotify.com/playlist/1",
+            platform = "spotify", sourceUrl = "https://open.spotify.com/playlist/1",
             title = "Night Garden Radio",
             tracks = List(20) { SharePreviewTrackUi(it, "Hollow Pines", "Song $it", if (it < 2) "in_library" else "missing", null) },
         )
+
+        private val review = PlaylistReviewUi(collection, hasFolder = true)
+        private val imported = review.importing("one")!!.answered(
+            Result.success(
+                CommitPlaylistImportResult(
+                    batchId = "batch-1", playlistId = "pl-1", playlistName = "Night Garden Radio",
+                    alreadyInLibrary = 2, queuedForDownload = 0, alreadyRunning = 0, refused = 18,
+                    outcomes = (2 until 20).map {
+                        ImportOutcomeUi(it, ImportOutcomeStatus.REFUSED, ImportRefusal.DOWNLOAD_LIMIT, canRetry = true)
+                    },
+                ),
+            ),
+        )
+
+        private fun TurnedPhoneTest.importing(step: ShareCaptureUiState) {
+            signedIn()
+            part("shareCaptureController", step)
+        }
 
         private val sheets = listOf(
             Opened("the sign-in page") {
@@ -714,15 +740,44 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
                 )
                 stays("Cold Frame")
             },
-            Opened("the name of a playlist to import") {
-                signedIn()
-                part(
-                    "shareCaptureController",
-                    ShareCaptureUiState(
-                        isOpen = true, rawText = collection.sourceUrl, review = PlaylistReviewUi(collection, hasFolder = true),
-                    ),
-                )
+            Opened("the link of a playlist to import") {
+                val kept = KeptImportUi(collection, imported.result!!)
+                importing(ShareCaptureUiState(isOpen = true, isImport = true, isEditingLink = true, kept = kept, offered = kept))
+                type("Playlist URL", collection.sourceUrl)
+                stays("Review songs")
+            },
+            Opened("the link of a playlist while it is read") {
+                importing(ShareCaptureUiState(isOpen = true, isImport = true, isResolving = true, rawText = collection.sourceUrl))
+                stays("Checking library...")
+            },
+            Opened("the songs of a playlist to import") {
+                importing(ShareCaptureUiState(isOpen = true, rawText = collection.sourceUrl, review = review))
                 type()
+                tap("Song 19")
+                stays(hasText("Song 19") and isOff())
+                stays("19 selected", "Import 19 songs")
+            },
+            Opened("a running import") {
+                val running = review.rename(TYPED).toggle(19).importing("one")
+                importing(ShareCaptureUiState(isOpen = true, rawText = collection.sourceUrl, review = running))
+                stays(hasText("Song 19") and isOff())
+                stays(TYPED, "Importing...")
+            },
+            Opened("the result of an import") {
+                importing(ShareCaptureUiState(isOpen = true, rawText = collection.sourceUrl, review = imported))
+                stays("2 of 20 songs added or queued", "Review songs", "View activity")
+            },
+            Opened("the songs that could not start") {
+                importing(ShareCaptureUiState(isOpen = true, rawText = collection.sourceUrl, review = imported.openRefused()))
+                tap("Song 19")
+                stays(hasText("Song 19") and isOff())
+                stays("Try 17 songs again")
+            },
+            Opened("the songs that are tried again") {
+                val again = imported.openRefused().copy(stage = ReviewStage.RETRYING)
+                importing(ShareCaptureUiState(isOpen = true, rawText = collection.sourceUrl, review = again))
+                stays(hasText("Song 19") and isOn())
+                stays("Trying again...")
             },
             Opened("the address on a TV", isTv = true) {
                 type("Soulbeet Server Address", ADDRESS)

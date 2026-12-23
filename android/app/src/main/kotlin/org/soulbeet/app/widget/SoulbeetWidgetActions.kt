@@ -12,7 +12,6 @@ import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.state.getAppWidgetState
 import androidx.glance.state.PreferencesGlanceStateDefinition
-import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaButtonReceiver
@@ -171,12 +170,7 @@ class WidgetNextAction : ActionCallback {
         parameters: ActionParameters,
     ) {
         if (pressedThere(context, glanceId) { next() }) return
-        withWidgetMediaController(context) { controller ->
-            val nextIdx = controller.nextMediaItemIndex
-            if (nextIdx != C.INDEX_UNSET) {
-                controller.seekTo(nextIdx, C.TIME_UNSET)
-            }
-        }
+        withWidgetMediaController(context) { it.seekToNextMediaItem() }
     }
 }
 
@@ -225,6 +219,8 @@ class WidgetDropAction : ActionCallback {
         parameters: ActionParameters,
     ) {
         val songId = parameters[WidgetSong.TRACK_ID].orEmpty()
+        // The heart of the song before stood in the same place a moment ago.
+        if (!SoulbeetWidgetUpdater.takesDrop()) return
         decideFromWidget(
             context = context,
             glanceId = glanceId,

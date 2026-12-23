@@ -114,7 +114,7 @@ fn UndoFace(undo: MiniUndo, word_fits: ReadSignal<bool>) -> Element {
 
 #[component]
 fn Countdown(notice: ui::UndoNotice) -> Element {
-    let elapsed = use_hook(|| notice.elapsed_ms(monotonic_ms()));
+    let mut elapsed = use_signal(|| notice.elapsed_ms(monotonic_ms()));
     rsx! {
         svg {
             class: "absolute inset-0 w-full h-full pointer-events-none",
@@ -122,6 +122,7 @@ fn Countdown(notice: ui::UndoNotice) -> Element {
             fill: "none",
             stroke_width: "2",
             "aria-hidden": "true",
+            onmounted: move |_| elapsed.set(notice.elapsed_ms(monotonic_ms())),
             path { d: EDGE, class: "stroke-beet-border-strong" }
             path {
                 d: EDGE,
