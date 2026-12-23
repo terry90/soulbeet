@@ -58,6 +58,7 @@ import org.soulbeet.app.ui.components.DecisionIcons
 import org.soulbeet.app.ui.components.DecisionSize
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
 import org.soulbeet.app.ui.components.TrackArtwork
+import org.soulbeet.app.ui.components.keptFree
 import org.soulbeet.app.ui.localizedDiscoveryProfileLabel
 import org.soulbeet.app.ui.localizedMixTitle
 
@@ -113,7 +114,7 @@ internal fun NewPicks(
     var savedId by rememberSaveable {
         mutableStateOf(picks.firstOrNull { it.discovery.songId == playing && playing != null }?.discovery?.id)
     }
-    var left by remember { mutableStateOf<String?>(null) }
+    var left by rememberSaveable { mutableStateOf<String?>(null) }
     val shown = ShownPick(savedAt, savedId, left).follow(ids)
     fun show(pick: ShownPick) {
         savedAt = pick.at
@@ -300,7 +301,7 @@ private fun PickCard(
             DiscoveryCurationRow(
                 song = DecisionSong.of(discovery),
                 size = DecisionSize.WORDS,
-                modifier = Modifier.widthIn(max = 420.dp),
+                modifier = Modifier.keptFree().widthIn(max = 420.dp),
             )
         }
     }

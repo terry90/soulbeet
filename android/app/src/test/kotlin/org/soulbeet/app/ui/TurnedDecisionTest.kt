@@ -187,6 +187,25 @@ class TurnedDecisionTest {
     }
 
     @Test
+    fun undoAfterATurnBringsTheDroppedSongBackToTheCard() {
+        val deck = mutableStateOf(listOf(pick("a"), pick("b"), pick("c")))
+        show(1f) {
+            Box(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                NewPicks(
+                    AppUiState(isBooting = false, hasLoadedLibrarySnapshot = true, triageDeck = deck.value),
+                    mixes = emptyList(), artAuthority = "test.art", onPreview = {},
+                )
+            }
+        }
+        compose.runOnIdle { deck.value = listOf(pick("b"), pick("c")) }
+        compose.onNodeWithText("Song b").assertExists()
+        turn("w844dp-h390dp-land")
+        compose.onNodeWithText("Song b").assertExists()
+        compose.runOnIdle { deck.value = listOf(pick("a"), pick("b"), pick("c")) }
+        compose.onNodeWithText("Song a").assertExists()
+    }
+
+    @Test
     fun theCardOnDiscoverStaysOnItsSong() = theCardStaysOnItsSong(1f)
 
     @Test

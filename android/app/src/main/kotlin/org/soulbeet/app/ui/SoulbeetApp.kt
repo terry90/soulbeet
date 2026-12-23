@@ -131,7 +131,7 @@ import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.FloatingNotice
-import org.soulbeet.app.ui.components.UndoNoticeBar
+import org.soulbeet.app.ui.components.PageUndoNotice
 import org.soulbeet.app.ui.components.hidesSongTools
 import org.soulbeet.app.ui.components.playControl
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
@@ -612,13 +612,11 @@ private fun MainStudioShell(
                     onTriggerSync = { viewModel.triggerManualSync() },
                 )
             }
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                UndoNoticeBar(
-                    notice = state.undoNotice.takeUnless { state.showNowPlayingSheet },
-                    onUndo = viewModel::undo,
-                    modifier = Modifier.undoNoticePlace(contentPadding),
-                )
-            }
+            PageUndoNotice(
+                notice = state.undoNotice.takeUnless { state.showNowPlayingSheet },
+                onUndo = viewModel::undo,
+                page = contentPadding,
+            )
         }
     }
 
