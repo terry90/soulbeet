@@ -2,7 +2,6 @@ package org.soulbeet.app
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,16 +10,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -62,15 +59,8 @@ class AcquireAndSyncLifecycleTest {
 
     private val testDispatcher = StandardTestDispatcher()
 
-    @Before
-    fun setUp() {
-        Dispatchers.setMain(testDispatcher)
-    }
-
-    @After
-    fun tearDown() {
-        Dispatchers.resetMain()
-    }
+    @get:Rule
+    val models = MainViewModelRule(testDispatcher)
 
     private fun MainViewModel.signIn() = updateUiStateForTest { st ->
         st.copy(
@@ -599,7 +589,7 @@ class AcquireAndSyncLifecycleTest {
     @Test
     fun downloadOptionsKnowWhatTheAutomaticSearchFound() = runTest(testDispatcher) {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = MainViewModel(app)
+        val vm = models.own(MainViewModel(app))
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
@@ -654,7 +644,7 @@ class AcquireAndSyncLifecycleTest {
 
     @Test
     fun downloadOptionsNeedAConnection() = runTest(testDispatcher) {
-        val vm = MainViewModel(ApplicationProvider.getApplicationContext<Application>())
+        val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>()))
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
@@ -679,7 +669,7 @@ class AcquireAndSyncLifecycleTest {
     @Test
     fun crossDeviceAcquireAndPlayEventsNeverHijackPlaybackOrOpenPicker() = runTest(testDispatcher) {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = MainViewModel(app)
+        val vm = models.own(MainViewModel(app))
         val track = sampleTrack(id = "remote-song-1", title = "Veridis Quo", artist = "Daft Punk")
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = mapOf(track.id to track))
         vm.coreClientProvider = { core }
@@ -754,7 +744,7 @@ class AcquireAndSyncLifecycleTest {
     @Test
     fun reconcileAcquisitionsScalesProgress0To100AndHandlesCancelledNeedsMatchAndManualKeys() = runTest(testDispatcher) {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = MainViewModel(app)
+        val vm = models.own(MainViewModel(app))
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
@@ -1015,7 +1005,7 @@ class AcquireAndSyncLifecycleTest {
     @Test
     fun autoDownloadEventsBufferAndReplayOnceBatchIdArrives() = runTest(testDispatcher) {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = MainViewModel(app)
+        val vm = models.own(MainViewModel(app))
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
@@ -1097,7 +1087,7 @@ class AcquireAndSyncLifecycleTest {
 
         // refreshLibrarySnapshot also prunes stale InLibrary tracks & albums missing from SQLite
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = MainViewModel(app)
+        val vm = models.own(MainViewModel(app))
         val emptyCore = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { emptyCore }
         vm.ioDispatcher = testDispatcher

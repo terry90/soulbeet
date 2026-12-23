@@ -2,22 +2,18 @@ package org.soulbeet.app
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -44,19 +40,12 @@ class DropCleanupViewModelTest {
 
     private val testDispatcher = StandardTestDispatcher()
 
-    @Before
-    fun setUp() {
-        Dispatchers.setMain(testDispatcher)
-    }
-
-    @After
-    fun tearDown() {
-        Dispatchers.resetMain()
-    }
+    @get:Rule
+    val models = MainViewModelRule(testDispatcher)
 
     private fun newViewModel(): Pair<MainViewModel, ConnectRemoteControlTest.StubCoreClient> {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = MainViewModel(app)
+        val vm = models.own(MainViewModel(app))
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher

@@ -7,20 +7,18 @@ import androidx.test.core.app.ApplicationProvider
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -68,9 +66,11 @@ class LibraryTracksPlaybackTest {
         }
     }
 
+    @get:Rule
+    val models = MainViewModelRule(dispatcher)
+
     @Before
     fun setUp() {
-        Dispatchers.setMain(dispatcher)
         SoulbeetCoreProvider.clear()
         SoulbeetCoreProvider.install(core)
     }
@@ -79,12 +79,12 @@ class LibraryTracksPlaybackTest {
     fun tearDown() {
         store.clear()
         SoulbeetCoreProvider.clear()
-        Dispatchers.resetMain()
     }
 
     private suspend fun TestScope.viewModel(): MainViewModel {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java]
+        val factory = ViewModelProvider.AndroidViewModelFactory(app)
+        val vm = models.own(ViewModelProvider(store, factory)[MainViewModel::class.java])
         vm.ioDispatcher = dispatcher
         vm.uiState.first { !it.isBooting }
         runCurrent()

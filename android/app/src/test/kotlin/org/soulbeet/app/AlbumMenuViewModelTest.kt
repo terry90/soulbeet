@@ -2,14 +2,11 @@ package org.soulbeet.app
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -19,12 +16,11 @@ import okio.Buffer
 import okio.ForwardingSource
 import okio.buffer
 import org.json.JSONObject
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -48,11 +44,8 @@ class AlbumMenuViewModelTest {
     private val asked = ConcurrentLinkedQueue<Pair<String, String>>()
     private val read = ConcurrentLinkedQueue<String>()
 
-    @Before
-    fun setUp() = Dispatchers.setMain(main)
-
-    @After
-    fun tearDown() = Dispatchers.resetMain()
+    @get:Rule
+    val models = MainViewModelRule(main)
 
     private fun server() = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
@@ -93,9 +86,11 @@ class AlbumMenuViewModelTest {
     }
 
     private suspend fun viewModel(): MainViewModel {
-        val vm = MainViewModel(
-            ApplicationProvider.getApplicationContext<Application>(),
-            apiClient = SoulbeetApiClient(httpClient = server()),
+        val vm = models.own(
+            MainViewModel(
+                ApplicationProvider.getApplicationContext<Application>(),
+                apiClient = SoulbeetApiClient(httpClient = server()),
+            ),
         )
         vm.uiState.first { !it.isBooting }
         // The saved settings arrive on their own and would sign the test out again.

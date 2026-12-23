@@ -5,16 +5,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +19,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -39,22 +37,22 @@ class LibraryRefreshTest {
     private val dispatcher = StandardTestDispatcher()
     private val store = ViewModelStore()
 
+    @get:Rule
+    val models = MainViewModelRule(dispatcher)
+
     @Before
-    fun setUp() {
-        Dispatchers.setMain(dispatcher)
-        SoulbeetCoreProvider.clear()
-    }
+    fun setUp() = SoulbeetCoreProvider.clear()
 
     @After
     fun tearDown() {
         store.clear()
         SoulbeetCoreProvider.clear()
-        Dispatchers.resetMain()
     }
 
     private suspend fun viewModel(): MainViewModel {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java]
+        val factory = ViewModelProvider.AndroidViewModelFactory(app)
+        val vm = models.own(ViewModelProvider(store, factory)[MainViewModel::class.java])
         vm.ioDispatcher = dispatcher
         vm.uiState.first { !it.isBooting }
         return vm

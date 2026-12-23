@@ -2,17 +2,15 @@ package org.soulbeet.app
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -26,13 +24,16 @@ import org.soulbeet.corebindings.SoulbeetCoreProvider
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class DiscoveryHistoryViewModelTest {
+    private val dispatcher = StandardTestDispatcher()
+
+    @get:Rule
+    val models = MainViewModelRule(dispatcher)
+
     @Test
-    fun unsupportedOfflineAndLostSaveResponseNeverRepeatOrInventPermission() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        Dispatchers.setMain(dispatcher)
+    fun unsupportedOfflineAndLostSaveResponseNeverRepeatOrInventPermission() = runTest(dispatcher) {
         SoulbeetCoreProvider.clear()
         try {
-            val model = MainViewModel(ApplicationProvider.getApplicationContext())
+            val model = models.own(MainViewModel(ApplicationProvider.getApplicationContext()))
             model.ioDispatcher = dispatcher
             model.uiState.first { !it.isBooting }
             advanceUntilIdle()
@@ -110,7 +111,6 @@ class DiscoveryHistoryViewModelTest {
             assertEquals(2, writes)
         } finally {
             SoulbeetCoreProvider.clear()
-            Dispatchers.resetMain()
         }
     }
 }

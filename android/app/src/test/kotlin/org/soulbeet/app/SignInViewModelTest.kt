@@ -2,14 +2,11 @@ package org.soulbeet.app
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -23,6 +20,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -56,21 +54,20 @@ class SignInViewModelTest {
     private val asked = CopyOnWriteArrayList<String>()
     private val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
 
+    @get:Rule
+    val models = MainViewModelRule(dispatcher)
+
     @Before
-    fun setUp() {
-        Dispatchers.setMain(dispatcher)
-        SoulbeetCoreProvider.clear()
-    }
+    fun setUp() = SoulbeetCoreProvider.clear()
 
     @After
     fun tearDown() {
-        // What the ended test left behind may hold a lock of the store and needs its dispatcher to let go.
+        // The view model may hold a lock of the store and needs its dispatcher to let go.
         runTest(dispatcher) {
             store.clearSession()
             store.clearPendingOidcFlow()
         }
         SoulbeetCoreProvider.clear()
-        Dispatchers.resetMain()
     }
 
     // Robolectric has no AndroidKeyStore.
@@ -112,7 +109,7 @@ class SignInViewModelTest {
         ).build()
         core.fetchBootstrapHandler = { if (bootstrap != null) throw bootstrap else library }
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val model = MainViewModel(app, SoulbeetApiClient(server), store)
+        val model = models.own(MainViewModel(app, SoulbeetApiClient(server), store))
         model.openCoreAction = { core }
         model.uiState.first { !it.isBooting }
         return model

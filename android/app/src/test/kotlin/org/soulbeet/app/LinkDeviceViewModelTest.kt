@@ -3,21 +3,19 @@ package org.soulbeet.app
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -45,9 +43,11 @@ class LinkDeviceViewModelTest {
     /** Path and body of every request about codes, in order. */
     private val asked = ConcurrentLinkedQueue<String>()
 
+    @get:Rule
+    val models = MainViewModelRule(testDispatcher)
+
     @Before
     fun setUp() {
-        Dispatchers.setMain(testDispatcher)
         SoulbeetCoreProvider.clear()
         thread(isDaemon = true) {
             try {
@@ -62,7 +62,6 @@ class LinkDeviceViewModelTest {
     fun tearDown() {
         socket.close()
         SoulbeetCoreProvider.clear()
-        Dispatchers.resetMain()
     }
 
     private fun answer(client: Socket) = client.use {
@@ -97,7 +96,7 @@ class LinkDeviceViewModelTest {
 
     private suspend fun signedIn(): MainViewModel {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = MainViewModel(app)
+        val vm = models.own(MainViewModel(app))
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher

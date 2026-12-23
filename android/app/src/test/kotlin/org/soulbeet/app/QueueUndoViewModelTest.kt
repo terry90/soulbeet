@@ -2,20 +2,17 @@ package org.soulbeet.app
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -32,17 +29,16 @@ class QueueUndoViewModelTest {
     private val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
     private lateinit var vm: MainViewModel
 
+    @get:Rule
+    val models = MainViewModelRule(dispatcher)
+
     @Before
     fun setUp() {
-        Dispatchers.setMain(dispatcher)
-        vm = MainViewModel(ApplicationProvider.getApplicationContext<Application>())
+        vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>()))
         vm.coreClientProvider = { core }
         vm.ioDispatcher = dispatcher
         vm.queueCuts = cuts
     }
-
-    @After
-    fun tearDown() = Dispatchers.resetMain()
 
     private fun TestScope.playing(state: AppUiState) {
         runCurrent()
