@@ -150,14 +150,25 @@ private fun WordsAndButton(modifier: Modifier, words: @Composable () -> Unit, bu
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val gap = 9.dp.roundToPx()
         val press = action.single().measure(loose)
-        val beside = text.single().maxIntrinsicWidth(Constraints.Infinity) + gap + press.width <= loose.maxWidth
-        val room = if (beside) loose.offset(horizontal = -gap - press.width) else loose.offset(vertical = -press.height)
-        val said = text.single().measure(room)
-        val width = if (beside) said.width + gap + press.width else maxOf(said.width, press.width)
-        val height = if (beside) maxOf(said.height, press.height) else said.height + press.height
-        layout(width, height) {
-            said.placeRelative(0, if (beside) (height - said.height) / 2 else 0)
-            press.placeRelative(width - press.width, if (beside) (height - press.height) / 2 else said.height)
+        if (text.single().maxIntrinsicWidth(Constraints.Infinity) + gap + press.width <= loose.maxWidth) {
+            val said = text.single().measure(loose.offset(horizontal = -gap - press.width))
+            val height = maxOf(said.height, press.height)
+            layout(said.width + gap + press.width, height) {
+                said.placeRelative(0, (height - said.height) / 2)
+                press.placeRelative(said.width + gap, (height - press.height) / 2)
+            }
+        } else {
+            // For even room around the ink, the button's own space reaches into the padding at the end and below.
+            val start = 3.5.dp.roundToPx()
+            val top = 2.dp.roundToPx()
+            val intoEnd = 12.dp.roundToPx()
+            val intoBottom = 10.dp.roundToPx()
+            val said = text.single().measure(loose.offset(-start, intoBottom - top - press.height))
+            val width = maxOf(start + said.width, press.width - intoEnd)
+            layout(width, top + said.height + press.height - intoBottom) {
+                said.placeRelative(start, top)
+                press.placeRelative(width - press.width + intoEnd, top + said.height)
+            }
         }
     }
 }

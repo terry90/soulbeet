@@ -11,16 +11,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
+import java.io.File
+import java.util.Locale
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -36,8 +44,6 @@ import org.soulbeet.app.R
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
-import java.io.File
-import java.util.Locale
 
 /** SOULBEET_SCREENSHOT_DIR saves the notice in every language. */
 @RunWith(RobolectricTestRunner::class)
@@ -49,8 +55,11 @@ class FloatingNoticeTest {
     private val notice = mutableStateOf<UiNotice?>(null)
     private var pressed = 0
 
+    private var surfaceColor = 0
+
     private fun show() = compose.setContent {
         SoulbeetTheme {
+            surfaceColor = LocalSoulbeetColors.current.textPrimary.toArgb()
             Box(Modifier.fillMaxSize().background(LocalSoulbeetColors.current.canvas))
             FloatingNotice(notice.value) { notice.value = null }
         }
@@ -123,6 +132,69 @@ class FloatingNoticeTest {
 
     @Test @Config(sdk = [34], qualifiers = "en-w844dp-h390dp-land-xhdpi", fontScale = 2f)
     fun aRefusedSongIsToldWholeInLargeTextOnATurnedPhone() = tellsThatSongsCouldNotStart("android-notice-844-large-text")
+
+    /** The free room between the edges of the notice and the ink on it: left, top, right, bottom in dp. */
+    private fun freeRoom(): List<Float> {
+        val view = WindowInspector.getGlobalWindowViews().last()
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { view.draw(Canvas(bitmap)) }
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        val surface = surfaceColor
+        fun apart(a: Int, b: Int) =
+            maxOf(abs((a shr 16 and 255) - (b shr 16 and 255)), abs((a shr 8 and 255) - (b shr 8 and 255)), abs((a and 255) - (b and 255)))
+        var (left, top, right, bottom) = listOf(bitmap.width, bitmap.height, 0, 0)
+        var (inkLeft, inkTop, inkRight, inkBottom) = listOf(bitmap.width, bitmap.height, 0, 0)
+        for (y in 0 until bitmap.height) {
+            val row = (0 until bitmap.width).map { pixels[y * bitmap.width + it] }
+            val first = row.indexOf(surface)
+            if (first < 0) continue
+            val last = row.lastIndexOf(surface)
+            left = minOf(left, first)
+            right = maxOf(right, last + 1)
+            top = minOf(top, y)
+            bottom = maxOf(bottom, y + 1)
+            for (x in first..last) {
+                if (apart(row[x], surface) <= 40) continue
+                inkLeft = minOf(inkLeft, x)
+                inkRight = maxOf(inkRight, x + 1)
+                inkTop = minOf(inkTop, y)
+                inkBottom = maxOf(inkBottom, y + 1)
+            }
+        }
+        val density = view.resources.displayMetrics.density
+        return listOf(inkLeft - left, inkTop - top, right - inkRight, bottom - inkBottom).map { it / density }
+    }
+
+    private fun aButtonBelowLeavesTheSameRoomOnAllSides() {
+        show()
+        val uneven = mutableListOf<String>()
+        var below = 0
+        for (language in listOf("en", "de", "fr", "es", "ru")) {
+            for (count in listOf(1, 12)) {
+                val words = words(language)
+                val line = words.getQuantityString(R.plurals.playlists_review_toast_refused, count, count, "Night Garden Radio")
+                val open = words.getQuantityString(R.plurals.playlists_review_open_refused, count)
+                compose.runOnIdle { notice.value = UiNotice(line, action = NoticeAction(open) {}) }
+                compose.waitForIdle()
+                val said = compose.onNodeWithText(line).getUnclippedBoundsInRoot()
+                val button = compose.onNode(hasText(open) and hasClickAction())
+                button.assertHeightIsAtLeast(48.dp)
+                if (compose.onNodeWithText(open, useUnmergedTree = true).getUnclippedBoundsInRoot().top < said.bottom) continue
+                below++
+                val room = freeRoom()
+                if (room.max() - room.min() > 1f) uneven += "$language $count: $room"
+            }
+        }
+        assertTrue("no button below", below > 0)
+        assertEquals(emptyList<String>(), uneven)
+    }
+
+    @Test
+    fun aNoticeWithItsButtonBelowHasEvenRoom() = aButtonBelowLeavesTheSameRoomOnAllSides()
+
+    @Test @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun aNoticeWithItsButtonBelowHasEvenRoomOnASmallPhone() = aButtonBelowLeavesTheSameRoomOnAllSides()
 
     @Test
     fun aShortNoticeKeepsItsButtonOnItsLine() {
