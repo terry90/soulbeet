@@ -132,7 +132,6 @@
   "android_common_clear": "Clear",
   "android_common_apply": "Apply",
   "android_common_use": "Use",
-  "android_common_view": "View",
   "android_common_loading": "Loading...",
   "android_common_syncing": "Syncing...",
   "android_common_starting": "Starting…",
@@ -578,9 +577,7 @@
   "android_settings_accept_shares_sub": "Let others in your household send music to your library.",
   "android_settings_share_notifs": "Shared music alerts",
   "android_settings_share_notifs_sub": "Show alerts when household members share music with you",
-  "android_settings_notif_perm_ask": "Allow notifications to receive shared music alerts.",
   "android_settings_notif_perm_blocked": "Android is blocking alerts from Soulbeet.",
-  "android_settings_allow_notifs": "Allow notifications",
   "android_settings_open_android_settings": "Open Android settings",
   "android_settings_notif_sound": "Sound and vibration",
   "android_settings_notif_sound_sub": "Customize sound, vibration, and alert style in Android settings",
@@ -725,11 +722,6 @@
   "android_share_sent_to": "Sent to {user}",
   "android_share_from_user": "From {user}",
   "android_share_dismiss_banner_cd": "Dismiss notification banner",
-  "android_share_mark_all_read": "Mark all read",
-  "android_share_refresh_notifs_cd": "Refresh notifications",
-  "android_share_checking_shared": "Checking for shared music...",
-  "android_share_inbox_empty_body": "When someone in your household shares music with you, it will appear here.",
-  "android_share_dismiss_notif_cd": "Dismiss notification",
   "android_share_loading_shared": "Loading shared music...",
   "android_share_shared_by": "Shared by {user}",
   "android_share_someone": "Someone",
@@ -911,5 +903,20 @@
   "android_tv_transfer_failed": "Couldn’t transfer playback. Check the other device and try again.",
   "android_tv_name": "Living Room TV",
   "android_tv_play_failed": "Couldn’t start playback. Try again.",
-  "android_tv_connect_unavailable": "Soulbeet Connect is unavailable. Reconnecting…"
+  "android_tv_connect_unavailable": "Soulbeet Connect is unavailable. Reconnecting…",
+  "android_age_now": "just now",
+  "android_age_minutes": {
+    "one": "{count} min ago",
+    "other": "{count} min ago"
+  },
+  "android_age_hours": {
+    "one": "{count} hour ago",
+    "other": "{count} hours ago"
+  },
+  "android_age_yesterday": "yesterday",
+  "android_age_days": {
+    "one": "{count} day ago",
+    "other": "{count} days ago"
+  },
+  "android_settings_notif_channel_blocked": "“Shared Music” is turned off in Android’s settings."
 }

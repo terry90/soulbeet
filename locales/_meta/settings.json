@@ -470,12 +470,7 @@
   "settings.notifications.status_pending": {
     "slot": "setting_description",
     "max_chars": 104,
-    "context": "Browser alerts for shared music"
-  },
-  "settings.notifications.allow": {
-    "slot": "setting_description",
-    "max_chars": 32,
-    "context": "Browser alerts for shared music"
+    "context": "Beside the switch for shared music alerts, while the browser itself asks for the permission"
   },
   "settings.notifications.status_failed": {
     "slot": "setting_description",

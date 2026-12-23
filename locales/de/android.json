@@ -132,7 +132,6 @@
   "android_common_clear": "Leeren",
   "android_common_apply": "Anwenden",
   "android_common_use": "Nutzen",
-  "android_common_view": "Ansehen",
   "android_common_loading": "Lädt...",
   "android_common_syncing": "Synchronisiere...",
   "android_common_starting": "Startet…",
@@ -578,9 +577,7 @@
   "android_settings_accept_shares_sub": "Anderen in deinem Haushalt erlauben, Musik an deine Mediathek zu senden.",
   "android_settings_share_notifs": "Hinweise zu geteilter Musik",
   "android_settings_share_notifs_sub": "Zeigt Hinweise, wenn Haushaltsmitglieder Musik mit dir teilen",
-  "android_settings_notif_perm_ask": "Erlaube Benachrichtigungen, damit du erfährst, wenn jemand Musik mit dir teilt.",
   "android_settings_notif_perm_blocked": "Android blockiert Benachrichtigungen von Soulbeet.",
-  "android_settings_allow_notifs": "Benachrichtigungen erlauben",
   "android_settings_open_android_settings": "Android-Einstellungen öffnen",
   "android_settings_notif_sound": "Ton und Vibration",
   "android_settings_notif_sound_sub": "Ton, Vibration und Stil in den Android-Einstellungen anpassen",
@@ -725,11 +722,6 @@
   "android_share_sent_to": "An {user} gesendet",
   "android_share_from_user": "Von {user}",
   "android_share_dismiss_banner_cd": "Benachrichtigungsbanner schließen",
-  "android_share_mark_all_read": "Alle gelesen",
-  "android_share_refresh_notifs_cd": "Benachrichtigungen aktualisieren",
-  "android_share_checking_shared": "Prüfe auf geteilte Musik...",
-  "android_share_inbox_empty_body": "Wenn jemand in deinem Haushalt Musik mit dir teilt, erscheint sie hier.",
-  "android_share_dismiss_notif_cd": "Benachrichtigung schließen",
   "android_share_loading_shared": "Geteilte Musik wird geladen...",
   "android_share_shared_by": "Geteilt von {user}",
   "android_share_someone": "Jemand",
@@ -911,5 +903,20 @@
   "android_tv_transfer_failed": "Übertragung fehlgeschlagen. Prüfe das andere Gerät und versuche es erneut.",
   "android_tv_name": "Wohnzimmer-TV",
   "android_tv_play_failed": "Wiedergabe fehlgeschlagen. Versuche es erneut.",
-  "android_tv_connect_unavailable": "Soulbeet Connect ist nicht verfügbar. Verbinde erneut…"
+  "android_tv_connect_unavailable": "Soulbeet Connect ist nicht verfügbar. Verbinde erneut…",
+  "android_age_now": "gerade eben",
+  "android_age_minutes": {
+    "one": "vor {count} Minute",
+    "other": "vor {count} Minuten"
+  },
+  "android_age_hours": {
+    "one": "vor {count} Stunde",
+    "other": "vor {count} Stunden"
+  },
+  "android_age_yesterday": "gestern",
+  "android_age_days": {
+    "one": "vor {count} Tag",
+    "other": "vor {count} Tagen"
+  },
+  "android_settings_notif_channel_blocked": "„Geteilte Musik“ ist in den Android-Einstellungen ausgeschaltet."
 }
