@@ -39,24 +39,24 @@ pub fn LiveShareCard(inbox: ShareInbox) -> Element {
                             div { class: "size-[36px] mr-[12px] rounded-[10px] bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text grid place-items-center shrink-0",
                                 IconBell { size: 18 }
                             }
-                            // As high as its words, which are not cut.
+                            // As high as its words. Only the title of the music can end after three rows.
                             div { class: "min-w-0 flex-1 mr-[8px] text-[13px] leading-[18px] text-beet-text-secondary [overflow-wrap:anywhere]",
                                 if live.count == 1 {
-                                    p { class: "line-clamp-2",
+                                    p {
                                         "{said.before}"
                                         span { class: "font-semibold text-beet-text-primary", "{said.sender}" }
                                         "{said.after}"
                                     }
-                                    p { class: "line-clamp-2 text-beet-text-primary", "{said.music()}" }
+                                    p { class: "line-clamp-3 text-beet-text-primary", "{said.music()}" }
                                 } else {
-                                    p { class: "line-clamp-2 font-semibold text-beet-text-primary",
+                                    p { class: "font-semibold text-beet-text-primary",
                                         if live.one_sender {
                                             "{t.notifications_toast_shared_items(live.count, &said.sender)}"
                                         } else {
                                             "{t.notifications_toast_new_count(live.count)}"
                                         }
                                     }
-                                    p { class: "line-clamp-2", "{t.notifications_toast_ready_to_preview()}" }
+                                    p { "{t.notifications_toast_ready_to_preview()}" }
                                 }
                             }
                             // Below 360 px only its sign. The circle, not its target, keeps the distances.

@@ -268,7 +268,7 @@ fn Message(
                         "{said.after}"
                     }
                     if !said.title.is_empty() {
-                        span { class: "block truncate text-[15px] leading-[20.25px] font-semibold text-beet-text-primary", "{said.title}" }
+                        span { class: "block [overflow-wrap:anywhere] text-[15px] leading-[20.25px] font-semibold text-beet-text-primary", "{said.title}" }
                     }
                     Below { parts: below }
                 }

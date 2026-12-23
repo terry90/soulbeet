@@ -263,6 +263,34 @@ for (const signedIn of [true, false]) {
   });
 }
 
+test('only the title of the music is ever cut, on the card and after three rows', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const long = 'The Long Way Home Through the Orchard, Past the Mill and Over the Frozen River, Pt. 2 (Live)';
+  const { arrive, bell, drawer } = await withInbox(page, [album(1, 'Tin Weather')]);
+  const from = (message: Message, sender: string) => ({ ...message, payload: { ...(message.payload as object), sender_username: sender } });
+  arrive(from(album(2, long), 'Maximiliana Featherstonehaugh-Cholmondeley of the Upper Orchard'));
+  const lines = page.getByTestId('live-notification-toast').locator('p');
+  await expect(lines).toHaveCount(2);
+  const rows = (line: Locator) => line.evaluate((el) => {
+    const height = parseFloat(getComputedStyle(el).lineHeight);
+    return { shown: Math.round(el.clientHeight / height), said: Math.round(el.scrollHeight / height) };
+  });
+  const [sentence, music] = [await rows(lines.nth(0)), await rows(lines.nth(1))];
+  expect(sentence.said).toBeGreaterThan(2);
+  expect(sentence.shown).toBe(sentence.said);
+  expect(music.shown).toBe(3);
+  expect(music.said).toBeGreaterThan(3);
+
+  await bell.click();
+  await atRest(drawer);
+  const row = (title: string) => drawer.getByRole('listitem').filter({ hasText: title });
+  const title = row(long).getByText(long, { exact: true });
+  expect((await rows(title)).shown).toBeGreaterThan(2);
+  expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect((await box(row(long))).height).toBeGreaterThan(87);
+  expect((await box(row('Tin Weather'))).height).toBe(87);
+});
+
 test('a new message waits above a list that was scrolled', async ({ page }) => {
   const { arrive, bell, drawer } = await withInbox(page, Array.from({ length: 30 }, (_, nth) => album(30 - nth, `Album ${30 - nth}`)));
   await bell.click();

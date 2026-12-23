@@ -300,8 +300,6 @@ private fun Message(
                             text = words.title,
                             style = type.body.copy(fontWeight = FontWeight.SemiBold, lineHeightStyle = WholeLines),
                             color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Row {

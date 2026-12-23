@@ -277,6 +277,37 @@ class NotificationsSheetTest {
         compose.onNode(hasContentDescription("All notifications marked as read.")).assertExists()
     }
 
+    /** The way back stands in place of what cannot work without the server, and no row moves. */
+    @Test
+    @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun aLongTitleStandsWholeInTheList() {
+        inbox = listed(listOf(sharedSong("2", longTitle), sharedSong("1", "Moth Lantern"), sharedSong("0", "Cold Frame")))
+        show()
+        compose.saveScreen("long-title")
+        val title = layoutOf(compose.onNodeWithText(longTitle, useUnmergedTree = true).fetchSemanticsNode())
+        assertTrue("${title.lineCount} rows", title.lineCount > 2 && !title.isCut())
+        val dots = listOf("Moth Lantern", "Cold Frame").map {
+            bounds(hasContentDescription(text(R.string.android_common_more_options_item_cd, it))).top
+        }
+        assertAt("height of the other rows", 86.dp, dots[1] - dots[0])
+    }
+
+    private fun TextLayoutResult.isCut() = hasVisualOverflow || (0 until lineCount).any { isLineEllipsized(it) }
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun theCardCutsOnlyALongTitleAndOnlyAfterThreeRows() {
+        val sender = "Maximiliana Featherstonehaugh-Cholmondeley of the Upper Orchard"
+        compose.setContent {
+            Page { LiveShareCard(LiveShares(sharedSong("9", "$longTitle $longTitle", sender = sender)), {}, {}) }
+        }
+        compose.saveScreen("card-long")
+        val sentence = layoutOf(compose.onNodeWithText(sender, substring = true, useUnmergedTree = true).fetchSemanticsNode())
+        assertTrue("The sentence is cut", !sentence.isCut())
+        val music = layoutOf(compose.onNodeWithText(longTitle, substring = true, useUnmergedTree = true).fetchSemanticsNode())
+        assertEquals(3 to true, music.lineCount to music.isCut())
+    }
+
     @Test
     fun moreHoldsDismissAndTheNextRowTakesTheFocus() {
         inbox = listed(messages)
@@ -432,7 +463,7 @@ class NotificationsSheetTest {
     }
 
     /** One message, several from one sender and several from more, at normal and twice the size. */
-    private fun theCardNeverCutsItsWords() {
+    private fun theCardNeverCutsOurWords() {
         val long = sharedSong("9", "Moth Lantern", sender = "Lena", artist = "Static Harbor")
         var live by mutableStateOf(LiveShares(long))
         var scale by mutableStateOf(1f)
@@ -455,14 +486,11 @@ class NotificationsSheetTest {
                     .filter { node -> node.config[SemanticsProperties.Text].none { it.text == text(R.string.notifications_view) } }
                 assertEquals("$case: the two lines", 2, lines.size)
                 for (line in lines) {
-                    val laid = mutableListOf<TextLayoutResult>()
-                    line.config[SemanticsActions.GetTextLayoutResult].action!!(laid)
-                    val result = laid.single()
+                    val result = layoutOf(line)
                     val words = result.layoutInput.text.text
-                    assertTrue(
-                        "$case: \"$words\" is cut",
-                        !result.hasVisualOverflow && (0 until result.lineCount).none { result.isLineEllipsized(it) },
-                    )
+                    // The title of the music ends after three rows, our own words never.
+                    val whole = if (words == "Moth Lantern · Static Harbor") result.lineCount == 3 || !result.isCut() else !result.isCut()
+                    assertTrue("$case: \"$words\" is cut", whole)
                 }
                 for (target in listOf(view, hide)) {
                     val box = bounds(target)
@@ -477,11 +505,11 @@ class NotificationsSheetTest {
 
     @Test
     @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
-    fun theCardKeepsItsWordsInGerman() = theCardNeverCutsItsWords()
+    fun theCardKeepsItsWordsInGerman() = theCardNeverCutsOurWords()
 
     @Test
     @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
-    fun theCardKeepsItsWordsInRussian() = theCardNeverCutsItsWords()
+    fun theCardKeepsItsWordsInRussian() = theCardNeverCutsOurWords()
 
     private fun alertSwitch(name: String) {
         var enabled by mutableStateOf(true)

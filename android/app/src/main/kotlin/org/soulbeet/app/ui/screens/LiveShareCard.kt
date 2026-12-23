@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.LiveShares
 import org.soulbeet.app.R
@@ -93,7 +94,8 @@ internal fun LiveShareCard(live: LiveShares, onOpen: () -> Unit, onDismiss: () -
                     modifier = Modifier.size(18.dp),
                 )
             }
-            // The card floats and moves nothing, so it is as high as its words and cuts none.
+            // The card floats and moves nothing, so it is as high as its words. Only the title of the
+            // music can end after three rows.
             Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
                 Text(
                     text = first,
@@ -104,6 +106,8 @@ internal fun LiveShareCard(live: LiveShares, onOpen: () -> Unit, onDismiss: () -
                     text = second,
                     style = type.bodySm,
                     color = if (live.count == 1) colors.textPrimary else colors.textSecondary,
+                    maxLines = if (live.count == 1) 3 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Box(
