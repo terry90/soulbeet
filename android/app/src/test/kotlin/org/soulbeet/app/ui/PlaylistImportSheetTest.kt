@@ -291,7 +291,7 @@ class PlaylistImportSheetTest {
                     ),
                     artAuthority = "org.soulbeet.app.art",
                     bottomContentPadding = PaddingValues(0.dp),
-                    onToggleOfflineOnly = {}, onSelectCategory = {}, onOpenPlaylist = {}, onOpenAlbum = {},
+                    onSetOffline = {}, onSelectCategory = {}, onOpenPlaylist = {}, onOpenAlbum = {},
                     onOpenArtist = {}, onTogglePin = { _, _ -> }, onPlayQueue = { _, _, _ -> }, onPlayTriageCard = {},
                     onRemoveTrack = {}, onAddToPlaylist = {}, onShareTrack = {},
                     onCreatePlaylist = { _, _ -> },

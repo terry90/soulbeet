@@ -158,7 +158,39 @@
   },
   "modal.offline_only": {
     "slot": "compact_pill",
-    "max_chars": 24
+    "max_chars": 24,
+    "context": "The name of the mode, the same everywhere",
+    "android": "app"
+  },
+  "modal.offline_hint_phone": {
+    "context": "Under the switch for Offline only",
+    "android": "app"
+  },
+  "modal.offline_hint_computer": {
+    "context": "Under the switch for Offline only"
+  },
+  "modal.offline_nothing_phone": {
+    "context": "In place of Library while Offline only is on",
+    "android": "app"
+  },
+  "modal.offline_nothing_computer": {
+    "context": "In place of Library while Offline only is on"
+  },
+  "modal.offline_nothing_line": {
+    "context": "Under that",
+    "android": "app"
+  },
+  "modal.offline_folder": {
+    "context": "The folder that holds the saved music was moved or access was taken away",
+    "android": "app"
+  },
+  "modal.offline_folder_line": {
+    "context": "Under that, with a button Choose folder",
+    "android": "app"
+  },
+  "modal.offline_folder_notice": {
+    "context": "The same as a short message on other pages",
+    "android": "app"
   },
   "modal.offline_back_online": {
     "context": "A short message once the server has answered after Go online",

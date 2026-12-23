@@ -817,7 +817,13 @@ data class AppUiState(
     val notice: UiNotice? = null,
     val offlineChange: OfflineChange? = null,
     val offlineQuestion: OfflineQuestion? = null,
+    /** The folder with the saved music was moved, or Soulbeet may not read it any more. */
+    val downloadFolderLost: Boolean = false,
 ) {
+    /** Offline only as the pages show it: on until the server has answered or could not. */
+    val staysOffline: Boolean get() = config.offlineOnly || offlineChange?.goingOnline == true
+    val nothingToPlayOffline: Boolean
+        get() = staysOffline && hasLoadedLibrarySnapshot && !isCompletingInitialSync && offlineTrackIds.isEmpty()
     val snackbarMessage: String? get() = notice?.message
     val isAdmin: Boolean get() = config.isAdmin
     val controlledDevice: FfiConnectDevice?
@@ -2461,6 +2467,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun selectTab(tab: AppTab) {
         if (tab == AppTab.HOME) refreshResume()
+        offlineMode.forgetFailure()
         _uiState.update { it.copy(selectedTab = tab) }
         val snap = _uiState.value
         if (tab == AppTab.DISCOVER &&
@@ -2619,7 +2626,7 @@ class MainViewModel @JvmOverloads constructor(
         if (activeQuery.isNotEmpty()) {
             launchSplitSearch(query = activeQuery, localDelayMs = 0L, remoteDelayMs = 0L, isOfflineOnly = next)
         }
-        if (next) warnIfDownloadFolderUnavailable()
+        if (next) checkDownloadFolder()
     }
 
     /** Null when nothing can be said about the connection, such as without a Soulbeet server. */
@@ -2934,14 +2941,17 @@ class MainViewModel @JvmOverloads constructor(
         editEndless { it.copy(includeDiscovery = includeDiscovery) }
     }
 
-    private suspend fun warnIfDownloadFolderUnavailable(): Boolean {
-        val saved = _uiState.value.config.downloadTreeUri ?: return false
-        val available = withContext(ioDispatcher) {
+    private suspend fun checkDownloadFolder() {
+        val saved = _uiState.value.config.downloadTreeUri
+        val lost = saved != null && !withContext(ioDispatcher) {
             DeviceAudioStorage.canWrite(appContext.contentResolver, Uri.parse(saved))
         }
-        if (available || saved != _uiState.value.config.downloadTreeUri) return false
-        showNotice("Can’t reach your downloads. Choose the folder again in Settings.", isError = true)
-        return true
+        if (saved != _uiState.value.config.downloadTreeUri) return
+        _uiState.update { it.copy(downloadFolderLost = lost) }
+        val saidInLibrary = _uiState.value.run { selectedTab == AppTab.LIBRARY && nothingToPlayOffline }
+        if (lost && !saidInLibrary) {
+            showNotice(savedLanguageString(R.string.modal_offline_folder_notice), isError = true)
+        }
     }
 
     fun setDownloadFolder(tree: Uri?) {
@@ -2951,10 +2961,15 @@ class MainViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                showNotice("Choose a folder on this device and allow Soulbeet to save music there.", isError = true)
+                showNotice(savedLanguageString(R.string.android_settings_folder_refused), isError = true)
                 return@launch
             }
-            showNotice(if (tree == null) "New downloads will stay in Soulbeet" else "Download folder saved")
+            _uiState.update { it.copy(downloadFolderLost = false) }
+            showNotice(
+                savedLanguageString(
+                    if (tree == null) R.string.android_settings_folder_default else R.string.android_settings_folder_saved,
+                ),
+            )
             // Re-selecting a folder restores access even when the preference itself didn't change.
             refreshLibrarySnapshot()
             coreClientProvider()?.let { resumePausedDownloads(it) }
@@ -4413,7 +4428,7 @@ class MainViewModel @JvmOverloads constructor(
         reconnectConnect(force = false)
         val cfg = _uiState.value.config
         if (cfg.offlineOnly && cfg.downloadTreeUri != null && !_uiState.value.showSettingsSheet) {
-            viewModelScope.launch { warnIfDownloadFolderUnavailable() }
+            viewModelScope.launch { checkDownloadFolder() }
         }
         if (!cfg.isConfigured || cfg.offlineOnly) return
         val nowMs = System.currentTimeMillis()

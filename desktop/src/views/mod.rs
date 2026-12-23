@@ -3,6 +3,7 @@ pub mod discover;
 pub mod home;
 pub mod library;
 mod library_songs;
+mod offline_row;
 pub mod search;
 mod server_probe;
 pub mod settings;

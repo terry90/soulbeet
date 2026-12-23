@@ -215,7 +215,6 @@
     <string name="android_library_no_downloads_offline_hint">Lade online ein Album oder eine Playlist herunter, um hier zu hören.</string>
     <string name="android_library_offline_cache_header">OFFLINE-CACHE · %1$s</string>
     <string name="android_library_open_failed">Deine Mediathek lässt sich auf diesem Gerät nicht öffnen.</string>
-    <string name="android_library_playing_cached_only">Spielt nur lokal gespeichertes Audio</string>
     <string name="android_library_playlist_actions_cd">Playlist-Aktionen</string>
     <string name="android_library_refresh_done">Deine Mediathek ist aktuell.</string>
     <string name="android_library_refresh_failed">Deine Mediathek konnte nicht aktualisiert werden. Versuche es erneut.</string>
@@ -235,7 +234,6 @@
     <string name="android_library_sort_recently_added">Zuletzt hinzu</string>
     <string name="android_library_sort_title">Titel</string>
     <string name="android_library_sort_year">Jahr</string>
-    <string name="android_library_streaming_plus_cache">Streaming + lokaler Offline-Cache</string>
     <string name="android_library_syncing_albums">Alben werden synchronisiert...</string>
     <string name="android_library_syncing_artists">Künstler werden synchronisiert...</string>
     <string name="android_library_syncing_cached">Offline-Titel werden synchronisiert...</string>
@@ -585,9 +583,12 @@
     <string name="android_settings_endless_title">Automatisch weiterspielen</string>
     <string name="android_settings_endless_unavailable">Die Einstellungen für die Warteschlange ließen sich nicht laden.</string>
     <string name="android_settings_endless_use_server">Kontoeinstellungen verwenden</string>
+    <string name="android_settings_folder_default">Neue Downloads bleiben in Soulbeet</string>
     <string name="android_settings_folder_hint_lost">Soulbeet kann hier keine Musik speichern. Wähle den Ordner erneut für Zugriff oder einen neuen.</string>
     <string name="android_settings_folder_hint_private">Wähle einen freigegebenen Ordner, um neue Downloads in anderen Apps abzuspielen und bei Deinstallation von Soulbeet zu behalten.</string>
     <string name="android_settings_folder_hint_shared">Andere Apps können neue Downloads hier abspielen. Sie bleiben, wenn du Soulbeet deinstallierst. Beim Aufräumen können temporäre und automatische Downloads gelöscht werden.</string>
+    <string name="android_settings_folder_refused">Wähle einen Ordner auf diesem Handy und erlaube Soulbeet, dort Musik zu speichern.</string>
+    <string name="android_settings_folder_saved">Download-Ordner gespeichert</string>
     <string name="android_settings_general_summary">Wiedergabe, Design und Hinweise</string>
     <string name="android_settings_history_failed">Deine Einstellung zum Hörverlauf ließ sich nicht bestätigen. Stell die Verbindung wieder her und versuch es erneut.</string>
     <string name="android_settings_history_off">Ohne Vorschau aus „Entdecken“</string>
@@ -1038,7 +1039,14 @@
     <string name="modal_offline_ask_requested">Der Server macht mit allem weiter, was noch unterwegs ist. Du siehst es, sobald du wieder online bist.</string>
     <string name="modal_offline_ask_unanswered">Der Server hat deine letzte Anfrage noch nicht bestätigt. Sieh nach, sobald du wieder online bist.</string>
     <string name="modal_offline_back_online">Wieder online</string>
+    <string name="modal_offline_folder">Der Ordner mit deiner Musik lässt sich nicht öffnen</string>
+    <string name="modal_offline_folder_line">Wähle ihn noch einmal, um zu hören, was dort gespeichert ist.</string>
+    <string name="modal_offline_folder_notice">Der Ordner mit deiner Musik lässt sich nicht öffnen. Wähle ihn in den Einstellungen noch einmal.</string>
+    <string name="modal_offline_hint_phone">Spielt Musik, die auf diesem Handy gespeichert ist</string>
     <string name="modal_offline_not_saved">Diese Einstellung wurde nicht gespeichert</string>
+    <string name="modal_offline_nothing_line">Geh online, um deine Mediathek zu hören und Musik hier zu speichern.</string>
+    <string name="modal_offline_nothing_phone">Keine Musik auf diesem Handy gespeichert</string>
+    <string name="modal_offline_only">Nur offline</string>
     <string name="modal_offline_turn_on">Einschalten</string>
     <string name="modal_retry">Erneut versuchen</string>
     <string name="modal_saving">Speichern...</string>

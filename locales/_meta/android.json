@@ -1544,18 +1544,6 @@
     "context": "Track sort: Duration",
     "android": "app"
   },
-  "android_library_playing_cached_only": {
-    "slot": "android_subtitle",
-    "max_chars": 52,
-    "context": "Offline Only Mode active subtitle",
-    "android": "app"
-  },
-  "android_library_streaming_plus_cache": {
-    "slot": "android_subtitle",
-    "max_chars": 52,
-    "context": "Online streaming + offline cache subtitle",
-    "android": "app"
-  },
   "android_library_offline_cache_header": {
     "slot": "android_eyebrow",
     "max_chars": 40,
@@ -3176,6 +3164,15 @@
     "protected_terms": [
       "Soulbeet"
     ]
+  },
+  "android_settings_folder_refused": {
+    "android": "app"
+  },
+  "android_settings_folder_saved": {
+    "android": "app"
+  },
+  "android_settings_folder_default": {
+    "android": "app"
   },
   "android_settings_folder_hint_shared": {
     "slot": "android_hint",

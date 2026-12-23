@@ -215,7 +215,6 @@
     <string name="android_library_no_downloads_offline_hint">Al volver en línea, descarga un álbum o playlist para escuchar aquí.</string>
     <string name="android_library_offline_cache_header">CACHÉ OFFLINE · %1$s</string>
     <string name="android_library_open_failed">No se pudo abrir tu biblioteca en este teléfono.</string>
-    <string name="android_library_playing_cached_only">Solo audio guardado localmente</string>
     <string name="android_library_playlist_actions_cd">Acciones de la playlist</string>
     <string name="android_library_refresh_done">Tu biblioteca está al día.</string>
     <string name="android_library_refresh_failed">No se pudo actualizar tu biblioteca. Inténtalo de nuevo.</string>
@@ -235,7 +234,6 @@
     <string name="android_library_sort_recently_added">Recientes</string>
     <string name="android_library_sort_title">Título</string>
     <string name="android_library_sort_year">Año</string>
-    <string name="android_library_streaming_plus_cache">Streaming + caché local sin conexión</string>
     <string name="android_library_syncing_albums">Sincronizando álbumes...</string>
     <string name="android_library_syncing_artists">Sincronizando artistas...</string>
     <string name="android_library_syncing_cached">Sincronizando caché...</string>
@@ -585,9 +583,12 @@
     <string name="android_settings_endless_title">Seguir al terminar la cola</string>
     <string name="android_settings_endless_unavailable">No se pudieron cargar los ajustes de la cola.</string>
     <string name="android_settings_endless_use_server">Usar los de mi cuenta</string>
+    <string name="android_settings_folder_default">Las nuevas descargas se quedarán en Soulbeet</string>
     <string name="android_settings_folder_hint_lost">Soulbeet no puede guardar música aquí. Vuelve a elegir la carpeta para restaurar el acceso o selecciona otra.</string>
     <string name="android_settings_folder_hint_private">Elige una carpeta compartida para reproducir nuevas descargas en otras apps y conservarlas si desinstalas Soulbeet.</string>
     <string name="android_settings_folder_hint_shared">Otras apps pueden reproducir las nuevas descargas de esta carpeta. Se conservan si desinstalas Soulbeet. La limpieza puede borrar descargas temporales y automáticas.</string>
+    <string name="android_settings_folder_refused">Elige una carpeta de este teléfono y permite que Soulbeet guarde música en ella.</string>
+    <string name="android_settings_folder_saved">Carpeta de descargas guardada</string>
     <string name="android_settings_general_summary">Reproducción, aspecto y alertas</string>
     <string name="android_settings_history_failed">No se pudo confirmar el ajuste del historial. Vuelve a conectarte e inténtalo de nuevo.</string>
     <string name="android_settings_history_off">Sin vistas previas de Descubrimiento</string>
@@ -1038,7 +1039,14 @@
     <string name="modal_offline_ask_requested">El servidor sigue con todo lo que está en camino. Lo verás cuando vuelvas a estar en línea.</string>
     <string name="modal_offline_ask_unanswered">El servidor aún no ha confirmado tu última petición. Compruébala cuando vuelvas a estar en línea.</string>
     <string name="modal_offline_back_online">De nuevo en línea</string>
+    <string name="modal_offline_folder">No se puede abrir la carpeta de tu música</string>
+    <string name="modal_offline_folder_line">Elígela de nuevo para escuchar lo que guardaste allí.</string>
+    <string name="modal_offline_folder_notice">No se puede abrir la carpeta de tu música. Elígela de nuevo en Ajustes.</string>
+    <string name="modal_offline_hint_phone">Reproduce la música guardada en este teléfono</string>
     <string name="modal_offline_not_saved">No se pudo guardar este ajuste</string>
+    <string name="modal_offline_nothing_line">Conéctate para escuchar tu biblioteca y guardar música aquí.</string>
+    <string name="modal_offline_nothing_phone">No hay música guardada en este teléfono</string>
+    <string name="modal_offline_only">Solo sin conexión</string>
     <string name="modal_offline_turn_on">Activar</string>
     <string name="modal_retry">Reintentar</string>
     <string name="modal_saving">Guardando...</string>

@@ -215,7 +215,6 @@
     <string name="android_library_no_downloads_offline_hint">В сети скачайте альбом или плейлист, чтобы слушать здесь.</string>
     <string name="android_library_offline_cache_header">ОФЛАЙН-КЭШ · %1$s</string>
     <string name="android_library_open_failed">Не удалось открыть медиатеку на этом телефоне.</string>
-    <string name="android_library_playing_cached_only">Только локально сохранённые треки</string>
     <string name="android_library_playlist_actions_cd">Действия с плейлистом</string>
     <string name="android_library_refresh_done">Медиатека обновлена.</string>
     <string name="android_library_refresh_failed">Не удалось обновить медиатеку. Попробуйте ещё раз.</string>
@@ -235,7 +234,6 @@
     <string name="android_library_sort_recently_added">Недавно добавленные</string>
     <string name="android_library_sort_title">Название</string>
     <string name="android_library_sort_year">Год</string>
-    <string name="android_library_streaming_plus_cache">Стриминг + локальный офлайн-кэш</string>
     <string name="android_library_syncing_albums">Синхронизация альбомов...</string>
     <string name="android_library_syncing_artists">Синхронизация исполнителей...</string>
     <string name="android_library_syncing_cached">Синхронизация кэша...</string>
@@ -621,9 +619,12 @@
     <string name="android_settings_endless_title">Автоподбор в конце очереди</string>
     <string name="android_settings_endless_unavailable">Не удалось загрузить настройки очереди.</string>
     <string name="android_settings_endless_use_server">Взять настройки аккаунта</string>
+    <string name="android_settings_folder_default">Новые загрузки останутся в Soulbeet</string>
     <string name="android_settings_folder_hint_lost">Soulbeet не может сохранять музыку сюда. Выберите папку снова, чтобы восстановить доступ, или укажите другую.</string>
     <string name="android_settings_folder_hint_private">Выберите общую папку, чтобы слушать загрузки в других плеерах и сохранить их при удалении Soulbeet.</string>
     <string name="android_settings_folder_hint_shared">Новые загрузки доступны другим приложениям и останутся после удаления Soulbeet. При очистке могут удалиться временные и автоматически скачанные треки.</string>
+    <string name="android_settings_folder_refused">Выберите папку на этом телефоне и разрешите Soulbeet сохранять в неё музыку.</string>
+    <string name="android_settings_folder_saved">Папка для загрузок сохранена</string>
     <string name="android_settings_general_summary">Плеер, оформление и уведомления</string>
     <string name="android_settings_history_failed">Не удалось подтвердить настройку истории. Подключитесь к сети и повторите попытку.</string>
     <string name="android_settings_history_off">Превью из Обзора не учитываются</string>
@@ -1092,7 +1093,14 @@
     <string name="modal_offline_ask_requested">Сервер продолжит всё, что ещё в пути. Вы увидите это, когда снова будете в сети.</string>
     <string name="modal_offline_ask_unanswered">Сервер ещё не подтвердил ваш последний запрос. Проверьте его, когда снова будете в сети.</string>
     <string name="modal_offline_back_online">Снова в сети</string>
+    <string name="modal_offline_folder">Не удалось открыть папку с музыкой</string>
+    <string name="modal_offline_folder_line">Выберите её снова, чтобы слушать то, что там сохранено.</string>
+    <string name="modal_offline_folder_notice">Не удалось открыть папку с музыкой. Выберите её снова в настройках.</string>
+    <string name="modal_offline_hint_phone">Играет музыка, сохранённая на этом телефоне</string>
     <string name="modal_offline_not_saved">Не удалось сохранить настройку</string>
+    <string name="modal_offline_nothing_line">Выйдите в сеть, чтобы слушать медиатеку и сохранять музыку здесь.</string>
+    <string name="modal_offline_nothing_phone">На этом телефоне нет сохранённой музыки</string>
+    <string name="modal_offline_only">Только офлайн</string>
     <string name="modal_offline_turn_on">Включить</string>
     <string name="modal_retry">Повторить</string>
     <string name="modal_saving">Сохранение...</string>

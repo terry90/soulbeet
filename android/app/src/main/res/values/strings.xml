@@ -215,7 +215,6 @@
     <string name="android_library_no_downloads_offline_hint">When you\'re online, download an album or playlist to listen here.</string>
     <string name="android_library_offline_cache_header">OFFLINE CACHE · %1$s</string>
     <string name="android_library_open_failed">Couldn’t open your library on this phone.</string>
-    <string name="android_library_playing_cached_only">Playing locally cached audio only</string>
     <string name="android_library_playlist_actions_cd">Playlist actions</string>
     <string name="android_library_refresh_done">Your library is up to date.</string>
     <string name="android_library_refresh_failed">Couldn’t refresh your library. Try again.</string>
@@ -235,7 +234,6 @@
     <string name="android_library_sort_recently_added">Recently Added</string>
     <string name="android_library_sort_title">Title</string>
     <string name="android_library_sort_year">Year</string>
-    <string name="android_library_streaming_plus_cache">Streaming + local offline cache</string>
     <string name="android_library_syncing_albums">Syncing albums...</string>
     <string name="android_library_syncing_artists">Syncing artists...</string>
     <string name="android_library_syncing_cached">Syncing cached tracks...</string>
@@ -585,9 +583,12 @@
     <string name="android_settings_endless_title">Keep playing when the queue ends</string>
     <string name="android_settings_endless_unavailable">Couldn’t load your queue settings.</string>
     <string name="android_settings_endless_use_server">Use my account settings</string>
+    <string name="android_settings_folder_default">New downloads will stay in Soulbeet</string>
     <string name="android_settings_folder_hint_lost">Soulbeet can\'t save music here. Choose the folder again to restore access or pick a new one.</string>
     <string name="android_settings_folder_hint_private">Choose a shared folder to play new downloads in other apps and keep them if you uninstall Soulbeet.</string>
     <string name="android_settings_folder_hint_shared">Other apps can play new downloads here. They stay if you uninstall Soulbeet. Cleanup can remove temporary and automatic downloads.</string>
+    <string name="android_settings_folder_refused">Choose a folder on this phone and allow Soulbeet to save music there.</string>
+    <string name="android_settings_folder_saved">Download folder saved</string>
     <string name="android_settings_general_summary">Playback, appearance and alerts</string>
     <string name="android_settings_history_failed">Couldn’t confirm your history setting. Reconnect and try again.</string>
     <string name="android_settings_history_off">Discovery previews excluded</string>
@@ -1038,7 +1039,14 @@
     <string name="modal_offline_ask_requested">The server carries on with everything that is still on its way. You’ll see it once you’re online again.</string>
     <string name="modal_offline_ask_unanswered">The server hasn’t confirmed your last request yet. Check it once you’re online again.</string>
     <string name="modal_offline_back_online">Back online</string>
+    <string name="modal_offline_folder">Can’t open the folder with your music</string>
+    <string name="modal_offline_folder_line">Choose it again to play what you saved there.</string>
+    <string name="modal_offline_folder_notice">Can’t open the folder with your music. Choose it again in Settings.</string>
+    <string name="modal_offline_hint_phone">Play music saved on this phone</string>
     <string name="modal_offline_not_saved">Couldn’t save this setting</string>
+    <string name="modal_offline_nothing_line">Go online to play your library and to save music here.</string>
+    <string name="modal_offline_nothing_phone">No music saved on this phone</string>
+    <string name="modal_offline_only">Offline only</string>
     <string name="modal_offline_turn_on">Turn on</string>
     <string name="modal_retry">Retry</string>
     <string name="modal_saving">Saving...</string>

@@ -143,7 +143,7 @@ class LibraryTracksScreenTest {
                         state = state.value,
                         artAuthority = "org.soulbeet.app.art",
                         bottomContentPadding = PaddingValues(0.dp),
-                        onToggleOfflineOnly = {},
+                        onSetOffline = {},
                         onSelectCategory = {},
                         onOpenPlaylist = {},
                         onOpenAlbum = {},

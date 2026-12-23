@@ -215,7 +215,6 @@
     <string name="android_library_no_downloads_offline_hint">Une fois en ligne, téléchargez un album ou une playlist pour l\'écouter ici.</string>
     <string name="android_library_offline_cache_header">CACHE HORS LIGNE · %1$s</string>
     <string name="android_library_open_failed">Impossible d’ouvrir votre bibliothèque sur ce téléphone.</string>
-    <string name="android_library_playing_cached_only">Lecture des fichiers en cache uniquement</string>
     <string name="android_library_playlist_actions_cd">Actions de la playlist</string>
     <string name="android_library_refresh_done">Votre bibliothèque est à jour.</string>
     <string name="android_library_refresh_failed">Impossible d’actualiser votre bibliothèque. Réessayez.</string>
@@ -235,7 +234,6 @@
     <string name="android_library_sort_recently_added">Ajouts récents</string>
     <string name="android_library_sort_title">Titre</string>
     <string name="android_library_sort_year">Année</string>
-    <string name="android_library_streaming_plus_cache">Streaming + cache hors ligne local</string>
     <string name="android_library_syncing_albums">Synchronisation des albums...</string>
     <string name="android_library_syncing_artists">Synchronisation des artistes...</string>
     <string name="android_library_syncing_cached">Synchronisation du cache...</string>
@@ -585,9 +583,12 @@
     <string name="android_settings_endless_title">Lecture continue</string>
     <string name="android_settings_endless_unavailable">Impossible de charger les réglages de votre file d\'attente.</string>
     <string name="android_settings_endless_use_server">Utiliser les réglages du compte</string>
+    <string name="android_settings_folder_default">Les nouveaux téléchargements resteront dans Soulbeet</string>
     <string name="android_settings_folder_hint_lost">Soulbeet ne peut pas enregistrer ici. Sélectionnez à nouveau le dossier pour rétablir l\'accès ou choisissez-en un autre.</string>
     <string name="android_settings_folder_hint_private">Choisissez un dossier partagé pour lire vos téléchargements dans d\'autres apps et les conserver si vous désinstallez Soulbeet.</string>
     <string name="android_settings_folder_hint_shared">Les autres apps peuvent lire les nouveaux titres, même si vous désinstallez Soulbeet. Le nettoyage peut supprimer les téléchargements temporaires et automatiques.</string>
+    <string name="android_settings_folder_refused">Choisissez un dossier de ce téléphone et autorisez Soulbeet à y enregistrer de la musique.</string>
+    <string name="android_settings_folder_saved">Dossier de téléchargement enregistré</string>
     <string name="android_settings_general_summary">Lecture, apparence et alertes</string>
     <string name="android_settings_history_failed">Impossible de confirmer votre choix pour l\'historique. Reconnectez-vous et réessayez.</string>
     <string name="android_settings_history_off">Aperçus Découverte exclus</string>
@@ -1038,7 +1039,14 @@
     <string name="modal_offline_ask_requested">Le serveur continue tout ce qui est encore en cours. Vous le verrez une fois de retour en ligne.</string>
     <string name="modal_offline_ask_unanswered">Le serveur n’a pas encore confirmé votre dernière demande. Vérifiez-la une fois de retour en ligne.</string>
     <string name="modal_offline_back_online">De retour en ligne</string>
+    <string name="modal_offline_folder">Impossible d’ouvrir le dossier de votre musique</string>
+    <string name="modal_offline_folder_line">Choisissez-le à nouveau pour écouter ce que vous y avez enregistré.</string>
+    <string name="modal_offline_folder_notice">Impossible d’ouvrir le dossier de votre musique. Choisissez-le à nouveau dans les Paramètres.</string>
+    <string name="modal_offline_hint_phone">Lit la musique enregistrée sur ce téléphone</string>
     <string name="modal_offline_not_saved">Ce réglage n’a pas pu être enregistré</string>
+    <string name="modal_offline_nothing_line">Repassez en ligne pour écouter votre bibliothèque et enregistrer de la musique ici.</string>
+    <string name="modal_offline_nothing_phone">Aucune musique enregistrée sur ce téléphone</string>
+    <string name="modal_offline_only">Hors ligne uniquement</string>
     <string name="modal_offline_turn_on">Activer</string>
     <string name="modal_retry">Réessayer</string>
     <string name="modal_saving">Enregistrement...</string>
