@@ -3097,6 +3097,23 @@ pub fn use_desktop_studio() -> DesktopStudio {
     use_context::<DesktopStudio>()
 }
 
+/// Goes on after a song that has ended, once there is something behind it. Until then the player
+/// waits for more, also when Undo has only brought back a song from Earlier.
+fn go_on_after_the_end(mut player: PlayerContext, mut awaited: Signal<bool>) -> bool {
+    let mut pos = *player.position_signal().peek();
+    let mut dur = *player.duration_signal().peek();
+    let went_on = *awaited.peek()
+        && player
+            .state_signal()
+            .write()
+            .advance_after_endless_append(&mut pos, &mut dur);
+    if went_on {
+        awaited.set(false);
+        player.set_progress(pos, dur);
+    }
+    went_on
+}
+
 fn next_gapless_id(state: &PlayerState) -> Option<&str> {
     state.effective_cursor()?;
     let track = if state.repeat == RepeatMode::One {
@@ -4706,22 +4723,12 @@ impl DesktopStudio {
     }
 
     /// Songs were added behind the current one: go on with them if it has already ended.
-    fn play_on_or_prefetch(&mut self, mut player: PlayerContext) {
-        if *self.resume_on_endless_append.peek() {
-            let mut pos = *player.position_signal().peek();
-            let mut dur = *player.duration_signal().peek();
-            let advanced = player
-                .state_signal()
-                .write()
-                .advance_after_endless_append(&mut pos, &mut dur);
-            if advanced {
-                self.resume_on_endless_append.set(false);
-                player.set_progress(pos, dur);
-                if let Some(track) = player.current_track() {
-                    self.load_current_track_in_mpv(player, track, false, None);
-                }
-                return;
+    fn play_on_or_prefetch(&mut self, player: PlayerContext) {
+        if go_on_after_the_end(player, self.resume_on_endless_append) {
+            if let Some(track) = player.current_track() {
+                self.load_current_track_in_mpv(player, track, false, None);
             }
+            return;
         }
         self.schedule_gapless_prefetch(player);
     }
@@ -12550,6 +12557,34 @@ mod tests {
             duration_secs: Some(180),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn undo_of_an_earlier_song_leaves_an_ended_queue_waiting_for_endless() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut state = PlayerState::default();
+            state.endless = true;
+            state.hydrate_restored_session(vec![song("earlier"), song("last")], 1, PlaybackStatus::Paused);
+            let mut state = Signal::new(state);
+            let player = PlayerContext::new(
+                state,
+                Signal::new(180.0),
+                Signal::new(180.0),
+                Memo::new(|| false),
+                Callback::new(|_| ()),
+            );
+            let awaited = Signal::new(true);
+            assert!(!go_on_after_the_end(player, awaited));
+            assert!(*awaited.peek(), "the songs of Endless are still to come");
+
+            let mut more = song("more");
+            more.origin = QueueItemOrigin::Endless;
+            state.write().queue.push(more);
+            assert!(go_on_after_the_end(player, awaited));
+            assert_eq!(player.current_track().unwrap().id, "more");
+            assert!(!*awaited.peek());
+        });
     }
 
     #[test]

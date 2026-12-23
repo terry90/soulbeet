@@ -18,9 +18,9 @@ use shared::client::{
 use shared::endless::{EndlessFeel, EndlessRequest};
 #[cfg(feature = "web")]
 use shared::replaygain::ReplayGainMode;
-use ui::{Auth, PlaybackStatus, PlayerCommand, PlayerTrack, RepeatMode};
+use ui::{Auth, PlaybackStatus, PlayerCommand, PlayerState, PlayerTrack, RepeatMode};
 #[cfg(feature = "web")]
-use ui::{PlaybackFailure, PlayerState};
+use ui::PlaybackFailure;
 
 use super::session::now_epoch_ms;
 #[cfg(feature = "web")]
@@ -1131,6 +1131,18 @@ pub(super) fn use_pending_discovery_sync_effect(
     });
 }
 
+/// If the song ended while the queue was cleared, the restored songs go on from there. A song from
+/// Earlier has nothing behind it, and then Endless is still awaited.
+pub(super) fn go_on_after_restore(
+    mut state: Signal<PlayerState>,
+    mut awaited: Signal<Option<u64>>,
+    pos: &mut f64,
+    dur: &mut f64,
+) {
+    if awaited.peek().is_some() && state.write().advance_after_endless_append(pos, dur) {
+        awaited.set(None);
+    }
+}
 
 /// Local HTML5 `<audio>` + `PlayerState` command dispatcher (invoked when not in Connect Remote Control Mode).
 #[allow(clippy::too_many_arguments)]
@@ -1242,15 +1254,8 @@ pub(super) fn dispatch_local_player_command(
                 }
             }
         }
-        // The song ended while the queue was cleared: the restored songs go on from there.
-        PlayerCommand::RestoreToQueue(_) if resume_on_endless_append.peek().is_some() => {
-            // A song from Earlier has nothing behind it: Endless is still awaited then.
-            let went_on = player_state
-                .write()
-                .advance_after_endless_append(&mut pos, &mut dur);
-            if went_on {
-                resume_on_endless_append.set(None);
-            }
+        PlayerCommand::RestoreToQueue(_) => {
+            go_on_after_restore(player_state, resume_on_endless_append, &mut pos, &mut dur);
         }
         PlayerCommand::ReplaceUpcoming { .. } => {
             if resume_on_endless_append.peek().is_some() {
