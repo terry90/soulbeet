@@ -880,6 +880,43 @@ mod tests {
         assert!(at("No matching source found.") < at("Try again"), "{html}");
     }
 
+    #[test]
+    fn the_reason_and_the_words_of_a_new_try_lie_in_one_cell_and_one_is_read() {
+        let (reason, asking) = ("Could not reach the server.", "Asking for it again…");
+        let failed = AcquireStage::Failed {
+            reason: reason.into(),
+            told: None,
+            can_pick_source: false,
+        };
+        let asked_again = AcquireStage::AskedAgain {
+            reason: reason.into(),
+            told: None,
+        };
+        for (stage, shown, hidden) in [(failed, reason, asking), (asked_again, asking, reason)] {
+            let request = AcquireTransferRow {
+                key: "k1".into(),
+                title: "Roygbiv".into(),
+                artist: "Boards of Canada".into(),
+                stage,
+                service: None,
+                job_id: None,
+            };
+            let html = drawer(Shown {
+                open: true,
+                rows: vec![],
+                requests: vec![request],
+            });
+            for (word, is_hidden) in [(shown, false), (hidden, true)] {
+                assert_eq!(html.matches(word).count(), 1, "{word} in {html}");
+                let before = &html[..html.find(word).unwrap()];
+                let tag = &before[before.rfind("<span").unwrap()..];
+                assert!(tag.contains("col-start-1 row-start-1"), "{word}: {tag}");
+                assert_eq!(tag.contains("aria-hidden=\"true\""), is_hidden, "{word}: {tag}");
+                assert_eq!(tag.contains("invisible"), is_hidden, "{word}: {tag}");
+            }
+        }
+    }
+
     /// A refusal as the client gets it: built by the server's helper and
     /// sent through JSON.
     fn refused(code: FailureCode, message: &str, kept: KeptImport) -> ServerFnError {

@@ -630,15 +630,23 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
             }
             if !row.note.is_empty() {
                 span { class: "block text-[13px] leading-[1.5] text-beet-text-primary [overflow-wrap:anywhere]",
-                    // A part that does not fit goes to the next line as a whole.
-                    for (nth, part) in row.note.iter().enumerate() {
-                        if nth > 0 {
-                            " "
+                    if let Some(other) = &row.other_note {
+                        ChangingWords {
+                            words: vec![other.clone()],
+                            showing: row.note.join(" · "),
+                            align: "justify-items-start",
                         }
-                        span { class: "inline-block",
-                            "{part}"
-                            if nth + 1 < row.note.len() {
-                                " ·"
+                    } else {
+                        // A part that does not fit goes to the next line as a whole.
+                        for (nth , part) in row.note.iter().enumerate() {
+                            if nth > 0 {
+                                " "
+                            }
+                            span { class: "inline-block",
+                                "{part}"
+                                if nth + 1 < row.note.len() {
+                                    " ·"
+                                }
                             }
                         }
                     }

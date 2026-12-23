@@ -44,6 +44,8 @@ pub struct ListRow {
     pub artist: String,
     /// Its parts, one behind the other.
     pub note: Vec<String>,
+    /// What the note said before a new try or says during it. Its place has room for both.
+    pub other_note: Option<String>,
     /// The service it comes from, where that has lossy files only.
     pub lossy: Option<&'static BackendMeta>,
     pub end: RowEnd,
@@ -87,6 +89,7 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
         title: card.title.clone(),
         artist: card.artist.clone(),
         note,
+        other_note: None,
         lossy: card.lossy_service(),
         end,
         main: offer.main,
@@ -277,6 +280,11 @@ pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
         title: item.title.clone(),
         artist: item.artist.clone(),
         note: note.into_iter().collect(),
+        other_note: match &item.stage {
+            AcquireStage::Failed { .. } => Some(t.downloads_asking_again().to_string()),
+            AcquireStage::AskedAgain { reason, .. } => Some(reason.clone()),
+            _ => None,
+        },
         lossy: None,
         main,
         menu,

@@ -593,6 +593,7 @@ fn import_job_row(t: Translator, job: &ImportJobSummary, is_asked: bool) -> List
         title: job.title.clone(),
         artist: job.artist.clone(),
         note: note.into_iter().collect(),
+        other_note: None,
         lossy: None,
         end,
         main,
