@@ -63,14 +63,12 @@ pub(super) fn is_lossy_only(group: &DownloadableGroup) -> bool {
 }
 
 fn is_lossless(group: &DownloadableGroup) -> bool {
-    const LOSSLESS: [&str; 9] = [
-        "flac", "wav", "alac", "aiff", "aif", "ape", "wv", "dsf", "dff",
-    ];
     let names_one = |text: &str| {
         let first = text.split_whitespace().next().unwrap_or_default();
-        LOSSLESS
-            .iter()
-            .any(|known| first.eq_ignore_ascii_case(known))
+        crate::metadata::is_lossless_format(first)
+            || ["dsf", "dff"]
+                .iter()
+                .any(|known| first.eq_ignore_ascii_case(known))
             || text.to_lowercase().contains("lossless")
     };
     !is_lossy_only(group)

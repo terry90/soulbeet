@@ -711,11 +711,18 @@ pub struct FfiTrack {
     pub rg_track_peak: Option<f32>,
     pub rg_album_peak: Option<f32>,
     pub updated_at: i64,
+    /// Its bitrate says nothing about its quality.
+    #[uniffi(default = false)]
+    pub is_lossless: bool,
 }
 
 impl From<LocalTrack> for FfiTrack {
     fn from(v: LocalTrack) -> Self {
         Self {
+            is_lossless: v
+                .suffix
+                .as_deref()
+                .is_some_and(shared::metadata::is_lossless_format),
             id: v.id,
             title: v.title,
             artist_id: v.artist_id,

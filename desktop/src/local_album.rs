@@ -9,6 +9,7 @@ use ui::{
     ArtFallbackKind, CollectionActions, CoverImage, DecisionSong, IconDisc3, IconListMusic,
     IconListPlus, IconPlay, IconShare2, IconTrash2, MenuTone, PlayerContext, PlayerTrack,
     ShareModalTarget, SongDecision, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
+    WaitingSongs, LOADING_LINE,
 };
 
 use crate::album_editions::AlbumEditions;
@@ -124,17 +125,16 @@ const HEADER_COVER: &str = "w-32 h-32 rounded-[10px] overflow-hidden bg-beet-sur
 #[component]
 fn AlbumLoading() -> Element {
     let t = use_i18n();
-    let hidden = "w-max rounded-[4px] bg-beet-surface-high text-transparent select-none";
     rsx! {
         div { role: "status", aria_label: t.search_desktop_loading_album(), class: "space-y-[24px]",
             div { class: HEADER,
                 div { class: HEADER_COVER }
                 div { class: "flex-1 min-w-0 space-y-2.5",
                     div { class: "space-y-1", aria_hidden: "true",
-                        p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider {hidden}",
+                        p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider {LOADING_LINE}",
                             "{t.library_album_upper()}"
                         }
-                        p { class: "text-[22px] font-bold leading-tight {hidden}", "{t.search_desktop_loading_album()}" }
+                        p { class: "text-[22px] font-bold leading-tight {LOADING_LINE}", "{t.search_desktop_loading_album()}" }
                         AlbumFactLineLoading {}
                     }
                     div { class: "pt-[6px]",
@@ -200,7 +200,7 @@ pub fn LocalAlbumDetail(
     let Some(detail) = album_detail_res.read().clone() else {
         return rsx! { AlbumLoading {} };
     };
-    if let Some((album, is_pinned, album_tracks)) = detail {
+    if let Some((album, is_pinned, album_tracks, numbers)) = detail {
         let album_tracks = Rc::new(studio.without_leaving(album_tracks));
         let art = desktop_cover_art_url(album.cover_art_id.as_deref());
         let owned_track_count = album_tracks.iter().filter(|t| !t.is_discovery).count();
@@ -229,7 +229,13 @@ pub fn LocalAlbumDetail(
         let to_share = album.clone();
         let to_editions = album.id.clone();
         let to_delete = album.clone();
-        let facts = album_facts.of(&album.id, &album.artist_name, &album_tracks);
+        // The songs come with the word whether they wait.
+        let facts = album_facts.of(
+            &album.id,
+            &album.artist_name,
+            &album_tracks,
+            WaitingSongs::Known,
+        );
         let year_label = album.year.filter(|y| *y > 0).map(|y| y.to_string());
         let artist_id_opt = album.artist_id.clone().filter(|s| !s.trim().is_empty());
         let artist_name_open = album.artist_name.clone();
@@ -385,7 +391,7 @@ pub fn LocalAlbumDetail(
                                         in_album: facts.clone(),
                                         duration_secs: track.duration_secs,
                                         codec_badge: track.codec_badge.clone(),
-                                        track_number: Some((idx + 1) as u32),
+                                        track_number: numbers.get(&track.id).copied().unwrap_or(idx as u32 + 1),
                                         is_playing: row_current && is_playing,
                                         is_current: row_current,
                                         state: row_state,
@@ -393,9 +399,12 @@ pub fn LocalAlbumDetail(
                                         on_play_next: can_play.then(|| EventHandler::new(move |()| player.enqueue_next(t_next.clone()))),
                                         on_add_to_queue: can_play.then(|| EventHandler::new(move |()| player.enqueue_last(t_queue.clone()))),
                                         on_add_to_playlist: move |_| studio.open_add_to_playlist(t_pl.clone()),
+                                        on_artist_click: move |name: String| studio.open_artist_by_name(name),
                                         song: DecisionSong::from(track),
                                         on_decide: move |decision| studio.decide(player, t_decide.clone(), decision),
-                                        on_drop: move |_| studio.decide(player, t_drop.clone(), SongDecision::Remove),
+                                        on_drop: (!offline_only).then(|| {
+                                            EventHandler::new(move |()| studio.decide(player, t_drop.clone(), SongDecision::Remove))
+                                        }),
                                         on_star: move |next| studio.decide(player, t_star.clone(), SongDecision::Favorite(next)),
                                         on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
                                         on_share: move |_| studio.open_share_track(&t_share),

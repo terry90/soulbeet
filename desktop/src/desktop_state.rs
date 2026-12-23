@@ -1039,7 +1039,7 @@ fn format_local_codec_badge(suffix: Option<&str>, bit_rate: Option<i64>) -> Opti
     if ext.is_empty() {
         return None;
     }
-    if matches!(ext.as_str(), "FLAC" | "ALAC" | "WAV" | "WV" | "APE") {
+    if shared::metadata::is_lossless_format(&ext) {
         Some(ext)
     } else if let Some(br) = bit_rate.filter(|&b| b > 0) {
         Some(format!("{ext} {br}"))
@@ -1463,6 +1463,14 @@ pub async fn load_library_tracks_page(
 }
 
 pub async fn load_tracks_for_album(core: &SoulbeetCore, album_id: &str) -> Vec<PlayerTrack> {
+    songs_of_album(core, album_id).await.0
+}
+
+/// The songs, and the numbers of their files, see [`ui::numbers_of_files`].
+async fn songs_of_album(
+    core: &SoulbeetCore,
+    album_id: &str,
+) -> (Vec<PlayerTrack>, HashMap<String, u32>) {
     let disc_map = load_pending_discovery_map(core).await;
     let rows = core
         .list_tracks_by_album(album_id)
@@ -1473,10 +1481,24 @@ pub async fn load_tracks_for_album(core: &SoulbeetCore, album_id: &str) -> Vec<P
         .offline_track_set_for(rows.iter().map(|track| track.id.as_str()))
         .await
         .unwrap_or_default();
+    let number = |number: Option<i64>| number.and_then(|number| u32::try_from(number).ok());
+    let files: Vec<_> = (rows.iter())
+        .map(|t| {
+            (
+                t.id.clone(),
+                ui::FileNumber {
+                    disc: number(t.disc_number),
+                    number: number(t.track_number),
+                },
+            )
+        })
+        .collect();
 
-    rows.iter()
+    let songs = rows
+        .iter()
         .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
-        .collect()
+        .collect();
+    (songs, ui::numbers_of_files(&files))
 }
 
 pub async fn load_tracks_for_playlist(core: &SoulbeetCore, playlist_id: &str) -> Vec<PlayerTrack> {
@@ -1496,12 +1518,12 @@ pub async fn load_tracks_for_playlist(core: &SoulbeetCore, playlist_id: &str) ->
 pub async fn load_album_detail(
     core: &SoulbeetCore,
     album_id: &str,
-) -> Option<(LocalAlbum, bool, Vec<PlayerTrack>)> {
+) -> Option<(LocalAlbum, bool, Vec<PlayerTrack>, HashMap<String, u32>)> {
     let album = core.get_album(album_id).await.ok().flatten()?;
     let pins = load_pinned_targets(core).await;
     let is_pinned = pins.contains(&("album".to_string(), album.id.clone()));
-    let tracks = load_tracks_for_album(core, album_id).await;
-    Some((album, is_pinned, tracks))
+    let (tracks, numbers) = songs_of_album(core, album_id).await;
+    Some((album, is_pinned, tracks, numbers))
 }
 
 pub async fn load_library_artists(core: &SoulbeetCore, offline_only: bool) -> Vec<LocalArtist> {

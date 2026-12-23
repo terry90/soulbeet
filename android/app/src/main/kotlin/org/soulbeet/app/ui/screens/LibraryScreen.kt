@@ -101,6 +101,7 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.AlbumFactLines
 import org.soulbeet.app.ui.components.AlbumFacts
+import org.soulbeet.app.ui.components.AlbumPage
 import org.soulbeet.app.ui.components.AlbumSong
 import org.soulbeet.app.ui.components.CollectionActions
 import org.soulbeet.app.ui.components.DotsMenu
@@ -111,6 +112,8 @@ import org.soulbeet.app.ui.components.MenuEntry
 import org.soulbeet.app.ui.components.MenuTone
 import org.soulbeet.app.ui.components.OfflineCircle
 import org.soulbeet.app.ui.components.SheetList
+import org.soulbeet.app.ui.components.expiringLabel
+import org.soulbeet.app.ui.components.numbersOfFiles
 import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.app.ui.components.sheetSection
 import org.soulbeet.app.ui.localizedLabel
@@ -741,7 +744,7 @@ fun LibraryScreen(
                             isUnavailableOffline = state.config.offlineOnly && !isCached,
                             song = DecisionSong.of(disc),
                             swipes = true,
-                            discoveryExpiryLabel = expiringLabel(FormattingUtils.discoveryDaysLeft(disc.expiresAt)),
+                            discoveryExpiryLabel = expiringLabel(FormattingUtils.discoveryDaysLeft(disc.expiresAt))?.uppercase(),
                             userRating = card.track?.userRating?.toInt() ?: 0,
                             onClick = {
                                 onPlayTriageCard(card)
@@ -1217,6 +1220,11 @@ internal fun ContainerDetailSheet(
     val downloadProgress = detail.pinTarget?.let { state.pinningTargets[it] }
     val isAlbum = detail.kind == ContainerKind.ALBUM
     val albumFacts = remember(detail.artist, detail.tracks) { AlbumFacts.of(detail.artist, detail.tracks) }
+    val fileNumbers = remember(detail.tracks) { numbersOfFiles(detail.tracks) }
+    val albumPage = remember(detail.id) { AlbumPage() }
+    val numberWidth = albumPage.numberWidth(
+        maxOf(detail.tracks.size, detail.songCount.takeIf { detail.isLoading } ?: 0, fileNumbers.values.maxOrNull() ?: 0),
+    )
 
     LaunchedEffect(isDeletingThis, showDeleteConfirm) {
         if (isDeletingThis) {
@@ -1276,7 +1284,12 @@ internal fun ContainerDetailSheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (isAlbum) {
-                            AlbumFactLines(detail.year, detail.tracks.size, albumFacts, isLoading = detail.isLoading)
+                            AlbumFactLines(
+                                detail.year,
+                                if (detail.isLoading) detail.songCount else detail.tracks.size,
+                                albumFacts,
+                                isLoading = detail.isLoading,
+                            )
                         } else {
                             Text(
                                 text = detail.subtitle,
@@ -1336,7 +1349,7 @@ internal fun ContainerDetailSheet(
 
             if (detail.isLoading && isAlbum) {
                 items(detail.songCount.coerceAtLeast(1)) { at ->
-                    LoadingAlbumRow(Modifier.padding(top = if (at == 0) AlbumCardToSongs else 0.dp))
+                    LoadingAlbumRow(numberWidth, Modifier.padding(top = if (at == 0) AlbumCardToSongs else 0.dp))
                 }
             } else if (detail.isLoading && detail.tracks.isEmpty()) {
                 item {
@@ -1517,7 +1530,17 @@ internal fun ContainerDetailSheet(
                             null
                         },
                         inAlbum = if (isAlbum) {
-                            AlbumSong(track, idx + 1, albumFacts, isPlaying = state.playback.isPlaying)
+                            val pick = state.discoveryTracks.firstOrNull { it.songId == track.id }
+                            albumPage.remember(track, FormattingUtils.discoveryDaysLeft(pick?.expiresAt))
+                            AlbumSong(
+                                track = track,
+                                number = fileNumbers[track.id] ?: (idx + 1),
+                                numberWidth = numberWidth,
+                                facts = albumFacts,
+                                isPlaying = state.playback.isPlaying,
+                                hadChoices = albumPage.hadChoices(track),
+                                leaves = expiringLabel(albumPage.daysLeft(track)),
+                            )
                         } else {
                             null
                         },
@@ -1802,12 +1825,4 @@ internal fun StarredActionBar(
             }
         }
     }
-}
-
-/** How long a new song still waits, for its last three days. */
-@Composable
-private fun expiringLabel(daysLeft: Long?): String? = when {
-    daysLeft == null || daysLeft > 3 -> null
-    daysLeft == 0L -> stringResource(R.string.player_expires_today).uppercase()
-    else -> stringResource(R.string.player_days_left_short, daysLeft.toInt()).uppercase()
 }

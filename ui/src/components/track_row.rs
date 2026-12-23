@@ -3,14 +3,14 @@ use shared::download::AcquireAndPlayStage;
 use shared::transfers::TransferProblem;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
-use super::album_row::{AlbumHeart, AlbumRow, ALBUM_ROW_BUTTON};
+use super::album_row::{use_row_presses, AlbumHeart, AlbumRow, ALBUM_ROW_BUTTON};
 use crate::{
     use_close_menu, AlbumFacts, DecisionSize, DecisionSong, DiscoveryDecision, IconChevronDown,
     IconChevronUp, IconClock, IconDisc3, IconHeart, IconInfo, IconListMusic, IconListPlus,
     IconLoader, IconMusic, IconPlay, IconPlus, IconRefreshCw, IconShare2, IconSlidersHorizontal,
     IconStar, IconTrash2, IconUser, IconWifiOff, MenuTone, PlayerTrack, SongDecision, StarStrip,
     StarStripSize, StudioMenuButton,
-    StudioMenuDivider, StudioMenuItem,
+    StudioMenuDivider, StudioMenuItem, WaitingSongs,
 };
 
 /// Mount one more page as scrolling reaches the end. Playback always uses the full list.
@@ -262,6 +262,22 @@ pub fn TrackIndex(
     }
 }
 
+/// Three bars that move while a song plays, `bar` wide each.
+#[component]
+pub fn PlayingBars(bar: &'static str, #[props(into)] class: String) -> Element {
+    rsx! {
+        span { class: "inline-flex items-end shrink-0 {class}", aria_hidden: "true",
+            for delay in [0, 180, 360] {
+                span {
+                    key: "{delay}",
+                    class: "{bar} h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
+                    style: "animation-delay: {delay}ms;",
+                }
+            }
+        }
+    }
+}
+
 /// Unified Refined Midnight Studio track row supporting Owned, Pending Discovery,
 /// Unowned Catalog (with `seam-light` acquisition sweep & manual source choice),
 /// and Offline Unavailable states.
@@ -310,10 +326,12 @@ pub fn TrackRow(
     let t = use_i18n();
     let mut failed_art_url = use_signal(|| None::<String>);
     let menu_open = use_signal(|| false);
+    let presses = use_row_presses();
     let mut picked = use_hook(|| CopyValue::new(None::<Vec<String>>));
     if matches!(state, TrackRowState::PendingDiscovery { .. }) {
         picked.set(song.as_ref().map(|song| song.ids.clone()));
     }
+    let song_ids = song.as_ref().map(|song| song.ids.clone());
     // A song kept here holds the places of its buttons as long as the row shows it.
     let decision = song.zip(on_decide).filter(|(song, _)| {
         picked.peek().as_ref().is_some_and(|ids| song.is(ids))
@@ -373,8 +391,13 @@ pub fn TrackRow(
         .filter(|a| !a.is_empty())
         .map(str::to_string);
 
-    let can_share = matches!(state, TrackRowState::Owned { .. }) && on_share.is_some();
-    let can_delete_from_library = matches!(state, TrackRowState::Owned { .. }) && on_drop.is_some();
+    // A song may wait although nothing says so yet.
+    let is_owned = matches!(state, TrackRowState::Owned { .. })
+        && in_album
+            .as_ref()
+            .is_none_or(|facts| facts.waiting == WaitingSongs::Known);
+    let can_share = is_owned && on_share.is_some();
+    let can_delete_from_library = is_owned && on_drop.is_some();
 
     let has_overflow_menu = on_play_next.is_some()
         || on_add_to_queue.is_some()
@@ -462,6 +485,7 @@ pub fn TrackRow(
                     }
                 }),
                 open: menu_open,
+                presses: in_album.is_some().then_some(presses),
                 if menu_open() {
                     if let Some(play_next_cb) = on_play_next {
                         StudioMenuItem {
@@ -566,14 +590,9 @@ pub fn TrackRow(
     };
 
     if let Some(facts) = in_album {
-        let leaves = match &state {
-            TrackRowState::PendingDiscovery { days_remaining, .. } => {
-                format_urgent_discovery_expiry_localized(*days_remaining, t)
-            }
-            _ => None,
-        };
         return rsx! {
             AlbumRow {
+                choices: song_ids.as_deref().and_then(|ids| facts.choices_of(ids)),
                 facts,
                 number: track_number,
                 title: title.clone(),
@@ -585,7 +604,8 @@ pub fn TrackRow(
                 is_current,
                 is_offline_cached: matches!(state, TrackRowState::Owned { is_offline_cached: true, .. }),
                 is_unavailable: is_offline_unavailable,
-                leaves,
+                is_waiting: matches!(state, TrackRowState::PendingDiscovery { .. }),
+                presses,
                 can_play: can_primary_click,
                 on_play: move |()| trigger_primary(&state_for_title),
                 on_artist_click,
@@ -594,7 +614,7 @@ pub fn TrackRow(
                         // Its circles end where the heart icons of the other songs do.
                         DiscoveryDecision { song, size: DecisionSize::Row, on_decide, class: "mr-[8px]" }
                     },
-                    None => rsx! { AlbumHeart { title, state, on_star } },
+                    None => rsx! { AlbumHeart { title, state, on_star, presses } },
                 },
                 menu,
             }
@@ -652,19 +672,7 @@ pub fn TrackRow(
                             "absolute inset-0 bg-beet-canvas/60 opacity-0 group-hover:opacity-100 transition-opacity duration-150 flex items-center justify-center"
                         },
                         if is_playing {
-                            span {
-                                class: "flex items-end gap-[2px] h-3.5",
-                                aria_hidden: "true",
-                                span { class: "w-[3px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar" }
-                                span {
-                                    class: "w-[3px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
-                                    style: "animation-delay: 180ms;",
-                                }
-                                span {
-                                    class: "w-[3px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
-                                    style: "animation-delay: 360ms;",
-                                }
-                            }
+                            PlayingBars { bar: "w-[3px]", class: "gap-[2px] h-3.5" }
                         } else {
                             IconPlay {
                                 size: 16,

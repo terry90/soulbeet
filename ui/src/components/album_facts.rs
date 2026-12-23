@@ -1,3 +1,6 @@
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use soulbeet_i18n::{use_i18n, Translator};
 
@@ -14,8 +17,28 @@ pub struct AlbumFacts {
     pub total_secs: Option<u32>,
     /// One song has an hour or more.
     pub has_hours: bool,
-    /// A song waits for Drop or Keep, so every row holds the room for these buttons.
-    pub has_choices: bool,
+    pub waiting: WaitingSongs,
+    choices: Rc<HashMap<String, RowChoices>>,
+}
+
+/// A row that holds the room for Drop and Keep as long as its page is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct RowChoices {
+    /// Stays known after the song was kept, for the room of the words.
+    pub days_left: Option<u32>,
+    /// The row was there before its song was known to wait.
+    pub late: bool,
+}
+
+/// Whether a page knows which of its songs wait for Drop or Keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WaitingSongs {
+    /// The rows leave the place of the buttons empty until the answer is there.
+    Asked,
+    /// The list could not be read: a song may wait although nothing says so.
+    Unread,
+    #[default]
+    Known,
 }
 
 impl AlbumFacts {
@@ -29,8 +52,17 @@ impl AlbumFacts {
                 .map(String::from),
             total_secs: lengths().sum::<Option<u32>>().filter(|secs| *secs > 0),
             has_hours: lengths().flatten().any(|secs| secs >= 3600),
-            has_choices: songs.iter().any(|song| song.is_discovery),
+            ..Default::default()
         }
+    }
+
+    /// Wide rows all hold the room for Drop and Keep, so that their columns stand in line.
+    pub(super) fn has_choices(&self) -> bool {
+        !self.choices.is_empty()
+    }
+
+    pub(super) fn choices_of(&self, ids: &[String]) -> Option<RowChoices> {
+        ids.iter().find_map(|id| self.choices.get(id)).copied()
     }
 
     /// The artist of a song, if it is not the one of the album.
@@ -45,23 +77,86 @@ impl AlbumFacts {
 }
 
 /// [`AlbumFacts`] on a page. The room for Drop and Keep stays until another album is shown, so that
-/// the columns do not move after the last decision.
+/// nothing moves after a decision.
 pub fn use_album_facts() -> PageFacts {
-    PageFacts(use_hook(|| CopyValue::new(None)))
+    PageFacts(use_hook(|| CopyValue::new(Default::default())))
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub struct PageFacts(CopyValue<Option<String>>);
+pub struct PageFacts(CopyValue<PageMemory>);
+
+#[derive(Default)]
+struct PageMemory {
+    album_id: String,
+    knows: bool,
+    choices: Rc<HashMap<String, RowChoices>>,
+}
 
 impl PageFacts {
-    pub fn of(mut self, album_id: &str, artist: &str, songs: &[PlayerTrack]) -> AlbumFacts {
-        let mut facts = AlbumFacts::of(artist, songs);
-        if facts.has_choices {
-            self.0.set(Some(album_id.to_string()));
+    pub fn of(
+        mut self,
+        album_id: &str,
+        artist: &str,
+        songs: &[PlayerTrack],
+        waiting: WaitingSongs,
+    ) -> AlbumFacts {
+        let mut page = self.0.write();
+        if page.album_id != album_id {
+            *page = PageMemory {
+                album_id: album_id.to_string(),
+                ..Default::default()
+            };
         }
-        facts.has_choices = self.0.peek().as_deref() == Some(album_id);
-        facts
+        // Rows that have their buttons do not lose them while the list is read again.
+        page.knows |= waiting == WaitingSongs::Known;
+        let waiting = if page.knows {
+            WaitingSongs::Known
+        } else {
+            waiting
+        };
+        let unsure = waiting != WaitingSongs::Known;
+        for song in songs.iter().filter(|song| song.is_discovery || unsure) {
+            let before = page.choices.get(&song.id).copied();
+            let days_left = song.days_remaining.filter(|_| song.is_discovery);
+            let now = RowChoices {
+                days_left: days_left.or(before.and_then(|row| row.days_left)),
+                late: before.map_or(!song.is_discovery, |row| row.late),
+            };
+            if before != Some(now) {
+                Rc::make_mut(&mut page.choices).insert(song.id.clone(), now);
+            }
+        }
+        AlbumFacts {
+            waiting,
+            choices: page.choices.clone(),
+            ..AlbumFacts::of(artist, songs)
+        }
     }
+}
+
+/// The disc and the number that the file of a song says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FileNumber {
+    pub disc: Option<u32>,
+    pub number: Option<u32>,
+}
+
+/// The numbers of the songs of an album, by their ids: the ones of their files, if it has one disc
+/// and every song a number of its own. Without them a song has the number of its place.
+pub fn numbers_of_files(songs: &[(String, FileNumber)]) -> HashMap<String, u32> {
+    let mut taken = HashSet::new();
+    let disc = |file: &FileNumber| file.disc.filter(|disc| *disc > 0).unwrap_or(1);
+    let one_disc = songs
+        .windows(2)
+        .all(|two| disc(&two[0].1) == disc(&two[1].1));
+    songs
+        .iter()
+        .map(|(id, file)| {
+            let number = file.number.filter(|number| *number > 0 && one_disc)?;
+            taken.insert(number).then(|| (id.clone(), number))
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default()
 }
 
 fn said(text: Option<&str>) -> Option<&str> {
@@ -72,24 +167,61 @@ fn said(text: Option<&str>) -> Option<&str> {
 #[component]
 pub fn FactLine(facts: Vec<String>, #[props(default)] class: String) -> Element {
     rsx! {
-        p { class: "{FACTS} tabular-nums-mono {class}",
+        p { class: "{FactGap::Wide.line()} flex-wrap tabular-nums-mono {class}",
             for (at , fact) in facts.into_iter().enumerate() {
-                span { key: "{at}", class: "inline-flex whitespace-nowrap",
-                    Dot {}
-                    "{fact}"
-                }
+                Fact { key: "{at}", gap: FactGap::Wide, "{fact}" }
             }
         }
     }
 }
 
-/// Every fact has its dot in front. The dot of the first one in a line is cut off with the edge.
-const FACTS: &str = "flex flex-wrap -ml-[23px] [clip-path:inset(-4px_-4px_-4px_18px)]";
+/// The room of the dot between two facts.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum FactGap {
+    /// 23 px, in a header.
+    Wide,
+    /// 16 px, in a row.
+    Row,
+}
+
+impl FactGap {
+    /// The line of the facts. Every one has its dot in front, and the dot of the first one in a line
+    /// is cut off with the edge.
+    pub(super) fn line(self) -> &'static str {
+        match self {
+            Self::Wide => "flex -ml-[23px] [clip-path:inset(-4px_-4px_-4px_18px)]",
+            Self::Row => "flex -ml-[16px] [clip-path:inset(-4px_-4px_-4px_11px)]",
+        }
+    }
+
+    fn dot(self) -> &'static str {
+        match self {
+            Self::Wide => "w-[23px]",
+            Self::Row => "w-[16px] text-beet-text-disabled",
+        }
+    }
+}
 
 #[component]
-fn Dot() -> Element {
+pub(super) fn Fact(
+    gap: FactGap,
+    /// Is cut short or takes more lines when its line is full.
+    #[props(default)]
+    shrinks: bool,
+    #[props(default)] class: String,
+    children: Element,
+) -> Element {
     rsx! {
-        span { aria_hidden: "true", class: "w-[23px] shrink-0 text-center", "·" }
+        span {
+            class: "inline-flex max-w-full {class}",
+            class: if shrinks { "min-w-0" } else { "shrink-0 whitespace-nowrap" },
+            span {
+                aria_hidden: "true",
+                class: "shrink-0 text-center {gap.dot()}",
+                "·"
+            }
+            {children}
+        }
     }
 }
 
@@ -117,9 +249,8 @@ pub fn AlbumFactLine(
     let t = use_i18n();
     let artist = facts.artist.clone();
     rsx! {
-        p { class: "{FACTS} items-baseline text-[14px] leading-[20px] text-beet-text-tertiary",
-            span { class: "flex w-full md:w-auto max-w-full",
-                Dot {}
+        p { class: "{FactGap::Wide.line()} flex-wrap items-baseline text-[14px] leading-[20px] text-beet-text-tertiary",
+            Fact { gap: FactGap::Wide, shrinks: true, class: "w-full md:w-auto",
                 if let Some(on_open_artist) = on_open_artist {
                     button {
                         r#type: "button",
@@ -132,19 +263,18 @@ pub fn AlbumFactLine(
                 }
             }
             for (at , fact) in facts_in_words(t, year, songs, &facts).into_iter().enumerate() {
-                span { key: "{at}", class: "inline-flex whitespace-nowrap tabular-nums-mono text-[12px] leading-[18px]",
-                    Dot {}
-                    "{fact}"
-                }
+                Fact { key: "{at}", gap: FactGap::Wide, class: "tabular-nums-mono text-[12px] leading-[18px]", "{fact}" }
             }
         }
     }
 }
 
+/// A line of text before its words are there: a grey bar, lower than the line whose place it holds.
+pub const LOADING_LINE: &str = "relative w-max max-w-full truncate text-transparent select-none before:content-[''] before:absolute before:inset-x-0 before:inset-y-[3px] before:rounded-[4px] before:bg-beet-surface-high";
+
 /// [`AlbumFactLine`] before the album is there: grey bars in the place of its words.
 #[component]
 pub fn AlbumFactLineLoading() -> Element {
-    const BAR: &str = "w-max max-w-full truncate rounded-[4px] bg-beet-surface-high text-transparent select-none";
     let t = use_i18n();
     let facts = AlbumFacts {
         total_secs: Some(2520),
@@ -156,8 +286,8 @@ pub fn AlbumFactLineLoading() -> Element {
         div {
             aria_hidden: "true",
             class: "flex flex-col md:flex-row md:items-baseline gap-x-[8px] text-[14px] leading-[20px]",
-            span { class: "font-semibold {BAR}", "{t.library_album_actions()}" }
-            span { class: "tabular-nums-mono text-[12px] leading-[18px] {BAR}", "{words}" }
+            span { class: "font-semibold {LOADING_LINE}", "{t.library_album_actions()}" }
+            span { class: "tabular-nums-mono text-[12px] leading-[18px] {LOADING_LINE}", "{words}" }
         }
     }
 }
@@ -222,6 +352,108 @@ mod tests {
         assert_eq!(facts(&[]).total_secs, None);
         assert!(!facts(&[Some(3599)]).has_hours);
         assert!(facts(&[Some(3600), None]).has_hours);
+    }
+
+    #[test]
+    fn a_song_has_the_number_of_its_file_only_if_that_is_clear_for_the_whole_album() {
+        let numbers = |files: &[(Option<u32>, Option<u32>)]| {
+            let songs: Vec<_> = (files.iter().enumerate())
+                .map(|(at, (disc, number))| {
+                    (
+                        at.to_string(),
+                        FileNumber {
+                            disc: *disc,
+                            number: *number,
+                        },
+                    )
+                })
+                .collect();
+            let numbers = numbers_of_files(&songs);
+            (0..files.len())
+                .map(|at| numbers.get(&at.to_string()).copied())
+                .collect::<Option<Vec<_>>>()
+        };
+        assert_eq!(
+            numbers(&[(Some(1), Some(1)), (None, Some(3)), (Some(0), Some(12))]),
+            Some(vec![1, 3, 12])
+        );
+        assert_eq!(numbers(&[(Some(2), Some(5))]), Some(vec![5]));
+        for unclear in [
+            [(Some(1), Some(1)), (Some(2), Some(2))],
+            [(None, Some(1)), (Some(2), Some(2))],
+            [(None, Some(1)), (None, Some(1))],
+            [(None, Some(1)), (None, None)],
+            [(None, Some(1)), (None, Some(0))],
+        ] {
+            assert_eq!(numbers(&unclear), None, "{unclear:?}");
+        }
+        assert!(numbers_of_files(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_page_remembers_which_rows_had_choices_until_another_album_is_shown() {
+        fn page() -> Element {
+            let facts = use_album_facts();
+            use_context_provider(|| facts);
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new(page);
+        dom.rebuild_in_place();
+        let facts = |album: &str, waits: &[(&str, Option<u32>)], waiting| {
+            let songs: Vec<_> = ["fern", "moth", "ivy"]
+                .map(|id| PlayerTrack {
+                    id: id.into(),
+                    is_discovery: waits.iter().any(|(waits, _)| *waits == id),
+                    days_remaining: waits
+                        .iter()
+                        .find(|(waits, _)| *waits == id)
+                        .and_then(|(_, days)| *days),
+                    ..Default::default()
+                })
+                .into();
+            dom.in_scope(ScopeId::APP, || {
+                consume_context::<PageFacts>().of(album, "Hollow Pines", &songs, waiting)
+            })
+        };
+        let of = |facts: &AlbumFacts, id: &str| facts.choices_of(&[id.to_string()]);
+        let row = |days_left, late| Some(RowChoices { days_left, late });
+
+        // Known at once: only the song that waits, and it keeps its room and its words after Keep.
+        let known = facts("night", &[("moth", Some(2))], WaitingSongs::Known);
+        assert_eq!(
+            (of(&known, "moth"), of(&known, "fern")),
+            (row(Some(2), false), None)
+        );
+        let kept = facts("night", &[], WaitingSongs::Known);
+        assert!(kept.has_choices());
+        assert_eq!(of(&kept, "moth"), row(Some(2), false));
+        // The rows do not lose their buttons while the list is read again.
+        let again = facts("night", &[], WaitingSongs::Asked);
+        assert_eq!(
+            (again.waiting, of(&again, "fern")),
+            (WaitingSongs::Known, None)
+        );
+
+        let other = facts("day", &[], WaitingSongs::Known);
+        assert!(!other.has_choices());
+
+        // Known late: every row holds the room from the start.
+        let asked = facts("dusk", &[], WaitingSongs::Asked);
+        assert_eq!(
+            (asked.waiting, of(&asked, "fern")),
+            (WaitingSongs::Asked, row(None, true))
+        );
+        let answered = facts("dusk", &[("moth", Some(1))], WaitingSongs::Known);
+        assert_eq!(
+            (of(&answered, "moth"), of(&answered, "fern")),
+            (row(Some(1), true), row(None, true))
+        );
+
+        let unread = facts("dawn", &[("ivy", None)], WaitingSongs::Unread);
+        assert_eq!(
+            (unread.waiting, of(&unread, "ivy")),
+            (WaitingSongs::Unread, row(None, false))
+        );
     }
 
     #[test]

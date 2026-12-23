@@ -1,5 +1,12 @@
 use serde::{Deserialize, Serialize};
 
+/// Formats that keep the whole sound. Their bitrate follows the music and says nothing about them.
+pub fn is_lossless_format(name: &str) -> bool {
+    ["FLAC", "ALAC", "WAV", "AIFF", "AIF", "WV", "APE"]
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known))
+}
+
 /// Represents a search result which can be either a track or an album.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
@@ -393,6 +400,16 @@ mod tests {
         assert_eq!(with(Some("71582789:00")).duration_secs(), None);
         assert_eq!(with(Some("")).duration_secs(), None);
         assert_eq!(with(None).duration_secs(), None);
+    }
+
+    #[test]
+    fn a_lossless_format_is_known_in_any_spelling() {
+        for name in ["flac", "ALAC", "wav", "aiff", "AIF", "wv", "Ape"] {
+            assert!(is_lossless_format(name), "{name}");
+        }
+        for name in ["mp3", "opus", "", "flac 24/96"] {
+            assert!(!is_lossless_format(name), "{name}");
+        }
     }
 
     #[test]

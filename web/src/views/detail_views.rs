@@ -3,6 +3,7 @@
 //! - `/album/:id` (`AlbumDetailPage`)
 //! - `/artist/:id` (`ArtistDetailPage`)
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use dioxus::prelude::*;
@@ -17,7 +18,7 @@ use ui::{
     CoverImage, DecisionSong, IconChevronLeft, IconCopy, IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader,
     IconPencil, IconPlay, IconRadio, IconSearch, IconShare2, IconTrash2, IconUser, IconX, MenuTone,
     PlayerTrack, PlaylistArtwork, ShareModalTarget, SongDecision, StudioMenuDivider, StudioMenuItem, TrackIndex,
-    TrackRow, TrackRowState,
+    TrackRow, TrackRowState, LOADING_LINE,
 };
 
 use crate::auth::use_auth;
@@ -168,8 +169,6 @@ pub(crate) fn DetailPageSkeleton(
     const PULSE: &str = "animate-pulse motion-reduce:animate-none";
     const BADGE: &str = "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full border border-transparent bg-beet-surface-high text-transparent select-none";
     const TITLE: &str = "text-2xl sm:text-[30px] font-bold tracking-[-0.025em] leading-[1.15]";
-    const HIDDEN: &str =
-        "w-max max-w-full truncate rounded-[6px] bg-beet-surface-high text-transparent select-none";
     const ABOUT: &str =
         "w-fit max-w-2xl rounded-[6px] bg-beet-surface-high text-transparent select-none";
     let about = about.filter(|about| !about.trim().is_empty());
@@ -196,15 +195,15 @@ pub(crate) fn DetailPageSkeleton(
                                 span { class: "{BADGE}", "{songs}" }
                             }
                             div { class: "space-y-1",
-                                p { class: "text-2xl sm:text-[32px] font-bold tracking-[-0.025em] leading-[1.12] {HIDDEN}", "{songs}" }
+                                p { class: "text-2xl sm:text-[32px] font-bold tracking-[-0.025em] leading-[1.12] {LOADING_LINE}", "{songs}" }
                                 if let Some(about) = about {
                                     p { class: "text-[14px] {ABOUT}", "{about}" }
                                 } else {
                                     // Most mixes say two lines about themselves on a phone.
-                                    p { class: "text-[14px] h-[2lh] sm:h-auto {HIDDEN}", "{label}" }
+                                    p { class: "text-[14px] h-[2lh] sm:h-auto {LOADING_LINE}", "{label}" }
                                 }
                             }
-                            p { class: "tabular-nums-mono text-[11px] {HIDDEN}", "{songs}" }
+                            p { class: "tabular-nums-mono text-[11px] {LOADING_LINE}", "{songs}" }
                         }
                     } else {
                         div { aria_hidden: "true", class: "space-y-[10px] {PULSE}",
@@ -216,7 +215,7 @@ pub(crate) fn DetailPageSkeleton(
                                 span { class: "{BADGE}", "{t.library_album_upper()}" }
                             }
                             p {
-                                class: "{TITLE} {HIDDEN}",
+                                class: "{TITLE} {LOADING_LINE}",
                                 class: if kind == DetailKind::Album { "max-sm:text-[22px]" },
                                 "{label}"
                             }
@@ -224,11 +223,11 @@ pub(crate) fn DetailPageSkeleton(
                                 p { class: "text-[13px] {ABOUT}", "{about}" }
                             }
                             if kind == DetailKind::Playlist {
-                                p { class: "tabular-nums-mono text-[11px] {HIDDEN}", "{songs}" }
+                                p { class: "tabular-nums-mono text-[11px] {LOADING_LINE}", "{songs}" }
                             } else if kind == DetailKind::Album {
                                 AlbumFactLineLoading {}
                             } else {
-                                p { class: "text-[14px] {HIDDEN}", "{songs}" }
+                                p { class: "text-[14px] {LOADING_LINE}", "{songs}" }
                             }
                         }
                     }
@@ -816,6 +815,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
 
     let mut album = use_signal(|| None::<SubsonicAlbumSummary>);
     let mut tracks = use_signal(Vec::<PlayerTrack>::new);
+    let mut numbers = use_signal(HashMap::<String, u32>::new);
     let mut loading = use_signal(|| true);
     let mut error = use_signal(|| None::<String>);
     let mut art_failed = use_signal(|| false);
@@ -887,10 +887,13 @@ pub fn AlbumDetailPage(id: String) -> Element {
         }
         spawn(async move {
             match fetch_album_detail(&info, &aid).await {
-                Ok(Some((alb, list))) => {
+                Ok(Some((alb, list, of_files))) => {
                     if route.is_current(next_req) {
                         if album.peek().as_ref() != Some(&alb) {
                             album.set(Some(alb));
+                        }
+                        if *numbers.peek() != of_files {
+                            numbers.set(of_files);
                         }
                         if *tracks.peek() != list {
                             tracks.set(list);
@@ -997,7 +1000,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                 }
             } else if let Some(alb) = album.read().clone() {
                 {
-                    let facts = album_facts.of(&alb.id, &alb.artist, &display_tracks);
+                    let facts = album_facts.of(&alb.id, &alb.artist, &display_tracks, studio.waiting_songs());
                     let tracks_for_play = display_tracks.clone();
                     let tracks_for_shuffle = display_tracks.clone();
                     let tracks_for_queue = display_tracks.clone();
@@ -1330,10 +1333,12 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                         })
                                     });
                                     let row_state = TrackRowState::of(track, offline_only);
+                                    let can_queue = row_state != TrackRowState::OfflineUnavailable;
+                                    let number = numbers.read().get(&track.id).copied();
                                     rsx! {
                                         TrackRow {
                                             key: "alb-det-{idx}-{track.id}",
-                                            track_number: Some((idx + 1) as u32),
+                                            track_number: number.unwrap_or(idx as u32 + 1),
                                             title: track.title.clone(),
                                             artist: track.artist.clone(),
                                             in_album: facts.clone(),
@@ -1346,12 +1351,8 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                                 player.play_queue(all.clone(), idx);
                                                 player.set_album_source(Some(row_album_id.clone()));
                                             },
-                                            on_play_next: move |_| {
-                                                player.enqueue_next(t_next.clone());
-                                            },
-                                            on_add_to_queue: move |_| {
-                                                player.enqueue_last(t_queue.clone());
-                                            },
+                                            on_play_next: can_queue.then(|| EventHandler::new(move |()| player.enqueue_next(t_next.clone()))),
+                                            on_add_to_queue: can_queue.then(|| EventHandler::new(move |()| player.enqueue_last(t_queue.clone()))),
                                             on_add_to_playlist: move |_| {
                                                 studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
                                             },

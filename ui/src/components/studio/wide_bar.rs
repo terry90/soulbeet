@@ -5,8 +5,9 @@ use soulbeet_i18n::use_i18n;
 
 use super::{DrawerTab, MenuTone, StudioMenuButton, StudioMenuDivider, StudioMenuItem};
 use crate::{
-    FailureAction, IconHeart, IconInfo, IconListMusic, IconListPlus, IconMic2, IconRadio,
-    IconShare2, IconTrash2, PlaybackFailure, PlaybackNotice, PlayerTrack, SongDecision,
+    use_player, DecisionSong, Decisions, FailureAction, IconHeart, IconInfo, IconListMusic,
+    IconListPlus, IconMic2, IconRadio, IconShare2, IconTrash2, PlaybackFailure, PlaybackNotice,
+    PlayerTrack, SongDecision,
 };
 
 /// The song, the middle and the right end. The right end is as wide as the song where it can be,
@@ -194,6 +195,10 @@ pub(super) fn SongMenu(
     on_inspect: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
+    let player = use_player();
+    let decisions = use_hook(try_consume_context::<Decisions>);
+    let being_kept = decisions
+        .is_some_and(|decisions| decisions.running(&DecisionSong::from(&track).ids).is_some());
     let in_library = !track.is_discovery && !track.id.is_empty();
     let with_song = |on_pick: EventHandler<PlayerTrack>| {
         let track = track.clone();
@@ -212,7 +217,7 @@ pub(super) fn SongMenu(
                 StudioMenuItem {
                     icon: rsx! { IconHeart { size: 16 } },
                     label: t.player_favorite_and_keep(),
-                    disabled: off,
+                    disabled: off || being_kept,
                     on_pick: move |()| on_decide.call(SongDecision::FavoriteAndKeep),
                 }
             }
@@ -242,7 +247,7 @@ pub(super) fn SongMenu(
                     on_pick: move |()| on_inspect.call(()),
                 }
             }
-            if in_library {
+            if in_library && !player.offline_only() {
                 StudioMenuDivider {}
                 StudioMenuItem {
                     icon: rsx! { IconTrash2 { size: 16 } },
@@ -352,15 +357,44 @@ mod tests {
         }
     }
 
-    fn menu(track: PlayerTrack, given_up: GivenUp, off: bool) -> String {
+    #[derive(Clone, Copy, Default, PartialEq)]
+    struct Now {
+        offline_only: bool,
+        being_kept: bool,
+        off: bool,
+    }
+
+    fn menu(track: PlayerTrack, given_up: GivenUp, now: Now) -> String {
         let mut dom = VirtualDom::new_with_props(
-            |(track, given_up, off): (PlayerTrack, GivenUp, bool)| {
+            |(track, given_up, now): (PlayerTrack, GivenUp, Now)| {
+                let state = use_signal(|| {
+                    let mut state = crate::PlayerState::default();
+                    state.offline_only = now.offline_only;
+                    state
+                });
+                let offline = crate::use_offline_only_memo(state);
+                let (position, duration) = (use_signal(|| 0.0), use_signal(|| 0.0));
+                use_context_provider(|| {
+                    crate::PlayerContext::new(
+                        state,
+                        position,
+                        duration,
+                        offline,
+                        Callback::new(|_| {}),
+                    )
+                });
+                let decisions = crate::use_decisions_provider();
+                use_hook(|| {
+                    now.being_kept.then(|| {
+                        decisions.begin(&DecisionSong::from(&track).ids, SongDecision::Keep)
+                    })
+                });
                 rsx! {
                     SongMenu {
                         track,
                         open: use_signal(|| true),
                         given_up,
-                        off,
+                        off: now.off,
                         on_decide: |_| {},
                         on_share: |_| {},
                         on_add_to_playlist: |_| {},
@@ -368,10 +402,50 @@ mod tests {
                     }
                 }
             },
-            (track, given_up, off),
+            (track, given_up, now),
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn the_menu_offers_only_what_a_press_can_do_now() {
+        let own = PlayerTrack {
+            id: "own".into(),
+            ..Default::default()
+        };
+        let offline = menu(
+            own.clone(),
+            GivenUp::Nothing,
+            Now {
+                offline_only: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            offline.contains("role=\"menuitem\"") && !offline.contains("Delete from Library"),
+            "{offline}"
+        );
+
+        let new = PlayerTrack {
+            is_discovery: true,
+            ..own
+        };
+        for being_kept in [false, true] {
+            let html = menu(
+                new.clone(),
+                GivenUp::ThirdChoice,
+                Now {
+                    being_kept,
+                    ..Default::default()
+                },
+            );
+            let item = html[..html.find("Favorite &#38;").unwrap()]
+                .rsplit("<button")
+                .next()
+                .unwrap();
+            assert_eq!(item.contains("disabled=true"), being_kept, "{html}");
+        }
     }
 
     #[test]
@@ -380,20 +454,21 @@ mod tests {
         let new = PlayerTrack { is_discovery: true, ..own.clone() };
         let entries = |html: &str| html.matches("role=\"menuitem\"").count();
 
-        let html = menu(own.clone(), GivenUp::Nothing, false);
+        let html = menu(own.clone(), GivenUp::Nothing, Now::default());
         assert_eq!(entries(&html), 4, "{html}");
         assert!(html.contains("Delete from Library"), "{html}");
-        let html = menu(new.clone(), GivenUp::Nothing, false);
+        let html = menu(new.clone(), GivenUp::Nothing, Now::default());
         assert_eq!(entries(&html), 1, "{html}");
         assert!(!html.contains("Delete from Library"), "{html}");
         // The third button has no room in the bar any more.
         for off in [false, true] {
-            let html = menu(new.clone(), GivenUp::ThirdChoice, off);
+            let now = Now { off, ..Now::default() };
+            let html = menu(new.clone(), GivenUp::ThirdChoice, now);
             assert_eq!(entries(&html), 2, "{html}");
             assert!(html.contains("Favorite &#38;\u{a0}keep"), "{html}");
             assert_eq!(html.matches("disabled=true").count(), usize::from(off), "{html}");
         }
-        let html = menu(own, GivenUp::Inspector, false);
+        let html = menu(own, GivenUp::Inspector, Now::default());
         assert!(html.contains("Track Inspector"), "{html}");
     }
 

@@ -99,11 +99,13 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -705,6 +707,9 @@ fun TrackRow(
     val resolvedRemoveLabel = removeLabel ?: stringResource(R.string.android_player_remove_library_cd)
     var dragOffsetX by remember(title, artist) { mutableFloatStateOf(0f) }
     val decisions = LocalSongDecisions.current
+    val input = LocalInputModeManager.current
+    // The second tap of a double tap on Drop must not reach the song that came to its place.
+    val takesPress = { inAlbum == null || input.inputMode == InputMode.Keyboard || !decisions.isLocked }
     val isPendingDiscovery = song?.isDiscovery == true
     val swiped by rememberUpdatedState(song)
 
@@ -792,7 +797,7 @@ fun TrackRow(
                         interactionSource = touches,
                         indication = null,
                         enabled = !isUnavailableOffline && !isAcquiring && !isHeld,
-                        onClick = onClick,
+                        onClick = { if (takesPress()) onClick() },
                     )
                     .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier)
                     .graphicsLayer { alpha = rowAlpha }
@@ -941,7 +946,7 @@ fun TrackRow(
                             Modifier.reachesOver(end = reach, vertical = if (inAlbum != null) 2.dp else 0.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            song?.let { DiscoveryCurationRow(it, DecisionSize.CIRCLES) }
+                            song?.let { DiscoveryCurationRow(it, DecisionSize.CIRCLES, keepsRoom = inAlbum?.hadChoices == true) }
                             if (hasMenu) {
                                 DotsMenu(
                                     label = stringResource(R.string.android_comp_track_options_cd),
@@ -949,6 +954,7 @@ fun TrackRow(
                                     subtitle = artist,
                                     tint = colors.textMuted,
                                     dotsToEnd = if (inAlbum != null) 16.dp else DotsToEnd,
+                                    takesPress = takesPress,
                                 ) {
                                     onPlayNextClick?.let {
                                         MenuEntry(Icons.Rounded.QueuePlayNext, stringResource(R.string.android_common_play_next), it)

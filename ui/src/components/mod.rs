@@ -41,7 +41,7 @@ pub mod whats_new;
 pub use album::{Album, AlbumHeader};
 pub use album_editions::*;
 pub use album_facts::*;
-pub use album_row::AlbumRowsLoading;
+pub use album_row::{AlbumRowsLoading, RowPresses};
 pub use confirm_modal::*;
 pub use downloads::*;
 pub use error_display::*;

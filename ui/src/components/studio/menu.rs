@@ -8,7 +8,7 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
-use crate::{IconLoader, IconMoreHorizontal, IconX};
+use crate::{IconLoader, IconMoreHorizontal, IconX, RowPresses};
 
 static NEXT_MENU_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -156,6 +156,9 @@ pub fn StudioMenuButton(
     #[props(default)] subtitle: Option<String>,
     #[props(default)] header: Option<Element>,
     #[props(default)] open: Option<Signal<bool>>,
+    /// The row it stands in, when that may ignore a press.
+    #[props(default)]
+    presses: Option<RowPresses>,
     children: Element,
 ) -> Element {
     let own = use_signal(|| false);
@@ -186,7 +189,7 @@ pub fn StudioMenuButton(
                 },
                 onclick: move |evt: MouseEvent| {
                     evt.stop_propagation();
-                    if !busy {
+                    if !busy && presses.is_none_or(RowPresses::count) {
                         open.toggle();
                     }
                 },
