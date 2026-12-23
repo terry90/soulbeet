@@ -145,6 +145,7 @@ thread_local! {
     static ACCOUNT: RefCell<Option<Signal<&'static str>>> = const { RefCell::new(None) };
     static IS_LEFT: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) };
     static ANSWERS: Cell<bool> = const { Cell::new(true) };
+    static TAKES: Cell<bool> = const { Cell::new(false) };
     static SHOWN: RefCell<Option<PlaylistImports>> = const { RefCell::new(None) };
 }
 
@@ -179,7 +180,13 @@ fn Activity(account: &'static str) -> Element {
             request("list".into(), list.expect("a list"))
         }),
         load_choices: use_callback(|job| refused(format!("choices {job}"))),
-        import: use_callback(|(job, choice)| refused(format!("import {job} {choice:?}"))),
+        import: use_callback(|(job, choice)| {
+            let what = format!("import {job} {choice:?}");
+            match TAKES.with(Cell::get) {
+                true => request(what, Ok(())),
+                false => refused(what),
+            }
+        }),
         pick_source: use_callback(|(job, place)| refused(format!("source {job} {place:?}"))),
         retry: use_callback(|job| refused(format!("retry {job}"))),
         remove: use_callback(|job| refused(format!("remove {job}"))),
@@ -344,4 +351,43 @@ async fn an_answer_that_comes_after_the_page_was_left_changes_nothing() {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
     panic!("the answer was lost");
+}
+
+#[tokio::test]
+async fn matching_again_keeps_what_was_typed_for_a_song() {
+    TAKES.with(|takes| takes.set(true));
+    serves(Ok(vec![job("j1", "needs_decision")]));
+    let link = |dom: &VirtualDom, typed: Option<&str>| {
+        dom.in_scope(ScopeId::ROOT, || {
+            crate::edit_match_draft("j1", |draft| {
+                if let Some(typed) = typed {
+                    draft.link = typed.to_string();
+                }
+                draft.link.clone()
+            })
+        })
+    };
+    let menu = |nth: usize| {
+        let (mut dom, buttons) = page_with_buttons();
+        link(&dom, Some("typed"));
+        let items = crate::click_and_find(&mut dom, *buttons.get(nth)?, "click");
+        Some((dom, items))
+    };
+    let mut dom = (0..)
+        .map_while(|nth| menu(nth).map(|(_, items)| (nth, items.len())))
+        .flat_map(|(nth, count)| (0..count).map(move |item| (nth, item)))
+        .find_map(|(nth, item)| {
+            let (mut dom, items) = menu(nth)?;
+            asked();
+            crate::click(&mut dom, *items.get(item)?);
+            asked().contains(&"import j1 Auto".to_string()).then_some(dom)
+        })
+        .expect("a menu that looks again");
+    let mut list = SHOWN.with(|shown| shown.borrow().expect("a page")).list;
+    for state in ["importing", "needs_decision"] {
+        serves(Ok(vec![job("j1", state)]));
+        dom.in_scope(ScopeId::ROOT, || list.restart());
+        crate::settle(&mut dom);
+    }
+    assert_eq!(link(&dom, None), "typed");
 }

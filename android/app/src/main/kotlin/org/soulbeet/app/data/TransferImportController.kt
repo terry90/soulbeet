@@ -122,7 +122,8 @@ class TransferImportController(
             val answer = ask { it.resolveImportChoice(item, choice, job) }
             importing -= item
             answer?.fold(
-                onSuccess = { change(item) { it.copy(draft = it.draft?.copy(isSent = true)) } },
+                // Looking again without a choice takes none away.
+                onSuccess = { change(item) { it.copy(draft = it.draft?.copy(isSent = way != null)) } },
                 onFailure = {
                     refuse(item, TransferRequest.IMPORT, it)
                     if (it.isForAnother) chooseAgain(item)

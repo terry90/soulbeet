@@ -118,6 +118,20 @@ class TransferImportControllerTest {
     }
 
     @Test
+    fun matchingAgainKeepsTheOneThatWasPicked() = runTest {
+        val h = Harness(this)
+        h.choose()
+        h.imports += suspend { }
+        h.controller.import(kept, FfiImportChoice.Auto)
+        advanceUntilIdle()
+        h.finds += suspend { choices }
+        h.controller.findMatches(kept)
+        advanceUntilIdle()
+        assertEquals(choices.candidates.first().key, h.draft?.picked)
+        assertEquals(emptyList<suspend () -> FfiMatchChoices>(), h.finds)
+    }
+
+    @Test
     fun aChoiceNamesTheImportItsMatchesAreFor() = runTest {
         val h = Harness(this)
         h.choose(found = matches(edition("r1"), job = "night-garden"))

@@ -3809,6 +3809,34 @@ mod tests {
     }
 
     #[test]
+    fn matching_again_keeps_the_one_that_was_picked() {
+        let (mut dom, clicks) = waiting(vec![unsure()]);
+        dom.in_scope(ScopeId::ROOT, || {
+            edit_draft("Unsure.flac", |draft| {
+                draft.fill(editions(), "Unsure.flac", None);
+                draft.picked = Some(editions().candidates[1].key());
+            })
+        });
+        TAKES.set(true);
+        let items = crate::click_and_find(&mut dom, clicks[1], "click");
+        crate::click(&mut dom, items[2]);
+        assert_eq!(asked(), ["import Unsure.flac Auto"]);
+        answer(&mut dom);
+
+        // It is as unsure as before.
+        change(&mut dom, vec![song("Unsure.flac", State::Importing)]);
+        let clicks = change(&mut dom, vec![unsure()]);
+        CHOICES.set(Some(Ok(editions())));
+        for button in clicks {
+            crate::click_later(&mut dom, button);
+            if html(&dom).contains("radiogroup") {
+                break;
+            }
+        }
+        assert_eq!(picks(&html(&dom)), 1, "{}", html(&dom));
+    }
+
+    #[test]
     fn a_refused_choice_stays_with_its_reason_in_the_picker() {
         let (mut dom, _, picker) = picked(vec![unsure()]);
         for target in &picker {
