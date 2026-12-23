@@ -78,7 +78,7 @@
   "modal.offline_folder_notice": "Der Ordner mit deiner Musik lässt sich nicht öffnen. Wähle ihn in den Einstellungen noch einmal.",
   "modal.offline_refused": "„Nur offline“ ist an. Geh zuerst online.",
   "modal.offline_back_online": "Wieder online",
-  "modal.offline_not_saved": "Diese Einstellung wurde nicht gespeichert",
+  "modal.offline_not_saved": "Einstellung nicht gespeichert",
   "modal.offline_ask": "„Nur offline“ einschalten?",
   "modal.offline_ask_device": "Du steuerst {device} dann nicht mehr.",
   "modal.offline_ask_requested": "Der Server macht mit allem weiter, was noch unterwegs ist. Du siehst es, sobald du wieder online bist.",
