@@ -2077,7 +2077,8 @@ mod tests {
 
         let cards = shared::transfers::transfer_cards(downloads.values());
         let dl_count = shared::transfers::attention_count(&cards);
-        let extra_count = crate::web_player::count_acquire_needs_attention(acquires.values());
+        let extra_count =
+            crate::web_player::count_acquire_needs_attention(acquires.values(), &downloads);
         let shell_count = count_needs_attention(&downloads, &acquires);
 
         assert_eq!(dl_count, 2);

@@ -2,7 +2,6 @@
 //! imports alike.
 
 use shared::backends::BackendMeta;
-use shared::download::DownloadProgress;
 use shared::transfers::{
     SongStatus, TransferAction, TransferCard, TransferNote, TransferProblem, TransferRefusal,
     TransferSection,
@@ -190,14 +189,25 @@ impl AcquireTransferRow {
         format!("play:{}", self.key)
     }
 
-    /// Whether the song is on the list already as the download made for this request.
-    pub(super) fn is_downloading_as_one_of<'a>(
-        &self,
-        mut rows: impl Iterator<Item = &'a DownloadProgress>,
-    ) -> bool {
-        matches!(self.stage, AcquireStage::Downloading | AcquireStage::Adding)
-            && self.job_id.is_some()
-            && rows.any(|row| row.job_id == self.job_id)
+    /// The download on the list that was made for this request. The two are one row.
+    pub(super) fn listed<'a>(&self, cards: &'a [TransferCard]) -> Option<&'a TransferCard> {
+        let job = self.job_id.as_deref()?;
+        (cards.iter()).find(|card| {
+            card.rows
+                .iter()
+                .any(|row| row.job_id.as_deref() == Some(job))
+        })
+    }
+
+    /// Whether the request stands for the two: only it can start over once the download failed and
+    /// left nothing behind.
+    pub(super) fn stands_for(&self, card: &TransferCard) -> bool {
+        matches!(
+            self.stage,
+            AcquireStage::Failed { .. } | AcquireStage::NeedsSource
+        ) && card.section() == TransferSection::Failed
+            && card.kept().is_none()
+            && card.rows.iter().all(|row| row.job_id == self.job_id)
     }
 
     pub(super) fn details(&self) -> RowDetails {
@@ -216,7 +226,31 @@ impl AcquireTransferRow {
     }
 }
 
-pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
+/// The rows of the list. A request and the download made for it are one.
+pub(super) fn list_rows(
+    t: Translator,
+    requests: &[AcquireTransferRow],
+    cards: &[TransferCard],
+) -> Vec<ListRow> {
+    let mut rows = Vec::new();
+    let mut behind = Vec::new();
+    for item in requests {
+        match item.listed(cards) {
+            Some(card) if !item.stands_for(card) => continue,
+            Some(card) => behind.push(&card.key),
+            None => {}
+        }
+        rows.push(acquire_row(t, item));
+    }
+    rows.extend(
+        (cards.iter())
+            .filter(|card| !behind.contains(&&card.key))
+            .map(|card| transfer_row(t, card)),
+    );
+    rows
+}
+
+fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
     use TransferAction as Action;
     let (section, note, main, menu) = match &item.stage {
         AcquireStage::NeedsSource => (
@@ -278,7 +312,7 @@ pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shared::download::DownloadState as State;
+    use shared::download::{DownloadProgress, DownloadState as State};
     use shared::transfers::transfer_cards;
     use soulbeet_i18n::Locale;
     use TransferAction::*;
@@ -412,22 +446,54 @@ mod tests {
     }
 
     #[test]
-    fn an_instant_play_download_is_on_the_list_once() {
-        let of_job = |job: &str| DownloadProgress {
+    fn an_instant_play_request_and_its_download_are_one_row() {
+        let of_job = |job: &str, row: DownloadProgress| DownloadProgress {
             job_id: Some(job.into()),
-            ..song("a.flac", State::InProgress)
+            ..row
         };
-        let downloading = request(AcquireStage::Downloading);
-        assert!(downloading.is_downloading_as_one_of([&of_job("j1")].into_iter()));
-        assert!(!downloading.is_downloading_as_one_of([&of_job("j2")].into_iter()));
-        // What still needs its listener stays.
-        let waiting = request(AcquireStage::NeedsSource);
-        assert!(!waiting.is_downloading_as_one_of([&of_job("j1")].into_iter()));
-        let new = AcquireTransferRow {
-            job_id: None,
-            ..downloading
+        let failed = || AcquireStage::Failed {
+            reason: "The source went offline".into(),
+            told: None,
+            can_pick_source: false,
         };
-        let other = song("a.flac", State::InProgress);
-        assert!(!new.is_downloading_as_one_of([&other].into_iter()));
+        let shown = |stage: AcquireStage, row: DownloadProgress| {
+            let cards = transfer_cards(&[row]);
+            let rows = list_rows(T, &[request(stage)], &cards);
+            (rows.into_iter())
+                .map(|row| (row.key, row.main))
+                .collect::<Vec<_>>()
+        };
+        let its_download = |main| vec![("item:a.flac".to_string(), main)];
+        let downloading = || of_job("j1", song("a.flac", State::InProgress));
+        for (stage, row, main) in [
+            (AcquireStage::Downloading, downloading(), None),
+            (failed(), downloading(), None),
+            (
+                failed(),
+                of_job("j1", kept(song("a.flac", State::ImportSkipped))),
+                Some(ChooseMatch),
+            ),
+            (
+                failed(),
+                of_job("j1", song("a.flac", State::Cancelled)),
+                None,
+            ),
+        ] {
+            let said = format!("{stage:?} {:?}", row.state);
+            assert_eq!(shown(stage, row), its_download(main), "{said}");
+        }
+        // Where the download left nothing behind, only the request can start over.
+        let gone = || song("a.flac", State::Failed("no".into()));
+        for (stage, main) in [
+            (failed(), TryAgain),
+            (AcquireStage::NeedsSource, PickSource),
+        ] {
+            let row = of_job("j1", gone());
+            assert_eq!(shown(stage, row), [("play:k1".to_string(), Some(main))]);
+        }
+        // The download of another request is a row of its own.
+        for row in [of_job("j2", gone()), gone()] {
+            assert_eq!(shown(failed(), row).len(), 2);
+        }
     }
 }

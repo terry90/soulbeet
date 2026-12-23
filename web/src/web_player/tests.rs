@@ -8,10 +8,11 @@ use std::collections::HashMap;
 
 use shared::client::{ConnectDevice, ConnectRepeatMode, PlaybackSnapshot};
 use shared::download::{
-    AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest, AcquireAndPlayResponse,
-    AcquireAndPlayStage, DownloadProgress,
+    AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
+    AcquireAndPlayResponse, AcquireAndPlayStage, DownloadProgress, DownloadState,
 };
 use shared::endless::QueueItemOrigin;
+use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::navidrome::DiscoveryTrack;
 use shared::replaygain::{ReplayGainInfo, ReplayGainMode};
 use ui::{
@@ -377,8 +378,6 @@ fn only_the_current_submission_on_the_original_device_may_play_an_owned_track() 
 
 #[test]
 fn retry_keeps_the_original_library_request_and_quality_choice_without_playback() {
-    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
-
     let mut add = pending_acquire("id", false, Some("car"));
     std::rc::Rc::make_mut(&mut add.request).recording_mbid = Some("recording-1".into());
     let request = add.request.clone();
@@ -918,7 +917,7 @@ fn remote_connect_active_prevents_persisting_was_playing_and_empty_queue_clears(
 
 #[test]
 fn needs_attention_counts_skipped_failed_and_manual_choice() {
-    use shared::download::{DownloadState, SkipKind};
+    use shared::download::SkipKind;
     let mut downloads = HashMap::new();
     // 2 skipped rows sharing 1 album batch count as 1 album needing attention
     let mut a1 = DownloadProgress::queued("1".into(), "p".into(), "A/01.flac".into(), 1)
@@ -963,8 +962,68 @@ fn needs_attention_counts_skipped_failed_and_manual_choice() {
         state.badge = badge;
         acquires.insert(key.to_string(), state);
     }
-    assert_eq!(count_acquire_needs_attention(acquires.values()), 2);
+    assert_eq!(
+        count_acquire_needs_attention(acquires.values(), &downloads),
+        2
+    );
     assert_eq!(count_total_needs_attention(&downloads, &acquires), 4);
+}
+
+/// The download the server made for the request `id`.
+fn download_of(id: &str, state: DownloadState) -> HashMap<String, DownloadProgress> {
+    let mut row = DownloadProgress::queued("d".into(), "p".into(), "x/The Reaper.flac".into(), 1)
+        .with_state(state);
+    row.job_id = Some(format!("job-{id}"));
+    HashMap::from([(row.item.clone(), row)])
+}
+
+fn failed_with(code: FailureCode, stage: Stage) -> AcquireAndPlayStage {
+    AcquireAndPlayStage::Failed {
+        failure: Failure::new(code, stage, RetryAdvice::SameSourceLater, "raw words"),
+    }
+}
+
+#[test]
+fn a_request_and_its_download_count_once() {
+    let request = pending_acquire("id", true, None);
+    let attempt = request.request.clone();
+    let mut states = HashMap::from([("track".to_string(), request)]);
+    apply_acquire_response(
+        &mut states,
+        "track",
+        &attempt,
+        Ok(started_acquire("r")),
+        None,
+    );
+    let active =
+        |states: &HashMap<_, _>, rows: &HashMap<_, _>| count_active_acquires(states.values(), rows);
+    assert_eq!(active(&states, &HashMap::new()), 1);
+    assert_eq!(
+        active(&states, &download_of("r", DownloadState::InProgress)),
+        0
+    );
+
+    let failed = failed_with(FailureCode::TransferTimedOut, Stage::Transfer);
+    apply_acquire_event(&mut states, acquire_event("r", failed), None);
+    let gone = download_of("r", DownloadState::Failed("no".into()));
+    assert_eq!(count_total_needs_attention(&gone, &states), 1);
+    assert_eq!(count_total_needs_attention(&HashMap::new(), &states), 1);
+    let other = download_of("other", DownloadState::Failed("no".into()));
+    assert_eq!(count_total_needs_attention(&other, &states), 2);
+
+    // Search has nothing else to show while the download waits for its listener.
+    let mut kept = download_of("r", DownloadState::ImportSkipped);
+    kept.values_mut().for_each(|row| row.retryable = true);
+    for rows in [gone, kept, HashMap::new()] {
+        assert!(!states["track"].is_left_to_its_download(&rows), "{rows:?}");
+    }
+    for rows in [
+        download_of("r", DownloadState::Imported),
+        download_of("r", DownloadState::Cancelled),
+        download_of("r", DownloadState::InProgress),
+    ] {
+        assert!(states["track"].is_left_to_its_download(&rows), "{rows:?}");
+    }
 }
 
 #[test]
