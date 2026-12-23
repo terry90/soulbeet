@@ -211,6 +211,7 @@ impl Desktop {
                 studio.handle_player_command(player, command);
             });
             let player = PlayerContext::new(state, position, duration, offline, on_command);
+            use_context_provider(|| player);
             use_hook(|| OUT.with_borrow_mut(|out| *out = Some(studio.moving(player))));
             rsx! {}
         }
