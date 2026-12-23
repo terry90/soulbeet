@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
@@ -45,8 +46,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -2812,7 +2816,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 failPlayback(currentPlayer, failure)
                 return
             }
-            if (!asked && !offline && online && PlaybackErrorPolicy.shouldRetry(failure)) {
+            if (!asked && !offline && PlaybackErrorPolicy.shouldRetry(failure)) {
                 val delayMs = automaticAttempts.nextDelayMs(effectivePositionMs(currentPlayer))
                 if (delayMs != null) {
                     tryAgainAfter(currentPlayer, failure, delayMs)
@@ -4346,8 +4350,26 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         repository.setNotice(PlaybackNotice.Trying)
         transientRetryJob?.cancel()
         transientRetryJob = serviceScope.launch {
-            transportIntent.retry(request, currentPlayer, delayMs) { player }
+            val left = if (cause == PlaybackFailure.OFFLINE) {
+                withTimeoutOrNull(delayMs) { connections().first() }
+                0L
+            } else {
+                delayMs
+            }
+            transportIntent.retry(request, currentPlayer, left) { player }
         }
+    }
+
+    /** Emits while this device has a connection, and as soon as it has one again. */
+    private fun connections(): Flow<Unit> = callbackFlow {
+        val manager = getSystemService(ConnectivityManager::class.java)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) trySend(Unit)
+            }
+        }
+        runCatching { manager.registerDefaultNetworkCallback(callback) }
+        awaitClose { runCatching { manager.unregisterNetworkCallback(callback) } }
     }
 
     private fun skipToNextCachedTrack(

@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,6 +38,8 @@ import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiPersistedPlaybackSession
 import org.soulbeet.core.FfiPlaybackSource
+import org.soulbeet.core.FfiSyncReport
+import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.io.File
 import java.io.IOException
@@ -255,6 +258,42 @@ class PlaybackRecoveryTest {
     }
 
     @Test
+    fun aLostConnectionGetsTheSameTwoAttempts() {
+        setOnline(false)
+        failWith(unreachable)
+        playing("a", "b") { _ ->
+            assertTrue(waitFor { notice == PlaybackNotice.Trying })
+            val once = opens.get()
+            assertTrue(waitFor { notice == PlaybackNotice.Failed(PlaybackFailure.OFFLINE) })
+            assertEquals("the song and two attempts", 3 * once, opens.get())
+            waitFor(20_000L) { false }
+            assertEquals(3 * once, opens.get())
+        }
+    }
+
+    @Test
+    fun aConnectionThatIsBackStartsTheAttemptAtOnce() {
+        setOnline(false)
+        failWith(unreachable)
+        val manager = ApplicationProvider.getApplicationContext<Context>()
+            .getSystemService(ConnectivityManager::class.java)
+        playing("a") { player ->
+            assertTrue(waitFor { notice == PlaybackNotice.Trying })
+            val file = wav()
+            core.playbackSourceHandler = { _, _ -> FfiPlaybackSource.LocalFile(file.path, "wav", null) }
+            assertTrue("it waits", repository.sourceLost)
+            setOnline(true)
+            val network = checkNotNull(manager.activeNetwork)
+            for (callback in shadowOf(manager).networkCallbacks.toList()) {
+                callback.onCapabilitiesChanged(network, checkNotNull(manager.getNetworkCapabilities(network)))
+            }
+            assertTrue("at once", waitFor(300L) { !repository.sourceLost })
+            assertTrue(waitFor { player.isPlaying })
+        }
+        assertTrue(shadowOf(manager).networkCallbacks.isEmpty())
+    }
+
+    @Test
     fun aQueueOfBrokenSavedSongsComesToAnEnd() {
         setOnline(false)
         core.offlineOnlyFlag = true
@@ -285,6 +324,27 @@ class PlaybackRecoveryTest {
             waitFor(20_000L) { false }
             assertEquals("a", player.currentMediaItem?.mediaId)
             assertEquals("asked once", 1, opens.get())
+        }
+    }
+
+    @Test
+    fun aSyncThatFindsAServerMakesItAnOrdinaryPausedSong() {
+        setOnline(true)
+        failWith(FfiException.NotConfigured("navidrome credentials"))
+        playing("a") { player ->
+            assertTrue(waitFor { notice is PlaybackNotice.Failed })
+            val without = object : CoreClient by core {
+                override suspend fun syncNow(forceFull: Boolean): FfiSyncReport =
+                    throw FfiException.NotConfigured("navidrome credentials")
+            }
+            runBlocking { runCatching { SoulbeetWorkScheduler.syncAndSchedulePins(without, false) {} } }
+            assertEquals(PlaybackNotice.Failed(PlaybackFailure.NO_SERVER), notice)
+
+            runBlocking { SoulbeetWorkScheduler.syncAndSchedulePins(core, false) {} }
+            waitFor(500L) { false }
+            assertNull(notice)
+            assertFalse(player.playWhenReady)
+            assertEquals("only Play asks for it", 1, opens.get())
         }
     }
 
