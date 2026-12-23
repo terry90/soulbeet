@@ -8141,6 +8141,14 @@ impl DesktopStudio {
             self.local_files_failed.set(true);
             return;
         }
+        let is_same_account = {
+            let (config, bootstrap) = (self.config.peek(), self.bootstrap.peek());
+            account(&config, bootstrap.as_ref())
+                == account(&next_config, initial_bootstrap.as_ref())
+        };
+        if !is_same_account {
+            ui::forget_transfers();
+        }
         self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
         self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.reset_discovery_history();
@@ -8294,6 +8302,7 @@ impl DesktopStudio {
         self.pending_acquire_events.write().clear();
         self.downloading_albums.write().clear();
         self.transfers_snapshot.set(TransferSnapshot::default());
+        ui::forget_transfers();
         self.discovery_poll_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.discovery_generating.set(false);
         self.discovery_progress.set(None);
@@ -9016,6 +9025,12 @@ async fn handle_desktop_acquire_event(
             }
         }
     }
+}
+
+/// The server and who is signed in there, as far as it said.
+fn account(config: &DesktopConfig, user: Option<&ClientBootstrap>) -> [Option<String>; 2] {
+    let user = user.map(|user| user.user_id.clone());
+    [config.soulbeet_base_url.clone(), user]
 }
 
 fn bootstrap_credentials(nav: &shared::client::NavidromeSessionInfo) -> NavidromeCredentials {
@@ -10946,6 +10961,30 @@ mod tests {
         dom.in_scope(ScopeId::ROOT, || config.write().soulbeet_base_url = None);
         flush(&mut dom);
         assert_eq!(generation.get(), save_id + 3);
+    }
+
+    #[test]
+    fn another_user_or_server_is_another_account() {
+        let on = |url: &str| DesktopConfig {
+            soulbeet_base_url: Some(url.to_string()),
+            ..DesktopConfig::default()
+        };
+        let user = |id: &str| -> ClientBootstrap {
+            serde_json::from_value(serde_json::json!({
+                "user_id": id, "username": "listener", "is_admin": false, "navidrome": null,
+                "capabilities": shared::client::ServerCapabilities::default(),
+                "promote_threshold": 3, "auto_delete_enabled": false, "discovery_enabled": true
+            }))
+            .unwrap()
+        };
+        let (home, ann, ben) = (on("http://home"), user("ann"), user("ben"));
+        let had = account(&home, Some(&ann));
+        // Other settings are no other account.
+        let mut renamed = home.clone();
+        renamed.volume = 0.2;
+        assert_eq!(account(&renamed, Some(&ann)), had);
+        assert_ne!(account(&home, Some(&ben)), had);
+        assert_ne!(account(&on("http://away"), Some(&ann)), had);
     }
 
     #[test]

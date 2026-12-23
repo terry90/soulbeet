@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
@@ -123,6 +124,18 @@ static STOPPING: GlobalSignal<HashSet<String>> = Signal::global(HashSet::new);
 /// so one reason never takes that of another.
 static REFUSED: GlobalSignal<HashMap<(String, Asked), String>> = Signal::global(HashMap::new);
 
+/// Goes up when the account or the server is another one.
+pub(super) static ACCOUNT: GlobalSignal<u64> = Signal::global(|| 0);
+
+/// Forgets what was chosen, typed or refused and what is being stopped, once the account or the
+/// server is another one. What was asked before gets no answer any more.
+pub fn forget_transfers() {
+    *ACCOUNT.write() += 1;
+    STOPPING.write().clear();
+    REFUSED.write().clear();
+    forget_drafts(|_, _| true);
+}
+
 /// What the server is asked for, with the kept download it is about.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Asked {
@@ -157,14 +170,18 @@ fn place(row: &ListRow) -> Place {
     (row.key.clone(), row.section, row.main.is_some(), import)
 }
 
+/// Every load of matches has a number of its own.
+static LOADS: AtomicU64 = AtomicU64::new(0);
+
 /// What the rows of one list share. A row in another place is built anew and goes on with it.
 #[derive(Clone, Copy, PartialEq)]
 struct Shared {
     /// The rows whose songs are shown, by key.
     open: Signal<HashSet<String>>,
-    /// Whose matches, or sources, are shown inside their card, and whose matches load.
+    /// Whose matches, or sources, are shown inside their card.
     panels: Signal<HashSet<String>>,
-    loading: Signal<HashSet<String>>,
+    /// Whose matches load, with the number of the load whose answer counts.
+    loading: Signal<HashMap<String, u64>>,
     /// The row with the keyboard focus.
     focused: CopyValue<Option<Place>>,
     /// Asks something of the server for the row with this key.
@@ -180,9 +197,14 @@ fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
     let notices = try_use_context::<Notices>();
     let ask = use_callback(move |(key, asked, request): (String, Asked, Request)| {
         let place = (key, asked);
+        let account = *ACCOUNT.peek();
         // Its listener hears the answer also after leaving the list.
         spawn_forever(async move {
-            let reason = match (request.await, &place.1) {
+            let answer = request.await;
+            if *ACCOUNT.peek() != account {
+                return;
+            }
+            let reason = match (answer, &place.1) {
                 (Err(reason), _) => reason,
                 (Ok(()), Asked::Import(item)) => {
                     if peek_draft(item, |_| ()).is_some() {
@@ -203,7 +225,7 @@ fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
     Shared {
         open,
         panels: use_signal(HashSet::new),
-        loading: use_signal(HashSet::new),
+        loading: use_signal(HashMap::new),
         focused: use_hook(|| CopyValue::new(None)),
         ask,
     }
@@ -443,16 +465,17 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
     };
     let (mut panels, mut loading) = (shared.panels, shared.loading);
     let is_open = panels.read().contains(&panel);
-    let is_loading = loading.read().contains(&panel);
+    let is_loading = loading.read().contains_key(&panel);
     // Only a picker that was opened here takes the keyboard focus.
     let mut opened_here = use_signal(|| false);
 
     let key = row.key.clone();
     let load = use_callback(move |target: ImportTarget| {
-        if is_busy || loading.peek().contains(&target.item) {
+        if is_busy || loading.peek().contains_key(&target.item) {
             return;
         }
-        loading.write().insert(target.item.clone());
+        let number = LOADS.fetch_add(1, Ordering::Relaxed);
+        loading.write().insert(target.item.clone(), number);
         let place = (key.clone(), Asked::Matches(target.item.clone()));
         // Beside the old matches the reason stays until there is an answer.
         if !panels.peek().contains(&target.item) {
@@ -464,12 +487,14 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
         let request = Box::pin(async move {
             let answer = answer.await;
             // None once the list was left, whose listener still hears why.
-            let is_awaited =
-                (loading.try_write().ok()).map(|mut loading| loading.remove(&target.item));
-            if is_awaited == Some(false) {
+            let newest = (loading.try_peek().ok()).map(|loads| loads.get(&target.item).copied());
+            if newest.is_some_and(|newest| newest != Some(number)) {
                 return Ok(());
             }
-            let is_awaited = is_awaited.is_some();
+            let is_awaited = newest.is_some();
+            if is_awaited {
+                loading.write().remove(&target.item);
+            }
             let choices = match answer {
                 Ok(choices) => choices,
                 // A failed reopen still shows the list it loaded before.
@@ -589,7 +614,7 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                         panels.write().remove(&panel);
                         // What still loads is not for this listener any more, nor why it did
                         // not load before.
-                        if loading.write().remove(&panel) {
+                        if loading.write().remove(&panel).is_some() {
                             forget(&(own_key.clone(), Asked::Matches(panel.clone())));
                         }
                         opened_here.set(false);
@@ -1171,6 +1196,7 @@ mod tests {
     use shared::transfers::transfer_cards;
     use soulbeet_i18n::Locale;
     use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
     use std::task::{Poll, Waker};
 
     thread_local! {
@@ -1178,7 +1204,7 @@ mod tests {
         static ROWS: RefCell<Option<Signal<Vec<DownloadProgress>>>> = const { RefCell::new(None) };
         /// How many requests the server still answers, and who waits for the next answer.
         static ANSWERS: Cell<usize> = const { Cell::new(0) };
-        static WAITS: RefCell<Option<Waker>> = const { RefCell::new(None) };
+        static WAITS: RefCell<VecDeque<Waker>> = const { RefCell::new(VecDeque::new()) };
         static CHOICES: RefCell<Option<Result<MatchChoices, String>>> =
             const { RefCell::new(None) };
         /// Whether the server takes an import.
@@ -1198,7 +1224,7 @@ mod tests {
     /// Lets the server answer the next request.
     fn answer(dom: &mut VirtualDom) -> Vec<ElementId> {
         ANSWERS.set(ANSWERS.get() + 1);
-        if let Some(waits) = WAITS.take() {
+        if let Some(waits) = WAITS.with_borrow_mut(VecDeque::pop_front) {
             waits.wake();
         }
         crate::settle_and_find(dom, "click")
@@ -1207,7 +1233,7 @@ mod tests {
     async fn answered() {
         std::future::poll_fn(|cx| {
             if ANSWERS.get() == 0 {
-                WAITS.replace(Some(cx.waker().clone()));
+                WAITS.with_borrow_mut(|waits| waits.push_back(cx.waker().clone()));
                 return Poll::Pending;
             }
             ANSWERS.set(ANSWERS.get() - 1);
@@ -1246,6 +1272,7 @@ mod tests {
     fn list(rows: Vec<DownloadProgress>) -> VirtualDom {
         asked();
         ANSWERS.set(0);
+        WAITS.take();
         TAKES.set(false);
         VirtualDom::new_with_props(
             |rows: Vec<DownloadProgress>| {
@@ -1909,6 +1936,26 @@ mod tests {
         assert!(says(&page, "Choose match"), "{page}");
         assert!(!page.contains("radiogroup"), "{page}");
         assert!(!page.contains("The files are gone."), "{page}");
+    }
+
+    #[test]
+    fn matches_that_load_twice_show_what_the_newest_load_says() {
+        let (mut dom, button, _) = picked(vec![unsure()]);
+        crate::click_later(&mut dom, button);
+        crate::click_later(&mut dom, button);
+        let again = answer(&mut dom);
+        // Asked for again, hidden, and opened while that is still on its way.
+        crate::click(&mut dom, *again.last().unwrap());
+        crate::click_later(&mut dom, button);
+        crate::click_later(&mut dom, button);
+        answer(&mut dom);
+        let page = html(&dom);
+        assert!(says(&page, "Finding matches…"), "{page}");
+        assert!(!page.contains("The files are gone."), "{page}");
+        answer(&mut dom);
+        let page = html(&dom);
+        assert!(says(&page, "Hide matches"), "{page}");
+        assert!(page.contains("The files are gone."), "{page}");
     }
 
     #[test]

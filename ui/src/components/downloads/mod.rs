@@ -24,7 +24,8 @@ pub use diagnostics::{DiagnosticsLoader, JobDiagnosticsPanel};
 pub use discard::{
     read_discard, read_preview, DiscardAnswer, DiscardRequests, DiscardReview, DiscardTarget,
 };
-pub use list::{ImportHandler, ListHandlers, StopHandler, TransferList};
+use list::ACCOUNT;
+pub use list::{forget_transfers, ImportHandler, ListHandlers, StopHandler, TransferList};
 use picker::job_of;
 pub use picker::{edit_draft as edit_match_draft, ChoicesLoader, MatchPicker, PickerBody, Reload};
 pub use rows::{
@@ -304,12 +305,16 @@ fn TransfersBody(
         .collect();
     rows.extend(shown.iter().map(|card| transfer_row(t, card)));
     rsx! {
-        TransferList {
-            rows,
-            empty: Some(empty),
-            is_shown,
-            handlers: hosted.handlers,
-            on_clear: move |()| hosted.requests.clear.call(history_items(&cards.peek())),
+        // Nothing that was opened for one account shows for the next.
+        for account in [ACCOUNT()] {
+            TransferList {
+                key: "{account}",
+                rows: rows.clone(),
+                empty: empty.clone(),
+                is_shown,
+                handlers: hosted.handlers,
+                on_clear: move |()| hosted.requests.clear.call(history_items(&cards.peek())),
+            }
         }
     }
 }
@@ -677,6 +682,7 @@ mod tests {
     use super::*;
     use dioxus::core::ElementId;
     use dioxus::fullstack::RequestError;
+    use futures::channel::oneshot;
     use shared::download::ImportRefusal;
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
     use std::cell::RefCell;
@@ -1171,6 +1177,85 @@ mod tests {
         assert_eq!(ask("b", ImportChoice::AsSingletons), None);
         // The row itself asks about whatever is kept now.
         assert_eq!(ask("a", ImportChoice::Auto), None);
+    }
+
+    #[test]
+    fn nothing_of_one_account_is_left_for_the_next() {
+        thread_local! {
+            static ANSWER: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
+        }
+        for is_late in [false, true] {
+            let mut dom = VirtualDom::new(|| {
+                let downloads = use_signal(|| panel(vec![kept("Unsure.flac")]));
+                let cards = use_memo(move || transfer_cards(downloads.read().values()));
+                let load_choices = use_callback(
+                    |_: String| -> Pin<Box<dyn Future<Output = Result<MatchChoices, String>>>> {
+                        let found = MatchChoices {
+                            kind: shared::download::MatchKind::Album,
+                            candidates: vec![],
+                            missing_tags: false,
+                            job: None,
+                            files: None,
+                        };
+                        Box::pin(async move { Ok(found) })
+                    },
+                );
+                let import = use_callback(
+                    |_: ImportRequest| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
+                        let answer = ANSWER.take().unwrap();
+                        Box::pin(async move {
+                            answer.await.unwrap();
+                            Err("That link does not fit.".to_string())
+                        })
+                    },
+                );
+                let requests = TransferRequests {
+                    load_choices,
+                    import,
+                    ..use_page_requests(downloads)
+                };
+                let hosted = use_hosted_list(cards, vec![], AcquireHandlers::default(), requests);
+                rsx! { HostedTransfers { hosted, empty: rsx! {} } }
+            });
+            let html = |dom: &VirtualDom| dioxus_ssr::render(dom);
+            let field = "MusicBrainz release link or ID";
+            let refused = "That link does not fit.";
+            // The dots are built before the button.
+            let button = crate::listeners(&mut dom, "click")[1];
+            let picker = crate::click_and_find(&mut dom, button, "click");
+            dom.in_scope(ScopeId::ROOT, || {
+                edit_match_draft("Unsure.flac", |draft| draft.link = "typed by A".into())
+            });
+            crate::settle_and_find(&mut dom, "click");
+            let (server, answer) = oneshot::channel();
+            ANSWER.set(Some(answer));
+            for target in picker {
+                crate::click(&mut dom, target);
+            }
+            assert!(ANSWER.take().is_none(), "it was sent: {}", html(&dom));
+            let mut server = Some(server);
+            if !is_late {
+                server.take().unwrap().send(()).unwrap();
+                crate::settle_and_find(&mut dom, "click");
+                assert!(html(&dom).contains(refused), "{}", html(&dom));
+            }
+
+            dom.in_scope(ScopeId::ROOT, forget_transfers);
+            let built = crate::settle_and_find(&mut dom, "click");
+            let page = html(&dom);
+            assert!(!page.contains(field) && !page.contains(refused), "{page}");
+            if let Some(server) = server {
+                server.send(()).unwrap();
+                crate::settle_and_find(&mut dom, "click");
+            }
+            crate::click(&mut dom, built[1]);
+            let page = html(&dom);
+            assert!(page.contains(field), "{page}");
+            assert!(
+                !page.contains("typed by A") && !page.contains(refused),
+                "{page}"
+            );
+        }
     }
 
     #[test]
