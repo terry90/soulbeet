@@ -6,9 +6,9 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use chrono::DateTime;
 use reqwest::header::HeaderMap;
 use reqwest::Client;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use tokio::sync::{watch, Mutex as TokioMutex, RwLock};
 use uuid::Uuid;
 
@@ -22,8 +22,8 @@ use crate::discovery_play::{classify_song, map_owner};
 use crate::error::{CoreError, CoreResult};
 use crate::hearts::{self, HeartRefusal};
 use crate::models::{
-    DrainReport, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary, RefusedDecision,
-    SoulbeetAuth,
+    DrainReport, DroppedSong, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary,
+    RefusedDecision, SoulbeetAuth,
 };
 use crate::refusals;
 use crate::subsonic::SubsonicClient;
@@ -62,6 +62,43 @@ enum DispatchError {
     Permanent(CoreError),
     /// A Drop came too late: the song was kept meanwhile.
     SongStays,
+}
+
+/// A dropped song is kept with what it was called, because the library forgets it at once.
+async fn drop_payload(
+    tx: &mut SqliteConnection,
+    mutation: &OutboxMutation,
+) -> CoreResult<Option<String>> {
+    let OutboxMutation::Drop {
+        song_id,
+        discovery_track_id,
+        ..
+    } = mutation
+    else {
+        return Ok(None);
+    };
+    let song: Option<DroppedSong> = sqlx::query_as(
+        r#"
+        SELECT title, artist FROM (
+            SELECT title, artist_name AS artist, 0 AS place FROM tracks WHERE id = ?1
+            UNION ALL
+            SELECT title, artist, 1 FROM discovery_tracks WHERE song_id = ?1 OR id = ?2
+        )
+        WHERE title <> '' ORDER BY place LIMIT 1
+        "#,
+    )
+    .bind(song_id)
+    .bind(discovery_track_id)
+    .fetch_optional(tx)
+    .await?;
+    #[derive(Serialize)]
+    struct Named<'a> {
+        #[serde(flatten)]
+        mutation: &'a OutboxMutation,
+        #[serde(flatten)]
+        song: Option<DroppedSong>,
+    }
+    Ok(Some(serde_json::to_string(&Named { mutation, song })?))
 }
 
 /// Who has to answer a change. One of them can be away while the other is there.
@@ -246,10 +283,11 @@ impl MutationOutbox {
             }
         }
         let now = now_unix();
+        let is_drop = matches!(mutation, OutboxMutation::Drop { .. });
         let kind = mutation.kind_name();
         let song_id = mutation.song_id().to_string();
 
-        let _cache_guard = if matches!(mutation, OutboxMutation::Drop { .. }) {
+        let _cache_guard = if is_drop {
             match &self.cache {
                 Some(cache) => Some(cache.lock_cache().await),
                 None => None,
@@ -267,7 +305,9 @@ impl MutationOutbox {
         } else {
             None
         };
+        // These read before they write.
         let mut tx = if auth.is_some()
+            || is_drop
             || matches!(mutation, OutboxMutation::Star { .. })
             || refusals::can_be_given_back(&mutation)
         {
@@ -306,8 +346,8 @@ impl MutationOutbox {
             tx.commit().await?;
             return Ok(0);
         };
-        if let Some(with_title) = deletions::payload(&mut tx, &mutation).await? {
-            payload_json = with_title;
+        if let Some(with_song) = drop_payload(&mut tx, &mutation).await? {
+            payload_json = with_song;
         }
         if let Some(with_song) = refusals::payload(&mut tx, &mutation).await? {
             payload_json = with_song;

@@ -3,6 +3,7 @@ use core::fmt::{Display, Write as _};
 #[cfg(feature = "dioxus")]
 pub mod dioxus_hooks;
 pub mod format;
+mod matching;
 
 #[cfg(feature = "dioxus")]
 pub use dioxus_hooks::{use_i18n, use_locale_signal, use_provide_i18n};

@@ -92,7 +92,7 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
     let direct = use_direct_search(use_source_pick(session, true), server.services);
     let held = use_pick_held(
         move || player.offline_only(),
-        move || studio.transfers_snapshot.read().connected,
+        move || studio.list_freshness(player).holds_requests(),
     );
     // The pages of one server mean nothing to another.
     let address = use_memo(move || studio.config.read().soulbeet_base_url.clone());

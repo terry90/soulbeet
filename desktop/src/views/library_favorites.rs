@@ -104,7 +104,7 @@ pub(super) fn FavoritesPanel(settings: Signal<Option<SettingsTarget>>) -> Elemen
     let offline = player.offline_only();
     let sync = studio.sync_status.read();
     // The local copy is as old as the last sync.
-    let outdated = current.failed || (!offline && !sync.syncing && sync.last_error.is_some());
+    let outdated = current.failed || (!offline && !sync.syncing && sync.problem.is_some());
     let failed = outdated || (studio.local_files_failed)();
     let linked = is_linked(
         studio.config.read().navidrome.is_some(),

@@ -30,12 +30,48 @@ data class TransferRefusal(val asked: TransferRequest, val reason: String) {
     }
 }
 
-/** A download that starts over starts without the reasons of the last one. */
+/**
+ * A download that starts over starts without the reasons and the choices of the last one. One that
+ * is only not on the list keeps them.
+ */
 internal fun AppUiState.withTransfers(snapshot: FfiTransferSnapshot?): AppUiState {
-    // While the connection is down, the list says nothing about a download.
-    if (snapshot?.connected != true || transferRefusals.isEmpty()) return copy(transferSnapshot = snapshot)
-    val left = snapshot.groups.fold(emptyMap<String, TransferRefusal>()) { left, group ->
-        left + TransferRefusal.allOf(group, transferRefusals)
+    // An old list says nothing about how a download goes now.
+    if (snapshot?.freshness?.allowsChanges != true || transferRefusals.isEmpty() && matchPickers.isEmpty()) {
+        return copy(transferSnapshot = snapshot)
     }
-    return copy(transferSnapshot = snapshot, transferRefusals = left)
+    val rows = snapshot.groups.flatMap { group -> group.items.filter { it.item != group.keptItem } }
+        .associateBy { it.item }
+    // An import the server took left its row, or came back to it.
+    val answered = rows.keys + snapshot.groups.filter { !it.importSent }.mapNotNull { it.keptItem }
+    return copy(
+        transferSnapshot = snapshot,
+        transferRefusals = snapshot.stillAsked(transferRefusals),
+        matchPickers = matchPickers
+            .filter { (item, picker) ->
+                val isOver = rows[item]?.let { it.state !in MAY_COME_BACK } == true
+                !isOver && !(picker.draft?.isSent == true && item in answered)
+            }
+            .mapValues { (item, picker) -> if (item in rows) picker.copy(isOpen = false) else picker },
+    )
 }
+
+/** An import on its way can still come back, so its choices are of use until then. */
+private val MAY_COME_BACK = setOf(
+    FfiTransferState.WAITING,
+    FfiTransferState.ORGANIZING,
+    FfiTransferState.NEEDS_MATCH,
+    FfiTransferState.FAILED,
+)
+
+/** Only a row that still offers what was asked gets the reason. */
+internal fun AppUiState.withRefusal(items: Collection<String>, refusal: TransferRefusal): AppUiState {
+    val shown = transferSnapshot?.takeIf { it.freshness.allowsChanges } ?: return this
+    return copy(transferRefusals = transferRefusals + shown.stillAsked(items.associateWith { refusal }))
+}
+
+/** Whether a card in sight says why [items] were refused. */
+internal fun AppUiState.says(items: Collection<String>, refusal: TransferRefusal): Boolean =
+    showTransfersSheet && transferSnapshot?.freshness?.allowsChanges == true && items.any { transferRefusals[it] == refusal }
+
+private fun FfiTransferSnapshot.stillAsked(refusals: Map<String, TransferRefusal>) =
+    groups.fold(emptyMap<String, TransferRefusal>()) { left, group -> left + TransferRefusal.allOf(group, refusals) }

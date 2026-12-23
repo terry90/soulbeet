@@ -7,6 +7,8 @@ mod curation;
 mod device_moves;
 mod favorites;
 mod hearts;
+mod library_imports;
+mod list_freshness;
 mod mix_context;
 mod music_server;
 mod player_host;
@@ -153,8 +155,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let mixes_loaded = use_signal(|| false);
     let culture_loaded = use_signal(|| false);
     let upgrades_loaded = use_signal(|| false);
-    let downloads_loaded = use_signal(|| false);
-    let download_lists = use_signal(|| 0);
+    let list_freshness = list_freshness::use_list_freshness();
     let connect_devices = use_signal(Vec::<ConnectDevice>::new);
     let connect_status = use_signal(|| ConnectHubStatus::Connecting);
     let local_device_id = use_signal(load_or_create_device_id);
@@ -201,6 +202,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let playlists_refresh_tick = use_signal(|| 0u64);
     let selected_playlist_id = use_signal(|| None::<String>);
     let recent_albums = use_signal(Vec::<SubsonicAlbumSummary>::new);
+    let first_songs_link = use_signal(String::new);
     let starred_tracks = use_signal(Vec::<PlayerTrack>::new);
     let favorites = use_signal(FavoritesState::default);
     let favorites_request = use_signal(|| 0u64);
@@ -244,8 +246,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let radio_req_gen = use_signal(|| 0u64);
     let search_query_override = use_signal(|| None::<String>);
     let archival_upgrades = use_signal(Vec::<ArchivalUpgradeJob>::new);
-    let library_import_event =
-        use_signal(|| None::<shared::library_import::LibraryImportEvent>);
+    let library_imports = library_imports::use_library_import_list(auth);
     let live_weather_location = use_signal(load_live_weather_location);
     let ws_connected = use_signal(|| false);
     let server_epoch = use_signal(|| None::<String>);
@@ -271,6 +272,21 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let auto_download_signal = use_signal(Vec::<shared::download::AutoDownloadEvent>::new);
     use_context_provider(|| AutoDownloadSignal(auto_download_signal));
 
+    #[cfg(feature = "web")]
+    let redial = use_hook(crate::websocket::Redial::default);
+    let attempt = use_callback({
+        #[cfg(feature = "web")]
+        let redial = redial.clone();
+        move |()| -> ui::Attempt {
+            #[cfg(feature = "web")]
+            return Box::pin(redial.now());
+            #[cfg(not(feature = "web"))]
+            return Box::pin(async {});
+        }
+    });
+    ui::use_transfers_link_provider(list_freshness.shown(), attempt);
+    ui::use_outdated_page_provider(outdated.into());
+
     let studio = use_context_provider(|| WebStudioContext {
         bootstrap,
         bootstrap_loaded,
@@ -280,8 +296,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         mixes_loaded,
         culture_loaded,
         upgrades_loaded,
-        downloads_loaded,
-        download_lists,
+        list_freshness,
         connect_devices,
         connect_status,
         local_device_id,
@@ -321,6 +336,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         playlists_refresh_tick,
         selected_playlist_id,
         recent_albums,
+        first_songs_link,
         starred_tracks,
         favorites,
         favorites_request,
@@ -363,7 +379,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         radio_req_gen,
         search_query_override,
         archival_upgrades,
-        library_import_event,
+        library_imports,
         live_weather_location,
         ws_connected,
         server_epoch,
@@ -589,21 +605,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
             studio.inbox.reload();
 
-            // Fallback guard so a blocked/stalled downloads WebSocket never leaves
-            // `downloads_loaded` stuck `false` indefinitely.
-            #[cfg(feature = "web")]
-            {
-                let mut studio_dl_timeout = studio;
-                spawn(async move {
-                    gloo_timers::future::TimeoutFuture::new(5_000).await;
-                    if *boot_gen.peek() == my_boot_gen
-                        && !*studio_dl_timeout.downloads_loaded.peek()
-                    {
-                        studio_dl_timeout.downloads_loaded.set(true);
-                    }
-                });
-            }
-
             // Bootstrap (OpenSubsonic coordinates + capabilities).
             music_server::ask_where_the_music_is(auth, studio, player_state).await;
 
@@ -810,6 +811,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         playback,
         player_ctx,
         auto_download_signal,
+        redial,
     );
 
     #[cfg(feature = "web")]

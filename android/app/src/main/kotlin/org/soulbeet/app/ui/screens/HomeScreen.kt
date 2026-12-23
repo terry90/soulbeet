@@ -2,6 +2,7 @@ package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
@@ -27,19 +28,23 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import org.soulbeet.app.isCurrent
 import org.soulbeet.app.data.FormattingUtils
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
@@ -67,6 +72,7 @@ import org.soulbeet.app.ui.components.SlimSeasonalHeroStrip
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
+import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.components.songRow
 import org.soulbeet.app.ui.components.tabIcon
@@ -97,6 +103,7 @@ fun HomeScreen(
     onGoToTrackAlbum: ((FfiTrack) -> Unit)? = null,
     onGoToTrackArtist: ((FfiTrack) -> Unit)? = null,
     onTriggerSync: () -> Unit,
+    firstSongs: FirstSongsActions,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -106,20 +113,69 @@ fun HomeScreen(
     }
     val slid = slidSongs(state.recentTracks)
 
+    val allowMixFallback = state.hasLoadedDiscoveryMeta || state.config.offlineOnly
+    val homeShelfPlaylists = state.userPlaylists.ifEmpty {
+        if (allowMixFallback) state.homeFallbackMixPlaylists else emptyList()
+    }
+    val hasShelves = state.quickResume.isNotEmpty() ||
+        sections.seasonalHero != null ||
+        state.pendingDiscoveryCount > 0 ||
+        sections.topRightNowMoments.isNotEmpty() ||
+        sections.coreDailyMixes.isNotEmpty() ||
+        homeShelfPlaylists.isNotEmpty() ||
+        state.recentTracks.isNotEmpty()
+
     val listPadding = bottomContentPadding.tabListPadding()
+    val hold = remember { GuideHold() }
+    val start = homeStart(state, hasShelves, hold, firstSongs.stands)
+    // What stands first below the title takes the focus of a guide that left.
+    val first = when {
+        start != null -> "start"
+        state.quickResume.isNotEmpty() -> "resume"
+        sections.seasonalHero != null -> "hero"
+        state.pendingDiscoveryCount > 0 -> "triage"
+        sections.topRightNowMoments.isNotEmpty() -> "now"
+        sections.coreDailyMixes.isNotEmpty() -> "daily"
+        homeShelfPlaylists.isNotEmpty() -> "playlists"
+        else -> "recent"
+    }
+    val landing = remember { FocusRequester() }
+    fun landsOn(place: String): Modifier =
+        if (hold.handsFocusOn && place == first) Modifier.focusRequester(landing).focusable() else Modifier
+    LaunchedEffect(hold.handsFocusOn) {
+        if (hold.handsFocusOn) {
+            // The list lays its new items out first.
+            withFrameNanos {}
+            landing.requestFocusIfPresent()
+        }
+    }
+    // The grey bars say already that songs are on their way.
+    var pulled by remember { mutableStateOf(false) }
+    LaunchedEffect(state.isSyncing) { if (!state.isSyncing) pulled = false }
     LibraryRefreshBox(
-        isRefreshing = state.isSyncing,
+        isRefreshing = state.isSyncing && (pulled || start != HomeStart.WAITING),
         libraryOpenFailed = state.libraryOpenFailed,
-        onRefresh = onTriggerSync,
+        onRefresh = {
+            pulled = true
+            onTriggerSync()
+        },
         errorBottomPadding = listPadding.calculateBottomPadding(),
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .then(if (start == HomeStart.GUIDE) Modifier.leavesEmptyField(hold, state.firstSongsLink) else Modifier),
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = listPadding,
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            item(key = "quick_resume") {
+            if (start != null) {
+                item(key = "home_start") {
+                    StartOfHome(start, state, firstSongs, hold, pageEnd = listPadding.calculateBottomPadding(), landing = landsOn("start"))
+                }
+            }
+            // Without this item the list would keep it at the top and the start above it, out of sight.
+            if (start == null || state.quickResume.isNotEmpty()) item(key = "quick_resume") {
                 if (state.quickResume.isNotEmpty()) {
                     Column(
                         modifier = Modifier.animateItem(),
@@ -129,6 +185,7 @@ fun HomeScreen(
                             text = stringResource(R.string.android_home_jump_back_in),
                             style = type.titleMd,
                             color = colors.textPrimary,
+                            modifier = landsOn("resume"),
                         )
                         BoxWithConstraints(Modifier.fillMaxWidth()) {
                             val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -165,7 +222,7 @@ fun HomeScreen(
                         isActive = isActiveMixSlug(state.activePlayingMixSlug, hero.slug),
                         onOpenDetail = { onOpenMix(hero) },
                         onPlay = { onPlayMix(hero) },
-                        modifier = Modifier.animateItem(),
+                        modifier = Modifier.animateItem().then(landsOn("hero")),
                     )
                 }
             }
@@ -181,7 +238,8 @@ fun HomeScreen(
                         modifier = Modifier
                             .animateItem()
                             .fillMaxWidth()
-                            .heightIn(min = 52.dp),
+                            .heightIn(min = 52.dp)
+                            .then(landsOn("triage")),
                     ) {
                         Row(
                             modifier = Modifier
@@ -239,7 +297,7 @@ fun HomeScreen(
                                 color = colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).then(landsOn("now")),
                             )
                             Text(
                                 text = stringResource(R.string.android_home_live_moments),
@@ -287,7 +345,7 @@ fun HomeScreen(
                                 color = colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).then(landsOn("daily")),
                             )
                             Text(
                                 text = stringResource(R.string.android_home_your_sound_upper),
@@ -315,10 +373,6 @@ fun HomeScreen(
             }
 
             // 6. Your Playlists Shelf (focused on user playlists; falls back to remaining mixes once discovery metadata is resolved)
-            val allowMixFallback = state.hasLoadedDiscoveryMeta || state.config.offlineOnly
-            val homeShelfPlaylists = state.userPlaylists.ifEmpty {
-                if (allowMixFallback) state.homeFallbackMixPlaylists else emptyList()
-            }
             if (homeShelfPlaylists.isNotEmpty()) {
                 val isMixFallback = state.userPlaylists.isEmpty()
                 item(key = "playlists_shelf") {
@@ -334,6 +388,7 @@ fun HomeScreen(
                             },
                             style = type.titleMd,
                             color = colors.textPrimary,
+                            modifier = landsOn("playlists"),
                         )
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -438,7 +493,7 @@ fun HomeScreen(
                         text = stringResource(R.string.android_home_quick_play),
                         style = type.titleMd,
                         color = colors.textPrimary,
-                        modifier = Modifier.animateItem(),
+                        modifier = Modifier.animateItem().then(landsOn("recent")),
                     )
                 }
                 itemsIndexed(state.recentTracks, key = { _, t -> "recent_${t.id}" }) { index, track ->
@@ -468,102 +523,6 @@ fun HomeScreen(
                             .songRow(gap = 24.dp, last = index == state.recentTracks.lastIndex)
                             .passedOver(track.id in slid),
                     )
-                }
-            }
-
-            // Loading / syncing / empty state when there are no items yet
-            val hasNoHomeContent = state.quickResume.isEmpty() &&
-                sections.seasonalHero == null &&
-                state.pendingDiscoveryCount == 0 &&
-                sections.topRightNowMoments.isEmpty() &&
-                sections.coreDailyMixes.isEmpty() &&
-                homeShelfPlaylists.isEmpty() &&
-                state.recentTracks.isEmpty()
-            if (hasNoHomeContent) {
-                val canShowEmptyStudio = state.hasLoadedLibrarySnapshot &&
-                    !state.isCompletingInitialSync &&
-                    !state.isSyncing
-                if (!canShowEmptyStudio) {
-                    item(key = "home_loading") {
-                        Surface(
-                            color = colors.surface,
-                            shape = SoulbeetShapes.lg,
-                            border = BorderStroke(1.dp, colors.borderSubtle),
-                            modifier = Modifier.animateItem(),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                CircularProgressIndicator(
-                                    color = colors.leafSolid,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                                Text(
-                                    text = if (state.isCompletingInitialSync || state.isSyncing) {
-                                        stringResource(R.string.android_home_syncing_library)
-                                    } else {
-                                        stringResource(R.string.android_home_loading_studio)
-                                    },
-                                    style = type.titleMd,
-                                    color = colors.textPrimary,
-                                )
-                                Text(
-                                    text = stringResource(R.string.android_home_loading_sub),
-                                    style = type.bodySm,
-                                    color = colors.textSecondary,
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    item(key = "home_empty") {
-                        Surface(
-                            color = colors.surface,
-                            shape = SoulbeetShapes.lg,
-                            border = BorderStroke(1.dp, colors.borderSubtle),
-                            modifier = Modifier.animateItem(),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.android_home_empty_title),
-                                    style = type.titleMd,
-                                    color = colors.textPrimary,
-                                )
-                                Text(
-                                    text = stringResource(R.string.android_home_empty_body),
-                                    style = type.bodySm,
-                                    color = colors.textSecondary,
-                                )
-                                TextButton(
-                                    onClick = onTriggerSync,
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Refresh,
-                                        contentDescription = null,
-                                        tint = colors.leafText,
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = stringResource(R.string.android_home_sync_now_cta),
-                                        style = type.body,
-                                        color = colors.leafText,
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }

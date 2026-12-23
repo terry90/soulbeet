@@ -15,6 +15,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.inspector.WindowInspector
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.window.DialogWindowProvider
 import java.util.WeakHashMap
 
@@ -56,6 +58,16 @@ internal class PressPlace {
         }
     }
 }
+
+/** How long the press that is under way is held already, for a rule like that of [PressPlace] in the core. */
+internal fun pressHeldMs(): ULong {
+    val began = PressUnderWay.began ?: return 0uL
+    return (SystemClock.uptimeMillis() - began).coerceAtLeast(0).toULong()
+}
+
+/** What it stands in tells [pressHeldMs] from the first press on. */
+@Composable
+internal fun FollowPresses() = LaunchedEffect(Unit) { PressUnderWay.followWindows() }
 
 /** Tells a click when its finger or key went down, which `onClick` does not say. */
 private object PressUnderWay {

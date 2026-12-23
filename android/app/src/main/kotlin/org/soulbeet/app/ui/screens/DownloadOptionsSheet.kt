@@ -141,8 +141,8 @@ private const val LowWindow = 480
 @Composable
 internal fun DownloadOptionsSheet(
     shown: SourcePickUi,
-    /** Whether Transfers hears from the server. */
-    isLive: Boolean,
+    /** The list of transfers is old, so nothing is asked of the server. */
+    isHeld: Boolean,
     offlineOnly: Boolean,
     onViewTransfers: () -> Unit,
     onDismiss: () -> Unit,
@@ -152,7 +152,7 @@ internal fun DownloadOptionsSheet(
 ) {
     val colors = LocalSoulbeetColors.current
     val isLow = LocalConfiguration.current.run { screenHeightDp < LowWindow * fontScale }
-    val held = whyHeld(shown.of.key, isLive, offlineOnly)
+    val held = whyHeld(isHeld, offlineOnly)
     val details = rememberSaveable(shown.of.key) { mutableStateOf<String?>(null) }
     val frame = PickFrame(
         above = if (isLow) 16.dp else 56.dp,
@@ -173,17 +173,11 @@ internal fun DownloadOptionsSheet(
 }
 
 /** Why nothing can be searched for or sent now. */
-@Composable
 @StringRes
-internal fun whyHeld(key: String?, isLive: Boolean, offlineOnly: Boolean): Int? {
-    // Lost, and not only on its way, once it was there.
-    var wasLive by rememberSaveable(key) { mutableStateOf(isLive) }
-    LaunchedEffect(isLive) { if (isLive) wasLive = true }
-    return when {
-        offlineOnly -> R.string.modal_offline_refused
-        wasLive && !isLive -> R.string.search_held_no_connection
-        else -> null
-    }
+internal fun whyHeld(isHeld: Boolean, offlineOnly: Boolean): Int? = when {
+    offlineOnly -> R.string.modal_offline_refused
+    isHeld -> R.string.search_held_no_connection
+    else -> null
 }
 
 /** What differs between the sheet of Download options and the page of Direct search. */

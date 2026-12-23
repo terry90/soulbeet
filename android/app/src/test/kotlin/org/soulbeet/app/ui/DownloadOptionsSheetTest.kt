@@ -2,6 +2,7 @@ package org.soulbeet.app.ui
 
 import android.view.WindowManager.LayoutParams
 import android.view.inspector.WindowInspector
+import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,7 +40,7 @@ import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.KeyInjectionScope
 import androidx.compose.ui.test.junit4.StateRestorationTester
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -103,11 +104,11 @@ import org.soulbeet.core.FfiPickWhy
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
 class DownloadOptionsSheetTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val pick = FakeSourcePick()
     private val shown = mutableStateOf(SourcePickUi(SourcePickFor("driftwood", driftwoodCodes), pickView(), pick))
-    private val isLive = mutableStateOf(true)
+    private val isHeld = mutableStateOf(false)
     private val offlineOnly = mutableStateOf(false)
     private val ticked = pickSongs(FfiPickSongState.TICKED)
     private val chosen = pickView(listOf(pickCard(songs = ticked, best = true), archiveCard))
@@ -134,7 +135,7 @@ class DownloadOptionsSheetTest {
         SoulbeetTheme {
             DownloadOptionsSheet(
                 shown = shown.value,
-                isLive = isLive.value,
+                isHeld = isHeld.value,
                 offlineOnly = offlineOnly.value,
                 onViewTransfers = { pick.asked += "transfers" },
                 onDismiss = { pick.asked += "close" },
@@ -335,19 +336,39 @@ class DownloadOptionsSheetTest {
 
     @Test
     fun theButtonsWaitWhileTheConnectionIsGone() {
-        isLive.value = false
+        isHeld.value = true
         show(chosen)
-        // It may still be on its way.
+        button("Download (3)").assertIsNotEnabled()
+        compose.runOnIdle { isHeld.value = false }
         button("Download (3)").assertIsEnabled()
-        compose.runOnIdle { isLive.value = true }
-        button("Download (3)").assertIsEnabled()
-        compose.runOnIdle { isLive.value = false }
+        compose.runOnIdle { isHeld.value = true }
         button("Download (3)").assertIsNotEnabled()
         turnTo(oneNotShared)
         button("Choose another source").assertIsNotEnabled()
         button("View transfers").assertIsEnabled()
-        compose.runOnIdle { isLive.value = true }
+        compose.runOnIdle { isHeld.value = false }
         button("Choose another source").assertIsEnabled()
+    }
+
+    private fun assertWaitsOverATurn() {
+        isHeld.value = true
+        show(chosen)
+        repeat(2) {
+            compose.turnPhone { Sheet() }
+            button("Download (3)").assertIsDisplayed().assertIsNotEnabled()
+        }
+        compose.runOnIdle { isHeld.value = false }
+        button("Download (3)").assertIsEnabled()
+        assertEquals(emptyList<String>(), pick.asked)
+    }
+
+    @Test
+    fun theButtonsStillWaitWhenThePhoneIsTurned() = assertWaitsOverATurn()
+
+    @Test
+    fun theButtonsStillWaitWhenThePhoneIsTurnedWithTheLargestText() {
+        RuntimeEnvironment.setFontScale(2f)
+        assertWaitsOverATurn()
     }
 
     @Test
@@ -766,7 +787,7 @@ class DownloadOptionsSheetTest {
         val gone = "No connection to the server. You can download when it is back."
         val offline = "Offline only is on. Go online first."
         show(chosen)
-        compose.runOnIdle { isLive.value = false }
+        compose.runOnIdle { isHeld.value = true }
         compose.onNodeWithText(gone).assertIsDisplayed()
         compose.saveScreen("options-no-connection")
         compose.runOnIdle { offlineOnly.value = true }
@@ -785,7 +806,7 @@ class DownloadOptionsSheetTest {
         val phone = StateRestorationTester(compose)
         phone.setContent { Sheet() }
         compose.focusSheet()
-        compose.runOnIdle { isLive.value = false }
+        compose.runOnIdle { isHeld.value = true }
         compose.onNodeWithContentDescription("Details for Driftwood Codes").performClick()
         compose.focusSheet()
         compose.onNodeWithText("prism · Free slot").assertIsDisplayed()

@@ -129,6 +129,9 @@ export async function seededFolder(
  */
 export async function confirmIn(page: Page, message: string): Promise<void> {
   const dialog = page.getByRole('dialog').filter({ has: page.getByText(message, { exact: true }) }).last();
+  // A press right after the one that opened it does not count.
+  await dialog.waitFor();
+  await page.waitForTimeout(600);
   await dialog.getByRole('button').last().click();
 }
 

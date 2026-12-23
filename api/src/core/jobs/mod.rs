@@ -684,11 +684,7 @@ pub(crate) async fn job_view(
 
 /// What a failed slot failed with: its index failure, else its row's failure.
 pub(crate) fn slot_failure(slot: &SlotView) -> Option<&Failure> {
-    let row = slot.row.as_ref()?;
-    match &row.index {
-        Some(IndexState::Failed(f)) => Some(f),
-        _ => row.failure.as_ref(),
-    }
+    slot.row.as_ref()?.last_failure()
 }
 
 /// The failed slot whose failure is the job's: the first in slot order that carries one.

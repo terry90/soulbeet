@@ -2,6 +2,8 @@ package org.soulbeet.app
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -9,9 +11,16 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import org.junit.After
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -27,9 +36,10 @@ import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.IncomingRoute
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ResolvedShareUrlUi
+import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.ui.noTransferDetails
-import org.soulbeet.core.FfiTransferAction
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.core.FfiAcquireAndPlayEvent
 import org.soulbeet.core.FfiAcquireAndPlayStage
@@ -158,6 +168,41 @@ class AcquireAndSyncLifecycleTest {
         provider = "deezer",
         nameKey = nameKey(artist, title),
         libraryKey = nameKey(artist, title),
+    )
+
+    private fun makeItem(
+        id: String,
+        item: String = id,
+        batchId: String? = null,
+        state: FfiTransferState,
+        progress: Double = 0.0,
+        isActive: Boolean = false,
+        needsAttention: Boolean = false,
+    ) = FfiTransferItem(
+        id = id,
+        item = item,
+        source = "peer",
+        backend = "slskd",
+        batchId = batchId,
+        batchLabel = null,
+        title = "Track",
+        artist = "Daft Punk",
+        state = state,
+        progress = progress,
+        speedBps = 0.0,
+        sizeBytes = 1000uL,
+        transferredBytes = 0uL,
+        error = null,
+        skipReason = null,
+        candidateCount = null,
+        canCancel = isActive,
+        needsAttention = needsAttention,
+        isActive = isActive,
+        problem = null,
+        menu = emptyList(),
+        importSent = false,
+        isChecking = false,
+        details = null,
     )
 
     private fun sampleSnapshot(
@@ -589,6 +634,7 @@ class AcquireAndSyncLifecycleTest {
             ),
             transferSnapshot = FfiTransferSnapshot(
                 connected = true,
+                freshness = FfiFreshness.LIVE,
                 items = activeGroup.items,
                 groups = listOf(activeGroup),
                 history = emptyList(),
@@ -707,7 +753,7 @@ class AcquireAndSyncLifecycleTest {
         advanceUntilIdle()
         // While the app dials again there is no snapshot, and the core still knows its rows.
         val connected = FfiTransferSnapshot(
-            connected = true, items = emptyList(), groups = emptyList(), history = emptyList(),
+            connected = true, freshness = FfiFreshness.LIVE, items = emptyList(), groups = emptyList(), history = emptyList(),
             activeCount = 0u, needsAttentionCount = 0u,
         )
         for (snapshot in listOf(null, connected, null)) {
@@ -996,6 +1042,310 @@ class AcquireAndSyncLifecycleTest {
         assertTrue(vm.uiState.value.ownedRemoteTrackIds.containsValue(track.id))
         assertNull(vm.uiState.value.notice)
         assertNull(vm.sourcePicks.shown.value)
+    }
+
+    @Test
+    fun aSongWhoseEndWasMissedIsAskedForAndStartsNothingByItself() = runTest(testDispatcher) {
+        val followed = mutableListOf<List<String>>()
+        val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap()) {
+            override suspend fun followRequest(requestId: String, jobId: String, artist: String, title: String) {
+                followed += listOf(requestId, jobId, artist, title)
+            }
+        }
+        var requests = 0
+        val server = Interceptor { chain ->
+            requests += 1
+            val started = """{"request_id":"req-$requests",
+                "status":{"kind":"started","job_id":"job-$requests","backend_ids":[]}}"""
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(started.toResponseBody("application/json".toMediaType())).build()
+        }
+        val api = SoulbeetApiClient(OkHttpClient.Builder().addInterceptor(server).build())
+        val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>(), api))
+        vm.coreClientProvider = { core }
+        vm.ioDispatcher = testDispatcher
+        models.started(vm)
+        val song = sampleOnlineTrack()
+        val key = acquireTrackKey(song)
+        val revisions = FfiDomainRevisions(0uL, 0uL, 0uL, 0uL, 0uL, 0uL, 0uL)
+        vm.signIn()
+        vm.onRevisionsSync("epoch", revisions)
+        fun shown() = vm.uiState.value.trackAcquireStates[key]
+        fun tell(request: String, stage: FfiAcquireAndPlayStage) {
+            vm.onAcquireAndPlayEvent(FfiAcquireAndPlayEvent(request, song.artist, song.title, null, stage))
+            runCurrent()
+        }
+        // Answers and signing out come from a thread of their own.
+        fun waitUntil(isDone: () -> Boolean) = repeat(1_000) {
+            runCurrent()
+            if (!isDone()) Thread.sleep(5)
+        }
+        fun ask(): List<String> {
+            followed.clear()
+            vm.getRemoteTrack(song, play = true)
+            waitUntil { followed.isNotEmpty() }
+            vm.dismissNotice()
+            return followed.single()
+        }
+
+        /** A long break, and after it a list that has nothing of the song. */
+        fun breakOff(job: String) {
+            val list = transferList(requests = mapOf(job to FfiStanding.Getting(41u)))
+            val now = System.currentTimeMillis()
+            fun isRunning() = shown() is TrackAcquireState.InFlight
+            vm.reconcileAcquisitionsFromTransferSnapshot(list, now)
+            for (away in listOf(60_000L, 3_600_000L)) {
+                vm.reconcileAcquisitionsFromTransferSnapshot(transferList(lists = 2u), now + away)
+                assertTrue("after $away ms", isRunning())
+            }
+            vm.onRevisionsSync("epoch after $job", revisions)
+            assertTrue("a server that started again", isRunning())
+            val asked = requests
+            vm.getRemoteTrack(song, play = true)
+            runCurrent()
+            assertEquals("the answer is still open", asked, requests)
+        }
+
+        val timedOut = FfiAcquireAndPlayStage.Failed("timeout", "Backend timeout", false, FfiTransferProblem.TOOK_TOO_LONG)
+        assertEquals(listOf("req-1", "job-1", song.artist, song.title), ask())
+        breakOff("job-1")
+        tell("req-0", FfiAcquireAndPlayStage.Unconfirmed)
+        assertEquals("req-1", (shown() as TrackAcquireState.InFlight).requestId)
+        tell("req-1", FfiAcquireAndPlayStage.Unconfirmed)
+        val why = "Couldn’t confirm. ${song.title} may be on its way. Check Transfers before you send it again."
+        assertEquals(why, vm.uiState.value.notice?.message)
+        assertTrue((shown() as TrackAcquireState.NeedsAttention).request.isUnconfirmed)
+        val asked = requests
+        vm.getRemoteTrack(song, play = true)
+        runCurrent()
+        assertEquals("it may still come, so it is not asked for again", asked, requests)
+        assertTrue(vm.uiState.value.showTransfersSheet)
+        vm.updateUiStateForTest { it.copy(showTransfersSheet = false) }
+        // The next list may know more of it.
+        tell("req-1", FfiAcquireAndPlayStage.Acquiring("", "", null, null))
+        assertEquals("job-1", (shown() as TrackAcquireState.InFlight).jobId)
+
+        tell("req-1", FfiAcquireAndPlayStage.Ready(null, null, isLossy = false, alreadyOwned = true, backendId = null))
+        assertNull(shown())
+        assertEquals("Added \"${song.title}\" to your library", vm.uiState.value.notice?.message)
+
+        assertEquals("req-2", ask().first())
+        breakOff("job-2")
+        tell("req-2", FfiAcquireAndPlayStage.NeedsManualChoice("", emptyList(), 0.0, 0.0))
+        assertTrue(shown() is TrackAcquireState.NeedsManualChoice)
+        assertNull("no sheet opens long after the press", vm.sourcePicks.shown.value)
+        assertNull(vm.uiState.value.notice)
+        vm.updateUiStateForTest { it.copy(trackAcquireStates = emptyMap()) }
+
+        assertEquals("req-3", ask().first())
+        breakOff("job-3")
+        tell("req-3", timedOut)
+        val failed = shown()
+        assertTrue(failed is TrackAcquireState.Failed)
+        assertEquals((failed as TrackAcquireState.Failed).message, vm.uiState.value.notice?.message)
+        assertEquals("no row but its own", setOf(key), vm.uiState.value.trackAcquireStates.keys)
+
+        // Asked for again, it hears nothing any more of what was asked before.
+        assertEquals("req-4", ask().first())
+        vm.updateUiStateForTest { it.copy(trackAcquireStates = emptyMap()) }
+        assertEquals("req-5", ask().first())
+        tell("req-4", timedOut)
+        assertEquals("req-5", (shown() as TrackAcquireState.InFlight).requestId)
+
+        val unlisted = "Navidrome scanned the library after this import and does not list the file"
+        tell("req-5", FfiAcquireAndPlayStage.Failed("index_not_found_after_scan", unlisted, true, FfiTransferProblem.NOT_ADDED))
+        assertEquals("req-5", (shown() as TrackAcquireState.NeedsAttention).request.requestId)
+        vm.getRemoteTrack(song, play = true)
+        assertTrue("a song that is there is not asked for again", vm.uiState.value.showTransfersSheet)
+        vm.updateUiStateForTest { it.copy(trackAcquireStates = emptyMap(), showTransfersSheet = false) }
+
+        assertEquals("req-6", ask().first())
+        vm.disconnectSession()
+        waitUntil { vm.uiState.value.trackAcquireStates.isEmpty() }
+        vm.dismissNotice()
+        tell("req-6", FfiAcquireAndPlayStage.Unconfirmed)
+        tell("req-6", timedOut)
+        assertTrue(vm.uiState.value.trackAcquireStates.isEmpty())
+        assertNull(vm.uiState.value.notice)
+    }
+
+    /** Starts a job for every request. [number] is asked for before each answer. */
+    private fun serverThatStarts(number: () -> Int): SoulbeetApiClient {
+        val server = Interceptor { chain ->
+            val n = number()
+            val started = """{"request_id":"req-$n","status":{"kind":"started","job_id":"job-$n","backend_ids":[]}}"""
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(started.toResponseBody("application/json".toMediaType())).build()
+        }
+        return SoulbeetApiClient(OkHttpClient.Builder().addInterceptor(server).build())
+    }
+
+    @Test
+    fun aRetryDoesWhatAFirstPressDoesWhateverIsListedOfTheAttemptBefore() = runTest(testDispatcher) {
+        val track = sampleTrack(id = "song-1", title = "Instant Crush", artist = "Daft Punk")
+        val stub = ConnectRemoteControlTest.StubCoreClient(tracks = mapOf(track.id to track))
+        val followed = mutableListOf<String>()
+        val core = object : CoreClient by stub {
+            override suspend fun followRequest(requestId: String, jobId: String, artist: String, title: String) {
+                followed += requestId
+            }
+        }
+        var requests = 0
+        var mayAnswer = CountDownLatch(1)
+        val api = serverThatStarts {
+            mayAnswer.await(10, TimeUnit.SECONDS)
+            requests
+        }
+        val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>(), api))
+        vm.coreClientProvider = { core }
+        vm.ioDispatcher = testDispatcher
+        val song = sampleOnlineTrack()
+        val key = acquireTrackKey(song)
+        val list = FfiTransferSnapshot(
+            connected = true, freshness = FfiFreshness.LIVE, items = emptyList(), groups = emptyList(),
+            history = emptyList(), activeCount = 0u, needsAttentionCount = 0u,
+        )
+        fun tell(stage: FfiAcquireAndPlayStage) {
+            vm.onAcquireAndPlayEvent(FfiAcquireAndPlayEvent("req-$requests", song.artist, song.title, null, stage))
+            runCurrent()
+        }
+
+        /** Everything a press says and does, with [earlier] on the list and [meanwhile] before the server answers. */
+        fun press(
+            end: FfiAcquireAndPlayStage,
+            earlier: FfiTransferItem? = null,
+            meanwhile: () -> Unit = {},
+        ): List<Any?> {
+            requests += 1
+            mayAnswer = CountDownLatch(1)
+            val before = if (earlier == null) emptyMap() else mapOf(key to TrackAcquireState.Failed("It failed", TrackAcquireState.InFlight(artist = song.artist, title = song.title, plays = null)))
+            val listed = list.copy(items = listOfNotNull(earlier))
+            vm.sourcePicks.clear()
+            vm.dismissNotice()
+            vm.signIn()
+            vm.updateUiStateForTest {
+                it.copy(
+                    trackAcquireStates = before,
+                    ownedRemoteTrackIds = emptyMap(),
+                    transferSnapshot = listed,
+                    playbackOrigin = PlaybackOrigin.UnknownExternal,
+                )
+            }
+            vm.getRemoteTrack(song, play = true)
+            runCurrent()
+            vm.reconcileAcquisitionsFromTransferSnapshot(listed)
+            meanwhile()
+            mayAnswer.countDown()
+            repeat(1_000) {
+                runCurrent()
+                if ("req-$requests" !in followed) Thread.sleep(5)
+            }
+            val running = vm.uiState.value.trackAcquireStates[key] as? TrackAcquireState.InFlight
+            val isItsOwn = running?.requestId == "req-$requests"
+            tell(end)
+            val state = vm.uiState.value
+            return listOf(
+                running != null, isItsOwn, state.trackAcquireStates[key], state.notice?.message,
+                state.playbackOrigin, vm.sourcePicks.shown.value != null,
+            )
+        }
+
+        val candidate = FfiAcquireChoiceCandidate(
+            source = "peer", groupId = "g1", title = song.title, artist = song.artist, backend = "slskd",
+            itemCount = 1u, expectedCount = 1u, totalSize = 30_000_000uL, quality = "FLAC", score = 0.8,
+            rawItemsJson = listOf("""{"id":"ic.flac"}"""),
+        )
+        val ready = FfiAcquireAndPlayStage.Ready("song-1", "FLAC", false, alreadyOwned = false, backendId = "slskd")
+        val choice = FfiAcquireAndPlayStage.NeedsManualChoice("search-1", listOf(candidate), 0.8, 0.9)
+        val timedOut = FfiAcquireAndPlayStage.Failed("timeout", "Backend timeout", false, FfiTransferProblem.TOOK_TOO_LONG)
+        val attempts = listOf(
+            makeItem("before", state = FfiTransferState.FAILED),
+            makeItem("before", state = FfiTransferState.CANCELLED),
+            makeItem("before", state = FfiTransferState.NEEDS_MATCH, needsAttention = true),
+            makeItem("before", state = FfiTransferState.IN_LIBRARY, progress = 100.0),
+            makeItem("before", state = FfiTransferState.DOWNLOADING, progress = 41.0, isActive = true),
+        ).map { it.copy(title = song.title, artist = song.artist) }
+        for (end in listOf(ready, choice, timedOut)) {
+            val first = press(end)
+            assertEquals(listOf(true, true), first.take(2))
+            for (attempt in attempts) {
+                assertEquals("$end after ${attempt.state}", first, press(end, attempt))
+            }
+            // A server that started again takes the row away, not the request.
+            val withoutRow = press(end) { vm.updateUiStateForTest { it.copy(trackAcquireStates = emptyMap()) } }
+            assertEquals("$end without a row", first, withoutRow)
+        }
+        val added = "Added \"${song.title}\" to your library"
+        val inLibrary = TrackAcquireState.InLibrary("song-1")
+        assertEquals(listOf(inLibrary, added, PlaybackOrigin.NonMix, false), press(ready, attempts[0]).drop(2))
+        assertEquals("its sources open", true, press(choice, attempts[0]).last())
+
+        // An end that came before the answer of the server is the end.
+        val timeOut = "Timed out waiting for a source. Try again."
+        val early = press(FfiAcquireAndPlayStage.Unconfirmed) { tell(timedOut) }
+        assertEquals(listOf(false, false), early.take(2))
+        assertEquals(timeOut, (early[2] as TrackAcquireState.Failed).message)
+    }
+
+    @Test
+    fun aRowIsFreeAgainOnceALiveListHadNothingOfItForAQuarterOfAnHour() = runTest(testDispatcher) {
+        val followed = mutableListOf<String>()
+        val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap()) {
+            override suspend fun followRequest(requestId: String, jobId: String, artist: String, title: String) {
+                followed += requestId
+            }
+        }
+        var requests = 0
+        val api = serverThatStarts { requests }
+        val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>(), api))
+        vm.coreClientProvider = { core }
+        vm.ioDispatcher = testDispatcher
+        val song = sampleOnlineTrack()
+        val key = acquireTrackKey(song)
+        val live = FfiTransferSnapshot(
+            connected = true, freshness = FfiFreshness.LIVE, items = emptyList(), groups = emptyList(),
+            history = emptyList(), activeCount = 0u, needsAttentionCount = 0u,
+        )
+        fun press() {
+            requests += 1
+            vm.signIn()
+            vm.updateUiStateForTest { it.copy(transferSnapshot = live) }
+            vm.getRemoteTrack(song, play = true)
+            repeat(1_000) {
+                runCurrent()
+                if ("req-$requests" !in followed) Thread.sleep(5)
+            }
+        }
+        fun request() = (vm.uiState.value.trackAcquireStates[key] as? TrackAcquireState.InFlight)?.requestId
+        fun pass(ms: Long) {
+            advanceTimeBy(ms)
+            runCurrent()
+        }
+        val quarter = 15 * 60_000L
+        press()
+        pass(quarter - 1_000)
+        assertEquals("req-1", request())
+
+        // Without a live list nobody can know, and after a break the core asks again.
+        vm.reconcileAcquisitionsFromTransferSnapshot(live.copy(freshness = FfiFreshness.STALE))
+        pass(quarter)
+        assertEquals("req-1", request())
+        vm.reconcileAcquisitionsFromTransferSnapshot(live)
+        pass(quarter - 1_000)
+        assertEquals("req-1", request())
+        vm.reconcileAcquisitionsFromTransferSnapshot(transferList(requests = mapOf("job-1" to FfiStanding.Getting(41u))))
+        pass(2 * quarter)
+        assertEquals("a long download", "req-1", request())
+
+        // It is gone from a list that says nothing more.
+        vm.reconcileAcquisitionsFromTransferSnapshot(live)
+        pass(quarter - 1_000)
+        assertEquals("req-1", request())
+        pass(1_001)
+        assertFalse(key in vm.uiState.value.trackAcquireStates)
+
+        press()
+        assertEquals("the song can be asked for again", "req-2", request())
     }
 
     @Test

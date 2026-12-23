@@ -25,13 +25,14 @@ use crate::error::{CoreError, CoreResult};
 use crate::locale::{normalize_preference_input, LocaleState, CURSOR_UI_LOCALE_DIRTY};
 use crate::models::{
     ClientBootstrapDto, LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
-    NavidromeCredentials, SoulbeetAuth, SyncReport,
+    NavidromeCredentials, NavidromeLink, SoulbeetAuth, SyncReport,
 };
 use crate::subsonic::{SubsonicAlbumDetail, SubsonicClient, SubsonicSong};
 
 pub(crate) const CURSOR_LAST_FULL_SYNC: &str = "last_full_sync_unix";
 /// How often a full sync was asked for that has not finished yet.
 const CURSOR_FULL_SYNC_ASKED: &str = "full_sync_asked";
+pub(crate) const CURSOR_NAVIDROME_LINK: &str = "navidrome_link";
 pub const CURSOR_LAST_FULL_RECONCILE: &str = "last_full_reconcile_unix";
 pub const FULL_RECONCILE_INTERVAL_SECS: i64 = 86_400;
 const CURSOR_LAST_ALBUM_CREATED: &str = "last_album_created_at";
@@ -433,6 +434,8 @@ impl SyncEngine {
             },
         )
         .await?;
+        let link = serde_json::to_string(&NavidromeLink::of(&dto))?;
+        set_cursor(&self.pool, CURSOR_NAVIDROME_LINK, &link).await?;
 
         let current = self.soulbeet_auth.read().await;
         let mut sync = self.locale.sync.lock().await;
@@ -1293,7 +1296,7 @@ impl SyncEngine {
                         tracing::warn!(
                             %album_id,
                             "an album could not be refreshed, the next sync asks again: {}",
-                            error_kind(&err)
+                            err.kind()
                         );
                         report.warnings.push(format!("album refresh failed: {err}"));
                     }
@@ -3869,17 +3872,6 @@ fn is_missing_item_error(err: &CoreError) -> bool {
     )
 }
 
-/// For the log: the full text of an error may carry an address or the name of a song.
-fn error_kind(err: &CoreError) -> String {
-    match err {
-        CoreError::ServerHttp { status, .. } => format!("HTTP {status}"),
-        CoreError::Subsonic { code, .. } => format!("Subsonic code {code}"),
-        CoreError::Http(err) if err.is_connect() => "no connection".into(),
-        CoreError::Http(err) if err.is_timeout() => "timeout".into(),
-        _ => "no usable answer".into(),
-    }
-}
-
 fn is_confirmed_deleted_error(err: &CoreError) -> bool {
     matches!(
         err,
@@ -5931,19 +5923,6 @@ mod tests {
         .await
         .unwrap();
         (server.asked.load(Ordering::SeqCst), saved, listed, deleted == 1)
-    }
-
-    #[test]
-    fn a_logged_error_names_no_address_and_no_song() {
-        use super::error_kind;
-        use crate::error::CoreError;
-
-        let body = "Song at http://192.0.2.1".to_string();
-        let http = CoreError::ServerHttp { status: 502, body: body.clone() };
-        assert_eq!(error_kind(&http), "HTTP 502");
-        let subsonic = CoreError::Subsonic { code: 40, message: body.clone() };
-        assert_eq!(error_kind(&subsonic), "Subsonic code 40");
-        assert_eq!(error_kind(&CoreError::Offline(body)), "no usable answer");
     }
 
     #[tokio::test]

@@ -11,8 +11,9 @@ use shared::transfers::TransferProblem;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::i18n::format_mix_title_localized;
 use ui::{
-    format_mix_title, friendly_error, one_song_message, problem_text, use_is_overlay_viewport,
-    use_player, use_search_commands_provider, AcquireStage, AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal,
+    failure_code_message, format_mix_title, friendly_error, one_song_message, problem_text,
+    use_is_overlay_viewport, use_player, use_search_commands_provider, AcquireStage,
+    AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal,
     AlbumDeleteGuardModal, CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab,
     IconDownload, IconLoader, LiveShareCard, LyricsPanel, Modal, MultiListenerGuardModal,
     NotificationsDrawer, OneSongRefusal, PaletteCategory, PaletteCommand, PlayerState,
@@ -97,7 +98,12 @@ pub(crate) fn acquire_transfer_rows(
                 AcquireStageBadge::NeedsManualChoice { .. } => AcquireStage::NeedsSource,
                 AcquireStageBadge::Failed { message } => AcquireStage::Failed {
                     reason: (item.failure.as_ref())
-                        .map(|failure| problem_text(t, TransferProblem::of(failure)).to_string())
+                        .map(|failure| match item.request_id {
+                            Some(_) => problem_text(t, TransferProblem::of(failure)),
+                            // The server did not even start it.
+                            None => failure_code_message(failure.code, t),
+                        })
+                        .map(ToString::to_string)
                         .or_else(|| spoken(message))
                         .unwrap_or_else(|| t.library_acquire_failed_body().to_string()),
                     told: (item.failure.as_ref()).map(|failure| failure.message.clone()),
@@ -967,7 +973,7 @@ fn StudioShellContent() -> Element {
                 return_focus_to: studio.downloads_toggle_ref,
                 acquire_items,
                 on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
-                    studio.open_acquire_picker(&key);
+                    studio.open_acquire_picker(auth, player, &key);
                 })),
                 on_retry_acquire: Some(EventHandler::new(move |key: String| {
                     studio.retry_acquire(auth, player, &key);
@@ -980,7 +986,6 @@ fn StudioShellContent() -> Element {
                         tab: Some("transfers".to_string()),
                     });
                 })),
-                loaded: (studio.downloads_loaded)(),
             }
 
             // Release Notes Modal (manual "What's new" or when a new version ships)

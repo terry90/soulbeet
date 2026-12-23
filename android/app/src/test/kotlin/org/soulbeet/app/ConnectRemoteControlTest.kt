@@ -43,6 +43,7 @@ import org.soulbeet.core.FfiConnectQueueItem
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiDiagnosis
 import org.soulbeet.core.FfiDirectService
 import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiDiscoveryTrack
@@ -63,12 +64,15 @@ import org.soulbeet.core.FfiEndlessTrack
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiImportChoice
+import org.soulbeet.core.FfiImportControl
+import org.soulbeet.core.FfiImportRefusal
 import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiNavidromeCredentials
 import org.soulbeet.core.FfiNotificationListPage
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
+import org.soulbeet.core.FfiOpenKind
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiOutboxRow
 import org.soulbeet.core.FfiOutboxSummary
@@ -100,6 +104,7 @@ import org.soulbeet.core.FfiTrackSort
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.core.FfiVoiceMatchResult
+import org.soulbeet.core.LibraryImportsListener
 import org.soulbeet.core.SourcePickHandle
 import org.soulbeet.core.SourcePickListener
 import org.soulbeet.core.TransferEventListener
@@ -1717,6 +1722,7 @@ class ConnectRemoteControlTest {
         override suspend fun listedSongs(songs: List<FfiOnlineTrackMatch>): List<FfiTransferState?> = songs.map { null }
         override suspend fun missesSongsOf(album: FfiOnlineAlbumMatch, songs: List<FfiOnlineTrackMatch>) = false
         override suspend fun forgetLooks() = Unit
+        override suspend fun followRequest(requestId: String, jobId: String, artist: String, title: String) = Unit
         override suspend fun changePassword(currentPassword: String, newPassword: String): String? = null
         override fun clearEventListener() { capturedEventListener = null }
         override suspend fun clearNavidromeCredentials() = Unit
@@ -1771,6 +1777,7 @@ class ConnectRemoteControlTest {
         override suspend fun discardDownloads(item: String, scope: String): FfiDiscardReply =
             throw UnsupportedOperationException()
         override suspend fun dismissTransfers(items: List<String>): UInt = 0u
+        override suspend fun jobDiagnosis(jobId: String): FfiDiagnosis = throw UnsupportedOperationException()
         override suspend fun previewDiscard(item: String): FfiDiscardReply = throw UnsupportedOperationException()
         override suspend fun disconnectTransfersWs() = Unit
         override suspend fun disconnectWs() = Unit
@@ -1848,7 +1855,8 @@ class ConnectRemoteControlTest {
         override suspend fun getRemoteArtist(artistId: String, name: String?): FfiRemoteArtistDetail = throw UnsupportedOperationException()
         override suspend fun getShareHistory(direction: FfiShareDirection, limit: UInt?, offset: UInt?): FfiShareHistoryPage = throw UnsupportedOperationException()
         override fun isOfflineOnly(): Boolean = false
-        override suspend fun libraryStats(): FfiLibraryStats = throw UnsupportedOperationException()
+        var stats: FfiLibraryStats? = null
+        override suspend fun libraryStats(): FfiLibraryStats = stats ?: throw UnsupportedOperationException()
         override suspend fun listAlbums(artistId: String?): List<FfiAlbum> = emptyList()
         override suspend fun listArtists(): List<FfiArtist> = emptyList()
         var waitingPicks: List<FfiDiscoveryTrack> = emptyList()
@@ -1891,7 +1899,16 @@ class ConnectRemoteControlTest {
         override suspend fun stopPinDownload(target: FfiPinTarget): Boolean = false
         override suspend fun nextPinRetryAt(): Long? = null
         override suspend fun prefetchQueue(queueTrackIds: List<String>, currentIndex: UInt, profile: FfiAudioQualityProfile, isWifi: Boolean): List<String> = emptyList()
-        override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice) = Unit
+        override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice, job: String?) = Unit
+        override fun setLibraryImportsListener(listener: LibraryImportsListener?) = Unit
+        override fun showLibraryImports(isShown: Boolean) = Unit
+        override fun refreshLibraryImports() = Unit
+        override fun showImportKind(importId: String, kind: FfiOpenKind) = Unit
+        override fun turnImportSong(importId: String, forward: Boolean) = Unit
+        override fun readImportSongsAgain(importId: String) = Unit
+        override suspend fun controlLibraryImport(importId: String, control: FfiImportControl, heldMs: ULong): FfiImportRefusal? = null
+        override suspend fun importLibrarySong(importId: String, songId: String, choice: FfiImportChoice, heldMs: ULong): FfiImportRefusal? = null
+        override suspend fun removeLibrarySong(importId: String, songId: String, heldMs: ULong): FfiImportRefusal? = null
         override suspend fun playbackSessionHeaders(url: String): List<FfiHttpHeader> = throw UnsupportedOperationException()
         override suspend fun resolvePlaybackSource(trackId: String, profile: FfiAudioQualityProfile): FfiPlaybackSource = throw UnsupportedOperationException()
         override suspend fun resolvePlaybackSourceWithOffline(

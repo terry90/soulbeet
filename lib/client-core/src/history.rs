@@ -224,12 +224,15 @@ async fn remove_history(conn: &mut SqliteConnection) -> CoreResult<()> {
 impl SoulbeetCore {
     pub(crate) async fn replace_auth(&self, auth: Option<SoulbeetAuth>) -> CoreResult<()> {
         let mut current = self.soulbeet_auth.write().await;
-        if *current != auth || auth.is_none() {
-            *current = auth;
-            self.sync.one_star.forget();
-            self.sync.history.invalidate(&self.pool).await?;
+        if *current == auth && auth.is_some() {
+            return Ok(());
         }
-        Ok(())
+        *current = auth;
+        self.sync.one_star.forget();
+        let invalidated = self.sync.history.invalidate(&self.pool).await;
+        drop(current);
+        self.transfers.account_changed().await;
+        invalidated
     }
 
     pub(crate) async fn reject_discovery_auth(

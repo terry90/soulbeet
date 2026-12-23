@@ -113,6 +113,25 @@ class PressPlaceTest {
     private val key = { isDown: Boolean -> hold(if (isDown) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP) }
 
     @Test
+    fun aPressTellsHowLongItIsHeld() {
+        val held = mutableListOf<ULong>()
+        compose.setContent {
+            FollowPresses()
+            Box(Modifier.size(240.dp).testTag("first").clickable { held += pressHeldMs() })
+        }
+        pass(20)
+        for (downFor in listOf(40L, 700L)) {
+            touch(MotionEvent.ACTION_DOWN)
+            pass(downFor)
+            touch(MotionEvent.ACTION_UP)
+        }
+        // A screen reader has no finger on it.
+        compose.onNodeWithTag("first").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        assertEquals(listOf(40uL, 700uL, 0uL), held)
+    }
+
+    @Test
     fun aFingerThatWentDownTooEarlyDoesNothingHoweverLongItIsHeld() {
         first { it() }
         assertEquals(emptyList<String>(), held(after = 100, downFor = 450, finger))

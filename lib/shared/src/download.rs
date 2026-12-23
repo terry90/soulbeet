@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::failure::{Cause, Failure, FailureCode, RetryAdvice, Stage};
 use crate::metadata::{Album, Track};
-use crate::transfers::{history_items, transfer_cards};
+use crate::transfers::{history_items, misses_in_library, transfer_cards};
 use std::collections::BTreeMap;
 
 pub use crate::events::{CurationPatch, DomainRevisions, StateDomain};
@@ -342,7 +342,12 @@ pub struct DiagnosticAttempt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
     pub outcome: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// None too for a reason of a later server.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::failure::one_that_is_known"
+    )]
     pub failure: Option<Failure>,
 }
 
@@ -351,10 +356,36 @@ pub struct DiagnosticAttempt {
 pub struct DiagnosticEvent {
     pub seq: u32,
     pub at: i64,
-    pub stage: Stage,
+    /// None for a step of a later server.
+    #[serde(
+        default,
+        deserialize_with = "crate::failure::stage_that_is_known"
+    )]
+    pub stage: Option<Stage>,
     pub event: String,
     #[serde(default)]
     pub facts: serde_json::Map<String, serde_json::Value>,
+}
+
+impl DiagnosticAttempt {
+    pub fn seconds(&self) -> Option<u64> {
+        u64::try_from((self.ended_at? - self.started_at?).max(0)).ok()
+    }
+}
+
+impl DiagnosticEvent {
+    /// Its source and its reason, in the words of the server.
+    pub fn told(&self) -> Vec<&str> {
+        (["source", "code", "message"].iter())
+            .filter_map(|fact| self.facts.get(*fact)?.as_str())
+            .collect()
+    }
+
+    /// How many responses with how many files a search had.
+    pub fn found(&self) -> Option<(u64, u64)> {
+        let count = |fact| self.facts.get(fact).and_then(|n| n.as_u64()).unwrap_or(0);
+        (self.event == "search_diagnostics").then(|| (count("response_count"), count("file_count")))
+    }
 }
 
 /// Full decision audit trail and diagnostics for a single ledger job.
@@ -362,7 +393,15 @@ pub struct DiagnosticEvent {
 pub struct JobDiagnostics {
     pub job_id: String,
     pub state: String,
+    /// The job its request goes on under, after no source of this one sent it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_by: Option<String>,
+    /// None too for a reason of a later server.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::failure::one_that_is_known"
+    )]
     pub failure: Option<Failure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_stats: Option<SearchStats>,
@@ -370,6 +409,82 @@ pub struct JobDiagnostics {
     pub attempts: Vec<DiagnosticAttempt>,
     #[serde(default)]
     pub timeline: Vec<DiagnosticEvent>,
+}
+
+/// What became of the job of a request for one song, for a client that missed the news. What its
+/// files say in between is `RequestEnd`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JobEnd {
+    /// It goes on, and the news of it still comes.
+    Running,
+    InLibrary,
+    NeedsSource,
+    Failed(Option<Failure>),
+}
+
+impl JobDiagnostics {
+    /// None for a state this client does not know.
+    pub fn end(&self) -> Option<JobEnd> {
+        match self.state.as_str() {
+            "searching" | "queued" | "downloading" | "importing" | "indexing" => {
+                Some(JobEnd::Running)
+            }
+            "done" => Some(JobEnd::InLibrary),
+            "needs_source_choice" => Some(JobEnd::NeedsSource),
+            "needs_decision" | "failed" | "cancelled" | "dismissed" => {
+                Some(JobEnd::Failed(self.failure.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The row of a song that was imported, which the server does not list any more.
+    pub fn finished_row(&self, artist: &str, title: &str) -> DownloadProgress {
+        let name = format!("{artist} - {title}").replace(['/', '\\'], " ");
+        let last = self.attempts.last();
+        let source = last.and_then(|attempt| attempt.source.clone());
+        let missed = self.failure.clone().filter(misses_in_library);
+        // The server finds the song by its file when it looks for it again.
+        let item = (last.filter(|_| missed.is_some()))
+            .and_then(|attempt| attempt.item.clone())
+            .unwrap_or_else(|| name.clone());
+        DownloadProgress {
+            backend: last.and_then(|attempt| attempt.backend.clone()),
+            library_check: (missed.is_some()).then_some(LibraryCheck::Missed { at: None }),
+            failure: (self.failure.clone()).filter(|failure| !misses_in_library(failure)),
+            index: Some(missed.map_or(IndexState::Listed, IndexState::Failed)),
+            job_id: Some(self.job_id.clone()),
+            percent: 100.0,
+            batch_label: Some(name),
+            ..DownloadProgress::queued(item.clone(), source.unwrap_or_default(), item, 0)
+                .with_state(DownloadState::Imported)
+        }
+    }
+}
+
+/// How long the live news of a song, which can be played with it, may take once its end is on
+/// record.
+pub const LIVE_NEWS_MS: u32 = 3_000;
+
+/// How long to wait before a question about a request that got no answer is asked again over the
+/// same connection, after `repeats` such questions.
+pub fn asks_again_after_ms(repeats: u32) -> u32 {
+    match repeats {
+        0 => 5_000,
+        1 => 30_000,
+        _ => 60_000,
+    }
+}
+
+/// Whether the end of the request `job` may have been missed: the complete list has nothing of it
+/// that still moves.
+pub fn is_out_of_sight<'a>(
+    job: &str,
+    listed: impl IntoIterator<Item = &'a DownloadProgress>,
+) -> bool {
+    !listed
+        .into_iter()
+        .any(|row| row.in_flight() && row.job_id.as_deref() == Some(job))
 }
 
 /// A group of downloadable items (e.g., album from one source)
@@ -492,7 +607,7 @@ pub struct DownloadProgress {
     pub retryable: bool,
     /// Why the row failed or was skipped, typed; on an imported row, the step after the import
     /// that failed, which its note also says
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::failure::one_that_is_known")]
     pub failure: Option<Failure>,
     /// Which kind of skip an ImportSkipped row is
     #[serde(default)]
@@ -549,7 +664,7 @@ pub struct AskedAlbum {
 pub enum IndexState {
     Waiting,
     Listed,
-    Failed(Failure),
+    Failed(#[serde(deserialize_with = "crate::failure::why_not_listed")] Failure),
 }
 
 /// Whether an imported row's file can be looked for in the library, beside what `index` says.
@@ -814,12 +929,20 @@ impl DownloadProgress {
     pub(crate) fn is_over(&self) -> bool {
         !self.in_flight() && !self.keeps_download()
     }
+
+    /// What it failed with last: a file is looked for in the library after everything else.
+    pub fn last_failure(&self) -> Option<&Failure> {
+        match &self.index {
+            Some(IndexState::Failed(failure)) => Some(failure),
+            _ => self.failure.as_ref(),
+        }
+    }
 }
 
-/// Applies `rows`, a `DownloadEvent::Snapshot`, to the panel's rows. A row the panel holds in
-/// flight that the snapshot leaves out ended in a row the panel never got, so the snapshot
-/// replaces every row in flight. The rows already over stay until the user clears them, and so
-/// does a song the library was asked for again: how that went is not known, so it is still missed.
+/// Applies `rows`, a `DownloadEvent::Snapshot`, to the panel's rows. The snapshot has every row
+/// of a job that is in flight or whose download is kept, so one it leaves out ended in a row the
+/// panel never got, and goes. The rows already over stay until the user clears them, and so does
+/// a song the library was asked for again: how that went is not known, so it is still missed.
 pub fn apply_snapshot(
     panel: &mut std::collections::HashMap<String, DownloadProgress>,
     rows: Vec<DownloadProgress>,
@@ -832,7 +955,10 @@ pub fn apply_snapshot(
         row.import_sent = false;
         row.check_sent = false;
     }
-    panel.retain(|_, row| !row.in_flight() && !row.is_unconfirmed());
+    let has_to_be_listed = |row: &DownloadProgress| {
+        row.in_flight() || (row.keeps_download() && row.job_id.is_some())
+    };
+    panel.retain(|_, row| !has_to_be_listed(row) && !row.is_unconfirmed());
     for row in rows {
         panel.insert(row.item.clone(), row);
     }
@@ -1174,6 +1300,12 @@ pub struct MatchChoices {
     /// True when the last import failed because the files lacked artist/title tags for as-is import.
     #[serde(default)]
     pub missing_tags: bool,
+    /// Names the import they are for, and goes back with the choice. None from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+    /// How many files that import has, where the server knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<u32>,
 }
 
 const MAX_LABEL_BYTES: usize = 200;
@@ -1498,6 +1630,10 @@ pub enum AcquireAndPlayStage {
         backend_name: String,
         source: Option<String>,
         quality: Option<String>,
+        /// The job it downloads as, told with its source. The one the request started with, or
+        /// another when that one came to nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job_id: Option<String>,
     },
     /// Tagging and moving into the library via beets.
     Importing,
@@ -1519,7 +1655,10 @@ pub enum AcquireAndPlayStage {
         threshold: f64,
     },
     /// Pipeline terminated with an error.
-    Failed { failure: Failure },
+    Failed {
+        #[serde(deserialize_with = "crate::failure::why_not_downloaded")]
+        failure: Failure,
+    },
 }
 
 /// WebSocket event pushed on the user's download channel during Acquire & Play.
@@ -1700,7 +1839,11 @@ pub enum AutoDownloadEvent {
         reason: ManualReason,
     },
     /// Auto-download pipeline failed
-    Failed { batch_id: String, failure: Failure },
+    Failed {
+        batch_id: String,
+        #[serde(deserialize_with = "crate::failure::why_not_downloaded")]
+        failure: Failure,
+    },
 }
 
 impl AutoDownloadEvent {
@@ -1797,6 +1940,109 @@ mod tests {
             RetryAdvice::SameSourceLater,
             "stopped",
         )
+    }
+
+    fn job(answer: serde_json::Value) -> JobDiagnostics {
+        serde_json::from_value(answer).unwrap()
+    }
+
+    #[test]
+    fn a_missed_end_is_read_from_what_the_server_recorded() {
+        let end = |state: &str| job(serde_json::json!({ "job_id": "j", "state": state })).end();
+        for state in ["searching", "queued", "downloading", "importing"] {
+            assert_eq!(end(state), Some(JobEnd::Running), "{state}");
+        }
+        assert_eq!(end("indexing"), Some(JobEnd::Running));
+        assert_eq!(end("done"), Some(JobEnd::InLibrary));
+        assert_eq!(end("needs_source_choice"), Some(JobEnd::NeedsSource));
+        for state in ["needs_decision", "failed", "cancelled", "dismissed"] {
+            assert_eq!(end(state), Some(JobEnd::Failed(None)), "{state}");
+        }
+        assert_eq!(end("of a newer server"), None);
+
+        let failed = JobDiagnostics {
+            failure: Some(failure()),
+            ..job(serde_json::json!({ "job_id": "j", "state": "failed" }))
+        };
+        assert_eq!(failed.end(), Some(JobEnd::Failed(Some(failure()))));
+    }
+
+    #[test]
+    fn a_song_that_was_missed_is_in_the_library_under_its_own_name() {
+        let done = job(serde_json::json!({
+            "job_id": "j",
+            "state": "done",
+            "attempts": [
+                { "slot": 0, "attempt": 1, "source": "first", "outcome": "failed" },
+                { "slot": 0, "attempt": 2, "source": "peer", "backend": "slskd", "outcome": "done" },
+            ],
+        }));
+        let row = done.finished_row("AC/DC", "Night Prowler");
+        assert!(row.is_history());
+        assert_eq!(row.source, "peer");
+        assert_eq!(row.job_id.as_deref(), Some("j"));
+        let cards = transfer_cards([&row]);
+        assert_eq!(cards[0].artist, "AC DC");
+        assert_eq!(cards[0].title, "Night Prowler");
+        assert_eq!(history_items(&cards), std::slice::from_ref(&row.item));
+
+        let half_done = JobDiagnostics {
+            failure: Some(failure()),
+            ..done
+        };
+        let row = half_done.finished_row("Artist", "Title");
+        assert!(!row.is_history());
+        assert!(!row.is_missed(), "the library lists it");
+    }
+
+    #[test]
+    fn a_song_whose_end_was_missed_and_that_the_library_does_not_show_can_be_looked_for() {
+        let why = Failure::new(
+            FailureCode::IndexNotFoundAfterScan,
+            Stage::Index,
+            RetryAdvice::NotRetryable,
+            "",
+        );
+        let item = "Music/Highway/10 Night Prowler.flac";
+        let missed = JobDiagnostics {
+            failure: Some(why),
+            ..job(serde_json::json!({
+                "job_id": "j",
+                "state": "failed",
+                "attempts": [
+                    { "slot": 0, "attempt": 1, "source": "peer", "item": item, "outcome": "done" },
+                ],
+            }))
+        };
+        let row = missed.finished_row("AC/DC", "Night Prowler");
+        assert!(row.is_missed());
+        let mut panel = std::collections::HashMap::from([(row.item.clone(), row)]);
+        let look = LibraryLook {
+            job_id: "j".into(),
+            item: item.into(),
+        };
+        assert_eq!(begin_check(&mut panel, &[item.to_string()]), [look]);
+    }
+
+    #[test]
+    fn a_request_is_out_of_sight_once_nothing_of_it_moves() {
+        let moving = |state| DownloadProgress {
+            job_id: Some("j".into()),
+            ..row("a.flac", None, state)
+        };
+        let other = row("b.flac", None, DownloadState::InProgress);
+        assert!(is_out_of_sight("j", []));
+        assert!(is_out_of_sight("j", [&other]));
+        let queued = moving(DownloadState::Queued);
+        assert!(!is_out_of_sight("j", [&other, &queued]));
+        let kept = moving(DownloadState::ImportSkipped);
+        assert!(is_out_of_sight("j", [&kept]));
+    }
+
+    #[test]
+    fn a_question_without_an_answer_is_asked_again_less_and_less_often() {
+        let waits = [0, 1, 2, 3, 50].map(asks_again_after_ms);
+        assert_eq!(waits, [5_000, 30_000, 60_000, 60_000, 60_000]);
     }
 
     #[test]
@@ -2141,6 +2387,32 @@ mod tests {
         );
         assert_eq!(panel["running.flac"], running);
         assert_eq!(panel["new.flac"], new);
+    }
+
+    #[test]
+    fn a_snapshot_without_a_kept_download_takes_its_row_off() {
+        let kept = |item: &str| DownloadProgress {
+            retryable: true,
+            ..row_in(item, DownloadState::ImportSkipped)
+        };
+        let of_job = |item: &str, slot| {
+            let job = "job".into();
+            // As a client gets it.
+            let sent = serde_json::to_value(kept(item).with_job(JobSlot { job, slot }));
+            serde_json::from_value::<DownloadProgress>(sent.unwrap()).unwrap()
+        };
+        let rows = [
+            of_job("still kept.flac", 0),
+            of_job("discarded elsewhere.flac", 1),
+            // The server cannot list a row that belongs to no job.
+            kept("without a job.flac"),
+        ];
+        let mut panel: std::collections::HashMap<_, _> =
+            (rows.iter().cloned().map(|row| (row.item.clone(), row))).collect();
+        apply_snapshot(&mut panel, vec![rows[0].clone()]);
+        let mut items: Vec<&str> = panel.keys().map(String::as_str).collect();
+        items.sort();
+        assert_eq!(items, ["still kept.flac", "without a job.flac"]);
     }
 
     #[test]

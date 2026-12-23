@@ -1030,7 +1030,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     };
     let song_state = move |track: &CatalogTrack| {
         let (states, key) = (studio.acquire_states.read(), song_key(track));
-        let asked = states.get(&key).map(|state| (&state.badge, state.job_id.as_deref()));
+        let asked = states.get(&key).map(|state| (state.badge_in_search(), state.job_id.as_deref()));
         let has_come = studio.acquired_songs.read().contains_key(&key);
         let mut state = ui::song_state(&on_its_way.read(), asked, has_come, track);
         // Transfers shows the requests of this page as well.
@@ -1048,7 +1048,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             let key = song_key(&track);
             match song_state(&track).slot {
                 CatalogSlot::InTransfers { .. } => studio.open_downloads_drawer(),
-                CatalogSlot::Choose => studio.open_acquire_picker(&key),
+                CatalogSlot::Choose => studio.open_acquire_picker(auth, player, &key),
                 CatalogSlot::Failed => studio.retry_acquire(auth, player, &key),
                 CatalogSlot::Ready => {
                     let song = studio.acquired_songs.peek().get(&key).cloned();

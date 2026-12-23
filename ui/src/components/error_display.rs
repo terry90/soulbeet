@@ -78,7 +78,7 @@ pub fn server_is_away(error: &ServerFnError) -> bool {
     }
 }
 
-fn http_status(error: &ServerFnError) -> Option<u16> {
+pub(crate) fn http_status(error: &ServerFnError) -> Option<u16> {
     match error {
         ServerFnError::ServerError { code, .. }
         | ServerFnError::Request(dioxus::fullstack::RequestError::Status(_, code)) => Some(*code),

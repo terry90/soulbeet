@@ -69,6 +69,9 @@ pub struct AcquireTrackState {
     pub badge: AcquireStageBadge,
     /// Why the server gave up on it.
     pub failure: Option<Failure>,
+    /// Its end was missed, and the server could not say what became of it. What it does say later
+    /// still counts.
+    pub is_unconfirmed: bool,
     pub manual_choice: Option<(String, Vec<DownloadableGroup>)>,
     pub auto_play: bool,
     pub(super) playback_device_id: Option<String>,
@@ -92,6 +95,7 @@ impl AcquireTrackState {
             catalog_id,
             badge: AcquireStageBadge::Acquiring { label: None },
             failure: None,
+            is_unconfirmed: false,
             manual_choice: None,
             auto_play,
             playback_device_id,
@@ -119,6 +123,21 @@ impl AcquireTrackState {
             && self
                 .listed(downloads)
                 .is_some_and(|row| song_status(row) != SongStatus::Failed || row.keeps_download())
+    }
+
+    /// Whether the server may still tell more about it.
+    #[cfg(any(feature = "web", test))]
+    pub(super) fn is_awaited(&self) -> bool {
+        self.badge.is_in_flight() || self.is_unconfirmed
+    }
+
+    /// A song whose end nobody could confirm may still come. Another download would bring it twice,
+    /// so Search leads to Transfers.
+    pub fn badge_in_search(&self) -> &AcquireStageBadge {
+        match self.is_unconfirmed {
+            true => &AcquireStageBadge::NeedsAttention,
+            false => &self.badge,
+        }
     }
 
     pub(super) fn retry(&self) -> Option<Self> {

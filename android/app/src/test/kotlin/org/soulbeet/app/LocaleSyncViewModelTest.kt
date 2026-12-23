@@ -23,6 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.core.FfiClientBootstrap
+import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -142,6 +143,27 @@ class LocaleSyncViewModelTest {
         assertEquals(listOf("fr", "de"), core.setActiveLocaleCalls)
         assertEquals(listOf<String?>("fr", null), core.setLocalePreferenceCalls)
         assertTrue(SoulbeetMediaRepository.shared.localeVersion.value > versionBeforeAuto)
+    }
+
+    @Test
+    fun openMatchesAreInTheNewLanguage() = runTest(testDispatcher) {
+        val (vm, core) = newViewModel()
+        SoulbeetCoreProvider.install(
+            object : CoreClient by core {
+                override suspend fun fetchImportChoices(item: String) =
+                    matches(edition("r1", difference = "in ${core.getActiveLocale()}"))
+            },
+        )
+        suspend fun difference(words: String) = vm.uiState.first { state ->
+            state.matchPickers["a.flac"]?.draft?.found?.candidates?.single()?.difference == words
+        }
+        core.setActiveLocale("en")
+        vm.findTransferMatches("a.flac")
+        difference("in en")
+
+        vm.setLocalePreference("fr")
+        vm.localePreferenceJob?.join()
+        assertTrue(difference("in fr").matchPickers.getValue("a.flac").isOpen)
     }
 
     @Test

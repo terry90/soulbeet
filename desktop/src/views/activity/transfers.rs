@@ -4,13 +4,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
+use client_core::TransferSnapshot;
 use dioxus::prelude::*;
-use shared::download::{ImportChoice, JobDiagnostics, MatchCandidate, MatchChoices};
+use shared::download::{JobDiagnostics, MatchChoices};
+use shared::freshness::Freshness;
+use shared::transfers::TransferCard;
 use ui::{
-    use_hosted_list, use_i18n, use_player, AcquireHandlers, DiscardAnswer, DiscardRequests,
-    HostedList, HostedTransfers, IconCheck, MatchesShown, OfflineMessage, PickerNotice,
-    TransferRequests, TransfersDrawer, TransfersEmptyState, Translator, SECTION_TITLE,
-    TRANSFERS_TITLE,
+    use_freshness, use_hosted_list, use_i18n, use_player, AcquireHandlers, DiscardAnswer,
+    DiscardRequests, HostedList, HostedTransfers, ImportRequest, NoTransfers, OfflineMessage,
+    RefusedRequest, TransferRequests, TransfersDrawer, Translator, SECTION_TITLE, TRANSFERS_TITLE,
 };
 
 use crate::desktop_state::use_desktop_studio;
@@ -21,15 +23,33 @@ struct DesktopTransfers {
     empty: Element,
 }
 
+/// Why there is no list, once none is asked for: the server of the app is missing, or it refused
+/// the session.
+fn hint_without_list(t: Translator, has_server: bool) -> &'static str {
+    match has_server {
+        false => t.settings_desktop_activity_connect_transfers_hint(),
+        true => t.errors_session_expired(),
+    }
+}
+
+/// Nothing is asked for any more, so what was listed before is nobody's list.
+fn cards_of(freshness: Freshness, list: &TransferSnapshot) -> Vec<TransferCard> {
+    match freshness {
+        Freshness::Off => vec![],
+        _ => list.cards.clone(),
+    }
+}
+
 /// `heading` is the id of the one over the list.
-fn use_desktop_transfers(heading: &'static str) -> DesktopTransfers {
+fn use_desktop_transfers(heading: &'static str, is_covered: bool) -> DesktopTransfers {
     let t = use_i18n();
     let studio = use_desktop_studio();
     let player = use_player();
-    let is_listed = use_memo(move || studio.has_soulbeet_server() && !player.offline_only());
-    let cards = use_memo(move || match is_listed() {
-        true => studio.transfers_snapshot.read().cards.clone(),
-        false => vec![],
+    let cards = use_memo(move || {
+        cards_of(
+            studio.list_freshness(player),
+            &studio.transfers_snapshot.read(),
+        )
     });
     let requests = TransferRequests {
         stop: use_callback(
@@ -48,8 +68,8 @@ fn use_desktop_transfers(heading: &'static str) -> DesktopTransfers {
             },
         ),
         import: use_callback(
-            move |(item, choice): (String, ImportChoice)| -> Pin<Box<dyn Future<Output = Result<(), String>>>> {
-                Box::pin(studio.resolve_transfer_match(item, choice))
+            move |request: ImportRequest| -> Pin<Box<dyn Future<Output = Result<(), RefusedRequest>>>> {
+                Box::pin(studio.resolve_transfer_match(request))
             },
         ),
         discard: DiscardRequests {
@@ -67,45 +87,60 @@ fn use_desktop_transfers(heading: &'static str) -> DesktopTransfers {
                 Box::pin(studio.job_diagnostics(job_id))
             },
         )),
-        matches: Some(use_callback(move |shown: MatchesShown| {
-            rsx! {
-                Matches {
-                    choices: shown.choices,
-                    busy: shown.busy,
-                    refusal: shown.refusal,
-                    on_choose: shown.on_choose,
-                }
-            }
-        })),
     };
-    let list = use_hosted_list(cards, vec![], AcquireHandlers::default(), requests);
-    let empty = if !studio.has_soulbeet_server() {
-        rsx! {
-            div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-[20px] text-[13px] text-beet-text-secondary",
-                "{t.settings_desktop_activity_connect_transfers_hint()}"
-            }
+    // They answer what was asked for here, also while there is no list.
+    let is_offline_only = studio.has_soulbeet_server() && player.offline_only();
+    let asked = match studio.has_soulbeet_server() && !is_offline_only {
+        true => studio.acquire_rows(),
+        false => vec![],
+    };
+    let ask_again = use_callback(move |key: String| {
+        let mut studio = studio;
+        let refused = studio.refused_acquires.peek().get(&key).cloned();
+        if let Some(refused) = refused {
+            let plays = !studio.downloads_only.peek().contains(&key);
+            studio.acquire_remote(player, refused.remote, plays);
         }
-    } else if player.offline_only() {
-        rsx! {
+    });
+    let dismiss = use_callback(move |key: String| {
+        let mut studio = studio;
+        studio.dismiss_refused_acquire(&key);
+    });
+    let handlers = AcquireHandlers {
+        on_retry: Some(ask_again),
+        on_dismiss: Some(dismiss),
+        ..AcquireHandlers::default()
+    };
+    let list = use_hosted_list(cards, asked, handlers, requests);
+    let empty = match use_freshness() {
+        _ if is_offline_only => rsx! {
             OfflineMessage {
                 line: t.settings_desktop_activity_offline_transfers_hint(),
                 on_go_online: move |()| player.set_offline_only(false),
                 then_focus: heading,
             }
-        }
-    } else {
-        rsx! { TransfersEmptyState { hint: t.downloads_empty_inline_hint() } }
+        },
+        Freshness::Off => rsx! {
+            div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-[20px] text-[13px] text-beet-text-secondary",
+                {hint_without_list(t, studio.has_soulbeet_server())}
+            }
+        },
+        _ => rsx! { NoTransfers { hint: t.downloads_empty_inline_hint(), is_covered } },
     };
     DesktopTransfers { list, empty }
 }
 
 #[component]
-pub(super) fn ServerTransfers() -> Element {
+pub(super) fn ServerTransfers(
+    shown: bool,
+    /// Whether the drawer is open over it.
+    is_covered: bool,
+) -> Element {
     let t = use_i18n();
-    let DesktopTransfers { list, empty } = use_desktop_transfers(SECTION_TITLE);
+    let DesktopTransfers { list, empty } = use_desktop_transfers(SECTION_TITLE, is_covered);
     rsx! {
-        section { aria_label: t.activity_tab_transfers(),
-            HostedTransfers { hosted: list, empty }
+        section { aria_label: t.activity_tab_transfers(), hidden: !shown,
+            HostedTransfers { hosted: list, empty, shown }
         }
     }
 }
@@ -117,124 +152,9 @@ pub fn DesktopTransfersDrawer(
     return_focus_to: ReadSignal<Option<Rc<MountedData>>>,
     on_open_activity: EventHandler,
 ) -> Element {
-    let DesktopTransfers { list, empty } = use_desktop_transfers(TRANSFERS_TITLE);
+    let DesktopTransfers { list, empty } = use_desktop_transfers(TRANSFERS_TITLE, false);
     rsx! {
         TransfersDrawer { is_open, return_focus_to, on_open_activity, hosted: list, empty }
-    }
-}
-
-fn match_percent(per_mille: u16) -> String {
-    format!("{}.{}%", per_mille / 10, per_mille % 10)
-}
-
-fn release_line(t: Translator, candidate: &MatchCandidate) -> String {
-    let spoken = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
-    let parts = [
-        spoken(&candidate.album),
-        candidate.year.map(|year| year.to_string()),
-        spoken(&candidate.country),
-        (candidate.tracks).map(|fit| t.downloads_picker_matched_of(fit.total as u64, fit.matched)),
-    ];
-    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
-}
-
-const SHOWN_RELEASES: usize = 6;
-
-/// The releases a kept download can be imported as.
-#[component]
-fn Matches(
-    choices: MatchChoices,
-    busy: bool,
-    /// Why the last choice was refused.
-    refusal: Option<String>,
-    on_choose: Callback<ImportChoice>,
-) -> Element {
-    let t = use_i18n();
-    let mut link = use_signal(String::new);
-    // The release tried last. The reason stands under it, as the list can be longer than the window.
-    let mut tried = use_signal(|| None::<String>);
-    rsx! {
-        div { class: "mt-[14px] pt-[14px] border-t border-beet-border-subtle space-y-3",
-            div {
-                p { class: "text-[13px] font-semibold text-beet-text-primary",
-                    "{t.settings_desktop_activity_match_picker_title()}"
-                }
-                p { class: "text-[11px] text-beet-text-secondary",
-                    "{t.settings_desktop_activity_match_picker_desc()}"
-                }
-            }
-            if choices.candidates.is_empty() {
-                p { class: "text-[12px] text-beet-text-secondary",
-                    "{t.settings_desktop_activity_no_candidates()}"
-                }
-            }
-            div { class: "space-y-2",
-                for candidate in choices.candidates.iter().take(SHOWN_RELEASES) {
-                    div {
-                        key: "{candidate.data_source}-{candidate.id}",
-                        class: "p-2.5 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle flex flex-wrap items-center justify-between gap-x-3",
-                        div { class: "min-w-0 flex-1 [overflow-wrap:anywhere]",
-                            p { class: "text-[13px] font-medium text-beet-text-primary",
-                                "{candidate.artist} - {candidate.title}"
-                            }
-                            p { class: "text-[11px] text-beet-text-secondary", {release_line(t, candidate)} }
-                            if !candidate.differs.is_empty() {
-                                p { class: "text-[11px] text-beet-text-tertiary",
-                                    "{t.downloads_picker_differs(candidate.differs.join(\", \"))}"
-                                }
-                            }
-                        }
-                        span { class: "tabular-nums-mono text-[11px] font-semibold text-beet-leaf-text shrink-0",
-                            {match_percent(candidate.per_mille)}
-                        }
-                        button {
-                            r#type: "button",
-                            disabled: busy,
-                            class: "inline-flex items-center gap-1 h-7 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-wait",
-                            onclick: {
-                                let choice = ImportChoice::Candidate {
-                                    data_source: candidate.data_source.clone(),
-                                    id: candidate.id.clone(),
-                                };
-                                let id = candidate.id.clone();
-                                move |_| {
-                                    tried.set(Some(id.clone()));
-                                    on_choose.call(choice.clone());
-                                }
-                            },
-                            IconCheck { size: 12 }
-                            span { "{t.settings_desktop_activity_use_match()}" }
-                        }
-                        if tried.read().as_ref() == Some(&candidate.id) {
-                            PickerNotice { text: refusal.clone() }
-                        }
-                    }
-                }
-            }
-            // MusicBrainz direct ID / URL input
-            div { class: "flex items-center gap-2 pt-1",
-                input {
-                    r#type: "text",
-                    value: "{link}",
-                    placeholder: "{t.settings_desktop_activity_mb_placeholder()}",
-                    class: "flex-1 min-w-0 h-8 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[12px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
-                    oninput: move |evt| link.set(evt.value()),
-                }
-                button {
-                    r#type: "button",
-                    disabled: busy || link().trim().is_empty(),
-                    class: "h-8 px-3 rounded-[8px] bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
-                    onclick: move |_| {
-                        tried.set(None);
-                        on_choose.call(ImportChoice::MusicBrainz(link.peek().trim().to_string()));
-                    },
-                    "{t.settings_desktop_activity_apply_link()}"
-                }
-            }
-            if tried.read().is_none() {
-                PickerNotice { text: refusal }
-            }
-        }
     }
 }
 
@@ -290,8 +210,8 @@ mod tests {
             }),
             import: use_callback(move |_| {
                 let answer = answer.call(());
-                Box::pin(async move { Err(answer.await) })
-                    as Pin<Box<dyn Future<Output = Result<(), String>>>>
+                Box::pin(async move { Err(answer.await.into()) })
+                    as Pin<Box<dyn Future<Output = Result<(), RefusedRequest>>>>
             }),
             discard: DiscardRequests {
                 preview: use_callback(|_| Box::pin(std::future::pending()) as DiscardAnswer),
@@ -303,7 +223,6 @@ mod tests {
                 Box::pin(async move { Err(format!("asked about {job_id}")) })
                     as Pin<Box<dyn Future<Output = Result<JobDiagnostics, String>>>>
             })),
-            matches: None,
         };
         use_hosted_list(cards, vec![], AcquireHandlers::default(), requests)
     }
@@ -316,7 +235,7 @@ mod tests {
                     Box::pin(std::future::pending()) as Pin<Box<dyn Future<Output = String>>>
                 });
                 let hosted = use_list(downloads, answer);
-                rsx! { HostedTransfers { hosted, empty: rsx! {} } }
+                rsx! { HostedTransfers { hosted, empty: rsx! {}, shown: true } }
             },
             rows,
         )
@@ -336,13 +255,14 @@ mod tests {
 
     /// Answers as a server does that keeps nothing of the download any more.
     async fn nothing_kept(notices: ui::Notices) -> String {
+        let account = ui::TransferAccount::now();
         let answer = ANSWER.take().unwrap();
         answer.await.unwrap();
         let refusal = CoreError::TransferRefused {
             reason: TransferRefusal::FilesGone,
             gone: true,
         };
-        transfer_refusal(Translator(ui::Locale::En), notices, &refusal)
+        transfer_refusal(account, ui::Translator(ui::Locale::En), notices, &refusal)
     }
 
     /// One download that waits for a match, on a server that has lost it.
@@ -361,7 +281,7 @@ mod tests {
             });
             let hosted = use_list(downloads, answer);
             rsx! {
-                HostedTransfers { hosted, empty: rsx! {} }
+                HostedTransfers { hosted, empty: rsx! {}, shown: true }
                 ui::FloatingNotice { notices }
             }
         })
@@ -440,6 +360,44 @@ mod tests {
             }
         }
         assert_eq!(unread, []);
+    }
+
+    #[tokio::test]
+    async fn nobody_hears_why_the_download_of_the_last_account_is_gone() {
+        let (answer, wait) = oneshot::channel();
+        ANSWER.set(Some(wait));
+        let mut dom = lost_download();
+        let button = clickable(dom.rebuild_to_vec()).nth(1).unwrap();
+        click(&mut dom, button);
+        assert!(ANSWER.with_borrow(Option::is_none), "asked nothing");
+        dom.in_scope(ScopeId::ROOT, ui::forget_transfers);
+        let _ = answer.send(());
+        settle(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("are gone or have changed"), "{html}");
+    }
+
+    #[test]
+    fn a_list_that_nobody_asks_for_says_why_and_shows_nothing() {
+        for locale in ui::Locale::ALL.iter().copied() {
+            let t = Translator(locale);
+            let no_server = t.settings_desktop_activity_connect_transfers_hint();
+            assert_eq!(hint_without_list(t, false), no_server);
+            assert_eq!(hint_without_list(t, true), t.errors_session_expired());
+        }
+
+        let row = song("Old.flac", State::InProgress);
+        let list = TransferSnapshot {
+            cards: transfer_cards([&row]),
+            ..TransferSnapshot::default()
+        };
+        for (freshness, listed) in [
+            (Freshness::Off, 0),
+            (Freshness::Stale, 1),
+            (Freshness::Live, 1),
+        ] {
+            assert_eq!(cards_of(freshness, &list).len(), listed, "{freshness:?}");
+        }
     }
 
     #[test]

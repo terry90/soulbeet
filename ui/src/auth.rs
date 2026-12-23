@@ -1,6 +1,8 @@
 use api::auth::AuthResponse;
 use dioxus::prelude::*;
 
+use crate::forget_transfers;
+
 #[cfg(target_arch = "wasm32")]
 const LOGGED_OUT_STORAGE_KEY: &str = "soulbeet_logged_out";
 
@@ -43,6 +45,8 @@ pub struct Auth {
     /// The server stopped accepting a session that was in use here.
     ended: Signal<bool>,
     generation: Signal<u64>,
+    /// Who was signed in last, also while nobody is.
+    last_user: Signal<Option<String>>,
 }
 
 impl Auth {
@@ -52,6 +56,7 @@ impl Auth {
             logged_out: Signal::new(read_logged_out_flag()),
             ended: Signal::new(false),
             generation: Signal::new(0),
+            last_user: Signal::new(state.peek().as_ref().map(|user| user.user_id.clone())),
         }
     }
 
@@ -62,7 +67,15 @@ impl Auth {
 
     fn replace_session(&mut self, response: Option<AuthResponse>) {
         self.generation.with_mut(|g| *g = g.wrapping_add(1));
+        let user = response.as_ref().map(|user| user.user_id.clone());
         self.state.set(response);
+        // Whoever comes back to a session that ended goes on where they were.
+        if user.is_some() && *self.last_user.peek() != user {
+            let had_another = self.last_user.replace(user).is_some();
+            if had_another {
+                forget_transfers();
+            }
+        }
     }
 
     pub(crate) fn session_generation(&self) -> u64 {
@@ -121,6 +134,7 @@ impl Auth {
         self.set_logged_out(true);
         self.ended.set(false);
         self.replace_session(None);
+        forget_transfers();
         Ok(())
     }
 
@@ -251,6 +265,36 @@ mod tests {
             let mut signed_out = Auth::new(Signal::new(None));
             signed_out.set_navidrome_status(NavidromeStatus::Connected);
             assert!(!signed_out.is_logged_in());
+        });
+    }
+
+    #[test]
+    fn what_was_typed_for_a_download_stays_with_the_account_that_typed_it() {
+        let user = |id: &str| AuthResponse {
+            username: id.to_string(),
+            user_id: id.to_string(),
+            navidrome_status: Default::default(),
+            role: Default::default(),
+            rename_allowed: false,
+            password_change_required: false,
+        };
+        let typed = || crate::edit_match_draft("a.flac", |draft| draft.link.clone());
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut auth = Auth::new(Signal::new(None));
+            auth.login(user("ann"));
+            crate::edit_match_draft("a.flac", |draft| draft.link = "typed".into());
+            // A session that ends by itself takes nothing away from whoever signs in again.
+            auth.replace_session(None);
+            auth.login(user("ann"));
+            assert_eq!(typed(), "typed");
+            auth.replace_session(None);
+            auth.login(user("ben"));
+            assert_eq!(typed(), "");
+
+            crate::edit_match_draft("a.flac", |draft| draft.link = "typed".into());
+            auth.signed_out(Ok(())).unwrap();
+            assert_eq!(typed(), "");
         });
     }
 

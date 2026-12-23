@@ -80,6 +80,9 @@ pub struct ServerCapabilities {
     pub multi_listener_guard: bool,
     #[serde(default)]
     pub sonic_analysis: bool,
+    /// The server has no Navidrome at all. Older servers do not say.
+    #[serde(default)]
+    pub navidrome_missing: bool,
 }
 
 /// Lightweight summary of a user's inferred/configured cultural listening profile.

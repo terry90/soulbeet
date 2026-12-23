@@ -2,11 +2,11 @@
 //! why, and nothing tries it again.
 
 use serde_json::Value;
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Row, SqlitePool};
 
 use crate::error::{CoreError, CoreResult};
 use crate::hearts::HeartRefusal;
-use crate::models::{OutboxMutation, OutboxRow};
+use crate::models::OutboxRow;
 use crate::outbox::{readmit_songs_tx, refusal_of};
 
 /// Why a song is still there.
@@ -35,28 +35,6 @@ const CONFIRMED: &str =
 pub(crate) fn failed(err: &CoreError) -> bool {
     matches!(err, CoreError::ServerHttp { body, .. }
         if refusal_of(body).is_some_and(|refusal| refusal.code == "delete_failed"))
-}
-
-/// The queued form of a confirmed deletion, with the title of the song that leaves the library here.
-pub(crate) async fn payload(
-    tx: &mut Transaction<'_, Sqlite>,
-    mutation: &OutboxMutation,
-) -> CoreResult<Option<String>> {
-    let OutboxMutation::Drop {
-        song_id,
-        confirm_delete: true,
-        ..
-    } = mutation
-    else {
-        return Ok(None);
-    };
-    let title: Option<String> = sqlx::query_scalar("SELECT title FROM tracks WHERE id = ?")
-        .bind(song_id)
-        .fetch_optional(&mut **tx)
-        .await?;
-    let mut payload = serde_json::to_value(mutation)?;
-    payload["title"] = title.into();
-    Ok(Some(payload.to_string()))
 }
 
 /// Gives a confirmed deletion up and lets its song back in. False for any other change.

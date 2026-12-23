@@ -518,6 +518,20 @@ pub struct RefusedDecision {
     pub waits_again: bool,
 }
 
+/// What a dropped song was called, beside the change in its `payload_json`: the library forgets
+/// the song at once. Changes of an earlier version do not have it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+pub struct DroppedSong {
+    pub title: String,
+    pub artist: String,
+}
+
+impl OutboxRow {
+    pub fn dropped_song(&self) -> Option<DroppedSong> {
+        serde_json::from_str(&self.payload_json).ok()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DrainReport {
     pub replayed: usize,
@@ -550,6 +564,30 @@ pub struct LibraryStats {
     pub playlist_count: u64,
     pub starred_track_count: u64,
     pub pending_discovery_count: u64,
+    /// Whether the whole library was read from the server once. Until then no songs means nothing.
+    pub read_whole: bool,
+    /// `None` until the server has said it.
+    pub navidrome: Option<NavidromeLink>,
+}
+
+/// What the server said about the listener's Navidrome when it was last asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NavidromeLink {
+    Linked,
+    NotLinked,
+    /// The server has no Navidrome at all.
+    NotSetUp,
+}
+
+impl NavidromeLink {
+    pub(crate) fn of(boot: &ClientBootstrapDto) -> Self {
+        match &boot.navidrome {
+            Some(_) => Self::Linked,
+            None if boot.capabilities.navidrome_missing => Self::NotSetUp,
+            None => Self::NotLinked,
+        }
+    }
 }
 
 /// Sort key for paginated local library track listings.

@@ -231,6 +231,7 @@ fn Studio() -> Element {
     let player = PlayerContext::new(state, position, duration, offline_only, command);
     use_context_provider(|| studio);
     use_context_provider(|| player);
+    crate::library_imports::use_library_imports_provider();
     let showing = use_signal(|| true);
     use_hook(|| shared.studio.set(Some((studio, player, showing))));
     rsx! {

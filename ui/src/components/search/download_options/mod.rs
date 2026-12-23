@@ -87,23 +87,15 @@ pub enum PickHeld {
     NoConnection,
 }
 
-/// `live` is the connection the transfers come through. Before the first one nobody can say
-/// whether the server is there, so nothing is held back.
+/// `holds_requests` is what the list of transfers says of its connection.
 pub fn use_pick_held(
     offline_only: impl Fn() -> bool + 'static,
-    live: impl Fn() -> bool + 'static,
+    holds_requests: impl Fn() -> bool + 'static,
 ) -> Memo<Option<PickHeld>> {
-    let mut was_live = use_hook(|| CopyValue::new(false));
-    use_memo(move || {
-        let is_live = live();
-        if is_live {
-            was_live.set(true);
-        }
-        match (offline_only(), is_live || !was_live()) {
-            (true, _) => Some(PickHeld::OfflineOnly),
-            (false, false) => Some(PickHeld::NoConnection),
-            (false, true) => None,
-        }
+    use_memo(move || match (offline_only(), holds_requests()) {
+        (true, _) => Some(PickHeld::OfflineOnly),
+        (false, true) => Some(PickHeld::NoConnection),
+        (false, false) => None,
     })
 }
 

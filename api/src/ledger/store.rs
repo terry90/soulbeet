@@ -783,6 +783,9 @@ pub struct AttemptRecord {
     pub failure: Option<Failure>,
 }
 
+/// The timeline entry of a job whose request goes on under another one, which its fact `job` names.
+pub const CONTINUED: &str = "continued";
+
 /// One entry of a job's timeline. `event` is a snake_case name; `facts` holds `slot`, `source`,
 /// `item`, `code` and `message` as they apply, text from peers only there.
 #[derive(Debug, Clone, PartialEq)]

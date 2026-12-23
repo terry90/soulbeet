@@ -833,6 +833,31 @@ pub fn IconChevronRight(
     }
 }
 
+/// Says that a row or button leaves the app for the browser.
+#[component]
+pub fn IconExternalLink(
+    #[props(default = 18)] size: u32,
+    #[props(default)] class: String,
+) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M15 3h6v6" }
+            path { d: "M10 14 21 3" }
+            path { d: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" }
+        }
+    }
+}
+
 #[component]
 pub fn IconChevronLeft(
     #[props(default = 18)] size: u32,
@@ -918,7 +943,13 @@ pub fn IconUndo(#[props(default = 18)] size: u32, #[props(default)] class: Strin
 }
 
 #[component]
-pub fn IconLoader(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+pub fn IconLoader(
+    #[props(default = 18)] size: u32,
+    /// Nobody knows whether it goes on.
+    #[props(default)]
+    still: bool,
+    #[props(default)] class: String,
+) -> Element {
     rsx! {
         svg {
             width: "{size}",
@@ -930,7 +961,8 @@ pub fn IconLoader(#[props(default = 18)] size: u32, #[props(default)] class: Str
             stroke_linecap: "round",
             stroke_linejoin: "round",
             "aria-hidden": "true",
-            class: "shrink-0 animate-spin motion-reduce:animate-none {class}",
+            class: "shrink-0 {class}",
+            class: if !still { "animate-spin motion-reduce:animate-none" },
             path { d: "M21 12a9 9 0 1 1-6.219-8.56" }
         }
     }
@@ -1362,6 +1394,26 @@ pub fn IconChevronDown(
             "aria-hidden": "true",
             class: "shrink-0 {class}",
             path { d: "m6 9 6 6 6-6" }
+        }
+    }
+}
+
+#[component]
+pub fn IconLink(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" }
+            path { d: "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" }
         }
     }
 }

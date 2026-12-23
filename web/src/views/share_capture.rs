@@ -260,7 +260,7 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
     let mut raw_input = use_signal(move || initial_raw);
     let mut phase = use_signal(|| CapturePhase::Empty);
     let mut resolve_gen = use_signal(|| 0u64);
-    let review = use_playlist_review(use_import_service(|_| {}));
+    let review = use_playlist_review(use_import_service(|_, _| {}));
     let mut platform = use_signal(|| None::<&'static str>);
     let mut library_queued = use_signal(|| false);
     let mut playing_owned = use_signal(|| false);
@@ -568,11 +568,11 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                 }
                                             }
                                         }
-                                        if st.manual_choice.is_some() {
+                                        if matches!(st.badge, AcquireStageBadge::NeedsManualChoice { .. }) {
                                             button {
                                                 r#type: "button",
                                                 class: "min-h-[44px] sm:min-h-[36px] sm:h-9 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold shrink-0 cursor-pointer",
-                                                onclick: move |_| studio.open_acquire_picker(&key),
+                                                onclick: move |_| studio.open_acquire_picker(auth, player, &key),
                                                 "{t.share_capture_choose_version()}"
                                             }
                                         }

@@ -23,7 +23,7 @@ use shared::replaygain::ReplayGainInfo;
 use shared::transfers::ListedSongs;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
-    format_candidate_reason, friendly_error, refused_song, transfer_refusal, web_cover_art_url,
+    acquire_refusal, format_candidate_reason, friendly_error, web_cover_art_url,
     AcquireStageBadge, AlbumDeletions, Auth, ConnectHubStatus, DrawerTab, OtherDevice,
     PendingDropQueue, PlayerContext, PlayerState, PlayerTrack, ShareInbox, ShareModalTarget,
     SharedSongsRequest, WaitingSongs,
@@ -35,6 +35,8 @@ use crate::views::active_translator;
 use super::connect::save_device_name;
 use super::favorites::FavoritesState;
 use super::hearts::Hearts;
+use super::library_imports::LibraryImportList;
+use super::list_freshness::ListFreshness;
 #[cfg(target_arch = "wasm32")]
 use super::mix_context::LIVE_WEATHER_LOCATION_KEY;
 use super::mix_context::{local_browser_hour, local_browser_weekday};
@@ -59,7 +61,8 @@ pub struct WebStudioContext {
     pub mixes_loaded: Signal<bool>,
     pub culture_loaded: Signal<bool>,
     pub upgrades_loaded: Signal<bool>,
-    pub downloads_loaded: Signal<bool>,
+    /// How fresh `downloads` is.
+    pub list_freshness: ListFreshness,
     pub connect_devices: Signal<Vec<ConnectDevice>>,
     pub connect_status: Signal<ConnectHubStatus>,
     pub local_device_id: Signal<String>,
@@ -69,8 +72,6 @@ pub struct WebStudioContext {
     pub connect_ui_action: Signal<Option<Callback<ui::DeviceAct>>>,
     pub device_moves: ui::DeviceMoves,
     pub downloads: Signal<HashMap<String, DownloadProgress>>,
-    /// How many complete lists of them came. What was said before the last one may be lost.
-    pub download_lists: Signal<u32>,
     pub downloads_drawer_open: Signal<bool>,
     pub downloads_toggle_ref: Signal<Option<Rc<MountedData>>>,
     pub inbox: ShareInbox,
@@ -103,6 +104,8 @@ pub struct WebStudioContext {
     pub playlists_refresh_tick: Signal<u64>,
     pub selected_playlist_id: Signal<Option<String>>,
     pub recent_albums: Signal<Vec<SubsonicAlbumSummary>>,
+    /// The playlist link typed in the guide on Home. Kept while other pages are open.
+    pub first_songs_link: Signal<String>,
     pub starred_tracks: Signal<Vec<PlayerTrack>>,
     pub favorites: Signal<FavoritesState>,
     pub favorites_request: Signal<u64>,
@@ -155,7 +158,7 @@ pub struct WebStudioContext {
     pub radio_req_gen: Signal<u64>,
     pub search_query_override: Signal<Option<String>>,
     pub archival_upgrades: Signal<Vec<ArchivalUpgradeJob>>,
-    pub library_import_event: Signal<Option<shared::library_import::LibraryImportEvent>>,
+    pub library_imports: LibraryImportList,
     pub live_weather_location: Signal<bool>,
     pub ws_connected: Signal<bool>,
     pub server_epoch: Signal<Option<String>>,
@@ -433,10 +436,10 @@ impl WebStudioContext {
         self.mixes_loaded.set(false);
         self.culture_loaded.set(false);
         self.upgrades_loaded.set(false);
-        self.downloads_loaded.set(false);
         self.inbox.reset();
         self.playlists.set(Vec::new());
         self.recent_albums.set(Vec::new());
+        self.first_songs_link.set(String::new());
         self.starred_tracks.set(Vec::new());
         self.favorites.set(FavoritesState::default());
         self.hearts.set(Hearts::default());
@@ -462,7 +465,6 @@ impl WebStudioContext {
         self.dirty_domains.write().clear();
         self.discovery_progress.set(None);
         self.library_care_backfill.set(None);
-        self.library_import_event.set(None);
         self.retag_modal_song_id.set(None);
         self.shortcuts_modal_open.set(false);
         self.inspector_guard_preview.set(None);
@@ -618,10 +620,13 @@ impl WebStudioContext {
         }
     }
 
-    /// How many downloads and Instant Play requests wait for their listener.
+    /// How many downloads, Instant Play requests and songs of library imports wait for their
+    /// listener.
     pub fn needs_attention_count(&self) -> usize {
         let cards = shared::transfers::transfer_cards(self.downloads.read().values());
-        shared::transfers::attention_count(&cards) + self.acquire_needs_attention_count()
+        shared::transfers::attention_count(&cards)
+            + self.acquire_needs_attention_count()
+            + self.library_imports.open_songs()
     }
 
     /// Pending rolling discovery tracks for core Triage surfaces, excluding seasonal pack tracks
@@ -847,7 +852,9 @@ impl WebStudioContext {
         self.notices.show(msg.into());
     }
 
-    pub fn open_acquire_picker(&mut self, key: &str) {
+    /// Shows the sources that were found for a request. Without any, as when the search for it was
+    /// missed, it starts again.
+    pub fn open_acquire_picker(&mut self, auth: Auth, player: PlayerContext, key: &str) {
         let choice = self.acquire_states.peek().get(key).and_then(|state| {
             let (search_id, groups) = state.manual_choice.as_ref()?;
             Some(ManualChoiceModalState {
@@ -862,6 +869,8 @@ impl WebStudioContext {
         if let Some(choice) = choice {
             self.downloads_drawer_open.set(false);
             self.manual_choice_modal.set(Some(choice));
+        } else {
+            self.retry_acquire(auth, player, key);
         }
     }
 
@@ -1841,14 +1850,7 @@ impl WebStudioContext {
             let response = auth
                 .call(api::acquire_and_play((*request).clone()))
                 .await
-                .map_err(|error| {
-                    let t = active_translator();
-                    let details = match &error {
-                        ServerFnError::ServerError { details, .. } => details.as_ref(),
-                        _ => None,
-                    };
-                    refused_song(details, t).unwrap_or_else(|| transfer_refusal(&error, t))
-                });
+                .map_err(|error| acquire_refusal(&error, active_translator()));
             let effect = apply_acquire_response(
                 &mut studio.acquire_states.write(),
                 &key,

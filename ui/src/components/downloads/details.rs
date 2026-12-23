@@ -6,14 +6,15 @@ use std::rc::Rc;
 use chrono::{DateTime, Local, TimeZone};
 use dioxus::prelude::*;
 use shared::backends::BackendMeta;
+use shared::freshness::Freshness;
 use shared::transfers::{SongResult, TransferCard};
 use soulbeet_i18n::format::{format_bytes, format_short_iso_date};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use super::diagnostics::{DiagnosticsLoader, JobDiagnosticsSection};
+use super::problem_text;
 use crate::{
-    button_classes, failure_code_message, friendly_failure_message, ButtonShape, ButtonSize,
-    ButtonVariant, LossyChip, Modal,
+    button_classes, failure_code_message, ButtonShape, ButtonSize, ButtonVariant, LossyChip, Modal,
 };
 
 /// What is known of a row. The dialog leaves out what is not.
@@ -23,6 +24,8 @@ pub struct RowDetails {
     pub results: Vec<String>,
     /// When the library was last looked through for it.
     pub last_check: Option<String>,
+    /// What only rows of this kind have, under the names of these facts.
+    pub facts: Vec<(&'static str, String)>,
     pub service: Option<String>,
     pub backend: Option<&'static BackendMeta>,
     pub source: Option<String>,
@@ -46,27 +49,25 @@ pub struct SourceFile {
     pub about: String,
 }
 
-/// Every different result, in the words of the server where it gave any, under the names of its
-/// songs when an album has more than one.
+/// Every different result in plain words, then in those of the server, under the names of its songs
+/// when an album has more than one.
 fn results(t: Translator, card: &TransferCard) -> Vec<String> {
-    let found = card.results(|row, result| match result {
+    let found = card.results(|result| match result {
+        SongResult::Problem { problem, said } => (problem_text(t, problem), said.to_string()),
         // The words of every client, not those of the server.
-        SongResult::Failure(failure) if row.is_missed() => {
-            failure_code_message(failure.code, t).to_string()
-        }
-        SongResult::Failure(failure) => friendly_failure_message(failure, t),
-        SongResult::Said(said) => said.to_string(),
-        SongResult::WaitingForScan => t.downloads_result_waiting_scan().to_string(),
-        SongResult::InLibrary => t.downloads_state_in_library().to_string(),
-        SongResult::Imported => t.downloads_state_imported().to_string(),
-        SongResult::Cancelled => t.downloads_state_cancelled().to_string(),
+        SongResult::NotListed(failure) => (failure_code_message(failure.code, t), String::new()),
+        SongResult::WaitingForScan => (t.downloads_result_waiting_scan(), String::new()),
+        SongResult::InLibrary => (t.downloads_state_in_library(), String::new()),
+        SongResult::Imported => (t.downloads_state_imported(), String::new()),
+        SongResult::Cancelled => (t.downloads_state_cancelled(), String::new()),
     });
     let one = found.len() == 1;
     (found.into_iter())
-        .map(|(result, songs)| match one {
-            true => result,
-            false => format!("{}: {result}", songs.join(", ")),
+        .flat_map(|((plain, said), songs)| match one {
+            true => [plain.to_string(), said],
+            false => [format!("{}: {plain}", songs.join(", ")), said],
         })
+        .filter(|line| !line.trim().is_empty())
         .collect()
 }
 
@@ -80,7 +81,11 @@ fn clock_time<Z: TimeZone>(t: Translator, at: i64, now: &DateTime<Z>) -> Option<
     })
 }
 
-pub(super) fn transfer_details(t: Translator, card: &TransferCard) -> RowDetails {
+pub(super) fn transfer_details(
+    t: Translator,
+    card: &TransferCard,
+    freshness: Freshness,
+) -> RowDetails {
     let known = card.details();
     let bytes = |bytes: u64| (bytes > 0).then(|| format_bytes(t.0, bytes));
     RowDetails {
@@ -91,7 +96,9 @@ pub(super) fn transfer_details(t: Translator, card: &TransferCard) -> RowDetails
         backend: known.service,
         source: (!known.sources.is_empty()).then(|| known.sources.join(", ")),
         size: bytes(known.size_bytes),
-        speed: bytes(known.speed_bps as u64).map(|speed| format!("{speed}/s")),
+        speed: bytes(known.speed_bps as u64)
+            .filter(|_| freshness.allows_changes())
+            .map(|speed| format!("{speed}/s")),
         file: known.file,
         kept_in: known.kept_in,
         output: known.output,
@@ -139,7 +146,8 @@ pub fn DetailsDialog(
         single(t.downloads_label_file(), details.file),
         single(t.downloads_label_kept_in(), details.kept_in),
     ];
-    let lines = (lines.into_iter()).filter(|(_, values)| !values.is_empty());
+    let facts = (details.facts.into_iter()).map(|(label, value)| (label, vec![value]));
+    let lines = (lines.into_iter().chain(facts)).filter(|(_, values)| !values.is_empty());
     rsx! {
         Modal {
             on_close,
@@ -166,8 +174,8 @@ pub fn DetailsDialog(
                     for (label, values) in lines {
                         dt { key: "{label}", class: "text-beet-text-secondary", "{label}" }
                         dd { class: "space-y-1 font-medium text-beet-text-primary [overflow-wrap:anywhere]",
-                            for value in values {
-                                p { key: "{value}", "{value}" }
+                            for (nth , value) in values.into_iter().enumerate() {
+                                p { key: "{nth}", "{value}" }
                             }
                             if label == t.downloads_label_service() {
                                 if let Some(meta) = details.backend {

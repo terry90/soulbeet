@@ -1665,7 +1665,7 @@ mod tests {
             action.clone(),
         )
         .await
-        .is_err());
+        .is_err_and(|failure| failure.code == FailureCode::SourceFileChanged));
         assert_eq!(stub.calls(), 1);
         assert_eq!(Sha256::digest(std::fs::read(&first).unwrap()), hash);
         // Even a regular file of the same size at the same path is a replacement.
@@ -1680,8 +1680,25 @@ mod tests {
             action.clone(),
         )
         .await
-        .is_err());
+        .is_err_and(|failure| failure.code == FailureCode::SourceFileChanged));
         assert_eq!(stub.calls(), 1);
+        // The folder is still there, but none of its songs.
+        let aside = root.join("dawn.flac");
+        std::fs::rename(&first, &aside).unwrap();
+        std::fs::remove_file(&second).unwrap();
+        assert!(resolve_item_in(
+            coord.clone(),
+            &db,
+            &queue,
+            test_navidrome(),
+            &alice_ctx(),
+            &items[0].id,
+            action.clone(),
+        )
+        .await
+        .is_err_and(|failure| failure.code == FailureCode::ImportFilesGone));
+        assert_eq!(stub.calls(), 1);
+        std::fs::rename(aside, &first).unwrap();
         std::fs::rename(held, &second).unwrap();
         let detail = resolve_item_in(
             coord,

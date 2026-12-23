@@ -45,6 +45,7 @@ import org.soulbeet.app.sampleTrack
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.UndoNoticeBar
+import org.soulbeet.app.ui.screens.FirstSongsActions
 import org.soulbeet.app.ui.screens.HomeScreen
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.corebindings.CoreClient
@@ -89,6 +90,10 @@ class QuickPlayTest {
                         onResumeItem = {}, onOpenMix = {}, onPlayMix = {}, onOpenTriage = {}, onOpenPlaylist = {},
                         onPlayTrack = {}, onQuickPlayHeart = vm::toggleQuickPlayHeart, onAddToPlaylist = {}, onShareTrack = {},
                         onTriggerSync = {},
+                        firstSongs = FirstSongsActions(
+                            changeLink = {}, preview = {}, findSong = {}, viewActivity = {}, openSettings = {}, retry = {},
+                            goOnline = {}, openLibrary = {}, check = {}, stands = {},
+                        ),
                     )
                     UndoNoticeBar(state.undoNotice, vm::undo, Modifier.undoNoticePlace(PaddingValues(0.dp)))
                 }

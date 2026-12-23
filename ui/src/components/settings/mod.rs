@@ -32,7 +32,7 @@ pub use folder_manager::{
     RatingsEditor,
 };
 pub use household_users::UserManager;
-pub use library_import_modal::LibraryImportModal;
+pub use library_import_modal::{ImportWindow, ImportWindowRequests, LibraryImportModal};
 pub use link_device::{
     LinkDeviceModal, LinkDevicePanel, PairingAnswer, PairingFailure, PairingRequests, PairingServer,
 };

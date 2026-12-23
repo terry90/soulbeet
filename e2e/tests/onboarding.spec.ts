@@ -1,18 +1,81 @@
-// Empty-library onboarding workbench on Studio Home (/): path rail switching,
-// playlist URL handoff, disk import default mode & external path handoff, MCP
-// URL/prompt studio, escape bar navigation, warming-up ribbon, Library
-// connected empty actions, persistent skip/restore, and mobile overflow guard.
+// The guide on Home (/) while the library has no songs: one card and one row for each other
+// way, the playlist link and its hand-over to the import, the folder import with its default
+// and its external path, the assistant with its address and prompt, songs on their way, when the
+// guide makes way, the empty Library, Skip and Show again, and small screens.
 
-import { expect, test, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, test, type Locator, type Page, type WebSocketRoute } from '@playwright/test';
 import { freshSession, loginViaApi, registerUser, uniqueUser } from '../helpers/app.js';
-import { navidromeEnabled } from '../helpers/env.js';
+import { e2eRoot, navidromeEnabled } from '../helpers/env.js';
 
-const WORKBENCH_HEADING = 'Welcome to Soulbeet Studio';
-const EMPTY_HEADING = 'Your studio is ready for its first record.';
-const MCP_HEADING = 'Let your AI assistant pick your first songs';
+const GUIDE = 'Your first songs';
 const MCP_METADATA = '**/.well-known/oauth-protected-resource/mcp';
 const HOSTED_MCP = 'https://music.example.com/mcp';
-const RAIL_LABEL = 'Choose how to start your library';
+const PLAYLIST = 'Import a playlist';
+const DISK = 'New import';
+const ASSISTANT = 'Ask an AI assistant';
+
+const card = (page: Page, way: string) => page.getByRole('heading', { name: way, exact: true });
+
+/** Without Navidrome the guide starts with the folder import, else with the playlist. */
+async function openWay(page: Page, way: string): Promise<Locator> {
+  // Its title, and with it its name, changes while songs arrive.
+  const guide = page
+    .getByRole('region')
+    .filter({ has: page.getByRole('heading', { name: 'More ways to start' }) });
+  await expect(guide).toBeVisible();
+  const row = guide.getByRole('button', { name: way, exact: true });
+  if (await row.isVisible()) await row.click();
+  await expect(card(page, way)).toBeVisible();
+  return guide;
+}
+
+/** Takes the live updates of the page over and gives back how to send it one. */
+async function stageUpdates(page: Page): Promise<(event: object) => void> {
+  const sockets: WebSocketRoute[] = [];
+  await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
+    sockets.push(socket);
+    socket.send(Buffer.from(JSON.stringify({ Snapshot: [] })));
+  });
+  return (event) => {
+    for (const socket of sockets) socket.send(Buffer.from(JSON.stringify(event)));
+  };
+}
+
+/** What the server sends when an import starts, here or in another window. */
+const folderImport = (() => {
+  const now = '2026-12-01T10:00:00Z';
+  const batch = {
+    id: 'batch-1', user_id: 'u', target_folder_id: 'music', target_path: '/music/library',
+    source_path: '/music/library', mode: 'register_as_is', status: 'running', total_units: 2,
+    total_files: 18, completed_units: 0, imported_units: 0, needs_decision_units: 0,
+    skipped_units: 0, failed_units: 0, already_indexed_files: 0, origin: 'ui', error: null,
+    created_at: now, updated_at: now, finished_at: null,
+  };
+  return { LibraryImport: { batch, latest_item: null } };
+})();
+
+/** The newest albums as `albums()` gives them at each request; `null` is a failed one. */
+async function stageNewest(page: Page, albums: () => string[] | null) {
+  await page.route('**/rest/getAlbumList2*', (route) => {
+    if (new URL(route.request().url()).searchParams.get('type') !== 'newest') return route.fallback();
+    const names = albums();
+    if (!names) return route.fulfill({ status: 503 });
+    const album = names.map((name, id) => ({ id: `new-${id}`, name, artist: 'New Artist', songCount: 6 }));
+    return route.fulfill({
+      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', albumList2: { album } } },
+    });
+  });
+}
+
+let revision = 0;
+/** Tells the page that the library changed and waits until it has asked for the newest albums. */
+async function changeLibrary(page: Page, tell: (event: object) => void) {
+  const asked = page.waitForResponse((response) => response.url().includes('type=newest'));
+  tell({ DomainChanged: { domain: 'library', rev: ++revision } });
+  await asked;
+}
 
 async function stageConnectedLibrary(page: Page, unplayed?: string) {
   await page.route('**/api/system/health', (route) =>
@@ -108,55 +171,34 @@ function scanPreview(source: string | null, indexed = false) {
   };
 }
 
-test('renders onboarding workbench with 3 paths and supports keyboard tab navigation', async ({
+test('shows one card and gives every other way a row that swaps places with it', async ({
   context,
   page,
 }) => {
-  await freshSession(context, page, 'onboarding-tabs');
+  await freshSession(context, page, 'onboarding-ways');
 
-  await expect(page.getByRole('heading', { name: WORKBENCH_HEADING })).toBeVisible();
-
-  const rail = page.getByRole('tablist', { name: RAIL_LABEL });
-  await expect(rail.getByRole('tab')).toHaveCount(3);
-
-  const playlistTab = rail.getByRole('tab', { name: 'Import a playlist' });
-  const diskTab = rail.getByRole('tab', { name: 'Import from disk' });
-  const mcpTab = rail.getByRole('tab', { name: 'Ask an AI assistant' });
-
-  if (navidromeEnabled) {
-    await expect(playlistTab).toHaveAttribute('aria-selected', 'true');
-    await expect(diskTab).toHaveAttribute('aria-selected', 'false');
-    await expect(mcpTab).toHaveAttribute('aria-selected', 'false');
-  } else {
-    // Standalone installs (NAVIDROME_URL unset) default to Disk import.
-    await expect(diskTab).toHaveAttribute('aria-selected', 'true');
-    await expect(playlistTab).toHaveAttribute('aria-selected', 'false');
-    await expect(mcpTab).toHaveAttribute('aria-selected', 'false');
-    await playlistTab.click();
-    await expect(playlistTab).toHaveAttribute('aria-selected', 'true');
-    const panel = page.getByRole('tabpanel');
-    await expect(panel.getByText(/Your server needs Navidrome to save playlists/)).toBeVisible();
-    await expect(panel.getByRole('button', { name: 'Open Settings' })).toBeHidden();
+  const guide = page.getByRole('region', { name: GUIDE });
+  await expect(guide.getByRole('heading', { name: GUIDE, level: 1 })).toBeVisible();
+  // Standalone installs (NAVIDROME_URL unset) start with the folder import.
+  const [first, other] = navidromeEnabled ? [PLAYLIST, DISK] : [DISK, PLAYLIST];
+  const ways = guide.getByRole('listitem');
+  await expect(card(page, first)).toBeVisible();
+  await expect(ways).toHaveText([other, 'Find a song', ASSISTANT]);
+  if (!navidromeEnabled) {
+    await openWay(page, PLAYLIST);
+    await expect(guide.getByText(/Your server needs Navidrome to save playlists/)).toBeVisible();
+    await expect(guide.getByRole('button', { name: 'Open Settings' })).toBeHidden();
+    await openWay(page, DISK);
   }
 
-  await playlistTab.focus();
-  await page.keyboard.press('ArrowDown');
-  await expect(diskTab).toHaveAttribute('aria-selected', 'true');
-  await expect(diskTab).toBeFocused();
-  await expect(
-    page.getByRole('tabpanel').getByRole('heading', {
-      name: 'Bring your existing music folder into Soulbeet',
-    }),
-  ).toBeVisible();
+  await guide.getByRole('button', { name: other, exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(card(page, other)).toBeFocused();
+  await expect(ways).toHaveText([first, 'Find a song', ASSISTANT]);
 
-  await page.keyboard.press('ArrowDown');
-  await expect(mcpTab).toHaveAttribute('aria-selected', 'true');
-  await expect(mcpTab).toBeFocused();
-  await expect(
-    page.getByRole('tabpanel').getByRole('heading', {
-      name: MCP_HEADING,
-    }),
-  ).toBeVisible();
+  await openWay(page, ASSISTANT);
+  await expect(card(page, ASSISTANT)).toBeFocused();
+  await expect(ways).toHaveText([DISK, 'Find a song', PLAYLIST]);
 });
 
 test('validates empty playlist URL inline and hands off entered URL to Import Playlist modal', async ({
@@ -164,11 +206,11 @@ test('validates empty playlist URL inline and hands off entered URL to Import Pl
   page,
 }) => {
   const playlistUrl = 'https://open.spotify.com/playlist/37i9dQZF1DX4dyzvuaRJ0n';
-  let previewRequestedUrl: string | null = null;
+  const previews: (string | undefined)[] = [];
 
   await page.route('**/api/playlists/import/preview', async (route) => {
     const body = route.request().postDataJSON() as { url?: string } | null;
-    previewRequestedUrl = body?.url ?? null;
+    previews.push(body?.url);
     await route.fulfill({
       status: 400,
       contentType: 'application/json',
@@ -177,13 +219,7 @@ test('validates empty playlist URL inline and hands off entered URL to Import Pl
   });
 
   await freshSession(context, page, 'onboarding-playlist');
-  await expect(page.getByRole('heading', { name: WORKBENCH_HEADING })).toBeVisible();
-  await page
-    .getByRole('tablist', { name: RAIL_LABEL })
-    .getByRole('tab', { name: 'Import a playlist' })
-    .click();
-
-  const panel = page.getByRole('tabpanel');
+  const panel = await openWay(page, PLAYLIST);
   const previewBtn = panel.getByRole('button', { name: 'Preview tracks' });
 
   await previewBtn.click();
@@ -192,8 +228,10 @@ test('validates empty playlist URL inline and hands off entered URL to Import Pl
   );
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
-  const urlInput = panel.getByRole('textbox', { name: 'Public playlist URL' });
+  const urlInput = panel.getByRole('textbox', { name: 'Public playlist link' });
+  await expect(urlInput).toBeFocused();
   await urlInput.fill(playlistUrl);
+  await expect(panel.getByRole('alert')).toHaveCount(0);
   await previewBtn.click();
 
   const dialog = page.getByRole('dialog');
@@ -202,11 +240,20 @@ test('validates empty playlist URL inline and hands off entered URL to Import Pl
   await expect(dialog.getByLabel('Playlist URL')).toHaveValue(playlistUrl);
   await expect(dialog.getByText('Something went wrong. Try again.')).toBeVisible();
   await expect(dialog.getByText('Preview stubbed')).toHaveCount(0);
-  expect(previewRequestedUrl).toBe(playlistUrl);
+  expect(previews).toEqual([playlistUrl]);
 
   await expect(dialog.getByRole('button', { name: 'Try Again', exact: true })).toBeEnabled();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
+
+  // What was typed stays after the failure, a look at the other ways and a turned phone.
+  await expect(urlInput).toHaveValue(playlistUrl);
+  await openWay(page, DISK);
+  await openWay(page, ASSISTANT);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await openWay(page, PLAYLIST);
+  await expect(urlInput).toHaveValue(playlistUrl);
+  expect(previews).toHaveLength(1);
 });
 
 test('a late automatic preview cannot replace the edited playlist or its queued tracks', async ({
@@ -257,8 +304,8 @@ test('a late automatic preview cannot replace the edited playlist or its queued 
     }),
   );
   await freshSession(context, page, 'onboarding-preview');
-  await expect(page.getByRole('heading', { name: EMPTY_HEADING })).toBeVisible();
-  await page.getByRole('textbox', { name: 'Public playlist URL' }).fill(firstUrl);
+  await expect(page.getByRole('heading', { name: GUIDE })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Public playlist link' }).fill(firstUrl);
   const started = page.waitForRequest('**/api/playlists/import/preview');
   await page.getByRole('button', { name: 'Preview tracks' }).click();
   const dialog = page.getByRole('dialog');
@@ -279,7 +326,7 @@ test('a late automatic preview cannot replace the edited playlist or its queued 
     });
     await dialog.getByRole('button', { name: 'Done', exact: true }).click();
     // The playlist search is already active before the first transfer appears.
-    await expect(page.getByRole('heading', { name: 'Your studio is warming up' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '1 song is being added' })).toBeVisible();
     await page.getByRole('button', { name: 'View Activity', exact: true }).click();
     await expect(page).toHaveURL(/\/activity\?tab=imports/);
   } finally {
@@ -297,12 +344,7 @@ test('leaves personal files untouched and only forces a copy for a confirmed ext
   });
 
   await freshSession(context, page, 'onboarding-disk');
-  await expect(page.getByRole('heading', { name: WORKBENCH_HEADING })).toBeVisible();
-
-  const rail = page.getByRole('tablist', { name: RAIL_LABEL });
-  await rail.getByRole('tab', { name: 'Import from disk' }).click();
-
-  const panel = page.getByRole('tabpanel');
+  const panel = await openWay(page, DISK);
   const organizeRadio = panel.getByRole('radio', { name: /Tag & organize/i });
   const inPlaceRadio = panel.getByRole('radio', { name: /Tag in place/i });
   const asIsRadio = panel.getByRole('radio', { name: /Leave files untouched/i });
@@ -322,7 +364,7 @@ test('leaves personal files untouched and only forces a copy for a confirmed ext
   // Blank external folder should show inline validation instead of silently scanning personal folder.
   await scanBtn.click();
   await expect(
-    panel.getByText('Enter a folder path on your server before scanning.'),
+    panel.getByText('Enter a folder path first.', { exact: true }),
   ).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
@@ -333,7 +375,7 @@ test('leaves personal files untouched and only forces a copy for a confirmed ext
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   await expect(
-    dialog.getByRole('heading', { name: 'Import Existing Library', exact: true }),
+    dialog.getByRole('heading', { name: 'New import', exact: true }),
   ).toBeVisible();
   await expect(dialog.getByLabel('Source folder path')).toHaveValue('/music/my-rips');
   await expect(dialog.getByRole('radio', { name: /Tag & organize/i })).toBeChecked();
@@ -361,7 +403,7 @@ test('leaves personal files untouched and only forces a copy for a confirmed ext
 
   await expect(dialog).toBeVisible();
   await expect(
-    dialog.getByRole('heading', { name: 'Import Existing Library', exact: true }),
+    dialog.getByRole('heading', { name: 'New import', exact: true }),
   ).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Start Import' })).toBeEnabled();
   await expect(dialog.getByRole('radio', { name: /Tag In-Place/i })).toBeChecked();
@@ -378,8 +420,7 @@ test('a fully indexed folder requires an explicit choice to update tags', async 
     route.fulfill({ json: scanPreview(null, true) }),
   );
   await freshSession(context, page, 'onboarding-register');
-  await page.getByRole('tab', { name: 'Import from disk' }).click();
-  const panel = page.getByRole('tabpanel');
+  const panel = await openWay(page, DISK);
   await expect(panel.getByRole('radio', { name: /Leave files untouched/i })).toBeChecked();
   await panel.getByRole('button', { name: 'Scan & review files' }).click();
   const dialog = page.getByRole('dialog');
@@ -397,7 +438,7 @@ test('a stale tab cannot scan or tag another listener’s personal folder', asyn
   await page.route('**/api/library-import/scan', (route) =>
     route.fulfill({ json: scanPreview(null) }),
   );
-  await page.getByRole('tab', { name: 'Import from disk' }).click();
+  await openWay(page, DISK);
   const scan = page.getByRole('button', { name: 'Scan & review files' });
   await scan.click();
   const dialog = page.getByRole('dialog');
@@ -432,12 +473,7 @@ test('shows MCP URL, copies URL & prompt, switches clients/vibes, and opens Conn
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await stageHostedAssistant(page);
   await freshSession(context, page, 'onboarding-mcp');
-  await expect(page.getByRole('heading', { name: WORKBENCH_HEADING })).toBeVisible();
-
-  const rail = page.getByRole('tablist', { name: RAIL_LABEL });
-  await rail.getByRole('tab', { name: 'Ask an AI assistant' }).click();
-
-  const panel = page.getByRole('tabpanel', { name: 'Ask an AI assistant' });
+  const panel = await openWay(page, ASSISTANT);
   await expect(panel.getByText(HOSTED_MCP, { exact: true })).toBeVisible();
 
   await panel.getByRole('button', { name: 'Copy', exact: true }).click();
@@ -498,8 +534,7 @@ test('unavailable and loopback addresses stay hidden from hosted assistants', as
     : route.fulfill({ status: 503, json: { error: 'mcp_unavailable' } }),
   );
   await freshSession(context, page, 'onboarding-local-assistant');
-  await page.getByRole('tab', { name: 'Ask an AI assistant' }).click();
-  const panel = page.getByRole('tabpanel', { name: 'Ask an AI assistant' });
+  const panel = await openWay(page, ASSISTANT);
   await expect(panel.getByRole('alert')).toContainText('Sign-in for assistants is paused');
   await expect(panel.getByRole('button', { name: 'Copy', exact: true })).toBeHidden();
   ready = true;
@@ -512,55 +547,275 @@ test('unavailable and loopback addresses stay hidden from hosted assistants', as
   await expect(panel.getByText(local, { exact: true })).toBeHidden();
 });
 
-test('navigates from onboarding escape bar to Search and Taste & Weather', async ({
-  context,
-  page,
-}) => {
-  await freshSession(context, page, 'onboarding-escape');
-  await expect(page.getByRole('heading', { name: WORKBENCH_HEADING })).toBeVisible();
-
-  await page.getByRole('button', { name: 'Search & Acquire', exact: true }).click();
+test('Find a song opens Search and the taste page has its link', async ({ context, page }) => {
+  await freshSession(context, page, 'onboarding-find');
+  await page.getByRole('link', { name: 'Find a song', exact: true }).click();
   await expect(page).toHaveURL(/\/search(?:\?|$)/);
 
   await page.getByRole('link', { name: 'Home', exact: true }).click();
-  await expect(page.getByRole('heading', { name: WORKBENCH_HEADING })).toBeVisible();
+  await expect(page.getByRole('heading', { name: GUIDE })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Configure Taste & Weather', exact: true }).click();
+  await page.getByRole('link', { name: 'Configure Taste & Weather', exact: true }).click();
   await expect(page).toHaveURL(/\/discover\?panel=taste/);
 });
 
-test('shows warming-up ribbon during active library import, toggles workbench, and opens Activity', async ({
+test('a running folder import changes only the title of the guide and opens Activity', async ({
   context,
   page,
 }) => {
+  let running = false;
   await page.route('**/api/library-import/active*', (route) =>
-    route.fulfill({ json: { library_batch_id: 'batch-warming-1', playlist_job_ids: [] } }),
+    route.fulfill({ json: { library_batch_id: running ? 'batch-1' : null, playlist_job_ids: [] } }),
   );
-
+  const tell = await stageUpdates(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await freshSession(context, page, 'onboarding-warming');
-
-  const rail = page.getByRole('tablist', { name: RAIL_LABEL });
-  const heading = page.getByRole('heading', { name: 'Your studio is warming up' });
-  await expect(heading).toBeVisible();
-  await expect.poll(() => heading.evaluate((el) => el.clientWidth)).toBeGreaterThan(150);
-  await expect(rail).toBeHidden();
-
-  await page.getByRole('button', { name: 'Add another source', exact: true }).click();
-  await expect(rail).toBeVisible();
-  // Expanded workbench omits its hero h1 beneath the warming ribbon h2.
-  await expect(page.getByRole('heading', { name: WORKBENCH_HEADING })).toBeHidden();
-
-  await rail.getByRole('tab', { name: 'Import a playlist' }).click();
-  const draft = page.getByRole('textbox', { name: 'Public playlist URL' });
+  await freshSession(context, page, 'onboarding-arriving');
+  await openWay(page, PLAYLIST);
+  const draft = page.getByRole('textbox', { name: 'Public playlist link' });
   await draft.fill('https://open.spotify.com/playlist/draft');
-  await page.getByRole('button', { name: 'Hide options', exact: true }).click();
-  await expect(rail).toBeHidden();
-  await page.getByRole('button', { name: 'Add another source', exact: true }).click();
-  await expect(draft).toHaveValue('https://open.spotify.com/playlist/draft');
+  const preview = page.getByRole('button', { name: 'Preview tracks' });
+  const place = await preview.boundingBox();
 
+  running = true;
+  tell(folderImport);
+  await expect(page.getByRole('heading', { name: 'Your folder is being added' })).toBeVisible();
+  expect(await preview.boundingBox()).toEqual(place);
+  await expect(draft).toHaveValue('https://open.spotify.com/playlist/draft');
   await page.getByRole('button', { name: 'View Activity', exact: true }).click();
   await expect(page).toHaveURL(/\/activity\?tab=imports/);
+
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await openWay(page, PLAYLIST);
+  await expect(draft).toHaveValue('https://open.spotify.com/playlist/draft');
+});
+
+test('a typed link stays while the library fails, fills and empties around it', async ({
+  context,
+  page,
+}) => {
+  await stageConnectedLibrary(page);
+  let albums: string[] | null = [];
+  await stageNewest(page, () => albums);
+  let running = false;
+  await page.route('**/api/library-import/active*', (route) =>
+    route.fulfill({ json: { library_batch_id: running ? 'batch-1' : null, playlist_job_ids: [] } }),
+  );
+  const tell = await stageUpdates(page);
+  await page.addInitScript(() => {
+    const seen = window as unknown as { folderMissing?: boolean };
+    new MutationObserver(() => {
+      // The room for the sentence is on the page all the time, hidden.
+      if (document.body?.innerText.includes('No music folder yet')) seen.folderMissing = true;
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+  });
+  await freshSession(context, page, 'onboarding-held');
+  await openWay(page, PLAYLIST);
+  const draft = page.getByRole('textbox', { name: 'Public playlist link' });
+  const link = 'https://open.spotify.com/playlist/draft';
+  await draft.fill(link);
+  const stays = async () => {
+    // Longer than a touch counts, and longer than grey bars may stand.
+    await page.waitForTimeout(3_500);
+    await expect(draft).toBeVisible();
+    await expect(draft).toHaveValue(link);
+  };
+  await page.getByRole('heading', { name: GUIDE }).click();
+
+  albums = null;
+  await changeLibrary(page, tell);
+  await stays();
+  albums = [];
+  await changeLibrary(page, tell);
+  await stays();
+  expect(
+    await page.evaluate(() => (window as unknown as { folderMissing?: boolean }).folderMissing),
+  ).toBeFalsy();
+
+  albums = ['Late Arrival'];
+  await changeLibrary(page, tell);
+  const shelf = page.getByRole('link', { name: 'Late Arrival' });
+  await expect(shelf).toBeVisible();
+  await stays();
+
+  running = true;
+  tell(folderImport);
+  albums = [];
+  await changeLibrary(page, tell);
+  await expect(shelf).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Your folder is being added' })).toBeVisible();
+  await stays();
+});
+
+test('music that goes away while an import runs leaves grey bars for a moment only', async ({
+  context,
+  page,
+}) => {
+  await stageConnectedLibrary(page);
+  let albums = ['Unplayed Record'];
+  await stageNewest(page, () => albums);
+  await page.route('**/api/library-import/active*', (route) =>
+    route.fulfill({ json: { library_batch_id: 'batch-1', playlist_job_ids: [] } }),
+  );
+  const tell = await stageUpdates(page);
+  await freshSession(context, page, 'onboarding-settling');
+  const shelf = page.getByRole('link', { name: 'Unplayed Record' });
+  await expect(shelf).toBeVisible();
+  albums = [];
+  await changeLibrary(page, tell);
+  await expect(shelf).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Your folder is being added' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'View Activity', exact: true })).toBeVisible();
+});
+
+test('the guide stays under the focus and gives it to the shelves when it is sent away', async ({
+  context,
+  page,
+}) => {
+  await stageConnectedLibrary(page);
+  let albums: string[] = [];
+  await stageNewest(page, () => albums);
+  const tell = await stageUpdates(page);
+  await freshSession(context, page, 'onboarding-focus');
+  const guide = await openWay(page, PLAYLIST);
+  const row = guide.getByRole('button', { name: ASSISTANT, exact: true });
+  await row.focus();
+  // Long after the last touch.
+  await page.waitForTimeout(2_500);
+  albums = ['Late Arrival'];
+  await changeLibrary(page, tell);
+  await expect(page.getByRole('link', { name: 'Late Arrival' })).toBeVisible();
+  await page.waitForTimeout(2_500);
+  await expect(row).toBeFocused();
+
+  await guide.getByRole('button', { name: 'Skip for now', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(row).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Recently added' })).toBeFocused();
+});
+
+test('a button the guide takes away leaves its focus to a place that stays', async ({
+  context,
+  page,
+}) => {
+  await stageConnectedLibrary(page);
+  let albums: string[] = [];
+  await stageNewest(page, () => albums);
+  let folder: string | null = null;
+  await page.route('**/api/folder', (route) =>
+    route.fulfill({ json: folder && { id: 'mine', user_id: 'u', name: 'Music', path: folder } }),
+  );
+  let answers = true;
+  await page.route(MCP_METADATA, (route) => {
+    if (answers) return route.fulfill({ status: 503, json: { error: 'mcp_unavailable' } });
+  });
+  const tell = await stageUpdates(page);
+  await freshSession(context, page, 'onboarding-gone-button');
+  const guide = await openWay(page, ASSISTANT);
+  answers = false;
+  await guide.getByRole('button', { name: 'Retry' }).press('Enter');
+  await expect(guide.getByRole('heading', { name: GUIDE })).toBeFocused();
+
+  await openWay(page, PLAYLIST);
+  await guide.getByRole('button', { name: 'Open Settings' }).focus();
+  await page.waitForTimeout(2_500);
+  folder = '/music/library';
+  tell({ DomainChanged: { domain: 'settings', rev: ++revision } });
+  await expect(guide.getByLabel('Playlist link')).toBeFocused();
+
+  albums = ['Late Arrival'];
+  await changeLibrary(page, tell);
+  await expect(page.getByRole('link', { name: 'Late Arrival' })).toBeVisible();
+  await expect(guide).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Recently added' })).toBeFocused();
+});
+
+test('the main button of a panel is first to Tab and stays where it was drawn', async ({
+  context,
+  page,
+}) => {
+  await freshSession(context, page, 'onboarding-button-order');
+  const guide = await openWay(page, DISK);
+  const main = guide.getByRole('button', { name: 'Scan & review files' });
+  const other = guide.getByRole('button', { name: 'Use another folder' });
+  const precedes = async () =>
+    main.evaluate((a, b) => Boolean(a.compareDocumentPosition(b!) & Node.DOCUMENT_POSITION_FOLLOWING), await other.elementHandle());
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const wide = [await main.boundingBox(), await other.boundingBox()];
+  expect(wide[1]!.x).toBeLessThan(wide[0]!.x);
+  expect(wide[1]!.y).toBe(wide[0]!.y);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect((await main.boundingBox())!.y).toBeLessThan((await other.boundingBox())!.y);
+  expect(await precedes()).toBe(true);
+});
+
+test('a folder path keeps the guide only while it stands in its field', async ({ context, page }) => {
+  await stageConnectedLibrary(page);
+  let albums: string[] = [];
+  await stageNewest(page, () => albums);
+  const tell = await stageUpdates(page);
+  await freshSession(context, page, 'onboarding-path');
+  const panel = await openWay(page, DISK);
+  await panel.getByRole('button', { name: 'Use another folder', exact: true }).click();
+  const path = panel.getByRole('textbox', { name: 'Source folder path on disk' });
+  await path.fill('/music/my-rips');
+  albums = ['Late Arrival'];
+  await changeLibrary(page, tell);
+  await expect(page.getByRole('link', { name: 'Late Arrival' })).toBeVisible();
+  await page.getByRole('heading', { name: DISK }).click();
+  await page.waitForTimeout(2_500);
+  await expect(path).toHaveValue('/music/my-rips');
+  await path.fill('');
+  await path.blur();
+  await expect(path).toBeHidden();
+  await expect(page.getByRole('link', { name: 'Late Arrival' })).toBeVisible();
+});
+
+test('the guide waits for an answer about the library and never flashes before one with music', async ({
+  context,
+  page,
+}) => {
+  await stageConnectedLibrary(page, 'Unplayed Record');
+  let answer!: () => void;
+  const gate = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route('**/rest/getAlbumList2*', async (route) => {
+    await gate;
+    await route.fallback();
+  });
+  await page.addInitScript((title) => {
+    const seen = window as unknown as { guideSeen?: boolean };
+    new MutationObserver(() => {
+      if (document.getElementById('first-songs-title')?.textContent?.includes(title)) seen.guideSeen = true;
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+  }, GUIDE);
+  try {
+    const asked = page.waitForRequest('**/rest/getAlbumList2*');
+    await freshSession(context, page, 'onboarding-flash');
+    await asked;
+    await expect(page.getByRole('heading', { name: GUIDE })).toHaveCount(0);
+  } finally {
+    answer();
+  }
+  await expect(page.getByRole('link', { name: 'Unplayed Record' })).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { guideSeen?: boolean }).guideSeen)).toBeFalsy();
+});
+
+test('the link leaves with the account that typed it', async ({ context, page }) => {
+  await freshSession(context, page, 'onboarding-first');
+  await openWay(page, PLAYLIST);
+  const draft = page.getByRole('textbox', { name: 'Public playlist link' });
+  await draft.fill('https://open.spotify.com/playlist/mine');
+
+  const second = uniqueUser('second');
+  await registerUser(context.request, second);
+  // On the same page, because a reload forgets the link anyway.
+  await page.evaluate(() => { (window as unknown as { samePage?: boolean }).samePage = true; });
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await page.getByPlaceholder('Enter username').fill(second.username);
+  await page.getByPlaceholder('Enter password').fill(second.password);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await openWay(page, PLAYLIST);
+  expect(await page.evaluate(() => (window as unknown as { samePage?: boolean }).samePage)).toBe(true);
+  await expect(draft).toHaveValue('');
 });
 
 test('an unplayed album appears on Home and empty Playlists keeps disk imports in place', async ({
@@ -580,7 +835,7 @@ test('an unplayed album appears on Home and empty Playlists keeps disk imports i
   await expect(page.getByRole('heading', { name: 'Recently added' })).toBeVisible();
   expect(new URL((await newest).url()).searchParams.get('size')).toBe('4');
   await expect(page.getByRole('link', { name: 'Unplayed Record' })).toBeVisible();
-  await expect(page.getByRole('tablist', { name: RAIL_LABEL })).toBeHidden();
+  await expect(page.getByRole('heading', { name: GUIDE })).toBeHidden();
   await page.getByRole('link', { name: 'Library', exact: true }).click();
   const starts: unknown[] = [];
   await page.route('**/api/library-import/start', (route) => {
@@ -596,7 +851,10 @@ test('an unplayed album appears on Home and empty Playlists keeps disk imports i
       },
     });
   });
-  const importDisk = page.getByRole('tabpanel').getByRole('button', { name: 'Import from Disk' });
+  const importDisk = page.getByRole('tabpanel').getByRole('button', { name: DISK });
+  // The field above imports a playlist already.
+  await expect(importDisk).toBeVisible();
+  await expect(page.getByRole('tabpanel').getByRole('button', { name: PLAYLIST, exact: true })).toHaveCount(0);
   await importDisk.click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText(/0 already indexed/)).toBeVisible();
@@ -620,7 +878,9 @@ test('Home notices the first scanned album when the tab becomes visible again', 
 }) => {
   await stageConnectedLibrary(page);
   await freshSession(context, page, 'onboarding-late-scan');
-  await expect(page.getByRole('tablist', { name: RAIL_LABEL })).toBeVisible();
+  await openWay(page, PLAYLIST);
+  const draft = page.getByRole('textbox', { name: 'Public playlist link' });
+  await draft.fill('https://open.spotify.com/playlist/draft');
   await page.route('**/rest/getAlbumList2*', (route) => {
     if (new URL(route.request().url()).searchParams.get('type') !== 'newest') {
       return route.fallback();
@@ -639,6 +899,11 @@ test('Home notices the first scanned album when the tab becomes visible again', 
   });
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect(page.getByRole('link', { name: 'Late Arrival' })).toBeVisible();
+  // The guide makes way once the listener is done with it.
+  await expect(draft).toHaveValue('https://open.spotify.com/playlist/draft');
+  await draft.fill('');
+  await draft.blur();
+  await expect(page.getByRole('heading', { name: GUIDE })).toBeHidden();
 });
 
 test('a missing album list offers a reload instead of declaring the library empty', async ({
@@ -652,7 +917,7 @@ test('a missing album list offers a reload instead of declaring the library empt
   });
   await freshSession(context, page, 'onboarding-incomplete');
   await expect(page.getByRole('button', { name: 'Reload', exact: true })).toBeVisible();
-  await expect(page.getByRole('tablist', { name: RAIL_LABEL })).toBeHidden();
+  await expect(page.getByRole('heading', { name: GUIDE })).toBeHidden();
 });
 
 test('renders LibraryEmptyActions when Navidrome is connected with an empty library', async ({
@@ -661,7 +926,7 @@ test('renders LibraryEmptyActions when Navidrome is connected with an empty libr
 }) => {
   await stageConnectedLibrary(page);
   await freshSession(context, page, 'onboarding-library-empty');
-  await expect(page.getByRole('heading', { name: EMPTY_HEADING })).toBeVisible();
+  await expect(page.getByRole('heading', { name: GUIDE })).toBeVisible();
   await page.getByRole('link', { name: 'Library', exact: true }).click();
 
   const panel = page.getByRole('tabpanel');
@@ -670,48 +935,49 @@ test('renders LibraryEmptyActions when Navidrome is connected with an empty libr
       'No playlists yet. Import one from Spotify, YouTube Music, Deezer, or ListenBrainz, or create a new one above.',
     ),
   ).toBeVisible();
-  await expect(panel.getByRole('button', { name: 'Import Playlist', exact: true })).toBeVisible();
-  await expect(panel.getByRole('button', { name: 'Import from Disk', exact: true })).toBeVisible();
-  await expect(panel.getByRole('link', { name: 'Search & Acquire', exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: DISK, exact: true })).toBeVisible();
+  await expect(panel.getByRole('link', { name: 'Find a song', exact: true })).toBeVisible();
 
   await page.getByRole('tab', { name: 'Tracks', exact: true }).click();
-  await expect(panel.getByRole('button', { name: 'Import Playlist', exact: true })).toBeVisible();
-  await expect(panel.getByRole('button', { name: 'Import from Disk', exact: true })).toBeVisible();
-  await expect(panel.getByRole('link', { name: 'Search & Acquire', exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: PLAYLIST, exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: DISK, exact: true })).toBeVisible();
+  await expect(panel.getByRole('link', { name: 'Find a song', exact: true })).toBeVisible();
 });
 
-test('persists Skip for now dismissal across reload and restores workbench on demand', async ({
+test('Skip for now stays after a reload and Show again brings the guide back', async ({
   context,
   page,
 }) => {
   await freshSession(context, page, 'onboarding-dismiss');
-
-  const heading = page.getByRole('heading', { name: WORKBENCH_HEADING });
-  await expect(heading).toBeVisible();
+  const more = page.getByRole('heading', { name: 'More ways to start' });
+  await expect(more).toBeVisible();
 
   await page.getByRole('button', { name: 'Skip for now', exact: true }).click();
-  await expect(heading).toBeHidden();
-  await expect(page.getByText('Your library is still empty.', { exact: true })).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Show getting started', exact: true })).toBeVisible();
+  await expect(more).toBeHidden();
+  const back = page.getByRole('button', { name: 'Show getting started', exact: true });
+  await expect(back).toBeVisible();
+  const find = page.getByRole('link', { name: 'Find a song', exact: true });
+  await expect(find).toBeVisible();
+  // One column with one row, that ends where the title row ends.
+  const [title, row] = [await back.boundingBox(), await find.boundingBox()];
+  expect(row!.x + row!.width).toBe(title!.x + title!.width);
+  await expect(find.locator('xpath=ancestor::ul/li')).toHaveCount(1);
 
   await page.reload();
-  await expect(page.getByText('Your library is still empty.', { exact: true })).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Show getting started', exact: true })).toBeVisible();
-  await expect(heading).toBeHidden();
+  await expect(back).toBeVisible();
+  await expect(more).toBeHidden();
 
-  await page.getByRole('button', { name: 'Show getting started', exact: true }).click();
-  await expect(heading).toBeVisible();
+  await back.click();
+  await expect(more).toBeVisible();
 });
 
-test('renders onboarding workbench without horizontal overflow on mobile viewport across all tabs', async ({
+test('every way fits a phone, and the whole Preview button stands above the bar', async ({
   context,
   page,
 }) => {
   await stageHostedAssistant(page);
   await page.setViewportSize({ width: 390, height: 844 });
   const { folder } = await freshSession(context, page, 'onboarding-mobile');
-
-  await expect(page.getByRole('heading', { name: WORKBENCH_HEADING })).toBeVisible();
 
   const assertNoHorizontalOverflow = async () => {
     const metrics = await page.evaluate(() => ({
@@ -721,29 +987,25 @@ test('renders onboarding workbench without horizontal overflow on mobile viewpor
     expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
   };
 
-  const rail = page.getByRole('tablist', { name: RAIL_LABEL });
-  await rail.getByRole('tab', { name: 'Import a playlist' }).click();
-  await expect(page.getByRole('textbox', { name: 'Public playlist URL' })).toBeVisible();
+  await openWay(page, PLAYLIST);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const button = await page.getByRole('button', { name: 'Preview tracks' }).boundingBox();
+  const bar = await page.locator('[data-bottom-bar]').last().boundingBox();
+  expect(button!.y).toBeGreaterThanOrEqual(0);
+  expect(button!.y + button!.height).toBeLessThanOrEqual(bar!.y);
   await assertNoHorizontalOverflow();
 
-  await page.setViewportSize({ width: 412, height: 844 });
-  await rail.getByRole('tab', { name: 'Import from disk' }).click();
-  await expect(
-    page.getByRole('tabpanel').getByRole('heading', {
-      name: 'Bring your existing music folder into Soulbeet',
-    }),
-  ).toBeVisible();
-  const folderPath = page.getByRole('tabpanel').getByText(folder.path, { exact: true });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await assertNoHorizontalOverflow();
+  // A long address ends in dots, not in half a letter.
+  await expect(page.getByLabel('Public playlist link')).toHaveCSS('text-overflow', 'ellipsis');
+  await openWay(page, DISK);
+  const folderPath = page.getByText(folder.path, { exact: true });
   await expect(folderPath).toBeVisible();
   await expect.poll(() => folderPath.evaluate((el) => el.clientWidth)).toBeGreaterThan(150);
   await assertNoHorizontalOverflow();
 
-  await rail.getByRole('tab', { name: 'Ask an AI assistant' }).click();
-  await expect(
-    page.getByRole('tabpanel').getByRole('heading', {
-      name: MCP_HEADING,
-    }),
-  ).toBeVisible();
+  await openWay(page, ASSISTANT);
   await expect(page.getByText(HOSTED_MCP, { exact: true })).toBeVisible();
   await assertNoHorizontalOverflow();
 });
@@ -890,3 +1152,80 @@ test('An album that loads slowly never starts over music that was paused meanwhi
   await resume('Morning');
   await expect(player).toContainText('Morning song');
 });
+
+for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
+  test.describe(locale, () => {
+    test.use({ locale, viewport: { width: 320, height: 640 } });
+
+    test('on a small phone buttons are full width and a message moves nothing', async ({ context, page }) => {
+      const words = JSON.parse(
+        readFileSync(join(e2eRoot, '..', 'locales', locale, 'discover.json'), 'utf8'),
+      ) as Record<string, string>;
+      const word = (key: string) => words[`home.onboarding.${key}`]!;
+      await stageHostedAssistant(page);
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'clipboard', { value: undefined });
+        document.execCommand = () => false;
+      });
+      await freshSession(context, page, `onboarding-room-${locale}`);
+      const guide = page.locator('section').filter({ has: page.getByRole('heading', { name: word('more_ways') }) });
+      const press = (key: string) => guide.getByRole('button', { name: word(key), exact: true });
+      const title = guide.getByRole('heading', { level: 1 });
+      await expect(title).toBeVisible();
+      /** How far below the title `part` stands, whatever a click scrolled. */
+      const below = async (part: Locator) =>
+        Math.round((await part.boundingBox())!.y - (await title.boundingBox())!.y);
+      // Two lines, but one where the words fit.
+      expect((await title.boundingBox())!.height).toBe(locale === 'en' ? 28 : 56);
+      // Two lines hold the longest thing the button can say.
+      const skip = press('skip');
+      const height = async (part: Locator) => (await part.boundingBox())!.height;
+      expect(await height(skip)).toBe(44);
+
+      /** `buttons` stand below each other over the whole width, the first one on top. */
+      const column = async (buttons: Locator[]) => {
+        const boxes = await Promise.all(buttons.map(async (button) => (await button.boundingBox())!));
+        for (const [nth, box] of boxes.entries()) {
+          expect(box.x).toBe(boxes[0]!.x);
+          expect(box.width).toBe(boxes[0]!.width);
+          expect(box.width).toBeGreaterThan(220);
+          if (nth) expect(box.y).toBe(boxes[nth - 1]!.y + boxes[nth - 1]!.height + 8);
+        }
+      };
+
+      const imports = JSON.parse(
+        readFileSync(join(e2eRoot, '..', 'locales', locale, 'library.json'), 'utf8'),
+      ) as Record<string, string>;
+      const disk = guide.getByRole('button', { name: imports['activity.new_import']!, exact: true });
+      if (await disk.isVisible()) await disk.click();
+      await press('disk_other_folder').click();
+      await column([press('disk_scan_btn'), press('disk_use_personal_folder')]);
+      const path = guide.getByRole('textbox', { name: word('disk_external_aria') });
+      const field = await below(path);
+      await press('disk_scan_btn').click();
+      const missing = guide.getByRole('alert').filter({ hasText: word('disk_empty_external_hint') });
+      await expect(missing).toBeVisible();
+      expect((await missing.boundingBox())!.height).toBe(18);
+      expect(await below(path)).toBe(field);
+
+      await press('tab_mcp_title').click();
+      await column([press('mcp_copy_prompt'), press('mcp_connected_apps_btn')]);
+      const step = guide.getByRole('heading', { name: word('mcp_step2_title') });
+      const more = guide.getByRole('heading', { name: word('more_ways') });
+      const places = [await below(step), await below(more)];
+      // Without the line that only a screen reader gets.
+      const failed = guide.locator('p:not([role])').filter({ hasText: word('mcp_copy_failed') });
+      for (const [nth, copy] of ['mcp_copy_url', 'mcp_copy_prompt'].entries()) {
+        await press(copy).click();
+        await expect(failed).toHaveCount(nth + 1);
+        expect((await failed.nth(nth).boundingBox())!.height).toBe(18);
+        expect([await below(step), await below(more)]).toEqual(places);
+      }
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect.poll(async () => (await skip.boundingBox())!.width).toBe(96);
+      expect(await height(skip)).toBe(44);
+      if (locale === 'en') expect(await height(skip.getByText(word('skip'), { exact: true }))).toBe(18);
+    });
+  });
+}
