@@ -237,11 +237,8 @@ class PlaybackRecoveryViewModelTest {
         assertNull(notice)
     }
 
-    @Test
-    fun aNewPlaceOnAFailedSongWaitsForRetry() {
-        val song = wav(180)
-        val requests = Collections.synchronizedList(mutableListOf<String>())
-        // Like the original file of a music server: ranges work, a time in the address does not.
+    /** Like the original file of a music server: ranges work, a time in the address does not. */
+    private fun serveOriginal(song: ByteArray, requests: MutableList<String>): ServerSocket {
         val server = ServerSocket(0)
         thread(isDaemon = true) {
             while (!server.isClosed) {
@@ -265,26 +262,107 @@ class PlaybackRecoveryViewModelTest {
                 }
             }
         }
-        source = { throw unreachable }
+        return server
+    }
+
+    private fun MainViewModel.playUntil(what: String, reached: (PlaybackNotice?) -> Boolean) {
+        togglePlayPause()
+        waitFor(what) { reached(notice) }
+    }
+
+    /** [lose] ends with a song that has no source. It is moved to 1:00 and then started with [start]. */
+    private fun aNewPlaceIsAskedFor(
+        lose: (MainViewModel) -> Unit,
+        waits: Boolean = true,
+        afterwards: () -> Unit = {},
+        start: (MainViewModel) -> Unit = {},
+    ) {
+        val requests = Collections.synchronizedList(mutableListOf<String>())
+        val server = serveOriginal(wav(180), requests)
         withPausedSong { vm ->
-            vm.togglePlayPause()
-            waitFor("the failure") { notice is PlaybackNotice.Failed }
+            lose(vm)
             val before = asked.get()
             vm.seekTo(60_000L)
-            settle()
-            assertEquals("nothing is asked before Retry", before, asked.get())
-            assertEquals(60_000L, vm.playbackPositionMs.value)
-            assertTrue(notice is PlaybackNotice.Failed)
-
+            if (waits) {
+                settle()
+                assertEquals("nothing is asked before the next start", before, asked.get())
+                assertEquals(60_000L, vm.playbackPositionMs.value)
+            }
+            afterwards()
             source = { FfiPlaybackSource.StreamUrl("http://127.0.0.1:${server.localPort}/stream", "wav", null, emptyList()) }
-            vm.recoverPlayback(FailureAction.RETRY)
-            waitFor("the song") { repository.playbackState.value.isPlaying }
-            assertTrue("${vm.playbackPositionMs.value}", vm.playbackPositionMs.value >= 60_000L)
+            start(vm)
+            // The song is over in a moment here, so its place is read as soon as it plays.
+            val shown = mutableListOf<Long>()
+            waitFor("the song") {
+                if (repository.playbackState.value.currentTrackId == "first") shown += vm.playbackPositionMs.value
+                repository.playbackState.value.isPlaying
+            }
             settle()
             assertTrue("the place in the file: $requests", "false ${44 + 60 * 16_000}-" in requests)
             assertTrue("no time in the address: $requests", requests.none { it.startsWith("true") })
+            assertTrue("the place on the screen: $shown $requests", shown.last() >= 60_000L)
         }
         server.close()
+    }
+
+    @Test
+    fun aNewPlaceOnAFailedSongWaitsForRetry() = aNewPlaceIsAskedFor(
+        lose = { vm ->
+            source = { throw unreachable }
+            vm.playUntil("the failure") { it is PlaybackNotice.Failed }
+        },
+        start = { vm -> vm.recoverPlayback(FailureAction.RETRY) },
+    )
+
+    @Test
+    fun aNewPlaceOnASongPausedDuringAnAttemptWaitsForPlay() = aNewPlaceIsAskedFor(
+        lose = { vm ->
+            source = { throw unreachable }
+            vm.playUntil("trying") { it == PlaybackNotice.Trying }
+            vm.playUntil("the pause") { it == null }
+        },
+        start = { vm -> vm.togglePlayPause() },
+    )
+
+    @Test
+    fun aNewPlaceOnASongWhoseReasonIsGoneWaitsForPlay() = aNewPlaceIsAskedFor(
+        lose = { vm ->
+            source = { throw FfiException.NotConfigured("navidrome credentials") }
+            vm.playUntil("the failure") { it == PlaybackNotice.Failed(PlaybackFailure.NO_SERVER) }
+            SoulbeetCoreProvider.install(core(listOf("first", "second")))
+            waitFor("an ordinary song") { notice == null }
+            settle()
+        },
+        start = { vm -> vm.togglePlayPause() },
+    )
+
+    @Test
+    fun aNewPlaceDuringAnAttemptOutlivesItsFailure() = aNewPlaceIsAskedFor(
+        lose = { vm ->
+            source = { throw unreachable }
+            vm.playUntil("trying") { it == PlaybackNotice.Trying }
+        },
+        waits = false,
+        afterwards = { waitFor("the failure") { notice is PlaybackNotice.Failed } },
+        start = { vm -> vm.recoverPlayback(FailureAction.RETRY) },
+    )
+
+    @Test
+    fun aNewPlaceOnASongThatIsLoadingOutlivesItsFailure() {
+        val answer = CountDownLatch(1)
+        aNewPlaceIsAskedFor(
+            lose = { vm ->
+                source = { answer.await(20, TimeUnit.SECONDS); throw unreachable }
+                vm.playUntil("the request") { asked.get() > 0 }
+            },
+            waits = false,
+            afterwards = {
+                settle()
+                answer.countDown()
+                waitFor("the failure") { notice is PlaybackNotice.Failed }
+            },
+            start = { vm -> vm.recoverPlayback(FailureAction.RETRY) },
+        )
     }
 
     @Test

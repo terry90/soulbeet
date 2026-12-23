@@ -1919,6 +1919,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
         player = null
         repository.sequentialTrackId = null
+        repository.sourceLost = false
         clearStreamBaseOffset()
         dataSourceFactory?.clearAllPinnedSources()
         dataSourceFactory = null
@@ -2465,6 +2466,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         override fun onEvents(player: Player, events: Player.Events) {
             val currentPlayer = this@SoulbeetMediaLibraryService.player ?: return
             if (player !== currentPlayer) return
+            repository.sourceLost = currentPlayer.lostSource
             if (currentPlayer.playerError != null || repository.playbackState.value.notice != null) {
                 sessionPlayer.publishNotice()
             }
@@ -3223,6 +3225,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
         if (requestedTrack != null && requestedTrack != trackId) {
             return SessionResult(SessionError.ERROR_INVALID_STATE)
+        }
+        if (currentPlayer.lostSource) {
+            sessionPlayer.seekTo(curIdx, rawTargetMs)
+            return SessionResult(SessionResult.RESULT_SUCCESS)
         }
         restoredStreamPositionMs = null
         val durMs = currentItem.mediaMetadata.durationMs

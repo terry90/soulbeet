@@ -156,6 +156,9 @@ class SoulbeetMediaRepository {
     @Volatile internal var awaitingFullStream = false
     @Volatile var sequentialTrackId: String? = null
         internal set
+    /** Nothing of the current song is loaded any more. A new place waits for the next start. */
+    @Volatile var sourceLost = false
+        internal set
 
     fun setStreamBaseOffsetMs(offsetMs: Long) {
         _streamBaseOffsetMs.value = offsetMs.coerceAtLeast(0L)
@@ -550,6 +553,7 @@ class SoulbeetMediaRepository {
     fun reset() {
         endlessGeneration.incrementAndGet()
         sequentialTrackId = null
+        sourceLost = false
         awaitingFullStream = false
         _streamBaseOffsetMs.value = 0L
         _playbackState.value = MediaPlaybackUiState()
