@@ -330,3 +330,31 @@ async fn of_two_libraries_of_an_account_the_one_that_would_be_missed_is_opened()
     assert_eq!(anna.local_paths().0, stores[1]);
     assert!(stores.iter().all(|store| store.exists()), "nothing is deleted");
 }
+
+#[tokio::test]
+async fn a_play_waits_until_the_library_is_known_at_another_address() {
+    let state = Arc::new(StubState::default());
+    let nothing_new = Router::new().route("/api/discovery/pending", get(|| async { Json(json!([])) }));
+    let home = start_stub_server_with_routes(state.clone(), nothing_new).await;
+    let dir = TempDir::new().unwrap();
+    let (anna, _) = open(&state, &dir, AT_HOME, Some(KEY_OF_ANNA), None).await;
+    anna.sync_now(true).await.unwrap();
+    assert!(anna.enqueue_mutation(queued_play("s1")).await.unwrap() > 0);
+    press(&anna, "s1").await;
+    sqlx::query("UPDATE mutation_outbox SET created_at = created_at - 40 * 86400")
+        .execute(anna.pool())
+        .await
+        .unwrap();
+    drop(anna);
+
+    *state.base_url.lock().await = home.replace("127.0.0.1", "localhost");
+    let (anna, _) = open(&state, &dir, AT_DOMAIN, Some(KEY_OF_ANNA), None).await;
+    for _sign_in_then_a_retry in 0..2 {
+        assert_eq!(anna.drain_outbox().await.unwrap().remaining, 1);
+        assert_eq!(anna.pending_outbox().await.unwrap()[0].kind, "scrobble");
+        assert_eq!(*state.curation_log.lock().await, ["star:s1:true"]);
+    }
+    anna.sync_now(false).await.unwrap();
+    assert_eq!(*state.curation_log.lock().await, ["star:s1:true", "scrobble:s1"]);
+    assert!(anna.pending_outbox().await.unwrap().is_empty());
+}

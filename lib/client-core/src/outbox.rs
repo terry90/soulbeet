@@ -18,7 +18,7 @@ use crate::db::{
     clear_dropped_song_tombstones_tx, delete_tracks_local_tx, now_unix, now_unix_millis,
 };
 use crate::deletions;
-use crate::discovery_play::classify_song;
+use crate::discovery_play::{classify_song, map_owner};
 use crate::error::{CoreError, CoreResult};
 use crate::hearts::{self, HeartRefusal};
 use crate::models::{
@@ -613,7 +613,15 @@ impl MutationOutbox {
 
     /// The server can be reached again, so what waits for that goes out now.
     pub(crate) async fn server_is_back(&self, cancelled: &AtomicBool) -> CoreResult<()> {
-        if self.wake(&[], &HashSet::from([Server::Soulbeet, Server::Music])).await? {
+        let woken = self.wake(&[], &HashSet::from([Server::Soulbeet, Server::Music])).await?;
+        // A play whose song was not known before has no pause that could end.
+        let is_play_due: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM mutation_outbox
+             WHERE kind = 'scrobble' AND dead_letter = 0 AND next_retry_at = 0)",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if woken || is_play_due {
             self.drain_cancellable(cancelled).await?;
         }
         Ok(())
@@ -838,23 +846,11 @@ impl MutationOutbox {
                         preview = self.preview_status(song_id).await?;
                     }
                 }
-                if preview.is_none() {
-                    // Legacy permanent plays may await sync, but never block an edit or
-                    // become eligible because a later Keep rewrote the track.
-                    let can_wait: bool = sqlx::query_scalar(
-                        "SELECT EXISTS(SELECT 1 FROM tracks WHERE id = ?1)
-                         AND NOT EXISTS(SELECT 1 FROM mutation_outbox WHERE song_id = ?1
-                             AND dead_letter = 0 AND kind != 'scrobble')",
-                    )
-                    .bind(song_id)
-                    .fetch_one(&self.pool)
-                    .await?;
-                    if *submission && can_wait && now.saturating_sub(row.created_at) < 30 * 86_400 {
-                        schedule_retry(self.missing_until(&row).await?);
-                        blocked.insert(turn);
-                        report.remaining += 1;
-                        continue;
-                    }
+                if preview.is_none() && *submission && self.may_be_known_later(&row).await? {
+                    schedule_retry(self.missing_until(&row).await?);
+                    blocked.insert(turn);
+                    report.remaining += 1;
+                    continue;
                 }
                 if preview != Some(false) {
                     tracing::debug!(
@@ -1042,6 +1038,32 @@ impl MutationOutbox {
             auth.as_ref(),
         )
         .await
+    }
+
+    /// Whether a sync can still show that the song of a play belongs to the library. After a new
+    /// sign-in or at another address nothing is known before the first one has finished.
+    async fn may_be_known_later(&self, row: &OutboxRow) -> CoreResult<bool> {
+        let auth = self.soulbeet_auth.read().await;
+        let mut conn = self.pool.acquire().await?;
+        let owner = match (self.soulbeet_base_url.as_deref(), auth.as_ref()) {
+            (Some(server), Some(auth)) => Some(map_owner(&mut conn, server, auth).await?),
+            _ => None,
+        };
+        // A play from before a Keep was one of a preview, which never counts.
+        Ok(sqlx::query_scalar(
+            "SELECT NOT EXISTS (SELECT 1 FROM mutation_outbox
+                     WHERE song_id = ?1 AND dead_letter = 0 AND kind <> 'scrobble'
+                       AND CASE WHEN json_valid(payload_json) THEN kind = 'keep'
+                             OR json_extract(payload_json, '$.discovery_track_id') IS NOT NULL
+                             OR COALESCE(json_extract(payload_json, '$.before.discovery'), 0) END)
+                 AND (NOT EXISTS (SELECT 1 FROM sync_cursor WHERE key = 'discovery_map' AND value = ?2)
+                     OR (?3 AND EXISTS (SELECT 1 FROM tracks WHERE id = ?1)))",
+        )
+        .bind(&row.song_id)
+        .bind(owner)
+        .bind(now_unix().saturating_sub(row.created_at) < 30 * 86_400)
+        .fetch_one(&mut *conn)
+        .await?)
     }
 
     async fn dispatch(
