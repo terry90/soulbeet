@@ -3,6 +3,7 @@
 
 import { expect, test } from '@playwright/test';
 import {
+  catalogRow,
   downloadOptions,
   downloadSource,
   freshSession,
@@ -20,7 +21,7 @@ test('lists scored sources and downloads a hand-picked track', async ({ context,
 
   await performSearch(page, maritime.tracks[0]!.title, 'TRACK');
 
-  const row = page.locator('li').filter({ hasText: maritime.tracks[0]!.title }).first();
+  const row = catalogRow(page, maritime.tracks[0]!.title);
   await searchTrackSources(row);
 
   // The best source is the first one and says its bit depth and sample rate.
@@ -44,8 +45,8 @@ test('returns to search results from the options view', async ({ context, page }
 
   await performSearch(page, glassAtlas.title, 'ALBUM');
 
-  const card = page.locator('li').filter({ hasText: glassAtlas.title }).first();
-  await card.getByRole('button', { name: 'Download options' }).click();
+  const card = catalogRow(page, glassAtlas.title);
+  await searchTrackSources(card);
   await expect(downloadOptions(page)).toBeVisible();
 
   await page.getByRole('button', { name: 'Back' }).click();

@@ -170,6 +170,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let shared_batch_modal = use_signal(|| None::<SharedBatchModalRequest>);
     let outdated = use_signal(|| false);
     let acquire_states = use_signal::<HashMap<String, AcquireTrackState>>(HashMap::new);
+    let acquired_songs = use_signal(HashMap::<String, PlayerTrack>::new);
     let manual_choice_modal = use_signal(|| None::<ManualChoiceModalState>);
     let pending_drops = ui::use_pending_drops();
     let guard_modal = use_signal(|| None::<GuardModalState>);
@@ -256,7 +257,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let endless_empty_key = use_signal(|| None::<(u64, String, EndlessFeel)>);
     let last_synced_endless_settings = use_signal(|| None::<(bool, EndlessFeel)>);
 
-    let auto_download_signal = use_signal(|| None::<shared::download::AutoDownloadEvent>);
+    let auto_download_signal = use_signal(Vec::<shared::download::AutoDownloadEvent>::new);
     use_context_provider(|| AutoDownloadSignal(auto_download_signal));
 
     let studio = use_context_provider(|| WebStudioContext {
@@ -288,6 +289,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         shared_batch_modal,
         outdated,
         acquire_states,
+        acquired_songs,
         manual_choice_modal,
         pending_drops,
         decisions,

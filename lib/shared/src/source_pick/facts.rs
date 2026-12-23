@@ -171,9 +171,7 @@ pub(super) fn page(group: &DownloadableGroup) -> Option<String> {
 
 /// The name of the file at its source, behind the name of its disc's folder when it is in one.
 pub(super) fn file_name(item: &DownloadableItem) -> Option<String> {
-    let parts: Vec<&str> = (item.id.split(['\\', '/']).map(str::trim))
-        .filter(|part| !part.is_empty())
-        .collect();
+    let parts = path_of(item);
     let (name, folders) = parts.split_last()?;
     Some(match folders.last().filter(|folder| names_a_disc(folder)) {
         Some(disc) => format!("{disc}/{name}"),
@@ -181,8 +179,21 @@ pub(super) fn file_name(item: &DownloadableItem) -> Option<String> {
     })
 }
 
+fn path_of(item: &DownloadableItem) -> Vec<&str> {
+    (item.id.split(['\\', '/']).map(str::trim))
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+/// The folders a file is in, from the first one down.
+pub(super) fn folders(item: &DownloadableItem) -> Vec<&str> {
+    let mut path = path_of(item);
+    path.pop();
+    path
+}
+
 /// Whether a folder is one disc or side of a release, as in "CD1", "Disc 2" or "Vinyl".
-fn names_a_disc(folder: &str) -> bool {
+pub(super) fn names_a_disc(folder: &str) -> bool {
     let folder = folder.to_ascii_lowercase();
     ["cd", "disc", "disk", "side ", "vinyl", "bonus", "lp"]
         .iter()

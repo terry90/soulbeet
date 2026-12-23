@@ -62,6 +62,8 @@ import org.soulbeet.app.data.DiscoveryCacheStore
 import org.soulbeet.app.data.DiscoveryProgressUi
 import org.soulbeet.app.data.FailedSignIn
 import org.soulbeet.app.data.FavoriteEraPortraitUi
+import org.soulbeet.app.data.FolderAnswer
+import org.soulbeet.app.data.FolderCheck
 import org.soulbeet.app.data.HourWindowUi
 import org.soulbeet.app.data.IncomingRoute
 import org.soulbeet.app.data.LinkDeviceController
@@ -132,6 +134,7 @@ import org.soulbeet.core.FfiClientBootstrap
 import org.soulbeet.core.FfiNavidromeCredentials
 import org.soulbeet.core.FfiAutoDownloadEvent
 import org.soulbeet.core.FfiCacheStats
+import org.soulbeet.core.FfiCatalogEnd
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectRepeatMode
@@ -389,10 +392,8 @@ data class RemoteAlbumDetailUi(
     val album: FfiOnlineAlbumMatch,
     val tracks: List<FfiOnlineTrackMatch> = emptyList(),
     val isLoading: Boolean = true,
-    val error: String? = null,
-    val isDownloading: Boolean = false,
-    val downloadMessage: String? = null,
-    val downloadIsError: Boolean = false,
+    /** Why the songs are not there. It stays while they are asked for again. */
+    val miss: FfiCatalogEnd? = null,
     val returnToArtist: FfiOnlineArtistMatch? = null,
 )
 
@@ -400,7 +401,8 @@ data class RemoteArtistDetailUi(
     val artist: FfiOnlineArtistMatch,
     val detail: FfiRemoteArtistDetail? = null,
     val isLoading: Boolean = true,
-    val error: String? = null,
+    /** Why the page is empty. It stays while the artist is asked for again. */
+    val miss: FfiCatalogEnd? = null,
 )
 
 sealed interface TrackAcquireState {
@@ -416,7 +418,16 @@ sealed interface TrackAcquireState {
         val recordingMbid: String? = null,
         val durationSecs: Long? = null,
         val startedAtMs: Long = System.currentTimeMillis(),
-    ) : TrackAcquireState
+        /**
+         * What was chosen to play when the song was asked for. It plays once it is there, unless
+         * something else was chosen since. Null for a download that never starts music.
+         */
+        val plays: Pair<Long, String?>? = null,
+    ) : TrackAcquireState {
+        val percent: Int? get() = stageLabel.removeSuffix("%").toIntOrNull()
+
+        fun failed(message: String) = Failed(message, plays = plays != null)
+    }
 
     data class InLibrary(
         val songId: String,
@@ -442,6 +453,8 @@ sealed interface TrackAcquireState {
 
     data class Failed(
         val message: String,
+        /** Whether trying again plays the song, as the first attempt would have. */
+        val plays: Boolean = false,
     ) : TrackAcquireState
 }
 
@@ -795,8 +808,7 @@ data class AppUiState(
     val searchFilter: SearchFilter = SearchFilter.ALL,
     val searchResults: FfiSearchResults? = null,
     val isSearching: Boolean = false,
-    val isSearchingRemote: Boolean = false,
-    val remoteSearchError: String? = null,
+    val catalog: CatalogSearch = CatalogSearch(),
     val trackAcquireStates: Map<String, TrackAcquireState> = emptyMap(),
     val ownedRemoteTrackIds: Map<String, String> = emptyMap(),
     /** What the Transfers list says of the catalog songs on the screen, by [acquireTrackKey]. */
@@ -874,6 +886,10 @@ data class AppUiState(
     val deletingPlaylistId: String? = null,
     val remoteAlbumDetail: RemoteAlbumDetailUi? = null,
     val remoteArtistDetail: RemoteArtistDetailUi? = null,
+    /** A song of the catalog that has no album to show it on. */
+    val remoteSongDetail: FfiOnlineTrackMatch? = null,
+    /** Whether the server has a folder for what Search downloads. */
+    val folder: FolderCheck = FolderCheck.CHECKING,
     val songRemoval: SongRemovalUi? = null,
     val albumDeletion: AlbumDeletionUi? = null,
     val undoNotice: UndoNotice? = null,
@@ -1365,6 +1381,10 @@ class MainViewModel @JvmOverloads constructor(
         coreProvider = { coreClientProvider() },
         online = { uiState.value.config.run { isConfigured && !offlineOnly } },
     )
+    private val folderAnswer = FolderAnswer(viewModelScope) {
+        val config = uiState.value.config
+        if (config.isConfigured && !config.offlineOnly) apiClient.hasLibraryFolder(config).getOrNull() else null
+    }
     private var localSearchJob: Job? = null
     private var remoteSearchJob: Job? = null
     private val localSearchGen = java.util.concurrent.atomic.AtomicLong(0L)
@@ -1382,7 +1402,17 @@ class MainViewModel @JvmOverloads constructor(
     private val acquireRequestJobs = ConcurrentHashMap<String, Job>()
     private val localAcquireRequestIds = ConcurrentHashMap.newKeySet<String>()
     private val pendingAutoDownloadEvents = ConcurrentHashMap<String, MutableList<BufferedAutoDownloadEvent>>()
-    val sourcePicks = SourcePicks(viewModelScope) { of, songs -> _uiState.update { it.downloading(of, songs) } }
+    private val pickNotices = PickNotices()
+    val sourcePicks = SourcePicks(viewModelScope, notices = pickNotices) { of, songs ->
+        _uiState.update { it.downloading(of, songs) }
+    }
+    val direct = DirectSearch(
+        scope = viewModelScope,
+        dispatcher = { ioDispatcher },
+        core = { coreClientProvider() },
+        isInFront = { _uiState.value.selectedTab == AppTab.SEARCH },
+        notices = pickNotices,
+    )
     private var lastForegroundedAtMs: Long = System.currentTimeMillis()
     private var lastObservedDomainRefreshEpoch: Long = 0L
     private var lastObservedNotificationsRefreshEpoch: Long = 0L
@@ -1550,6 +1580,9 @@ class MainViewModel @JvmOverloads constructor(
         mediaBridge.onMusicChosen = musicChosen
         SoulbeetMediaRepository.shared.onMusicChosen = musicChosen
         mediaBridge.connect()
+        viewModelScope.launch {
+            folderAnswer.check.collect { check -> _uiState.update { it.copy(folder = check) } }
+        }
         viewModelScope.launch {
             val offline = SoulbeetMediaRepository.shared.playbackState.map { it.offlineOnly }.distinctUntilChanged()
             combine(mediaBridge.isConnected, SoulbeetCoreProvider.clients, offline) { connected, core, _ ->
@@ -2024,6 +2057,7 @@ class MainViewModel @JvmOverloads constructor(
         sourcePicks.clear()
         // Whoever closes the app in that time keeps the copy.
         undoHost.withdrawGroup(UNDO_OFFLINE)
+        direct.clear()
         undoHost.flush()
         linkDeviceController.close()
         SoulbeetMediaRepository.shared.setRemoteControlling(false)
@@ -2167,6 +2201,7 @@ class MainViewModel @JvmOverloads constructor(
             val resolvedUser = resolvedUserFromBoot.ifBlank { username }
             val resolvedRole = resolvedRoleFromBoot.ifBlank { "user" }
             sessionGen.incrementAndGet()
+            folderAnswer.forget()
             resetDiscoveryHistory()
             discoveryMixEditor.reset()
             stopDiscoveryProgressPolling()
@@ -2255,6 +2290,7 @@ class MainViewModel @JvmOverloads constructor(
                 }
                 refreshEndlessSettingsFromCore(core, replay = true)
                 connectWsIfOnline(core, savedConfig)
+                checkFolder()
                 showNotice("Connected to Soulbeet")
                 shareCaptureController.consumePendingAfterSignIn(savedConfig)
                 consumePendingShareRouteIfReady(savedConfig)
@@ -2290,6 +2326,7 @@ class MainViewModel @JvmOverloads constructor(
         resumeJob?.cancel()
         val currentConfig = _uiState.value.config
         sessionGen.incrementAndGet()
+        folderAnswer.forget()
         resetDiscoveryHistory()
         discoveryMixEditor.reset()
         manualSyncJob?.cancel()
@@ -2317,6 +2354,7 @@ class MainViewModel @JvmOverloads constructor(
             localAcquireRequestIds.clear()
             pendingAutoDownloadEvents.clear()
             sourcePicks.clear()
+            direct.clear()
             lastObservedDomainRefreshEpoch = 0L
             lastObservedNotificationsRefreshEpoch = 0L
             pendingShareRoute = null
@@ -2537,9 +2575,18 @@ class MainViewModel @JvmOverloads constructor(
     // Navigation & Global Controls
     // =========================================================================
 
+    /** The folder may have been set up on the website meanwhile, so every way back to Search asks again. */
+    fun checkFolder() {
+        val state = _uiState.value
+        if (state.selectedTab == AppTab.SEARCH && state.config.isConfigured && !state.config.offlineOnly) {
+            folderAnswer.ask()
+        }
+    }
+
     fun selectTab(tab: AppTab) {
         if (tab == AppTab.HOME) refreshResume()
         _uiState.update { it.copy(selectedTab = tab) }
+        checkFolder()
         val snap = _uiState.value
         if (tab == AppTab.DISCOVER &&
             (snap.contextualMixes.isEmpty() || snap.cultureProfile == null) &&
@@ -2577,6 +2624,7 @@ class MainViewModel @JvmOverloads constructor(
             localAcquireRequestIds.clear()
             pendingAutoDownloadEvents.clear()
             sourcePicks.clear()
+            direct.clear()
             discoveryMetaJob?.cancel()
             discoveryMetaJob = null
             discoverRefreshJob?.cancel()
@@ -2643,10 +2691,10 @@ class MainViewModel @JvmOverloads constructor(
                 stoppingTransfers = if (next) emptySet() else state.stoppingTransfers,
                 transferRefusals = if (next) emptyMap() else state.transferRefusals,
                 discardReview = if (next) null else state.discardReview,
-                isSearchingRemote = if (next) false else state.isSearchingRemote,
-                remoteSearchError = if (next) null else state.remoteSearchError,
+                catalog = if (next) CatalogSearch() else state.catalog,
                 remoteAlbumDetail = if (next) null else state.remoteAlbumDetail,
                 remoteArtistDetail = if (next) null else state.remoteArtistDetail,
+                remoteSongDetail = if (next) null else state.remoteSongDetail,
                 trackAcquireStates = if (next) emptyMap() else state.trackAcquireStates,
                 albumDownloadStates = if (next) emptyMap() else state.albumDownloadStates,
                 foregroundShareBanner = if (next) null else state.foregroundShareBanner,
@@ -2686,7 +2734,10 @@ class MainViewModel @JvmOverloads constructor(
                 }
             }
 
-            if (!next) refreshResume()
+            if (!next) {
+                refreshResume()
+                checkFolder()
+            }
             if (next) discoveryMixEditor.invalidate()
             if (_uiState.value.showSettingsSheet) refreshDiscoveryHistory()
             val shouldReloadTracks = _uiState.value.libraryCategory == LibraryCategory.TRACKS ||
@@ -3136,7 +3187,10 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun setShowSettingsSheet(show: Boolean) {
-        if (!show) discoveryMixEditor.invalidate()
+        if (!show) {
+            discoveryMixEditor.invalidate()
+            checkFolder()
+        }
         val core = SoulbeetCoreProvider.getOrNull()
         _uiState.update { state ->
             val willLoadAcceptShares = show &&
@@ -4478,6 +4532,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun onAppForegrounded() {
         if (_uiState.value.selectedTab == AppTab.HOME) refreshResume()
+        checkFolder()
         mediaBridge.connect()
         reconnectConnect(force = false)
         val cfg = _uiState.value.config
@@ -5105,15 +5160,14 @@ class MainViewModel @JvmOverloads constructor(
         shareCaptureController.dismiss()
         val ownedId = track.alreadyOwnedSongId?.takeIf { it.isNotBlank() }
         if (ownedId != null) {
-            viewModelScope.launch {
-                playAcquiredSongById(ownedId, track.title)
-            }
+            val asked = musicChoice()
+            viewModelScope.launch { playAcquiredSongById(ownedId, track.title, asked) }
             return
         }
         viewModelScope.launch {
             val match = track.asMatch()
             if (!opensTransfersFor(match)) {
-                acquireAndPlayTrack(match)
+                getRemoteTrack(match, play = true)
                 showNotice("Getting \"${track.title}\" ready to play...")
             }
         }
@@ -7536,6 +7590,7 @@ class MainViewModel @JvmOverloads constructor(
     // =========================================================================
 
     fun onSearchQueryChanged(query: String) {
+        direct.leave()
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
             localSearchJob?.cancel()
@@ -7547,8 +7602,7 @@ class MainViewModel @JvmOverloads constructor(
                     searchQuery = query,
                     searchResults = null,
                     isSearching = false,
-                    isSearchingRemote = false,
-                    remoteSearchError = null,
+                    catalog = CatalogSearch(),
                 )
             }
             return
@@ -7563,6 +7617,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun submitSearch(query: String = _uiState.value.searchQuery) {
+        direct.leave()
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
             localSearchJob?.cancel()
@@ -7574,8 +7629,7 @@ class MainViewModel @JvmOverloads constructor(
                     searchQuery = trimmed,
                     searchResults = null,
                     isSearching = false,
-                    isSearchingRemote = false,
-                    remoteSearchError = null,
+                    catalog = CatalogSearch(),
                 )
             }
             return
@@ -7598,6 +7652,33 @@ class MainViewModel @JvmOverloads constructor(
         _uiState.update { it.copy(searchFilter = filter) }
     }
 
+    /** Opens Direct search with the words of Search. */
+    fun openDirectSearch() {
+        if (_uiState.value.config.offlineOnly) return
+        direct.open()
+    }
+
+    /** What is typed on the page of Direct search is not for the catalog. */
+    fun setDirectSearchWords(words: String) {
+        _uiState.update { it.copy(searchQuery = words) }
+        direct.typed()
+    }
+
+    fun clearDirectSearch() {
+        setDirectSearchWords("")
+        direct.search("")
+    }
+
+    fun searchDirect() = direct.search(_uiState.value.searchQuery)
+
+    /** Back with the same words Search still has what was found for them. */
+    fun leaveDirectSearch() {
+        direct.leave()
+        val state = _uiState.value
+        val asked = state.catalog.ask?.query.orEmpty()
+        if (asked != state.searchQuery.trim()) onSearchQueryChanged(state.searchQuery)
+    }
+
     fun searchDeepCatalogMusicBrainz() {
         val trimmed = _uiState.value.searchQuery.trim()
         if (trimmed.isEmpty()) return
@@ -7605,11 +7686,33 @@ class MainViewModel @JvmOverloads constructor(
             showNotice("Connect online to search MusicBrainz")
             return
         }
+        askCatalog(_uiState.value.catalog.begin(CatalogAsk(trimmed, MUSICBRAINZ)))
+    }
+
+    /** Puts the same words to the same catalog. */
+    fun askCatalogAgain() {
+        _uiState.value.catalog.again()?.let(::askCatalog)
+    }
+
+    fun askMusicBrainzInstead() {
+        _uiState.value.catalog.askMusicBrainz()?.let(::askCatalog)
+    }
+
+    /** Puts the words to the usual catalog after MusicBrainz alone was asked. */
+    fun askUsualCatalog() {
+        val catalog = _uiState.value.catalog
+        catalog.ask?.takeIf { !catalog.isRunning }?.let { askCatalog(catalog.begin(CatalogAsk(it.query))) }
+    }
+
+    /** What was on its way before has no place to land any more. */
+    private fun askCatalog(next: CatalogSearch, delayMs: Long = 0L) {
+        val ask = next.running ?: return
         remoteSearchJob?.cancel()
-        val rGen = remoteSearchGen.incrementAndGet()
-        _uiState.update { it.copy(isSearchingRemote = true, remoteSearchError = null) }
+        val gen = remoteSearchGen.incrementAndGet()
+        _uiState.update { it.copy(catalog = next) }
         remoteSearchJob = viewModelScope.launch {
-            runRemoteSearch(query = trimmed, provider = "musicbrainz", gen = rGen, isOfflineOnly = false)
+            if (delayMs > 0L) delay(delayMs)
+            runRemoteSearch(ask, gen)
         }
     }
 
@@ -7623,7 +7726,7 @@ class MainViewModel @JvmOverloads constructor(
         localSearchJob?.cancel()
         remoteSearchJob?.cancel()
         val lGen = localSearchGen.incrementAndGet()
-        val rGen = remoteSearchGen.incrementAndGet()
+        remoteSearchGen.incrementAndGet()
 
         _uiState.update { state ->
             val prevResults = state.searchResults
@@ -7634,22 +7737,14 @@ class MainViewModel @JvmOverloads constructor(
                 )
             val nextResults = when {
                 !keepPreviousResults -> null
-                isOfflineOnly -> prevResults.copy(
-                    offlineOnly = true,
-                    onlineTracks = emptyList(),
-                    onlineAlbums = emptyList(),
-                    onlineArtists = emptyList(),
-                    remoteProvider = null,
-                    remoteFallbackUsed = false,
-                )
+                isOfflineOnly -> prevResults.withoutCatalog().copy(offlineOnly = true)
                 else -> prevResults
             }
             state.copy(
                 searchQuery = displayQuery ?: state.searchQuery,
                 searchResults = nextResults,
                 isSearching = true,
-                isSearchingRemote = !isOfflineOnly,
-                remoteSearchError = null,
+                catalog = if (isOfflineOnly) CatalogSearch() else state.catalog.begin(CatalogAsk(query)),
             )
         }
 
@@ -7658,12 +7753,7 @@ class MainViewModel @JvmOverloads constructor(
             runLocalSearch(query = query, gen = lGen, isOfflineOnly = isOfflineOnly)
         }
 
-        if (!isOfflineOnly) {
-            remoteSearchJob = viewModelScope.launch {
-                if (remoteDelayMs > 0L) delay(remoteDelayMs)
-                runRemoteSearch(query = query, provider = null, gen = rGen, isOfflineOnly = false)
-            }
-        }
+        if (!isOfflineOnly) askCatalog(_uiState.value.catalog, remoteDelayMs)
     }
 
     private suspend fun runLocalSearch(query: String, gen: Long, isOfflineOnly: Boolean) {
@@ -7683,9 +7773,7 @@ class MainViewModel @JvmOverloads constructor(
         } catch (_: Exception) {
             null
         }
-        if (localSearchGen.get() != gen || !_uiState.value.searchQuery.trim().equals(query, ignoreCase = true)) {
-            return
-        }
+        if (localSearchGen.get() != gen) return
         _uiState.update { state ->
             state.copy(
                 searchResults = if (local != null) {
@@ -7702,50 +7790,50 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    private suspend fun runRemoteSearch(query: String, provider: String?, gen: Long, isOfflineOnly: Boolean) {
-        val core = SoulbeetCoreProvider.getOrNull()
-        if (core == null || isOfflineOnly) {
-            if (remoteSearchGen.get() == gen) {
-                _uiState.update { it.copy(isSearchingRemote = false) }
-            }
-            return
-        }
+    private suspend fun runRemoteSearch(ask: CatalogAsk, gen: Long) {
         try {
+            val core = checkNotNull(coreClientProvider())
             val remote = withContext(ioDispatcher) {
-                core.searchRemote(query = query, provider = provider, limit = 20u)
+                core.searchRemote(query = ask.query, provider = ask.provider, limit = 20u)
             }
-            if (remoteSearchGen.get() != gen || !_uiState.value.searchQuery.trim().equals(query, ignoreCase = true)) {
-                return
-            }
+            awaitLibraryAnswer()
             val resolvedOwned = withContext(ioDispatcher) {
                 resolveOwnedRemoteTracks(core, remote.tracks, _uiState.value.searchResults?.localTracks.orEmpty())
             }
-            if (remoteSearchGen.get() != gen || !_uiState.value.searchQuery.trim().equals(query, ignoreCase = true)) {
-                return
-            }
+            if (remoteSearchGen.get() != gen) return
             _uiState.update { state ->
                 state.copy(
                     searchResults = mergeRemoteCatalogResults(
                         current = state.searchResults,
-                        query = query,
+                        query = ask.query,
                         remote = remote,
                     ),
                     ownedRemoteTrackIds = state.ownedRemoteTrackIds + resolvedOwned,
-                    isSearchingRemote = false,
-                    remoteSearchError = null,
+                    catalog = state.catalog.answered(remote.tabs),
                 )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            awaitLibraryAnswer()
             if (remoteSearchGen.get() != gen) return
-            _uiState.update {
-                it.copy(
-                    isSearchingRemote = false,
-                    remoteSearchError = e.localizedMessage ?: "Catalog search failed",
+            _uiState.update { state ->
+                val catalog = state.catalog.missed(catalogMiss(e, ask.query))
+                state.copy(
+                    catalog = catalog,
+                    // Rows of other words go with them.
+                    searchResults = when (catalog.tabs) {
+                        null -> state.searchResults?.withoutCatalog()
+                        else -> state.searchResults
+                    },
                 )
             }
         }
+    }
+
+    /** What the library has stands above the catalog, and would push it down if it came later. */
+    private suspend fun awaitLibraryAnswer() {
+        withTimeoutOrNull(LIBRARY_ANSWER_MS) { localSearchJob?.join() }
     }
 
     fun openRemoteAlbum(album: FfiOnlineAlbumMatch, returnToArtist: FfiOnlineArtistMatch? = null) {
@@ -7753,40 +7841,26 @@ class MainViewModel @JvmOverloads constructor(
             showNotice("Connect online to view catalog album")
             return
         }
+        _uiState.update {
+            it.copy(remoteAlbumDetail = RemoteAlbumDetailUi(album = album, returnToArtist = returnToArtist))
+        }
+        loadRemoteAlbum(album)
+    }
+
+    fun retryRemoteAlbum() {
+        val shown = _uiState.value.remoteAlbumDetail?.takeUnless { it.isLoading } ?: return
+        _uiState.update { it.copy(remoteAlbumDetail = shown.copy(isLoading = true)) }
+        loadRemoteAlbum(shown.album)
+    }
+
+    private fun loadRemoteAlbum(album: FfiOnlineAlbumMatch) {
         remoteAlbumJob?.cancel()
         val gen = remoteAlbumGen.incrementAndGet()
-        _uiState.update {
-            it.copy(
-                remoteAlbumDetail = RemoteAlbumDetailUi(
-                    album = album,
-                    tracks = emptyList(),
-                    isLoading = true,
-                    error = null,
-                    isDownloading = false,
-                    downloadMessage = null,
-                    downloadIsError = false,
-                    returnToArtist = returnToArtist,
-                ),
-            )
-        }
         remoteAlbumJob = viewModelScope.launch {
-            val core = SoulbeetCoreProvider.getOrNull()
-            if (core == null) {
-                if (remoteAlbumGen.get() == gen) {
-                    _uiState.update { state ->
-                        state.copy(
-                            remoteAlbumDetail = state.remoteAlbumDetail?.copy(
-                                isLoading = false,
-                                error = "Still connecting to your library. Try again in a moment.",
-                            ),
-                        )
-                    }
-                }
-                return@launch
-            }
             try {
+                val core = checkNotNull(coreClientProvider())
                 val detail: FfiRemoteAlbumDetail = withContext(ioDispatcher) {
-                    core.getRemoteAlbum(album.id)
+                    core.getRemoteAlbum(album.id, album.title)
                 }
                 if (remoteAlbumGen.get() != gen) return@launch
                 val ownedTracks = withContext(ioDispatcher) {
@@ -7800,7 +7874,7 @@ class MainViewModel @JvmOverloads constructor(
                             album = detail.album,
                             tracks = detail.tracks,
                             isLoading = false,
-                            error = null,
+                            miss = null,
                         ),
                         ownedRemoteTrackIds = state.ownedRemoteTrackIds + ownedTracks,
                     )
@@ -7814,7 +7888,7 @@ class MainViewModel @JvmOverloads constructor(
                     state.copy(
                         remoteAlbumDetail = current.copy(
                             isLoading = false,
-                            error = e.localizedMessage ?: "Failed to load album tracks",
+                            miss = catalogMiss(e, album.title),
                         ),
                     )
                 }
@@ -7844,30 +7918,48 @@ class MainViewModel @JvmOverloads constructor(
             it.copy(
                 remoteAlbumDetail = null,
                 remoteArtistDetail = null,
+                remoteSongDetail = null,
                 selectedTab = AppTab.SEARCH,
                 searchFilter = SearchFilter.ARTISTS,
             )
         }
+        checkFolder()
         onSearchQueryChanged(trimmed)
         submitSearch()
+    }
+
+    /** The one button of an album in the catalog. */
+    fun pressRemoteAlbum(album: FfiOnlineAlbumMatch) {
+        if (_uiState.value.effectiveAlbumDownloadState(album) is AlbumDownloadState.InLibrary) {
+            playRemoteAlbum(album)
+        } else {
+            downloadRemoteAlbum(album)
+        }
+    }
+
+    private fun playRemoteAlbum(album: FfiOnlineAlbumMatch) {
+        fun inLibrary() = findMatchingLocalAlbum(_uiState.value.albums, album.artist, album.title)
+        val asked = musicChoice()
+        viewModelScope.launch {
+            val local = inLibrary() ?: run {
+                val core = coreClientProvider()
+                withContext(ioDispatcher) {
+                    runCatching { core?.let { SoulbeetWorkScheduler.syncLibrary(appContext, it) } }
+                }
+                refreshLibrarySnapshot()
+                inLibrary()
+            }
+            when {
+                local == null -> showNotice(localized(R.string.downloads_still_not_listed), isError = true)
+                asked == musicChoice() -> playContainer("${AutoBrowseTree.PREFIX_ALBUM}${local.id}", local.name)
+            }
+        }
     }
 
     fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            val msg = "Connect online to download albums"
-            _uiState.update { state ->
-                val current = state.remoteAlbumDetail ?: return@update state
-                if (current.album.id != album.id) return@update state
-                state.copy(
-                    remoteAlbumDetail = current.copy(
-                        isDownloading = false,
-                        downloadMessage = msg,
-                        downloadIsError = true,
-                    ),
-                )
-            }
-            showNotice(msg, isError = true)
+            showNotice("Connect online to download albums", isError = true)
             return
         }
         val key = albumDownloadKey(album)
@@ -7877,16 +7969,7 @@ class MainViewModel @JvmOverloads constructor(
                 openDownloadOptions(key, existing)
                 return
             }
-            is AlbumDownloadState.InLibrary -> {
-                val localAlbum = existing.albumId?.let { id ->
-                    _uiState.value.albums.firstOrNull { it.id == id }
-                } ?: findMatchingLocalAlbum(_uiState.value.albums, album.artist, album.title)
-                if (localAlbum != null) {
-                    closeRemoteAlbum()
-                    openAlbumDetail(localAlbum)
-                    return
-                }
-            }
+            is AlbumDownloadState.InLibrary -> return
             is AlbumDownloadState.NeedsAttention, is AlbumDownloadState.Imported -> {
                 setShowTransfersSheet(true)
                 return
@@ -7897,15 +7980,8 @@ class MainViewModel @JvmOverloads constructor(
         val core = coreClientProvider()
         if (core == null) {
             val errMsg = "Still connecting to your library. Try again in a moment."
-            _uiState.update { state ->
-                state.copy(
-                    albumDownloadStates = state.albumDownloadStates + (key to AlbumDownloadState.Failed(errMsg)),
-                    remoteAlbumDetail = state.remoteAlbumDetail?.takeIf { it.album.id == album.id }?.copy(
-                        isDownloading = false,
-                        downloadMessage = errMsg,
-                        downloadIsError = true,
-                    ) ?: state.remoteAlbumDetail,
-                )
+            _uiState.update {
+                it.copy(albumDownloadStates = it.albumDownloadStates + (key to AlbumDownloadState.Failed(errMsg)))
             }
             showNotice(errMsg, isError = true)
             return
@@ -7922,16 +7998,7 @@ class MainViewModel @JvmOverloads constructor(
             artist = album.artist,
             albumId = album.id,
         )
-        _uiState.update { state ->
-            state.copy(
-                albumDownloadStates = state.albumDownloadStates + (key to optimistic),
-                remoteAlbumDetail = state.remoteAlbumDetail?.takeIf { it.album.id == album.id }?.copy(
-                    isDownloading = true,
-                    downloadMessage = null,
-                    downloadIsError = false,
-                ) ?: state.remoteAlbumDetail,
-            )
-        }
+        _uiState.update { it.copy(albumDownloadStates = it.albumDownloadStates + (key to optimistic)) }
 
         val mySessionGen = sessionGen.get()
         albumDownloadJobs[key]?.cancel()
@@ -7959,14 +8026,7 @@ class MainViewModel @JvmOverloads constructor(
                             stageLabel = "Searching…",
                         )
                     }
-                    state.copy(
-                        albumDownloadStates = state.albumDownloadStates + (key to nextAlbumState),
-                        remoteAlbumDetail = state.remoteAlbumDetail?.takeIf { it.album.id == album.id }?.copy(
-                            isDownloading = false,
-                            downloadMessage = displayMsg,
-                            downloadIsError = false,
-                        ) ?: state.remoteAlbumDetail,
-                    )
+                    state.copy(albumDownloadStates = state.albumDownloadStates + (key to nextAlbumState))
                 }
                 if (batchId.isNotBlank()) {
                     replayBufferedAutoDownloadEvents(batchId)
@@ -7980,15 +8040,8 @@ class MainViewModel @JvmOverloads constructor(
             } catch (e: Exception) {
                 if (sessionGen.get() != mySessionGen) return@launch
                 val errMsg = friendlyAcquireFailureMessage(e.localizedMessage ?: "Couldn't start album download")
-                _uiState.update { state ->
-                    state.copy(
-                        albumDownloadStates = state.albumDownloadStates + (key to AlbumDownloadState.Failed(errMsg)),
-                        remoteAlbumDetail = state.remoteAlbumDetail?.takeIf { it.album.id == album.id }?.copy(
-                            isDownloading = false,
-                            downloadMessage = errMsg,
-                            downloadIsError = true,
-                        ) ?: state.remoteAlbumDetail,
-                    )
+                _uiState.update {
+                    it.copy(albumDownloadStates = it.albumDownloadStates + (key to AlbumDownloadState.Failed(errMsg)))
                 }
                 showNotice(errMsg, isError = true)
             } finally {
@@ -8004,40 +8057,33 @@ class MainViewModel @JvmOverloads constructor(
         }
         remoteAlbumJob?.cancel()
         remoteAlbumGen.incrementAndGet()
-        remoteArtistJob?.cancel()
-        val gen = remoteArtistGen.incrementAndGet()
         _uiState.update {
             it.copy(
                 remoteAlbumDetail = null,
-                remoteArtistDetail = RemoteArtistDetailUi(
-                    artist = artist,
-                    detail = null,
-                    isLoading = true,
-                    error = null,
-                ),
+                remoteSongDetail = null,
+                remoteArtistDetail = RemoteArtistDetailUi(artist = artist),
             )
         }
+        loadRemoteArtist(artist)
+    }
+
+    fun retryRemoteArtist() {
+        val shown = _uiState.value.remoteArtistDetail?.takeUnless { it.isLoading } ?: return
+        _uiState.update { it.copy(remoteArtistDetail = shown.copy(isLoading = true)) }
+        loadRemoteArtist(shown.artist)
+    }
+
+    private fun loadRemoteArtist(artist: FfiOnlineArtistMatch) {
+        remoteArtistJob?.cancel()
+        val gen = remoteArtistGen.incrementAndGet()
         remoteArtistJob = viewModelScope.launch {
-            val core = coreClientProvider()
-            if (core == null) {
-                if (remoteArtistGen.get() == gen) {
-                    _uiState.update { state ->
-                        state.copy(
-                            remoteArtistDetail = state.remoteArtistDetail?.copy(
-                                isLoading = false,
-                                error = "Still connecting to your library. Try again in a moment.",
-                            ),
-                        )
-                    }
-                }
-                return@launch
-            }
             try {
+                val core = checkNotNull(coreClientProvider())
                 val detail = withContext(ioDispatcher) {
                     core.getRemoteArtist(artistId = artist.id, name = artist.name)
                 }
                 if (remoteArtistGen.get() != gen) return@launch
-                val ownedTracks = if (detail != null && detail.topTracks.isNotEmpty()) {
+                val ownedTracks = if (detail.topTracks.isNotEmpty()) {
                     withContext(ioDispatcher) {
                         resolveOwnedRemoteTracks(core, detail.topTracks, emptyList())
                     }
@@ -8047,24 +8093,15 @@ class MainViewModel @JvmOverloads constructor(
                 if (remoteArtistGen.get() != gen) return@launch
                 _uiState.update { state ->
                     val current = state.remoteArtistDetail ?: return@update state
-                    if (detail != null) {
-                        state.copy(
-                            remoteArtistDetail = current.copy(
-                                artist = detail.artist,
-                                detail = detail,
-                                isLoading = false,
-                                error = null,
-                            ),
-                            ownedRemoteTrackIds = state.ownedRemoteTrackIds + ownedTracks,
-                        )
-                    } else {
-                        state.copy(
-                            remoteArtistDetail = current.copy(
-                                isLoading = false,
-                                error = "Artist details were not found in the catalog",
-                            ),
-                        )
-                    }
+                    state.copy(
+                        remoteArtistDetail = current.copy(
+                            artist = detail.artist,
+                            detail = detail,
+                            isLoading = false,
+                            miss = null,
+                        ),
+                        ownedRemoteTrackIds = state.ownedRemoteTrackIds + ownedTracks,
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -8075,7 +8112,7 @@ class MainViewModel @JvmOverloads constructor(
                     state.copy(
                         remoteArtistDetail = current.copy(
                             isLoading = false,
-                            error = e.localizedMessage ?: "Failed to load artist details",
+                            miss = catalogMiss(e, artist.name),
                         ),
                     )
                 }
@@ -8088,7 +8125,92 @@ class MainViewModel @JvmOverloads constructor(
         _uiState.update { it.copy(remoteArtistDetail = null) }
     }
 
-    fun acquireAndPlayTrack(match: FfiOnlineTrackMatch) {
+    /** Shows what is known of a song: its album, or the song alone when it has none. */
+    fun openRemoteTrack(match: FfiOnlineTrackMatch) {
+        val albumId = match.albumId?.trim()?.takeIf { it.isNotEmpty() }
+        if (albumId == null) {
+            _uiState.update { it.copy(remoteSongDetail = match) }
+            return
+        }
+        openRemoteAlbumHere(
+            FfiOnlineAlbumMatch(
+                id = albumId,
+                title = match.album,
+                artist = match.artist,
+                artistId = match.artistId,
+                releaseDate = match.year?.toString(),
+                coverUrl = match.coverUrl,
+                mbid = match.releaseMbid,
+                releaseTypes = emptyList(),
+                trackCount = null,
+                provider = match.provider,
+            ),
+        )
+    }
+
+    /** Opens an album of the catalog. From the page of an artist there is a way back to it. */
+    fun openRemoteAlbumHere(album: FfiOnlineAlbumMatch) {
+        openRemoteAlbum(album, returnToArtist = _uiState.value.remoteArtistDetail?.let { it.detail?.artist ?: it.artist })
+    }
+
+    /** The artist of a song or an album. Without an id the name is searched for. */
+    fun openRemoteArtistNamed(id: String?, name: String, provider: String) {
+        val artistId = id?.trim().orEmpty()
+        val below = _uiState.value.remoteArtistDetail?.let { it.detail?.artist ?: it.artist }
+        when {
+            below != null && (below.id == artistId || artistId.isEmpty() && below.name.equals(name.trim(), ignoreCase = true)) -> {
+                closeRemoteTrack()
+                closeRemoteAlbum()
+            }
+            artistId.isEmpty() -> searchArtistByName(name)
+            else -> openRemoteArtist(
+                FfiOnlineArtistMatch(
+                    id = artistId,
+                    name = name,
+                    disambiguation = null,
+                    pictureUrl = null,
+                    fanCount = null,
+                    mbid = null,
+                    provider = provider,
+                ),
+            )
+        }
+    }
+
+    fun closeRemoteTrack() {
+        _uiState.update { it.copy(remoteSongDetail = null) }
+    }
+
+    /** The one button of a song in the catalog. */
+    fun pressRemoteTrack(match: FfiOnlineTrackMatch) {
+        val failed = _uiState.value.effectiveTrackAcquireState(match) as? TrackAcquireState.Failed
+        getRemoteTrack(match, play = failed?.plays ?: true)
+    }
+
+    /** Lets the listener choose where [match] comes from. */
+    fun openDownloadOptions(match: FfiOnlineTrackMatch) {
+        val key = acquireTrackKey(match)
+        val waiting = _uiState.value.trackAcquireStates[key] as? TrackAcquireState.NeedsManualChoice
+        if (waiting != null) {
+            openDownloadOptions(key, waiting)
+            return
+        }
+        openDownloadOptions(
+            SourcePickFor(
+                key = key,
+                target = FfiPickTarget.Song(
+                    title = match.title,
+                    artist = match.artist,
+                    album = match.album.trim().takeIf { it.isNotEmpty() },
+                    recordingMbid = match.mbid.trim().takeIf { it.isNotEmpty() },
+                    seconds = match.durationSecs.takeIf { it > 0u },
+                ),
+            ),
+        )
+    }
+
+    /** Asks the server for a song once, however often it is pressed, and plays it only with [play]. */
+    fun getRemoteTrack(match: FfiOnlineTrackMatch, play: Boolean) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
             showNotice("Connect online to get tracks", isError = true)
@@ -8098,9 +8220,8 @@ class MainViewModel @JvmOverloads constructor(
         when (val existing = _uiState.value.effectiveTrackAcquireState(match)) {
             is TrackAcquireState.InFlight -> return
             is TrackAcquireState.InLibrary -> {
-                viewModelScope.launch {
-                    playAcquiredSongById(existing.songId, match.title)
-                }
+                val asked = musicChoice()
+                if (play) viewModelScope.launch { playAcquiredSongById(existing.songId, match.title, asked) }
                 return
             }
             is TrackAcquireState.NeedsManualChoice -> {
@@ -8129,6 +8250,7 @@ class MainViewModel @JvmOverloads constructor(
             album = albumName,
             recordingMbid = mbid,
             durationSecs = durationSecs,
+            plays = if (play) musicChoice() else null,
         )
         _uiState.update {
             it.copy(trackAcquireStates = it.trackAcquireStates + (key to optimistic))
@@ -8145,6 +8267,7 @@ class MainViewModel @JvmOverloads constructor(
                     album = albumName,
                     recordingMbid = mbid,
                     durationSecs = durationSecs,
+                    playNow = play,
                 )
                 if (sessionGen.get() != mySessionGen) return@launch
                 when (outcome) {
@@ -8163,6 +8286,7 @@ class MainViewModel @JvmOverloads constructor(
                         playAcquiredSongById(
                             songId = outcome.songId,
                             fallbackTitle = match.title,
+                            asked = optimistic.plays,
                             prefetchedTrack = synced,
                         )
                     }
@@ -8195,8 +8319,7 @@ class MainViewModel @JvmOverloads constructor(
                         val friendly = friendlyAcquireFailureMessage(outcome.message)
                         _uiState.update {
                             it.copy(
-                                trackAcquireStates = it.trackAcquireStates +
-                                    (key to TrackAcquireState.Failed(friendly)),
+                                trackAcquireStates = it.trackAcquireStates + (key to optimistic.failed(friendly)),
                             )
                         }
                         showNotice(friendly, isError = true)
@@ -8208,10 +8331,7 @@ class MainViewModel @JvmOverloads constructor(
                 if (sessionGen.get() != mySessionGen) return@launch
                 val friendly = friendlyAcquireFailureMessage(e.localizedMessage ?: "Couldn't get track right now")
                 _uiState.update {
-                    it.copy(
-                        trackAcquireStates = it.trackAcquireStates +
-                            (key to TrackAcquireState.Failed(friendly)),
-                    )
+                    it.copy(trackAcquireStates = it.trackAcquireStates + (key to optimistic.failed(friendly)))
                 }
                 showNotice(friendly, isError = true)
             } finally {
@@ -8341,10 +8461,11 @@ class MainViewModel @JvmOverloads constructor(
                         if (stage.alreadyOwned) {
                             refreshLibrarySnapshot()
                         } else {
-                            showNotice("Added \"$title\" to your library")
+                            showNotice(localized(R.string.search_added_named, title))
                             playAcquiredSongById(
                                 songId = songId,
                                 fallbackTitle = title,
+                                asked = existing?.plays,
                                 prefetchedTrack = syncedTrack,
                                 showPlayingNotice = false,
                             )
@@ -8376,7 +8497,7 @@ class MainViewModel @JvmOverloads constructor(
                             )
                         }
                         refreshLibrarySnapshot()
-                        showNotice("Added \"$title\" to your library")
+                        showNotice(localized(R.string.search_added_named, title))
                     }
                 }
             }
@@ -8415,7 +8536,7 @@ class MainViewModel @JvmOverloads constructor(
                 _uiState.update { state ->
                     state.copy(
                         trackAcquireStates = state.trackAcquireStates +
-                            (key to TrackAcquireState.Failed(friendly)),
+                            (key to (existing?.failed(friendly) ?: TrackAcquireState.Failed(friendly))),
                     )
                 }
                 showNotice(friendly, isError = true)
@@ -8500,14 +8621,7 @@ class MainViewModel @JvmOverloads constructor(
             is FfiAutoDownloadEvent.Failed -> {
                 val friendly = friendlyAcquireFailureMessage(event.message)
                 _uiState.update { st ->
-                    st.copy(
-                        albumDownloadStates = st.albumDownloadStates + (key to AlbumDownloadState.Failed(friendly)),
-                        remoteAlbumDetail = st.remoteAlbumDetail?.takeIf { albumDownloadKey(it.album) == key }?.copy(
-                            isDownloading = false,
-                            downloadMessage = friendly,
-                            downloadIsError = true,
-                        ) ?: st.remoteAlbumDetail,
-                    )
+                    st.copy(albumDownloadStates = st.albumDownloadStates + (key to AlbumDownloadState.Failed(friendly)))
                 }
                 showNotice(friendly, isError = true)
             }
@@ -8646,7 +8760,7 @@ class MainViewModel @JvmOverloads constructor(
                 !anyActive && anyFailed -> {
                     val err = matchedItems.firstOrNull { !it.error.isNullOrBlank() }?.error
                         ?: "Download couldn't complete"
-                    nextTracks[key] = TrackAcquireState.Failed(friendlyAcquireFailureMessage(err))
+                    nextTracks[key] = value.failed(friendlyAcquireFailureMessage(err))
                     tracksChanged = true
                 }
                 anyOrganizing -> show("Importing…")
@@ -8819,8 +8933,9 @@ class MainViewModel @JvmOverloads constructor(
         val cfg = _uiState.value.config
         val core = coreClientProvider()
         when {
-            cfg.offlineOnly || !cfg.isConfigured -> showNotice("Connect online to download", isError = true)
-            core == null -> showNotice("Still connecting to your library. Try again in a moment.", isError = true)
+            cfg.offlineOnly -> showNotice(localized(R.string.search_held_offline), isError = true)
+            !cfg.isConfigured -> showNotice(localized(R.string.search_held_no_connection), isError = true)
+            core == null -> showNotice(localized(R.string.search_held_connecting), isError = true)
             else -> {
                 if (_uiState.value.transferSnapshot?.connected != true) {
                     connectController.connectWsIfOnline(core, cfg, force = false)
@@ -8830,9 +8945,11 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Plays a song unless the listener chose other music or another device since it was [asked] for. */
     private suspend fun playAcquiredSongById(
         songId: String,
         fallbackTitle: String,
+        asked: Pair<Long, String?>?,
         prefetchedTrack: FfiTrack? = null,
         showPlayingNotice: Boolean = true,
     ) {
@@ -8847,6 +8964,7 @@ class MainViewModel @JvmOverloads constructor(
             }
         }
         refreshLibrarySnapshot()
+        if (asked != musicChoice()) return
         if (track != null) {
             playTrack(track, sourceLabel = "Library")
             if (showPlayingNotice && !_uiState.value.isRemoteControlling) {
@@ -11587,6 +11705,9 @@ class MainViewModel @JvmOverloads constructor(
         postNotice(UiNotice(message, isConfirmation = true), CONFIRMATION_DURATION_MS)
     }
 
+    private fun localized(@StringRes text: Int, vararg values: Any): String =
+        LocalizedContext.wrapSaved(appContext).getString(text, *values)
+
     private fun showNotice(message: String, isError: Boolean = false) {
         postNotice(UiNotice(message, isError = isError), if (isError) ERROR_NOTICE_DURATION_MS else INFO_NOTICE_DURATION_MS)
     }
@@ -11755,6 +11876,7 @@ class MainViewModel @JvmOverloads constructor(
         private const val ERROR_NOTICE_DURATION_MS = 4_500L
         private const val LOCAL_SEARCH_DEBOUNCE_MS = 60L
         private const val REMOTE_SEARCH_DEBOUNCE_MS = 250L
+        private const val LIBRARY_ANSWER_MS = 1_500L
         private const val COARSE_LOCATION_DELTA_THRESHOLD = 0.05
         private const val DISCOVERY_PROGRESS_POLL_INTERVAL_MS = 4_000L
         private const val MAX_DISCOVERY_PROGRESS_POLL_ERRORS = 3
@@ -11977,6 +12099,14 @@ internal fun mergeLocalSearchResults(
         local.copy(offlineOnly = isOfflineOnly)
     }
 }
+
+private fun FfiSearchResults.withoutCatalog() = copy(
+    onlineTracks = emptyList(),
+    onlineAlbums = emptyList(),
+    onlineArtists = emptyList(),
+    remoteProvider = null,
+    remoteFallbackUsed = false,
+)
 
 internal fun mergeRemoteCatalogResults(
     current: FfiSearchResults?,

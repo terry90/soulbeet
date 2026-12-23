@@ -132,13 +132,14 @@ pub const STUB_IN_FLIGHT: &str = "stub is already fetching this file";
 /// `t-{item.id}`), accept another file of the item's peer instead (transfer
 /// id `t-{file}`), refuse it because the backend is already fetching it
 /// (cause `STUB_IN_FLIGHT`), accept the call but mark the item rejected
-/// (peer offline), accept the call but answer nothing for the item, or fail
-/// the call itself (transport error).
+/// (peer offline, or busy for now), accept the call but answer nothing for the
+/// item, or fail the call itself (transport error).
 pub enum ScriptedOutcome {
     Enqueued,
     EnqueuedAs(&'static str),
     AlreadyInFlight,
     Rejected,
+    Busy,
     Unanswered,
     TransportError,
 }
@@ -572,6 +573,15 @@ impl DownloadBackend for StubBackend {
                     Stage::Enqueue,
                     RetryAdvice::OtherSource,
                     "peer offline",
+                )),
+            ),
+            ScriptedOutcome::Busy => answer(
+                item.id.clone(),
+                EnqueueStatus::Failed(Failure::new(
+                    FailureCode::TransferRejectedPeerBusy,
+                    Stage::Enqueue,
+                    RetryAdvice::SameSourceLater,
+                    "Too many files",
                 )),
             ),
             ScriptedOutcome::Unanswered => Ok(Vec::new()),

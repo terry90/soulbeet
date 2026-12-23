@@ -1,12 +1,13 @@
 package org.soulbeet.app.ui.screens
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -14,17 +15,17 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -40,121 +41,142 @@ import androidx.compose.ui.unit.em
 import org.soulbeet.app.R
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.core.FfiPickAction
 import org.soulbeet.core.FfiPickBar
 import org.soulbeet.core.FfiPickResult
 import org.soulbeet.core.FfiPickView
 import org.soulbeet.core.SourcePickHandleInterface
 
-/** The bar with the one thing to do next. */
+/** Why the bar offers what it does. Nothing when that is plain to see. */
 @Composable
-internal fun DownloadOptionsBar(
+internal fun BarWords(view: FfiPickView, @StringRes held: Int?, result: FocusRequester) {
+    val why = held?.let { stringResource(it) }
+    when (val bar = view.bar) {
+        is FfiPickBar.Result -> {
+            val isHeld = bar.result.run { retry > 0u || otherSource > 0u }
+            ResultWords(bar.result, why.takeIf { isHeld }, result)
+        }
+        is FfiPickBar.Choose -> {
+            val said = when {
+                bar.folderMissing && !view.isEmpty -> stringResource(R.string.search_no_folder_download)
+                why != null -> why
+                bar.nameServices && !view.isEmpty -> bar.services.joinToString()
+                else -> null
+            }
+            said?.let { Reason(it) }
+        }
+    }
+}
+
+/** The one thing to do next. */
+@Composable
+internal fun BarButtons(
     view: FfiPickView,
     pick: SourcePickHandleInterface,
-    connected: Boolean,
+    isHeld: Boolean,
     onCancel: () -> Unit,
     onViewTransfers: () -> Unit,
 ) {
-    val colors = LocalSoulbeetColors.current
     val sending = view.sending
-    Surface(color = colors.surfaceHigh) {
-        Column {
-            HorizontalDivider(color = colors.borderDefault)
-            Column(
-                Modifier
-                    .navigationBarsPadding()
-                    .padding(horizontal = PageSide, vertical = 12.dp),
-            ) {
-                when (val bar = view.bar) {
-                    is FfiPickBar.Result -> {
-                        val result = bar.result
-                        ResultText(result)
-                        val hasButton = result.retry > 0u || result.otherSource > 0u
-                        BarActions(hasLink = hasButton && result.transfers) {
-                            if (result.retry > 0u) {
-                                BarButton(
-                                    label = stringResource(R.string.search_retry_n, result.retry.toString()),
-                                    isMain = true,
-                                    isReady = result.wait == null,
-                                    isBusy = sending,
-                                    isHeld = !connected,
-                                    onClick = pick::retry,
-                                )
-                            }
-                            if (result.otherSource > 0u) {
-                                BarButton(
-                                    label = stringResource(R.string.search_choose_other_source),
-                                    isMain = result.retry == 0u,
-                                    isHeld = !connected || sending,
-                                    onClick = pick::chooseOtherSource,
-                                )
-                            }
-                            if (result.transfers) {
-                                val label = stringResource(R.string.search_view_transfers)
-                                if (hasButton) {
-                                    ViewTransfers(onViewTransfers)
-                                } else {
-                                    BarButton(label, isMain = true, onClick = onViewTransfers)
-                                }
-                            }
-                        }
-                    }
-                    is FfiPickBar.Choose -> {
-                        when {
-                            view.nothingFound -> {}
-                            bar.folderMissing -> Reason(stringResource(R.string.search_no_folder_download))
-                            bar.nameServices -> Reason(bar.services.joinToString())
-                        }
-                        BarActions(hasLink = false) {
-                            if (view.nothingFound) {
-                                BarButton(
-                                    label = stringResource(R.string.android_search_search_again),
-                                    isMain = true,
-                                    isHeld = !connected,
-                                    onClick = pick::searchAgain,
-                                )
-                            } else {
-                                val songs = bar.songs.toInt()
-                                BarButton(
-                                    label = when (songs) {
-                                        0 -> stringResource(R.string.search_download_aria)
-                                        else -> stringResource(R.string.search_download_n, songs)
-                                    },
-                                    isMain = true,
-                                    isReady = songs > 0 && !bar.folderMissing,
-                                    isBusy = sending,
-                                    isHeld = !connected,
-                                    isDownload = true,
-                                    onClick = pick::download,
-                                )
-                            }
-                            if (view.otherSource != null) {
-                                BarButton(
-                                    label = stringResource(R.string.modal_cancel),
-                                    isMain = false,
-                                    isHeld = sending,
-                                    onClick = onCancel,
-                                )
-                            }
-                        }
+    // The buttons follow each other in one place, and the second tap of a double tap must do nothing.
+    val takesPress = pick::takesPress
+    when (val bar = view.bar) {
+        is FfiPickBar.Result -> {
+            val result = bar.result
+            val hasButton = result.retry > 0u || result.otherSource > 0u
+            BarActions(hasLink = hasButton && result.transfers) {
+                if (result.retry > 0u) {
+                    val songs = result.retry.toInt()
+                    BarButton(
+                        label = stringResource(R.string.search_retry_n, songs.toString()),
+                        others = upTo(songs).map { stringResource(R.string.search_retry_n, it.toString()) },
+                        isMain = true,
+                        isReady = result.wait == null,
+                        isBusy = sending,
+                        isHeld = isHeld,
+                        takesPress = { takesPress(FfiPickAction.RETRY) },
+                        onClick = pick::retry,
+                    )
+                }
+                if (result.otherSource > 0u) {
+                    BarButton(
+                        label = stringResource(R.string.search_choose_other_source),
+                        isMain = result.retry == 0u,
+                        isHeld = isHeld || sending,
+                        takesPress = { takesPress(FfiPickAction.OTHER_SOURCE) },
+                        onClick = pick::chooseOtherSource,
+                    )
+                }
+                if (result.transfers) {
+                    val isTaken = { takesPress(FfiPickAction.VIEW_TRANSFERS) }
+                    if (hasButton) {
+                        ViewTransfers { if (isTaken()) onViewTransfers() }
+                    } else {
+                        BarButton(stringResource(R.string.search_view_transfers), isMain = true, isTaken, onViewTransfers)
                     }
                 }
+            }
+        }
+        is FfiPickBar.Choose -> BarActions(hasLink = false) {
+            if (view.isEmpty) {
+                BarButton(
+                    label = stringResource(R.string.android_search_search_again),
+                    isMain = true,
+                    isHeld = isHeld,
+                    takesPress = { takesPress(FfiPickAction.SEARCH_AGAIN) },
+                    onClick = pick::searchAgain,
+                )
+            } else {
+                val songs = bar.songs.toInt()
+                val none = stringResource(R.string.search_download_aria)
+                BarButton(
+                    label = if (songs == 0) none else stringResource(R.string.search_download_n, songs),
+                    others = upTo(songs).map { stringResource(R.string.search_download_n, it) } + none,
+                    isMain = true,
+                    isReady = songs > 0 && !bar.folderMissing,
+                    isBusy = sending,
+                    isHeld = isHeld,
+                    icon = Icons.Outlined.Download,
+                    takesPress = { takesPress(FfiPickAction.DOWNLOAD) },
+                    onClick = pick::download,
+                )
+            }
+            if (view.otherSource != null) {
+                BarButton(
+                    label = stringResource(R.string.modal_cancel),
+                    isMain = false,
+                    // It would not call back what is on its way.
+                    isHeld = sending,
+                    takesPress = { takesPress(FfiPickAction.CANCEL) },
+                    onClick = onCancel,
+                )
             }
         }
     }
 }
 
+/** The search is over and there is no source to choose from. */
+private val FfiPickView.isEmpty get() = nothingFound || noAnswer != null && !searching
+
+/** A locked button takes the touch for itself and tells nobody, so this looks before it does. */
+private fun Modifier.onTap(action: () -> Unit) = pointerInput(Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        if (waitForUpOrCancellation(PointerEventPass.Initial) != null) action()
+    }
+}
+
+/** Every number a button may show from now on, so that it never changes its width. */
+private fun upTo(songs: Int) = 1..songs.coerceAtLeast(9)
+
 @Composable
 private fun Reason(text: String) {
-    Text(
-        text = text,
-        style = pickText(13, 19f),
-        color = LocalSoulbeetColors.current.textSecondary,
-        modifier = Modifier.padding(bottom = 12.dp),
-    )
+    Text(text = text, style = pickText(13, 19f), color = LocalSoulbeetColors.current.textSecondary)
 }
 
 @Composable
-private fun ResultText(result: FfiPickResult) {
+private fun ResultWords(result: FfiPickResult, whyHeld: String?, focus: FocusRequester) {
     val words = resultHeading(result)
     val announced = "$words. ${resultReasons(result, withWait = false)}"
     Text(
@@ -163,25 +185,31 @@ private fun ResultText(result: FfiPickResult) {
         color = LocalSoulbeetColors.current.textPrimary,
         modifier = Modifier
             .padding(bottom = 2.dp)
+            .focusRequester(focus)
+            .focusable()
             .semantics {
                 heading()
                 liveRegion = LiveRegionMode.Polite
                 contentDescription = announced
             },
     )
-    Reason(resultReasons(result, withWait = true))
+    Reason(listOfNotNull(resultReasons(result, withWait = true), whyHeld).joinToString(" "))
 }
 
 @Composable
 private fun BarButton(
     label: String,
     isMain: Boolean,
+    /** Told of every press, also of one while the button is locked. */
+    takesPress: () -> Boolean,
+    onClick: () -> Unit,
+    /** What else it says at another time. It is as wide as the longest of all. */
+    others: List<String> = emptyList(),
     isReady: Boolean = true,
     isBusy: Boolean = false,
     /** It waits for something else, as for the server. */
     isHeld: Boolean = false,
-    isDownload: Boolean = false,
-    onClick: () -> Unit,
+    icon: ImageVector? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val isWaiting = isHeld && !isBusy
@@ -191,33 +219,28 @@ private fun BarButton(
         isMain -> colors.leafInk
         else -> colors.textPrimary
     }
+    val working = stringResource(R.string.android_common_starting)
+    val isOpen = isReady && !isWaiting
     Button(
         // It keeps its colours, and the focus, while it works.
-        onClick = { if (!isBusy) onClick() },
-        enabled = isReady && !isWaiting,
+        onClick = { if (takesPress() && !isBusy) onClick() },
+        enabled = isOpen,
         shape = SoulbeetShapes.full,
         colors = ButtonDefaults.buttonColors(container, content, container, content),
         border = if (isMain) null else BorderStroke(1.dp, colors.borderDefault),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         modifier = Modifier
             .heightIn(min = 48.dp)
-            .alpha(if (isWaiting) 0.5f else 1f),
+            .alpha(if (isWaiting) 0.5f else 1f)
+            .then(if (isOpen) Modifier else Modifier.onTap { takesPress() }),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (isBusy) {
-                CircularProgressIndicator(Modifier.size(16.dp), content, 2.dp, Color.Transparent)
-            } else if (isDownload) {
-                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-            }
-            Text(
-                text = if (isBusy) stringResource(R.string.android_common_starting) else label,
-                style = pickText(15, 20f, FontWeight.SemiBold),
-                textAlign = TextAlign.Center,
-            )
-        }
+        ChangingWords(
+            words = others,
+            showing = if (isBusy) working else label,
+            working = working.takeIf { others.isNotEmpty() },
+            style = pickText(15, 20f, FontWeight.SemiBold).copy(textAlign = TextAlign.Center),
+            icon = icon,
+        )
     }
 }
 
@@ -248,7 +271,7 @@ internal fun ViewTransfers(onClick: () -> Unit) {
     }
 }
 
-/** The buttons share a line where their words fit. The link stands beside a single one, else below all. */
+/** The buttons share a line where their words fit, and the link stands beside them, else below all. */
 @Composable
 private fun BarActions(hasLink: Boolean, content: @Composable () -> Unit) {
     Layout(content) { items, constraints ->
@@ -259,8 +282,9 @@ private fun BarActions(hasLink: Boolean, content: @Composable () -> Unit) {
         val natural = buttons.map { it.maxIntrinsicWidth(Constraints.Infinity) }
         val linkWidth = link?.maxIntrinsicWidth(Constraints.Infinity) ?: 0
         val linkRoom = linkWidth + 16.dp.roundToPx()
-        val isBeside = link != null && buttons.size == 1 && natural.first() + linkRoom <= width
-        val free = width - natural.sum() - gap * (buttons.size - 1) - if (isBeside) linkRoom else 0
+        val spare = width - natural.sum() - gap * (buttons.size - 1)
+        val isBeside = link != null && spare >= linkRoom
+        val free = if (isBeside) spare - linkRoom else spare
         val fits = free >= 0
         val placed = buttons.mapIndexed { nth, button ->
             button.measure(Constraints.fixedWidth(if (fits) natural[nth] + free / buttons.size else width))

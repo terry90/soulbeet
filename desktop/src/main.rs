@@ -150,7 +150,12 @@ fn DesktopShell() -> Element {
     views::home::use_resume_recorder(studio, player);
     let mut transfers_open = use_signal(|| false);
     let picks = source_picks::use_source_picks(transfers_open);
-    views::search::use_search_place();
+    let mut settings_target = use_signal(|| None::<SettingsTarget>);
+    ui::use_search_commands_provider();
+    views::search::use_catalog(use_callback(move |()| {
+        settings_target.set(Some(SettingsTarget::Library));
+        studio.active_section.set(StudioNavSection::Settings);
+    }));
     // Menu bar status item and app menu "Mini Player" (Shift+Cmd+M). Unconditional on every
     // render: the cfg is compile time, so the hook order never changes.
     #[cfg(target_os = "macos")]
@@ -180,7 +185,6 @@ fn DesktopShell() -> Element {
     let sound_profile_offline = (studio.inspector_sound_profile_offline)();
     let mut save_queue_ids = use_signal(|| None::<Vec<String>>);
     let mut shortcuts_open = use_signal(|| false);
-    let mut settings_target = use_signal(|| None::<SettingsTarget>);
     let mut transfers_toggle = use_signal(|| None);
     let navigate = use_callback(move |section: StudioNavSection| {
         settings_target.set(None);
@@ -417,7 +421,10 @@ fn DesktopShell() -> Element {
 
                 match key {
                     "?" => shortcuts_open.toggle(),
-                    "/" => st.active_section.set(StudioNavSection::Search),
+                    "/" => {
+                        st.active_section.set(StudioNavSection::Search);
+                        ui::focus_search_field();
+                    }
                     " " => player.toggle_play_pause(),
                     "ArrowUp" => {
                         let cur = player.state_signal().peek().volume;
@@ -536,20 +543,6 @@ fn DesktopShell() -> Element {
                             StudioNavSection::Settings => rsx! { SettingsView { target: settings_target } },
                         }
                     }
-
-                    div {
-                        class: "absolute right-[24px] w-[384px] z-40",
-                        // Above the bar of the page, which is only there with the page.
-                        style: if active_section == StudioNavSection::Search {
-                            "bottom: {picks.pick.bar_height() + 16.0}px"
-                        } else {
-                            "bottom: 16px"
-                        },
-                        PickNoticeCard {
-                            notice: picks.notice,
-                            on_view_transfers: move |_| picks.view_transfers(),
-                        }
-                    }
                 }
 
                 // Collapsible 320px Right Contextual Drawer (Queue / Lyrics / Inspector)
@@ -651,7 +644,12 @@ fn DesktopShell() -> Element {
                 return_focus_to: transfers_toggle,
                 on_open_activity: move |()| studio.open_activity(ActivityTab::Transfers),
             }
-            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
+            ui::PageNotices {
+                PickNoticeCard {
+                    notice: picks.notice,
+                    on_view_transfers: move |_| picks.view_transfers(),
+                }
+            }
 
             // Persistent 84px Studio Bottom Player Bar (+ Desktop Mini-Player Pop-Out)
             StudioPlayerBar {

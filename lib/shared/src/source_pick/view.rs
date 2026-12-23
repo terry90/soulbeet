@@ -8,17 +8,38 @@ pub struct PickView {
     pub other_source: Option<Missing>,
     /// Sources may still come in.
     pub searching: bool,
+    /// The services answered, and have nothing.
     pub nothing_found: bool,
+    /// Why there is no source, when that does not mean that there is none. It stays while they are
+    /// asked again.
+    pub no_answer: Option<NoAnswer>,
     /// Why some services were not asked.
     pub left_out: Option<LeftOut>,
     /// How many sources were found, also those a filter hides.
     pub sources: usize,
+    /// The names of the services this was asked of, so that room can be kept for any of them.
+    pub asked: Vec<String>,
     pub unavailable: Vec<Service>,
     pub filters: Filters,
     pub cards: Vec<PickCard>,
     /// An answer is awaited: nothing can be ticked or sent.
     pub sending: bool,
+    /// Songs were sent and are not all queued yet, or not told of. Such a page is kept when it is
+    /// put away, as it knows what must not be sent again.
+    pub has_open_songs: bool,
     pub bar: PickBar,
+}
+
+/// Nobody looked, so nobody can say there is nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoAnswer {
+    /// No service is switched on.
+    NoneOn,
+    /// None of those that are on can be asked this. `left_out` says why.
+    NoneFits,
+    /// All of them took too long.
+    TimedOut,
+    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

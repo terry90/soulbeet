@@ -7,6 +7,7 @@ import { expect, test } from '@playwright/test';
 import { copyFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  catalogRow,
   downloadSource,
   downloadTrackRow,
   freshSession,
@@ -47,11 +48,11 @@ test('a broken config is visible and refuses downloads', async ({ context, page 
   const banner = page.getByRole('link', { name: 'Check service status' }).locator('..');
   await expect(banner.getByText(BROKEN, { exact: true })).toBeVisible();
 
-  // One tap: the download icon fails with the reason as its tooltip.
+  // The row says that it failed, with the words of Transfers for the reason as its tooltip.
   await performSearch(page, maritime.title, 'TRACK');
-  const row = page.locator('li').filter({ hasText: maritime.title }).first();
+  const row = catalogRow(page, maritime.title);
   await downloadTrackRow(row);
-  await expect(row.getByRole('button', { name: 'Download', exact: true })).toHaveAttribute('title', BROKEN);
+  await expect(row.getByTitle('Could not be added to your library')).toContainText('Couldn’t download');
 
   // A hand-picked source: the queue request is refused and the reason shown.
   await searchTrackSources(row);

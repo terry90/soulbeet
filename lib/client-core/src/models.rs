@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use shared::catalog_search::{CatalogRows, CatalogSection};
 pub use shared::client::ActiveDiscoveryPlay;
+
+use crate::parse_catalog_provider;
 
 /// OpenSubsonic connection parameters scoped to a user (no plaintext password stored).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -637,6 +640,24 @@ pub struct RemoteCatalogResults {
     pub tracks: Vec<RemoteCatalogTrack>,
     pub albums: Vec<RemoteCatalogAlbum>,
     pub artists: Vec<RemoteCatalogArtist>,
+    /// Left out above because the library has them.
+    pub owned_tracks: usize,
+    pub owned_albums: usize,
+    pub unanswered: Vec<CatalogSection>,
+}
+
+impl RemoteCatalogResults {
+    pub fn rows(&self) -> CatalogRows {
+        CatalogRows {
+            provider: parse_catalog_provider(Some(&self.provider)).unwrap_or_default(),
+            tracks: self.tracks.len(),
+            albums: self.albums.len(),
+            artists: self.artists.len(),
+            owned_tracks: self.owned_tracks,
+            owned_albums: self.owned_albums,
+            unanswered: self.unanswered.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

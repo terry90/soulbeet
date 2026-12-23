@@ -12,18 +12,18 @@ use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::i18n::format_mix_title_localized;
 use ui::{
     format_mix_title, friendly_error, one_song_message, problem_text, use_is_overlay_viewport,
-    use_player, AcquireStage, AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal,
+    use_player, use_search_commands_provider, AcquireStage, AcquireStageBadge, AcquireTransferRow, AddToPlaylistModal,
     AlbumDeleteGuardModal, CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab,
-    IconDownload, IconLoader, LyricsPanel, Modal, MultiListenerGuardModal, PaletteCategory,
-    PaletteCommand, PlayerState, SearchPrefill, SearchReset, ShareModal, ShortcutsModal,
-    SidebarPlaylistItem, SongDecision, StatusAction, StatusBanner, StudioMobileNav,
-    StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar,
-    TrackRetagModal, WhatsNew,
+    IconDownload, IconLoader, LyricsPanel, Modal, MultiListenerGuardModal, OneSongRefusal,
+    PaletteCategory, PaletteCommand, PlayerState, SearchPrefill, SearchReset, ShareModal,
+    ShortcutsModal, SidebarPlaylistItem, SongDecision, StatusAction, StatusBanner,
+    StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar,
+    StudioTopBar, TrackRetagModal, WhatsNew,
 };
 
 use crate::auth::use_auth;
 use crate::shortcuts::use_studio_shortcuts;
-use crate::source_picks::request_refusal;
+use crate::source_picks::{request_refusal, use_source_picks};
 use crate::views::settings::{focus_settings_group, SettingsFocus};
 use crate::views::{
     LiveNotificationToast, NotificationsDrawer, SearchRouteQuery, SettingsTab, SharedBatchModal,
@@ -350,6 +350,8 @@ fn StudioShellContent() -> Element {
     use_context_provider(|| SearchPrefill(search_prefill));
     use_context_provider(|| SsoLinkNotice(sso_link_notice));
     use_context_provider(|| OledMode(oled_mode));
+    use_search_commands_provider();
+    let picks = use_source_picks();
 
     use_effect(move || {
         apply_oled_attr(oled_mode());
@@ -707,7 +709,12 @@ fn StudioShellContent() -> Element {
                 }
             }
 
-            ui::UndoNotices { place: ui::UndoPlace::Page, class: "beet-undo-page" }
+            ui::PageNotices {
+                ui::PickNoticeCard {
+                    notice: picks.notice,
+                    on_view_transfers: move |_| studio.open_downloads_drawer(),
+                }
+            }
 
             // Persistent 84px Bottom Player Bar
             StudioPlayerBar {
@@ -1641,6 +1648,10 @@ fn ManualSourceChoiceModal(
         &state.artist,
         &state.title,
     );
+    let titles = state.groups.iter().flat_map(|group| &group.items);
+    let longest_title = titles
+        .map(|item| item.title.clone())
+        .max_by_key(String::len);
     let queue_item = use_callback(move |(item, search_id): (DownloadableItem, String)| {
         queueing.set(true);
         err_msg.set(None);
@@ -1687,11 +1698,6 @@ fn ManualSourceChoiceModal(
                 }
             },
             div { class: "space-y-3",
-                if let Some(err) = err_msg() {
-                    p { class: "text-[13px] text-beet-crimson-text bg-beet-crimson-surface border border-beet-crimson-text/30 rounded-[8px] px-3 py-2",
-                        "{err}"
-                    }
-                }
                 if state.groups.is_empty() {
                     p { class: "text-[13px] text-beet-text-secondary py-4 text-center",
                         "{t.library_acquire_no_copies()}"
@@ -1745,7 +1751,7 @@ fn ManualSourceChoiceModal(
                                                     class: "inline-flex items-center justify-center gap-1 min-h-[36px] h-9 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 disabled:opacity-50 cursor-pointer shrink-0",
                                                     onclick: move |_| queue_item.call((item_c.clone(), sid.clone())),
                                                     if queueing() {
-                                                        IconLoader { size: 12 }
+                                                        IconLoader { size: 13 }
                                                     } else {
                                                         IconDownload { size: 13 }
                                                     }
@@ -1757,6 +1763,14 @@ fn ManualSourceChoiceModal(
                                 }
                             }
                         }
+                    }
+                }
+                if let Some(title) = longest_title {
+                    // In its place at the end of the window, and in sight there over a longer list.
+                    div {
+                        class: "sticky -bottom-10 -mb-10 pb-10 pt-1",
+                        class: if err_msg().is_some() { "bg-beet-surface-low" } else { "pointer-events-none" },
+                        OneSongRefusal { title, why: err_msg() }
                     }
                 }
             }
@@ -2046,6 +2060,7 @@ mod tests {
                 release_mbid: None,
                 duration_s: None,
                 prefer_fast: true,
+                play_now: Some(true),
             };
             let mut state = AcquireTrackState::pending(request, None, true, None);
             state.badge = badge;

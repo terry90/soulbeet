@@ -169,9 +169,9 @@ test('Play Now on a shared song keeps its size while the song is fetched and is 
   );
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  let sent = 0;
+  const sent: unknown[] = [];
   await page.route('**/api/acquire-and-play', async (route) => {
-    sent += 1;
+    sent.push(route.request().postDataJSON());
     await gate;
     await route.fulfill({
       json: { request_id: 'r', status: { kind: 'started', batch_id: 'b', job_id: 'j', backend_ids: [] } },
@@ -187,5 +187,24 @@ test('Play Now on a shared song keeps its size while the song is fetched and is 
   await busy.click({ force: true });
   release();
   await expect(busy).toBeVisible();
-  expect(sent).toBe(1);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ req: { title: 'Moth Lantern', play_now: true } });
+});
+
+test('Add to Library on a shared song says that nobody waits to hear it', async ({ context, page }) => {
+  await freshSession(context, page, 'import-song-add');
+  await page.route('**/api/share/resolve', (route) =>
+    route.fulfill({
+      json: { kind: 'track', platform: 'spotify', source_url: LINK, artist: 'Hollow Pines', title: 'Moth Lantern' },
+    }),
+  );
+  await page.route('**/api/acquire-and-play', (route) =>
+    route.fulfill({
+      json: { request_id: 'r', status: { kind: 'started', batch_id: 'b', job_id: 'j', backend_ids: [] } },
+    }),
+  );
+  await page.goto(`/share-capture?url=${encodeURIComponent(LINK)}`);
+  const asked = page.waitForRequest('**/api/acquire-and-play');
+  await page.getByRole('button', { name: 'Add to Library', exact: true }).click();
+  expect((await asked).postDataJSON()).toMatchObject({ req: { title: 'Moth Lantern', play_now: false } });
 });

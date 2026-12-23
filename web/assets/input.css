@@ -451,6 +451,8 @@ input[type="search"]::-webkit-search-results-button,
 input[type="search"]::-webkit-search-results-decoration {
     -webkit-appearance: none;
     appearance: none;
+    /* WebKit on the desktop draws its button without an appearance too. */
+    display: none;
 }
 
 /* Inputs embedded inside a focus-within pill container suppress the inner focus-visible ring
@@ -772,6 +774,13 @@ body {
     box-shadow: 0 3px 12px rgb(0 0 0 / 24%);
     pointer-events: none;
     user-select: none;
+}
+
+/* The search field lies in the header of a phone: a message leaves it and the tabs free. */
+@media (max-width: 639px) {
+    body:has(#search-query) .beet-notice {
+        top: calc(var(--beet-window-top) + env(safe-area-inset-top, 0px) + 112px);
+    }
 }
 
 .beet-notice-check {

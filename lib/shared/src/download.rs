@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::failure::{Cause, Failure, Stage};
+use crate::failure::{Cause, Failure, FailureCode, RetryAdvice, Stage};
 use crate::metadata::{Album, Track};
 use crate::transfers::{history_items, transfer_cards};
 use std::collections::BTreeMap;
@@ -685,6 +685,38 @@ impl DownloadProgress {
         }
     }
 
+    /// Why there is nothing of this row's file, once that is certain. None while it may still
+    /// come, and for a file that did come and failed after that.
+    pub fn never_came(&self) -> Option<Failure> {
+        let general = |code, retry, message| Failure::new(code, Stage::Transfer, retry, message);
+        let unnamed = match self.state {
+            DownloadState::Cancelled => general(
+                FailureCode::TransferCancelled,
+                RetryAdvice::NotRetryable,
+                "Cancelled",
+            ),
+            DownloadState::Failed(_) if !self.retryable => general(
+                FailureCode::TransferAborted,
+                RetryAdvice::OtherSource,
+                "Download failed",
+            ),
+            _ => return None,
+        };
+        let failure = self.failure.clone().unwrap_or(unnamed);
+        let came = !matches!(
+            failure.stage,
+            Stage::Input
+                | Stage::Metadata
+                | Stage::LibraryCheck
+                | Stage::SourceSearch
+                | Stage::Enqueue
+                | Stage::Transfer
+                | Stage::FileLookup
+                | Stage::Verify
+        );
+        (!came).then_some(failure)
+    }
+
     /// Whether the server still holds this row's downloaded files for another import. Never for an
     /// import the library does not show: its files can be the only copy.
     pub fn keeps_download(&self) -> bool {
@@ -1281,6 +1313,34 @@ pub struct QueuedDownload {
     pub status: EnqueueStatus,
 }
 
+/// How many files the server says something of in one answer.
+pub const MAX_SENT_FILES: usize = 1000;
+
+/// One file of an enqueue request, as the search named it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentFile {
+    pub source: String,
+    pub item: String,
+}
+
+/// What became of a file of an enqueue request, for a client that never got the answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SentFileState {
+    /// The server was never asked for it.
+    Unknown,
+    /// Its backend did not answer yet.
+    Undecided,
+    /// It is on its way, or it was downloaded.
+    Queued,
+    /// Another batch of the user already downloads it.
+    AlreadyRunning,
+    /// Its backend already fetches it for somebody else than Soulbeet.
+    AlreadyInFlight,
+    /// It failed, and nothing goes on trying.
+    Refused(Failure),
+}
+
 /// Wrapper for all download-related WebSocket events
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum DownloadEvent {
@@ -1355,6 +1415,9 @@ pub struct AcquireAndPlayRequest {
     /// Prefer fast secondary backends before falling back to archival P2P (Soulseek).
     #[serde(default = "default_prefer_fast")]
     pub prefer_fast: bool,
+    /// Whether somebody waits to hear it. An app that does not say so yet may be waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_now: Option<bool>,
 }
 
 fn default_prefer_fast() -> bool {
@@ -1602,6 +1665,19 @@ pub enum AutoDownloadEvent {
     Failed { batch_id: String, failure: Failure },
 }
 
+impl AutoDownloadEvent {
+    pub fn batch_id(&self) -> &str {
+        match self {
+            Self::Searching { batch_id, .. }
+            | Self::ScoringResults { batch_id, .. }
+            | Self::PickedSource { batch_id, .. }
+            | Self::Downloading { batch_id }
+            | Self::FallbackToManual { batch_id, .. }
+            | Self::Failed { batch_id, .. } => batch_id,
+        }
+    }
+}
+
 /// Why an auto download left the pick to the user.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1621,6 +1697,17 @@ pub enum ManualReason {
 mod tests {
     use super::*;
     use crate::failure::{FailureCode, RetryAdvice, Stage};
+
+    #[test]
+    fn a_request_for_a_song_sent_before_it_said_who_waits_reads_and_stays_the_same() {
+        let old = concat!(
+            r#"{"artist":"Hollow Pines","title":"Tin Roof","album":null,"recording_mbid":null,"#,
+            r#""release_mbid":null,"duration_s":200,"prefer_fast":false}"#,
+        );
+        let request: AcquireAndPlayRequest = serde_json::from_str(old).unwrap();
+        assert_eq!(request.play_now, None);
+        assert_eq!(serde_json::to_string(&request).unwrap(), old);
+    }
 
     #[test]
     fn a_fallback_says_why_and_one_sent_before_it_did_reads_as_no_confident_match() {

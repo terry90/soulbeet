@@ -53,6 +53,11 @@ class FormattingAndThemeTest {
         assertEquals("0 B", FormattingUtils.formatBytes(0L))
         assertEquals("512 KB", FormattingUtils.formatBytes(512L * 1024L))
         assertEquals("320 MB", FormattingUtils.formatBytes(320L * 1024L * 1024L))
+        // As the web writes it.
+        assertEquals("512 B", FormattingUtils.formatSize(512L, Locale.ENGLISH))
+        assertEquals("2.9 MB", FormattingUtils.formatSize(3_040_870L, Locale.ENGLISH))
+        assertEquals("2,9 Mo", FormattingUtils.formatSize(3_040_870L, Locale.FRENCH))
+        assertEquals("104,0 МБ", FormattingUtils.formatSize(109_051_904L, Locale.forLanguageTag("ru")))
         assertEquals(
             "1.5 GB / 4.0 GB",
             FormattingUtils.formatCacheBudget(
@@ -862,6 +867,7 @@ class FormattingAndThemeTest {
             tracks = listOf(remoteTrack),
             albums = emptyList(),
             artists = emptyList(),
+            tabs = catalogTabs(),
         )
 
         // Local arrives first, then remote merges in while keeping local tracks.

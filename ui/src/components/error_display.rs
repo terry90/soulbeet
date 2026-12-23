@@ -1,6 +1,8 @@
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::{try_consume_context, ReadableExt, ServerFnError, Signal};
+use serde::Deserialize;
 use shared::failure::{Failure, FailureCode, UserActionCode};
+use shared::transfers::TransferProblem;
 use soulbeet_i18n::{Locale, Translator};
 
 /// Reads the active [`Translator`] from Dioxus context if a runtime is active,
@@ -246,6 +248,12 @@ pub fn friendly_failure_message(failure: &Failure, t: Translator) -> String {
     }
 }
 
+/// Why the server does not get a song, from what it sent beside its error, in the words of Transfers.
+pub fn refused_song(details: Option<&serde_json::Value>, t: Translator) -> Option<String> {
+    let failure = Failure::deserialize(details?).ok()?;
+    Some(crate::problem_text(t, TransferProblem::of(&failure)).to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,6 +327,34 @@ mod tests {
         assert!(!is_gone(&refused(FailureCode::DeleteInUse)));
         assert!(!is_gone(&server_error(500, "not found")));
         assert!(!is_gone(&server_error(404, "")), "a proxy whose server is away");
+    }
+
+    #[test]
+    fn a_refused_song_says_why_in_the_words_of_transfers() {
+        let failure = |code: &str, stage: &str| {
+            serde_json::json!({
+                "cause": null, "code": code, "message": "raw words", "retry": "needs_user",
+                "retry_after_seconds": null, "stage": stage,
+            })
+        };
+        let why =
+            |details: &serde_json::Value, locale| refused_song(Some(details), Translator(locale));
+        let broken = failure("importer_broken", "import");
+        assert_eq!(
+            why(&broken, Locale::En).as_deref(),
+            Some("Could not be added to your library")
+        );
+        let german = Translator(Locale::De);
+        assert_eq!(
+            why(&broken, Locale::De).as_deref(),
+            Some(german.downloads_problem_not_added())
+        );
+        // A code Transfers has no words for gets its general ones.
+        assert_eq!(
+            why(&failure("rate_limited", "input"), Locale::En).as_deref(),
+            Some("The download did not finish")
+        );
+        assert_eq!(why(&serde_json::Value::Null, Locale::En), None);
     }
 
     #[test]

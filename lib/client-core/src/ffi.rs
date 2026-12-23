@@ -10,9 +10,10 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::cache::PendingPin;
+use crate::catalog::{catalog_miss, FfiCatalogMiss, FfiCatalogTabs};
 use crate::connect::ConnectState;
 use crate::endless::{EndlessSettings, FfiEndlessSync};
-use crate::error::CoreError;
+use crate::error::{CoreError, CoreResult};
 pub use crate::mixes::{FfiDiscoveryMix, FfiDiscoveryMixSettings};
 use crate::models::{
     AudioQualityProfile, AutoBrowseGroupKind, AutoBrowseKind, AutoBrowseNode, CachePolicy,
@@ -34,6 +35,7 @@ use crate::transfers::{
     map_transfer_item, TransferEvent, TransferItem, TransferSnapshot, TransferState,
 };
 use crate::{ActiveDiscoveryPlay, SoulbeetCore};
+use shared::catalog_search::{CatalogAsk, CatalogMiss, CatalogTrouble};
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayStage, AsIsTagOverrides, AutoDownloadEvent, DiscardReply,
     DownloadProgress, DownloadableGroup, ImportChoice, ManualReason, MatchCandidate, MatchChoices,
@@ -1237,11 +1239,13 @@ pub struct FfiRemoteCatalogResults {
     pub tracks: Vec<FfiOnlineTrackMatch>,
     pub albums: Vec<FfiOnlineAlbumMatch>,
     pub artists: Vec<FfiOnlineArtistMatch>,
+    pub tabs: FfiCatalogTabs,
 }
 
-impl From<RemoteCatalogResults> for FfiRemoteCatalogResults {
-    fn from(v: RemoteCatalogResults) -> Self {
+impl FfiRemoteCatalogResults {
+    fn new(ask: &CatalogAsk, v: RemoteCatalogResults) -> Self {
         Self {
+            tabs: FfiCatalogTabs::new(ask, &v.rows()),
             query: v.query,
             provider: v.provider,
             fallback_used: v.fallback_used,
@@ -3725,6 +3729,7 @@ pub struct SoulbeetCoreHandle {
     event_tx: mpsc::Sender<CoreEvent>,
     cache_stats_tx: watch::Sender<Option<FfiCacheStats>>,
     background_tasks: StdMutex<Vec<JoinHandle<()>>>,
+    pub(crate) pages: crate::source_pick::Pages,
 }
 
 impl Drop for SoulbeetCoreHandle {
@@ -4064,10 +4069,11 @@ impl SoulbeetCoreHandle {
                 connect_forwarder_task,
                 transfers_forwarder_task,
             ]),
+            pages: Default::default(),
         })
     }
 
-    async fn run_async<F, T>(&self, fut: F) -> Result<T, FfiError>
+    pub(crate) async fn run_async<F, T>(&self, fut: F) -> Result<T, FfiError>
     where
         F: Future<Output = Result<T, FfiError>> + Send + 'static,
         T: Send + 'static,
@@ -4076,6 +4082,37 @@ impl SoulbeetCoreHandle {
         (&mut guard.0).await.map_err(|e| FfiError::Internal {
             detail: format!("core runtime task failed: {e}"),
         })?
+    }
+
+    async fn ask_catalog<F, T>(&self, ask: &CatalogAsk, fut: F) -> Result<T, FfiCatalogMiss>
+    where
+        F: Future<Output = CoreResult<T>> + Send + 'static,
+        T: Send + 'static,
+    {
+        let answer = self.run_async(async move { Ok(fut.await) }).await;
+        let miss = match answer {
+            Ok(Ok(answer)) => return Ok(answer),
+            Ok(Err(error)) => {
+                tracing::warn!("the catalog gave no answer: {error}");
+                catalog_miss(&error)
+            }
+            Err(_) => CatalogMiss::new(CatalogTrouble::Failed),
+        };
+        Err(FfiCatalogMiss::new(ask, miss))
+    }
+
+    /// For the page of an album or artist called `name`. None says that the catalog has no such.
+    async fn ask_for_page<F, T>(&self, name: String, fut: F) -> Result<T, FfiCatalogMiss>
+    where
+        F: Future<Output = CoreResult<Option<T>>> + Send + 'static,
+        T: Send + 'static,
+    {
+        let ask = CatalogAsk {
+            query: name,
+            provider: None,
+        };
+        let found = self.ask_catalog(&ask, fut).await?;
+        found.ok_or_else(|| FfiCatalogMiss::new(&ask, CatalogMiss::new(CatalogTrouble::NotThere)))
     }
 
     /// Runs a non-cancel-safe state mutator on the internal Tokio runtime without aborting
@@ -5240,29 +5277,27 @@ impl SoulbeetCoreHandle {
         query: String,
         provider: Option<String>,
         limit: u32,
-    ) -> Result<FfiRemoteCatalogResults, FfiError> {
+    ) -> Result<FfiRemoteCatalogResults, FfiCatalogMiss> {
+        let ask = CatalogAsk {
+            query: query.trim().to_string(),
+            provider: crate::parse_catalog_provider(provider.as_deref()).unwrap_or_default(),
+        };
         let core = self.core.clone();
-        self.run_async(async move {
-            let res = core
-                .search_remote(&query, provider.as_deref(), limit as usize)
+        let answer = self.ask_catalog(&ask, async move {
+            core.search_remote(&query, provider.as_deref(), limit as usize)
                 .await
-                .map_err(FfiError::from)?;
-            Ok(res.into())
-        })
-        .await
+        });
+        Ok(FfiRemoteCatalogResults::new(&ask, answer.await?))
     }
 
     pub async fn get_remote_album(
         &self,
         album_id: String,
-    ) -> Result<FfiRemoteAlbumDetail, FfiError> {
+        title: String,
+    ) -> Result<FfiRemoteAlbumDetail, FfiCatalogMiss> {
         let core = self.core.clone();
-        self.run_async(async move {
-            let res = core
-                .get_remote_album(&album_id)
-                .await
-                .map_err(FfiError::from)?;
-            Ok(res.into())
+        self.ask_for_page(title, async move {
+            Ok(Some(core.get_remote_album(&album_id).await?.into()))
         })
         .await
     }
@@ -5271,14 +5306,11 @@ impl SoulbeetCoreHandle {
         &self,
         artist_id: String,
         name: Option<String>,
-    ) -> Result<Option<FfiRemoteArtistDetail>, FfiError> {
+    ) -> Result<FfiRemoteArtistDetail, FfiCatalogMiss> {
         let core = self.core.clone();
-        self.run_async(async move {
-            let res = core
-                .get_remote_artist(&artist_id, name.as_deref())
-                .await
-                .map_err(FfiError::from)?;
-            Ok(res.map(Into::into))
+        self.ask_for_page(name.clone().unwrap_or_default(), async move {
+            let found = core.get_remote_artist(&artist_id, name.as_deref()).await?;
+            Ok(found.map(Into::into))
         })
         .await
     }

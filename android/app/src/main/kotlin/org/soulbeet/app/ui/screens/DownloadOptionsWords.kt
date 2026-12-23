@@ -2,8 +2,12 @@ package org.soulbeet.app.ui.screens
 
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import org.soulbeet.app.PickNotice
 import org.soulbeet.app.R
 import org.soulbeet.app.data.FormattingUtils
@@ -12,6 +16,7 @@ import org.soulbeet.core.FfiPickCard
 import org.soulbeet.core.FfiPickHeading
 import org.soulbeet.core.FfiPickLeftOut
 import org.soulbeet.core.FfiPickMissing
+import org.soulbeet.core.FfiPickNoAnswer
 import org.soulbeet.core.FfiPickQueued
 import org.soulbeet.core.FfiPickReason
 import org.soulbeet.core.FfiPickResult
@@ -42,22 +47,42 @@ internal fun manualReason(reason: FfiManualReason): String = when (reason) {
     is FfiManualReason.LossyOnly -> stringResource(R.string.android_search_only_lossy)
 }
 
-/** How many sources there are, and which services did not answer. */
+/** How many sources there are, and which service did not answer. */
 @Composable
-internal fun sourcesLine(view: FfiPickView): String {
-    val found = view.sources.toInt()
-    val sources = pluralStringResource(R.plurals.search_n_sources, found, found)
-    if (view.unavailable.isEmpty()) return sources
-    val names = view.unavailable.joinToString { it.name }
-    return "$sources · " +
-        pluralStringResource(R.plurals.search_sources_unavailable, view.unavailable.size, names)
-}
+internal fun sourcesLine(view: FfiPickView): String =
+    sourcesLine(view.sources.toInt(), view.unavailable.map { it.name })
 
 @Composable
-internal fun forSongs(missing: FfiPickMissing): String {
+private fun sourcesLine(found: Int, unavailable: List<String>): String {
+    val sources = pluralStringResource(R.plurals.search_n_sources, found, found)
+    val missing = when (unavailable.size) {
+        0 -> return sources
+        1 -> stringResource(R.string.search_service_unavailable, unavailable.first())
+        else -> pluralStringResource(R.plurals.search_services_unavailable, unavailable.size, unavailable.size)
+    }
+    return "$sources · $missing"
+}
+
+/** Everything that line can say once the search is over. */
+@Composable
+internal fun sourcesLines(view: FfiPickView): List<String> {
+    val found = view.sources.toInt().coerceAtLeast(10)
+    val lines = view.asked.map { sourcesLine(found, listOf(it)) }
+    return if (view.asked.size > 1) lines + sourcesLine(found, view.asked) else lines
+}
+
+/** The songs another source is looked for, with the name of the only one marked by [name]. */
+@Composable
+internal fun forSongs(missing: FfiPickMissing, name: SpanStyle): AnnotatedString {
     val songs = missing.songs.toInt()
-    return missing.title?.let { stringResource(R.string.search_for_song, it) }
-        ?: pluralStringResource(R.plurals.search_for_songs, songs, songs)
+    val title = missing.title
+        ?: return AnnotatedString(pluralStringResource(R.plurals.search_for_songs, songs, songs))
+    val line = stringResource(R.string.search_for_song, title)
+    val at = line.indexOf(title)
+    return buildAnnotatedString {
+        append(line)
+        if (at >= 0) addStyle(name, at, at + title.length)
+    }
 }
 
 @Composable
@@ -77,11 +102,32 @@ internal fun nothingFoundDetail(view: FfiPickView): String? {
         if (others == 0) return null
         return pluralStringResource(R.plurals.search_others_queued, others, others)
     }
-    return when (view.leftOut) {
-        FfiPickLeftOut.LOSSY -> stringResource(R.string.search_lossy_hidden_note)
-        FfiPickLeftOut.NO_DIRECT_SEARCH -> stringResource(R.string.search_no_direct_source)
-        null -> null
+    return whyLeftOut(view)
+}
+
+@Composable
+private fun whyLeftOut(view: FfiPickView): String? = when (view.leftOut) {
+    FfiPickLeftOut.LOSSY -> stringResource(R.string.search_lossy_hidden_note)
+    FfiPickLeftOut.NO_DIRECT_SEARCH -> stringResource(R.string.search_no_direct_source)
+    FfiPickLeftOut.NONE_ON -> stringResource(R.string.search_no_source_on_detail)
+    null -> null
+}
+
+/** Title and sentence of a page where nobody could say whether there are sources. An admin can switch one on. */
+@Composable
+internal fun noAnswerWords(view: FfiPickView, why: FfiPickNoAnswer, isAdmin: Boolean): Pair<String, String> {
+    val title = when (why) {
+        FfiPickNoAnswer.NONE_ON -> R.string.search_no_source_on
+        FfiPickNoAnswer.NONE_FITS -> R.string.search_no_source_fits
+        FfiPickNoAnswer.TIMED_OUT -> R.string.search_direct_too_long
+        FfiPickNoAnswer.FAILED -> R.string.search_direct_failed
     }
+    val detail = if (isAdmin && view.leftOut == FfiPickLeftOut.NONE_ON) {
+        stringResource(R.string.search_no_source_on_admin)
+    } else {
+        whyLeftOut(view) ?: stringResource(R.string.search_direct_retry)
+    }
+    return stringResource(title) to detail
 }
 
 /** What a source has: the songs, when some are missing, the quality, the size and the speed. */
@@ -103,9 +149,13 @@ internal fun coverage(card: FfiPickCard): String {
     return pluralStringResource(R.plurals.search_coverage_of_tracks, expected, expected, card.tracks.toString())
 }
 
-internal fun sizeText(bytes: ULong?): String? =
-    bytes?.takeIf { it > 0uL }?.let { FormattingUtils.formatBytes(it.toLong()) }
+@Composable
+internal fun sizeText(bytes: ULong?): String? {
+    val locale = LocalConfiguration.current.locales[0]
+    return bytes?.takeIf { it > 0uL }?.let { FormattingUtils.formatSize(it.toLong(), locale) }
+}
 
+@Composable
 internal fun speedText(card: FfiPickCard): String? = sizeText(card.speed)?.let { "$it/s" }
 
 /** What became of a song, at the end of its row. Null while it can be ticked. */
@@ -168,9 +218,9 @@ private fun reasonText(reason: FfiPickReason): String {
             null -> pluralStringResource(R.plurals.search_reason_on_its_way_n, songs, songs)
             else -> stringResource(R.string.search_reason_on_its_way, title)
         }
-        is FfiPickWhy.NotInTransfers -> when (title) {
-            null -> pluralStringResource(R.plurals.search_reason_not_in_transfers_n, songs, songs)
-            else -> stringResource(R.string.search_reason_not_in_transfers, title)
+        is FfiPickWhy.NeverArrived -> when (title) {
+            null -> pluralStringResource(R.plurals.search_reason_never_arrived_n, songs, songs)
+            else -> stringResource(R.string.search_reason_never_arrived, title)
         }
         is FfiPickWhy.OtherListener -> stringResource(R.string.errors_code_already_in_flight_other_user)
         is FfiPickWhy.Problem -> otherReason(title, songs, problemText(why.problem))

@@ -1,29 +1,126 @@
-//! Lets the Download options page reach the server.
+//! Lets the Download options pages reach the server, and keeps them while another view is shown.
 
 use dioxus::prelude::*;
-use shared::download::DownloadQuery;
+use shared::download::{DownloadQuery, SentFileState};
 use shared::failure::Failure;
-use shared::source_pick::{request_failure, SendRequest};
-use ui::{use_source_pick, Pending, PickHandle, PickMessage, PickServer, Transfers};
+use shared::metadata::CatalogAlbum;
+use shared::source_pick::{request_failure, SendRequest, Unanswered};
+use ui::{
+    friendly_error, use_album_asks_provider, use_direct_search, use_folder_answer_provider,
+    use_pick_held, use_pick_notice, use_player, use_source_pick, AlbumAsks, AutoDownloadSignal,
+    DirectSearch, FolderAnswer, FolderCheck, Pending, PickHandle, PickHeld, PickNotice, PickServer,
+};
 
 use api::models::user_settings::LossyFallback;
 
 use crate::auth::use_auth;
+use crate::views::SearchRouteQuery;
 use crate::web_player::use_studio;
 
-/// A page of the calling view, which says `on_message`. One that `stays` is not closed by a
-/// download.
-pub fn use_download_options(stays: bool, on_message: EventHandler<PickMessage>) -> PickHandle {
+#[derive(Clone, Copy, PartialEq)]
+pub struct SourcePicks {
+    /// The page for an album or a song of the catalog.
+    pub album: PickHandle,
+    pub direct: DirectSearch,
+    pub notice: PickNotice,
+    pub held: Memo<Option<PickHeld>>,
+    /// What Search was last asked, so that a page that is still open has the same view around it.
+    searched: Signal<SearchRouteQuery>,
+}
+
+impl SourcePicks {
+    pub fn remember_search(self, asked: SearchRouteQuery) {
+        let mut searched = self.searched;
+        if *searched.peek() != asked {
+            searched.set(asked);
+        }
+    }
+
+    /// The search of the page that was left open, unless `asked` is another one.
+    pub fn left_open(self, asked: &SearchRouteQuery) -> Option<SearchRouteQuery> {
+        let searched = self.searched.peek().clone();
+        let is_direct = searched.mode.as_deref() == Some("direct");
+        let is_open = self.album.is_open_now() || (is_direct && self.direct.pick().is_open_now());
+        let is_same = *asked == SearchRouteQuery::default() || asked.q == searched.q;
+        (is_open && is_same).then_some(searched)
+    }
+}
+
+/// Belongs to the shell, so an answer counts after its view was left, and the page is as it was
+/// when Search is shown again.
+pub fn use_source_picks() -> SourcePicks {
     let auth = use_auth();
     let studio = use_studio();
+    let player = use_player();
+    let notice = use_pick_notice();
+    let folder = use_folder_answer_provider(use_callback(move |()| -> Pending<Option<bool>> {
+        Box::pin(async move {
+            let folder = auth.call(api::get_user_folder()).await;
+            folder.ok().map(|folder| folder.is_some())
+        })
+    }));
+    let albums = use_albums(notice);
+    let album = use_pick(false, notice, folder, albums);
+    let found = use_pick(true, notice, folder, albums);
+    let direct = use_direct_search(found, album, use_services());
+    let held = use_pick_held(
+        move || player.offline_only(),
+        move || (studio.ws_connected)(),
+    );
+    let searched = use_signal(SearchRouteQuery::default);
+    use_context_provider(|| SourcePicks {
+        album,
+        direct,
+        notice,
+        held,
+        searched,
+    })
+}
+
+/// The ids of the services that are on.
+fn use_services() -> Callback<(), Pending<Option<Vec<String>>>> {
+    let auth = use_auth();
+    use_callback(move |()| -> Pending<_> {
+        Box::pin(async move {
+            let on = auth.call(api::get_enabled_download_backends()).await.ok()?;
+            Some(on.into_iter().map(|meta| meta.id.to_string()).collect())
+        })
+    })
+}
+
+/// The albums that were asked for with one press, and what the server says about them.
+fn use_albums(notice: PickNotice) -> AlbumAsks {
+    let auth = use_auth();
+    let send = use_callback(move |album: CatalogAlbum| -> Pending<Result<String, String>> {
+        Box::pin(async move {
+            let query = DownloadQuery::new(vec![]).album(album.to_album());
+            let request = api::AutoDownloadRequest { query };
+            match auth.call(api::auto_download(request)).await {
+                Ok(api::AutoDownloadResult::Accepted { batch_id }) => Ok(batch_id),
+                Ok(api::AutoDownloadResult::Error(failure)) => Err(failure.message),
+                Err(error) => Err(friendly_error(&error)),
+            }
+        })
+    });
+    let AutoDownloadSignal(said) = use_context();
+    use_album_asks_provider(notice, send, said)
+}
+
+fn use_pick(
+    stays: bool,
+    notice: PickNotice,
+    folder: FolderAnswer,
+    albums: AlbumAsks,
+) -> PickHandle {
+    let auth = use_auth();
+    let studio = use_studio();
+    let mut changes = use_hook(|| CopyValue::new(0));
+    use_effect(move || {
+        studio.downloads.read();
+        *changes.write() += 1;
+    });
     let server = PickServer {
-        services: use_callback(move |()| -> Pending<Vec<String>> {
-            Box::pin(async move {
-                let on = auth.call(api::get_enabled_download_backends()).await;
-                let ids = on.into_iter().flatten().map(|meta| meta.id.to_string());
-                ids.collect()
-            })
-        }),
+        services: use_services(),
         takes_lossy: use_callback(move |()| -> Pending<bool> {
             Box::pin(async move {
                 let settings = auth.call(api::get_user_settings()).await;
@@ -32,10 +129,7 @@ pub fn use_download_options(stays: bool, on_message: EventHandler<PickMessage>) 
             })
         }),
         has_folder: use_callback(move |()| -> Pending<bool> {
-            Box::pin(async move {
-                let folder = auth.call(api::get_user_folder()).await;
-                !matches!(folder, Ok(None))
-            })
+            Box::pin(async move { folder.ask().await != FolderCheck::Missing })
         }),
         start: use_callback(move |query: DownloadQuery| -> Pending<Option<String>> {
             Box::pin(async move { auth.call(api::start_download_search(query)).await.ok() })
@@ -55,12 +149,28 @@ pub fn use_download_options(stays: bool, on_message: EventHandler<PickMessage>) 
                 (auth.call(api::download(request)).await).map_err(|error| request_refusal(&error))
             })
         }),
-        transfers: use_callback(move |()| Transfers {
-            rows: studio.downloads.peek().values().cloned().collect(),
-            loaded: *studio.downloads_loaded.peek() && *studio.ws_connected.peek(),
-        }),
+        sent: use_callback(
+            move |asked: Unanswered| -> Pending<Option<Vec<SentFileState>>> {
+                Box::pin(async move {
+                    let request = api::SentFilesRequest {
+                        files: asked.files,
+                        search_id: asked.search_id,
+                    };
+                    auth.call(api::sent_files(request)).await.ok()
+                })
+            },
+        ),
+        transfers: use_callback(move |()| studio.downloads.peek().values().cloned().collect()),
+        transfers_change: use_callback(move |()| changes()),
     };
-    use_source_pick(server, stays, on_message)
+    let on_queued = use_callback(move |query: DownloadQuery| {
+        let mut studio = studio;
+        query.tracks.iter().for_each(|track| studio.song_was_sent(track));
+        if let Some(album) = query.album {
+            albums.sent(&album.id);
+        }
+    });
+    use_source_pick(server, stays, notice, on_queued)
 }
 
 /// Why the server refused a whole request. None when it may have been carried out.
@@ -71,17 +181,4 @@ pub fn request_refusal(error: &ServerFnError) -> Option<Failure> {
         }
         _ => None,
     }
-}
-
-/// False while the connection to the server is gone. Before the first one nobody can say.
-pub fn use_is_connected() -> bool {
-    let studio = use_studio();
-    let mut was_connected = use_signal(|| false);
-    let is_connected = (studio.ws_connected)();
-    use_effect(move || {
-        if (studio.ws_connected)() {
-            was_connected.set(true);
-        }
-    });
-    is_connected || !was_connected()
 }

@@ -4,6 +4,8 @@
 
 import { expect, test } from '@playwright/test';
 import {
+  catalogRow,
+  downloadAlbumRow,
   downloadTrackRow,
   expectImported,
   freshSession,
@@ -27,7 +29,7 @@ test('downloads and imports a single track', async ({ context, page }) => {
 
   await performSearch(page, 'Northern Line', 'TRACK');
 
-  const row = page.locator('li').filter({ hasText: 'Northern Line' }).first();
+  const row = catalogRow(page, 'Northern Line');
   await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
@@ -61,8 +63,8 @@ test('downloads and imports a full album from the album card', async ({ context,
 
   await performSearch(page, senders.title, 'ALBUM');
 
-  const card = page.locator('li').filter({ hasText: senders.title }).first();
-  await card.getByRole('button', { name: 'Download', exact: true }).click();
+  const card = catalogRow(page, senders.title);
+  await downloadAlbumRow(card);
 
   for (const track of senders.tracks) {
     const imported = importedAlbumTrackPath(

@@ -6,12 +6,13 @@ use shared::backends;
 use shared::download::{DirectSearchScope, DownloadQuery, DownloadableGroup, DownloadableItem};
 use shared::metadata::{Album, Track};
 use shared::source_pick::{
-    named_quality, AllQueued, AllTicked, Doubt, HeadingKind, LeftOut, Missing, PickBar, PickCard, PickResult,
-    PickSong, PickView, Reason, ReasonKind, RefusalReason, SongAnswer, SongState, SourceSort,
+    named_quality, AllQueued, AllTicked, BarAction, Doubt, HeadingKind, LeftOut, Missing, NoAnswer,
+    PickBar, PickCard, PickResult, PickSong, PickView, Reason, ReasonKind, RefusalReason,
+    SongAnswer, SongState, SourceSort,
 };
 
-use super::Controller;
-use crate::ffi::{FfiAcquireChoiceCandidate, FfiTransferProblem, SoulbeetCoreHandle};
+use super::{App, Controller};
+use crate::ffi::{FfiAcquireChoiceCandidate, FfiError, FfiTransferProblem, SoulbeetCoreHandle};
 
 /// What sources are looked for.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -28,6 +29,49 @@ pub enum FfiPickTarget {
         recording_mbid: Option<String>,
         seconds: Option<u32>,
     },
+    /// What a listener typed on the page of Direct search.
+    Words {
+        text: String,
+        scope: FfiDirectScope,
+        /// The only services to ask, or none for every one that can look for a text.
+        services: Vec<String>,
+    },
+}
+
+/// Whole folders, or files one by one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiDirectScope {
+    Folders,
+    Files,
+}
+
+impl From<FfiDirectScope> for DirectSearchScope {
+    fn from(scope: FfiDirectScope) -> Self {
+        match scope {
+            FfiDirectScope::Folders => Self::Folders,
+            FfiDirectScope::Files => Self::Files,
+        }
+    }
+}
+
+/// A service Direct search can ask.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiDirectService {
+    pub id: String,
+    pub name: String,
+    /// It searches for one text after the other.
+    pub is_slow: bool,
+}
+
+/// Those of the services that are on which can look for a text.
+pub(super) fn direct_services(on: &[String]) -> Vec<FfiDirectService> {
+    (on.iter().filter(|id| backends::supports_direct_search(id)))
+        .map(|id| FfiDirectService {
+            name: backends::name(id).to_string(),
+            is_slow: id == shared::airdcpp::BACKEND_ID,
+            id: id.clone(),
+        })
+        .collect()
 }
 
 /// What a search of the server on its own already found for it.
@@ -87,6 +131,7 @@ impl From<FfiPickTarget> for DownloadQuery {
                     release_mbid: None,
                 }])
             }
+            FfiPickTarget::Words { text, scope, .. } => Self::direct(text.trim(), scope.into()),
         }
     }
 }
@@ -197,21 +242,32 @@ impl SoulbeetCoreHandle {
         found: Option<FfiPickFound>,
         listener: Box<dyn SourcePickListener>,
     ) -> Arc<SourcePickHandle> {
-        let known = known_from(found);
+        let mut known = known_from(found);
+        if let FfiPickTarget::Words { services, .. } = &target {
+            known.among.clone_from(services);
+        }
         let core = self.core();
-        let page = Controller::open(
-            target.into(),
-            known.sources,
-            known.among,
-            core.sources().ok().cloned(),
-            core.transfers_client().subscribe_snapshot(),
-            self.runtime_handle(),
-            listener,
-        );
+        let app = App {
+            server: core.sources().ok().cloned(),
+            transfers: core.transfers_client().subscribe_snapshot(),
+            pages: self.pages.clone(),
+            runtime: self.runtime_handle(),
+        };
+        let page = Controller::open(target.into(), known.sources, known.among, app, listener);
         Arc::new(SourcePickHandle {
             page,
             earlier: known.earlier,
         })
+    }
+
+    /// The services Direct search can ask.
+    pub async fn direct_search_services(&self) -> Result<Vec<FfiDirectService>, FfiError> {
+        let core = self.core().clone();
+        self.run_async(async move {
+            let on = core.sources()?.services().await?;
+            Ok(direct_services(&on))
+        })
+        .await
     }
 }
 
@@ -255,14 +311,23 @@ impl SourcePickHandle {
         self.page.search_again();
     }
 
+    /// Whether a press on the bar counts. Ask it of every press, also of one on a locked button.
+    pub fn takes_press(&self, action: FfiPickAction) -> bool {
+        self.page.takes_press(action.into())
+    }
+
+    /// The listener opens the page once more.
+    pub fn opened_again(&self) {
+        self.page.opened_again();
+    }
+
     pub fn download(&self) {
-        self.page.send(|pick, known| pick.send_ticked(rows(known)));
+        self.page.download();
     }
 
     /// Sends the songs again that their source takes now.
     pub fn retry(&self) {
-        self.page
-            .send(|pick, known| pick.retry(super::clock(), rows(known)));
+        self.page.retry();
     }
 
     pub fn choose_other_source(&self) {
@@ -275,24 +340,24 @@ impl SourcePickHandle {
     }
 }
 
-fn rows(
-    known: &crate::transfers::TransferSnapshot,
-) -> impl Iterator<Item = &shared::download::DownloadProgress> {
-    known.cards.iter().flat_map(|card| &card.rows)
-}
-
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiPickView {
     /// The songs another source is looked for, while it is.
     pub other_source: Option<FfiPickMissing>,
     /// Sources may still come in.
     pub searching: bool,
+    /// The services answered, and have nothing.
     pub nothing_found: bool,
+    /// Why there is no source, when that does not mean that there is none. It stays while they are
+    /// asked again.
+    pub no_answer: Option<FfiPickNoAnswer>,
     pub left_out: Option<FfiPickLeftOut>,
     /// How many sources were found, also those a filter hides.
     pub sources: u32,
     /// The services that did not answer.
     pub unavailable: Vec<FfiPickService>,
+    /// The names of all services that were asked.
+    pub asked: Vec<String>,
     pub sort: FfiPickSort,
     /// The id of the only service shown.
     pub service: Option<String>,
@@ -305,6 +370,8 @@ pub struct FfiPickView {
     pub earlier: Vec<FfiPickCard>,
     /// An answer is awaited: nothing can be ticked or sent.
     pub sending: bool,
+    /// It knows of songs that were sent and are not settled, so it must not be forgotten.
+    pub has_open_songs: bool,
     pub bar: FfiPickBar,
 }
 
@@ -314,6 +381,7 @@ impl From<PickView> for FfiPickView {
             other_source: v.other_source.map(Into::into),
             searching: v.searching,
             nothing_found: v.nothing_found,
+            no_answer: v.no_answer.map(Into::into),
             left_out: v.left_out.map(Into::into),
             sources: count(v.sources),
             unavailable: (v.unavailable.into_iter())
@@ -323,6 +391,7 @@ impl From<PickView> for FfiPickView {
                     sources: 0,
                 })
                 .collect(),
+            asked: v.asked,
             sort: v.filters.sort.into(),
             service: v.filters.service,
             services: (v.filters.services.into_iter())
@@ -336,6 +405,7 @@ impl From<PickView> for FfiPickView {
             cards: v.cards.into_iter().map(Into::into).collect(),
             earlier: Vec::new(),
             sending: v.sending,
+            has_open_songs: v.has_open_songs,
             bar: v.bar.into(),
         }
     }
@@ -371,6 +441,8 @@ pub enum FfiPickLeftOut {
     Lossy,
     /// None of them can look for a text.
     NoDirectSearch,
+    /// None is switched on.
+    NoneOn,
 }
 
 impl From<LeftOut> for FfiPickLeftOut {
@@ -378,6 +450,30 @@ impl From<LeftOut> for FfiPickLeftOut {
         match v {
             LeftOut::Lossy => Self::Lossy,
             LeftOut::NoDirectSearch => Self::NoDirectSearch,
+            LeftOut::NoneOn => Self::NoneOn,
+        }
+    }
+}
+
+/// Nobody looked, so nobody can say there is nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiPickNoAnswer {
+    /// No service is switched on.
+    NoneOn,
+    /// None of those that are on can be asked this. `left_out` says why.
+    NoneFits,
+    /// All of them took too long.
+    TimedOut,
+    Failed,
+}
+
+impl From<NoAnswer> for FfiPickNoAnswer {
+    fn from(v: NoAnswer) -> Self {
+        match v {
+            NoAnswer::NoneOn => Self::NoneOn,
+            NoAnswer::NoneFits => Self::NoneFits,
+            NoAnswer::TimedOut => Self::TimedOut,
+            NoAnswer::Failed => Self::Failed,
         }
     }
 }
@@ -387,6 +483,30 @@ pub struct FfiPickService {
     pub id: String,
     pub name: String,
     pub sources: u32,
+}
+
+/// What the bar offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiPickAction {
+    Download,
+    SearchAgain,
+    Cancel,
+    Retry,
+    OtherSource,
+    ViewTransfers,
+}
+
+impl From<FfiPickAction> for BarAction {
+    fn from(v: FfiPickAction) -> Self {
+        match v {
+            FfiPickAction::Download => Self::Download,
+            FfiPickAction::SearchAgain => Self::SearchAgain,
+            FfiPickAction::Cancel => Self::Cancel,
+            FfiPickAction::Retry => Self::Retry,
+            FfiPickAction::OtherSource => Self::OtherSource,
+            FfiPickAction::ViewTransfers => Self::ViewTransfers,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -547,7 +667,7 @@ impl From<SongState> for FfiPickSongState {
                 RefusalReason::Busy => Self::Busy,
                 RefusalReason::Problem(_)
                 | RefusalReason::Code(_)
-                | RefusalReason::NotInTransfers => Self::NotSent,
+                | RefusalReason::NeverArrived => Self::NotSent,
             },
         }
     }
@@ -679,7 +799,8 @@ pub enum FfiPickWhy {
     Code {
         code: String,
     },
-    NotInTransfers,
+    /// The server knows nothing of it.
+    NeverArrived,
 }
 
 impl From<ReasonKind> for FfiPickWhy {
@@ -695,7 +816,7 @@ impl From<ReasonKind> for FfiPickWhy {
             ReasonKind::Code(code) => Self::Code {
                 code: code.as_str().to_string(),
             },
-            ReasonKind::NotInTransfers => Self::NotInTransfers,
+            ReasonKind::NeverArrived => Self::NeverArrived,
         }
     }
 }

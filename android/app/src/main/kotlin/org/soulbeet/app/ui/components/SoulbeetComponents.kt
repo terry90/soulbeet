@@ -616,6 +616,8 @@ fun TrackRow(
     onGoToArtistClick: (() -> Unit)? = null,
     /** On the page of its album: a number instead of the cover, and only what the album does not say. */
     inAlbum: AlbumSong? = null,
+    /** For Search: a play button where the catalog has its download, the heart in the menu, and a long title whole. */
+    playSlot: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -626,6 +628,10 @@ fun TrackRow(
     val albumTakesPress = rememberTakesPress()
     val takesPress = { inAlbum == null || albumTakesPress() }
     val isPendingDiscovery = song?.isDiscovery == true
+    // A song kept here keeps its buttons as long as the row shows it.
+    val waitedHere = remember(song?.trackId) { arrayOf(false) }
+    if (isPendingDiscovery) waitedHere[0] = true
+    val hasPlaySlot = playSlot && !waitedHere[0]
     val swiped by rememberUpdatedState(song)
 
     val swipeModifier = if (isPendingDiscovery && swipes) {
@@ -707,7 +713,7 @@ fun TrackRow(
                     .fillMaxWidth()
                     .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
                     .then(swipeModifier)
-                    .heightIn(min = 60.dp)
+                    .heightIn(min = SongHeight)
                     .clickable(
                         interactionSource = touches,
                         indication = null,
@@ -716,7 +722,7 @@ fun TrackRow(
                     )
                     .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier)
                     .graphicsLayer { alpha = rowAlpha }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = SongReach, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (inAlbum != null) {
@@ -748,7 +754,11 @@ fun TrackRow(
                             text = title,
                             style = type.body,
                             color = if (isPlaying) colors.leafText else colors.textPrimary,
-                            maxLines = if (inAlbum != null) 2 else 1,
+                            maxLines = when {
+                                inAlbum != null -> 2
+                                playSlot -> 3
+                                else -> 1
+                            },
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
@@ -851,26 +861,45 @@ fun TrackRow(
                             onGoToArtistClick != null ||
                             canShare
                         val hasMenu = hasPrimaryMenuItems || onRemoveClick != null
-                        // On the page of an album the dots end on the page margin, their button at the edge of the page.
-                        val reach = when {
-                            inAlbum == null -> 0.dp
-                            hasMenu -> 16.dp
-                            else -> 8.dp
-                        }
+                        // The dots end on the page margin, their button at the edge of the page.
                         Row(
-                            Modifier.reachesOver(end = reach, vertical = if (inAlbum != null) 2.dp else 0.dp),
+                            Modifier.reachesOver(end = if (hasMenu) 16.dp else 8.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            song?.let { DiscoveryCurationRow(it, DecisionSize.CIRCLES, keepsRoom = inAlbum?.hadChoices == true) }
+                            if (hasPlaySlot) {
+                                IconButton(
+                                    onClick = onClick,
+                                    enabled = !isUnavailableOffline && !isHeld,
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = stringResource(R.string.player_play_track_aria, title),
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
+                            } else {
+                                song?.let { DiscoveryCurationRow(it, DecisionSize.CIRCLES, keepsRoom = inAlbum?.hadChoices == true) }
+                            }
                             if (hasMenu) {
                                 DotsMenu(
                                     label = stringResource(R.string.android_comp_track_options_cd),
                                     title = title,
                                     subtitle = artist,
                                     tint = colors.textMuted,
-                                    dotsToEnd = if (inAlbum != null) 16.dp else DotsToEnd,
+                                    dotsToEnd = 16.dp,
                                     takesPress = takesPress,
                                 ) {
+                                    song?.takeIf { hasPlaySlot }?.let {
+                                        MenuEntry(
+                                            if (it.isStarred) DecisionIcons.HeartFilled else DecisionIcons.Heart,
+                                            stringResource(
+                                                if (it.isStarred) R.string.player_unfavorite_track else R.string.player_favorite_track,
+                                            ),
+                                            { decisions.decide(it, SongDecision.FAVORITE) },
+                                        )
+                                    }
                                     onPlayNextClick?.let {
                                         MenuEntry(Icons.Rounded.QueuePlayNext, stringResource(R.string.android_common_play_next), it)
                                     }

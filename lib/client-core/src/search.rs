@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use reqwest::Client;
 use serde_json::{json, Value};
+use shared::catalog_search::{CatalogAnswer, CATALOG_WAIT_SECS};
 use shared::metadata::{
     Album as WireAlbum, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist,
     CatalogProvider, CatalogTrack, UnifiedCatalogSearch,
@@ -117,8 +118,8 @@ impl SearchEngine {
     /// Runs a remote unified catalog search (`POST /api/metadata/search/unified`) and filters out
     /// tracks and albums already owned in the local SQLite mirror using canonical normalization.
     ///
-    /// Returns empty immediately when `offline_only == true`, query is blank, or Soulbeet
-    /// URL/auth is not configured.
+    /// Empty only for a blank query and when the catalog has nothing: without a server or in
+    /// Offline Only it is an error.
     pub async fn search_remote(
         &self,
         raw_query: &str,
@@ -127,46 +128,32 @@ impl SearchEngine {
         offline_only: bool,
     ) -> CoreResult<RemoteCatalogResults> {
         let trimmed = raw_query.trim();
-        let requested_provider = provider
-            .map(|p| p.as_str().to_string())
-            .unwrap_or_default();
-
-        if offline_only || trimmed.is_empty() {
+        if offline_only {
+            return Err(CoreError::Offline("the catalog needs the server".into()));
+        }
+        if trimmed.is_empty() {
             return Ok(RemoteCatalogResults {
-                query: trimmed.to_string(),
-                provider: requested_provider,
+                query: String::new(),
+                provider: provider.map(|p| p.as_str().to_string()).unwrap_or_default(),
                 fallback_used: false,
                 tracks: Vec::new(),
                 albums: Vec::new(),
                 artists: Vec::new(),
+                owned_tracks: 0,
+                owned_albums: 0,
+                unanswered: Vec::new(),
             });
         }
-
-        let Some(base) = self.soulbeet_base_url.as_deref() else {
-            return Ok(RemoteCatalogResults {
-                query: trimmed.to_string(),
-                provider: requested_provider,
-                fallback_used: false,
-                tracks: Vec::new(),
-                albums: Vec::new(),
-                artists: Vec::new(),
-            });
-        };
-
+        let base = self
+            .soulbeet_base_url
+            .as_deref()
+            .ok_or(CoreError::NotConfigured("soulbeet_base_url"))?;
         let auth_header = {
             let guard = self.soulbeet_auth.read().await;
             guard.as_ref().map(SoulbeetAuth::header_name_and_value)
         };
-        let Some((header_name, header_val)) = auth_header else {
-            return Ok(RemoteCatalogResults {
-                query: trimmed.to_string(),
-                provider: requested_provider,
-                fallback_used: false,
-                tracks: Vec::new(),
-                albums: Vec::new(),
-                artists: Vec::new(),
-            });
-        };
+        let (header_name, header_val) =
+            auth_header.ok_or(CoreError::NotConfigured("soulbeet_auth"))?;
 
         let cap = limit.clamp(1, 100);
         let url = format!("{}/api/metadata/search/unified", base.trim_end_matches('/'));
@@ -174,6 +161,7 @@ impl SearchEngine {
             .http
             .post(&url)
             .header(header_name, header_val)
+            .timeout(Duration::from_secs(CATALOG_WAIT_SECS))
             .json(&json!({
                 "input": {
                     "query": trimmed,
@@ -195,28 +183,23 @@ impl SearchEngine {
 
         let payload: UnifiedCatalogSearch = resp.json().await?;
         let raw_tracks: Vec<RemoteCatalogTrack> =
-            payload.tracks.into_iter().map(convert_track).collect();
+            payload.tracks.into_iter().map(Into::into).collect();
         let raw_albums: Vec<RemoteCatalogAlbum> =
-            payload.albums.into_iter().map(convert_album).collect();
+            payload.albums.into_iter().map(Into::into).collect();
         let artists: Vec<RemoteCatalogArtist> = payload
             .artists
             .into_iter()
-            .map(convert_artist)
+            .map(Into::into)
             .take(cap)
             .collect();
 
-        let tracks = self
-            .deduplicate_remote_tracks(raw_tracks)
-            .await?
-            .into_iter()
-            .take(cap)
-            .collect();
-        let albums = self
-            .deduplicate_remote_albums(raw_albums)
-            .await?
-            .into_iter()
-            .take(cap)
-            .collect();
+        let (all_tracks, all_albums) = (raw_tracks.len(), raw_albums.len());
+        let mut tracks = self.deduplicate_remote_tracks(raw_tracks).await?;
+        let mut albums = self.deduplicate_remote_albums(raw_albums).await?;
+        let owned_tracks = all_tracks - tracks.len();
+        let owned_albums = all_albums - albums.len();
+        tracks.truncate(cap);
+        albums.truncate(cap);
 
         Ok(RemoteCatalogResults {
             query: if payload.query.is_empty() {
@@ -229,6 +212,9 @@ impl SearchEngine {
             tracks,
             albums,
             artists,
+            owned_tracks,
+            owned_albums,
+            unanswered: payload.unanswered,
         })
     }
 
@@ -303,8 +289,8 @@ impl SearchEngine {
         }
         let detail: CatalogAlbumDetail = resp.json().await?;
         Ok(RemoteAlbumDetail {
-            album: convert_album(detail.album),
-            tracks: detail.tracks.into_iter().map(convert_track).collect(),
+            album: detail.album.into(),
+            tracks: detail.tracks.into_iter().map(Into::into).collect(),
         })
     }
 
@@ -347,11 +333,11 @@ impl SearchEngine {
         }
         let catalog: Option<ArtistCatalog> = resp.json().await?;
         Ok(catalog.map(|c| RemoteArtistDetail {
-            artist: convert_artist(c.artist),
+            artist: c.artist.into(),
             provider: c.provider.as_str().to_string(),
-            others: c.others.into_iter().map(convert_artist).collect(),
-            top_tracks: c.top_tracks.into_iter().map(convert_track).collect(),
-            albums: c.albums.into_iter().map(convert_album).collect(),
+            others: c.others.into_iter().map(Into::into).collect(),
+            top_tracks: c.top_tracks.into_iter().map(Into::into).collect(),
+            albums: c.albums.into_iter().map(Into::into).collect(),
         }))
     }
 
@@ -644,41 +630,45 @@ impl SearchEngine {
     }
 }
 
-fn convert_track(t: CatalogTrack) -> RemoteCatalogTrack {
-    let duration_secs = t
-        .duration_secs
-        .or_else(|| t.to_track().duration_secs())
-        .unwrap_or(0);
-    let year = parse_release_year(t.release_date.as_deref());
-    RemoteCatalogTrack {
-        id: t.id,
-        mbid: t.mbid.unwrap_or_default(),
-        release_mbid: t.release_mbid,
-        title: t.title,
-        artist: t.artist,
-        artist_id: t.artist_id,
-        album: t.album_title.unwrap_or_default(),
-        album_id: t.album_id,
-        duration_secs,
-        year,
-        cover_url: t.cover_url,
-        variant_label: t.variant_label,
-        provider: t.provider.as_str().to_string(),
+impl From<CatalogTrack> for RemoteCatalogTrack {
+    fn from(t: CatalogTrack) -> Self {
+        let duration_secs = t
+            .duration_secs
+            .or_else(|| t.to_track().duration_secs())
+            .unwrap_or(0);
+        let year = parse_release_year(t.release_date.as_deref());
+        Self {
+            id: t.id,
+            mbid: t.mbid.unwrap_or_default(),
+            release_mbid: t.release_mbid,
+            title: t.title,
+            artist: t.artist,
+            artist_id: t.artist_id,
+            album: t.album_title.unwrap_or_default(),
+            album_id: t.album_id,
+            duration_secs,
+            year,
+            cover_url: t.cover_url,
+            variant_label: t.variant_label,
+            provider: t.provider.as_str().to_string(),
+        }
     }
 }
 
-fn convert_album(a: CatalogAlbum) -> RemoteCatalogAlbum {
-    RemoteCatalogAlbum {
-        id: a.id,
-        title: a.title,
-        artist: a.artist,
-        artist_id: a.artist_id,
-        release_date: a.release_date.or(a.first_release_date),
-        cover_url: a.cover_url,
-        mbid: a.mbid,
-        release_types: a.release_types.unwrap_or_default(),
-        track_count: a.track_count,
-        provider: a.provider.as_str().to_string(),
+impl From<CatalogAlbum> for RemoteCatalogAlbum {
+    fn from(a: CatalogAlbum) -> Self {
+        Self {
+            id: a.id,
+            title: a.title,
+            artist: a.artist,
+            artist_id: a.artist_id,
+            release_date: a.release_date.or(a.first_release_date),
+            cover_url: a.cover_url,
+            mbid: a.mbid,
+            release_types: a.release_types.unwrap_or_default(),
+            track_count: a.track_count,
+            provider: a.provider.as_str().to_string(),
+        }
     }
 }
 
@@ -697,15 +687,128 @@ impl From<&RemoteCatalogAlbum> for WireAlbum {
     }
 }
 
-fn convert_artist(a: CatalogArtist) -> RemoteCatalogArtist {
-    RemoteCatalogArtist {
-        id: a.id,
-        name: a.name,
-        disambiguation: a.disambiguation,
-        picture_url: a.picture_url,
-        fan_count: a.fan_count,
-        mbid: a.mbid,
-        provider: a.provider.as_str().to_string(),
+impl From<CatalogArtist> for RemoteCatalogArtist {
+    fn from(a: CatalogArtist) -> Self {
+        Self {
+            id: a.id,
+            name: a.name,
+            disambiguation: a.disambiguation,
+            picture_url: a.picture_url,
+            fan_count: a.fan_count,
+            mbid: a.mbid,
+            provider: a.provider.as_str().to_string(),
+        }
+    }
+}
+
+fn provider_of(name: &str) -> CatalogProvider {
+    if name == CatalogProvider::Musicbrainz.as_str() {
+        CatalogProvider::Musicbrainz
+    } else {
+        CatalogProvider::Deezer
+    }
+}
+
+impl From<RemoteCatalogTrack> for CatalogTrack {
+    fn from(t: RemoteCatalogTrack) -> Self {
+        let said = |text: String| Some(text).filter(|text| !text.trim().is_empty());
+        Self {
+            id: t.id,
+            title: t.title,
+            artist: t.artist,
+            artist_id: t.artist_id,
+            album_id: t.album_id,
+            album_title: said(t.album),
+            release_date: t.year.map(|year| year.to_string()),
+            duration: None,
+            duration_secs: Some(t.duration_secs).filter(|&secs| secs > 0),
+            mbid: said(t.mbid),
+            release_mbid: t.release_mbid,
+            cover_url: t.cover_url,
+            variant_label: t.variant_label,
+            provider: provider_of(&t.provider),
+        }
+    }
+}
+
+impl From<RemoteCatalogAlbum> for CatalogAlbum {
+    fn from(a: RemoteCatalogAlbum) -> Self {
+        Self {
+            id: a.id,
+            title: a.title,
+            artist: a.artist,
+            artist_id: a.artist_id,
+            release_date: a.release_date,
+            first_release_date: None,
+            cover_url: a.cover_url,
+            mbid: a.mbid,
+            release_types: Some(a.release_types).filter(|kinds| !kinds.is_empty()),
+            track_count: a.track_count,
+            provider: provider_of(&a.provider),
+        }
+    }
+}
+
+impl From<RemoteCatalogArtist> for CatalogArtist {
+    fn from(a: RemoteCatalogArtist) -> Self {
+        Self {
+            id: a.id,
+            name: a.name,
+            disambiguation: a.disambiguation,
+            picture_url: a.picture_url,
+            fan_count: a.fan_count,
+            mbid: a.mbid,
+            provider: provider_of(&a.provider),
+        }
+    }
+}
+
+impl From<RemoteCatalogResults> for CatalogAnswer {
+    fn from(answer: RemoteCatalogResults) -> Self {
+        Self {
+            owned_tracks: answer.owned_tracks,
+            owned_albums: answer.owned_albums,
+            found: UnifiedCatalogSearch {
+                query: answer.query,
+                provider: provider_of(&answer.provider),
+                fallback_used: answer.fallback_used,
+                tracks: answer.tracks.into_iter().map(Into::into).collect(),
+                albums: answer.albums.into_iter().map(Into::into).collect(),
+                artists: answer.artists.into_iter().map(Into::into).collect(),
+                unanswered: answer.unanswered,
+            },
+        }
+    }
+}
+
+impl From<RemoteAlbumDetail> for CatalogAlbumDetail {
+    fn from(detail: RemoteAlbumDetail) -> Self {
+        let album: CatalogAlbum = detail.album.into();
+        let tracks = detail.tracks.into_iter().map(CatalogTrack::from).map(|track| CatalogTrack {
+            // Its songs do not always say what they are from.
+            album_title: track.album_title.or_else(|| Some(album.title.clone())),
+            cover_url: track.cover_url.or_else(|| album.cover_url.clone()),
+            ..track
+        });
+        Self {
+            tracks: tracks.collect(),
+            album,
+        }
+    }
+}
+
+impl From<RemoteArtistDetail> for ArtistCatalog {
+    fn from(detail: RemoteArtistDetail) -> Self {
+        Self {
+            artist: detail.artist.into(),
+            provider: provider_of(&detail.provider),
+            others: detail.others.into_iter().map(Into::into).collect(),
+            top_tracks: detail.top_tracks.into_iter().map(Into::into).collect(),
+            albums: detail.albums.into_iter().map(Into::into).collect(),
+            // What was left out is not kept here.
+            albums_complete: true,
+            singles_complete: true,
+        }
     }
 }
 
@@ -811,6 +914,46 @@ mod tests {
             variant_label: variant_label.map(str::to_string),
             provider: "deezer".to_string(),
         }
+    }
+
+    #[test]
+    fn what_the_catalog_said_survives_the_way_to_the_shared_rows() {
+        let song = RemoteCatalogTrack {
+            release_mbid: Some("release".into()),
+            album_id: Some("7".into()),
+            cover_url: Some("https://covers.example/7.jpg".into()),
+            provider: "musicbrainz".into(),
+            ..sample_remote_track("Low Tide Choir", "Tidal Memory", Some("Live"))
+        };
+        let shown = CatalogTrack::from(song.clone());
+        assert_eq!(shown.provider, CatalogProvider::Musicbrainz);
+        assert_eq!(shown.mbid, None, "no empty id");
+        assert_eq!(RemoteCatalogTrack::from(shown), song);
+
+        let album = RemoteCatalogAlbum {
+            id: "7".into(),
+            title: "Salt Lines".into(),
+            artist: "Low Tide Choir".into(),
+            artist_id: None,
+            release_date: Some("2019-05-10".into()),
+            cover_url: song.cover_url.clone(),
+            mbid: None,
+            release_types: vec!["Album".into()],
+            track_count: Some(1),
+            provider: "deezer".into(),
+        };
+        assert_eq!(RemoteCatalogAlbum::from(CatalogAlbum::from(album.clone())), album);
+        let bare = RemoteCatalogTrack {
+            album: String::new(),
+            cover_url: None,
+            ..song.clone()
+        };
+        let page = CatalogAlbumDetail::from(RemoteAlbumDetail {
+            tracks: vec![bare],
+            album,
+        });
+        assert_eq!(page.tracks[0].album_title.as_deref(), Some("Salt Lines"));
+        assert_eq!(page.tracks[0].cover_url, song.cover_url);
     }
 
     #[test]

@@ -40,8 +40,8 @@ pub enum RefusalReason {
     Problem(TransferProblem),
     /// Told with the text for its code.
     Code(FailureCode),
-    /// The server never answered, and Transfers does not have it.
-    NotInTransfers,
+    /// The server never got the request for it.
+    NeverArrived,
 }
 
 /// What gets a refused song.

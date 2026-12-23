@@ -2,6 +2,8 @@ package org.soulbeet.app
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -15,6 +17,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.soulbeet.core.FfiAcquireChoiceCandidate
 import org.soulbeet.core.FfiManualReason
+import org.soulbeet.core.FfiPickBar
+import org.soulbeet.core.FfiPickMissing
 import org.soulbeet.core.FfiPickQueued
 import org.soulbeet.core.FfiPickSongState
 import org.soulbeet.core.FfiPickTarget
@@ -44,6 +48,8 @@ class SourcePicksTest {
         picks.open(core, driftwood)
         assertEquals(1, pages.size)
         assertEquals(ticked, picks.shown.value?.view)
+        // One of its songs may have failed since.
+        assertEquals(listOf("opened again"), pages[0].asked)
     }
 
     @Test
@@ -61,6 +67,25 @@ class SourcePicksTest {
         picks.open(core, driftwood)
         assertNull(picks.notice.value)
         assertEquals(2, pages.size)
+    }
+
+    @Test
+    fun `a page that stays keeps its sources once every song is queued`() = test { _ ->
+        var isInSight = true
+        val picks = SourcePicks(this, stays = true, isInSight = { isInSight }) { of, songs -> queued += of.key to songs }
+        picks.open(core, driftwood)
+        pages[0].answers(oneNotShared, allQueued)
+        runCurrent()
+        assertEquals(oneNotShared, picks.shown.value?.view)
+        assertEquals(PickNotice.Queued(allQueued), picks.notice.value)
+        assertEquals(listOf("driftwood" to allQueued), queued)
+
+        isInSight = false
+        pages[0].answers(oneNotShared)
+        runCurrent()
+        assertTrue("open, but in another tab", picks.notice.value is PickNotice.Missing)
+        picks.cameIntoSight()
+        assertNull(picks.notice.value)
     }
 
     @Test
@@ -88,9 +113,61 @@ class SourcePicksTest {
         runCurrent()
         assertTrue(picks.notice.value is PickNotice.Missing)
         assertNull(picks.shown.value)
+        // Another page does not say it.
+        picks.open(core, glass)
+        assertTrue(picks.notice.value is PickNotice.Missing)
         picks.open(core, driftwood)
         assertEquals(oneNotShared, picks.shown.value?.view)
         assertNull(picks.notice.value)
+    }
+
+    @Test
+    fun `a page that waits for another source comes back as it was`() = test { picks ->
+        val ticks = listOf(
+            oneNotShared.copy(otherSource = FfiPickMissing("Rust and Salt", 1u, 2u), bar = pickView().bar),
+            oneNotShared.copy(bar = FfiPickBar.Choose(1u, listOf("Internet Archive"), false, false)),
+        )
+        for (left in ticks) {
+            picks.open(core, driftwood)
+            pages.last().shows(left)
+            runCurrent()
+            picks.hide()
+            picks.open(core, glass)
+            picks.hide()
+            // The server gave up on the same album and offers what it found.
+            picks.open(core, driftwood.copy(reason = FfiManualReason.NoConfidentMatch), byItself = true)
+            advanceUntilIdle()
+            assertEquals(left, picks.shown.value?.view)
+            assertFalse(pages.first { it.target == driftwoodCodes }.isClosed)
+            picks.clear()
+            pages.clear()
+        }
+    }
+
+    @Test
+    fun `a page another one sent the last song of shows it, and stays`() = test { picks ->
+        picks.open(core, driftwood)
+        pages[0].answers(oneNotShared)
+        runCurrent()
+        picks.open(core, glass)
+        val done = pickView(listOf(pickCard(songs = pickSongs(FfiPickSongState.QUEUED))), hasOpenSongs = true)
+        pages[0].shows(done)
+        runCurrent()
+        assertEquals(glass, picks.shown.value?.of)
+        assertNull(picks.notice.value)
+        picks.open(core, driftwood)
+        assertEquals(done, picks.shown.value?.view)
+    }
+
+    @Test
+    fun `without the app every page is closed at once`() = runTest {
+        val app = CoroutineScope(coroutineContext + Job())
+        val picks = SourcePicks(app) { _, _ -> }
+        picks.open(core, driftwood)
+        picks.open(core, glass)
+        app.cancel()
+        picks.clear()
+        assertTrue(pages.last().isClosed)
     }
 
     @Test

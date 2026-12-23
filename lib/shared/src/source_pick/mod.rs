@@ -15,34 +15,27 @@ use crate::transfers::song_name;
 
 mod answer;
 mod facts;
+mod fate;
+mod press;
 mod result;
+mod same;
 mod services;
 mod view;
 
 pub use answer::{Doubt, Help, Refusal, RefusalReason, SongAnswer};
 pub use facts::{named_quality, song_quality, SourceSort};
+pub use fate::{OnTheirWay, Unanswered};
+pub use press::{BarAction, Presses};
 pub use result::{answer_for_song, Heading, HeadingKind, PickResult, Reason, ReasonKind};
 pub use services::{services_to_ask, Asked, LeftOut};
 pub use view::{
-    AllTicked, Filters, Missing, PickBar, PickCard, PickSong, PickView, Service, SongState,
+    AllTicked, Filters, Missing, NoAnswer, PickBar, PickCard, PickSong, PickView, Service,
+    SongState,
 };
 
 use answer::read_answers;
 use result::{result_of, Answered};
-
-/// How long Transfers may take to show a song the server gave no answer for.
-const TRANSFERS_GRACE_MS: i64 = 10_000;
-
-/// Two files of one song differ no more than this in length, as for the server's own choice of
-/// another source.
-const SAME_SONG_SECONDS: u32 = 30;
-
-/// Without an answer, and Transfers does not have it either.
-const LOST: SongAnswer = SongAnswer::Refused(Refusal {
-    reason: RefusalReason::NotInTransfers,
-    help: Help::Retry,
-    retry_after_seconds: None,
-});
+use same::{bare_title, Identity};
 
 /// Whose search it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +56,8 @@ struct Searched {
 enum SearchState {
     Running,
     Done,
+    /// It found nothing in its time, which does not mean there is nothing.
+    TimedOut,
     Failed,
 }
 
@@ -71,6 +66,16 @@ enum SearchState {
 struct Found {
     search_id: String,
     group: DownloadableGroup,
+    /// One for each file of the group.
+    identities: Vec<Identity>,
+}
+
+/// A file of a source.
+#[derive(Clone, Copy)]
+struct File<'a> {
+    found: &'a Found,
+    item: &'a DownloadableItem,
+    identity: &'a Identity,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -81,6 +86,8 @@ struct Search {
     preparing: bool,
     services: Vec<Searched>,
     found: Vec<Found>,
+    /// What was said before they were asked again.
+    missed: Option<NoAnswer>,
 }
 
 /// One song on its way from one source.
@@ -89,9 +96,17 @@ struct Try {
     key: String,
     search_id: String,
     item: DownloadableItem,
+    identity: Identity,
     /// The last answer, which stays until the next one is there.
     answer: Option<SongAnswer>,
     answered_at_ms: i64,
+    /// The answer did not come with the reply, so what Transfers shows later counts more.
+    learnt: bool,
+    /// When the server is asked what became of it, if it is.
+    ask_at_ms: Option<i64>,
+    asked_since_ms: i64,
+    /// The server knows such questions.
+    heard: bool,
 }
 
 /// A song that was sent, from its first source and from each one tried after it.
@@ -102,6 +117,8 @@ struct Sent {
     pending: bool,
     /// Told as queued before, so the bar no longer counts it.
     settled: bool,
+    /// Another page sent it.
+    from_elsewhere: bool,
 }
 
 impl Sent {
@@ -121,20 +138,29 @@ impl Sent {
         self.answer().is_some_and(SongAnswer::is_accepted)
     }
 
-    /// Nobody can say what became of it, so Transfers may.
-    fn may_be_listed(&self) -> bool {
-        !self.pending
-            && (self.answer()).is_some_and(|answer| {
-                matches!(answer, SongAnswer::Unconfirmed(_)) || answer == LOST
-            })
+    /// It is on its way, or may be: nothing may send the same song again.
+    fn is_spoken_for(&self) -> bool {
+        self.is_accepted() || self.answer() == Some(SongAnswer::Unconfirmed(Doubt::NoAnswer))
+    }
+
+    /// It failed after it was told as queued, so it is like a song that was never sent.
+    fn is_over(&self) -> bool {
+        self.settled && !self.pending && matches!(self.answer(), Some(SongAnswer::Refused(_)))
+    }
+
+    fn is_surely(&self, song: &Identity) -> bool {
+        self.tries
+            .iter()
+            .any(|tried| tried.identity.is_surely(song))
     }
 
     fn needs_other_source(&self) -> bool {
-        matches!(self.answer(), Some(SongAnswer::Refused(refusal)) if refusal.help == Help::OtherSource)
+        !self.settled
+            && matches!(self.answer(), Some(SongAnswer::Refused(refusal)) if refusal.help == Help::OtherSource)
     }
 
     fn wait(&self, now_ms: i64) -> Option<u32> {
-        let Some(SongAnswer::Refused(refusal)) = self.answer() else {
+        let Some(SongAnswer::Refused(refusal)) = self.answer().filter(|_| !self.settled) else {
             return None;
         };
         let until = self.last().answered_at_ms + i64::from(refusal.retry_after_seconds?) * 1000;
@@ -153,6 +179,7 @@ struct OtherSource {
     ticked: HashMap<usize, String>,
     open: HashSet<String>,
     touched: bool,
+    placed: Vec<String>,
 }
 
 /// Files to ask the server for in one request: it takes those of one search only.
@@ -182,12 +209,16 @@ pub struct SourcePick {
     open: HashSet<String>,
     /// The listener opened, closed or ticked something, so nothing opens by itself any more.
     touched: bool,
+    /// From then on the sources in the order they have on the page.
+    placed: Vec<String>,
     ticked: HashSet<String>,
     sort: SourceSort,
     service: Option<String>,
     sent: Vec<Sent>,
     /// The transfers listed before the last send.
     listed_before: HashSet<String>,
+    /// The searches the server no longer knows, so nothing can be asked for under them.
+    expired: HashSet<String>,
     other: Option<OtherSource>,
     folder_missing: bool,
     left_out: Option<LeftOut>,
@@ -239,7 +270,51 @@ impl SourcePick {
 
     /// A search is about to start, once it is known whom to ask.
     pub fn search_opened(&mut self, whose: SearchFor) {
-        self.search_mut(whose).preparing = true;
+        let left_out = self.left_out;
+        let search = self.search_mut(whose);
+        search.remember_miss(left_out);
+        search.preparing = true;
+    }
+
+    /// Opens the search of the page once more, unless one still runs. Gives what it is for.
+    pub fn search_again(&mut self) -> Option<SearchFor> {
+        let whose = self.searches_for();
+        let is_free = !self.search_mut(whose).is_running();
+        is_free.then(|| {
+            self.search_opened(whose);
+            whose
+        })
+    }
+
+    /// The same for one service.
+    pub fn ask_again(&mut self, backend: &str) -> Option<SearchFor> {
+        let whose = self.asked_last();
+        let is_free = !self.search_mut(whose).is_asking(backend);
+        is_free.then(|| {
+            self.search_started(whose, [backend]);
+            whose
+        })
+    }
+
+    /// The listener searches for the same once more.
+    pub fn search_anew(&mut self) {
+        self.put_away();
+        self.search_opened(SearchFor::Page);
+    }
+
+    /// Forgets everything but what was sent, as nothing of it may be sent twice.
+    pub fn put_away(&mut self) {
+        *self = Self {
+            sent: std::mem::take(&mut self.sent),
+            listed_before: std::mem::take(&mut self.listed_before),
+            expired: std::mem::take(&mut self.expired),
+            folder_missing: self.folder_missing,
+            ..Self::default()
+        };
+    }
+
+    pub fn has_sent(&self) -> bool {
+        self.sent.iter().any(|song| !song.from_elsewhere)
     }
 
     /// `backends` are asked now, for the first time or again.
@@ -248,7 +323,9 @@ impl SourcePick {
         whose: SearchFor,
         backends: impl IntoIterator<Item = &'a str>,
     ) {
+        let left_out = self.left_out;
         let search = self.search_mut(whose);
+        search.remember_miss(left_out);
         (search.asked, search.preparing) = (true, false);
         for backend in backends {
             search.set_state(backend, SearchState::Running);
@@ -271,6 +348,7 @@ impl SourcePick {
         if done {
             search.set_state(backend, SearchState::Done);
         }
+        self.place_sources();
         self.choose_first_other_source();
     }
 
@@ -279,23 +357,35 @@ impl SourcePick {
             .set_state(backend, SearchState::Failed);
     }
 
-    /// What to search for when no source found so far has the missing songs. `searched` is what
-    /// the page was opened for.
+    /// `backend` ran out of time. It counts as an answer when it found something.
+    pub fn search_timed_out(&mut self, whose: SearchFor, backend: &str) {
+        let search = self.search_mut(whose);
+        let mut found = search.found.iter();
+        let state = match found.any(|found| facts::backend_id(&found.group) == backend) {
+            true => SearchState::Done,
+            false => SearchState::TimedOut,
+        };
+        search.set_state(backend, state);
+    }
+
+    /// What to search for when no source found so far has all of the missing songs. `searched` is
+    /// what the page was opened for.
     pub fn other_source_query(&self, searched: &DownloadQuery) -> Option<DownloadQuery> {
-        let missing: Vec<&DownloadableItem> = (self.other.as_ref()?.songs.iter())
+        let all = &self.other.as_ref()?.songs;
+        let nowhere = self.songs_found_nowhere();
+        let wanted = if nowhere.is_empty() { all } else { &nowhere };
+        let missing: Vec<&DownloadableItem> = (wanted.iter())
             .map(|&song| &self.sent[song].tries[0].item)
             .collect();
-        let name = |item: &DownloadableItem| {
-            let (artist, title) = names(item);
-            format!("{artist} {title}").trim().to_string()
-        };
         if searched.is_direct() {
-            let first = missing.first()?;
-            return Some(DownloadQuery::direct(name(first), DirectSearchScope::Files));
+            let (artist, title) = names(missing.first()?);
+            let text = format!("{artist} {}", bare_title(&title));
+            return Some(DownloadQuery::direct(text.trim(), DirectSearchScope::Files));
         }
         let track = |item: &&DownloadableItem| {
-            let known = (searched.tracks.iter())
-                .find(|track| canonical_title_key(&track.title) == title_key(item));
+            let title = canonical_title_key(&names(item).1);
+            let known =
+                (searched.tracks.iter()).find(|track| canonical_title_key(&track.title) == title);
             known.cloned().unwrap_or_else(|| Track {
                 id: String::new(),
                 title: item.title.clone(),
@@ -347,9 +437,27 @@ impl SourcePick {
                     other.ticked.insert(missing, song.to_string());
                 }
             }
-        } else if self.try_of(song).is_none() && !self.ticked.remove(song) {
-            self.ticked.insert(song.to_string());
+        } else if !self.ticked.remove(song) {
+            self.tick(song);
         }
+    }
+
+    /// Ticks a song, in one source only: ticking it in another one moves the tick.
+    fn tick(&mut self, song: &str) {
+        let Some(identity) = (self.file(song))
+            .filter(|file| self.answer_for(file).is_none())
+            .map(|file| file.identity.clone())
+        else {
+            return;
+        };
+        let same: Vec<String> = (self.ticked.iter())
+            .filter(|key| (self.file(key)).is_none_or(|file| file.identity.is_surely(&identity)))
+            .cloned()
+            .collect();
+        for key in same {
+            self.ticked.remove(&key);
+        }
+        self.ticked.insert(song.to_string());
     }
 
     /// Ticks every song of a source that can still be ticked, or none when all of them are.
@@ -357,25 +465,47 @@ impl SourcePick {
         if self.is_sending() {
             return;
         }
-        let boxes: Vec<(String, bool)> = (self.cards().iter())
-            .find(|shown| shown.key == card)
-            .into_iter()
-            .flat_map(|shown| &shown.songs)
-            .filter_map(|song| match song.state {
-                SongState::Box { ticked } => Some((song.key.clone(), ticked)),
-                SongState::Answered(_) => None,
-            })
+        let Some(card) = self.cards().into_iter().find(|shown| shown.key == card) else {
+            return;
+        };
+        self.touch();
+        let boxes = card.songs.iter().filter_map(|song| match song.state {
+            SongState::Box { ticked } => Some((song.key.as_str(), ticked)),
+            SongState::Answered(_) => None,
+        });
+        if card.all == AllTicked::All {
+            for (song, _) in boxes.filter(|(_, ticked)| *ticked) {
+                self.toggle_song(song);
+            }
+            return;
+        }
+        // The better file first, as a folder can have a song in two formats.
+        let mut open: Vec<&str> = boxes
+            .filter_map(|(song, ticked)| (!ticked).then_some(song))
             .collect();
-        let all = boxes.iter().all(|(_, ticked)| *ticked);
-        for (song, ticked) in boxes {
-            if ticked == all {
-                self.toggle_song(&song);
+        let quality = |song: &str| self.file(song).map_or(0.0, |file| file.item.quality_score);
+        open.sort_by(|a, b| quality(b).total_cmp(&quality(a)));
+        for song in open {
+            if !self.is_ticked_beside(song) {
+                self.toggle_song(song);
             }
         }
     }
 
+    /// Whether another file of the same source is ticked for the same song.
+    fn is_ticked_beside(&self, song: &str) -> bool {
+        let Some(wanted) = self.file(song).filter(|_| self.other.is_none()) else {
+            return false;
+        };
+        (wanted.found.files()).any(|file| {
+            self.ticked.contains(&song_key(file.item)) && file.identity.is_surely(wanted.identity)
+        })
+    }
+
     pub fn set_sort(&mut self, sort: SourceSort) {
         self.sort = sort;
+        self.placed.clear();
+        self.place_sources();
     }
 
     /// Shows the sources of one service, or of every one.
@@ -407,7 +537,22 @@ impl SourcePick {
                 }
             }
             None if !self.touched => (self.open, self.touched) = (open(), true),
-            _ => {}
+            _ => return,
+        }
+        self.place_sources();
+    }
+
+    /// Whoever ticks and reads must not have the page move under them, so every source keeps the
+    /// place it has now, and those found later come below.
+    fn place_sources(&mut self) {
+        if self.touched {
+            self.placed = self.page_order().iter().map(|found| found.key()).collect();
+        }
+        let placed = (self.other.as_ref().filter(|other| other.touched))
+            .map(|other| self.other_cards(other).into_iter().map(|card| card.key));
+        let placed = placed.map(Iterator::collect);
+        if let (Some(other), Some(placed)) = (&mut self.other, placed) {
+            other.placed = placed;
         }
     }
 
@@ -420,27 +565,20 @@ impl SourcePick {
     /// Sends the ticked songs. `listed` are the transfers known so far.
     pub fn send_ticked<'a>(
         &mut self,
+        now_ms: i64,
         listed: impl IntoIterator<Item = &'a DownloadProgress>,
     ) -> Vec<SendRequest> {
         if self.is_sending() || self.folder_missing {
             return Vec::new();
         }
+        let listed: Vec<&DownloadProgress> = listed.into_iter().collect();
+        self.compare_with_transfers(listed.iter().copied(), now_ms);
         self.touch();
-        let next = |found: &Found, item: &DownloadableItem| Try {
-            key: song_key(item),
-            search_id: found.search_id.clone(),
-            item: item.clone(),
-            answer: None,
-            answered_at_ms: 0,
-        };
         let mut sending = Vec::new();
         if let Some(other) = &self.other {
-            let mut tries: Vec<(usize, Try)> = Vec::new();
-            for (&song, key) in &other.ticked {
-                if let Some((found, item)) = self.file(key) {
-                    tries.push((song, next(found, item)));
-                }
-            }
+            let mut tries: Vec<(usize, Try)> = (other.ticked.iter())
+                .filter_map(|(&song, key)| Some((song, Try::of(self.file(key)?))))
+                .collect();
             tries.sort_by_key(|(song, _)| *song);
             for (song, next) in tries {
                 self.sent[song].tries.push(next);
@@ -449,24 +587,47 @@ impl SourcePick {
         } else {
             let mut tries: Vec<Try> = Vec::new();
             for found in self.in_order(&self.page.found, SourceSort::BestMatch) {
-                for item in &found.group.items {
-                    let key = song_key(item);
+                for file in found.files() {
+                    let key = song_key(file.item);
                     if self.ticked.contains(&key) && !tries.iter().any(|known| known.key == key) {
-                        tries.push(next(found, item));
+                        tries.push(Try::of(file));
                     }
                 }
             }
             for next in tries {
-                sending.push(self.sent.len());
-                self.sent.push(Sent {
-                    tries: vec![next],
-                    pending: false,
-                    settled: false,
-                });
+                let song = self.missing_song(&next.identity, &sending);
+                sending.push(song.unwrap_or(self.sent.len()));
+                match song {
+                    Some(song) => {
+                        let sent = &mut self.sent[song];
+                        sent.tries.push(next);
+                        (sent.settled, sent.from_elsewhere) = (false, false);
+                    }
+                    None => self.sent.push(Sent {
+                        tries: vec![next],
+                        pending: false,
+                        settled: false,
+                        from_elsewhere: false,
+                    }),
+                }
             }
             self.ticked.clear();
         }
-        self.requests(sending, listed)
+        self.requests(sending, &listed)
+    }
+
+    /// The song sent before that `song` takes the place of, but none of `taken`.
+    fn missing_song(&self, song: &Identity, taken: &[usize]) -> Option<usize> {
+        let missing = || {
+            (self.sent.iter().enumerate())
+                .filter(|(at, sent)| !sent.is_spoken_for() && !taken.contains(at))
+        };
+        (missing().find(|(_, sent)| sent.is_surely(song)))
+            .or_else(|| {
+                let is_it = |sent: &Sent| song.stands_for(&sent.tries[0].identity);
+                missing().find(|(_, sent)| !sent.is_over() && is_it(sent))
+            })
+            .map(|(at, _)| at)
     }
 
     /// Sends the songs again that their source takes now.
@@ -478,25 +639,23 @@ impl SourcePick {
         if self.is_sending() {
             return Vec::new();
         }
+        let listed: Vec<&DownloadProgress> = listed.into_iter().collect();
+        self.compare_with_transfers(listed.iter().copied(), now_ms);
         let again = |song: &Sent| match song.answer() {
             Some(SongAnswer::Refused(refusal)) => {
-                refusal.help == Help::Retry && song.wait(now_ms).is_none()
+                !song.settled && refusal.help == Help::Retry && song.wait(now_ms).is_none()
             }
             _ => false,
         };
         let songs = (0..self.sent.len()).filter(|&at| again(&self.sent[at]));
-        self.requests(songs.collect(), listed)
+        self.requests(songs.collect(), &listed)
     }
 
-    fn requests<'a>(
-        &mut self,
-        songs: Vec<usize>,
-        listed: impl IntoIterator<Item = &'a DownloadProgress>,
-    ) -> Vec<SendRequest> {
+    fn requests(&mut self, songs: Vec<usize>, listed: &[&DownloadProgress]) -> Vec<SendRequest> {
         if songs.is_empty() {
             return Vec::new();
         }
-        self.listed_before = listed.into_iter().map(|row| row.id.clone()).collect();
+        self.listed_before = listed.iter().map(|row| row.id.clone()).collect();
         let mut requests: Vec<SendRequest> = Vec::new();
         for song in songs {
             self.sent[song].pending = true;
@@ -530,6 +689,12 @@ impl SourcePick {
         let answers = match answer {
             Ok(lines) => read_answers(&request.items, &lines),
             Err(Some(failure)) => {
+                if matches!(
+                    failure.code,
+                    FailureCode::ExpiredHandle | FailureCode::UnknownHandle
+                ) {
+                    self.expired.insert(request.search_id.clone());
+                }
                 vec![SongAnswer::of_refusal(&failure); request.items.len()]
             }
             Err(None) => read_answers(&request.items, &[]),
@@ -538,10 +703,31 @@ impl SourcePick {
             let sent = &mut self.sent[song];
             sent.pending = false;
             if let Some(last) = sent.tries.last_mut() {
-                (last.answer, last.answered_at_ms) = (Some(answer), now_ms);
+                last.is_answered(answer, now_ms);
             }
         }
         if !self.is_sending() {
+            self.other = None;
+        }
+        self.let_go_of_the_queued();
+    }
+
+    /// Drops every choice of a song that is on its way by now.
+    fn let_go_of_the_queued(&mut self) {
+        let over: Vec<String> = (self.ticked.iter())
+            .filter(|key| (self.file(key)).is_none_or(|file| self.answer_for(&file).is_some()))
+            .cloned()
+            .collect();
+        for key in over {
+            self.ticked.remove(&key);
+        }
+        let Some(other) = &mut self.other else {
+            return;
+        };
+        let sent = &self.sent;
+        other.songs.retain(|&song| !sent[song].is_spoken_for());
+        other.ticked.retain(|&song, _| !sent[song].is_spoken_for());
+        if other.songs.is_empty() {
             self.other = None;
         }
     }
@@ -573,74 +759,20 @@ impl SourcePick {
                 .map(str::to_string),
             services: names_of(queued.iter().map(|item| item.backend.as_str())),
         };
-        for song in &mut self.sent {
-            song.settled = true;
-        }
+        self.settle();
         Some(done)
     }
 
-    /// Compares the songs nobody could answer for with the transfers. Those are `loaded` once the
-    /// whole list is there. Says whether anything changed.
-    pub fn compare_with_transfers<'a>(
-        &mut self,
-        rows: impl IntoIterator<Item = &'a DownloadProgress>,
-        loaded: bool,
-        now_ms: i64,
-    ) -> bool {
-        let open: Vec<usize> = (0..self.sent.len())
-            .filter(|&at| self.sent[at].may_be_listed())
-            .collect();
-        if open.is_empty() {
-            return false;
+    fn settle(&mut self) {
+        for song in &mut self.sent {
+            song.settled = true;
         }
-        let rows: Vec<&DownloadProgress> = rows.into_iter().collect();
-        let mut changed = false;
-        for song in open {
-            let on_the_list = {
-                let item = &self.sent[song].last().item;
-                (rows.iter()).any(|row| self.is_transfer_of(row, item))
-            };
-            let sent = &mut self.sent[song];
-            let Some(last) = sent.tries.last_mut() else {
-                continue;
-            };
-            let next = if on_the_list {
-                SongAnswer::Queued
-            } else if last.answer == Some(SongAnswer::Unconfirmed(Doubt::NoAnswer))
-                && loaded
-                && now_ms - last.answered_at_ms >= TRANSFERS_GRACE_MS
-            {
-                LOST
-            } else {
-                continue;
-            };
-            changed |= last.answer != Some(next);
-            last.answer = Some(next);
-        }
-        changed
-    }
-
-    fn is_transfer_of(&self, row: &DownloadProgress, item: &DownloadableItem) -> bool {
-        let new = !self.listed_before.contains(&row.id);
-        let same_file = row.item == item.id && row.source == item.source;
-        // The server may have gone on to another source, whose file has another name.
-        let same_title = || {
-            let title = canonical_title_key(&song_name(row, true).1);
-            !title.is_empty() && title == title_key(item)
-        };
-        (same_file && (new || row.in_flight())) || (new && same_title())
-    }
-
-    /// Whether the page still changes by itself: Transfers may tell what became of a song, or a
-    /// source is waited for.
-    pub fn waits(&self, now_ms: i64) -> bool {
-        (self.sent.iter()).any(|song| song.may_be_listed() || song.wait(now_ms).is_some())
     }
 
     // Another source
 
     /// Looks for another source of the songs that need one. Says whether to search for it, because
-    /// none of those found so far has any.
+    /// none of those found so far has one of them.
     pub fn choose_other_source(&mut self) -> bool {
         let songs: Vec<usize> = (0..self.sent.len())
             .filter(|&at| self.sent[at].needs_other_source())
@@ -653,9 +785,21 @@ impl SourcePick {
             ticked: HashMap::new(),
             open: HashSet::new(),
             touched: false,
+            placed: Vec::new(),
         });
         self.choose_first_other_source();
-        self.cards().is_empty() && !self.elsewhere.is_running()
+        !self.songs_found_nowhere().is_empty() && !self.elsewhere.is_running()
+    }
+
+    /// The missing songs that no other source found so far has.
+    fn songs_found_nowhere(&self) -> Vec<usize> {
+        let has = |song: usize| {
+            (self.sources())
+                .flat_map(|found| self.files_elsewhere(found))
+                .any(|(found, _)| found == song)
+        };
+        let songs = self.other.as_ref().map_or(&[][..], |other| &other.songs);
+        songs.iter().copied().filter(|&song| !has(song)).collect()
     }
 
     /// The songs were chosen already, so the first source is ticked until the listener chooses.
@@ -675,11 +819,8 @@ impl SourcePick {
         }
     }
 
-    /// Back to the result. Gives the song to go back to.
+    /// Back to the result, also while a song is sent. Gives the song to go back to.
     pub fn leave_other_source(&mut self) -> Option<String> {
-        if self.is_sending() {
-            return None;
-        }
         let first = *self.other.take()?.songs.first()?;
         Some(self.sent[first].tries[0].key.clone())
     }
@@ -688,55 +829,84 @@ impl SourcePick {
     fn files_elsewhere<'a>(
         &'a self,
         found: &'a Found,
-    ) -> impl Iterator<Item = (usize, &'a DownloadableItem)> {
+    ) -> impl Iterator<Item = (usize, File<'a>)> + 'a {
         let songs = self.other.as_ref().map_or(&[][..], |other| &other.songs);
-        songs.iter().filter_map(move |&song| {
-            let sent = &self.sent[song];
-            // The one on its way stays on the page until it is answered.
-            let answered = sent.tries.iter().filter(|known| known.answer.is_some());
-            let tried = |item: &DownloadableItem| {
-                (answered.clone()).any(|known| {
-                    known.item.backend == item.backend && known.item.source == item.source
-                })
-            };
-            let files = found.group.items.iter();
-            files
-                .filter(|item| !tried(item) && is_same_song(&sent.tries[0].item, item))
-                .max_by(|a, b| a.quality_score.total_cmp(&b.quality_score))
-                .map(|item| (song, item))
-        })
+        let is_known = !self.expired.contains(&found.search_id);
+        songs
+            .iter()
+            .filter(move |_| is_known)
+            .filter_map(move |&song| {
+                let sent = &self.sent[song];
+                // The one on its way stays on the page until it is answered. What was asked for under
+                // a search the server forgot was never asked of its source.
+                let tried = (sent.tries.iter()).filter(|tried| {
+                    tried.answer.is_some() && !self.expired.contains(&tried.search_id)
+                });
+                let was_tried = |file: &File| {
+                    (tried.clone()).any(|known| {
+                        known.item.backend == file.item.backend
+                            && known.item.source == file.item.source
+                    })
+                };
+                let first = &sent.tries[0].identity;
+                (found.files())
+                    .filter(|file| file.identity.replaces(first))
+                    .filter(|file| !was_tried(file) && self.answer_for(file).is_none())
+                    .max_by(|a, b| {
+                        let is_sure = |file: &File| file.identity.is_surely(first);
+                        (is_sure(a).cmp(&is_sure(b)))
+                            .then(a.item.quality_score.total_cmp(&b.item.quality_score))
+                    })
+                    .map(|file| (song, file))
+            })
     }
 
     fn missing_song_of(&self, key: &str) -> Option<usize> {
         self.sources().find_map(|found| {
             (self.files_elsewhere(found))
-                .find(|(_, item)| song_key(item) == key)
+                .find(|(_, file)| song_key(file.item) == key)
                 .map(|(song, _)| song)
         })
     }
 
     // Looking things up
 
+    /// Those the server still knows come first, as the same file may be in both.
     fn sources(&self) -> impl Iterator<Item = &Found> {
-        self.page.found.iter().chain(&self.elsewhere.found)
+        let all = || self.page.found.iter().chain(&self.elsewhere.found);
+        let is_expired = |found: &&Found| self.expired.contains(&found.search_id);
+        (all().filter(move |found| !is_expired(found))).chain(all().filter(is_expired))
     }
 
-    fn file(&self, key: &str) -> Option<(&Found, &DownloadableItem)> {
-        self.sources().find_map(|found| {
-            let item = found
-                .group
-                .items
-                .iter()
-                .find(|item| song_key(item) == key)?;
-            Some((found, item))
-        })
+    fn file(&self, key: &str) -> Option<File<'_>> {
+        self.sources()
+            .find_map(|found| found.files().find(|file| song_key(file.item) == key))
     }
 
+    /// The last time a file was sent, and its song.
     fn try_of(&self, key: &str) -> Option<(&Sent, &Try)> {
-        self.sent.iter().find_map(|sent| {
-            let tried = sent.tries.iter().find(|tried| tried.key == key)?;
+        (self.sent.iter().filter(|sent| !sent.is_over())).find_map(|sent| {
+            let tried = sent.tries.iter().rev().find(|tried| tried.key == key)?;
             Some((sent, tried))
         })
+    }
+
+    /// Where the song of a file stands that cannot be ticked any more: this very file was sent, or
+    /// the same song is on its way from another one.
+    fn answer_for(&self, file: &File) -> Option<SongAnswer> {
+        let sent_anew = |tried: &Try| {
+            tried.search_id != file.found.search_id && self.expired.contains(&tried.search_id)
+        };
+        let tried = self.try_of(&song_key(file.item));
+        if let Some((sent, tried)) = tried.filter(|(_, tried)| !sent_anew(tried)) {
+            return match sent.is_accepted() {
+                true => sent.answer(),
+                false => tried.answer,
+            };
+        }
+        (self.sent.iter())
+            .find(|sent| sent.is_spoken_for() && sent.is_surely(file.identity))
+            .and_then(Sent::answer)
     }
 
     fn in_order<'a>(&self, found: &'a [Found], sort: SourceSort) -> Vec<&'a Found> {
@@ -745,35 +915,67 @@ impl SourcePick {
         found
     }
 
+    /// The sources of the page, whether they are shown or not.
+    fn page_order(&self) -> Vec<&Found> {
+        let mut found = self.in_order(&self.page.found, self.sort);
+        found.sort_by_cached_key(|found| place_in(&self.placed, &found.key()));
+        found
+    }
+
     // The page
 
+    /// What a new search is for.
+    pub fn searches_for(&self) -> SearchFor {
+        match self.other {
+            Some(_) => SearchFor::OtherSource,
+            None => SearchFor::Page,
+        }
+    }
+
+    /// Whose search the services are named of that did not answer.
+    pub fn asked_last(&self) -> SearchFor {
+        match self.elsewhere.asked || self.elsewhere.preparing {
+            true => self.searches_for(),
+            false => SearchFor::Page,
+        }
+    }
+
     pub fn view(&self, now_ms: i64) -> PickView {
-        let search = match self.other {
-            Some(_) => &self.elsewhere,
-            None => &self.page,
+        let search = match self.asked_last() {
+            SearchFor::OtherSource => &self.elsewhere,
+            SearchFor::Page => &self.page,
         };
         let cards = self.cards();
         let searching = search.is_running() || self.page.is_running();
-        let nothing_found = !searching
-            && match self.other {
-                Some(_) => cards.is_empty(),
-                None => self.page.found.is_empty() && self.page.asked,
-            };
+        let is_empty = match self.other {
+            Some(_) => cards.is_empty(),
+            None => self.page.found.is_empty() && self.page.asked,
+        };
+        let no_answer = match searching {
+            true => search.missed,
+            false => search.no_answer(self.left_out),
+        };
+        let no_answer = no_answer.filter(|_| is_empty);
         PickView {
             other_source: self.other.as_ref().map(|other| self.missing(other)),
             searching,
-            nothing_found,
+            nothing_found: is_empty && !searching && no_answer.is_none(),
+            no_answer,
             left_out: self.left_out,
             sources: match self.other {
                 Some(_) => cards.len(),
                 None => self.page.found.len(),
             },
+            asked: (search.services.iter())
+                .map(|service| backends::name(&service.backend).to_string())
+                .collect(),
             unavailable: (search.services.iter())
-                .filter(|service| service.state == SearchState::Failed)
+                .filter(|service| service.is_unanswered())
                 .map(|service| service_of(&service.backend))
                 .collect(),
             filters: self.filters(),
             sending: self.is_sending(),
+            has_open_songs: self.sent.iter().any(|song| !song.settled),
             bar: self.bar(&cards, now_ms),
             cards,
         }
@@ -781,7 +983,8 @@ impl SourcePick {
 
     fn missing(&self, other: &OtherSource) -> Missing {
         let is_missing = |at: usize| other.songs.contains(&at);
-        let others = || (0..self.sent.len()).filter(|&at| !is_missing(at));
+        let others =
+            || (0..self.sent.len()).filter(|&at| !is_missing(at) && !self.sent[at].settled);
         let all_queued = others().all(|at| self.sent[at].is_accepted());
         Missing {
             title: match other.songs[..] {
@@ -824,29 +1027,26 @@ impl SourcePick {
             .first())
         .filter(|_| self.page.found.len() > 1)
         .map(|found| found.key());
-        let shown = (self.in_order(&self.page.found, self.sort).into_iter()).filter(|found| {
+        let shown = self.page_order().into_iter().filter(|found| {
             (self.service.as_deref()).is_none_or(|only| facts::backend_id(&found.group) == only)
         });
         let mut cards: Vec<PickCard> = Vec::new();
         for found in shown {
-            let songs = found.group.items.iter().map(|item| {
-                let key = song_key(item);
-                let state = match self.try_of(&key) {
+            let songs = found.files().map(|file| {
+                let key = song_key(file.item);
+                let state = match self.answer_for(&file) {
+                    Some(answer) => SongState::Answered(answer),
+                    // One on its way for the first time stays ticked until the answer is there.
                     None => SongState::Box {
-                        ticked: self.ticked.contains(&key),
+                        ticked: self.ticked.contains(&key) || self.try_of(&key).is_some(),
                     },
-                    Some((sent, tried)) => {
-                        match (sent.is_accepted(), sent.answer(), tried.answer) {
-                            (true, Some(answer), _) | (_, _, Some(answer)) => {
-                                SongState::Answered(answer)
-                            }
-                            _ => SongState::Box { ticked: true },
-                        }
-                    }
                 };
-                pick_song(item, state)
+                pick_song(file.item, state)
             });
             let mut card = card(found, songs.collect());
+            if card.all == AllTicked::Some && self.is_all_ticked(&card) {
+                card.all = AllTicked::All;
+            }
             card.best = best.as_ref() == Some(&card.key);
             card.open = match self.touched {
                 true => self.open.contains(&card.key),
@@ -858,6 +1058,13 @@ impl SourcePick {
         cards
     }
 
+    /// Whether every song is ticked, where a source has some of them in two formats.
+    fn is_all_ticked(&self, card: &PickCard) -> bool {
+        (card.songs.iter())
+            .filter(|song| song.state == SongState::Box { ticked: false })
+            .all(|song| self.is_ticked_beside(&song.key))
+    }
+
     fn other_cards(&self, other: &OtherSource) -> Vec<PickCard> {
         let mut cards: Vec<PickCard> = Vec::new();
         for found in (self
@@ -866,9 +1073,9 @@ impl SourcePick {
         .chain(self.in_order(&self.elsewhere.found, SourceSort::BestMatch))
         {
             let songs: Vec<PickSong> = (self.files_elsewhere(found))
-                .map(|(song, item)| {
-                    let ticked = other.ticked.get(&song) == Some(&song_key(item));
-                    pick_song(item, SongState::Box { ticked })
+                .map(|(song, file)| {
+                    let ticked = other.ticked.get(&song) == Some(&song_key(file.item));
+                    pick_song(file.item, SongState::Box { ticked })
                 })
                 .collect();
             let card = card(found, songs);
@@ -876,7 +1083,10 @@ impl SourcePick {
                 cards.push(card);
             }
         }
-        cards.sort_by_key(|card| std::cmp::Reverse(card.songs.len()));
+        cards.sort_by_cached_key(|card| {
+            let place = place_in(&other.placed, &card.key);
+            (place, std::cmp::Reverse(card.songs.len()))
+        });
         for (at, card) in cards.iter_mut().enumerate() {
             card.expected = None;
             card.bytes = card.songs.iter().filter_map(|song| song.bytes).sum();
@@ -933,10 +1143,48 @@ impl SourcePick {
     }
 }
 
+impl Searched {
+    fn is_unanswered(&self) -> bool {
+        matches!(self.state, SearchState::Failed | SearchState::TimedOut)
+    }
+}
+
 impl Search {
+    /// Why nobody can say whether there is something, once the search is over.
+    fn no_answer(&self, left_out: Option<LeftOut>) -> Option<NoAnswer> {
+        if self.is_running() || !self.asked {
+            return None;
+        }
+        if self.services.is_empty() {
+            return left_out.map(|left_out| match left_out {
+                LeftOut::NoneOn => NoAnswer::NoneOn,
+                LeftOut::Lossy | LeftOut::NoDirectSearch => NoAnswer::NoneFits,
+            });
+        }
+        let is_late = |service: &Searched| service.state == SearchState::TimedOut;
+        match self.services.iter().all(Searched::is_unanswered) {
+            true if self.services.iter().all(is_late) => Some(NoAnswer::TimedOut),
+            true => Some(NoAnswer::Failed),
+            false => None,
+        }
+    }
+
+    fn remember_miss(&mut self, left_out: Option<LeftOut>) {
+        if !self.is_running() {
+            self.missed = self.no_answer(left_out);
+        }
+    }
+
     fn is_running(&self) -> bool {
         let running = |service: &Searched| service.state == SearchState::Running;
         self.preparing || self.services.iter().any(running)
+    }
+
+    fn is_asking(&self, backend: &str) -> bool {
+        let asks = |service: &Searched| {
+            service.backend == backend && service.state == SearchState::Running
+        };
+        self.preparing || self.services.iter().any(asks)
     }
 
     fn set_state(&mut self, backend: &str, state: SearchState) {
@@ -960,6 +1208,7 @@ impl Search {
         }
         let found = Found {
             search_id: search_id.to_string(),
+            identities: group.items.iter().map(Identity::of).collect(),
             group,
         };
         match (self.found.iter_mut()).find(|known| known.key() == found.key()) {
@@ -974,6 +1223,36 @@ impl Found {
         let backend = facts::backend_id(&self.group);
         format!("{backend}::{}::{}", self.group.source, self.group.group_id)
     }
+
+    fn files(&self) -> impl Iterator<Item = File<'_>> + Clone {
+        (self.group.items.iter().zip(&self.identities)).map(|(item, identity)| File {
+            found: self,
+            item,
+            identity,
+        })
+    }
+}
+
+impl Try {
+    fn of(file: File) -> Self {
+        Self {
+            key: song_key(file.item),
+            search_id: file.found.search_id.clone(),
+            item: file.item.clone(),
+            identity: file.identity.clone(),
+            answer: None,
+            answered_at_ms: 0,
+            learnt: false,
+            ask_at_ms: None,
+            asked_since_ms: 0,
+            heard: false,
+        }
+    }
+}
+
+/// Those that have no place yet come after all others.
+fn place_in(placed: &[String], card: &str) -> usize {
+    (placed.iter().position(|known| known == card)).unwrap_or(placed.len())
 }
 
 /// What one file is known by on the whole page.
@@ -1034,20 +1313,6 @@ fn names(item: &DownloadableItem) -> (String, String) {
     let mut row = DownloadProgress::queued(text(), text(), item.id.clone(), 0);
     row.backend = Some(item.backend.clone());
     song_name(&row, true)
-}
-
-fn title_key(item: &DownloadableItem) -> String {
-    canonical_title_key(&names(item).1)
-}
-
-fn is_same_song(wanted: &DownloadableItem, other: &DownloadableItem) -> bool {
-    let known = |item: &DownloadableItem| item.duration.filter(|&seconds| seconds > 0);
-    let as_long = match (known(wanted), known(other)) {
-        (Some(wanted), Some(other)) => wanted.abs_diff(other) <= SAME_SONG_SECONDS,
-        _ => true,
-    };
-    let title = title_key(wanted);
-    as_long && !title.is_empty() && title == title_key(other)
 }
 
 fn pick_song(item: &DownloadableItem, state: SongState) -> PickSong {

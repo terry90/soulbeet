@@ -1,5 +1,6 @@
 package org.soulbeet.app
 
+import org.soulbeet.core.FfiPickAction
 import org.soulbeet.core.FfiPickAll
 import org.soulbeet.core.FfiPickBar
 import org.soulbeet.core.FfiPickCard
@@ -7,6 +8,7 @@ import org.soulbeet.core.FfiPickFound
 import org.soulbeet.core.FfiPickHeading
 import org.soulbeet.core.FfiPickLeftOut
 import org.soulbeet.core.FfiPickMissing
+import org.soulbeet.core.FfiPickNoAnswer
 import org.soulbeet.core.FfiPickQueued
 import org.soulbeet.core.FfiPickReason
 import org.soulbeet.core.FfiPickResult
@@ -36,6 +38,8 @@ internal class FakeSourcePick(
     private var now: FfiPickView = pickView(),
 ) : SourcePickHandle(NoPointer) {
     val asked = mutableListOf<String>()
+    /** The song that opened the choice of another source. */
+    var opener = "Rust and Salt"
     var isClosed = false
         private set
 
@@ -49,11 +53,21 @@ internal class FakeSourcePick(
         listener?.onAnswered(queued)
     }
 
+    /** Every press on the bar, and whether the next ones count. */
+    val presses = mutableListOf<FfiPickAction>()
+    var takesPresses = true
+
     private fun ask(what: String) {
         asked += what
     }
 
     override fun view() = now
+    override fun openedAgain() = ask("opened again")
+    override fun takesPress(action: FfiPickAction): Boolean {
+        presses += action
+        return takesPresses
+    }
+
     override fun toggleCard(card: String) = ask("card $card")
     override fun toggleSong(song: String) = ask("song $song")
     override fun toggleAll(card: String) = ask("all $card")
@@ -66,7 +80,7 @@ internal class FakeSourcePick(
     override fun chooseOtherSource() = ask("other")
     override fun leaveOtherSource(): String? {
         ask("leave")
-        return "Rust and Salt"
+        return opener
     }
 
     override fun close() {
@@ -122,13 +136,18 @@ internal fun pickView(
     searching: Boolean = false,
     nothingFound: Boolean = false,
     leftOut: FfiPickLeftOut? = null,
+    noAnswer: FfiPickNoAnswer? = null,
     service: String? = null,
     activeFilters: Int = 0,
     earlier: List<FfiPickCard> = emptyList(),
     sending: Boolean = false,
+    sources: Int = cards.size,
+    hasOpenSongs: Boolean = sending || bar is FfiPickBar.Result,
 ) = FfiPickView(
     otherSource = otherSource, searching = searching, nothingFound = nothingFound, leftOut = leftOut,
-    sources = cards.size.toUInt(), unavailable = unavailable, sort = FfiPickSort.BEST_MATCH, service = service,
+    noAnswer = noAnswer,
+    sources = sources.toUInt(), unavailable = unavailable, asked = listOf("Soulseek", "Internet Archive", "Qobuz"),
+    hasOpenSongs = hasOpenSongs, sort = FfiPickSort.BEST_MATCH, service = service,
     services = listOf(FfiPickService("slskd", "Soulseek", 1u), FfiPickService("archive", "Internet Archive", 1u)),
     activeFilters = activeFilters.toUInt(), cards = cards, earlier = earlier, sending = sending, bar = bar,
 )

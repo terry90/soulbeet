@@ -17,7 +17,7 @@ use client_core::models::{
     ConnectDeviceDto, ConnectQueueItemDto, ConnectRepeatMode as CoreConnectRepeatMode,
     ConnectServerEventDto, DevicePlatform as CoreDevicePlatform, LocalAlbum, LocalArtist,
     LocalDiscoveryTrack, LocalPlaylist, LocalTrack, NavidromeCredentials, OutboxMutation,
-    PersistedPlaybackSession, PinTarget, PlaybackSnapshotDto, PlaybackSource, RemoteCatalogAlbum,
+    PersistedPlaybackSession, PinTarget, PlaybackSnapshotDto, PlaybackSource,
     RemoteCatalogTrack, SoulbeetAuth, SyncReport, TrackListQuery,
 };
 use client_core::{
@@ -36,8 +36,8 @@ use shared::client::{
 };
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
-    AcquireAndPlayResponse, AcquireAndPlayStage, CurationPatch, DiscardReply,
-    ImportChoice, JobDiagnostics, MatchChoices, StateDomain,
+    AcquireAndPlayResponse, AcquireAndPlayStage, AutoDownloadEvent, CurationPatch, DiscardReply,
+    DownloadableGroup, ImportChoice, JobDiagnostics, MatchChoices, StateDomain,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
@@ -2278,14 +2278,6 @@ pub fn connect_devices_visibly_equal(a: &[ConnectDevice], b: &[ConnectDevice]) -
         })
 }
 
-/// Live UI state for 1-tap remote album downloads triggered from Desktop Search.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoteAlbumDownloadState {
-    Downloading,
-    Queued { since: Instant },
-    Failed(String),
-}
-
 // Setup and the shell unmount each other. Account work belongs to their shared provider.
 #[derive(Default)]
 struct AccountTasks {
@@ -2591,20 +2583,80 @@ impl PinDownloads {
     }
 }
 
-/// Active remote track acquisition tracked by server `request_id`, bound to the
-/// Connect device (local `None` or remote `Some(id)`) that initiated the request.
+/// A song of the catalog on its way to the library, found again by the server's `request_id`.
 #[derive(Clone, Debug)]
 pub struct ActiveAcquireRequest {
     pub row_key: String,
     pub remote: RemoteCatalogTrack,
-    pub requested_device_id: Option<String>,
+    /// What was chosen to play when it was asked for. It plays only while that is still so, and
+    /// never when it is none.
+    pub plays: Option<(u64, Option<String>)>,
 }
 
-fn should_autoplay_acquired_track(
-    requested_device_id: Option<&str>,
-    current_device_id: Option<&str>,
-) -> bool {
-    requested_device_id == current_device_id
+/// Whether a song that is there now may start: only where it was asked for, and not over music the
+/// listener chose since.
+fn may_play(asked: Option<&(u64, Option<String>)>, now: &(u64, Option<String>)) -> bool {
+    asked == Some(now)
+}
+
+/// Whether the server has to be asked for the song: not while it is on its way.
+fn begin_acquire(stages: &mut HashMap<String, AcquireStageBadge>, row_key: &str) -> bool {
+    if stages.get(row_key).is_some_and(AcquireStageBadge::is_in_flight) {
+        return false;
+    }
+    let badge = AcquireStageBadge::Acquiring { label: None };
+    stages.insert(row_key.to_string(), badge);
+    true
+}
+
+/// Sends the one request that brings a song of the catalog. An error is told on its row.
+async fn ask_for_song(
+    client: &reqwest::Client,
+    base: &str,
+    auth: Option<SoulbeetAuth>,
+    remote: &RemoteCatalogTrack,
+    play: bool,
+    t: ui::Translator,
+) -> Result<AcquireAndPlayResponse, String> {
+    let url = format!("{}/api/acquire-and-play", base.trim_end_matches('/'));
+    let said = |text: &str| Some(text.to_string()).filter(|text| !text.trim().is_empty());
+    let payload = AcquireAndPlayRequest {
+        artist: remote.artist.clone(),
+        title: remote.title.clone(),
+        album: said(&remote.album),
+        recording_mbid: said(&remote.mbid),
+        release_mbid: remote.release_mbid.as_deref().and_then(said),
+        duration_s: (remote.duration_secs > 0).then_some(remote.duration_secs),
+        // A song that is wanted at once comes from the fastest source.
+        prefer_fast: play,
+        play_now: Some(play),
+    };
+    let mut req = client
+        .post(&url)
+        .json(&serde_json::json!({ "req": payload }));
+    if let Some(a) = auth {
+        let (k, v) = a.header_name_and_value();
+        req = req.header(k, v);
+    }
+    match req.send().await {
+        Ok(resp) if resp.status().is_success() => {
+            resp.json::<AcquireAndPlayResponse>().await.map_err(|err| {
+                tracing::warn!("Instant Play got no usable answer: {err}");
+                t.errors_try_again().to_string()
+            })
+        }
+        Ok(resp) => {
+            let code = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            tracing::warn!("Instant Play was refused: HTTP {code}: {}", body.trim());
+            let why = ui::refused_song(client_core::error_details(&body).as_ref(), t);
+            Err(why.unwrap_or_else(|| t.errors_try_again().to_string()))
+        }
+        Err(err) => {
+            tracing::warn!("Instant Play did not reach the server: {}", err.without_url());
+            Err(t.errors_server_unreachable().to_string())
+        }
+    }
 }
 
 fn resolve_mpv_start_position(
@@ -2711,9 +2763,16 @@ pub struct DesktopStudio {
     pub discovery_refresh_error: Signal<Option<String>>,
     pub discovery_poll_gen: Signal<Arc<AtomicU64>>,
     pub acquiring_tracks: Signal<HashMap<String, AcquireStageBadge>>,
+    /// Songs that came since the app was started, by the key they were asked for with.
+    pub acquired_tracks: Signal<HashMap<String, PlayerTrack>>,
+    /// The search and what it found for songs the listener has to choose a source for.
+    pub acquire_choices: Signal<HashMap<String, (String, Vec<DownloadableGroup>)>>,
+    /// Songs that were last asked for without playing them, so trying again plays nothing either.
+    pub downloads_only: Signal<HashSet<String>>,
     pub active_acquire_requests: Signal<HashMap<String, ActiveAcquireRequest>>,
     pub pending_acquire_events: Signal<PendingAcquireEventBuffer>,
-    pub downloading_albums: Signal<HashMap<String, RemoteAlbumDownloadState>>,
+    /// What the server said about automatic downloads and nobody has taken yet.
+    pub auto_downloads: Signal<Vec<AutoDownloadEvent>>,
     pub transfers_snapshot: Signal<TransferSnapshot>,
     pub connect_devices: Signal<Vec<ConnectDevice>>,
     pub connect_status: Signal<ui::ConnectHubStatus>,
@@ -5104,10 +5163,7 @@ impl DesktopStudio {
             self.connect_devices.set(Vec::new());
             self.connect_status.set(ui::ConnectHubStatus::Connecting);
             self.transfers_snapshot.set(TransferSnapshot::default());
-            self.acquiring_tracks.write().clear();
-            self.active_acquire_requests.write().clear();
-            self.pending_acquire_events.write().clear();
-            self.downloading_albums.write().clear();
+            self.forget_acquired();
             if let Some(core) = core_opt {
                 // The core ends the connection of the transfers itself, and keeps what it cannot
                 // ask for again.
@@ -5686,7 +5742,10 @@ impl DesktopStudio {
                                     );
                                 }
                             }
-                            Ok(TransferEvent::Snapshot(_)) | Ok(TransferEvent::AutoDownload(_)) => {}
+                            Ok(TransferEvent::AutoDownload(event)) => {
+                                studio.auto_downloads.write().push(event);
+                            }
+                            Ok(TransferEvent::Snapshot(_)) => {}
                             Err(broadcast::error::RecvError::Lagged(skipped)) => {
                                 tracing::warn!(
                                     skipped,
@@ -5848,7 +5907,7 @@ impl DesktopStudio {
         Ok(true)
     }
 
-    fn settings_translator(&self) -> ui::Translator {
+    pub fn settings_translator(&self) -> ui::Translator {
         ui::Translator(
             self.locale_ctx
                 .map(|ctx| *ctx.locale.peek())
@@ -6345,294 +6404,187 @@ impl DesktopStudio {
         });
     }
 
-    /// Calls `POST {base}/api/acquire-and-play` (`{"req": AcquireAndPlayRequest}`) to acquire
-    /// an unowned remote catalog track and immediately play it once ready.
-    pub fn acquire_and_play_remote(
-        &mut self,
-        player: PlayerContext,
-        remote: RemoteCatalogTrack,
-    ) {
+    /// Asks the server for a song of the catalog, once until it is there however often it is
+    /// pressed. It plays then when `play` is set and nothing else was chosen in the meantime.
+    pub fn acquire_remote(&mut self, player: PlayerContext, remote: RemoteCatalogTrack, play: bool) {
+        let t = self.settings_translator();
         let cfg = self.config.peek().clone();
         if cfg.offline_only {
-            self.notices.show("Disable Offline Only mode to acquire catalog tracks.".into());
+            self.notices.show(t.search_held_offline().into());
             return;
         }
         let Some(base) = cfg.soulbeet_base_url.clone() else {
-            self.notices.show(
-                "Connect a Soulbeet server in Settings to use Acquire & Play.".into(),
-            );
+            self.notices.show(t.errors_server_unreachable().into());
             return;
         };
         let row_key = remote_track_acquire_key(&remote);
-        let requested_device_id = self.controlled_device_id.peek().clone();
-        let album_opt = (!remote.album.trim().is_empty()).then(|| remote.album.clone());
-        let mbid_opt = (!remote.mbid.trim().is_empty()).then(|| remote.mbid.clone());
-        let release_mbid_opt = remote
-            .release_mbid
-            .clone()
-            .filter(|s| !s.trim().is_empty());
-        let duration_opt = (remote.duration_secs > 0).then_some(remote.duration_secs);
-
-        self.acquiring_tracks.write().insert(
-            row_key.clone(),
-            AcquireStageBadge::Acquiring {
-                label: Some("Soulbeet".into()),
-            },
-        );
+        if !begin_acquire(&mut self.acquiring_tracks.write(), &row_key) {
+            return;
+        }
+        self.acquire_choices.write().remove(&row_key);
+        if play {
+            self.downloads_only.write().remove(&row_key);
+        } else {
+            self.downloads_only.write().insert(row_key.clone());
+        }
+        let request = ActiveAcquireRequest {
+            row_key,
+            plays: play.then(|| player.music_choice()),
+            remote,
+        };
         let auth = cfg.soulbeet_auth();
         let core_opt = self.core.peek().clone();
         let client = self.http_client();
         let mut studio = *self;
-        let t = self.settings_translator();
 
         spawn(async move {
-            let url = format!("{}/api/acquire-and-play", base.trim_end_matches('/'));
-            let payload = AcquireAndPlayRequest {
-                artist: remote.artist.clone(),
-                title: remote.title.clone(),
-                album: album_opt.clone(),
-                recording_mbid: mbid_opt,
-                release_mbid: release_mbid_opt,
-                duration_s: duration_opt,
-                prefer_fast: true,
+            let answer = ask_for_song(&client, &base, auth, &request.remote, play, t).await;
+            let answer = match answer {
+                Ok(answer) => answer,
+                Err(why) => {
+                    let message = Some(why);
+                    let failed = AcquireStageBadge::Failed { message };
+                    studio.set_acquire_stage(&request.row_key, failed);
+                    return;
+                }
             };
-            let mut req = client
-                .post(&url)
-                .json(&serde_json::json!({ "req": payload }));
-            if let Some(a) = auth {
-                let (k, v) = a.header_name_and_value();
-                req = req.header(k, v);
-            }
-
-            match req.send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    match resp.json::<AcquireAndPlayResponse>().await {
-                        Ok(acq) => match acq.status {
-                            AcquireAndPlayInitialStatus::AlreadyOwned {
-                                navidrome_song_id,
-                                codec,
-                                ..
-                            } => {
-                                studio.acquiring_tracks.write().remove(&row_key);
-                                studio.pending_acquire_events.write().take(&acq.request_id);
-                                let track = if let Some(ref core) = core_opt {
-                                    if let Ok(Some(local)) = core.get_track(&navidrome_song_id).await {
-                                        let cached = load_cached_track_ids(core).await;
-                                        let disc = load_pending_discovery_map(core).await;
-                                        let mut pt =
-                                            local_track_to_player_track(&local, &cached, &disc);
-                                        if pt.codec_badge.is_none() {
-                                            pt.codec_badge = codec;
-                                        }
-                                        pt
-                                    } else {
-                                        PlayerTrack {
-                                            id: navidrome_song_id,
-                                            title: remote.title.clone(),
-                                            artist: remote.artist.clone(),
-                                            album: album_opt.clone(),
-                                            cover_art_url: remote.cover_url.clone(),
-                                            duration_secs: duration_opt,
-                                            codec_badge: codec,
-                                            origin: QueueItemOrigin::Manual,
-                                            ..Default::default()
-                                        }
-                                    }
-                                } else {
-                                    PlayerTrack {
-                                        id: navidrome_song_id,
-                                        title: remote.title.clone(),
-                                        artist: remote.artist.clone(),
-                                        album: album_opt.clone(),
-                                        cover_art_url: remote.cover_url.clone(),
-                                        duration_secs: duration_opt,
-                                        codec_badge: codec,
-                                        origin: QueueItemOrigin::Manual,
-                                        ..Default::default()
-                                    }
-                                };
-                                if should_autoplay_acquired_track(
-                                    requested_device_id.as_deref(),
-                                    studio.controlled_device_id.peek().as_deref(),
-                                ) {
-                                    player.play_track(track);
-                                    studio.notices.show(format!(
-                                        "Already in library: playing \"{}\"",
-                                        remote.title
-                                    ));
-                                } else {
-                                    studio.notices.show(format!(
-                                        "Ready in library: \"{}\"",
-                                        remote.title
-                                    ));
-                                }
-                            }
-                            AcquireAndPlayInitialStatus::Started { backend_ids, .. } => {
-                                let label = backend_ids.first().cloned();
-                                studio.acquiring_tracks.write().insert(
-                                    row_key.clone(),
-                                    AcquireStageBadge::Acquiring { label },
-                                );
-                                studio.active_acquire_requests.write().insert(
-                                    acq.request_id.clone(),
-                                    ActiveAcquireRequest {
-                                        row_key: row_key.clone(),
-                                        remote: remote.clone(),
-                                        requested_device_id: requested_device_id.clone(),
-                                    },
-                                );
-                                studio.notices.show(format!(
-                                    "Acquiring \"{}\": tracking live in Activity",
-                                    remote.title
-                                ));
-                                // Start live `/api/downloads/updates` tracking only when no
-                                // Desktop supervisor is already running so we never tear down
-                                // `TransfersClient`'s active reconnect loop.
-                                if let Some(ref core) = core_opt {
-                                    if !studio
-                                        .transfers_supervisor_running
-                                        .peek()
-                                        .load(Ordering::SeqCst)
-                                        && !core.is_offline_only()
-                                    {
-                                        studio.start_supervised_transfers(core.clone(), player);
-                                    }
-                                }
-                                // Replay any fast WS events that arrived before this HTTP
-                                // response registered `acq.request_id`.
-                                let buffered_events = studio
-                                    .pending_acquire_events
-                                    .write()
-                                    .take(&acq.request_id);
-                                if let Some(ref core) = core_opt {
-                                    for ev in buffered_events {
-                                        if !studio
-                                            .active_acquire_requests
-                                            .peek()
-                                            .contains_key(&acq.request_id)
-                                        {
-                                            break;
-                                        }
-                                        handle_desktop_acquire_event(
-                                            &mut studio,
-                                            player,
-                                            core,
-                                            ev,
-                                        )
-                                        .await;
-                                    }
-                                }
-                            }
-                        },
-                        Err(err) => {
-                            tracing::warn!("Instant Play got no usable answer: {err}");
-                            studio.acquiring_tracks.write().insert(
-                                row_key,
-                                AcquireStageBadge::Failed {
-                                    message: Some(t.errors_try_again().into()),
-                                },
-                            );
+            let id = answer.request_id;
+            match answer.status {
+                AcquireAndPlayInitialStatus::AlreadyOwned {
+                    navidrome_song_id,
+                    codec,
+                    ..
+                } => {
+                    studio.pending_acquire_events.write().take(&id);
+                    studio
+                        .finish_acquire(player, core_opt.as_deref(), request, Some(navidrome_song_id), codec)
+                        .await;
+                }
+                AcquireAndPlayInitialStatus::Started { .. } => {
+                    if !studio.acquiring_tracks.peek().contains_key(&request.row_key) {
+                        // The server was left in the meantime.
+                        return;
+                    }
+                    if !play {
+                        let title = &request.remote.title;
+                        studio.notices.show(t.search_queued_item_download(title));
+                    }
+                    studio.active_acquire_requests.write().insert(id.clone(), request);
+                    let Some(core) = core_opt else {
+                        return;
+                    };
+                    // Start live `/api/downloads/updates` tracking only when no
+                    // Desktop supervisor is already running so we never tear down
+                    // `TransfersClient`'s active reconnect loop.
+                    let watched = studio.transfers_supervisor_running.peek().load(Ordering::SeqCst);
+                    if !watched && !core.is_offline_only() {
+                        studio.start_supervised_transfers(core.clone(), player);
+                    }
+                    // Replay any fast WS events that arrived before this HTTP response.
+                    let early = studio.pending_acquire_events.write().take(&id);
+                    for event in early {
+                        if !studio.active_acquire_requests.peek().contains_key(&id) {
+                            break;
                         }
+                        handle_desktop_acquire_event(&mut studio, player, &core, event).await;
                     }
                 }
-                Ok(resp) => {
-                    let code = resp.status().as_u16();
-                    let body = resp.text().await.unwrap_or_default();
-                    tracing::warn!("Instant Play was refused: HTTP {code}: {}", body.trim());
-                    studio.acquiring_tracks.write().insert(
-                        row_key,
-                        AcquireStageBadge::Failed {
-                            message: Some(t.errors_try_again().into()),
-                        },
-                    );
-                }
-                Err(err) => {
-                    tracing::warn!("Instant Play did not reach the server: {}", err.without_url());
-                    studio.acquiring_tracks.write().insert(
-                        row_key,
-                        AcquireStageBadge::Failed {
-                            message: Some(t.errors_server_unreachable().into()),
-                        },
-                    );
-                }
             }
         });
     }
 
-    /// Triggers a 1-tap server-side remote album download via `SoulbeetCore::download_remote_album`
-    /// and updates live per-album download feedback state + toast notifications.
-    pub fn download_remote_album(&mut self, album: RemoteCatalogAlbum) {
-        let cfg = self.config.peek().clone();
-        if cfg.offline_only {
-            self.notices.show("Disable Offline Only mode to download catalog albums.".into());
-            return;
-        }
-        let Some(core) = self.core.peek().clone() else {
-            self.notices.show(
-                "Connect a Soulbeet server in Settings to download albums.".into(),
-            );
-            return;
-        };
-        let album_key = remote_album_download_key(&album);
-        if matches!(
-            self.downloading_albums.peek().get(&album_key),
-            Some(RemoteAlbumDownloadState::Downloading)
-        ) {
-            return;
-        }
-
-        self.downloading_albums
-            .write()
-            .insert(album_key.clone(), RemoteAlbumDownloadState::Downloading);
-        let mut studio = *self;
-
-        spawn(async move {
-            let result = core.download_remote_album(&album).await;
-            let same_session = studio
-                .core
-                .peek()
-                .as_ref()
-                .is_some_and(|active| Arc::ptr_eq(active, &core));
-            if !same_session || core.is_offline_only() {
-                return;
-            }
-            match result {
-                Ok(_) => {
-                    studio.show_album_queued(&album);
-                    studio.notices.show(format!(
-                        "Queued \"{}\" in Activity",
-                        album.title
-                    ));
-                }
-                Err(err) => {
-                    let msg = err.to_string();
-                    studio.downloading_albums.write().insert(
-                        album_key,
-                        RemoteAlbumDownloadState::Failed(msg.clone()),
-                    );
-                    studio.notices.show(format!("Album download failed: {msg}"));
-                }
-            }
-        });
+    /// What was asked of one server says nothing about another.
+    fn forget_acquired(&mut self) {
+        self.acquiring_tracks.write().clear();
+        self.acquired_tracks.write().clear();
+        self.acquire_choices.write().clear();
+        self.downloads_only.write().clear();
+        self.active_acquire_requests.write().clear();
+        self.pending_acquire_events.write().clear();
+        self.auto_downloads.write().clear();
     }
 
-    /// The button of the album says for a moment that it is queued.
-    pub fn show_album_queued(&mut self, album: &RemoteCatalogAlbum) {
-        let album_key = remote_album_download_key(album);
-        let queued = RemoteAlbumDownloadState::Queued {
-            since: Instant::now(),
-        };
-        let mut downloading_albums = self.downloading_albums;
-        downloading_albums
-            .write()
-            .insert(album_key.clone(), queued.clone());
-        spawn_studio_task(downloading_albums, async move {
-            tokio::time::sleep(Duration::from_secs(6)).await;
-            let mut albums = downloading_albums.write();
-            if albums.get(&album_key) == Some(&queued) {
-                albums.remove(&album_key);
+    fn set_acquire_stage(&mut self, row_key: &str, badge: AcquireStageBadge) {
+        if let Some(stage) = self.acquiring_tracks.write().get_mut(row_key) {
+            *stage = badge;
+        }
+    }
+
+    /// The listener has sent a source for it, so nothing is left to choose or to try again.
+    pub fn song_was_sent(&mut self, track: &shared::metadata::Track) {
+        let id = Some(track.id.as_str());
+        let album = track.album_title.as_deref();
+        let key = remote_acquire_key(track.mbid.as_deref(), id, &track.artist, &track.title, album);
+        self.acquire_choices.write().remove(&key);
+        let mut stages = self.acquiring_tracks.write();
+        if stages.get(&key).is_some_and(|stage| !stage.is_in_flight()) {
+            stages.remove(&key);
+        }
+    }
+
+    /// The song is in the library. It plays unless other music was chosen since it was asked for.
+    async fn finish_acquire(
+        &mut self,
+        player: PlayerContext,
+        core: Option<&SoulbeetCore>,
+        request: ActiveAcquireRequest,
+        song_id: Option<String>,
+        codec: Option<String>,
+    ) {
+        let ActiveAcquireRequest { row_key, remote, plays } = request;
+        let local = match (core, song_id.as_deref()) {
+            (None, _) => None,
+            (Some(core), Some(id)) => core.get_track(id).await.ok().flatten(),
+            (Some(core), None) => {
+                let query = format!("{} {}", remote.artist, remote.title);
+                let found = core.search_local(&query, 10).await.ok();
+                found.and_then(|found| {
+                    found.local_tracks.into_iter().find(|t| {
+                        acquired_track_matches(&t.artist_name, &t.title, &remote.artist, &remote.title)
+                    })
+                })
             }
-        });
+        };
+        let track = match (core, local, song_id) {
+            (Some(core), Some(local), _) => {
+                let cached = load_cached_track_ids(core).await;
+                let pending = load_pending_discovery_map(core).await;
+                let track = local_track_to_player_track(&local, &cached, &pending);
+                Some(PlayerTrack {
+                    codec_badge: track.codec_badge.or(codec),
+                    ..track
+                })
+            }
+            (_, _, Some(id)) => Some(PlayerTrack {
+                id,
+                title: remote.title.clone(),
+                artist: remote.artist.clone(),
+                album: (!remote.album.trim().is_empty()).then(|| remote.album.clone()),
+                cover_art_url: remote.cover_url.clone(),
+                duration_secs: (remote.duration_secs > 0).then_some(remote.duration_secs),
+                codec_badge: codec,
+                origin: QueueItemOrigin::Manual,
+                ..Default::default()
+            }),
+            _ => None,
+        };
+        if self.acquiring_tracks.write().remove(&row_key).is_none() {
+            // The server was left in the meantime.
+            return;
+        }
+        let Some(track) = track else {
+            return;
+        };
+        self.acquired_tracks.write().insert(row_key, track.clone());
+        let t = self.settings_translator();
+        if may_play(plays.as_ref(), &player.music_choice()) {
+            player.play_track(track);
+            if self.controlled_device_id.peek().is_none() {
+                self.notices.show(t.search_playing_named(&remote.title));
+            }
+        } else {
+            self.notices.show(t.search_added_named(&remote.title));
+        }
     }
 
     /// Calls `POST {base}/api/discovery/seasonal/steer` to adjust cultural mix steering on the server.
@@ -8138,8 +8090,7 @@ impl DesktopStudio {
             self.bootstrap.set(initial_bootstrap);
         }
         self.local_files_failed.set(false);
-        self.acquiring_tracks.write().clear();
-        self.downloading_albums.write().clear();
+        self.forget_acquired();
         let mut studio = *self;
 
         let session_revision = studio.session_writes.peek().revision.load(Ordering::SeqCst);
@@ -8274,10 +8225,7 @@ impl DesktopStudio {
         self.undo.withdraw_group(UNDO_OFFLINE);
         self.pending_drops.set(PendingDropQueue::default());
         self.decisions.end_all();
-        self.acquiring_tracks.write().clear();
-        self.active_acquire_requests.write().clear();
-        self.pending_acquire_events.write().clear();
-        self.downloading_albums.write().clear();
+        self.forget_acquired();
         self.transfers_snapshot.set(TransferSnapshot::default());
         self.discovery_poll_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.discovery_generating.set(false);
@@ -8840,12 +8788,7 @@ async fn handle_desktop_acquire_event(
         .peek()
         .get(&event.request_id)
         .cloned();
-    let Some(ActiveAcquireRequest {
-        row_key,
-        remote,
-        requested_device_id,
-    }) = tracked
-    else {
+    let Some(request) = tracked else {
         // Fast WS events can arrive before `POST /api/acquire-and-play` returns and registers
         // `request_id` in `active_acquire_requests`. Buffer them in a bounded FIFO queue for
         // immediate replay once registration completes.
@@ -8863,82 +8806,32 @@ async fn handle_desktop_acquire_event(
                 .active_acquire_requests
                 .write()
                 .remove(&event.request_id);
-            studio.acquiring_tracks.write().remove(&row_key);
             let _ = core.sync_now(false).await;
-            let cached = load_cached_track_ids(core).await;
-            let disc = load_pending_discovery_map(core).await;
-
-            let resolved_track = if let Some(song_id) = navidrome_song_id.as_deref() {
-                match core.get_track(song_id).await.ok().flatten() {
-                    Some(local) => Some(local_track_to_player_track(&local, &cached, &disc)),
-                    None => Some(PlayerTrack {
-                        id: song_id.to_string(),
-                        title: remote.title.clone(),
-                        artist: remote.artist.clone(),
-                        album: (!remote.album.trim().is_empty()).then(|| remote.album.clone()),
-                        cover_art_url: remote.cover_url.clone(),
-                        duration_secs: (remote.duration_secs > 0).then_some(remote.duration_secs),
-                        codec_badge: codec,
-                        origin: QueueItemOrigin::Manual,
-                        ..Default::default()
-                    }),
-                }
-            } else {
-                core.search_local(&format!("{} {}", remote.artist, remote.title), 10)
-                    .await
-                    .ok()
-                    .and_then(|found| {
-                        found.local_tracks.into_iter().find(|t| {
-                            acquired_track_matches(
-                                &t.artist_name,
-                                &t.title,
-                                &remote.artist,
-                                &remote.title,
-                            )
-                        })
-                    })
-                    .map(|local| local_track_to_player_track(&local, &cached, &disc))
-            };
-
+            studio
+                .finish_acquire(player, Some(core), request, navidrome_song_id, codec)
+                .await;
             studio.bump_library();
             studio.refresh_pinned_downloads(core.clone(), None);
-            if let Some(pt) = resolved_track {
-                if should_autoplay_acquired_track(
-                    requested_device_id.as_deref(),
-                    studio.controlled_device_id.peek().as_deref(),
-                ) {
-                    player.play_track(pt);
-                    if studio.controlled_device_id.peek().is_none() {
-                        studio.notices.show(format!("Playing \"{}\"", remote.title));
-                    }
-                } else {
-                    studio.notices.show(format!(
-                        "Ready in library: \"{}\"",
-                        remote.title
-                    ));
-                }
-            }
         }
-        AcquireAndPlayStage::NeedsManualChoice { .. } => {
+        AcquireAndPlayStage::NeedsManualChoice {
+            search_id, results, ..
+        } => {
             studio
                 .active_acquire_requests
                 .write()
                 .remove(&event.request_id);
-            studio.acquiring_tracks.write().insert(
-                row_key,
-                AcquireStageBadge::NeedsManualChoice {
-                    message: Some("Needs review in Activity".into()),
-                },
-            );
-            studio.notices.show(format!(
-                "\"{}\" needs attention in Activity",
-                remote.title
-            ));
+            let why = studio.settings_translator().search_toast_no_match(&request.remote.title);
+            let message = Some(why.clone());
+            let choose = AcquireStageBadge::NeedsManualChoice { message };
+            studio.set_acquire_stage(&request.row_key, choose);
+            let found = (search_id, results);
+            studio.acquire_choices.write().insert(request.row_key, found);
+            studio.notices.show(why);
         }
         // Its download is on the list, and says the rest.
         AcquireAndPlayStage::Failed { ref failure } if misses_in_library(failure) => {
             (studio.active_acquire_requests.write()).remove(&event.request_id);
-            studio.acquiring_tracks.write().remove(&row_key);
+            studio.acquiring_tracks.write().remove(&request.row_key);
         }
         ref stage => {
             if matches!(stage, AcquireAndPlayStage::Failed { .. }) {
@@ -8949,7 +8842,7 @@ async fn handle_desktop_acquire_event(
             }
             let t = studio.settings_translator();
             if let Some(badge) = AcquireStageBadge::from_stage_localized(stage, t) {
-                studio.acquiring_tracks.write().insert(row_key, badge);
+                studio.set_acquire_stage(&request.row_key, badge);
             }
         }
     }
@@ -9856,7 +9749,10 @@ fn use_studio(
     let acquiring_tracks = use_signal(HashMap::<String, AcquireStageBadge>::new);
     let active_acquire_requests = use_signal(HashMap::<String, ActiveAcquireRequest>::new);
     let pending_acquire_events = use_signal(PendingAcquireEventBuffer::default);
-    let downloading_albums = use_signal(HashMap::<String, RemoteAlbumDownloadState>::new);
+    let acquired_tracks = use_signal(HashMap::<String, PlayerTrack>::new);
+    let acquire_choices = use_signal(HashMap::new);
+    let downloads_only = use_signal(HashSet::new);
+    let auto_downloads = use_signal(Vec::<AutoDownloadEvent>::new);
     let transfers_snapshot = use_signal(TransferSnapshot::default);
     let connect_devices = use_signal(Vec::<ConnectDevice>::new);
     let connect_status = use_signal(|| ui::ConnectHubStatus::Connecting);
@@ -9978,7 +9874,10 @@ fn use_studio(
         acquiring_tracks,
         active_acquire_requests,
         pending_acquire_events,
-        downloading_albums,
+        acquired_tracks,
+        acquire_choices,
+        downloads_only,
+        auto_downloads,
         transfers_snapshot,
         connect_devices,
         connect_status,
@@ -10570,19 +10469,6 @@ pub fn acquired_track_matches(
 ) -> bool {
     shared::search_norm::track_dedup_key(local_artist, local_title)
         == shared::search_norm::track_dedup_key(remote_artist, remote_title)
-}
-
-/// Stable key for tracking per-album download state in Desktop Search.
-pub fn remote_album_download_key(album: &RemoteCatalogAlbum) -> String {
-    let trimmed_id = album.id.trim();
-    if !trimmed_id.is_empty() {
-        return trimmed_id.to_lowercase();
-    }
-    format!(
-        "{}::{}",
-        album.artist.trim().to_lowercase(),
-        album.title.trim().to_lowercase()
-    )
 }
 
 #[cfg(test)]
@@ -13075,12 +12961,128 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn acquire_autoplay_respects_requesting_connect_device() {
-        assert!(should_autoplay_acquired_track(None, None));
-        assert!(should_autoplay_acquired_track(Some("phone-1"), Some("phone-1")));
-        assert!(!should_autoplay_acquired_track(None, Some("phone-1")));
-        assert!(!should_autoplay_acquired_track(Some("phone-1"), None));
-        assert!(!should_autoplay_acquired_track(Some("phone-1"), Some("web-2")));
+    fn a_song_is_asked_for_once_until_it_is_there_or_has_failed() {
+        let mut stages = HashMap::new();
+        assert!(begin_acquire(&mut stages, "song"));
+        assert!(!begin_acquire(&mut stages, "song"), "a double click");
+        assert!(begin_acquire(&mut stages, "other"));
+        stages.insert("song".into(), AcquireStageBadge::Importing);
+        assert!(!begin_acquire(&mut stages, "song"));
+        stages.insert("song".into(), AcquireStageBadge::Failed { message: None });
+        assert!(begin_acquire(&mut stages, "song"));
+        assert!(stages["song"].is_in_flight());
+    }
+
+    /// Answers every request for a song the same, and tells what was asked.
+    async fn song_server(
+        status: &'static str,
+        body: serde_json::Value,
+    ) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let (asked, requests) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = Vec::new();
+                while !request.ends_with(b"}}") {
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                asked.send(String::from_utf8(request).unwrap()).unwrap();
+                let body = body.to_string();
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).await.unwrap();
+            }
+        });
+        (base, requests, server)
+    }
+
+    fn tidal_memory() -> RemoteCatalogTrack {
+        RemoteCatalogTrack {
+            id: "3".into(),
+            mbid: String::new(),
+            release_mbid: None,
+            title: "Tidal Memory".into(),
+            artist: "Low Tide Choir".into(),
+            artist_id: None,
+            album: "Salt Lines".into(),
+            album_id: Some("7".into()),
+            duration_secs: 214,
+            year: None,
+            cover_url: None,
+            variant_label: None,
+            provider: "deezer".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_song_says_why() {
+        let details = serde_json::json!({
+            "cause": null, "code": "importer_broken", "message": "No metadata source plugin loaded",
+            "retry": "needs_user", "retry_after_seconds": null, "stage": "import",
+        });
+        let refusal = serde_json::json!({
+            "message": "error running server function", "code": 409,
+            "data": {"ServerError": {"message": "-", "code": 409, "details": details}},
+        });
+        let (base, _requests, server) = song_server("409 Conflict", refusal).await;
+        let t = ui::Translator(ui::Locale::En);
+        let client = reqwest::Client::new();
+        let answer = ask_for_song(&client, &base, None, &tidal_memory(), true, t).await;
+        server.abort();
+        assert_eq!(answer.err().as_deref(), Some("Could not be added to your library"));
+    }
+
+    #[tokio::test]
+    async fn the_list_the_details_and_the_menu_together_send_one_request() {
+        let started = serde_json::json!({
+            "request_id": "r1",
+            "status": {"kind": "started", "batch_id": "b1", "job_id": "j1", "backend_ids": ["slskd"]},
+        });
+        let (base, mut requests, server) = song_server("200 OK", started).await;
+        let song = tidal_memory();
+        // The same song as the page of its album has it.
+        let on_album_page = RemoteCatalogTrack {
+            album_id: None,
+            cover_url: Some("https://covers.example/7.jpg".into()),
+            ..song.clone()
+        };
+        let client = reqwest::Client::new();
+        let t = ui::Translator(ui::Locale::En);
+        let mut stages = HashMap::new();
+        let mut answers = 0;
+        for pressed in [&song, &song, &on_album_page, &song] {
+            if begin_acquire(&mut stages, &remote_track_acquire_key(pressed)) {
+                let auth = Some(SoulbeetAuth::SessionCookie("signed-in".into()));
+                let answer = ask_for_song(&client, &base, auth, pressed, false, t).await.unwrap();
+                assert_eq!(answer.request_id, "r1");
+                answers += 1;
+            }
+        }
+        server.abort();
+        assert_eq!(answers, 1);
+        let request = requests.recv().await.unwrap();
+        assert!(request.starts_with("POST /api/acquire-and-play "), "{request}");
+        assert!(request.to_ascii_lowercase().contains("cookie: auth_token=signed-in"), "{request}");
+        assert!(request.contains(r#""prefer_fast":false"#), "Download only is in no hurry: {request}");
+        assert!(request.contains(r#""play_now":false"#), "nobody waits to hear it: {request}");
+        assert!(requests.recv().await.is_none(), "nothing else was asked for");
+    }
+
+    #[test]
+    fn a_song_plays_only_where_it_was_asked_for_and_while_nothing_else_was_chosen() {
+        let choice = |count, device: Option<&str>| (count, device.map(str::to_string));
+        let here = choice(4, None);
+        assert!(may_play(Some(&here), &here));
+        assert!(!may_play(Some(&here), &choice(5, None)), "a later choice");
+        assert!(!may_play(Some(&here), &choice(4, Some("phone"))), "another device");
+        let phone = choice(4, Some("phone"));
+        assert!(may_play(Some(&phone), &phone));
+        assert!(!may_play(None, &here), "Download only");
     }
 
     #[test]

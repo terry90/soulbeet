@@ -661,7 +661,7 @@ class AcquireAndSyncLifecycleTest {
         // Also while the library is looked through once more.
         for (isChecking in listOf(false, true)) {
             arrives(FfiTransferState.NEEDS_ATTENTION, isChecking)
-            for (press in listOf({ vm.acquireAndPlayTrack(track) }, { vm.downloadRemoteAlbum(album) })) {
+            for (press in listOf({ vm.getRemoteTrack(track, play = true) }, { vm.downloadRemoteAlbum(album) })) {
                 // The stored sign-in of a new model, none, comes in while it is idle.
                 vm.signIn()
                 vm.updateUiStateForTest { it.copy(showTransfersSheet = false) }
@@ -726,7 +726,7 @@ class AcquireAndSyncLifecycleTest {
             assertEquals(TrackAcquireState.NeedsAttention(), vm.uiState.value.effectiveTrackAcquireState(missed))
             assertNull(vm.uiState.value.effectiveTrackAcquireState(other))
             assertEquals(AlbumDownloadState.NeedsAttention(), vm.uiState.value.effectiveAlbumDownloadState(album))
-            for (press in listOf({ vm.acquireAndPlayTrack(missed) }, { vm.downloadRemoteAlbum(album) })) {
+            for (press in listOf({ vm.getRemoteTrack(missed, play = true) }, { vm.downloadRemoteAlbum(album) })) {
                 vm.signIn()
                 vm.updateUiStateForTest { it.copy(showTransfersSheet = false) }
                 press()
@@ -775,7 +775,7 @@ class AcquireAndSyncLifecycleTest {
         assertEquals(shown, vm.uiState.value.effectiveTrackAcquireState(track))
         advanceUntilIdle()
         vm.signIn()
-        vm.acquireAndPlayTrack(track)
+        vm.getRemoteTrack(track, play = true)
         advanceUntilIdle()
         assertTrue(vm.uiState.value.showTransfersSheet)
         assertEquals(shown, vm.uiState.value.effectiveTrackAcquireState(track))
@@ -935,7 +935,7 @@ class AcquireAndSyncLifecycleTest {
             assertTrue(core.picks.opened.single().isClosed)
             vm.openDownloadOptions(sampleOnlineAlbum())
             assertNull(vm.sourcePicks.shown.value)
-            assertEquals("Connect online to download", vm.uiState.value.notice?.message)
+            assertEquals("Offline Only is on. Turn it off to download.", vm.uiState.value.notice?.message)
         } finally {
             SoulbeetMediaRepository.shared.setOfflineOnly(false)
         }
