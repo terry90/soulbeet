@@ -173,10 +173,10 @@ On Android, reopening the app brings back the phone's queue and your place in th
 
 ### When the catalog does not answer
 
-Search asks Deezer, and MusicBrainz when Deezer has nothing or is down. One card says how that ended, on the web, in the desktop app and on Android: the catalog could not be reached, it took longer than 12 seconds, no server is connected, it has no matches, or you already own them all. Songs from your library stay above it and play as usual.
+Search asks Deezer, and MusicBrainz when Deezer has nothing or is down. One card says how that ended, on the web, in the desktop app and on Android: the catalog could not be reached, it took longer than 12 seconds, the server does not know this device any more, no server is connected, it has no matches, or you already own them all. Songs from your library stay above it and play as usual. When only one kind of result is missing, one line below the others says which one.
 
-- **Try again** sends the same words to the same catalog once.
-- **Search MusicBrainz** appears only when MusicBrainz has not been asked yet.
+- **Try again** sends the same words to the same catalog once. An answer that came late is kept, so this can be quick.
+- **Search MusicBrainz** appears only when the last search did not reach MusicBrainz.
 - **Choose a source** opens **Direct search** with your words. It looks for files by artist, album, track or filename without the catalog, in the services you tick, once you press **Search sources**. When some services do not answer, the files of the others stay, and **Try again** asks only the missing ones.
 
 ### 1-Tap Acquire & Play and quality upgrades
