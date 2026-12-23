@@ -184,8 +184,9 @@ for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
             const title = section(page, list).getByText(name, { exact: true });
             const said = section(page, list).getByText(words, { exact: true }).first();
             const isBeside = async () => {
-              const [from, at] = [(await title.boundingBox())!, (await said.boundingBox())!];
-              return at.x > from.x + from.width - 1 && at.y < from.y + from.height;
+              const [from, at] = [await title.boundingBox(), await said.boundingBox()];
+              // Neither has a place while the card changes to its other width.
+              return from && at && at.x > from.x + from.width - 1 && at.y < from.y + from.height;
             };
             await expect.poll(isBeside, `${name} at ${width}`).toBe(width === 390);
           }
