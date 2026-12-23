@@ -55,7 +55,18 @@ import org.soulbeet.app.ui.screens.pickText
 
 private const val SHOWN_MS = 7_000L
 
-/** What became of a download, with the way to it. It goes away by itself. */
+/** The time of a message goes on while something else is in front of it. */
+@Composable
+internal fun PickNoticeTime(notice: PickNotice?, onOver: () -> Unit) {
+    val accessibility = LocalAccessibilityManager.current
+    LaunchedEffect(notice) {
+        if (notice == null) return@LaunchedEffect
+        delay(accessibility?.calculateRecommendedTimeoutMillis(SHOWN_MS, containsControls = true) ?: SHOWN_MS)
+        onOver()
+    }
+}
+
+/** What became of a download, with the way to it. */
 @Composable
 internal fun PickNoticeCard(
     notice: PickNotice,
@@ -64,11 +75,6 @@ internal fun PickNoticeCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
-    val accessibility = LocalAccessibilityManager.current
-    LaunchedEffect(notice) {
-        delay(accessibility?.calculateRecommendedTimeoutMillis(SHOWN_MS, containsControls = true) ?: SHOWN_MS)
-        onDismiss()
-    }
     val isFine = notice is PickNotice.Queued
     val hasTransfers = isFine || (notice as? PickNotice.Missing)?.result?.transfers == true
     val (words, detail) = noticeWords(notice)

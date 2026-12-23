@@ -77,6 +77,7 @@ import org.soulbeet.app.pickView
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.PickNoticeCard
+import org.soulbeet.app.ui.components.PickNoticeTime
 import org.soulbeet.app.ui.screens.DownloadOptionsSheet
 import org.soulbeet.core.FfiManualReason
 import org.soulbeet.core.FfiPickAction
@@ -785,6 +786,7 @@ class DownloadOptionsSheetTest {
             SoulbeetTheme {
                 Surface(color = LocalSoulbeetColors.current.surfaceLow) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                        PickNoticeTime(notice.takeIf { isShown }, onOver = { isShown = false })
                         if (isShown) {
                             PickNoticeCard(
                                 notice = notice,

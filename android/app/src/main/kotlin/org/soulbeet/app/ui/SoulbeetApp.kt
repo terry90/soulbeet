@@ -121,6 +121,7 @@ import org.soulbeet.app.ui.components.LocalPageEnd
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.components.MiniPlayerMint
 import org.soulbeet.app.ui.components.PickNoticeCard
+import org.soulbeet.app.ui.components.PickNoticeTime
 import org.soulbeet.app.ui.components.PickNoticePopup
 import org.soulbeet.app.ui.components.PlayControlIcon
 import org.soulbeet.app.ui.components.PlaybackDeviceLabel
@@ -648,6 +649,7 @@ private fun MainStudioShell(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    PickNoticeTime(pickNotice, viewModel.sourcePicks::dismissNotice)
                     pickNotice?.takeIf { !hasOpenOverlay }?.let { notice ->
                         PickNoticeCard(notice, viewTransfers, viewModel.sourcePicks::dismissNotice)
                     }
