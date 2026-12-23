@@ -4263,6 +4263,9 @@ impl DesktopStudio {
                 if is_previous {
                     self.resume_on_endless_append.set(false);
                 }
+                // A paused song can be moved to its end.
+                let ended_while_paused = matches!(cmd, PlayerCommand::TrackEnded)
+                    && prev_status == PlaybackStatus::Paused;
                 if matches!(cmd, PlayerCommand::TrackEnded) {
                     self.live_source_gen.set(None);
                 }
@@ -4271,8 +4274,11 @@ impl DesktopStudio {
                     && !track_changed
                     && next_track.is_some();
                 if track_changed || restarted_same {
+                    if ended_while_paused {
+                        player.state_signal().write().status = PlaybackStatus::Paused;
+                    }
                     if let Some(track) = next_track {
-                        self.load_current_track_in_mpv(player, track, false, None);
+                        self.load_current_track_in_mpv(player, track, ended_while_paused, None);
                     }
                 } else if matches!(next_state.status, PlaybackStatus::Paused)
                     && matches!(prev_status, PlaybackStatus::Playing)
@@ -4287,6 +4293,7 @@ impl DesktopStudio {
                 // the tail of the queue with Endless on and Repeat off, arm one-shot resume so
                 // newly appended Endless tracks start playing cleanly.
                 if is_forward_advance
+                    && !ended_while_paused
                     && !prev_had_next
                     && next_state.endless
                     && next_state.repeat == RepeatMode::Off
@@ -4860,7 +4867,9 @@ impl DesktopStudio {
 
     /// Handles a seamless gapless transition emitted by `libmpv` without re-issuing `LoadTrack`.
     fn handle_gapless_advance(&mut self, player: PlayerContext, state: MpvPlaybackState) {
-        let status = desktop_playback_status(state);
+        let before = player.state_signal().peek().status.clone();
+        let mapped = desktop_playback_status(state);
+        let status = recovery::merge_mpv_status(&before, &mapped, true).unwrap_or(before);
         let current = Self::advance_gapless_track(player, status.clone());
         self.automatic_attempts.set(Default::default());
         if let Some(track) = current {
@@ -10357,76 +10366,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                             st.push_mini_snapshot(p_ctx);
                         }
                     }
-                    MpvEvent::StateChanged(mpv_st, load_gen) => {
-                        let mapped = desktop_playback_status(mpv_st);
-                        if in_remote_mode {
-                            let status_differs = st
-                                .saved_local_player
-                                .peek()
-                                .as_ref()
-                                .is_some_and(|saved| saved.state.status != mapped);
-                            if status_differs {
-                                if let Some(ref mut saved) = *st.saved_local_player.write() {
-                                    saved.state.status = mapped.clone();
-                                }
-                            }
-                            continue;
-                        }
-                        let dur = *duration_secs.peek();
-                        let just_paused = mapped == PlaybackStatus::Paused
-                            && player_state.peek().status.is_playing();
-                        let same_load = load_gen == st.load_gen.peek().load(Ordering::SeqCst);
-                        let status_changed =
-                            apply_mpv_status_update(&mut player_state, &mapped, same_load);
-                        st.playback_state(p_ctx, load_gen, mapped.is_playing(), dur);
-                        if just_paused {
-                            st.checkpoint_session(p_ctx, false);
-                        }
-                        st.show_in_system_panel(p_ctx);
-                        if status_changed {
-                            st.push_mini_snapshot(p_ctx);
-                            if matches!(
-                                mapped,
-                                PlaybackStatus::Playing
-                                    | PlaybackStatus::Paused
-                                    | PlaybackStatus::Idle
-                            ) {
-                                st.publish_connect_snapshot(p_ctx);
-                            }
-                        }
-                    }
-                    MpvEvent::TrackEnded {
-                        load_gen,
-                        state,
-                        advanced_to,
-                    } => {
-                        if in_remote_mode {
-                            continue;
-                        }
-                        let action = reconcile_track_end(
-                            &player_state.peek(),
-                            st.load_gen.peek().load(Ordering::SeqCst),
-                            load_gen,
-                            advanced_to.as_deref(),
-                        );
-                        match action {
-                            TrackEndAction::Ignore => continue,
-                            TrackEndAction::Advance => {
-                                st.tick_play(p_ctx, false, 0.0);
-                                st.handle_gapless_advance(p_ctx, state);
-                            }
-                            TrackEndAction::StopAndReload | TrackEndAction::End => {
-                                st.tick_play(p_ctx, false, 0.0);
-                                if action == TrackEndAction::StopAndReload {
-                                    st.send_mpv(MpvCommand::Stop);
-                                }
-                                st.apply_local_player_command(p_ctx, PlayerCommand::TrackEnded);
-                            }
-                        }
-                    }
-                    MpvEvent::Failed { load_gen, failure } => {
-                        st.playback_failed(p_ctx, load_gen, failure);
-                    }
+                    report => st.mpv_reported(p_ctx, report),
                 }
             }
         }
@@ -13229,13 +13169,13 @@ mod tests {
         assert_eq!(renders.get(), 5);
 
         assert!(dom.in_scope(ScopeId::ROOT, || {
-            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Paused, true)
+            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Buffering, true)
         }));
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         assert_eq!(renders.get(), 6);
 
         assert!(!dom.in_scope(ScopeId::ROOT, || {
-            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Paused, true)
+            apply_mpv_status_update(&mut player_state, &PlaybackStatus::Buffering, true)
         }));
         dom.render_immediate(&mut dioxus::core::NoOpMutations);
         assert_eq!(renders.get(), 6);

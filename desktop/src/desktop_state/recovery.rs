@@ -11,15 +11,20 @@ use ui::{
     PlayerCommand, PlayerContext, PlayerState, Recovery,
 };
 
-use super::{DesktopStudio, MediaKeyAction, MpvCommand};
+use super::{
+    apply_mpv_status_update, desktop_playback_status, reconcile_track_end, DesktopStudio,
+    MediaKeyAction, MpvCommand, MpvEvent, TrackEndAction,
+};
 
-/// The status after mpv reported `mapped`, or `None` to keep the current one. Loading again is
-/// part of an attempt, and a source that is gone has nothing more to say.
+/// The status after mpv reported `mapped`, or `None` to keep the current one. Whether the song
+/// should play is up to the listener: mpv reports loading for a song that waits as well. Loading
+/// again is part of an attempt, and a source that is gone has nothing more to say.
 pub(super) fn merge_mpv_status(
     current: &PlaybackStatus,
     mapped: &PlaybackStatus,
     same_load: bool,
 ) -> Option<PlaybackStatus> {
+    let decided = [current, mapped].contains(&&PlaybackStatus::Paused);
     let waiting = matches!(
         current,
         PlaybackStatus::Recovering(_) | PlaybackStatus::Error(_)
@@ -28,7 +33,7 @@ pub(super) fn merge_mpv_status(
         mapped,
         PlaybackStatus::Idle | PlaybackStatus::Loading | PlaybackStatus::Buffering
     );
-    if current == mapped || (waiting && (silent || !same_load)) {
+    if !same_load || decided || current == mapped || (waiting && silent) {
         return None;
     }
     Some(mapped.clone())
@@ -115,6 +120,57 @@ impl DesktopStudio {
         let start = (position > 0.0).then_some(position);
         let prior = self.scrobbler.peek().active_for(Some(&track.id));
         self.load_track(player, track, false, start, prior.is_some(), prior);
+    }
+
+    /// What mpv reports about a song, apart from its place and its format.
+    pub(super) fn mpv_reported(&mut self, player: PlayerContext, report: MpvEvent) {
+        match report {
+            MpvEvent::Failed { load_gen, failure } => {
+                self.playback_failed(player, load_gen, failure);
+            }
+            // Another device decides what plays, and the song on this one waits.
+            _ if self.controlled_device_id.peek().is_some() => {}
+            MpvEvent::StateChanged(state, load_gen) => {
+                let mapped = desktop_playback_status(state);
+                let same_load = load_gen == self.load_gen.peek().load(Ordering::SeqCst);
+                let changed =
+                    apply_mpv_status_update(&mut player.state_signal(), &mapped, same_load);
+                let duration = *player.duration_signal().peek();
+                self.playback_state(player, load_gen, mapped.is_playing(), duration);
+                self.show_in_system_panel(player);
+                if changed {
+                    self.push_mini_snapshot(player);
+                    if matches!(mapped, PlaybackStatus::Playing | PlaybackStatus::Idle) {
+                        self.publish_connect_snapshot(player);
+                    }
+                }
+            }
+            MpvEvent::TrackEnded {
+                load_gen,
+                state,
+                advanced_to,
+            } => {
+                let action = reconcile_track_end(
+                    &player.state_signal().peek(),
+                    self.load_gen.peek().load(Ordering::SeqCst),
+                    load_gen,
+                    advanced_to.as_deref(),
+                );
+                if action == TrackEndAction::Ignore {
+                    return;
+                }
+                self.tick_play(player, false, 0.0);
+                if action == TrackEndAction::Advance {
+                    self.handle_gapless_advance(player, state);
+                    return;
+                }
+                if action == TrackEndAction::StopAndReload {
+                    self.send_mpv(MpvCommand::Stop);
+                }
+                self.apply_local_player_command(player, PlayerCommand::TrackEnded);
+            }
+            MpvEvent::Progress { .. } | MpvEvent::Telemetry(_) => {}
+        }
     }
 
     /// Ends the load `load_gen` with its cause, or starts another attempt when a short wait can
@@ -227,17 +283,20 @@ impl DesktopStudio {
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
+    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
     use client_core::models::{
         CachePolicy, ClientConfig, ConnectCommandDto, DevicePlatform, NavidromeCredentials,
     };
     use client_core::SoulbeetCore;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::{mpsc, watch};
     use ui::PlayerTrack;
 
     use super::super::{apply_connect_command, build_connect_snapshot_from_state};
     use super::*;
+    use crate::audio_mpv::{MpvEngine, MpvPlaybackState, ReplayGainMode};
 
     #[test]
     fn mpv_reports_never_hide_an_attempt_or_its_cause() {
@@ -249,6 +308,8 @@ mod tests {
             for quiet in [Idle, Loading, Buffering] {
                 assert_eq!(merge_mpv_status(current, &quiet, true), None);
             }
+        }
+        for current in [&trying, &retrying, &failed, &Loading, &Playing] {
             assert_eq!(
                 merge_mpv_status(current, &Playing, false),
                 None,
@@ -256,10 +317,21 @@ mod tests {
             );
         }
         assert_eq!(merge_mpv_status(&trying, &Playing, true), Some(Playing));
-        assert_eq!(merge_mpv_status(&retrying, &Paused, true), Some(Paused));
+        assert_eq!(merge_mpv_status(&retrying, &Playing, true), Some(Playing));
         assert_eq!(merge_mpv_status(&Loading, &Playing, true), Some(Playing));
         assert_eq!(merge_mpv_status(&Playing, &Idle, true), Some(Idle));
         assert_eq!(merge_mpv_status(&Playing, &Playing, true), None);
+    }
+
+    #[test]
+    fn mpv_never_decides_whether_a_song_should_play() {
+        use PlaybackStatus::*;
+        for report in [Idle, Loading, Buffering, Playing] {
+            assert_eq!(merge_mpv_status(&Paused, &report, true), None);
+        }
+        for wanted in [Loading, Buffering, Playing, Recovering(Recovery::Retry)] {
+            assert_eq!(merge_mpv_status(&wanted, &Paused, true), None);
+        }
     }
 
     #[test]
@@ -337,13 +409,16 @@ mod tests {
         let server = super::super::use_desktop_server(config);
         let state = use_signal(PlayerState::default);
         let offline_only = ui::use_offline_only_memo(state);
+        let collections = super::super::collections::use_collections();
+        let undo = ui::use_undo_host();
         let slot = use_context::<Slot>();
         use_hook(move || {
             let (mpv, commands) = mpsc::channel(64);
             let studio = studio! {
-                bootstrap core account_tasks core_error http_client requested_library_tab
+                bootstrap core account_tasks local_files_failed http_client requested_library_tab
+                activity_tab
                 vibe_initial_filter vibe_editing_mix selected_playlist_id selected_album_id
-                selected_artist_id add_to_playlist_track share_modal share_submitting
+                selected_artist_id share_modal share_submitting
                 playlist_mutating search_seed_query active_drawer inspected_track cmdk_open
                 mini_player_open mini_window mini_gen telemetry sync_status cache_stats playlists
                 contextual_mixes discovery_progress in_flight_triage optimistic_kept
@@ -367,7 +442,9 @@ mod tests {
                 active_section: Signal::new(ui::StudioNavSection::Home),
                 discover_panel: Signal::new(ui::DiscoverSubPanel::ForYou),
                 storage_save: Signal::new(super::super::StorageSave::Idle),
-                pending_drops: Signal::new(ui::PendingDropQueue::new()),
+                pending_drops: Signal::new(ui::PendingDropQueue::default()),
+                collections: collections,
+                undo: undo,
                 connect_status: Signal::new(ui::ConnectHubStatus::Connecting),
                 notices: notices,
                 mpv_cmd_tx: Signal::new(Some(mpv)),
@@ -498,6 +575,28 @@ mod tests {
             starts
         }
 
+        /// The start of the next song that mpv is asked to load, and whether it waits there.
+        async fn next_load(&mut self) -> (Option<f64>, bool) {
+            tokio::time::timeout(A_WHILE, async {
+                loop {
+                    tokio::select! {
+                        Some(command) = self.mpv.recv() => {
+                            if let MpvCommand::LoadTrack { start_paused, start_position_secs, .. } =
+                                command
+                            {
+                                return (start_position_secs, start_paused);
+                            }
+                        }
+                        _ = self.dom.wait_for_work() => {
+                            self.dom.render_immediate(&mut dioxus::core::NoOpMutations);
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("mpv was never asked for a song")
+        }
+
         /// Plays the first of two songs up to `position`.
         async fn play(&mut self, position: f64) {
             self.press(PlayerCommand::PlayQueue {
@@ -512,6 +611,138 @@ mod tests {
         }
     }
 
+    /// 200 seconds of silence.
+    fn silence() -> Vec<u8> {
+        const RATE: u32 = 8_000;
+        let bytes = RATE * 200;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + bytes).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend([1u16, 1].map(u16::to_le_bytes).concat());
+        wav.extend([RATE, RATE].map(u32::to_le_bytes).concat());
+        wav.extend([1u16, 8].map(u16::to_le_bytes).concat());
+        wav.extend(b"data");
+        wav.extend(bytes.to_le_bytes());
+        wav.resize(wav.len() + bytes as usize, 128);
+        wav
+    }
+
+    /// A music server that refuses every song until `up` is set.
+    async fn music_server(up: Arc<AtomicBool>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let song = Arc::new(silence());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let (up, song) = (up.clone(), song.clone());
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    while !head.ends_with(b"\r\n\r\n") {
+                        head.push(socket.read_u8().await?);
+                    }
+                    let head = String::from_utf8_lossy(&head).to_lowercase();
+                    if !up.load(Ordering::SeqCst) || !head.contains("stream") {
+                        let refused = "HTTP/1.1 503 Service Unavailable\r\n\
+                                       Content-Length: 0\r\nConnection: close\r\n\r\n";
+                        return socket.write_all(refused.as_bytes()).await;
+                    }
+                    let from = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("range: bytes="))
+                        .and_then(|range| range.split('-').next()?.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let (last, all, left) = (song.len() - 1, song.len(), song.len() - from);
+                    let answer = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\n\
+                         Content-Range: bytes {from}-{last}/{all}\r\n\
+                         Content-Length: {left}\r\nConnection: close\r\n\r\n"
+                    );
+                    socket.write_all(answer.as_bytes()).await?;
+                    socket.write_all(&song[from..]).await
+                });
+            }
+        });
+        format!("http://{address}")
+    }
+
+    /// The studio with the real mpv, without sound.
+    struct Sound {
+        rig: Rig,
+        up: Arc<AtomicBool>,
+        reports: mpsc::UnboundedReceiver<MpvEvent>,
+        _mpv: MpvEngine,
+    }
+
+    impl Sound {
+        async fn new(up: bool) -> Self {
+            let up = Arc::new(AtomicBool::new(up));
+            let mut rig = Rig::new(&music_server(up.clone()).await).await;
+            let mut mpv = MpvEngine::new_headless(ReplayGainMode::Track).unwrap();
+            let commands = mpv.command_sender();
+            rig.act(|studio, _| studio.mpv_cmd_tx.set(Some(commands)));
+            Self {
+                rig,
+                up,
+                reports: mpv.take_events().unwrap(),
+                _mpv: mpv,
+            }
+        }
+
+        /// Runs until `done`, at most for `wait`, and says each status on the way.
+        async fn run(
+            &mut self,
+            wait: Duration,
+            done: impl Fn(&PlaybackStatus) -> bool,
+        ) -> Vec<PlaybackStatus> {
+            let end = tokio::time::Instant::now() + wait;
+            let mut seen = vec![self.rig.state().status];
+            while !done(seen.last().unwrap()) {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(end) => break,
+                    Some(report) = self.reports.recv() => self.rig.act(|studio, mut player| {
+                        match report {
+                            MpvEvent::Progress { load_gen, position_secs, duration_secs } => {
+                                if studio.is_live(load_gen) {
+                                    player.set_progress(position_secs, duration_secs);
+                                }
+                            }
+                            report => studio.mpv_reported(player, report),
+                        }
+                    }),
+                    _ = self.rig.dom.wait_for_work() => {
+                        self.rig.dom.render_immediate(&mut dioxus::core::NoOpMutations);
+                    }
+                }
+                let now = self.rig.state().status;
+                if seen.last() != Some(&now) {
+                    seen.push(now);
+                }
+            }
+            seen
+        }
+
+        async fn until(&mut self, done: impl Fn(&PlaybackStatus) -> bool) {
+            let seen = self.run(A_WHILE, &done).await;
+            assert!(done(seen.last().unwrap()), "{seen:?}");
+        }
+
+        /// The song waits, also while the server refuses it and after it is back.
+        async fn stays_paused(&mut self) {
+            let paused = vec![PlaybackStatus::Paused];
+            assert_eq!(self.run(SOON, |_| false).await, paused);
+            self.up.store(true, Ordering::SeqCst);
+            let longer_than_an_attempt = Duration::from_millis(3_500);
+            assert_eq!(self.run(longer_than_an_attempt, |_| false).await, paused);
+        }
+
+        fn song(&self) -> String {
+            self.rig.state().current_track.unwrap().id
+        }
+    }
+
+    /// For something that has to come, however slow the machine is.
+    const A_WHILE: Duration = Duration::from_secs(30);
     const SOON: Duration = Duration::from_millis(400);
     const NOWHERE: &str = "http://127.0.0.1:9";
 
@@ -523,6 +754,70 @@ mod tests {
             duration_secs: Some(200),
             ..PlayerTrack::default()
         }
+    }
+
+    #[tokio::test]
+    async fn a_saved_song_that_does_not_load_waits_for_play() {
+        for start_position_ms in [80_000, 199_800] {
+            let mut sound = Sound::new(false).await;
+            sound.rig.press(PlayerCommand::LoadQueue {
+                tracks: ["a", "b"].map(song).to_vec(),
+                start_index: 0,
+                start_position_ms,
+                autoplay: false,
+            });
+            sound.stays_paused().await;
+            assert_eq!(sound.song(), "a", "from {start_position_ms} ms");
+            sound.rig.press(PlayerCommand::TogglePlayPause);
+            sound.until(PlaybackStatus::is_playing).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn the_song_after_a_removed_one_that_failed_waits_for_play() {
+        let mut sound = Sound::new(false).await;
+        sound.rig.press(PlayerCommand::PlayQueue {
+            tracks: ["a", "b"].map(song).to_vec(),
+            start_index: 0,
+        });
+        sound
+            .until(|status| matches!(status, PlaybackStatus::Error(_)))
+            .await;
+        sound.rig.press(PlayerCommand::RemoveFromQueue(0));
+        sound.stays_paused().await;
+        assert_eq!(sound.song(), "b");
+    }
+
+    #[tokio::test]
+    async fn a_paused_song_that_is_moved_to_its_end_starts_nothing() {
+        let mut sound = Sound::new(true).await;
+        sound.rig.press(PlayerCommand::PlayQueue {
+            tracks: ["a", "b"].map(song).to_vec(),
+            start_index: 0,
+        });
+        sound.until(PlaybackStatus::is_playing).await;
+        sound.rig.press(PlayerCommand::TogglePlayPause);
+        sound.rig.press(PlayerCommand::Seek(200.0));
+        sound.stays_paused().await;
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_song_paused_at_that_moment_starts_nothing() {
+        let mut rig = Rig::new(NOWHERE).await;
+        rig.play(199.9).await;
+        let load_gen = rig.load_gen();
+        rig.press(PlayerCommand::TogglePlayPause);
+        rig.act(|studio, player| {
+            let ended = MpvEvent::TrackEnded {
+                load_gen,
+                state: MpvPlaybackState::Idle,
+                advanced_to: None,
+            };
+            studio.mpv_reported(player, ended);
+        });
+        assert_eq!(rig.state().current_track.unwrap().id, "b");
+        assert_eq!(rig.state().status, PlaybackStatus::Paused);
+        assert_eq!(rig.next_load().await, (None, true), "it waits for Play");
     }
 
     #[tokio::test]
