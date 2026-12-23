@@ -862,6 +862,8 @@ private fun MainStudioShell(
             onClose = viewModel::closeLinkDevice,
             onAgain = viewModel::linkDeviceAgain,
             onCheck = viewModel::checkLinkCodeAgain,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
         )
     }
 

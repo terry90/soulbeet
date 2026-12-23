@@ -59,13 +59,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -113,6 +109,7 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.soulbeet.app.R
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.DevicePairingController.Companion.formatManualCode
 import org.soulbeet.app.data.LinkDeviceSession
 import org.soulbeet.app.data.LinkDeviceState
@@ -125,6 +122,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.core.isLoopbackAddress
 import java.util.Locale
@@ -165,16 +163,16 @@ fun LinkDeviceSheet(
     onClose: () -> Unit,
     onAgain: () -> Unit,
     onCheck: () -> Unit,
+    notice: UiNotice? = null,
+    onDismissNotice: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val view = state.view
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    // With its movement, so that a second tap still finds this sheet.
-    val leave: () -> Unit = {
-        scope.launch { sheetState.hide() }.invokeOnCompletion { if (!sheetState.isVisible) onClose() }
-    }
+    // With its movement, so that a second tap still finds this sheet. A tap that stops the movement closes it too.
+    val leave: () -> Unit = { scope.launch { sheetState.hide() }.invokeOnCompletion { onClose() } }
     var copy by remember(view.code) { mutableStateOf(CopyState.IDLE) }
     var said by remember { mutableStateOf<Said>(Said.News(view.news)) }
     LaunchedEffect(view.news) { said = Said.News(view.news) }
@@ -199,12 +197,11 @@ fun LinkDeviceSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
+        FloatingNotice(notice, onDismissNotice)
         KeepScreenOn(view.phase.isOpen)
-        val focus = remember { LostFocus() }
-        LaunchedEffect(view.code == null, view.unchecked) { focus.moveToHeading() }
-        SheetContent(Modifier.semantics { paneTitle = title }.onFocusChanged { focus.moved(it.hasFocus) }) {
+        SheetContent(Modifier.semantics { paneTitle = title }) {
             Announcement(spoken(view, said))
-            TitleRow(title, focus.heading, leave)
+            TitleRow(title, leave)
             Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                 CodeLayout(
                     state = state,
@@ -239,25 +236,6 @@ private fun KeepScreenOn(isOn: Boolean) {
     DisposableEffect(window, isOn) {
         window.keepScreenOn = isOn
         onDispose { window.keepScreenOn = false }
-    }
-}
-
-/** Focus goes to the heading when the button that had it is gone with the code. */
-private class LostFocus {
-    val heading = FocusRequester()
-    private var hadFocus = false
-    private var hasFocus = false
-
-    fun moved(hasFocus: Boolean) {
-        this.hasFocus = hasFocus
-        hadFocus = hadFocus || hasFocus
-    }
-
-    suspend fun moveToHeading() {
-        // Compose tells about the lost focus at the end of the frame.
-        withFrameNanos {}
-        withFrameNanos {}
-        if (hadFocus && !hasFocus) heading.requestFocus()
     }
 }
 
@@ -383,7 +361,7 @@ private val Titles = listOf(
 )
 
 @Composable
-private fun TitleRow(title: String, focus: FocusRequester, onClose: () -> Unit) {
+private fun TitleRow(title: String, onClose: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     val style = LocalSoulbeetTypography.current.titleMd
     val line = with(LocalDensity.current) { style.lineHeight.toDp() }
@@ -395,7 +373,8 @@ private fun TitleRow(title: String, focus: FocusRequester, onClose: () -> Unit) 
             }
             Text(
                 title,
-                Modifier.focusRequester(focus).focusable().semantics { heading() },
+                // The first place for the focus, which comes here when the button that had it goes away.
+                Modifier.focusable().semantics { heading() },
                 style = style,
                 color = colors.textPrimary,
             )

@@ -9,6 +9,9 @@ import android.graphics.Canvas
 import android.view.View
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -26,6 +29,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
@@ -36,7 +40,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasNoClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -44,6 +48,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.VerbatimTtsAnnotation
@@ -69,6 +74,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.R
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.ClockReading
 import org.soulbeet.app.data.LinkDeviceController
 import org.soulbeet.app.data.LinkDeviceState
@@ -94,7 +100,7 @@ private const val HOME = "https://music.example.com"
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
 class LinkDeviceSheetTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val pressed = mutableListOf<String>()
     private val code = PairingCode("pair-1", "https://music.example.com", SAMPLE_LINK, "K7P4-M9X2", 90, false)
@@ -113,20 +119,28 @@ class LinkDeviceSheetTest {
     )
 
     private var context: Context? = null
+    private var notice by mutableStateOf<UiNotice?>(null)
 
-    private fun open() {
-        compose.setContent {
-            CompositionLocalProvider(LocalContext provides (context ?: LocalContext.current)) {
-                SoulbeetTheme {
-                    LinkDeviceSheet(
-                        state,
-                        onClose = { pressed += "close" },
-                        onAgain = { pressed += "again" },
-                        onCheck = { pressed += "check" },
-                    )
-                }
+    @Composable
+    private fun Sheet() {
+        CompositionLocalProvider(LocalContext provides (context ?: LocalContext.current)) {
+            SoulbeetTheme {
+                LinkDeviceSheet(
+                    state,
+                    onClose = { pressed += "close" },
+                    onAgain = { pressed += "again" },
+                    onCheck = { pressed += "check" },
+                    notice = notice,
+                )
             }
         }
+    }
+
+    /** Before the sheet opens, whose window does not ask the page. */
+    private fun useKeyboard() = InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+
+    private fun open() {
+        compose.setContent { Sheet() }
         compose.focusSheet()
     }
 
@@ -451,6 +465,28 @@ class LinkDeviceSheetTest {
         assertEquals(1, server.made)
     }
 
+    /** The second touch stops the sheet, which is already on its way down. */
+    @Test
+    fun aVeryFastDoubleTapOnCancelOrDoneStillCloses() {
+        val server = Server()
+        openWith(server)
+        for (name in listOf("Cancel", "Done")) {
+            if (name == "Done") {
+                compose.runOnIdle { controller.open(server, "alice", HOME, isOpenHttp = false) }
+                compose.focusSheet()
+                link(server)
+            }
+            val place = middleOf(name)
+            compose.mainClock.autoAdvance = false
+            tap(place)
+            compose.mainClock.advanceTimeBy(40)
+            tap(place)
+            compose.mainClock.advanceTimeBy(1_500)
+            compose.runOnIdle { assertNull("open after two taps on $name", controller.state.value) }
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
     @Test
     fun linkAnotherDevicePressedTwiceMakesOneCodeAndKeepsTheSheet() {
         val server = Server()
@@ -588,4 +624,63 @@ class LinkDeviceSheetTest {
     @Test
     @Config(qualifiers = "ru-w640dp-h360dp-land-xhdpi")
     fun aLowPhoneOnItsSideInRussian() = assertAllCanBeReached("side-low-ru", 1f)
+
+    @Test
+    fun theFocusGoesToTheHeadingWhenItsButtonIsGone() {
+        useKeyboard()
+        open()
+        show(live)
+        compose.onNode(hasText("Copy") and hasClickAction()).requestFocus().assertIsFocused()
+        show(ends.getValue("expired"))
+        compose.onNodeWithText("Pairing code expired").assertIsFocused()
+        show(live.copy(unchecked = true))
+        compose.onNodeWithContentDescription("Check again").requestFocus().assertIsFocused()
+        show(live)
+        compose.onNodeWithText("Link a Device").assertIsFocused()
+    }
+
+    /** The longest translation, which needs more than the two lines of a short notice. */
+    @Test
+    @Config(qualifiers = "fr-w320dp-h640dp-xhdpi")
+    fun aNoticeIsReadWholeInFrontOfTheCode() {
+        open()
+        show(live)
+        val words = string(R.string.android_qr_already_signed_in, "alice")
+        compose.runOnIdle { notice = UiNotice(words, isError = true) }
+        val layout = layoutOf(words)
+        assertFalse(layout.hasVisualOverflow)
+        assertFalse(layout.isLineEllipsized(layout.lineCount - 1))
+    }
+
+    /** Turned to its side and back, with a code open and after a device was linked. */
+    private fun assertStaysOpenWhenTurned(scale: Float) {
+        RuntimeEnvironment.setFontScale(scale)
+        useKeyboard()
+        open()
+        val upright = "en-w390dp-h844dp-port-xhdpi"
+        for ((view, leave) in listOf(live to "Cancel", ends.getValue("linked") to "Done")) {
+            show(view)
+            if (view == live) {
+                compose.onNodeWithTag("link-device-code", useUnmergedTree = true).performScrollTo()
+                compose.onNode((hasText("Copy") or hasContentDescription("Copy")) and hasClickAction()).requestFocus()
+            }
+            for (side in listOf("en-w844dp-h390dp-land-xhdpi", upright)) {
+                RuntimeEnvironment.setQualifiers(side)
+                compose.activityRule.scenario.recreate()
+                compose.activity.setContent { Sheet() }
+                compose.focusSheet()
+                compose.onNode(hasText(leave) and hasClickAction()).assertIsDisplayed()
+                if (view == live) {
+                    compose.onNodeWithTag("link-device-code", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+                }
+            }
+        }
+        assertEquals(emptyList<String>(), pressed)
+    }
+
+    @Test
+    fun turningThePhoneKeepsTheSheetOpen() = assertStaysOpenWhenTurned(1f)
+
+    @Test
+    fun turningThePhoneWithHugeWordsKeepsTheSheetOpen() = assertStaysOpenWhenTurned(2f)
 }

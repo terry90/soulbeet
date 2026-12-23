@@ -17,12 +17,18 @@ use ui::{
 
 use super::server_probe::{use_server_probe, ServerProbe};
 use crate::auth_handoff::{
-    apply_native_exchange_to_config, redeem_pairing_input, run_desktop_browser_sign_in,
+    apply_native_exchange_to_config, normalize_server_url, redeem_pairing_input,
+    run_desktop_browser_sign_in,
 };
 use crate::desktop_state::{
     login_with_password, normalize_auth_token, use_desktop_studio, verify_desktop_config,
     DesktopAuthKind,
 };
+
+/// Whether a sign-in at what was typed would really go over an open connection.
+fn is_open_http(typed: &str) -> bool {
+    normalize_server_url(typed).is_ok_and(|url| shared::handoff::is_public_http_address(&url))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SetupTab {
@@ -322,9 +328,7 @@ pub fn SetupView() -> Element {
         _ => None,
     };
     let no_browser_sign_in = sso_provider.is_none() && matches!(probe(), ServerProbe::Ready(_));
-    // Only once a whole address is typed.
-    let cleartext = url::Url::parse(soulbeet_url().trim()).is_ok()
-        && shared::handoff::is_public_http_address(&soulbeet_url());
+    let cleartext = is_open_http(&soulbeet_url());
     let current_tab = active_tab();
     let place = Place::Tab(current_tab);
     let working = busy().is_some();
@@ -977,6 +981,28 @@ mod tests {
             let named = waiting_words(t, Some("Single Sign-On"));
             assert!(waiting_room(t, None).contains(&named), "{locale:?}");
             assert!(waiting_room(t, Some("House Login")).contains(&waiting_words(t, None)));
+        }
+    }
+
+    #[test]
+    fn only_an_address_that_is_used_as_open_http_is_warned_about() {
+        for typed in [
+            "",
+            "http",
+            "http://",
+            "music.example.com",
+            // Url takes what stands before the port for a scheme.
+            "nas:9765",
+            "localhost:9765",
+            "music.example.com:9765",
+            "https://music.example.com",
+            "http://nas:9765",
+            "http://192.168.1.20:9765/",
+        ] {
+            assert!(!is_open_http(typed), "{typed}");
+        }
+        for typed in ["http://music.example.com:9765", " http://music.example.com/ "] {
+            assert!(is_open_http(typed), "{typed}");
         }
     }
 }

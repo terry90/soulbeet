@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -146,6 +147,43 @@ class LinkDeviceViewModelTest {
         vm.openLinkDevice()
         waitFor("a code") { vm.linkDeviceState.value?.view?.phase == LinkPhase.Live }
         assertEquals(listOf("create {}"), asked.filter { it.startsWith("create") })
+    }
+
+    @Test
+    fun aPairingLinkWaitsUntilThePhoneIsDisconnectedAndSignsIn() = test { vm ->
+        val notice = async(start = CoroutineStart.UNDISPATCHED) { vm.uiState.first { it.notice != null }.notice }
+        vm.disconnectSession()
+        val home = "http%3A%2F%2F127.0.0.1%3A${socket.localPort}"
+        vm.handleIncomingRoute(IncomingRoute.DevicePairingUri("soulbeet://pair?v=1&s=$home&t=SAMPLE-CODE-FOR-TESTS-ONLY-NOT-A-REAL-ONE"))
+        // Moves the clock of the test, which disconnecting waits for.
+        vm.disconnectSessionJob!!.join()
+        waitFor("the code to be used") { asked.any { it.startsWith("redeem") } }
+        assertTrue(vm.uiState.value.config.username.isEmpty())
+        assertFalse(notice.isCompleted)
+        notice.cancel()
+    }
+
+    @Test
+    fun aPairingLinkThatOpensTheAppSaysSoOnceTheAppIsDrawn() = test { vm ->
+        // There is no key store here to encrypt with.
+        val store = AppPreferencesStore(ApplicationProvider.getApplicationContext<Application>(), { it }, { it })
+        store.saveSession("http://127.0.0.1:${socket.localPort}", StoredAuthKind.BEARER, "session", "bob")
+        try {
+            vm.uiState.first { it.config.username == "bob" }
+            vm.updateUiStateForTest { it.copy(isBooting = true) }
+            val shown = async(start = CoroutineStart.UNDISPATCHED) { vm.uiState.first { it.notice != null } }
+            vm.handleIncomingRoute(IncomingRoute.DevicePairingUri("soulbeet://pair?v=1&s=https%3A%2F%2Fmusic.example.com&t=sample"))
+            // It is read again on real threads.
+            repeat(30) {
+                Thread.sleep(10)
+                runCurrent()
+            }
+            assertFalse("said while only the logo is drawn", shown.isCompleted)
+            vm.updateUiStateForTest { it.copy(isBooting = false) }
+            assertTrue(shown.await().notice!!.isError)
+        } finally {
+            store.clearSession()
+        }
     }
 
     @Test

@@ -59,6 +59,7 @@ import org.soulbeet.app.SharedBatchUiState
 import org.soulbeet.app.SongRemovalUi
 import org.soulbeet.app.SourcePickFor
 import org.soulbeet.app.SourcePickUi
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.AlbumEditionUi
 import org.soulbeet.app.data.ContextualMixDefinitionUi
 import org.soulbeet.app.data.ContextualMixUi
@@ -225,6 +226,15 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
         val focused = isFocused() and named(field)
         compose.onNode(focused).assertExists()
         asked += focused
+    }
+
+    /** A sheet over another one is drawn in front of it, and only the front one tells the notice. */
+    fun tellsOnce(words: String) {
+        val windows = WindowInspector.getGlobalWindowViews()
+        compose.runOnUiThread { windows.forEach { it.dispatchWindowFocusChanged(it === windows.last()) } }
+        app { copy(notice = UiNotice(words, isError = true)) }
+        assertEquals(words, 1, compose.onAllNodes(hasText(words)).fetchSemanticsNodes().size)
+        app { copy(notice = null) }
     }
 
     private fun assertOpen(moment: String) = stays.forEach { assertTrue("$moment: no ${it.description}", find(it)) }
@@ -468,6 +478,7 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
                     "linkDeviceController",
                     LinkDeviceState("alice", code.serverUrl, false, LinkDeviceView(LinkPhase.Live, code, leftSecs = 85, lastsSecs = 90)),
                 )
+                tellsOnce("You are already signed in")
                 stays("K7P4")
             },
             Opened("another device that is linked") {

@@ -552,10 +552,10 @@ fn Actions(view: View, on_close: EventHandler<()>, on_again: EventHandler<()>) -
 
     rsx! {
         div { class: "@container",
-            div { class: "flex items-center justify-between gap-[8px] text-[14px] @max-[310px]:text-[13px] font-semibold",
+            div { class: "flex items-center justify-between gap-[8px] text-[14px] @max-[340px]:text-[13px] font-semibold",
                 button {
                     r#type: "button",
-                    class: "-ml-[12px] shrink-0 min-h-[44px] px-[12px] rounded-full text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer {FOCUS_RING}",
+                    class: "-ml-[12px] shrink-0 min-h-[44px] px-[12px] @max-[310px]:pr-[6px] rounded-full text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer {FOCUS_RING}",
                     onclick: move |_| on_close.call(()),
                     ChangingWords {
                         words: leave.map(str::to_string).to_vec(),
@@ -565,7 +565,7 @@ fn Actions(view: View, on_close: EventHandler<()>, on_again: EventHandler<()>) -
                 }
                 button {
                     r#type: "button",
-                    class: "min-w-min [overflow-wrap:normal] min-h-[44px] px-[16px] @max-[340px]:px-[14px] @max-[310px]:px-[12px] @max-[310px]:[&_.inline-grid]:hidden inline-flex items-center justify-center rounded-full border transition-[color,background-color,border-color,filter] {tone} {press} {FOCUS_RING}",
+                    class: "min-w-min [overflow-wrap:normal] min-h-[44px] px-[16px] @max-[340px]:px-[12px] @max-[310px]:[&_.inline-grid]:hidden inline-flex items-center justify-center rounded-full border transition-[color,background-color,border-color,filter] {tone} {press} {FOCUS_RING}",
                     aria_disabled: blocked.then_some("true"),
                     onclick: move |_| if !blocked { on_again.call(()) },
                     ChangingWords {

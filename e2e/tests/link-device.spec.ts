@@ -190,6 +190,24 @@ test('a double press on Link another device makes one code and leaves the dialog
   expect(created()).toBe(1);
 });
 
+test('a press on the new code button within half a second of the last one does not count', async ({ page }) => {
+  const first = await openCode(page);
+  const created = createdIn(page);
+  const place = await placeOf(page, 'Generate new code');
+  // The page's time stands still, so the new code is there at once for it.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
+  await page.mouse.click(...place);
+  await expect(codeOf(page)).not.toHaveText(first);
+  const second = (await codeOf(page).textContent())!;
+  await page.clock.runFor(400);
+  await page.mouse.click(...place);
+  await expect(codeOf(page)).toHaveText(second);
+  await page.clock.runFor(500);
+  await page.mouse.click(...place);
+  await expect(codeOf(page)).not.toHaveText(second);
+  expect(created()).toBe(2);
+});
+
 test('after sleep or a clock change the code is hidden until the server knows it', async ({ page }) => {
   let hold = false;
   const held: Route[] = [];
@@ -282,18 +300,18 @@ test('too many codes say when the next one is possible', async ({ page }) => {
   for (let made = 0; made < 15; made += 1) {
     expect((await page.request.post('/api/auth/pairing/create')).status()).toBe(200);
   }
-  const refused = await page.request.post('/api/auth/pairing/create');
-  expect(refused.status()).toBe(429);
-  const wait = Number(/"reason":"wait","seconds":(\d+)/.exec(JSON.stringify(await refused.json()))![1]);
+  // The server's own answer with another time, far from the minute a page assumes without one.
+  await page.route(createPath, async (route) => {
+    const response = await route.fetch();
+    expect(response.status()).toBe(429);
+    const body = (await response.text()).replace(/"reason":"wait","seconds":\d+/, '"reason":"wait","seconds":23');
+    await route.fulfill({ response, body });
+  });
   await page.getByRole('button', { name: 'Link a Device', exact: true }).click();
   await expect(title(page, "Couldn't create a code")).toBeVisible();
-  const text = seen(page, /^Too many codes in a short time\. You can try again in [01]:\d\d\.$/);
-  const [, minutes, seconds] = /(\d):(\d\d)/.exec((await text.textContent())!)!;
-  const shown = Number(minutes) * 60 + Number(seconds);
-  expect(shown).toBeLessThanOrEqual(wait);
-  expect(shown).toBeGreaterThan(wait - 15);
+  await expect(seen(page, /^Too many codes in a short time\. You can try again in 0:(2[0-3]|1\d)\.$/)).toBeVisible();
   await expect(button(page, 'Try again')).toHaveAttribute('aria-disabled', 'true');
-  await page.clock.runFor(61_000);
+  await page.clock.runFor(24_000);
   await expect(seen(page, 'Too many codes in a short time. You can try again now.')).toBeVisible();
   await expect(button(page, 'Try again')).not.toHaveAttribute('aria-disabled', 'true');
 });
@@ -411,6 +429,37 @@ test('a code without squares keeps every place', async ({ page }) => {
   await expect(dialogOf(page).getByText('It works once and until you make a new one.', { exact: true }).filter({ visible: true })).toHaveCount(1);
   expect(await places(page)).toEqual(waiting);
 });
+
+for (const [locale, open, widths] of [
+  ['de', 'Gerät verknüpfen', [375, 390]],
+  ['ru', 'Привязать устройство', [375, 390]],
+  ['fr', 'Associer un appareil', [320]],
+] as const) {
+  test.describe(`right button in ${locale}`, () => {
+    test.use({ locale });
+    for (const width of widths) {
+      test(`all its words keep one line at ${width} with 6 px less room`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 844 });
+        await page.getByRole('button', { name: open, exact: true }).click();
+        await expect(codeOf(page)).toBeVisible();
+        const lines = await dialogOf(page).locator('button').last().evaluate((it) => {
+          const row = it.parentElement!;
+          row.style.width = `${row.clientWidth - 6}px`;
+          const walker = document.createTreeWalker(it, NodeFilter.SHOW_TEXT);
+          const found: Record<string, number> = {};
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            found[node.textContent!] = range.getClientRects().length;
+          }
+          return found;
+        });
+        expect(Object.keys(lines)).toHaveLength(3);
+        expect(lines).toEqual(Object.fromEntries(Object.keys(lines).map((words) => [words, 1])));
+      });
+    }
+  });
+}
 
 test.describe('narrow phone in ru', () => {
   test.use({ locale: 'ru' });

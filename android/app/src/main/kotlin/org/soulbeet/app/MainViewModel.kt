@@ -4777,10 +4777,14 @@ class MainViewModel @JvmOverloads constructor(
 
             is IncomingRoute.DevicePairingUri -> {
                 viewModelScope.launch {
+                    // A phone that is just being disconnected is signed out in a moment.
+                    disconnectSessionJob?.join()
                     val cfg = if (_uiState.value.isBooting) prefsStore.getSnapshot() else _uiState.value.config
                     if (cfg.isConfigured) {
                         val name = cfg.username.ifBlank { savedLanguageString(R.string.android_settings_connected_account) }
-                        showNotice(savedLanguageString(R.string.android_qr_already_signed_in, name))
+                        // Until then only the logo is drawn.
+                        _uiState.first { !it.isBooting }
+                        showNotice(savedLanguageString(R.string.android_qr_already_signed_in, name), isError = true)
                     } else if (!pairingState.value.isRedeeming) {
                         devicePairingController.openSheet()
                         onQrScanned(route.rawUri)

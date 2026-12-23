@@ -6611,16 +6611,16 @@
     }
   }
   @container (width < 340px) {
-    .\@max-\[340px\]\:px-\[14px\] {
-      padding-inline: 14px;
+    .\@max-\[340px\]\:px-\[12px\] {
+      padding-inline: 12px;
+    }
+    .\@max-\[340px\]\:text-\[13px\] {
+      font-size: 13px;
     }
   }
   @container (width < 310px) {
-    .\@max-\[310px\]\:px-\[12px\] {
-      padding-inline: 12px;
-    }
-    .\@max-\[310px\]\:text-\[13px\] {
-      font-size: 13px;
+    .\@max-\[310px\]\:pr-\[6px\] {
+      padding-right: 6px;
     }
   }
   @container (width >= 300px) {
