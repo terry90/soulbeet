@@ -550,3 +550,41 @@ for (const { language, saving, failed } of [
     });
   });
 }
+
+for (const { language, checking, unknown, on } of [
+  { language: 'en', checking: 'Checking one-star deletion…', unknown: 'Couldn’t check deletion settings', on: 'One-star deletion is on' },
+  { language: 'de', checking: 'Löschen bei einem Stern wird geprüft…', unknown: 'Löscheinstellung ließ sich nicht prüfen', on: 'Löschen bei einem Stern ist an' },
+  { language: 'es', checking: 'Comprobando el borrado por una estrella…', unknown: 'No se pudo comprobar el borrado', on: 'El borrado por una estrella está activado' },
+]) {
+  test.describe(`Stats on the smallest phone in ${language}`, () => {
+    test.use({ viewport: { width: 320, height: 640 }, locale: language });
+
+    test('nothing below the chart moves when the setting becomes known', async ({ context, page, baseURL }) => {
+      await context.addCookies([{ name: 'soulbeet_locale', value: language, url: baseURL! }]);
+      await open(context, page, true);
+      let works = false;
+      let fail: () => void = () => {};
+      const failed = new Promise<void>((resolve) => { fail = resolve; });
+      await page.route('**/api/settings', async (route) => {
+        if (works) return route.fallback();
+        await failed;
+        return route.fulfill({ status: 503 });
+      });
+      await page.goto('/library?tab=stats');
+      // Every sentence lies in the row in every state, only one of them is seen.
+      const words = page.getByRole('main').getByRole('status').filter({ hasText: unknown });
+      const row = words.locator('xpath=..');
+      const seen = (sentence: string) => expect(words.getByText(sentence).filter({ visible: true }).first()).toBeVisible({ timeout: 30_000 });
+      const height = async () => (await row.boundingBox())!.height;
+      await seen(checking);
+      const before = await height();
+      fail();
+      await seen(unknown);
+      expect(await height()).toBe(before);
+      works = true;
+      await row.getByRole('button').click();
+      await seen(on);
+      expect(await height()).toBe(before);
+    });
+  });
+}

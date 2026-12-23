@@ -3,10 +3,11 @@ use soulbeet_i18n::{use_i18n, RichSegment};
 
 use crate::{ChangingWords, IconChevronRight, OneStarDeletion};
 
-const ACTION: &str = "inline-flex shrink-0 items-center justify-end gap-[4px] min-w-[44px] text-[14px] leading-[20px] font-semibold text-beet-leaf-text hover:underline underline-offset-4 cursor-pointer";
+const ACTION: &str = "col-start-1 row-start-1 inline-flex items-center justify-end gap-[4px] min-w-[44px] text-[14px] leading-[20px] font-semibold text-beet-leaf-text hover:underline underline-offset-4 cursor-pointer";
 
 /// Says under the rating chart whether songs rated one star are deleted. It only tells, and leads
-/// to the setting. All its sentences lie in one cell, so the row keeps its height.
+/// to the setting. Its sentences lie in one cell and its buttons in another, so neither the height
+/// of the row nor the place where a line ends depends on the state.
 #[component]
 pub fn OneStarState(
     deletion: OneStarDeletion,
@@ -48,20 +49,30 @@ pub fn OneStarState(
                     }
                 }
             }
-            match deletion {
-                OneStarDeletion::Checking => rsx! {},
-                OneStarDeletion::Unknown => rsx! {
-                    button { r#type: "button", class: ACTION, onclick: move |_| on_retry.call(()),
-                        "{t.errors_retry()}"
+            div { class: "grid shrink-0 justify-items-end",
+                for (place, arrow) in [(t.dashboard_one_star_manage(), true), (t.errors_retry(), false)] {
+                    span { class: "{ACTION} invisible", aria_hidden: "true",
+                        "{place}"
+                        if arrow {
+                            IconChevronRight { size: 16, class: "shrink-0 -mr-[5px]" }
+                        }
                     }
-                },
-                OneStarDeletion::On | OneStarDeletion::Off => rsx! {
-                    button { r#type: "button", class: ACTION, onclick: move |_| on_manage.call(()),
-                        "{t.dashboard_one_star_manage()}"
-                        // The edge of the drawn chevron, not of its box, ends on the line above.
-                        IconChevronRight { size: 16, class: "shrink-0 -mr-[5px]" }
-                    }
-                },
+                }
+                match deletion {
+                    OneStarDeletion::Checking => rsx! {},
+                    OneStarDeletion::Unknown => rsx! {
+                        button { r#type: "button", class: ACTION, onclick: move |_| on_retry.call(()),
+                            "{t.errors_retry()}"
+                        }
+                    },
+                    OneStarDeletion::On | OneStarDeletion::Off => rsx! {
+                        button { r#type: "button", class: ACTION, onclick: move |_| on_manage.call(()),
+                            "{t.dashboard_one_star_manage()}"
+                            // The edge of the drawn chevron, not of its box, ends on the line above.
+                            IconChevronRight { size: 16, class: "shrink-0 -mr-[5px]" }
+                        }
+                    },
+                }
             }
         }
     }
@@ -128,6 +139,8 @@ mod tests {
                 "One-star deletion is on<",
                 "One-star deletion is off<",
                 "Couldn’t check deletion settings",
+                ">Manage<",
+                ">Retry<",
             ] {
                 assert!(html.contains(sentence), "{sentence} in {html}");
             }
