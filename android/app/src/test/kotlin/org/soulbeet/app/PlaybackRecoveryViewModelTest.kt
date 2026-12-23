@@ -64,14 +64,8 @@ class PlaybackRecoveryViewModelTest {
     val folder = TemporaryFolder()
 
     /** Lets player time pass until [done], for a minute at most. */
-    private fun waitFor(what: String, done: () -> Boolean) {
-        repeat(600) {
-            if (done()) return
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100L))
-            Thread.sleep(4L)
-        }
-        assertTrue(what, done())
-    }
+    private fun waitFor(what: String, done: () -> Boolean) =
+        waitForPlayer(what, stepMs = 100L, mostMs = 60_000L, done = done)
 
     private fun settle() = repeat(50) {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100L))
@@ -281,7 +275,14 @@ class PlaybackRecoveryViewModelTest {
                                     "Content-Range: bytes $from-${song.size - 1}/${song.size}\r\n" +
                                     "Content-Length: ${song.size - from}\r\nConnection: close\r\n\r\n").toByteArray(),
                             )
-                            it.getOutputStream().write(song, from, song.size - from)
+                            // From the start the rest only trickles in, so a later place is never
+                            // there before the player asks for it.
+                            val soon = if (range == null) 32_000 else song.size - from
+                            it.getOutputStream().write(song, from, soon)
+                            for (at in from + soon until song.size step 1_000) {
+                                Thread.sleep(50L)
+                                it.getOutputStream().write(song, at, minOf(1_000, song.size - at))
+                            }
                         }
                     }
                 }
