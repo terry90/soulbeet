@@ -3,6 +3,7 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
+use super::studio::discovery_decision::DecisionPlaceholder;
 use super::studio::{ArtFallbackKind, CoverImage, DecisionSize, DiscoveryDecision};
 use crate::{
     use_player, DecisionSong, Decisions, IconDiscover, IconPause, IconPlay, IconSkipForward,
@@ -60,6 +61,12 @@ pub fn NewPicks(
 
     let songs: Vec<_> = picks.iter().map(|pick| DecisionSong::from(&pick.track)).collect();
     let at = shown.write().follow(&songs);
+    // A list without any reason keeps no room for one, and once it was kept it stays.
+    let mut reasons = use_hook(|| CopyValue::new(false));
+    if picks.iter().any(|pick| reason(&pick.track).is_some()) {
+        reasons.set(true);
+    }
+    let reasons = reasons();
     let count = picks.len();
     let pick = picks.get(at).cloned();
     let playing = pick
@@ -104,6 +111,7 @@ pub fn NewPicks(
                 PickCard {
                     playing,
                     mix,
+                    reasons,
                     on_play: {
                         let track = track.clone();
                         move |()| on_play.call((track.clone(), true))
@@ -132,11 +140,18 @@ const SONG: &str = "grow-[99999] shrink basis-[276px] md:basis-[292px] min-w-0 f
 const COVER: &str = "size-[64px] md:size-[76px] shrink-0 rounded-[10px]";
 const TAG: &str = "h-[20px] px-[8px] inline-flex items-center rounded-full border text-[11px] font-semibold whitespace-nowrap";
 
+/// Why the song was picked, if that is known.
+fn reason(track: &PlayerTrack) -> Option<&str> {
+    track.reason_label.as_deref().map(str::trim).filter(|reason| !reason.is_empty())
+}
+
 #[component]
 fn PickCard(
     track: PlayerTrack,
     mix: Option<String>,
     playing: bool,
+    /// Keeps the line of the reason, also for a song without one.
+    reasons: bool,
     on_play: EventHandler<()>,
     on_decide: EventHandler<SongDecision>,
 ) -> Element {
@@ -191,8 +206,8 @@ fn PickCard(
                     }
                 }
                 div { class: "min-w-0 flex-1",
-                    // One line of tags and two of the reason, always, so that the buttons stay
-                    // where they are when the next song comes.
+                    // One line of tags and two of the reason, on a wide page one, always, so that
+                    // the buttons stay where they are when the next song comes.
                     div { class: "h-[20px] mb-[6px] flex items-center gap-[6px] overflow-hidden",
                         if expiring {
                             span { class: "{TAG} shrink-0 bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text",
@@ -215,10 +230,12 @@ fn PickCard(
                     p { class: "text-[13px] leading-[18px] text-beet-text-secondary truncate", title: "{line}",
                         "{line}"
                     }
-                    p { class: "mt-[4px] min-h-[36px] flex items-start gap-[6px] text-[13px] leading-[18px] text-beet-text-secondary",
-                        if let Some(reason) = reason {
-                            IconDiscover { size: 14, class: "mt-[2px] shrink-0 text-beet-accent-text" }
-                            span { class: "min-w-0 wrap-anywhere line-clamp-2", title: "{reason}", "{reason}" }
+                    if reasons {
+                        p { class: "mt-[4px] min-h-[36px] md:min-h-[18px] flex items-start gap-[6px] text-[13px] leading-[18px] text-beet-text-secondary",
+                            if let Some(reason) = reason {
+                                IconDiscover { size: 14, class: "mt-[2px] shrink-0 text-beet-accent-text" }
+                                span { class: "min-w-0 wrap-anywhere line-clamp-2 md:line-clamp-1", title: "{reason}", "{reason}" }
+                            }
                         }
                     }
                 }
@@ -261,16 +278,12 @@ fn PickPlaceholder() -> Element {
             class: "{CARD} animate-pulse motion-reduce:animate-none",
             div { class: SONG,
                 div { class: "{COVER} bg-beet-surface-high" }
-                div { class: "h-[106px] min-w-0 flex-1 pt-[28px] space-y-[8px]",
+                div { class: "h-[106px] md:h-[88px] min-w-0 flex-1 pt-[28px] space-y-[8px]",
                     div { class: "h-[16px] w-[180px] max-w-[65%] rounded bg-beet-surface-high" }
                     div { class: "h-[12px] w-[130px] max-w-[45%] rounded bg-beet-surface-high/70" }
                 }
             }
-            div { class: "grow basis-[300px] max-w-[420px] flex gap-[8px]",
-                for i in 0..3 {
-                    div { key: "{i}", class: "h-[36px] flex-1 rounded-full bg-beet-surface-high" }
-                }
-            }
+            DecisionPlaceholder {}
         }
     }
 }
@@ -384,5 +397,56 @@ mod tests {
         testing::settle(&mut dom);
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("All caught up") && !html.contains("Skip"), "{html}");
+    }
+
+    #[test]
+    fn only_a_list_that_had_a_reason_keeps_room_for_one() {
+        type Reasons = Signal<Vec<Option<&'static str>>>;
+        let handle = Rc::new(RefCell::new(None::<Reasons>));
+        let mut dom = VirtualDom::new_with_props(
+            |handle: Rc<RefCell<Option<Reasons>>>| {
+                let reasons = use_signal(|| vec![None, None]);
+                use_hook(|| *handle.borrow_mut() = Some(reasons));
+                use_decisions_provider();
+                let picks = reasons()
+                    .iter()
+                    .enumerate()
+                    .map(|(at, reason)| NewPick {
+                        track: PlayerTrack {
+                            id: at.to_string(),
+                            is_discovery: true,
+                            reason_label: reason.map(str::to_string),
+                            ..Default::default()
+                        },
+                        mix: None,
+                    })
+                    .collect::<Vec<_>>();
+                rsx! {
+                    LocaleProvider { initial_locale: Locale::En, initial_preference: Some(Locale::En),
+                        LocalPlayerProvider {
+                            NewPicks { picks, on_play: |_| {}, on_decide: |_| {},
+                                NoNewPicks { title: "All caught up" }
+                            }
+                        }
+                    }
+                }
+            },
+            handle.clone(),
+        );
+        dom.rebuild_in_place();
+        let mut reasons = handle.borrow_mut().take().expect("the card is drawn");
+        let room = "md:min-h-[18px]";
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains(room), "{html}");
+
+        // The song on the card is still one without a reason.
+        dom.in_scope(ScopeId::ROOT, || reasons.set(vec![None, Some("Because of Avery Lane")]));
+        testing::settle(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains(room) && !html.contains("Avery Lane"), "{html}");
+        dom.in_scope(ScopeId::ROOT, || reasons.set(vec![None]));
+        testing::settle(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains(room), "the buttons stay where they are: {html}");
     }
 }

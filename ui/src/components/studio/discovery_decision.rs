@@ -340,12 +340,7 @@ fn DecisionButtons(
 
     let in_row = size == DecisionSize::Row;
     let size = size.resolve(decisions);
-    let form = match (size, decisions) {
-        (DecisionSize::Page, Some(decisions)) => decisions.page_form(),
-        (DecisionSize::Panel, Some(decisions)) => decisions.panel_form(),
-        (DecisionSize::Card, Some(decisions)) => decisions.card_form(),
-        _ => WordForm::Beside,
-    };
+    let form = word_form(size, decisions);
     let words = size.has_words() && form != WordForm::Icons;
     let faces = faces(stage, song.favorite, size);
     let places = faces.map(|face| face.is_some());
@@ -386,15 +381,7 @@ fn DecisionButtons(
         }
     });
 
-    let row = match (size.has_words(), form) {
-        (true, WordForm::Below) => "grid grid-cols-3 gap-[8px] w-full",
-        (true, WordForm::Icons) => "flex justify-center gap-[8px] w-full",
-        (true, WordForm::Beside) if size == DecisionSize::Card => {
-            "flex grow max-w-[420px] gap-[8px]"
-        }
-        (true, WordForm::Beside) => "flex gap-[8px] w-full",
-        (false, _) => "inline-flex items-center justify-end gap-[8px] shrink-0",
-    };
+    let row = row_class(size, form);
     let room = if keeps_room { size.room() } else { "" };
     let holds_places = matches!(stage, DecisionStage::Kept | DecisionStage::KeptBefore);
     // A narrow row shows two buttons, so that its title keeps some room.
@@ -473,6 +460,64 @@ fn DecisionButtons(
         }
     }
 }
+
+/// As high as the control of a card, for one that still loads.
+#[component]
+pub(crate) fn DecisionPlaceholder() -> Element {
+    let t = use_i18n();
+    let decisions = use_hook(try_consume_context::<Decisions>);
+    let size = DecisionSize::Card.resolve(decisions);
+    let form = word_form(size, decisions);
+    rsx! {
+        div { class: row_class(size, form), aria_hidden: "true",
+            for (at, words) in place_words(t).into_iter().enumerate() {
+                match form {
+                    WordForm::Icons => rsx! {
+                        div { key: "{at}", class: "size-[40px] rounded-full bg-beet-surface-high" }
+                    },
+                    // With the room of its icon, so that it goes below the text when the real one does.
+                    WordForm::Beside => rsx! {
+                        div {
+                            key: "{at}",
+                            class: "h-[36px] flex-auto rounded-full bg-beet-surface-high text-[13px] font-semibold whitespace-nowrap",
+                            class: if size == DecisionSize::Card { "pl-[35px] pr-[13px]" } else { "pl-[31px] pr-[9px]" },
+                            span { class: "invisible", ChangingWords { words, showing: "" } }
+                        }
+                    },
+                    WordForm::Below => rsx! {
+                        div { key: "{at}", class: "min-w-0 flex flex-col gap-[6px]",
+                            div { class: "h-[36px] rounded-full bg-beet-surface-high" }
+                            span { class: "{WORD_BELOW} invisible", ChangingWords { words, showing: "" } }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn word_form(size: DecisionSize, decisions: Option<Decisions>) -> WordForm {
+    match (size, decisions) {
+        (DecisionSize::Page, Some(decisions)) => decisions.page_form(),
+        (DecisionSize::Panel, Some(decisions)) => decisions.panel_form(),
+        (DecisionSize::Card, Some(decisions)) => decisions.card_form(),
+        _ => WordForm::Beside,
+    }
+}
+
+fn row_class(size: DecisionSize, form: WordForm) -> &'static str {
+    match (size.has_words(), form) {
+        (true, WordForm::Below) => "grid grid-cols-3 gap-[8px] w-full",
+        (true, WordForm::Icons) => "flex justify-center gap-[8px] w-full",
+        (true, WordForm::Beside) if size == DecisionSize::Card => {
+            "flex grow max-w-[420px] gap-[8px]"
+        }
+        (true, WordForm::Beside) => "flex gap-[8px] w-full",
+        (false, _) => "inline-flex items-center justify-end gap-[8px] shrink-0",
+    }
+}
+
+const WORD_BELOW: &str = "w-full text-center text-[12px] leading-[14px] font-semibold";
 
 /// The button that turns. Without a heart Keep turns for it.
 fn is_running(stage: DecisionStage, face: Face, faces: Faces) -> bool {
@@ -579,7 +624,7 @@ fn Inside(
         span { class: "w-full h-[36px] inline-grid place-items-center rounded-full border transition-colors group-focus-visible/place:shadow-[var(--beet-focus-ring)] {face.surface()}",
             {icon}
         }
-        span { class: "w-full text-center text-[12px] leading-[14px] font-semibold {color}",
+        span { class: "{WORD_BELOW} {color}",
             ChangingWords { words, showing: face.word(t), align: "place-items-start justify-items-center" }
         }
     }
