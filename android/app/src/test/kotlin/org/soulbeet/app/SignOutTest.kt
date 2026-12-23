@@ -22,6 +22,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.fail
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -200,6 +201,7 @@ class SignOutTest {
             appContext = null,
             appScope = backgroundScope,
             playbackBridge = bridge,
+            mediaRepository = SoulbeetMediaRepository(),
             ioDispatcher = dispatcher,
             mainDispatcher = dispatcher,
             coreAwaitProvider = { stub },
@@ -208,20 +210,25 @@ class SignOutTest {
         val vm = start(stub, connect)
         vm.coreClientProvider = { stub }
         val told = hold(LOGOUT)
-        checkNotNull(stub.capturedEventListener).onConnectEvent(sends("a"))
+        connect.enqueueConnectCommand(sends("a").command, "pc")
         runCurrent()
-        assertTrue("the incoming queue is being looked up: $lookups", lookups[listOf("a")]?.isActive == true)
+        if (lookups[listOf("a")]?.isActive != true) {
+            val errors = org.robolectric.shadows.ShadowLog.getLogsForTag("SoulbeetConnect").mapNotNull { it.throwable }
+            fail("Missing queue lookup. Calls: ${stub.getTracksByIdsCalls}, lookups: $lookups, errors: $errors")
+        }
         vm.playSongFromStats("b")
         runCurrent()
         assertTrue("the listener's song is being looked up: $lookups", lookups[listOf("b")]?.isActive == true)
         assertTrue("both lookups are still in flight: $lookups", lookups.values.all { it.isActive })
         vm.disconnectSession()
         waitFor("the request") { LOGOUT in asked }
+        val cancelled = lookups.values.all { it.isCancelled }
         found.complete(Unit)
         runCurrent()
-        assertTrue("sign-out ended both lookups: $lookups", lookups.values.all { it.isCompleted })
         told.countDown()
         ends(vm)
+        assertTrue("both lookups were cancelled before delivery: $lookups", cancelled)
+        assertTrue("sign-out ended both lookups: $lookups", lookups.values.all { it.isCompleted })
         assertTrue("the incoming queue never reached the player", bridge.playQueueCalls.isEmpty())
         assertEquals(0, starts)
     }
