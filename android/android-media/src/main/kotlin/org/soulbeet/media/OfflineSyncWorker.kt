@@ -278,6 +278,8 @@ object SoulbeetWorkScheduler {
         schedule: () -> Unit,
     ): FfiSyncReport = core.syncNow(forceFull).also {
         if (ManualPinDownloads.restore(core) && !core.isOfflineOnly()) schedule()
+        // It only succeeds with a music server, which can have been connected on another device.
+        SoulbeetMediaRepository.shared.forgetFailure(PlaybackFailure.NO_SERVER)
     }
 
     suspend fun drainOutbox(context: Context, core: CoreClient): FfiDrainReport =

@@ -5,6 +5,7 @@
 mod connect;
 mod curation;
 mod mix_context;
+mod music_server;
 mod player_host;
 pub mod resume;
 mod session;
@@ -33,8 +34,6 @@ use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
 use shared::notifications::UserNotificationDto;
 use shared::recommendation::{ContextualMixDefinition, ContextualMixSummary, UserCultureProfile};
 use shared::vibe::{TrackSoundProfile, VibeFilter};
-#[cfg(feature = "web")]
-use ui::PlaybackStatus;
 use ui::{
     use_offline_only_memo, AlbumDeletions, AutoDownloadSignal, ConnectHubStatus, DrawerTab,
     PlayerCommand, PlayerContext, PlayerState, PlayerTrack, ShareModalTarget,
@@ -139,6 +138,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     let bootstrap = use_signal(|| None::<ClientBootstrap>);
     let bootstrap_loaded = use_signal(|| false);
+    let server_question = use_signal(music_server::ServerQuestion::default);
     let browse_loaded = use_signal(|| false);
     let triage_loaded = use_signal(|| false);
     let mixes_loaded = use_signal(|| false);
@@ -262,6 +262,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let studio = use_context_provider(|| WebStudioContext {
         bootstrap,
         bootstrap_loaded,
+        server_question,
         browse_loaded,
         triage_loaded,
         mixes_loaded,
@@ -456,6 +457,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     #[cfg(feature = "web")]
     player_host::use_media_session_and_restore_effect(auth, studio, playback, &audio_handle);
+    use_effect(move || {
+        music_server::forget_missing_server(studio.bootstrap, player_state, connect.local_backup);
+    });
 
     connect::use_connect_ui_action(
         auth,
@@ -479,7 +483,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let audio_for_bootstrap = Rc::clone(&audio_handle);
     let mut boot_future = use_future(move || {
         let my_boot_gen = *boot_gen.peek();
-        let mut studio = studio;
         #[cfg(feature = "web")]
         let audio_for_bootstrap = Rc::clone(&audio_for_bootstrap);
         async move {
@@ -596,34 +599,20 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 });
             }
 
-            // Bootstrap (OpenSubsonic coordinates + capabilities), then Navidrome browse data.
-            let nav_for_restore = match auth.call(api::get_client_bootstrap()).await {
-                Ok(boot) if auth.peek_user_id().as_ref() == Some(&boot.user_id) => {
-                    if *boot_gen.peek() != my_boot_gen {
-                        return;
-                    }
-                    let nav_opt = boot.navidrome.clone();
-                    studio.bootstrap.set(Some(boot));
-                    nav_opt
-                }
-                Ok(_) | Err(_) => {
-                    if *boot_gen.peek() != my_boot_gen {
-                        return;
-                    }
-                    None
-                }
-            };
-            studio.bootstrap_loaded.set(true);
+            // Bootstrap (OpenSubsonic coordinates + capabilities).
+            music_server::ask_where_the_music_is(auth, studio, player_state).await;
 
             // Initiate deferred reload audio restore as soon as Subsonic credentials arrive
             // (do not wait for slow browse fetches like `getPlaylists`). Keep `pending_restore`
             // intact while in Remote Control Mode so exiting remote mode restores cleanly.
             #[cfg(feature = "web")]
             if let Some(engine) = audio_for_bootstrap.as_ref() {
-                if studio.controlled_device_id.peek().is_none() {
-                    if let Some(restore) = engine.take_pending_restore() {
-                        let mut st_sig = player_state;
-                        if let Some(ref nav) = nav_for_restore {
+                if *boot_gen.peek() == my_boot_gen
+                    && studio.controlled_device_id.peek().is_none()
+                {
+                    if let Some(ref nav) = studio.navidrome_info() {
+                        if let Some(restore) = engine.take_pending_restore() {
+                            let mut st_sig = player_state;
                             player_host::start_web_audio_restore(
                                 auth,
                                 engine,
@@ -634,14 +623,26 @@ pub fn WebStudioProvider(children: Element) -> Element {
                                 position_secs,
                                 duration_secs,
                             );
-                        } else if st_sig.peek().status == PlaybackStatus::Loading {
-                            st_sig.write().status = PlaybackStatus::Paused;
                         }
                     }
                 }
             }
+        }
+    });
 
-            if let Some(nav) = nav_for_restore {
+    // The lists of the library load once, with the first answer that names a music server.
+    // Placeholders end with them, or when no answer is on its way.
+    let mut lists_of = use_signal(|| None::<u64>);
+    use_effect(move || {
+        let mut studio = studio;
+        let settled = studio.server_question.read().is_settled();
+        if let Some(nav) = studio.navidrome_info() {
+            let my_boot_gen = *boot_gen.peek();
+            if lists_of.replace(Some(my_boot_gen)) == Some(my_boot_gen) {
+                return;
+            }
+            studio.bootstrap_loaded.set(true);
+            spawn(async move {
                 let (pl_res, alb_res, star_res) = futures::future::join3(
                     fetch_playlists(&nav),
                     fetch_recent_albums(&nav, 12),
@@ -692,7 +693,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 if let Some(err) = nav_err {
                     studio.show_toast(format!("Navidrome browse warning: {err}"));
                 }
-            }
+                studio.browse_loaded.set(true);
+            });
+        } else if settled {
+            studio.bootstrap_loaded.set(true);
             studio.browse_loaded.set(true);
         }
     });

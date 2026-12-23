@@ -20,9 +20,10 @@ use super::discovery_decision::DecisionRuler;
 use super::now_playing::NowPlayingSheet;
 use super::palette_key::{use_palette_key, PaletteKey};
 use super::playback_failure::{
-    PlayButton, PlaybackActionPill, PlaybackFailureAnnouncer, PlaybackNoticeLine,
+    use_last_attempt, PlayButton, PlaybackActionPill, PlaybackFailureAnnouncer, PlaybackNoticeLine,
+    DOUBLE_CLICK_MS,
 };
-use super::wide_bar::{action_width, BarRuler, DrawerButtons, GivenUp, SongMenu, CHOICES, COLUMNS};
+use super::wide_bar::{BarRuler, DrawerButtons, GivenUp, SongMenu, CHOICES, COLUMNS};
 use super::{is_off, DecisionSize, DiscoveryDecision, DrawerTab};
 
 pub(super) fn repeat_aria_label(mode: RepeatMode, t: Translator) -> &'static str {
@@ -1175,21 +1176,46 @@ pub fn StudioPlayerBar(
         }
     });
 
-    // The wide bar takes its Retry away once the song plays: the keyboard goes on to Pause.
+    // The wide bar has Pause and Retry in two places, one at a time. The keyboard goes along.
     let mut wide_play = use_signal(|| None::<Rc<MountedData>>);
+    let mut wide_action = use_signal(|| None::<Rc<MountedData>>);
+    let mut play_focused = use_signal(|| false);
     let mut action_focused = use_signal(|| false);
     use_effect(move || {
-        let waiting = player.state_signal().read().playback_notice().is_some();
-        if waiting || !*action_focused.peek() {
+        let notice = player.state_signal().read().playback_notice();
+        let (mut left, next) = if notice.is_some_and(PlaybackNotice::has_action) {
+            (play_focused, wide_action)
+        } else {
+            (action_focused, wide_play)
+        };
+        if !left.replace(false) {
             return;
         }
-        action_focused.set(false);
-        if let Some(play) = wide_play.peek().clone() {
+        let next = next.peek().clone();
+        if let Some(next) = next {
             spawn(async move {
-                let _ = play.set_focus(true).await;
+                let _ = next.set_focus(true).await;
             });
         }
     });
+    let last_attempt = use_last_attempt();
+    // The tools come back where Retry or Pause stood, but not under the end of a double click.
+    let mut tools_wait = use_signal(|| false);
+    let mut tools_return = use_signal(|| None::<dioxus::core::Task>);
+    use_effect(use_reactive!(|action_beside_song| {
+        if let Some(task) = tools_return.replace(None) {
+            task.cancel();
+        }
+        if action_beside_song {
+            tools_wait.set(true);
+        } else if *tools_wait.peek() {
+            let task = spawn(async move {
+                crate::sleep_ms(DOUBLE_CLICK_MS as u32).await;
+                tools_wait.set(false);
+            });
+            tools_return.set(Some(task));
+        }
+    }));
     let preview_hint = super::i18n::discovery_preview_badge_tooltip(
         t,
         preview_can_count
@@ -1315,12 +1341,12 @@ pub fn StudioPlayerBar(
                             }
                             PlaybackNoticeLine {
                                 notice,
-                                class: if notice.is_some() {
-                                    "text-[12px] leading-tight max-[410px]:overflow-visible"
-                                } else {
+                                class: if song_tools {
                                     "text-[12px] leading-tight"
+                                } else {
+                                    "text-[12px] leading-tight max-[410px]:overflow-visible"
                                 },
-                                p { class: "mt-0.5 text-[12px] text-beet-text-secondary truncate leading-tight",
+                                p { class: "text-[12px] text-beet-text-secondary truncate leading-tight",
                                     "{track.artist}"
                                 }
                             }
@@ -1351,7 +1377,7 @@ pub fn StudioPlayerBar(
                             "relative size-[40px] rounded-full before:absolute before:content-[''] before:-inset-x-[4px] before:-inset-y-[2px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high active:scale-95 transition-colors cursor-pointer"
                         },
                         // On a narrow phone the message needs this place too.
-                        class: if notice.is_some() { "max-[410px]:invisible" },
+                        class: if !song_tools { "max-[410px]:invisible" },
                         onclick: move |_| connect_open.toggle(),
                         if let Some((_, rplatform, _)) = remote_banner_info {
                             DevicePlatformIcon { platform: rplatform, size: 18 }
@@ -1532,7 +1558,7 @@ pub fn StudioPlayerBar(
                                     } else {
                                         "text-[13px] leading-[18px] max-lg:overflow-visible"
                                     },
-                                    div { class: "flex items-center gap-1.5 min-w-0 mt-0.5 text-[12px] text-beet-text-secondary",
+                                    div { class: "flex items-center gap-1.5 min-w-0 text-[12px] text-beet-text-secondary",
                                         if let Some(artist_cb) = on_artist_click {
                                             button {
                                                 r#type: "button",
@@ -1588,15 +1614,20 @@ pub fn StudioPlayerBar(
                             div { class: "grid shrink-0 items-center justify-items-end",
                                 if let Some(notice) = notice.filter(|_| action_beside_song) {
                                     div {
-                                        class: "col-start-1 row-start-1 z-10 hidden lg:flex justify-end {action_width(notice, track.is_discovery)}",
+                                        class: "col-start-1 row-start-1 z-10 hidden lg:flex justify-end",
                                         PlaybackActionPill {
                                             notice,
                                             song: track.title.clone(),
+                                            beside_drop: track.is_discovery,
+                                            last_attempt,
+                                            on_toggle: move |_| player.toggle_play_pause(),
                                             on_action: recover,
+                                            onmounted: move |evt: MountedEvent| wide_action.set(Some(evt.data())),
                                             onfocus: move |_| action_focused.set(true),
                                             onblur: move |_| {
                                                 // The browser also reports the focus of a removed button as lost.
-                                                if player.state_signal().peek().playback_notice().is_some() {
+                                                let notice = player.state_signal().peek().playback_notice();
+                                                if notice.is_some_and(PlaybackNotice::has_action) {
                                                     action_focused.set(false);
                                                 }
                                             },
@@ -1605,7 +1636,7 @@ pub fn StudioPlayerBar(
                                 }
                                 div {
                                     class: "col-start-1 row-start-1 flex items-center gap-[8px]",
-                                    class: if !song_tools { "invisible" },
+                                    class: if !song_tools || tools_wait() { "invisible" },
                                     DiscoveryDecision {
                                         song: DecisionSong::from(&track),
                                         size: DecisionSize::Pointer { heart: given_up() < GivenUp::ThirdChoice },
@@ -1731,8 +1762,8 @@ pub fn StudioPlayerBar(
                         IconSkipBack { size: 16 }
                     }
 
-                    // Below 1024 px this is the action. Above it stands beside the song, and this
-                    // place stays, empty.
+                    // Below 1024 px this is the action too. Above it stands beside the song, and
+                    // this place stays, empty.
                     PlayButton {
                         status: state.status.clone(),
                         notice,
@@ -1746,6 +1777,13 @@ pub fn StudioPlayerBar(
                             "w-[40px] h-[40px] rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]"
                         },
                         onmounted: move |evt: MountedEvent| wide_play.set(Some(evt.data())),
+                        onfocus: move |_| play_focused.set(true),
+                        onblur: move |_| {
+                            let notice = player.state_signal().peek().playback_notice();
+                            if !notice.is_some_and(PlaybackNotice::has_action) {
+                                play_focused.set(false);
+                            }
+                        },
                         on_toggle: move |_| player.toggle_play_pause(),
                         on_action: recover,
                     }

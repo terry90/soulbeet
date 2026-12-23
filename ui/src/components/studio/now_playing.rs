@@ -399,7 +399,7 @@ fn Song(
     let album = track.album.clone().filter(|album| !album.trim().is_empty());
     rsx! {
         div { class: "shrink-0 min-w-0",
-            h2 { class: "text-[22px] leading-[28px] font-bold tracking-[-0.02em] text-beet-text-primary truncate",
+            h2 { class: "text-[22px] leading-[28px] font-bold tracking-[-0.02em] text-beet-text-primary truncate -mb-0.5",
                 "{track.title}"
             }
             PlaybackNoticeLine { notice, class: "text-[14px] leading-[20px]",

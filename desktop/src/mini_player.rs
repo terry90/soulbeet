@@ -416,7 +416,7 @@ fn SecondLine(snap: MiniPlayerSnapshot, on_action: EventHandler<MiniPlayerAction
                     }
                 }
             } else {
-                div { class: "flex-1 min-w-0",
+                div { class: "flex-1 min-w-0 -mt-0.5",
                     PlaybackNoticeLine { notice, class: "text-[11px] leading-4",
                         p {
                             class: "text-[11px] leading-4 text-beet-text-secondary truncate",

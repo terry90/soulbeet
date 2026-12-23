@@ -62,6 +62,7 @@ import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.PlaybackNotice
 import org.soulbeet.media.QueueTrackMeta
 import org.soulbeet.media.SoulbeetMediaRepository
 import java.lang.ref.WeakReference
@@ -1679,7 +1680,8 @@ internal fun buildPlaybackSnapshotFromState(
         artist = pb.artist.takeIf { it.isNotBlank() },
         album = pb.album.takeIf { it.isNotBlank() },
         coverArtId = pb.coverArtId,
-        isPlaying = pb.isPlaying,
+        // Pause on the other device ends an attempt too.
+        isPlaying = pb.isPlaying || pb.notice == PlaybackNotice.Trying || pb.notice == PlaybackNotice.Retrying,
         positionMs = positionMs.coerceAtLeast(0L).toULong(),
         durationMs = pb.durationMs.coerceAtLeast(0L).toULong(),
         queueSongIds = idWindow.items,

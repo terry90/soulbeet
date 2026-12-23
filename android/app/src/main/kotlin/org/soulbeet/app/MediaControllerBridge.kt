@@ -200,6 +200,19 @@ class MediaControllerBridge(
         }
     }
 
+    /** Neither a restored queue nor a song whose source is lost has anything to seek in. */
+    private fun waitsForStart(active: MediaController): Boolean = active.currentMediaItem != null &&
+        (active.playbackState == Player.STATE_IDLE || SoulbeetMediaRepository.shared.sourceLost)
+
+    /** The service starts the song at [positionMs] when it is prepared again. */
+    private fun keepPlaceForStart(active: MediaController, positionMs: Long) {
+        clearPendingSeek(updateRepo = false)
+        active.seekTo(active.currentMediaItemIndex, positionMs)
+        _playbackPositionMs.value = positionMs
+        publishBufferedAndStatus(active, positionMs)
+        _snapshotTriggerFlow.tryEmit(Unit)
+    }
+
     private fun requiresServiceSeek(active: MediaController): Boolean =
         active.currentMediaItem != null &&
             (SoulbeetMediaRepository.shared.streamBaseOffsetMs.value > 0L ||
@@ -260,6 +273,10 @@ class MediaControllerBridge(
         val trackId = currentTrackIdOf(active)
         if (pendingSeekTrackId != null && trackId != null && trackId != pendingSeekTrackId) {
             clearPendingSeek(updateRepo = true)
+            return
+        }
+        if (waitsForStart(active)) {
+            keepPlaceForStart(active, target)
             return
         }
         if (requiresServiceSeek(active)) {
@@ -927,13 +944,8 @@ class MediaControllerBridge(
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
         withControllerOrQueue { active ->
-            if (active.playbackState == Player.STATE_IDLE && active.currentMediaItem != null) {
-                // A restored queue stays unprepared until Play. The service applies this start time then.
-                clearPendingSeek(updateRepo = false)
-                active.seekTo(active.currentMediaItemIndex, clamped)
-                _playbackPositionMs.value = clamped
-                publishBufferedAndStatus(active, clamped)
-                _snapshotTriggerFlow.tryEmit(Unit)
+            if (waitsForStart(active)) {
+                keepPlaceForStart(active, clamped)
                 return@withControllerOrQueue
             }
             val currentTrackId = currentTrackIdOf(active)

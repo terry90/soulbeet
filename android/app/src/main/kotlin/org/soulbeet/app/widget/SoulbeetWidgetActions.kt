@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.glance.GlanceId
@@ -25,6 +26,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.app.ControlledPlayer
 import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.SongDecision
+import org.soulbeet.app.ui.components.DOUBLE_PRESS_MS
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.AutoBrowseTree
@@ -84,17 +86,28 @@ class WidgetPlayPauseAction : ActionCallback {
     }
 }
 
-/** A second tap while the song loads again must not pause it. */
+/** Retry, and Pause while the song loads again. The end of a double tap does not pause it. */
 class WidgetRetryAction : ActionCallback {
     override suspend fun onAction(
         context: Context,
         glanceId: GlanceId,
         parameters: ActionParameters,
     ) {
+        val again = SystemClock.uptimeMillis() - pressedAtMs < DOUBLE_PRESS_MS
         val handled = withWidgetMediaController(context) { controller ->
-            if (!controller.playWhenReady) playFromWidget(context, controller)
+            if (!controller.playWhenReady) {
+                pressedAtMs = SystemClock.uptimeMillis()
+                playFromWidget(context, controller)
+            } else if (!again) {
+                controller.pause()
+            }
         }
         if (!handled) triggerMediaButtonPlay(context)
+    }
+
+    private companion object {
+        @Volatile
+        var pressedAtMs = -DOUBLE_PRESS_MS
     }
 }
 

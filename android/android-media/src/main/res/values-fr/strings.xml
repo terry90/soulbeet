@@ -19,7 +19,7 @@
     <string name="player_failed_missing">Titre supprimé</string>
     <string name="player_failed_missing_detail">Ce titre n\'est plus dans votre bibliothèque.</string>
     <string name="player_failed_no_server">Serveur non connecté</string>
-    <string name="player_failed_no_server_detail">Connectez votre serveur de musique dans les paramètres pour écouter ce titre.</string>
+    <string name="player_failed_no_server_tv">Connectez votre serveur de musique sur le site de Soulbeet.</string>
     <string name="player_failed_offline">Vous êtes hors ligne</string>
     <string name="player_failed_offline_detail">Cet appareil n\'a pas de connexion.</string>
     <string name="player_failed_offline_only">Pas enregistré ici</string>
@@ -29,7 +29,7 @@
     <string name="player_go_online">Repasser en ligne</string>
     <string name="player_retry_song">Réessayer %1$s</string>
     <string name="player_retrying">Nouvelle tentative…</string>
+    <string name="player_skipped_broken">Impossible de lire %1$s. Lecture d\'un titre enregistré.</string>
     <string name="player_skipped_to_saved">%1$s n\'est pas enregistré ici. Lecture d\'un titre enregistré.</string>
     <string name="player_trying_again">Nouvel essai…</string>
-    <string name="search_open_settings">Ouvrir les paramètres</string>
 </resources>

@@ -41,6 +41,18 @@ impl PlaybackStatus {
         matches!(self, Self::Loading | Self::Buffering | Self::Recovering(_))
     }
 
+    /// What other devices hear. A first load is left out: a tab that is opened again would take
+    /// over from the device that plays.
+    pub fn is_under_way(&self) -> bool {
+        self.is_active() && *self != Self::Loading
+    }
+
+    /// Whether Play or Pause from a media key, the system panel or another device has to press the
+    /// button. A song on its way counts as playing: Play lets it come and Pause stops it.
+    pub fn needs_toggle(&self, play: bool) -> bool {
+        play != self.is_active()
+    }
+
     /// The listener asked for sound and the song still has to be loaded.
     pub fn is_starting(&self) -> bool {
         matches!(self, Self::Loading | Self::Recovering(Recovery::Retry))
@@ -384,9 +396,7 @@ impl Default for PlayerState {
 impl PlayerState {
     /// Returns the originating mix slug while local playback is actively playing or loading.
     pub fn active_mix_slug(&self) -> Option<&str> {
-        if self.remote_device_id.is_none()
-            && matches!(self.status, PlaybackStatus::Playing | PlaybackStatus::Loading)
-        {
+        if self.remote_device_id.is_none() && self.status.is_active() {
             self.source_mix_slug.as_deref()
         } else {
             None
@@ -395,9 +405,7 @@ impl PlayerState {
 
     /// Returns the originating playlist ID while local playback is actively playing or loading.
     pub fn active_playlist_id(&self) -> Option<&str> {
-        if self.remote_device_id.is_none()
-            && matches!(self.status, PlaybackStatus::Playing | PlaybackStatus::Loading)
-        {
+        if self.remote_device_id.is_none() && self.status.is_active() {
             self.source_playlist_id.as_deref()
         } else {
             None
@@ -1023,10 +1031,7 @@ impl PlayerState {
                     }
                     PlaybackStatus::Paused => self.status = PlaybackStatus::Playing,
                     PlaybackStatus::Error(failure) => {
-                        let arrived = self.current_track.as_ref().is_some_and(|track| {
-                            failure == PlaybackFailure::NotReady && !track.id.trim().is_empty()
-                        });
-                        if self.current_track.is_some() && (failure.action().is_some() || arrived) {
+                        if self.current_track.is_some() && failure.action().is_some() {
                             self.status = PlaybackStatus::Recovering(Recovery::Retry);
                         }
                     }
@@ -1451,6 +1456,9 @@ impl PlayerState {
             }
             PlayerCommand::SetOfflineOnly(enabled) => {
                 self.offline_only = *enabled;
+                if !*enabled {
+                    self.forget_failure(PlaybackFailure::OfflineOnly);
+                }
             }
             PlayerCommand::SetReplayGainMode(mode) => {
                 self.replay_gain_mode = *mode;
@@ -2491,10 +2499,14 @@ impl PlayerContext {
         if offered != Some(action) || action == FailureAction::OpenSettings {
             return;
         }
+        // Past `dispatch`: the same song once more is no new choice of music.
         if action == FailureAction::GoOnline {
-            self.set_offline_only(false);
+            self.dispatcher.call(PlayerCommand::SetOfflineOnly(false));
+            // Elsewhere the switch only takes the reason away. Here it is part of one attempt.
+            let mut state = self.state;
+            state.write().status = PlaybackStatus::Error(PlaybackFailure::OfflineOnly);
         }
-        self.toggle_play_pause();
+        self.dispatcher.call(PlayerCommand::TogglePlayPause);
     }
 
     pub fn next(&self) {

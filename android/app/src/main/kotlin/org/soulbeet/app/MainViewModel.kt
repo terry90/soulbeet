@@ -198,8 +198,8 @@ import org.soulbeet.media.ReplayGainMode
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.ManualPinDownloads
 import org.soulbeet.media.PinDownloadPhase
+import org.soulbeet.media.PlaybackFailure
 import org.soulbeet.media.PlaybackNotice
-import org.soulbeet.media.R as MediaR
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.DiscoveryPlayWorker
 import org.soulbeet.media.SoulbeetWorkScheduler
@@ -1664,8 +1664,8 @@ class MainViewModel @JvmOverloads constructor(
         }
 
         viewModelScope.launch {
-            SoulbeetMediaRepository.shared.skippedToSaved.collect { title ->
-                showNotice(LocalizedContext.wrapSaved(appContext).getString(MediaR.string.player_skipped_to_saved, title))
+            SoulbeetMediaRepository.shared.skippedToSaved.collect { song ->
+                showNotice(LocalizedContext.wrapSaved(appContext).getString(song.message, song.title))
             }
         }
 
@@ -2764,6 +2764,7 @@ class MainViewModel @JvmOverloads constructor(
             }
         }
         reconcileLocaleFromCore(core, localeGenBefore)
+        if (boot.navidrome != null) SoulbeetMediaRepository.shared.forgetFailure(PlaybackFailure.NO_SERVER)
         return boot
     }
 
@@ -5973,22 +5974,23 @@ class MainViewModel @JvmOverloads constructor(
     /** Does what helps, while the song that does not play still waits for it. */
     fun recoverPlayback(action: FailureAction) {
         val failed = _uiState.value.playback
-        fun waits() = SoulbeetMediaRepository.shared.playbackState.value.run {
-            notice is PlaybackNotice.Failed && currentTrackId == failed.currentTrackId && currentIndex == failed.currentIndex
+        val repository = SoulbeetMediaRepository.shared
+        fun waits() = repository.playbackState.value.run {
+            !playWhenReady && currentTrackId == failed.currentTrackId && currentIndex == failed.currentIndex
         }
+        val notice = repository.playbackState.value.notice as? PlaybackNotice.Failed ?: return
         if (_uiState.value.isRemoteControlling || !waits()) return
         when (action) {
             FailureAction.RETRY -> mediaBridge.play()
             FailureAction.GO_ONLINE -> {
                 if (_uiState.value.config.offlineOnly) toggleOfflineOnly()
                 viewModelScope.launch {
-                    SoulbeetMediaRepository.shared.playbackState.first { !it.offlineOnly }
-                    if (waits()) mediaBridge.play()
+                    repository.playbackState.first { !it.offlineOnly }
+                    if (!waits()) return@launch
+                    // Elsewhere the switch only takes the reason away. Here it is part of one attempt.
+                    repository.setNotice(notice)
+                    mediaBridge.play()
                 }
-            }
-            FailureAction.OPEN_SETTINGS -> {
-                setShowNowPlayingSheet(false)
-                setShowSettingsSheet(true)
             }
         }
     }
