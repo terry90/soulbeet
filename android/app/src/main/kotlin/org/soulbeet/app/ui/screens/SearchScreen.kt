@@ -1,5 +1,9 @@
 package org.soulbeet.app.ui.screens
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -78,7 +82,6 @@ import org.soulbeet.app.R
 import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.acquireTrackKey
 import org.soulbeet.app.data.ContextualMixUi
-import org.soulbeet.app.formatFanCount
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -792,21 +795,28 @@ internal fun RemoteArtwork(
     }
 }
 
+private val TileWidest = 104.dp
+
 @Composable
-private fun RemoteArtistCard(
+internal fun RemoteArtistCard(
     artist: FfiOnlineArtistMatch,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    val subtitle = formatFanCount(artist.fanCount)
-        ?: artist.disambiguation?.trim()?.takeIf { it.isNotEmpty() }
+    val fans = fanWords(artist.fanCount)
+    val subtitle = fans?.whole ?: artist.disambiguation?.trim()?.takeIf { it.isNotEmpty() }
+    // Where "fans" has no room in the tile, the number stands alone and is read out with the word.
+    val measurer = rememberTextMeasurer()
+    val style = LocalTextStyle.current.merge(type.monoXs)
+    val widest = with(LocalDensity.current) { TileWidest.roundToPx() }
+    val short = fans?.takeIf { measurer.measure(it.whole, style).size.width > widest }?.number
 
     Column(
         modifier = modifier
             // Its widest part begins and ends the tile, so nothing stands left of the first one.
-            .widthIn(min = 76.dp, max = 104.dp)
+            .widthIn(min = 76.dp, max = TileWidest)
             .clip(SoulbeetShapes.md)
             .clickable(onClick = onClick)
             .padding(vertical = 6.dp),
@@ -829,7 +839,8 @@ private fun RemoteArtistCard(
         )
         if (subtitle != null) {
             Text(
-                text = subtitle,
+                text = short ?: subtitle,
+                modifier = if (short == null) Modifier else Modifier.semantics { contentDescription = subtitle },
                 style = type.monoXs,
                 color = colors.textMuted,
                 maxLines = 1,

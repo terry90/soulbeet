@@ -1,5 +1,6 @@
 package org.soulbeet.app
 
+import kotlinx.coroutines.test.runCurrent
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -215,6 +216,25 @@ class SignInViewModelTest {
         answer.countDown()
         assertEquals(SignInPlace.PASSWORD, model.failure().place)
         assertEquals(listOf(LOGIN), asked)
+    }
+
+    @Test
+    fun aSecondPairingLinkIsSentWhenTheFirstOneFails() = runTest(dispatcher) {
+        val model = model(FfiException.ServerHttp(503u, "the text of the server"))
+        refused[REDEEM] = 401
+        val answer = hold(REDEEM)
+        model.handleIncomingRoute(IncomingRoute.DevicePairingUri(PAIRING_LINK))
+        model.pairingState.first { it.isRedeeming }
+        model.handleIncomingRoute(IncomingRoute.DevicePairingUri(PAIRING_LINK.replace("a".repeat(32), "b".repeat(32))))
+        runCurrent()
+        answer.countDown()
+        repeat(300) {
+            if (asked.size < 2) {
+                Thread.sleep(10)
+                advanceUntilIdle()
+            }
+        }
+        assertEquals(listOf(REDEEM, REDEEM), asked)
     }
 
     @Test

@@ -80,6 +80,7 @@
     <string name="activity_song_off_the_list">Больше нет в списке: %1$s.</string>
     <string name="activity_status_paused">На паузе</string>
     <string name="activity_status_running">Выполняется</string>
+    <string name="android_added_to_library">Добавлено в медиатеку</string>
     <plurals name="android_age_days">
         <item quantity="one">%1$d день назад</item>
         <item quantity="few">%1$d дня назад</item>
@@ -479,6 +480,12 @@
     <string name="android_player_source_library">Медиатека Soulbeet</string>
     <string name="android_player_source_offline_cache">Локальный офлайн-кэш</string>
     <string name="android_player_unmute_remote_cd">Включить звук на устройстве</string>
+    <plurals name="android_plural_added_to_library">
+        <item quantity="one">%1$d трек добавлен в медиатеку</item>
+        <item quantity="few">%1$d трека добавлено в медиатеку</item>
+        <item quantity="many">%1$d треков добавлено в медиатеку</item>
+        <item quantity="other">%1$d трека добавлено в медиатеку</item>
+    </plurals>
     <plurals name="android_plural_albums">
         <item quantity="one">%1$d альбом</item>
         <item quantity="few">%1$d альбома</item>
@@ -852,6 +859,7 @@
     <string name="android_sound_stat_songs">Треков в медиатеке</string>
     <string name="android_sound_subtitle">То, к чему вы возвращаетесь, кто растёт и главные эпохи вашей медиатеки.</string>
     <string name="android_sound_tap_era_hint">Нажмите для микса</string>
+    <string name="android_starting_radio">Запускаем радио по треку…</string>
     <string name="android_topbar_notifications_cd">Уведомления</string>
     <string name="android_topbar_notifications_unread_cd">Непрочитанных уведомлений: %1$d</string>
     <string name="android_topbar_settings_cd">Настройки</string>
@@ -1813,6 +1821,14 @@
     <string name="search_downloading_named">Загружается %1$s</string>
     <string name="search_downloading_named_percent">Загружается %1$s, %2$s %%</string>
     <string name="search_editions_btn">Издания</string>
+    <plurals name="search_fans_count">
+        <item quantity="one">%1$d фанат</item>
+        <item quantity="few">%1$d фаната</item>
+        <item quantity="many">%1$d фанатов</item>
+        <item quantity="other">%1$d фанатов</item>
+    </plurals>
+    <string name="search_fans_k">%1$s тыс. фанатов</string>
+    <string name="search_fans_m">%1$s млн фанатов</string>
     <string name="search_filter_all">Все</string>
     <string name="search_filters">Фильтры</string>
     <string name="search_filters_active">Фильтры, активно: %1$s</string>

@@ -4668,6 +4668,8 @@ class MainViewModel @JvmOverloads constructor(
 
     // --- QR Pairing, Native OIDC & OS Share-Sheet Delegations ---
 
+    private var laterPairingLink: String? = null
+
     fun handleIncomingRoute(route: IncomingRoute) {
         when (route) {
             is IncomingRoute.SharedText -> {
@@ -4687,7 +4689,9 @@ class MainViewModel @JvmOverloads constructor(
                         // Until then only the logo is drawn.
                         _uiState.first { !it.isBooting }
                         showNotice(savedLanguageString(R.string.android_qr_already_signed_in, name), isError = true)
-                    } else if (!pairingState.value.isRedeeming) {
+                    } else if (pairingState.value.isRedeeming) {
+                        laterPairingLink = route.rawUri
+                    } else {
                         devicePairingController.openSheet()
                         onQrScanned(route.rawUri)
                     }
@@ -4760,7 +4764,10 @@ class MainViewModel @JvmOverloads constructor(
 
     fun openQrScanner() = devicePairingController.openSheet()
 
-    fun dismissQrScanner() = devicePairingController.closeSheet()
+    fun dismissQrScanner() {
+        laterPairingLink = null
+        devicePairingController.closeSheet()
+    }
 
     fun onQrScanned(rawPayload: String) = pair { handleScannedQrPayload(rawPayload, deviceName = it) }
 
@@ -4784,7 +4791,18 @@ class MainViewModel @JvmOverloads constructor(
             devicePairingController.send(saved.deviceName)?.onSuccess { (serverUrl, exchange) ->
                 finishNativeAuthExchange(SignInPlace.PAIRING, serverUrl, exchange)
             }
+            sendLaterPairingLink()
         }
+    }
+
+    /** A link opened while a code was on its way is sent if that one signed nobody in. */
+    private fun sendLaterPairingLink() {
+        val link = laterPairingLink ?: return
+        if (pairingState.value.isRedeeming) return
+        laterPairingLink = null
+        if (isSigningIn() || _uiState.value.config.isConfigured) return
+        devicePairingController.openSheet()
+        onQrScanned(link)
     }
 
     fun probeServerSsoOptions(serverUrl: String) {
@@ -5963,7 +5981,7 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         val trackId = _uiState.value.playback.currentTrackId ?: return
-        showNotice("Starting track radio...")
+        showNotice(savedLanguageString(R.string.android_starting_radio))
         viewModelScope.launch {
             val started = mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_START_RADIO, trackId)
             if (started) {
@@ -10680,9 +10698,10 @@ class MainViewModel @JvmOverloads constructor(
                 pendingImportedTitles.clear()
                 if (imported.isNotEmpty()) {
                     val notice = when {
-                        imported.size > 1 -> "Added ${imported.size} tracks to your library"
-                        imported[0].isNotBlank() -> "Added \"${imported[0].trim()}\" to your library"
-                        else -> "Added to your library"
+                        imported.size > 1 -> LocalizedContext.wrapSaved(appContext).resources
+                            .getQuantityString(R.plurals.android_plural_added_to_library, imported.size, imported.size)
+                        imported[0].isNotBlank() -> savedLanguageString(R.string.search_added_named, imported[0].trim())
+                        else -> savedLanguageString(R.string.android_added_to_library)
                     }
                     showNotice(notice)
                 }
@@ -12125,24 +12144,6 @@ internal fun mergeRemoteCatalogResults(
     )
 }
 
-internal fun formatFanCount(fanCount: ULong?): String? {
-    val count = fanCount ?: return null
-    if (count == 0uL) return null
-    return when {
-        count >= 1_000_000uL -> {
-            val millions = count.toDouble() / 1_000_000.0
-            val formatted = String.format(java.util.Locale.ROOT, "%.1f", millions).removeSuffix(".0")
-            "${formatted}M fans"
-        }
-        count >= 1_000uL -> {
-            val thousands = count.toDouble() / 1_000.0
-            val formatted = String.format(java.util.Locale.ROOT, "%.1f", thousands).removeSuffix(".0")
-            "${formatted}K fans"
-        }
-        count == 1uL -> "1 fan"
-        else -> "$count fans"
-    }
-}
 
 internal fun formatReleaseYear(releaseDate: String?): String? {
     val trimmed = releaseDate?.trim().orEmpty()

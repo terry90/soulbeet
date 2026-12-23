@@ -27,6 +27,15 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class FocusTest {
+    @Test
+    fun noPlaceAsksForTheFocusInAWayThatCanEndTheApp() {
+        val bare = java.io.File("src/main/kotlin").walk()
+            .filter { it.extension == "kt" && it.name != "Focus.kt" }
+            .flatMap { file -> file.readLines().filter { ".requestFocus()" in it }.map { "${file.name}: ${it.trim()}" } }
+            .toList()
+        assertTrue(bare.joinToString("\n"), bare.isEmpty())
+    }
+
     @get:Rule val compose = createComposeRule()
 
     @Test

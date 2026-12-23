@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.components
 
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -79,24 +80,21 @@ fun CollectionActions(
     val shuffle = stringResource(R.string.android_common_shuffle)
     val takesPress = rememberTakesPress()
     val measurer = rememberTextMeasurer()
+    // As Text draws it, with what the theme adds between the letters.
+    val drawn = LocalTextStyle.current
     BoxWithConstraints(modifier.fillMaxWidth()) {
         @Composable
         fun width(word: String, style: TextStyle): Dp =
-            with(LocalDensity.current) { measurer.measure(word, style).size.width.toDp() }
+            with(LocalDensity.current) { measurer.measure(word, drawn.merge(style)).size.width.toDp() }
         val circles = (Height + Between) * listOfNotNull(offline, dots).size
         val playWidth = width(play, playWord)
         val pill = IconAndSpace + Sides * 2
         val fits = playWidth + pill + Between + width(shuffle, shuffleWord) + pill + circles <= maxWidth
         val playRoom = maxWidth - Between - Height - circles
         val playHasIcon = fits || playWidth + pill <= playRoom
-        // The largest text on the smallest phone: the word gets smaller before it gets cut.
+        // The word goes before it gets cut: first the room at its sides, then the word itself.
         val tight = !playHasIcon && playWidth + Sides * 2 > playRoom
-        val playStyle = if (tight) {
-            val share = ((playRoom - Sides - 1.dp) / playWidth).coerceAtMost(1f)
-            with(LocalDensity.current) { playWord.copy(fontSize = (playWord.fontSize.toDp() * share).toSp()) }
-        } else {
-            playWord
-        }
+        val worded = playHasIcon || playWidth + Sides <= playRoom
         Row(
             horizontalArrangement = Arrangement.spacedBy(Between),
             verticalAlignment = Alignment.CenterVertically,
@@ -108,12 +106,17 @@ fun CollectionActions(
                     .alpha(if (enabled) 1f else 0.5f)
                     .clip(SoulbeetShapes.full)
                     .background(colors.leafSolid)
-                    .clickable(enabled = enabled, role = Role.Button) { if (takesPress()) onPlay() },
+                    .clickable(enabled = enabled, role = Role.Button) { if (takesPress()) onPlay() }
+                    .then(if (worded) Modifier else Modifier.size(Height).semantics { contentDescription = play }),
             ) {
-                PillWords(
-                    Icons.Filled.PlayArrow.takeIf { playHasIcon }, play, playStyle.copy(color = colors.leafInk),
-                    sides = if (tight) Sides / 2 else Sides,
-                )
+                if (worded) {
+                    PillWords(
+                        Icons.Filled.PlayArrow.takeIf { playHasIcon }, play, playWord.copy(color = colors.leafInk),
+                        sides = if (tight) Sides / 2 else Sides,
+                    )
+                } else {
+                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp), colors.leafInk)
+                }
             }
             Box(
                 contentAlignment = Alignment.Center,

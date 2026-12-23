@@ -72,6 +72,7 @@
     <string name="activity_song_off_the_list">%1$s ya no está en la lista.</string>
     <string name="activity_status_paused">En pausa</string>
     <string name="activity_status_running">En curso</string>
+    <string name="android_added_to_library">Añadido a tu biblioteca</string>
     <plurals name="android_age_days">
         <item quantity="one">hace %1$d día</item>
         <item quantity="other">hace %1$d días</item>
@@ -465,6 +466,10 @@
     <string name="android_player_source_library">Biblioteca Soulbeet</string>
     <string name="android_player_source_offline_cache">Caché local sin conexión</string>
     <string name="android_player_unmute_remote_cd">Activar sonido en dispositivo remoto</string>
+    <plurals name="android_plural_added_to_library">
+        <item quantity="one">%1$d canción añadida a tu biblioteca</item>
+        <item quantity="other">%1$d canciones añadidas a tu biblioteca</item>
+    </plurals>
     <plurals name="android_plural_albums">
         <item quantity="one">%1$d álbum</item>
         <item quantity="other">%1$d álbumes</item>
@@ -800,6 +805,7 @@
     <string name="android_sound_stat_songs">Canciones en biblio</string>
     <string name="android_sound_subtitle">A lo que siempre vuelves, lo que sube y las épocas que definen tu biblioteca.</string>
     <string name="android_sound_tap_era_hint">Toca para mezclar</string>
+    <string name="android_starting_radio">Iniciando la radio de la canción…</string>
     <string name="android_topbar_notifications_cd">Notificaciones</string>
     <string name="android_topbar_notifications_unread_cd">Notificaciones: %1$d sin leer</string>
     <string name="android_topbar_settings_cd">Ajustes</string>
@@ -1669,6 +1675,12 @@
     <string name="search_downloading_named">Descargando %1$s</string>
     <string name="search_downloading_named_percent">Descargando %1$s, %2$s %%</string>
     <string name="search_editions_btn">Ediciones</string>
+    <plurals name="search_fans_count">
+        <item quantity="one">%1$d fan</item>
+        <item quantity="other">%1$d fans</item>
+    </plurals>
+    <string name="search_fans_k">%1$sK fans</string>
+    <string name="search_fans_m">%1$sM fans</string>
     <string name="search_filter_all">Todo</string>
     <string name="search_filters">Filtros</string>
     <string name="search_filters_active">Filtros, activos: %1$s</string>

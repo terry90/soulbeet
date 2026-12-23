@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.screens
 
+import org.soulbeet.app.ui.components.BesideOrUnder
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -496,13 +497,12 @@ private fun Facts(lines: List<Pair<String, String>>) {
     val labels = with(LocalDensity.current) { widest.toDp() } + 1.dp
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((label, value) in lines) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            BesideOrUnder(
+                labelWidth = labels,
+                label = { Text(label, color = colors.textSecondary, style = style) },
+                value = { Text(value, color = colors.textPrimary, style = pickText(13, 19f, FontWeight.Medium)) },
                 modifier = Modifier.semantics(mergeDescendants = true) {},
-            ) {
-                Text(label, Modifier.width(labels), colors.textSecondary, style = style)
-                Text(value, Modifier.weight(1f), colors.textPrimary, style = pickText(13, 19f, FontWeight.Medium))
-            }
+            )
         }
     }
 }

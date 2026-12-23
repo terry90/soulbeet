@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.components
 
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
@@ -138,13 +139,18 @@ class CollectionActionsTest {
         room.value = 288.dp
         show()
         assertOneLine(shuffleInWords = false)
-        val layouts = mutableListOf<TextLayoutResult>()
-        compose.onNodeWithText(word(R.string.android_common_play), useUnmergedTree = true)
-            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        val text = layouts.single()
-        val wants = text.multiParagraph.maxIntrinsicWidth
-        assertTrue("$wants in ${text.size}", wants <= text.size.width + 1f && !text.isLineEllipsized(0))
-        assertTrue("still larger than normal", text.layoutInput.style.fontSize.value * 2 > 15f)
+        // Whole, or the icon alone with the word for a screen reader. Never smaller.
+        val play = word(R.string.android_common_play)
+        val words = compose.onAllNodesWithText(play, useUnmergedTree = true).fetchSemanticsNodes()
+        if (words.isEmpty()) {
+            compose.onNodeWithContentDescription(play).assertExists()
+        } else {
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(play, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            assertTrue(!layouts.single().isLineEllipsized(0))
+            assertEquals(15f, layouts.single().layoutInput.style.fontSize.value)
+        }
     }
 
     @Test

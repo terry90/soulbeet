@@ -1,15 +1,14 @@
 package org.soulbeet.app.ui.screens
 
+import org.soulbeet.app.ui.components.BesideOrUnder
 import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -112,26 +111,26 @@ internal fun DetailsDialog(
                 val labels = with(LocalDensity.current) { widest.toDp() }.coerceAtMost(maxWidth * 2 / 5)
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     lines.forEach { (label, values) ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            Text(
-                                text = stringResource(label),
-                                style = type.bodySm,
-                                color = colors.textSecondary,
-                                modifier = Modifier.width(labels),
-                            )
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                values.forEach {
-                                    Text(
-                                        text = it,
-                                        style = type.bodySm.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.textPrimary,
-                                    )
+                        BesideOrUnder(
+                            labelWidth = labels,
+                            label = {
+                                Text(text = stringResource(label), style = type.bodySm, color = colors.textSecondary)
+                            },
+                            value = {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    values.forEach {
+                                        Text(
+                                            text = it,
+                                            style = type.bodySm.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.textPrimary,
+                                        )
+                                    }
+                                    if (label == R.string.downloads_label_service) {
+                                        lossyService?.let { LossyMark(it) }
+                                    }
                                 }
-                                if (label == R.string.downloads_label_service) {
-                                    lossyService?.let { LossyMark(it) }
-                                }
-                            }
-                        }
+                            },
+                        )
                     }
                     if (output != null) {
                         Column(

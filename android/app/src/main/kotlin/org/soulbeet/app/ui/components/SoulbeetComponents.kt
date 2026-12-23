@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.components
 
+import androidx.compose.ui.platform.LocalConfiguration
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -579,6 +580,9 @@ fun TrackIndexCell(
     )
 }
 
+/** Screen width in dp for each step of text size below which a song row is tight. */
+private const val TightRowWidth = 260f
+
 /**
  * Unified track list row supporting Owned Library, Pending Discovery (Drop and Keep, and where a list
  * wants it a swipe), and Unowned Catalog (`0.78` opacity + `Acquire & Play` + `seam-light`).
@@ -672,6 +676,10 @@ fun TrackRow(
     }
     val heldAlpha = if (isHeld) 0.7f else 1f
 
+    // Large text on a narrow phone: cover and time give their room to the words.
+    val isTight = inAlbum == null &&
+        LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < TightRowWidth
+
     Column(modifier = modifier.fillMaxWidth()) {
         Box(modifier = Modifier.fillMaxWidth()) {
             // Subtle swipe background hint for Discovery rows
@@ -732,7 +740,7 @@ fun TrackRow(
             ) {
                 if (inAlbum != null) {
                     AlbumSongMark(inAlbum, isCurrent = isPlaying)
-                } else {
+                } else if (!isTight) {
                     TrackArtwork(
                         coverArtId = coverArtId,
                         artAuthority = artAuthority,
@@ -743,7 +751,7 @@ fun TrackRow(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
+                if (!isTight) Spacer(modifier = Modifier.width(12.dp))
 
                 Column(
                     modifier = Modifier
@@ -762,6 +770,7 @@ fun TrackRow(
                             maxLines = when {
                                 inAlbum != null -> 2
                                 playSlot -> 3
+                                isTight -> 2
                                 else -> 1
                             },
                             overflow = TextOverflow.Ellipsis,
@@ -784,7 +793,7 @@ fun TrackRow(
                             },
                             style = type.bodySm,
                             color = colors.textSecondary,
-                            maxLines = 1,
+                            maxLines = if (isTight) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
@@ -849,7 +858,7 @@ fun TrackRow(
                     }
 
                     else -> {
-                        if (inAlbum == null && durationSecs != null && durationSecs > 0L && !isPendingDiscovery) {
+                        if (inAlbum == null && !isTight && durationSecs != null && durationSecs > 0L && !isPendingDiscovery) {
                             Text(
                                 text = FormattingUtils.formatDurationSecs(durationSecs),
                                 style = type.monoSm,
