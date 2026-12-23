@@ -1,7 +1,9 @@
 package org.soulbeet.app.ui.components
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -10,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
@@ -95,5 +98,21 @@ internal fun PageUndoNotice(
                 placed.place(left, if (high) under else low)
             }
         }
+    }
+}
+
+/** The lower end of a page: what can be undone, and [message] above it, so that neither covers or moves the other. */
+@Composable
+internal fun PageNotices(
+    undoNotice: UndoNotice?,
+    onUndo: (key: String) -> Unit,
+    page: PaddingValues,
+    of: Any,
+    message: @Composable () -> Unit,
+) {
+    var undoBar by remember { mutableStateOf(0.dp) }
+    PageUndoNotice(undoNotice, onUndo, page, of, onBar = { undoBar = it })
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        Box(Modifier.undoNoticePlace(page).padding(bottom = if (undoBar > 0.dp) undoBar + 8.dp else 0.dp)) { message() }
     }
 }
