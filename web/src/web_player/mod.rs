@@ -483,7 +483,6 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let audio_for_bootstrap = Rc::clone(&audio_handle);
     let mut boot_future = use_future(move || {
         let my_boot_gen = *boot_gen.peek();
-        let mut studio = studio;
         #[cfg(feature = "web")]
         let audio_for_bootstrap = Rc::clone(&audio_for_bootstrap);
         async move {
@@ -600,25 +599,18 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 });
             }
 
-            // Bootstrap (OpenSubsonic coordinates + capabilities), then Navidrome browse data.
+            // Bootstrap (OpenSubsonic coordinates + capabilities).
             music_server::ask_where_the_music_is(auth, studio, player_state).await;
-            if *boot_gen.peek() != my_boot_gen {
-                return;
-            }
-            let nav_for_restore = studio
-                .bootstrap
-                .peek()
-                .as_ref()
-                .and_then(|boot| boot.navidrome.clone());
-            studio.bootstrap_loaded.set(true);
 
             // Initiate deferred reload audio restore as soon as Subsonic credentials arrive
             // (do not wait for slow browse fetches like `getPlaylists`). Keep `pending_restore`
             // intact while in Remote Control Mode so exiting remote mode restores cleanly.
             #[cfg(feature = "web")]
             if let Some(engine) = audio_for_bootstrap.as_ref() {
-                if studio.controlled_device_id.peek().is_none() {
-                    if let Some(ref nav) = nav_for_restore {
+                if *boot_gen.peek() == my_boot_gen
+                    && studio.controlled_device_id.peek().is_none()
+                {
+                    if let Some(ref nav) = studio.navidrome_info() {
                         if let Some(restore) = engine.take_pending_restore() {
                             let mut st_sig = player_state;
                             player_host::start_web_audio_restore(
@@ -635,8 +627,22 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     }
                 }
             }
+        }
+    });
 
-            if let Some(nav) = nav_for_restore {
+    // The lists of the library load once, with the first answer that names a music server.
+    // Placeholders end with them, or when no answer is on its way.
+    let mut lists_of = use_signal(|| None::<u64>);
+    use_effect(move || {
+        let mut studio = studio;
+        let settled = studio.server_question.read().is_settled();
+        if let Some(nav) = studio.navidrome_info() {
+            let my_boot_gen = *boot_gen.peek();
+            if lists_of.replace(Some(my_boot_gen)) == Some(my_boot_gen) {
+                return;
+            }
+            studio.bootstrap_loaded.set(true);
+            spawn(async move {
                 let (pl_res, alb_res, star_res) = futures::future::join3(
                     fetch_playlists(&nav),
                     fetch_recent_albums(&nav, 12),
@@ -687,7 +693,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 if let Some(err) = nav_err {
                     studio.show_toast(format!("Navidrome browse warning: {err}"));
                 }
-            }
+                studio.browse_loaded.set(true);
+            });
+        } else if settled {
+            studio.bootstrap_loaded.set(true);
             studio.browse_loaded.set(true);
         }
     });

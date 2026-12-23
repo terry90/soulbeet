@@ -29,6 +29,8 @@ use crate::navidrome_web::{fetch_playlists, fetch_recent_albums, fetch_starred_t
 #[cfg(feature = "web")]
 use super::mix_context::fetch_contextual_mixes_with_context;
 #[cfg(feature = "web")]
+use super::music_server;
+#[cfg(feature = "web")]
 use super::studio_context::WebStudioContext;
 use super::types::AcquireTrackState;
 #[cfg(feature = "web")]
@@ -429,16 +431,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     if let Some(settings) = settings_ctx {
                         settings.refresh_silently();
                     }
-                    if let Ok(boot) = auth.call(api::get_client_bootstrap()).await {
-                        if *gen_sig.peek() == my_gen
-                            && *s.session_gen.peek() == expected_session
-                            && auth.peek_user_id().as_deref() == Some(expected_user.as_str())
-                            && boot.user_id == expected_user
-                            && s.bootstrap.peek().as_ref() != Some(&boot)
-                        {
-                            s.bootstrap.set(Some(boot));
-                        }
-                    }
+                    music_server::ask_after_a_change(auth, s, player_state).await;
                 });
             }
             StateDomain::Notifications => {

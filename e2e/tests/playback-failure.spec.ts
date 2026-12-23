@@ -46,7 +46,7 @@ const answer = (extra: object) => ({
 async function stageAlbum(page: Page, { discovery = false } = {}) {
   const server: { stream: Stream; details: Details } = { stream: 'plays', details: 'known' };
   // Whether Soulbeet says where the music is, and how often the page asked.
-  const soulbeet: { next: 'answers' | 'fails once' | 'waits'; questions: number } = { next: 'answers', questions: 0 };
+  const soulbeet: { next: 'answers' | 'fails once' | 'waits' | 'knows none'; questions: number } = { next: 'answers', questions: 0 };
   const asked: string[] = [];
   const waiting: Route[] = [];
   const questions: Route[] = [];
@@ -79,6 +79,7 @@ async function stageAlbum(page: Page, { discovery = false } = {}) {
   await page.route('**/api/client/bootstrap', async (route) => {
     soulbeet.questions += 1;
     if (soulbeet.next === 'answers') return sayWhere(route);
+    if (soulbeet.next === 'knows none') return route.continue();
     if (soulbeet.next === 'waits') {
       questions.push(route);
       return;
@@ -477,6 +478,69 @@ test('a late answer still counts after Retry has asked again', async ({ context,
   await expect(button(page, 'Pause')).toBeVisible();
   expect(await isSilent(page)).toBe(false);
   expect(stage.soulbeet.questions).toBe(2);
+});
+
+/** Playlists, recent albums and starred songs, each with one entry. */
+async function stageLists(page: Page) {
+  const lists: Record<string, object> = {
+    getPlaylists: { playlists: { playlist: [{ id: 'evenings', name: 'Slow Evenings', songCount: 1, owner: 'listener' }] } },
+    getAlbumList2: { albumList2: { album: [{ id: 'night', name: 'Night Garden', artist: 'Hollow Pines', songCount: 1 }] } },
+    getStarred2: { starred2: { song: [song('tide', 'Low Tide Lights', 3)] } },
+  };
+  for (const [method, list] of Object.entries(lists)) {
+    await page.route(`**/rest/${method}*`, (route) => route.fulfill(answer(list)));
+  }
+}
+
+async function showsTheLists(page: Page) {
+  await expect(page.getByRole('list', { name: 'Starred tracks' })).toContainText('Low Tide Lights');
+  await expect(page.getByRole('main')).toContainText('Night Garden');
+  await expect(page.getByRole('complementary').first()).toContainText('Slow Evenings');
+}
+
+for (const [first, title] of [
+  ['answers late', 'the late first answer, after Retry'],
+  ['fails', 'Retry, after a refused first question'],
+  ['never answers', 'Retry, while the first question has no answer'],
+] as const) {
+  test(`the lists of the library come with ${title}`, async ({ context, page }) => {
+    const stage = await stageAlbum(page);
+    await stageLists(page);
+    await freshSession(context, page, 'lists-slow-soulbeet');
+    await playAlbum(page);
+    await expect(button(page, 'Pause')).toBeVisible();
+    stage.soulbeet.next = first === 'fails' ? 'fails once' : 'waits';
+    await page.goto('/');
+    await expect(says(page, 'Server not answering')).toBeVisible(AFTER_THE_WAIT);
+    await expect(page.getByRole('list', { name: 'Starred tracks' })).toHaveCount(0);
+
+    stage.soulbeet.next = first === 'answers late' ? 'waits' : 'answers';
+    stage.soulbeet.questions = 0;
+    await button(page, RETRY).click();
+    await expect.poll(() => stage.soulbeet.questions).toBe(1);
+    if (first === 'answers late') await stage.sayWhere(1);
+    await showsTheLists(page);
+    await expect(button(page, 'Pause')).toBeVisible();
+    await expect.poll(() => isSilent(page)).toBe(false);
+  });
+}
+
+test('the lists of the library come when a music server is connected later', async ({ context, page }) => {
+  const stage = await stageAlbum(page);
+  await stageLists(page);
+  await freshSession(context, page, 'lists-connected-later');
+  stage.soulbeet.next = 'knows none';
+  const live = new Promise((heard) => page.on('websocket', (socket) => {
+    if (socket.url().includes('/api/downloads/updates')) socket.once('framereceived', heard);
+  }));
+  await page.goto('/');
+  await expect.poll(() => stage.soulbeet.questions).toBeGreaterThan(0);
+  await live;
+  stage.soulbeet.next = 'answers';
+  // Another tab of the listener saves a setting.
+  const saved = await page.request.post('/api/settings', { data: { update: { accept_shares: false } } });
+  expect(saved.ok(), `save settings: ${saved.status()}`).toBe(true);
+  await showsTheLists(page);
 });
 
 test('a paused song asks Soulbeet again when Play is pressed', async ({ context, page }) => {

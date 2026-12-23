@@ -18,6 +18,8 @@ pub struct ServerQuestion {
     open: Option<u64>,
     /// The newest one with an answer that counted.
     answered: u64,
+    /// The newest one has ended, with or without an answer.
+    settled: bool,
 }
 
 impl ServerQuestion {
@@ -25,9 +27,25 @@ impl ServerQuestion {
         if self.open.is_some() {
             return None;
         }
-        self.last += 1;
-        self.open = Some(self.last);
+        self.open = Some(self.number());
         self.open
+    }
+
+    fn number(&mut self) -> u64 {
+        self.last += 1;
+        self.settled = false;
+        self.last
+    }
+
+    /// Whether the song still waited for `question`, which has ended.
+    fn end(&mut self, question: u64) -> bool {
+        self.settled |= question == self.last;
+        self.close(question)
+    }
+
+    /// Whether no answer is on its way any more.
+    pub(super) fn is_settled(&self) -> bool {
+        self.settled
     }
 
     /// Whether the song still waited for `question`.
@@ -53,6 +71,7 @@ impl ServerQuestion {
     /// For another listener.
     pub(super) fn forget(&mut self) {
         self.open = None;
+        self.settled = false;
     }
 }
 
@@ -63,7 +82,6 @@ pub(super) async fn ask_where_the_music_is(
     mut studio: WebStudioContext,
     player_state: Signal<PlayerState>,
 ) {
-    let session = *studio.session_gen.peek();
     let Some(question) = studio.server_question.write().ask() else {
         return;
     };
@@ -74,11 +92,32 @@ pub(super) async fn ask_where_the_music_is(
             fail_without_server(studio.bootstrap, player_state);
         }
     });
+    hear_the_answer(auth, studio, player_state, question).await;
+}
+
+/// Asks again because the settings changed, also while a server is known. No song waits for this.
+#[cfg(feature = "web")]
+pub(super) async fn ask_after_a_change(
+    auth: Auth,
+    mut studio: WebStudioContext,
+    player_state: Signal<PlayerState>,
+) {
+    let question = studio.server_question.write().number();
+    hear_the_answer(auth, studio, player_state, question).await;
+}
+
+async fn hear_the_answer(
+    auth: Auth,
+    mut studio: WebStudioContext,
+    player_state: Signal<PlayerState>,
+    question: u64,
+) {
+    let session = *studio.session_gen.peek();
     let answer = auth.call(api::get_client_bootstrap()).await.ok();
     if *studio.session_gen.peek() != session {
         return;
     }
-    let in_time = studio.server_question.write().close(question);
+    let in_time = studio.server_question.write().end(question);
     match answer.filter(|boot| auth.peek_user_id().as_ref() == Some(&boot.user_id)) {
         Some(boot) => {
             let names_a_server = boot.navidrome.is_some();
@@ -307,6 +346,26 @@ mod tests {
         question.forget();
         assert!(!question.close(second), "the listener signed out");
         assert!(question.ask().is_some());
+    }
+
+    #[test]
+    fn the_newest_question_says_when_no_answer_is_on_its_way() {
+        let mut question = ServerQuestion::default();
+        assert!(!question.is_settled(), "nobody has asked yet");
+        let first = question.ask().unwrap();
+        question.close(first);
+        assert!(!question.is_settled(), "its answer can still come");
+        let second = question.ask().unwrap();
+        assert!(question.end(second));
+        assert!(question.is_settled(), "whatever becomes of the first one");
+        question.end(first);
+        assert!(question.is_settled());
+        let changed = question.number();
+        assert!(!question.is_settled());
+        assert!(!question.end(changed), "no song waited for it");
+        assert!(question.is_settled());
+        question.forget();
+        assert!(!question.is_settled(), "another listener");
     }
 
     #[test]
