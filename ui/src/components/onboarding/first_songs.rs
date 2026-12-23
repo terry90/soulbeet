@@ -260,7 +260,7 @@ fn TitleRow(
             if is_arriving || on_fold.is_some() {
                 button {
                     r#type: "button",
-                    class: "min-h-[44px] max-w-[96px] shrink-0 whitespace-pre-line rounded-[4px] text-right text-[13px] leading-[18px] font-medium text-beet-text-secondary transition-colors hover:text-beet-text-primary cursor-pointer @min-[600px]:max-w-none @min-[600px]:whitespace-nowrap {FOCUS_RING}",
+                    class: "min-h-[44px] max-w-[96px] shrink-0 whitespace-pre-line @min-[340px]:whitespace-normal rounded-[4px] text-right text-[13px] leading-[18px] font-medium text-beet-text-secondary transition-colors hover:text-beet-text-primary cursor-pointer @min-[600px]:max-w-none @min-[600px]:whitespace-nowrap {FOCUS_RING}",
                     onclick: move |_| {
                         if is_arriving {
                             on_activity.call(());
@@ -280,8 +280,8 @@ fn TitleRow(
     }
 }
 
-/// Broken where the longer line is the shortest, so that on a phone the button takes no more room
-/// from the title than its words need.
+/// Broken where the longer line is the shortest, so that on the narrowest phones the button takes
+/// no more room from the title than its words need.
 fn in_two_lines(words: &str) -> String {
     let longer = |at: usize| words[..at].chars().count().max(words[at + 1..].chars().count());
     let gaps = words.match_indices(' ').map(|(at, _)| at);

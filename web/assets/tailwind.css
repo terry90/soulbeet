@@ -6550,6 +6550,11 @@
       align-self: center;
     }
   }
+  @container (width >= 340px) {
+    .\@min-\[340px\]\:whitespace-normal {
+      white-space: normal;
+    }
+  }
   @container (width >= 440px) {
     .\@min-\[440px\]\:flex-1 {
       flex: 1;

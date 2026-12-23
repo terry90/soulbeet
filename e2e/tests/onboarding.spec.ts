@@ -1057,6 +1057,15 @@ for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
         Math.round((await part.boundingBox())!.y - (await title.boundingBox())!.y);
       // Two lines, but one where the words fit.
       expect((await title.boundingBox())!.height).toBe(locale === 'en' ? 28 : 56);
+      if (locale === 'en') {
+        const skip = press('skip').getByText(word('skip'), { exact: true });
+        const height = async () => (await skip.boundingBox())!.height;
+        expect(await height()).toBe(36);
+        await page.setViewportSize({ width: 390, height: 844 });
+        await expect.poll(height).toBe(18);
+        await page.setViewportSize({ width: 320, height: 640 });
+        await expect.poll(height).toBe(36);
+      }
 
       /** `buttons` stand below each other over the whole width, the first one on top. */
       const column = async (buttons: Locator[]) => {
