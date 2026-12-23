@@ -161,6 +161,25 @@ test('the second press of a double one does not reach the next song', async ({ c
   await expect(row(page)).toContainText('Low Water');
 });
 
+test('the window of a new import is closed once its tab was left', async ({ context, page }) => {
+  await openImports(context, page, both);
+  // As Back and Forward do, which also work while a window is open.
+  const go = (tab: string) => page.evaluate((to) => {
+    history.pushState(history.state, '', `/activity?tab=${to}`);
+    dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+  }, tab);
+  const isOpen = (tab: RegExp) =>
+    expect(page.getByRole('tab', { name: tab, includeHidden: true })).toHaveAttribute('aria-selected', 'true');
+  await button(page.getByRole('main'), 'New import').click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await go('transfers');
+  await isOpen(/^Transfers/);
+  await go('imports');
+  await isOpen(/^Imports/);
+  await expect(card(page)).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
 test('a list that fails after a reconnect says so and comes back by itself', async ({ context, page }) => {
   const { asked, disconnect, reconnect } = await openImports(context, page, both);
   await disconnect();

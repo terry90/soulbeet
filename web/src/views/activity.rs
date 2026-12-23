@@ -227,9 +227,15 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
 
     let imports = studio.library_imports;
     let import_handlers = imports.use_handlers(t);
-    use_effect(move || imports.show(active_tab() == ActivityTab::Imports));
     use_drop(move || imports.show(false));
     let mut import_modal_open = use_signal(|| false);
+    use_effect(move || {
+        let is_shown = active_tab() == ActivityTab::Imports;
+        imports.show(is_shown);
+        if !is_shown {
+            import_modal_open.set(false);
+        }
+    });
     let playlists = use_playlist_imports(
         auth.user_id(),
         studio.list_freshness.lists(),

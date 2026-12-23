@@ -295,6 +295,12 @@ pub fn PlaylistImportsSection(
         ..
     } = imports;
     let mut wide = use_signal(|| false);
+    // The page can be gone before the section is.
+    use_drop(move || {
+        if let Ok(mut shown) = shown.try_write() {
+            *shown = None;
+        }
+    });
     let is_asking = *list.state().read() == UseResourceState::Pending;
     let refused = (imports.refused)();
     let sources = use_callback(move |job: String| {

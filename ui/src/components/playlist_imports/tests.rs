@@ -145,6 +145,7 @@ thread_local! {
     static SERVER: RefCell<Server> = RefCell::default();
     static ACCOUNT: RefCell<Option<Signal<&'static str>>> = const { RefCell::new(None) };
     static IS_LEFT: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) };
+    static IS_ANOTHER_TAB: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) };
     static LISTS: RefCell<Option<Signal<u32>>> = const { RefCell::new(None) };
     static ANSWERS: Cell<bool> = const { Cell::new(true) };
     static TAKES: Cell<bool> = const { Cell::new(false) };
@@ -196,12 +197,16 @@ fn Activity(account: &'static str, lists: u32) -> Element {
     };
     let imports = use_playlist_imports(Some(account.to_string()), lists, requests);
     SHOWN.with(|shown| shown.replace(Some(imports)));
+    let is_another_tab = use_signal(|| false);
+    IS_ANOTHER_TAB.with(|slot| slot.replace(Some(is_another_tab)));
     rsx! {
-        PlaylistImportsSection {
-            imports,
-            none: "Nothing here.",
-            is_offline: false,
-            load_diagnostics: None,
+        if !is_another_tab() {
+            PlaylistImportsSection {
+                imports,
+                none: "Nothing here.",
+                is_offline: false,
+                load_diagnostics: None,
+            }
         }
     }
 }
@@ -443,4 +448,20 @@ async fn the_first_list_loads_the_imports_again_only_when_it_came_late() {
         becomes(&mut dom, Freshness::Live);
         assert_eq!(asked().len(), loads, "{first:?}");
     }
+}
+
+#[tokio::test]
+async fn details_are_closed_once_another_tab_is_opened() {
+    serves(Ok(vec![job("j1", "failed")]));
+    let mut dom = page();
+    let imports = SHOWN.with(|shown| shown.borrow().expect("a page"));
+    let details = ("j1".to_string(), TransferAction::Details);
+    dom.in_scope(ScopeId::ROOT, || imports.on_action.call(details));
+    crate::settle(&mut dom);
+    assert!(dioxus_ssr::render(&dom).contains("role=\"dialog\""));
+    let tab = IS_ANOTHER_TAB.with(|slot| *slot.borrow());
+    set(&mut dom, tab, true);
+    set(&mut dom, tab, false);
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("Track") && !html.contains("role=\"dialog\""), "{html}");
 }
