@@ -187,6 +187,12 @@ async function listen(page: Page): Promise<() => Promise<string[]>> {
 /** A song that has only just come into the player takes no decision yet. */
 const playerHasSettled = (page: Page) => page.waitForTimeout(700);
 
+/** On a busy machine a window takes longer to start than any step in it. */
+async function openLibrary(page: Page): Promise<void> {
+  await page.goto('/library?tab=tracks');
+  await expect(page.getByRole('main').getByText('Song 6', { exact: true })).toBeVisible({ timeout: 60_000 });
+}
+
 async function transfer(page: Page): Promise<void> {
   await inPlayer(page, 'Connect devices').click();
   await player(page).getByRole('button', { name: /^Transfer playback to / }).click();
@@ -206,7 +212,7 @@ async function openTwoWindows(browser: Browser, context: BrowserContext, page: P
   await library.serve(there);
   await roomThere.watch(there);
   await loginViaApi(kitchen, user);
-  await there.goto('/library?tab=tracks');
+  await openLibrary(there);
   await there.getByRole('main').getByText('Song 1', { exact: true }).click();
   for (const window of [there, page]) {
     await expect(player(window)).toContainText('Song 1');
@@ -272,6 +278,7 @@ test('Keep and the favorite show in both windows and stay', async ({ baseURL, br
       await expect(inPlayer(there, press === 'Pause' ? 'Play' : 'Pause')).toBeVisible();
       for (const window of [there, page]) await expect(drop(window)).toHaveCount(0);
     }
+    await playerHasSettled(page);
     await inPlayer(page, 'Favorite track').click();
     for (const window of [there, page]) await expect(inPlayer(window, 'Remove from favorites')).toBeVisible();
     expect(library.decisions).toEqual([{ what: 'keep', song: 's1' }, { what: 'star', song: 's1' }]);
@@ -345,14 +352,14 @@ test('Play All says why it cannot play while the other window is away, and plays
   const { kitchen, library, room, there } = await openTwoWindows(browser, context, page, baseURL!);
   const playAll = page.getByRole('main').getByRole('button', { name: 'Play All', exact: true });
   try {
-    await page.goto('/library?tab=tracks');
+    await openLibrary(page);
     await expect(player(page)).toContainText('Song 1');
     await expect(playAll).toBeEnabled();
     // The window that came last becomes the active one when the playing one leaves. Nobody pressed
     // anything in it, so a browser plays nothing there.
     const idle = await kitchen.newPage();
     await library.serve(idle);
-    await idle.goto('/library?tab=tracks');
+    await openLibrary(idle);
     await expect(elsewhere(idle)).toBeVisible();
 
     await there.close();
@@ -371,7 +378,7 @@ test('Play All says why it cannot play while the other window is away, and plays
     // One more window joins, so that everybody gets the list of devices again.
     const late = await kitchen.newPage();
     await library.serve(late);
-    await late.goto('/library?tab=tracks');
+    await openLibrary(late);
     await expect(elsewhere(late)).toBeVisible();
     await page.waitForTimeout(1_000);
     await expect(elsewhere(page)).toHaveCount(0);
@@ -414,7 +421,7 @@ test('Play here brings the music of a window that is gone, and it does not play 
     // A third window becomes the active one. Its own silence is not what the listener asked for.
     const third = await kitchen.newPage();
     await library.serve(third);
-    await third.goto('/library?tab=tracks');
+    await openLibrary(third);
     await expect(elsewhere(third)).toBeVisible();
 
     await roomThere.cut();
@@ -499,7 +506,7 @@ test('a deletion that was asked about before the break is not confirmed during i
   } }));
   try {
     await there.getByRole('main').getByText('Song 5', { exact: true }).click();
-    await page.goto('/library?tab=tracks');
+    await openLibrary(page);
     await expect(player(page)).toContainText('Song 5');
     await playerHasSettled(page);
     await page.getByRole('main').getByRole('button', { name: 'More actions for Song 5', exact: true }).click();
