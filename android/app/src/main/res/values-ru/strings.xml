@@ -559,6 +559,12 @@
         <item quantity="many">%1$d треков в медиатеке</item>
         <item quantity="other">%1$d трека в медиатеке</item>
     </plurals>
+    <plurals name="android_plural_matches_found">
+        <item quantity="one">Найдено %1$d совпадение</item>
+        <item quantity="few">Найдено %1$d совпадения</item>
+        <item quantity="many">Найдено %1$d совпадений</item>
+        <item quantity="other">Найдено %1$d совпадения</item>
+    </plurals>
     <plurals name="android_plural_matching_tracks">
         <item quantity="one">%1$s подходящий трек</item>
         <item quantity="few">%1$s подходящих трека</item>

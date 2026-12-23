@@ -545,6 +545,10 @@
         <item quantity="one">%1$d canción de tu biblioteca</item>
         <item quantity="other">%1$d canciones de tu biblioteca</item>
     </plurals>
+    <plurals name="android_plural_matches_found">
+        <item quantity="one">%1$d coincidencia encontrada</item>
+        <item quantity="other">%1$d coincidencias encontradas</item>
+    </plurals>
     <plurals name="android_plural_matching_tracks">
         <item quantity="one">%1$s canción coincidente</item>
         <item quantity="other">%1$s canciones coincidentes</item>

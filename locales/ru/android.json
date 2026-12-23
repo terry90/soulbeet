@@ -205,6 +205,12 @@
     "many": "{formatted} подходящих треков",
     "other": "{formatted} подходящих трека"
   },
+  "android_plural_matches_found": {
+    "one": "Найдено {count} совпадение",
+    "few": "Найдено {count} совпадения",
+    "many": "Найдено {count} совпадений",
+    "other": "Найдено {count} совпадения"
+  },
   "android_plural_formatted_tracks": {
     "one": "{formatted} трек",
     "few": "{formatted} трека",

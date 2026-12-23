@@ -189,6 +189,10 @@
     "one": "{formatted} titre correspondant",
     "other": "{formatted} titres correspondants"
   },
+  "android_plural_matches_found": {
+    "one": "{count} édition trouvée",
+    "other": "{count} éditions trouvées"
+  },
   "android_plural_formatted_tracks": {
     "one": "{formatted} titre",
     "other": "{formatted} titres"

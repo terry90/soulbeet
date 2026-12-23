@@ -189,6 +189,10 @@
     "one": "{formatted} matching track",
     "other": "{formatted} matching tracks"
   },
+  "android_plural_matches_found": {
+    "one": "{count} match found",
+    "other": "{count} matches found"
+  },
   "android_plural_formatted_tracks": {
     "one": "{formatted} track",
     "other": "{formatted} tracks"

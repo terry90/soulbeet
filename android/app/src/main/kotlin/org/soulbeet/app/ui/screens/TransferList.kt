@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -414,7 +415,16 @@ private fun TransferRow(
         }
     }
 
+    val doing = when {
+        kept == null -> null
+        group.importSent -> R.string.downloads_importing
+        isFinding -> R.string.downloads_finding_matches
+        else -> null
+    }
+    val found = openDraft?.takeIf { matchPicker.reloadRefusal == null }?.found?.candidates?.size
+
     Column(modifier.fillMaxWidth()) {
+        if (kept != null) ReadOut(doing, found)
         // The picker starts with air of its own.
         val below = if (openDraft != null) 0.dp else 14.dp
         Column(Modifier.padding(start = margin, top = 14.dp, end = margin, bottom = below)) {
@@ -593,6 +603,38 @@ internal fun TransferReason(reason: String, modifier: Modifier = Modifier) {
         color = LocalSoulbeetColors.current.crimsonText,
         modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
+}
+
+/**
+ * Has what the card begins to do read out, as its button only changes its words, and how many
+ * matches were found, as the focus stays on the button. A card that is built while it does so
+ * already said it before it moved.
+ */
+@Composable
+private fun ReadOut(@StringRes doing: Int?, found: Int?) {
+    val before = remember { arrayOf(doing) }
+    val said = remember { arrayOf("") }
+    if (before[0] != doing) {
+        said[0] = when {
+            doing != null -> stringResource(doing)
+            before[0] != R.string.downloads_finding_matches || found == null -> ""
+            found == 0 -> stringResource(R.string.downloads_picker_no_matches)
+            else -> pluralStringResource(R.plurals.android_plural_matches_found, found, found)
+        }
+        before[0] = doing
+    }
+    val words = said[0]
+    // What takes no room at all is not read.
+    Box(Modifier.size(0.dp)) {
+        Box(
+            Modifier
+                .requiredSize(1.dp)
+                .semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    contentDescription = words
+                },
+        )
+    }
 }
 
 private fun Modifier.opensSongs(open: Boolean, onChange: (Boolean) -> Unit) = this

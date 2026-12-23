@@ -10,7 +10,9 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
@@ -811,6 +813,50 @@ class TransfersSheetTest {
         pause()
         compose.onNodeWithText("Edition 6").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("Edition 7").performScrollTo().performClick().assertIsSelected()
+    }
+
+    /** What the cards have read out besides their reasons. */
+    private fun readOut(): List<String> {
+        val isQuiet = SemanticsMatcher("is a live region that shows nothing") {
+            SemanticsProperties.LiveRegion in it.config && SemanticsProperties.Text !in it.config
+        }
+        val said = compose.onAllNodes(isQuiet).fetchSemanticsNodes()
+        said.forEach { assertTrue("${it.size}", it.size.width > 0 && it.size.height > 0) }
+        return said.flatMap { it.config[SemanticsProperties.ContentDescription] }.filter { it.isNotEmpty() }
+    }
+
+    @Test
+    fun whatTheCardBeginsToDoAndFindsIsReadOutOnce() {
+        show(nightGarden)
+        assertEquals(emptyList<String>(), readOut())
+        val title = compose.onNodeWithText("Night Garden").getUnclippedBoundsInRoot()
+        picker(MatchPickerUiState(isFinding = true))
+        assertEquals(listOf("Finding matches…"), readOut())
+        picker(opened(editions))
+        assertEquals(listOf("2 matches found"), readOut())
+        picker(MatchPickerUiState(isFinding = true))
+        picker(opened(matches()))
+        assertEquals(listOf("No automatic matches found."), readOut())
+        // Matches that did not load again say why instead.
+        picker(MatchPickerUiState(isFinding = true))
+        compose.waitForIdle()
+        picker(opened(editions).copy(reloadRefusal = "Could not reach the server."))
+        assertEquals(emptyList<String>(), readOut())
+
+        val importing = nightGarden.copy(importSent = true)
+        compose.runOnIdle { state.value = state.value.copy(transferSnapshot = listing(importing).transferSnapshot) }
+        assertEquals(listOf("Importing…"), readOut())
+        // Refused, the reason alone is read.
+        compose.runOnIdle { state.value = state.value.copy(transferSnapshot = listing(nightGarden).transferSnapshot) }
+        assertEquals(emptyList<String>(), readOut())
+
+        // On another card, as in another section, it was said before.
+        compose.runOnIdle { state.value = listing() }
+        compose.waitForIdle()
+        compose.runOnIdle { state.value = listing(importing) }
+        compose.onNodeWithText("Importing…").assertIsDisplayed()
+        assertEquals(emptyList<String>(), readOut())
+        assertEquals("takes no room", title.height, compose.onNodeWithText("Night Garden").getUnclippedBoundsInRoot().height)
     }
 
     @Test

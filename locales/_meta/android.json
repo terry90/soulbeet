@@ -965,6 +965,10 @@
     "context": "Filtered library track count with formatted number",
     "android": "app"
   },
+  "android_plural_matches_found": {
+    "context": "Only read out, once the releases to choose from for a downloaded album or song were found",
+    "android": "app"
+  },
   "android_plural_formatted_tracks": {
     "slot": "android_subtitle",
     "max_chars": 32,

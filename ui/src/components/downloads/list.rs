@@ -600,6 +600,11 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
             }
         }
     });
+    let doing = match row.import {
+        Some(_) if is_busy => Some(t.downloads_importing()),
+        Some(_) if is_loading => Some(t.downloads_finding_matches()),
+        _ => None,
+    };
     let refused = |asked: Asked| {
         (REFUSED.read().get(&(row.key.clone(), asked.clone())))
             .filter(|_| asked.is_offered(&row))
@@ -720,6 +725,9 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
             class: "py-[14px] {margins}",
             onfocusin: move |_| focused.set(Some(stands.clone())),
             onfocusout: move |_| focused.set(None),
+            if row.import.is_some() {
+                ReadOut { doing }
+            }
             div { class: "flex items-center gap-x-[12px] {line}",
                 if has_songs {
                     button {
@@ -816,6 +824,22 @@ fn Row(row: ListRow, wide: bool, handlers: ListHandlers, shared: Shared) -> Elem
                 }
             }
         }
+    }
+}
+
+/// Has what the card begins to do read out, as its button only changes its words. A card that is
+/// built while it does so already said it before it moved.
+#[component]
+fn ReadOut(doing: Option<&'static str>) -> Element {
+    let mut had = use_hook(|| CopyValue::new(doing));
+    let mut said = use_hook(|| CopyValue::new(None));
+    if *had.peek() != doing {
+        had.set(doing);
+        said.set(doing);
+    }
+    let said = *said.peek();
+    rsx! {
+        p { class: "sr-only", role: "status", aria_live: "polite", {said} }
     }
 }
 
@@ -1473,6 +1497,43 @@ mod tests {
         let page = html(&dom);
         assert!(says(&page, "Choose match"), "{page}");
         assert!(!says(&page, "Hide matches"), "{page}");
+    }
+
+    /// What the card has read out besides its reasons.
+    fn read_out(dom: &VirtualDom) -> String {
+        let page = html(dom);
+        let status = after(&page, "<p class=\"sr-only\" role=\"status\"");
+        texts(status.split("</p>").next().unwrap()).concat()
+    }
+
+    #[test]
+    fn what_the_card_begins_to_do_is_read_out_once() {
+        let (mut dom, button) = choose(None);
+        assert_eq!(read_out(&dom), "Finding matches…");
+        answer(&mut dom);
+        assert_eq!(read_out(&dom), "", "the reason says it");
+
+        CHOICES.set(Some(Ok(editions())));
+        crate::click_later(&mut dom, button);
+        assert_eq!(read_out(&dom), "");
+        let (mut dom, clicks) = waiting(vec![unsure()]);
+        assert_eq!(read_out(&dom), "");
+        import_as_is(&mut dom, &clicks);
+        assert_eq!(read_out(&dom), "Importing…");
+        // What else changes on the card does not say it again.
+        let mut row = unsure();
+        row.import_sent = true;
+        change(
+            &mut dom,
+            vec![row.clone(), song("Other.flac", State::Queued)],
+        );
+        assert_eq!(read_out(&dom), "Importing…");
+
+        // Built anew, as in another list or section, the card said it before.
+        let mut dom = list(vec![row]);
+        dom.rebuild_in_place();
+        assert!(says(&html(&dom), "Importing…"), "{}", html(&dom));
+        assert_eq!(read_out(&dom), "");
     }
 
     #[test]

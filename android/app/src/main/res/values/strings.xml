@@ -545,6 +545,10 @@
         <item quantity="one">%1$d library track</item>
         <item quantity="other">%1$d library tracks</item>
     </plurals>
+    <plurals name="android_plural_matches_found">
+        <item quantity="one">%1$d match found</item>
+        <item quantity="other">%1$d matches found</item>
+    </plurals>
     <plurals name="android_plural_matching_tracks">
         <item quantity="one">%1$s matching track</item>
         <item quantity="other">%1$s matching tracks</item>

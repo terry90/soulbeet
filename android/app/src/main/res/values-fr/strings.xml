@@ -545,6 +545,10 @@
         <item quantity="one">%1$d titre en bibliothèque</item>
         <item quantity="other">%1$d titres en bibliothèque</item>
     </plurals>
+    <plurals name="android_plural_matches_found">
+        <item quantity="one">%1$d édition trouvée</item>
+        <item quantity="other">%1$d éditions trouvées</item>
+    </plurals>
     <plurals name="android_plural_matching_tracks">
         <item quantity="one">%1$s titre correspondant</item>
         <item quantity="other">%1$s titres correspondants</item>

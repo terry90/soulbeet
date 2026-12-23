@@ -545,6 +545,10 @@
         <item quantity="one">%1$d Mediathek-Titel</item>
         <item quantity="other">%1$d Mediathek-Titel</item>
     </plurals>
+    <plurals name="android_plural_matches_found">
+        <item quantity="one">%1$d Treffer gefunden</item>
+        <item quantity="other">%1$d Treffer gefunden</item>
+    </plurals>
     <plurals name="android_plural_matching_tracks">
         <item quantity="one">%1$s passender Titel</item>
         <item quantity="other">%1$s passende Titel</item>

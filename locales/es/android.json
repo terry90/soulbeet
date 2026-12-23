@@ -189,6 +189,10 @@
     "one": "{formatted} canción coincidente",
     "other": "{formatted} canciones coincidentes"
   },
+  "android_plural_matches_found": {
+    "one": "{count} coincidencia encontrada",
+    "other": "{count} coincidencias encontradas"
+  },
   "android_plural_formatted_tracks": {
     "one": "{formatted} canción",
     "other": "{formatted} canciones"
