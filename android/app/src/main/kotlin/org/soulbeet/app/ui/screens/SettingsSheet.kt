@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -1145,7 +1146,27 @@ private fun NotificationSettings(
 internal fun CarControls(action: LibrarySecondaryAction, onSelect: (LibrarySecondaryAction) -> Unit) {
     SettingsHeading(R.string.android_settings_auto_controls)
     SettingsAutoSecondaryActionChips(selectedAction = action, onSelectAction = onSelect)
-    SettingsDetail(stringResource(R.string.android_settings_auto_controls_sub))
+    if (action == LibrarySecondaryAction.DISLIKE_SKIP) {
+        val colors = LocalSoulbeetColors.current
+        Surface(color = colors.crimsonSurface, shape = SoulbeetShapes.md) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.WarningAmber,
+                    contentDescription = null,
+                    tint = colors.crimsonText,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(R.string.android_settings_auto_controls_sub),
+                    style = LocalSoulbeetTypography.current.bodySm,
+                    color = colors.crimsonText,
+                )
+            }
+        }
+    }
 }
 
 @Composable

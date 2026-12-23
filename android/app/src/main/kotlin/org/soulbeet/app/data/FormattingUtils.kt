@@ -98,42 +98,14 @@ object FormattingUtils {
         }
     }
 
-    fun formatExpiryCountdown(
+    fun discoveryDaysLeft(
         expiresAtIso: String?,
         nowEpochMs: Long = System.currentTimeMillis(),
-    ): String? {
+    ): Long? {
         val raw = expiresAtIso?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val instant = runCatching { Instant.parse(raw) }.getOrNull() ?: return null
         val diffMs = instant.toEpochMilli() - nowEpochMs
-        if (diffMs <= 0L) return "EXPIRING"
-        val days = (diffMs / (24L * 60L * 60L * 1000L)).coerceAtLeast(0L)
-        return if (days >= 1L) {
-            "${days}D LEFT"
-        } else {
-            val hours = (diffMs / (60L * 60L * 1000L)).coerceAtLeast(1L)
-            "${hours}H LEFT"
-        }
-    }
-
-    /**
-     * Returns an expiry countdown label only when a discovery track is close to expiring
-     * (within [urgentDays] days), keeping non-urgent list rows calm.
-     */
-    fun formatUrgentExpiryCountdown(
-        expiresAtIso: String?,
-        urgentDays: Long = 3L,
-        nowEpochMs: Long = System.currentTimeMillis(),
-    ): String? {
-        val raw = expiresAtIso?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val instant = runCatching { Instant.parse(raw) }.getOrNull() ?: return null
-        val diffMs = instant.toEpochMilli() - nowEpochMs
-        if (diffMs <= 0L) return "EXPIRES TODAY"
-        val days = (diffMs / (24L * 60L * 60L * 1000L)).coerceAtLeast(0L)
-        return when {
-            days > urgentDays -> null
-            days >= 1L -> "${days}D LEFT"
-            else -> "EXPIRES TODAY"
-        }
+        return (diffMs / (24L * 60L * 60L * 1000L)).coerceAtLeast(0L)
     }
 
     /**

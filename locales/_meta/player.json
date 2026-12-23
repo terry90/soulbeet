@@ -22,17 +22,21 @@
   "player.radio": {
     "slot": "now_playing_utility",
     "max_chars": 14,
-    "context": "Button label to start track radio"
+    "context": "Button label to start track radio",
+    "android": "app"
+  },
+  "player.keep_failed": {
+    "context": "A Discovery song could not be kept. Its three buttons are back. {error} is a short sentence",
+    "android": "app"
+  },
+  "player.favorite_failed": {
+    "context": "The heart of a song could not be saved, it shows again what it was before. {error} is a short sentence",
+    "android": "app"
   },
   "player.share": {
     "slot": "now_playing_utility",
     "max_chars": 14,
     "context": "Button label to share the current track or album"
-  },
-  "player.inspect": {
-    "slot": "now_playing_utility",
-    "max_chars": 14,
-    "context": "Button label to inspect audio stream and metadata details"
   },
   "player.inspector_tab": {
     "slot": "now_playing_utility",
@@ -85,6 +89,12 @@
     "slot": "compact_pill",
     "max_chars": 18,
     "context": "Uppercase header label inside mobile Now Playing sheet"
+  },
+  "player.playing_from": {
+    "slot": "android_eyebrow",
+    "max_chars": 24,
+    "context": "Small uppercase line above the name of the list that plays, in the full player",
+    "android": "app"
   },
   "player.playing_on": {
     "slot": "status_banner",
@@ -152,12 +162,44 @@
   "player.keep": {
     "slot": "compact_pill",
     "max_chars": 18,
-    "context": "Discovery curation button to keep track in library"
+    "context": "Discovery curation button to keep track in library",
+    "android": "app"
   },
   "player.drop": {
     "slot": "compact_pill",
     "max_chars": 18,
-    "context": "Discovery curation button to drop/dismiss track"
+    "context": "Discovery curation button to drop/dismiss track",
+    "android": "app"
+  },
+  "player.favorite_and_keep": {
+    "slot": "decision_button",
+    "max_chars": 30,
+    "context": "Button between Drop and Keep on a Discovery song: keeps it and adds it to the favorites. A line may break only before the middle word, so the other spaces are no-break spaces",
+    "android": "app"
+  },
+  "player.kept": {
+    "slot": "decision_button",
+    "max_chars": 14,
+    "context": "Shown for two seconds in the place of Keep after a Discovery song was kept",
+    "android": "app"
+  },
+  "player.favorited": {
+    "slot": "decision_button",
+    "max_chars": 16,
+    "context": "Button with a filled heart: this song is a favorite, a press takes it off",
+    "android": "app"
+  },
+  "player.remove": {
+    "slot": "decision_button",
+    "max_chars": 14,
+    "context": "Button in the place of Drop for a song of the library: asks before it is removed",
+    "android": "app"
+  },
+  "player.favorite_short": {
+    "slot": "decision_button",
+    "max_chars": 14,
+    "context": "Button with an empty heart: adds a song of the library to the favorites",
+    "android": "app"
   },
   "player.shuffle": {
     "context": "Spoken name of the shuffle mark beside Up next",
@@ -427,6 +469,22 @@
     "slot": "status_subtitle",
     "max_chars": 64,
     "context": "Under Queue is empty",
+    "android": "app"
+  },
+  "player.discovery_badge": {
+    "context": "Small uppercase label: this song comes from Discovery and waits for a decision",
+    "android": "app"
+  },
+  "player.discovery_badge_urgent": {
+    "context": "The same label with the time that is left, for example Discovery · 9d left",
+    "android": "app"
+  },
+  "player.days_left_short": {
+    "context": "Days until a Discovery song leaves on its own, as short as possible",
+    "android": "app"
+  },
+  "player.expires_today": {
+    "context": "The song leaves Discovery today if nobody keeps it",
     "android": "app"
   }
 }

@@ -8,7 +8,7 @@ mod list_message;
 mod press_place;
 mod row_action;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 mod text_input;
 mod text_tabs;
 mod toggle;

@@ -68,12 +68,8 @@
     <string name="android_comp_download_target_cd">%1$s für offline laden</string>
     <string name="android_comp_downloading">Lädt...</string>
     <string name="android_comp_downloading_progress">Lade %1$s/%2$s</string>
-    <string name="android_comp_drop_discovery_cd">Entdecken-Titel verwerfen</string>
-    <string name="android_comp_drop_upper">VERWERFEN</string>
     <string name="android_comp_go_to_album">Zum Album</string>
     <string name="android_comp_go_to_artist">Zum Künstler</string>
-    <string name="android_comp_keep_discovery_cd">Entdecken-Titel behalten</string>
-    <string name="android_comp_keep_upper">BEHALTEN</string>
     <string name="android_comp_not_cached">%1$s · Nicht offline</string>
     <string name="android_comp_rate_stars_cd">Mit %1$s Sternen bewerten</string>
     <string name="android_comp_rated_stars_cd">Mit %1$s von 5 Sternen bewertet</string>
@@ -112,8 +108,6 @@
     <string name="android_connect_this_device">(Dieses Gerät)</string>
     <string name="android_connect_title">Geräte verbinden</string>
     <string name="android_connect_use_local">Lokal nutzen</string>
-    <string name="android_curation_drop">Verwerfen</string>
-    <string name="android_curation_keep">Behalten</string>
     <string name="android_discover_active_now_upper">JETZT AKTIV</string>
     <string name="android_discover_all_moments_count">Alle Momente (%1$d)</string>
     <string name="android_discover_all_moments_sub">Tippe auf einen Moment für eine Vorschau oder starte die Wiedergabe.</string>
@@ -129,7 +123,6 @@
     <string name="android_discover_live_location">Ungefährer Live-Standort</string>
     <string name="android_discover_live_location_sub">Aktualisiert Regen-, Schnee-, Sturm- und Sonnen-Mixe unterwegs</string>
     <string name="android_discover_loading_tracks">Entdecken-Titel werden geladen...</string>
-    <string name="android_discover_loading_upper">LÄDT...</string>
     <string name="android_discover_local_balance">Lokale Balance: %1$s%% lokal · %2$s%% intl.</string>
     <string name="android_discover_local_short">LOKAL</string>
     <string name="android_discover_location_denied">Standortzugriff verweigert. Nutze gespeicherte Stadt oder IP für Wetter-Mixe.</string>
@@ -141,7 +134,6 @@
     <string name="android_discover_no_tracks_era">Noch keine Titel für diese Ära verfügbar.</string>
     <string name="android_discover_no_tracks_mix">Noch keine Titel in diesem Mix verfügbar.</string>
     <string name="android_discover_pause_preview_cd">Vorschau pausieren</string>
-    <string name="android_discover_pending_upper">%1$d AUSSTEHEND</string>
     <string name="android_discover_picked_for_you">FÜR DICH GEWÄHLT</string>
     <string name="android_discover_play_era">%1$s spielen</string>
     <string name="android_discover_play_era_capsule_cd">Zeitkapsel %1$s abspielen</string>
@@ -154,7 +146,6 @@
     <string name="android_discover_status_ready">Bereit</string>
     <string name="android_discover_status_refreshing">Wird aktualisiert...</string>
     <string name="android_discover_syncing_tracks">Entdecken-Titel werden synchronisiert...</string>
-    <string name="android_discover_syncing_upper">SYNCHRONISIERE...</string>
     <string name="android_discover_taste_error">Geschmack- &amp; Wettereinstellungen konnten gerade nicht geladen werden.</string>
     <string name="android_discover_taste_loading">Musikherkunft und Wettereinstellungen werden geladen...</string>
     <string name="android_discover_taste_offline">Geschmack- &amp; Wettereinstellungen sind im Nur-Offline-Modus nicht verfügbar.</string>
@@ -409,7 +400,6 @@
     <string name="android_onboarding_username">Benutzername</string>
     <string name="android_onboarding_waiting_browser">Warte auf Browser...</string>
     <string name="android_onboarding_welcome">Willkommen bei Soulbeet</string>
-    <string name="android_player_add_playlist_cd">Zu Playlist hinzufügen</string>
     <string name="android_player_audio_fallback">AUDIO</string>
     <string name="android_player_bitrate_kbps">%1$s kbps</string>
     <string name="android_player_bitrate_variable">Variabel</string>
@@ -417,7 +407,6 @@
     <string name="android_player_collapse_cd">Player schließen</string>
     <string name="android_player_controlling">Steuerung von %1$s</string>
     <string name="android_player_devices">Geräte</string>
-    <string name="android_player_keep_discovery_cd">Entdeckung behalten</string>
     <string name="android_player_listening_on">Wiedergabe auf %1$s</string>
     <string name="android_player_local">Lokal</string>
     <string name="android_player_lyrics">Songtexte</string>
@@ -429,7 +418,6 @@
     <string name="android_player_pick_track">Wähle einen Titel zum Starten</string>
     <string name="android_player_play_cd">Abspielen</string>
     <string name="android_player_play_here">Hier abspielen</string>
-    <string name="android_player_playing_from">Wiedergabe aus</string>
     <string name="android_player_prev_cd">Vorheriger Titel</string>
     <string name="android_player_preview">Vorschau</string>
     <string name="android_player_preview_can_count">Diese Vorschau kann im Hörverlauf mitzählen.</string>
@@ -440,17 +428,12 @@
     <string name="android_player_remote_control">Fernsteuerung</string>
     <string name="android_player_remove_library_cd">Aus Mediathek entfernen</string>
     <string name="android_player_repeat_cd">Wiederholen umschalten</string>
-    <string name="android_player_share_cd">Titel teilen</string>
     <string name="android_player_shuffle_cd">Zufallswiedergabe</string>
     <string name="android_player_signal_chain">SIGNALWEG: %1$s · Quelle %2$s (%3$s) · %4$s</string>
     <string name="android_player_source_direct_stream">Direkter Server-Stream</string>
     <string name="android_player_source_library">Soulbeet-Mediathek</string>
     <string name="android_player_source_offline_cache">Lokaler Offline-Cache</string>
-    <string name="android_player_star_and_keep_cd">Favorit und behalten</string>
-    <string name="android_player_star_cd">Favorit</string>
-    <string name="android_player_track_radio_cd">Titel-Radio starten</string>
     <string name="android_player_unmute_remote_cd">Stummschaltung aufheben</string>
-    <string name="android_player_unstar_cd">Aus Favoriten entfernen</string>
     <plurals name="android_plural_albums">
         <item quantity="one">%1$d Album</item>
         <item quantity="other">%1$d Alben</item>
@@ -588,9 +571,9 @@
     <string name="android_settings_advanced_summary">Hörverlauf, Lautstärke und Warteschlange</string>
     <string name="android_settings_allow_notifs">Benachrichtigungen erlauben</string>
     <string name="android_settings_auto_controls">Schnellzugriff in Android Auto</string>
-    <string name="android_settings_auto_controls_sub">Je nach Einstellung kann ein Stern deine Bewertung öffentlich machen oder den Titel löschen.</string>
+    <string name="android_settings_auto_controls_sub">„1★ &amp; weiter“ kann den Titel löschen, wenn das Löschen bei einem Stern eingeschaltet ist. Bei einem neuen Tipp heißt diese Taste „Verwerfen“. Im Auto, in der Benachrichtigung und im Widget gibt es kein Rückgängig.</string>
     <string name="android_settings_auto_download">Automatische Downloads</string>
-    <string name="android_settings_auto_one_star">1★ &amp; Weiter</string>
+    <string name="android_settings_auto_one_star">1★ &amp; weiter</string>
     <string name="android_settings_auto_track_radio">Titel-Radio</string>
     <string name="android_settings_autopin_drive">Auto-Mix</string>
     <string name="android_settings_autopin_drive_sub">Hält deinen täglichen Auto-Mix offline bereit</string>
@@ -902,6 +885,8 @@
         <item quantity="one">Zu viele Versuche. Versuch es in %1$d Sekunde erneut.</item>
         <item quantity="other">Zu viele Versuche. Versuch es in %1$d Sekunden erneut.</item>
     </plurals>
+    <string name="discover_new_picks_heading">Neue Tipps</string>
+    <string name="discover_pick_of">%1$s von %2$d</string>
     <string name="discover_preview_pending">Dieser Titel ist noch nicht bereit.</string>
     <string name="discover_saved_living_mix_toast">Dynamischer Mix „%1$s“ gespeichert</string>
     <string name="downloads_adding_to_library">Wird zur Mediathek hinzugefügt</string>
@@ -1088,7 +1073,11 @@
         <item quantity="one">%1$d Titel entfernt</item>
         <item quantity="other">%1$d Titel entfernt</item>
     </plurals>
+    <string name="player_days_left_short">Noch %1$d T.</string>
     <string name="player_disc_badge">ENTD</string>
+    <string name="player_discovery_badge">Entdeckung</string>
+    <string name="player_discovery_badge_urgent">Entdeckung · %1$s</string>
+    <string name="player_drop">Verwerfen</string>
     <string name="player_earlier">Zuvor</string>
     <string name="player_endless_finding">Suche nächste Titel...</string>
     <string name="player_endless_finding_short">Suche Titel…</string>
@@ -1096,16 +1085,27 @@
     <string name="player_endless_paused_repeat">Pausiert, solange Wiederholung aktiv ist</string>
     <string name="player_endless_paused_short">Pause wegen Wiederholung</string>
     <string name="player_endless_toggle_aria">Automatisch weiterspielen</string>
+    <string name="player_expires_today">Läuft heute ab</string>
+    <string name="player_favorite_and_keep">Favorit &amp; behalten</string>
+    <string name="player_favorite_failed">Favorit „%1$s“ konnte nicht geändert werden: %2$s</string>
+    <string name="player_favorite_short">Favorit</string>
+    <string name="player_favorited">Favorit</string>
+    <string name="player_keep">Behalten</string>
+    <string name="player_keep_failed">„%1$s“ konnte nicht behalten werden: %2$s</string>
+    <string name="player_kept">Behalten</string>
     <string name="player_lossless">Lossless</string>
     <string name="player_move_down">Nach unten</string>
     <string name="player_move_song">%1$s verschieben</string>
     <string name="player_move_up">Nach oben</string>
     <string name="player_on_device_badge">Auf %1$s</string>
+    <string name="player_playing_from">Wiedergabe aus</string>
     <string name="player_queue_empty_hint">Spiele einen Titel, um eine neue Warteschlange zu starten.</string>
     <string name="player_queue_empty_remote_hint">Spiele einen Titel, ein Album oder einen Mix für die Wiedergabe auf %1$s.</string>
     <string name="player_queue_empty_remote_title">Warteschlange auf %1$s ist leer</string>
     <string name="player_queue_empty_title">Warteschlange ist leer</string>
+    <string name="player_radio">Radio</string>
     <string name="player_refresh_songs">Neue Titel suchen</string>
+    <string name="player_remove">Entfernen</string>
     <string name="player_remove_from_queue">Aus Warteschlange entfernen</string>
     <string name="player_remove_track_from_queue_aria">%1$s aus Warteschlange entfernen</string>
     <string name="player_removed_song">%1$s entfernt</string>

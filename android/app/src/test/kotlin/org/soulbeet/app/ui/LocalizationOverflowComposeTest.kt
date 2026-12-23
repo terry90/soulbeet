@@ -54,7 +54,6 @@ import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.DiscoveryHistoryState
 import org.soulbeet.app.R
-import org.soulbeet.app.TriageCardItem
 import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.ListeningStylePortraitUi
 import org.soulbeet.app.data.PersistedAppConfig
@@ -63,11 +62,9 @@ import org.soulbeet.app.data.YourSoundPortraitUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetTheme
-import org.soulbeet.app.ui.components.DiscoveryCurationRow
 import org.soulbeet.app.ui.screens.Appearance
 import org.soulbeet.app.ui.screens.AutomaticDownloads
 import org.soulbeet.app.ui.screens.CarControls
-import org.soulbeet.app.ui.screens.CompactTriageStrip
 import org.soulbeet.app.ui.screens.DailyMixSegmentedSwitch
 import org.soulbeet.app.ui.screens.DailyMixTab
 import org.soulbeet.app.ui.screens.DownloadQuality
@@ -82,7 +79,6 @@ import org.soulbeet.app.ui.screens.VolumeSettings
 import org.soulbeet.app.ui.screens.VolumeSwitch
 import org.soulbeet.app.ui.screens.YourSoundView
 import org.soulbeet.core.FfiDiscoveryHistory
-import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.media.ENDLESS_FEEL_BALANCED
 import org.soulbeet.media.LocalizedContext
 
@@ -163,43 +159,6 @@ class LocalizationOverflowComposeTest {
                     "maxLineWidth=$maxLineWidth, bounds=$bounds)",
                 ellipsized || clippedHorizontally || layout.didOverflowHeight,
             )
-        }
-    }
-
-    @Test
-    fun discoveryCurationRowFitsWithoutOverflowAcrossAllLocalesAndFontScales() {
-        var activeLocale by mutableStateOf("en")
-        var activeScale by mutableFloatStateOf(1.0f)
-
-        composeRule.setContent {
-            LocalizedViewport(localeTag = activeLocale, fontScale = activeScale) {
-                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
-                    DiscoveryCurationRow(
-                        onDrop = {},
-                        onStarAndKeep = {},
-                        onKeep = {},
-                    )
-                }
-            }
-        }
-
-        val expectedByLocale = mapOf(
-            "en" to listOf("Drop", "Keep"),
-            "fr" to listOf("Ignorer", "Garder"),
-            "de" to listOf("Verwerfen", "Behalten"),
-            "es" to listOf("Descartar", "Guardar"),
-            "ru" to listOf("Убрать", "Оставить"),
-        )
-
-        for ((locale, labels) in expectedByLocale) {
-            for (scale in fontScales) {
-                activeLocale = locale
-                activeScale = scale
-                composeRule.waitForIdle()
-                labels.forEach { label ->
-                    assertTextFitsWithoutOverflow(label, locale, scale)
-                }
-            }
         }
     }
 
@@ -564,71 +523,6 @@ class LocalizationOverflowComposeTest {
                     composeRule.onNodeWithText(label, useUnmergedTree = true).performScrollTo()
                     assertTextFitsWithoutOverflow(label, locale, scale)
                 }
-            }
-        }
-    }
-
-    @Test
-    fun compactTriageStripFitsWithoutOverflowAcrossAllLocalesAndFontScales() {
-        var activeLocale by mutableStateOf("en")
-        var activeScale by mutableFloatStateOf(1.0f)
-
-        val sampleItem = TriageCardItem(
-            discovery = FfiDiscoveryTrack(
-                id = "disc-1",
-                songId = "song-1",
-                artist = "Khruangbin",
-                title = "Time (You and I)",
-                album = "Mordechai",
-                folderPath = null,
-                profileSlug = "fresh_picks",
-                mixSlug = "weekly_radar",
-                status = "pending",
-                createdAt = "2026-12-01T12:00:00Z",
-                expiresAt = null,
-                reasonJson = null,
-                excludeFromCoreTaste = false,
-                updatedAt = 1_700_000_000L,
-            ),
-            track = null,
-            isOfflineCached = false,
-        )
-
-        composeRule.setContent {
-            LocalizedViewport(localeTag = activeLocale, fontScale = activeScale) {
-                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    CompactTriageStrip(
-                        item = sampleItem,
-                        artAuthority = "org.soulbeet.app.art",
-                        isPlaying = false,
-                        isActionInFlight = false,
-                        canSkip = true,
-                        onPreview = {},
-                        onDrop = {},
-                        onKeep = {},
-                        onSkip = {},
-                    )
-                }
-            }
-        }
-
-        val expectedByLocale = mapOf(
-            "en" to Triple("Drop", "Keep", "Skip"),
-            "fr" to Triple("Ignorer", "Garder", "Passer"),
-            "de" to Triple("Verwerfen", "Behalten", "Überspringen"),
-            "es" to Triple("Descartar", "Guardar", "Saltar"),
-            "ru" to Triple("Убрать", "Оставить", "Дальше"),
-        )
-
-        for ((locale, triple) in expectedByLocale) {
-            val (dropLabel, keepLabel, skipCd) = triple
-            for (scale in fontScales) {
-                activeLocale = locale
-                activeScale = scale
-                composeRule.waitForIdle()
-                assertTextFitsWithoutOverflow(dropLabel, locale, scale)
-                assertTextFitsWithoutOverflow(keepLabel, locale, scale)
-                composeRule.onNodeWithContentDescription(skipCd, useUnmergedTree = true).assertIsDisplayed()
             }
         }
     }

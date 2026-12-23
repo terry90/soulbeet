@@ -36,8 +36,8 @@ use ui::{
     IconDisc3, IconListMusic, IconMusic, IconPlus, IconShare2, ListHint, Modal,
     MultiListenerGuardModal, PaletteCategory, PaletteCommand, PickNoticeCard, ShareButton,
     ShareModalTarget, ShareOutcome, SharePeople, SharePeopleState, SharePerson, ShortcutsModal,
-    StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar,
-    StudioTopBar,
+    SongDecision, StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer,
+    StudioSidebar, StudioTopBar,
 };
 
 use crate::assets::StudioAssets;
@@ -229,6 +229,10 @@ fn DesktopShell() -> Element {
         t,
     );
 
+    if let Some(track) = player.current_track() {
+        palette_commands.extend(PaletteCommand::decisions(t, &track));
+    }
+
     let has_server = studio.has_soulbeet_server();
     palette_commands.extend(settings_commands(
         t,
@@ -284,6 +288,8 @@ fn DesktopShell() -> Element {
                             || "sSpPxXlLqQiIrRmM12345".includes(key)
                         ));
                     if (!handled) return;
+                    // A key that is held down decides once.
+                    if (evt.repeat && "sSpPxX".includes(key)) return;
 
                     const upperTag = (tag || "").toUpperCase();
                     const isEscape = key === "Escape";
@@ -435,25 +441,25 @@ fn DesktopShell() -> Element {
                     "i" | "I" => st.toggle_drawer(DrawerTab::Inspector),
                     "s" | "S" => {
                         if let Some(track) = player.current_track() {
-                            let next = !track.starred;
-                            st.star_track(player, track, next);
+                            let decision = SongDecision::heart(&track);
+                            st.decide(player, track, decision);
                         }
                     }
                     "p" | "P" => {
                         if let Some(track) = player.current_track() {
                             if track.is_discovery {
-                                st.keep_track(player, track);
+                                st.decide(player, track, SongDecision::Keep);
                             }
                         }
                     }
                     "x" | "X" => {
                         if let Some(track) = player.current_track() {
-                            st.drop_track(player, track);
+                            st.decide(player, track, SongDecision::Drop);
                         }
                     }
                     "r" | "R" => {
                         if let Some(track) = player.current_track() {
-                            st.start_local_radio(player, track);
+                            st.decide(player, track, SongDecision::Radio);
                         }
                     }
                     "1" | "2" | "3" | "4" | "5" => {
@@ -560,17 +566,10 @@ fn DesktopShell() -> Element {
                     guard_preview: guard_preview.clone(),
                     guard_loading,
                     on_refresh_guard: move |song_id| studio.audit_delete_guard(song_id),
-                    on_open_guard_modal: move |track: ui::PlayerTrack| {
-                        let id = track.id.clone();
-                        studio.guard_preview.set(Some(fail_closed_guard_preview(
-                            id.clone(),
-                            t.guard_inspecting_protection().into(),
-                        )));
-                        studio.guard_modal_track.set(Some(track));
-                        studio.audit_delete_guard(id);
+                    on_open_guard_modal: move |track| {
+                        studio.decide(player, track, SongDecision::Remove);
                     },
-                    on_keep: move |track| studio.keep_track(player, track),
-                    on_drop: move |track| studio.drop_track(player, track),
+                    on_decide: move |(track, decision)| studio.decide(player, track, decision),
                     on_rate: move |(track, rating)| studio.rate_track(player, track, rating),
                     on_start_radio: move |track| studio.start_local_radio(player, track),
                     on_share: move |track| studio.open_share_track(&track),
@@ -688,11 +687,8 @@ fn DesktopShell() -> Element {
                 local_device_id: cfg.device_id.clone(),
                 controlled_device_id: controlled_device_id.clone(),
                 acquiring_in_flight: sync_st.syncing,
-                on_keep: move |track| studio.keep_track(player, track),
-                on_drop: move |track| studio.drop_track(player, track),
-                on_star: move |(track, starred)| studio.star_track(player, track, starred),
+                on_decide: move |(track, decision)| studio.decide(player, track, decision),
                 on_rate: move |(track, rating)| studio.rate_track(player, track, rating),
-                on_start_radio: move |track| studio.start_local_radio(player, track),
                 on_share: move |track| studio.open_share_track(&track),
                 on_claim_active_device: Some(EventHandler::new(move |_| {
                     studio.claim_connect_active(player);
@@ -845,7 +841,13 @@ fn DesktopShell() -> Element {
                         "connect.claim" => studio.claim_connect_active(player),
                         "connect.local" => studio.set_controlled_device(player, None),
                         other => {
-                            if let Some(target) = SettingsTarget::command(other) {
+                            if other.starts_with("curate.") {
+                                if let Some(track) = player.current_track() {
+                                    if let Some(decision) = PaletteCommand::decision(other, &track) {
+                                        studio.decide(player, track, decision);
+                                    }
+                                }
+                            } else if let Some(target) = SettingsTarget::command(other) {
                                 settings_target.set(Some(target));
                                 studio.active_section.set(StudioNavSection::Settings);
                             } else if let Some(dev_id) = other.strip_prefix("connect.control:") {

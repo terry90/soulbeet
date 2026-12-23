@@ -3,8 +3,8 @@
 //! Designed per `docs/design/DESIGN.md` §6.3 to sit unobtrusively over an IDE or browser:
 //! - 64×64 rounded artwork + drag-window handle
 //! - Title, Artist, and crisp mono codec badge (`FLAC · 24/96`, `OPUS 160`)
-//! - Prev / Play-Pause / Next transport + Star toggle
-//! - 1-click context-aware Discovery `Keep` / `Drop` when a staged Discovery track plays
+//! - Prev / Play-Pause / Next transport
+//! - The decision about a Discovery song, or the heart of a library song
 //! - Interactive seekable progress rail (swaps to Soulbeet `seam-light` while loading/buffering)
 //! - Restore Studio & Close buttons with monotonic window generation guard
 
@@ -12,8 +12,8 @@ use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, DesktopContext, LogicalSize, WindowBuilder};
 use ui::{
-    ArtFallbackKind, CoverImage, IconCheck, IconDiscover, IconHeart, IconPictureInPicture2,
-    IconSkipBack, IconSkipForward, IconThumbsDown, IconX, PlayButton, PlaybackNoticeLine,
+    ArtFallbackKind, CoverImage, DecisionSize, DecisionSong, DiscoveryDecision, IconDiscover,
+    IconPictureInPicture2, IconSkipBack, IconSkipForward, IconX, PlayButton, PlaybackNoticeLine,
 };
 
 use crate::assets::StudioAssets;
@@ -128,9 +128,7 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
     let tx_recover = action_tx.clone();
     let tx_next = action_tx.clone();
     let tx_restore = action_tx.clone();
-    let tx_star = action_tx.clone();
-    let tx_keep = action_tx.clone();
-    let tx_drop = action_tx.clone();
+    let tx_decide = action_tx.clone();
     let tx_seek = action_tx.clone();
     let max_dur = if snap.duration_secs.is_finite() && snap.duration_secs > 0.0 {
         snap.duration_secs
@@ -245,7 +243,7 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                         }
                     }
 
-                    // Row 2: Transport + Context-Aware Star / Discovery Keep & Drop
+                    // Row 2: the play buttons and the decision about the song
                     div {
                         class: "flex items-center justify-between gap-2 pt-1",
                         onmousedown: move |evt| evt.stop_propagation(),
@@ -288,60 +286,13 @@ fn MiniPlayerBody(props: MiniPlayerProps) -> Element {
                             }
                         }
 
-                        // Context-Aware Curation: Discovery Drop/Keep vs Library Star
                         if let Some(track) = current.clone() {
-                            div { class: "flex items-center gap-2.5 shrink-0",
-                                if track.is_discovery {
-                                    {
-                                        let td = track.clone();
-                                        let tk = track.clone();
-                                        rsx! {
-                                            button {
-                                                r#type: "button",
-                                                title: "{t.player_drop_from_discovery()}",
-                                                aria_label: "{t.player_drop_discovery_aria()}",
-                                                class: "w-7 h-7 rounded-full inline-flex items-center justify-center bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary cursor-pointer transition-colors",
-                                                onclick: move |_| {
-                                                    let _ = tx_drop.send(MiniPlayerAction::Drop(td.clone()));
-                                                },
-                                                IconThumbsDown { size: 12 }
-                                            }
-                                            button {
-                                                r#type: "button",
-                                                title: "{t.player_keep_in_library()}",
-                                                aria_label: "{t.player_keep_discovery_short_aria()}",
-                                                class: "inline-flex items-center gap-1 h-7 px-2.5 max-w-[116px] whitespace-nowrap rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 cursor-pointer",
-                                                onclick: move |_| {
-                                                    let _ = tx_keep.send(MiniPlayerAction::Keep(tk.clone()));
-                                                },
-                                                IconCheck { size: 12, class: "shrink-0".to_string() }
-                                                span { class: "truncate", "{t.player_keep()}" }
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    {
-                                        let ts = track.clone();
-                                        let starred = track.starred;
-                                        rsx! {
-                                            button {
-                                                r#type: "button",
-                                                aria_pressed: if starred { "true" } else { "false" },
-                                                title: if starred { t.player_unfavorite_track() } else { t.player_favorite_short() },
-                                                aria_label: if starred { t.player_unfavorite_track() } else { t.player_favorite_track() },
-                                                class: if starred {
-                                                    "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface cursor-pointer transition-colors"
-                                                } else {
-                                                    "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high cursor-pointer transition-colors"
-                                                },
-                                                onclick: move |_| {
-                                                    let _ = tx_star.send(MiniPlayerAction::Star(ts.clone(), !starred));
-                                                },
-                                                IconHeart { size: 15, filled: starred }
-                                            }
-                                        }
-                                    }
-                                }
+                            DiscoveryDecision {
+                                song: DecisionSong::from(&track),
+                                size: DecisionSize::Mini,
+                                on_decide: move |decision| {
+                                    let _ = tx_decide.send(MiniPlayerAction::Decide(Box::new(track.clone()), decision));
+                                },
                             }
                         }
                     }

@@ -9,9 +9,9 @@ use soulbeet_i18n::{format as i18n_format, use_i18n};
 use ui::{
     classify_local_playlist_category, format_duration, normalize_mix_slug,
     resolve_playlist_mix_sleeve_slug, use_player, ArtFallbackKind, CollectionActions, ConfirmModal,
-    CoverImage, IconChevronLeft, IconCloudCheck, IconCopy, IconDownload, IconListPlus, IconPencil,
+    CoverImage, DecisionSong, IconChevronLeft, IconCloudCheck, IconCopy, IconDownload, IconListPlus, IconPencil,
     IconPlay, IconRefreshCw, IconShuffle, IconTrash2, IconX, MenuTone, Modal, PlayerTrack,
-    PlaylistArtwork, PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons,
+    PlaylistArtwork, PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SongDecision,
     StudioMenuDivider, StudioMenuItem, StudioNavSection, TrackRow, TrackRowState,
 };
 
@@ -952,7 +952,7 @@ pub fn LibraryView() -> Element {
                                                         let src_pid_row = src_pid_rows.clone();
                                                         let t_star = track.clone();
                                                         let t_rate = track.clone();
-                                                        let t_keep = track.clone();
+                                                        let t_decide = track.clone();
                                                         let t_drop = track.clone();
                                                         let t_share = track.clone();
                                                         let t_inspect = track.clone();
@@ -962,21 +962,7 @@ pub fn LibraryView() -> Element {
                                                         let remove_tid = track.id.clone();
                                                         let remove_title = track.title.clone();
                                                         let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;
-                                                        let row_state = if offline_only && !track.is_offline_cached {
-                                                            TrackRowState::OfflineUnavailable
-                                                        } else if track.is_discovery {
-                                                            TrackRowState::PendingDiscovery {
-                                                                days_remaining: track.days_remaining,
-                                                                reason_label: track.reason_label.clone(),
-                                                                rating: track.rating,
-                                                            }
-                                                        } else {
-                                                            TrackRowState::Owned {
-                                                                is_offline_cached: track.is_offline_cached,
-                                                                starred: track.starred,
-                                                                rating: track.rating,
-                                                            }
-                                                        };
+                                                        let row_state = TrackRowState::of(track, offline_only);
                                                         rsx! {
                                                             div {
                                                                 key: "plt-{idx}-{track.id}",
@@ -998,9 +984,10 @@ pub fn LibraryView() -> Element {
                                                                                 Some(src_pid_row.clone()),
                                                                             );
                                                                         },
-                                                                        on_keep: move |_| studio.keep_track(player, t_keep.clone()),
-                                                                        on_drop: move |_| studio.drop_track(player, t_drop.clone()),
-                                                                        on_star: move |next| studio.star_track(player, t_star.clone(), next),
+                                                                        song: DecisionSong::from(track),
+                                                                        on_decide: move |decision| studio.decide(player, t_decide.clone(), decision),
+                                                                        on_drop: move |_| studio.decide(player, t_drop.clone(), SongDecision::Remove),
+                                                                        on_star: move |next| studio.decide(player, t_star.clone(), SongDecision::Favorite(next)),
                                                                         on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
                                                                         on_share: move |_| studio.open_share_track(&t_share),
                                                                         on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
@@ -1236,27 +1223,13 @@ pub fn LibraryView() -> Element {
                                                             let queue = artist_tracks.clone();
                                                             let t_star = track.clone();
                                                             let t_rate = track.clone();
-                                                            let t_keep = track.clone();
+                                                            let t_decide = track.clone();
                                                             let t_drop = track.clone();
                                                             let t_share = track.clone();
                                                             let t_inspect = track.clone();
                                                             let t_pl = track.clone();
                                                             let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;
-                                                            let row_state = if offline_only && !track.is_offline_cached {
-                                                                TrackRowState::OfflineUnavailable
-                                                            } else if track.is_discovery {
-                                                                TrackRowState::PendingDiscovery {
-                                                                    days_remaining: track.days_remaining,
-                                                                    reason_label: track.reason_label.clone(),
-                                                                    rating: track.rating,
-                                                                }
-                                                            } else {
-                                                                TrackRowState::Owned {
-                                                                    is_offline_cached: track.is_offline_cached,
-                                                                    starred: track.starred,
-                                                                    rating: track.rating,
-                                                                }
-                                                            };
+                                                            let row_state = TrackRowState::of(track, offline_only);
                                                             rsx! {
                                                                 div {
                                                                     key: "art-tr-{idx}-{track.id}",
@@ -1272,9 +1245,10 @@ pub fn LibraryView() -> Element {
                                                                             is_playing: row_playing,
                                                                             state: row_state,
                                                                             on_play: move |_| player.play_queue(queue.clone(), idx),
-                                                                            on_keep: move |_| studio.keep_track(player, t_keep.clone()),
-                                                                            on_drop: move |_| studio.drop_track(player, t_drop.clone()),
-                                                                            on_star: move |next| studio.star_track(player, t_star.clone(), next),
+                                                                            song: DecisionSong::from(track),
+                                                                            on_decide: move |decision| studio.decide(player, t_decide.clone(), decision),
+                                                                            on_drop: move |_| studio.decide(player, t_drop.clone(), SongDecision::Remove),
+                                                                            on_star: move |next| studio.decide(player, t_star.clone(), SongDecision::Favorite(next)),
                                                                             on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
                                                                             on_share: move |_| studio.open_share_track(&t_share),
                                                                             on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
@@ -1426,7 +1400,7 @@ pub fn LibraryView() -> Element {
                                                 let all = starred.clone();
                                                 let t_star = track.clone();
                                                 let t_rate = track.clone();
-                                                let t_keep = track.clone();
+                                                let t_decide = track.clone();
                                                 let t_drop = track.clone();
                                                 let t_share = track.clone();
                                                 let t_inspect = track.clone();
@@ -1446,21 +1420,7 @@ pub fn LibraryView() -> Element {
                                                     })
                                                 });
                                                 let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;
-                                                let row_state = if offline_only && !track.is_offline_cached {
-                                                    TrackRowState::OfflineUnavailable
-                                                } else if track.is_discovery {
-                                                    TrackRowState::PendingDiscovery {
-                                                        days_remaining: track.days_remaining,
-                                                        reason_label: track.reason_label.clone(),
-                                                        rating: track.rating,
-                                                    }
-                                                } else {
-                                                    TrackRowState::Owned {
-                                                        is_offline_cached: track.is_offline_cached,
-                                                        starred: track.starred,
-                                                        rating: track.rating,
-                                                    }
-                                                };
+                                                let row_state = TrackRowState::of(track, offline_only);
                                                 rsx! {
                                                     div {
                                                         key: "star-{track.id}",
@@ -1490,9 +1450,10 @@ pub fn LibraryView() -> Element {
                                                                 },
                                                                 on_artist_click: move |name: String| studio.open_artist_by_name(name),
                                                                 on_album_click: move |name: String| studio.open_album_by_name(name),
-                                                                on_keep: move |_| studio.keep_track(player, t_keep.clone()),
-                                                                on_drop: move |_| studio.drop_track(player, t_drop.clone()),
-                                                                on_star: move |next| studio.star_track(player, t_star.clone(), next),
+                                                                song: DecisionSong::from(track),
+                                                                on_decide: move |decision| studio.decide(player, t_decide.clone(), decision),
+                                                                on_drop: move |_| studio.decide(player, t_drop.clone(), SongDecision::Remove),
+                                                                on_star: move |next| studio.decide(player, t_star.clone(), SongDecision::Favorite(next)),
                                                                 on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
                                                                 on_share: move |_| studio.open_share_track(&t_share),
                                                                 on_inspect: move |_| studio.inspect_track(t_inspect.clone()),

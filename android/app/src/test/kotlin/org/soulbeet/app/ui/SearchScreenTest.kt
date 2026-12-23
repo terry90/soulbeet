@@ -65,7 +65,7 @@ class SearchScreenTest {
                     bottomContentPadding = PaddingValues(bottom = inset.value),
                     onQueryChange = { query.value = it },
                     onSubmitQuery = {}, onClearRecents = {}, onSelectFilter = {},
-                    onPlayTrack = {}, onStarTrack = {}, onAddToPlaylist = {}, onShareTrack = {},
+                    onPlayTrack = {}, onAddToPlaylist = {}, onShareTrack = {},
                     onOpenAlbum = {}, onOpenArtist = {}, onOpenPlaylist = {},
                     onAcquireTrack = {}, onOpenRemoteAlbum = {}, onOpenRemoteArtist = {},
                     onSearchDeepCatalog = {},

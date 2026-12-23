@@ -104,7 +104,10 @@ class FormattingAndThemeTest {
 
         val now = 1_700_000_000_000L
         val nineDaysLaterIso = java.time.Instant.ofEpochMilli(now + 9L * 86_400_000L + 3_600_000L).toString()
-        assertEquals("9D LEFT", FormattingUtils.formatExpiryCountdown(nineDaysLaterIso, nowEpochMs = now))
+        assertEquals(9L, FormattingUtils.discoveryDaysLeft(nineDaysLaterIso, nowEpochMs = now))
+        assertEquals("today", 0L, FormattingUtils.discoveryDaysLeft(nineDaysLaterIso, now + 9L * 86_400_000L))
+        assertEquals("overdue", 0L, FormattingUtils.discoveryDaysLeft(nineDaysLaterIso, now + 12L * 86_400_000L))
+        assertNull(FormattingUtils.discoveryDaysLeft(null, now))
     }
 
     @Test

@@ -187,7 +187,7 @@ class SheetScrollingTest {
             MixDetailSheet(
                 detail = detail, state = AppUiState(), artAuthority = "test.art", onDismiss = {},
                 onPlayAll = {}, onShuffle = {}, onPlayIndex = { actions += "$it" }, onSteer = {},
-                onTogglePin = { _, _ -> }, onStarTrack = {}, onAddToPlaylist = {}, onShareTrack = {},
+                onTogglePin = { _, _ -> }, onAddToPlaylist = {}, onShareTrack = {},
             )
         }
         val list = compose.onNode(hasScrollToIndexAction())
@@ -207,7 +207,7 @@ class SheetScrollingTest {
         show {
             ContainerDetailSheet(
                 detail = current.value, state = AppUiState(), artAuthority = "test.art", onDismiss = {},
-                onPlayAll = {}, onPlayIndex = { actions += "$it" }, onTogglePin = {}, onStarTrack = {},
+                onPlayAll = {}, onPlayIndex = { actions += "$it" }, onTogglePin = {},
                 onAddToPlaylist = {}, onShareTrack = {}, onShareAlbum = {}, onRemoveFromPlaylist = {},
                 onRemoveFromLibrary = {}, onRenamePlaylist = { _, _ -> }, onDeletePlaylist = { false },
             )

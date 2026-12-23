@@ -39,17 +39,15 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
-import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Share
@@ -58,7 +56,10 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.Bedtime
-import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -96,12 +97,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -121,11 +124,16 @@ import org.soulbeet.app.R
 import org.soulbeet.app.hasTransferableContent
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.LyricsSync
+import org.soulbeet.app.playingSong
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.DecisionIcons
+import org.soulbeet.app.ui.components.DecisionSize
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
+import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.EqualWidthActions
+import org.soulbeet.app.ui.components.MenuEntry
 import org.soulbeet.app.ui.components.PlayControlIcon
 import org.soulbeet.app.ui.components.PlaybackDeviceLabel
 import org.soulbeet.app.ui.components.PlaybackNoticeLine
@@ -139,7 +147,6 @@ import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.UndoNoticeBar
 import org.soulbeet.app.ui.components.overContent
 import org.soulbeet.app.ui.components.playControl
-import org.soulbeet.app.ui.components.standsBehind
 import org.soulbeet.app.ui.previewHintResource
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.media.FailureAction
@@ -164,6 +171,9 @@ internal fun devicePlatformLabel(platform: FfiDevicePlatform): String =
 
 /** Largest artwork edge (dp) in the single-column player. */
 internal const val NOW_PLAYING_MAX_ARTWORK_DP = 300f
+
+/** The cover shrinks to this before a row of buttons leaves the screen. */
+private val SmallCover = 48.dp
 
 /** Largest artwork edge (dp) in the square and side-by-side players. */
 internal const val NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP = 480f
@@ -204,18 +214,19 @@ internal fun nowPlayingLayoutMode(viewportWidthDp: Float, viewportHeightDp: Floa
 internal fun computeNowPlayingArtworkSizeDp(
     availableWidthDp: Float,
     availableHeightDp: Float,
-    isPendingDiscovery: Boolean,
+    hasLineBelow: Boolean,
     maxSizeDp: Float = NOW_PLAYING_MAX_ARTWORK_DP,
 ): Float {
-    val previewOverheadDp = if (isPendingDiscovery) 34f else 0f
+    val lineDp = if (hasLineBelow) 34f else 0f
     val verticalPaddingDp = 12f
-    val usableHeight = (availableHeightDp - previewOverheadDp - verticalPaddingDp).coerceAtLeast(0f)
+    val usableHeight = (availableHeightDp - lineDp - verticalPaddingDp).coerceAtLeast(0f)
     return minOf(availableWidthDp.coerceAtLeast(0f), usableHeight, maxSizeDp)
 }
 
 /**
- * Stacks [art], [details] and [actions]. Measure the controls first and use spare height
- * for artwork. On short screens keep each group together at the initial scroll position.
+ * Stacks [art], [details], [actions] and [below]. Measure the controls first and use spare height
+ * for artwork. On short screens keep each group together at the initial scroll position, [actions]
+ * before [below].
  * A `Column` cannot do this: `weight` does not work inside a vertical scroll.
  */
 @Composable
@@ -226,6 +237,7 @@ private fun ArtworkOverDetailsLayout(
     art: @Composable () -> Unit,
     details: @Composable () -> Unit,
     actions: @Composable () -> Unit,
+    below: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Layout(
@@ -233,6 +245,7 @@ private fun ArtworkOverDetailsLayout(
             Box(propagateMinConstraints = true) { art() }
             Box(propagateMinConstraints = true) { details() }
             Box(propagateMinConstraints = true) { actions() }
+            Box(propagateMinConstraints = true) { below() }
         },
         modifier = modifier,
     ) { measurables, constraints ->
@@ -240,11 +253,14 @@ private fun ArtworkOverDetailsLayout(
         val fullWidth = Constraints(minWidth = width, maxWidth = width)
         val detailsPlaceable = measurables[1].measure(fullWidth)
         val actionRow = measurables[2].measure(fullWidth)
+        val belowRow = measurables[3].measure(fullWidth)
+        val controls = actionRow.height + belowRow.height
         val viewport = viewportHeight.roundToPx()
         val minimum = minArtHeight.roundToPx()
         val aboveActions = viewport - detailsPlaceable.height
         val artHeight = when {
-            !keepActionsTogether -> (aboveActions - actionRow.height).coerceAtLeast(minimum)
+            !keepActionsTogether -> (aboveActions - controls).coerceAtLeast(minimum)
+            aboveActions - controls >= minimum -> aboveActions - controls
             aboveActions - actionRow.height >= minimum -> aboveActions - actionRow.height
             aboveActions >= minimum -> aboveActions
             else -> maxOf(viewport, minimum)
@@ -255,16 +271,39 @@ private fun ArtworkOverDetailsLayout(
         )
         val actionTop = artPlaceable.height + detailsPlaceable.height
         // At the end of the scroll, the seek and rating controls can fill one page.
-        val controlsHeight = detailsPlaceable.height + actionRow.height
+        val controlsHeight = detailsPlaceable.height + controls
         val extra = if (keepActionsTogether && actionTop + actionRow.height > viewport) {
             (viewport - controlsHeight).coerceAtLeast(0)
         } else 0
-        layout(width, actionTop + actionRow.height + extra) {
+        layout(width, actionTop + controls + extra) {
             artPlaceable.place(0, 0)
             detailsPlaceable.place(0, artPlaceable.height)
             actionRow.place(0, actionTop + extra / 2)
+            belowRow.place(0, actionTop + extra / 2 + actionRow.height)
         }
     }
+}
+
+/** "Discovery · 9d left", as far as the time is known. */
+@Composable
+private fun discoveryLine(daysLeft: Long?): String = when (daysLeft) {
+    null -> stringResource(R.string.player_discovery_badge)
+    0L -> stringResource(R.string.player_discovery_badge_urgent, stringResource(R.string.player_expires_today))
+    else -> stringResource(R.string.player_discovery_badge_urgent, stringResource(R.string.player_days_left_short, daysLeft.toInt()))
+}
+
+/** As wide as there is room and [out] more on both sides. */
+private fun Modifier.reachingOut(out: Dp): Modifier = layout { measurable, constraints ->
+    val extra = out.roundToPx()
+    val width = constraints.maxWidth + 2 * extra
+    val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+    layout(constraints.maxWidth, placeable.height) { placeable.place(-extra, 0) }
+}
+
+/** Leaves the rest of the line to what follows. */
+private fun Modifier.widthInShare(share: Float): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth * share).toInt()))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
 }
 
 @Composable
@@ -301,14 +340,9 @@ fun NowPlayingSheet(
     onSeekTo: (Long) -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
-    onKeepDiscovery: () -> Unit,
-    onDropDiscovery: () -> Unit,
-    onStarToggle: () -> Unit,
     onRate: (Int) -> Unit,
-    onRequestLibraryRemoval: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onShareTrack: () -> Unit,
-    onStartRadio: () -> Unit,
     onClickPlayingFrom: () -> Unit,
     onClickTitleOrAlbum: () -> Unit,
     onClickArtist: () -> Unit,
@@ -366,12 +400,14 @@ fun NowPlayingSheet(
             profile = pb.audioQualityProfile,
         )
     }
-    val reasonPill = remember(discoveryInfo) {
-        FormattingUtils.parseDiscoveryReason(discoveryInfo?.reasonJson)
-    }
-    val expiryPill = remember(discoveryInfo) {
-        FormattingUtils.formatExpiryCountdown(discoveryInfo?.expiresAt)
-    }
+    // Both lines stay until the song changes, so that nothing moves when it is kept.
+    var reasonLine by remember(activeTrackId) { mutableStateOf<String?>(null) }
+    remember(discoveryInfo) { FormattingUtils.parseDiscoveryReason(discoveryInfo?.reasonJson) }
+        ?.takeIf { it.isNotBlank() && it != reasonLine }
+        ?.let { reasonLine = it }
+    var hasDiscoveryLine by remember(activeTrackId) { mutableStateOf(pb.isPendingDiscovery) }
+    if (pb.isPendingDiscovery && !hasDiscoveryLine) hasDiscoveryLine = true
+    val discoveryLine = discoveryLine(FormattingUtils.discoveryDaysLeft(discoveryInfo?.expiresAt))
     val signalSourceDesc = stringResource(
         if (pb.isOfflineCached) {
             R.string.android_player_source_offline_cache
@@ -440,6 +476,7 @@ fun NowPlayingSheet(
             val isCompact = viewportHeight < 700.dp || isRemote
             val sectionGap = when {
                 layoutMode == NowPlayingLayoutMode.SideBySide && viewportHeight < 360.dp -> 2.dp
+                viewportHeight < 420.dp -> 4.dp
                 isCompact -> 6.dp
                 else -> 10.dp
             }
@@ -454,8 +491,8 @@ fun NowPlayingSheet(
             val playIconSize = if (bigTransport) 40.dp else 32.dp
             val skipButtonSize = if (bigTransport) 64.dp else 48.dp
             val skipIconSize = if (bigTransport) 40.dp else 30.dp
-            val sideButtonSize = if (bigTransport) 56.dp else 44.dp
-            val sideIconSize = if (bigTransport) 30.dp else 24.dp
+            val sideButtonSize = if (bigTransport) 56.dp else 48.dp
+            val sideIconSize = if (bigTransport) 30.dp else 22.dp
             val starButtonSize = if (isCompact) 38.dp else 42.dp
 
             val landscape = layoutMode == NowPlayingLayoutMode.SideBySide
@@ -467,17 +504,22 @@ fun NowPlayingSheet(
             val artBesideTitle = !state.showLyricsPanel && !landscape &&
                 (layoutMode == NowPlayingLayoutMode.Square || viewportHeight < compactHeight)
 
+            val textBesideCover = with(LocalDensity.current) {
+                val names = (type.titleLg.lineHeight.value + type.body.lineHeight.value).sp.toDp() + 2.dp
+                val line = if (hasDiscoveryLine) 30.dp else 0.dp
+                val reason = if (reasonLine != null) type.monoXs.lineHeight.toDp() + 2.dp else 0.dp
+                names + line + reason
+            }
+
             // Preserve a full seek target and readable timestamps above the pinned buttons.
             val shortPlayer = viewportHeight < 360.dp
             val detailsUnderCover = landscape && shortPlayer && !state.showLyricsPanel
-            val inlineAlbum = detailsUnderCover && pb.album.isNotBlank()
             val inlineRating = !landscape && maxWidth >= 500.dp && viewportHeight <= 480.dp
             val narrowHeader = landscape && maxWidth < 660.dp
 
             val header: @Composable () -> Unit = {
-                // --- Top Bar: Dismiss, Playing From Context, Symmetric Spacer ---
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.reachingOut(17.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -508,7 +550,7 @@ fun NowPlayingSheet(
                                 if (isRemote) {
                                     R.string.android_player_remote_control
                                 } else {
-                                    R.string.android_player_playing_from
+                                    R.string.player_playing_from
                                 },
                             ).uppercase(),
                             style = type.monoXs,
@@ -585,8 +627,28 @@ fun NowPlayingSheet(
                                 )
                             }
                         }
-                    } else {
-                        Spacer(modifier = Modifier.size(48.dp))
+                    }
+                    if (activeTrackId == null) {
+                        Spacer(Modifier.size(48.dp))
+                    } else key(activeTrackId) {
+                        DotsMenu(
+                            label = stringResource(R.string.android_common_more_options_item_cd, pb.title),
+                            title = pb.title,
+                            subtitle = pb.artist,
+                            dotsToEnd = 17.dp,
+                        ) {
+                            onOpenTrackSoundProfile?.let {
+                                MenuEntry(Icons.Rounded.GraphicEq, stringResource(R.string.android_track_sound_title), { it(signalChainText) })
+                            }
+                            MenuEntry(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist), onAddToPlaylist)
+                            if (pb.album.isNotBlank()) {
+                                MenuEntry(Icons.Rounded.Album, stringResource(R.string.android_comp_go_to_album), onClickTitleOrAlbum)
+                            }
+                            if (pb.artist.isNotBlank()) {
+                                MenuEntry(Icons.Rounded.Person, stringResource(R.string.android_comp_go_to_artist), onClickArtist)
+                            }
+                            MenuEntry(Icons.Rounded.Share, stringResource(R.string.android_comp_share_household), onShareTrack)
+                        }
                     }
                 }
             }
@@ -669,6 +731,37 @@ fun NowPlayingSheet(
                     }
                 }
 
+                val discoveryTag: @Composable (Modifier) -> Unit = { tagModifier ->
+                    Box(tagModifier.height(24.dp), contentAlignment = Alignment.CenterStart) {
+                        if (pb.isPendingDiscovery) {
+                            Surface(
+                                onClick = togglePreviewInfo,
+                                color = colors.accentSurface,
+                                shape = SoulbeetShapes.full,
+                                border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .semantics { contentDescription = "$discoveryLine. $previewHint" },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(DecisionIcons.Sparkles, null, tint = colors.accentText, modifier = Modifier.size(12.dp))
+                                    Text(
+                                        text = discoveryLine.uppercase(),
+                                        style = type.monoXs,
+                                        color = colors.accentText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // --- Artwork (with swipe-to-skip) OR Synced Lyrics ---
                 val artSlot: @Composable (Modifier, Float) -> Unit = { slotModifier, maxArtworkDp ->
                     BoxWithConstraints(
@@ -676,23 +769,27 @@ fun NowPlayingSheet(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (state.showLyricsPanel) {
-                            SyncedLyricsPanel(
-                                state = state,
-                                playbackPositionMs = playbackPositionMs,
-                                onSeekTo = onSeekTo,
-                                onFetchLyrics = onFetchLyrics,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(vertical = 6.dp),
-                            )
+                            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                SyncedLyricsPanel(
+                                    state = state,
+                                    playbackPositionMs = playbackPositionMs,
+                                    onSeekTo = onSeekTo,
+                                    onFetchLyrics = onFetchLyrics,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp),
+                                )
+                                if (hasDiscoveryLine) discoveryTag(Modifier)
+                            }
                         } else {
                             var artDragX by remember(pb.currentTrackId) { mutableFloatStateOf(0f) }
                             val artworkSize = computeNowPlayingArtworkSizeDp(
                                 availableWidthDp = maxWidth.value,
                                 availableHeightDp = maxHeight.value,
-                                isPendingDiscovery = pb.isPendingDiscovery && !showPreviewInfo,
+                                hasLineBelow = hasDiscoveryLine && !artBesideTitle,
                                 maxSizeDp = maxArtworkDp,
-                            ).dp
+                            ).dp.coerceAtLeast(if (artBesideTitle) minOf(maxHeight, SmallCover) else 0.dp)
 
                             Box(
                                 modifier = Modifier
@@ -716,9 +813,9 @@ fun NowPlayingSheet(
                             ) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    if (artworkSize >= 56.dp) {
+                                    if (artworkSize >= SmallCover) {
                                         TrackArtwork(
                                             coverArtId = pb.coverArtId,
                                             artAuthority = artAuthority,
@@ -728,27 +825,7 @@ fun NowPlayingSheet(
                                             shape = SoulbeetShapes.lg,
                                         )
                                     }
-                                    if (pb.isPendingDiscovery && !showPreviewInfo) {
-                                        val previewBadge = stringResource(R.string.android_player_preview).uppercase()
-                                        Surface(
-                                            onClick = togglePreviewInfo,
-                                            color = colors.accentSurface,
-                                            shape = SoulbeetShapes.full,
-                                            border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
-                                            modifier = Modifier.semantics {
-                                                contentDescription = previewHint
-                                            },
-                                        ) {
-                                            Text(
-                                                text = expiryPill?.let { "$previewBadge · $it" } ?: previewBadge,
-                                                style = type.monoXs,
-                                                color = colors.accentText,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                            )
-                                        }
-                                    }
+                                    if (hasDiscoveryLine && !artBesideTitle) discoveryTag(Modifier)
                                 }
                             }
                         }
@@ -756,22 +833,7 @@ fun NowPlayingSheet(
                 }
 
                 // --- Track details: title, artist, album, badges ---
-                val album: @Composable (Modifier) -> Unit = { albumModifier ->
-                    if (pb.album.isNotBlank()) {
-                        Text(
-                            text = pb.album,
-                            style = type.bodySm,
-                            color = colors.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = albumModifier
-                                .clip(SoulbeetShapes.xs)
-                                .clickable(enabled = pb.currentTrackId != null && pb.notice == null, onClick = onClickTitleOrAlbum),
-                        )
-                    }
-                }
                 val trackInfo: @Composable () -> Unit = {
-                    // Title/Album, Artist & Discovery Reason Pill (clickable navigation)
                     Column(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                         horizontalAlignment = if (detailsUnderCover) Alignment.CenterHorizontally else Alignment.Start,
@@ -793,12 +855,13 @@ fun NowPlayingSheet(
                             notice = pb.notice,
                             song = pb.title,
                             style = if (detailsUnderCover) artistStyle.copy(textAlign = TextAlign.Center) else artistStyle,
-                            maxLines = if (!inlineAlbum && pb.album.isNotBlank()) 2 else 1,
+                            maxLines = if (shortPlayer) 1 else 2,
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                val hasAlbum = pb.album.isNotBlank()
                                 Text(
                                     text = pb.artist.ifBlank {
                                         stringResource(if (activeTrackId == null) R.string.android_player_pick_track else R.string.android_common_unknown_artist)
@@ -808,52 +871,31 @@ fun NowPlayingSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
-                                        .weight(1f, fill = false)
+                                        .widthInShare(if (hasAlbum) 0.6f else 1f)
                                         .clip(SoulbeetShapes.xs)
                                         .clickable(enabled = pb.artist.isNotBlank() && pb.notice == null, onClick = onClickArtist),
                                 )
-                                if (inlineAlbum) {
-                                    Text("·", style = type.bodySm, color = colors.textMuted)
-                                    album(Modifier.weight(1f, fill = false))
+                                if (hasAlbum) {
+                                    Text("·", style = artistStyle, color = colors.textSecondary, modifier = Modifier.clearAndSetSemantics {})
+                                    Text(
+                                        text = pb.album,
+                                        style = artistStyle,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .clip(SoulbeetShapes.xs)
+                                            .clickable(enabled = activeTrackId != null && pb.notice == null, onClick = onClickTitleOrAlbum),
+                                    )
                                 }
-                                if (pb.isPendingDiscovery && state.showLyricsPanel) {
-                                    Surface(
-                                        onClick = togglePreviewInfo,
-                                        enabled = pb.notice == null,
-                                        color = colors.accentSurface,
-                                        shape = SoulbeetShapes.full,
-                                        border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
-                                        modifier = Modifier.semantics {
-                                            contentDescription = previewHint
-                                        },
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.android_player_preview).uppercase(),
-                                            style = type.monoXs,
-                                            color = colors.accentText,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                        )
-                                    }
-                                }
-                                if (pb.isOfflineCached) {
-                                    Surface(
-                                        color = colors.leafSurface,
-                                        shape = SoulbeetShapes.full,
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.android_player_cached_upper),
-                                            style = type.monoXs,
-                                            color = colors.leafText,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                        )
-                                    }
-                                }
+                                if (pb.isOfflineCached && !artBesideTitle) CachedBadge()
                             }
                         }
-                        if (!inlineAlbum) album(Modifier.standsBehind(pb.notice))
-                        if (!reasonPill.isNullOrBlank()) {
+                        if (hasDiscoveryLine && artBesideTitle) discoveryTag(Modifier.padding(vertical = 2.dp))
+                        reasonLine?.let { reason ->
                             Text(
-                                text = reasonPill.uppercase(),
+                                text = reason.uppercase(),
                                 style = type.monoXs,
                                 color = colors.accentText,
                                 maxLines = 1,
@@ -874,6 +916,8 @@ fun NowPlayingSheet(
                         bufferedPositionMs = if (isRemote) 0L else pb.bufferedPositionMs,
                         isBuffering = !isRemote && (pb.isBuffering || pb.isSeekPending),
                         codecBadge = codecBadge,
+                        // Beside the cover the names need the whole line.
+                        showCached = pb.isOfflineCached && artBesideTitle,
                         onToggleCodecInfo = {
                             if (onOpenTrackSoundProfile != null) {
                                 showCodecInfo = false
@@ -891,119 +935,29 @@ fun NowPlayingSheet(
                         onSeekTo = onSeekTo,
                     )
                 }
-                val curation: @Composable () -> Unit = {
-                    if (pb.currentTrackId != null) {
-                        if (pb.isPendingDiscovery) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                DiscoveryCurationRow(
-                                    isStarred = pb.isStarred,
-                                    onDrop = onDropDiscovery,
-                                    onStarAndKeep = onStarToggle,
-                                    onKeep = onKeepDiscovery,
-                                )
-
-                                StarStrip(
-                                    rating = pb.userRating,
-                                    onRate = onRate,
-                                    buttonSize = starButtonSize,
-                                )
-                            }
-                        } else {
-                            val actions: @Composable (Modifier) -> Unit = { rowModifier ->
-                                Row(
-                                    modifier = rowModifier,
-                                    horizontalArrangement = Arrangement.SpaceEvenly,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    IconButton(
-                                        onClick = onRequestLibraryRemoval,
-                                        modifier = Modifier.size(44.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.DeleteOutline,
-                                            contentDescription = stringResource(R.string.android_player_remove_library_cd),
-                                            tint = colors.textMuted,
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onStarToggle()
-                                        },
-                                        modifier = Modifier.size(44.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = if (pb.isStarred) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                            contentDescription = stringResource(
-                                                if (pb.isStarred) R.string.android_player_unstar_cd else R.string.android_player_star_cd,
-                                            ),
-                                            tint = if (pb.isStarred) colors.accentText else colors.textSecondary,
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = onAddToPlaylist,
-                                        modifier = Modifier.size(44.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
-                                            contentDescription = stringResource(R.string.android_player_add_playlist_cd),
-                                            tint = colors.textSecondary,
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = onShareTrack,
-                                        modifier = Modifier.size(44.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Share,
-                                            contentDescription = stringResource(R.string.android_player_share_cd),
-                                            tint = colors.textSecondary,
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = onStartRadio,
-                                        modifier = Modifier.size(44.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Radio,
-                                            contentDescription = stringResource(R.string.android_player_track_radio_cd),
-                                            tint = colors.textSecondary,
-                                        )
-                                    }
-                                }
-                            }
-                            val rating: @Composable () -> Unit = {
-                                StarStrip(
-                                    rating = pb.userRating,
-                                    onRate = onRate,
-                                    buttonSize = starButtonSize,
-                                )
-                            }
-                            if (inlineRating) {
-                                // A short, wide square can fit both groups without cutting a row in half.
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    actions(Modifier.weight(1f))
-                                    rating()
-                                }
-                            } else {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    actions(Modifier.fillMaxWidth())
-                                    rating()
-                                }
-                            }
+                val song = state.playingSong
+                val rating: @Composable () -> Unit = {
+                    StarStrip(rating = pb.userRating, onRate = onRate, buttonSize = starButtonSize)
+                }
+                val curation: @Composable () -> Unit = curation@{
+                    if (song == null) return@curation
+                    if (inlineRating) {
+                        // A short, wide square can fit both groups without cutting a row in half.
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            DiscoveryCurationRow(song, DecisionSize.WORDS, Modifier.weight(1f))
+                            rating()
                         }
+                    } else {
+                        DiscoveryCurationRow(song, DecisionSize.WORDS, Modifier.fillMaxWidth())
+                    }
+                }
+                val ratingBelow: @Composable () -> Unit = {
+                    if (song != null && !inlineRating) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { rating() }
                     }
                 }
 
@@ -1020,17 +974,14 @@ fun NowPlayingSheet(
                     if (!artBesideTitle && !detailsUnderCover) trackInfo()
                     scrubber()
                 }
-                val actionsSection: @Composable () -> Unit = {
-                    curation()
-                    if (scrollRemoteControls) volumeControls()
-                }
 
                 // Transport and utilities stay pinned. Volume joins them when space permits.
                 val pinnedControls: @Composable () -> Unit = {
                     // Primary Transport Controls
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        // The drawn icons end on the margin, not their buttons.
+                        modifier = Modifier.reachingOut((sideButtonSize - sideIconSize) / 2 + sideIconSize / 6),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconButton(onClick = onToggleShuffle, modifier = Modifier.size(sideButtonSize)) {
@@ -1156,7 +1107,11 @@ fun NowPlayingSheet(
                                 verticalArrangement = Arrangement.spacedBy(sectionGap),
                             ) {
                                 detailsSection()
-                                actionsSection()
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    curation()
+                                    ratingBelow()
+                                }
+                                if (scrollRemoteControls) volumeControls()
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(sectionGap)) {
                                 pinnedControls()
@@ -1171,13 +1126,14 @@ fun NowPlayingSheet(
                             .fillMaxWidth()
                             .weight(1f),
                     ) {
-                        val previewInRow = artBesideTitle && pb.isPendingDiscovery
                         ArtworkOverDetailsLayout(
                             viewportHeight = maxHeight,
-                            keepActionsTogether = previewInRow || (artBesideTitle && isRemote && activeTrackId != null),
+                            keepActionsTogether = artBesideTitle && activeTrackId != null,
                             minArtHeight = when {
                                 state.showLyricsPanel -> 180.dp
-                                pb.isPendingDiscovery && !showPreviewInfo -> 112.dp
+                                // Never less than the text beside it, which would push the buttons down.
+                                artBesideTitle -> maxOf(SmallCover, textBesideCover)
+                                hasDiscoveryLine -> 114.dp
                                 else -> 80.dp
                             },
                             modifier = Modifier
@@ -1186,13 +1142,7 @@ fun NowPlayingSheet(
                             art = {
                                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                                     if (artBesideTitle) {
-                                        // Keep the same cover size when the preview badge moves into the explanation.
-                                        val maxEdge = when {
-                                            maxWidth < 320.dp && !previewInRow -> 84.dp
-                                            !previewInRow -> NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP.dp
-                                            showPreviewInfo -> 78.dp
-                                            else -> 112.dp
-                                        }
+                                        val maxEdge = if (maxWidth < 320.dp) 84.dp else NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP.dp
                                         val edge = minOf(minHeight, maxWidth * 0.45f, maxEdge)
                                         Row(
                                             modifier = Modifier.fillMaxWidth().heightIn(min = minHeight),
@@ -1211,10 +1161,13 @@ fun NowPlayingSheet(
                                 Column(verticalArrangement = Arrangement.spacedBy(sectionGap)) { detailsSection() }
                             },
                             actions = {
-                                Column(
-                                    modifier = Modifier.padding(top = sectionGap),
-                                    verticalArrangement = Arrangement.spacedBy(sectionGap),
-                                ) { actionsSection() }
+                                Box(Modifier.padding(top = sectionGap, bottom = if (inlineRating) 0.dp else 4.dp)) { curation() }
+                            },
+                            below = {
+                                Column(verticalArrangement = Arrangement.spacedBy(sectionGap)) {
+                                    ratingBelow()
+                                    if (scrollRemoteControls) volumeControls()
+                                }
                             },
                         )
                     }
@@ -1311,6 +1264,9 @@ internal fun NowPlayingUtilityStrip(
                 modifier: Modifier = Modifier,
                 labelColor: Color = colors.textSecondary,
                 badge: String? = null,
+                // The first and the last end on the margin.
+                start: Dp = 4.dp,
+                end: Dp = 4.dp,
             ) {
                 if (iconsOnly) {
                     IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
@@ -1319,8 +1275,8 @@ internal fun NowPlayingUtilityStrip(
                 } else {
                     TextButton(
                         onClick = onClick,
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                        modifier = modifier.heightIn(min = 44.dp),
+                        contentPadding = PaddingValues(start = start, end = end, top = 4.dp, bottom = 4.dp),
+                        modifier = modifier.heightIn(min = 48.dp),
                     ) {
                         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(3.dp))
@@ -1354,6 +1310,7 @@ internal fun NowPlayingUtilityStrip(
                 onClick = onOpenConnect,
                 modifier = Modifier.weight(1f, fill = false),
                 labelColor = if (isRemote) colors.leafText else colors.textSecondary,
+                start = 0.dp,
             )
             UtilityAction(
                 icon = Icons.Filled.Lyrics,
@@ -1368,6 +1325,7 @@ internal fun NowPlayingUtilityStrip(
                 tint = colors.textMuted,
                 onClick = onOpenQueue,
                 badge = count,
+                end = 0.dp,
             )
         }
     }
@@ -1478,6 +1436,21 @@ private fun RemoteVolumeControlRow(
 }
 
 @Composable
+private fun CachedBadge() {
+    val colors = LocalSoulbeetColors.current
+    Surface(color = colors.leafSurface, shape = SoulbeetShapes.full) {
+        Text(
+            text = stringResource(R.string.android_player_cached_upper),
+            style = LocalSoulbeetTypography.current.monoXs,
+            color = colors.leafText,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
 private fun NowPlayingScrubberSection(
     trackId: String?,
     deviceId: String?,
@@ -1486,6 +1459,7 @@ private fun NowPlayingScrubberSection(
     bufferedPositionMs: Long,
     isBuffering: Boolean,
     codecBadge: String,
+    showCached: Boolean,
     onToggleCodecInfo: () -> Unit,
     onSeekTo: (Long) -> Unit,
 ) {
@@ -1511,14 +1485,15 @@ private fun NowPlayingScrubberSection(
                 maxLines = 1,
                 softWrap = false,
             )
-            Box(
+            Row(
                 modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.Center,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
                     onClick = onToggleCodecInfo,
                     // Give the seek row its full touch target without taking height from the cover.
-                    modifier = Modifier.heightIn(max = 36.dp),
+                    modifier = Modifier.heightIn(max = 36.dp).weight(1f, fill = false),
                     color = colors.surfaceHigh,
                     shape = SoulbeetShapes.full,
                     border = BorderStroke(1.dp, colors.borderDefault),
@@ -1547,6 +1522,7 @@ private fun NowPlayingScrubberSection(
                         )
                     }
                 }
+                if (showCached) CachedBadge()
             }
             Text(
                 text = FormattingUtils.formatDurationMs(durationMs),

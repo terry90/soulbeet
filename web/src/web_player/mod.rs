@@ -172,17 +172,17 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let acquire_states = use_signal::<HashMap<String, AcquireTrackState>>(HashMap::new);
     let manual_choice_modal = use_signal(|| None::<ManualChoiceModalState>);
     let pending_drops = use_signal(PendingDropQueue::default);
-    let in_flight_triage = use_signal(HashSet::<String>::new);
-    let optimistic_kept = use_signal(HashSet::<String>::new);
     let guard_modal = use_signal(|| None::<GuardModalState>);
     let album_guard_modal = use_signal(|| None::<AlbumDeletion>);
     let deleted_song_ids = use_signal(Vec::<String>::new);
     let deleted_album_ids = use_signal(Vec::<String>::new);
     let playlist_modal = use_signal(|| None::<PlaylistModalState>);
     let undo = ui::use_undo_host();
+    let decisions = ui::use_decisions_provider();
     let share_modal = use_signal(|| None::<ShareModalTarget>);
     let inspected_track = use_signal(|| None::<PlayerTrack>);
     let drawer_tab = use_signal(|| None::<DrawerTab>);
+    let sheet_lyrics = use_signal(|| false);
     let cmdk_open = use_signal(|| false);
     let shortcuts_modal_open = use_signal(|| false);
     let retag_modal_song_id = use_signal(|| None::<String>);
@@ -290,8 +290,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         acquire_states,
         manual_choice_modal,
         pending_drops,
-        in_flight_triage,
-        optimistic_kept,
+        decisions,
         guard_modal,
         album_guard_modal,
         deleted_song_ids,
@@ -301,6 +300,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         share_modal,
         inspected_track,
         drawer_tab,
+        sheet_lyrics,
         cmdk_open,
         shortcuts_modal_open,
         retag_modal_song_id,
@@ -745,7 +745,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
             studio.lyrics_song_id.set(None);
         }
 
-        if tab == Some(DrawerTab::Lyrics) {
+        if tab == Some(DrawerTab::Lyrics) || (studio.sheet_lyrics)() {
             if let Some(track) = current {
                 if !track.id.is_empty()
                     && studio.lyrics_song_id.peek().as_deref() != Some(track.id.as_str())

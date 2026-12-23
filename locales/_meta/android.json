@@ -29,6 +29,12 @@
     "context": "Android Auto custom action to keep a discovery track",
     "android": "media"
   },
+  "auto_action_drop": {
+    "slot": "auto_action",
+    "max_chars": 16,
+    "context": "Android Auto custom action to drop a discovery track",
+    "android": "media"
+  },
   "auto_action_skip": {
     "slot": "auto_action",
     "max_chars": 16,
@@ -37,13 +43,13 @@
   },
   "auto_action_star": {
     "slot": "auto_action",
-    "max_chars": 16,
+    "max_chars": 24,
     "context": "Android Auto custom action to star the current track",
     "android": "media"
   },
   "auto_action_unstar": {
     "slot": "auto_action",
-    "max_chars": 18,
+    "max_chars": 24,
     "context": "Android Auto custom action to remove star from the current track",
     "android": "media"
   },
@@ -422,76 +428,16 @@
     "context": "Accessibility description for collapsing the Now Playing sheet",
     "android": "app"
   },
-  "android_player_playing_from": {
-    "slot": "android_eyebrow",
-    "max_chars": 24,
-    "context": "Small uppercase header above the playback source name in Now Playing",
-    "android": "app"
-  },
   "android_player_remote_control": {
     "slot": "android_eyebrow",
     "max_chars": 24,
     "context": "Small uppercase header in Now Playing when controlling a remote device",
     "android": "app"
   },
-  "android_player_star_cd": {
-    "slot": "android_a11y",
-    "max_chars": 24,
-    "context": "Accessibility description for starring/favoriting a track",
-    "android": "app"
-  },
-  "android_player_unstar_cd": {
-    "slot": "android_a11y",
-    "max_chars": 28,
-    "context": "Accessibility description for removing a track from favorites",
-    "android": "app"
-  },
-  "android_player_star_and_keep_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for starring and keeping a discovery track",
-    "android": "app"
-  },
-  "android_player_keep_discovery_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for mini player Keep discovery button",
-    "android": "app"
-  },
   "android_player_remove_library_cd": {
     "slot": "android_a11y",
     "max_chars": 32,
     "context": "Accessibility description for removing a track from the library",
-    "android": "app"
-  },
-  "android_player_add_playlist_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for adding a track to a playlist",
-    "android": "app"
-  },
-  "android_player_share_cd": {
-    "slot": "android_a11y",
-    "max_chars": 24,
-    "context": "Accessibility description for sharing a track",
-    "android": "app"
-  },
-  "android_player_track_radio_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for starting track radio",
-    "android": "app"
-  },
-  "android_curation_drop": {
-    "slot": "android_curation_pill",
-    "max_chars": 14,
-    "context": "Discovery curation pill button label to drop/discard a track",
-    "android": "app"
-  },
-  "android_curation_keep": {
-    "slot": "android_curation_pill",
-    "max_chars": 14,
-    "context": "Discovery curation pill button label to keep a track",
     "android": "app"
   },
   "android_sleep_timer_title": {
@@ -1034,13 +980,13 @@
   "android_widget_star": {
     "slot": "android_widget",
     "max_chars": 16,
-    "context": "Widget unstarred button label",
+    "context": "Widget button that makes the song a favorite",
     "android": "app"
   },
   "android_widget_starred": {
     "slot": "android_widget",
     "max_chars": 16,
-    "context": "Widget starred button label",
+    "context": "Widget button of a song that is a favorite",
     "android": "app"
   },
   "android_notif_channel_shared_music": {
@@ -1344,24 +1290,6 @@
     "slot": "android_section_title",
     "max_chars": 28,
     "context": "Fresh Discovery section heading",
-    "android": "app"
-  },
-  "android_discover_pending_upper": {
-    "slot": "android_badge",
-    "max_chars": 24,
-    "context": "Pending discovery tracks uppercase badge",
-    "android": "app"
-  },
-  "android_discover_syncing_upper": {
-    "slot": "android_badge",
-    "max_chars": 22,
-    "context": "Syncing uppercase status badge",
-    "android": "app"
-  },
-  "android_discover_loading_upper": {
-    "slot": "android_badge",
-    "max_chars": 20,
-    "context": "Loading uppercase status badge",
     "android": "app"
   },
   "android_discover_syncing_tracks": {
@@ -3083,8 +3011,8 @@
   },
   "android_settings_auto_controls_sub": {
     "slot": "android_option_sub",
-    "max_chars": 128,
-    "context": "Android Auto secondary action description",
+    "max_chars": 260,
+    "context": "Warning under the Android Auto shortcut while 1 star and skip is chosen",
     "android": "app"
   },
   "android_settings_auto_one_star": {
@@ -4212,18 +4140,6 @@
     "context": "Accessibility label for star rating badge",
     "android": "app"
   },
-  "android_comp_keep_upper": {
-    "slot": "android_badge",
-    "max_chars": 12,
-    "context": "Swipe reveal label: Keep",
-    "android": "app"
-  },
-  "android_comp_drop_upper": {
-    "slot": "android_badge",
-    "max_chars": 12,
-    "context": "Swipe reveal label: Drop",
-    "android": "app"
-  },
   "android_comp_not_cached": {
     "slot": "android_subtitle",
     "max_chars": 44,
@@ -4240,18 +4156,6 @@
     "slot": "android_badge",
     "max_chars": 14,
     "context": "Track row acquire uppercase pill",
-    "android": "app"
-  },
-  "android_comp_drop_discovery_cd": {
-    "slot": "android_a11y",
-    "max_chars": 36,
-    "context": "Accessibility label for drop discovery icon button",
-    "android": "app"
-  },
-  "android_comp_keep_discovery_cd": {
-    "slot": "android_a11y",
-    "max_chars": 36,
-    "context": "Accessibility label for keep discovery icon button",
     "android": "app"
   },
   "android_comp_track_options_cd": {
