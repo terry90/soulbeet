@@ -22,7 +22,7 @@ const CONTENT_ID: &str = "care-replace-content";
 const SCROLLS: &str = "h-full overflow-y-auto studio-scrollbar low-window:overflow-visible";
 /// Brings the parts of a `ListMessage` together where the window is too low for its usual spacing, so
 /// that its button is in sight.
-const CLOSER: &str = "[@media(max-height:560px)]:[&>div]:py-0 [@media(max-height:560px)]:[&>div>div>:first-child]:size-[32px] [@media(max-height:560px)]:[&>div>div>[role]]:mt-[4px] [@media(max-height:560px)]:[&>div>div>button]:mt-[8px]";
+const CLOSER: &str = "[@media(max-height:700px)]:[&>div]:py-0 [@media(max-height:700px)]:[&>div>div>:first-child]:size-[32px] [@media(max-height:700px)]:[&>div>div>[role]]:mt-[4px] [@media(max-height:700px)]:[&>div>div>button]:mt-[8px]";
 
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
