@@ -816,6 +816,7 @@
     <string name="android_tv_now_playing">Läuft gerade</string>
     <string name="android_tv_play_failed">Wiedergabe fehlgeschlagen. Versuche es erneut.</string>
     <string name="android_tv_play_here">Auf diesem TV abspielen</string>
+    <string name="android_tv_playing_on">Läuft auf %1$s</string>
     <string name="android_tv_server_hint">Gib die Adresse ein, mit der du Soulbeet im Browser öffnest.</string>
     <string name="android_tv_sign_in">Auf diesem TV anmelden</string>
     <string name="android_tv_transfer_failed">Übertragung fehlgeschlagen. Prüfe das andere Gerät und versuche es erneut.</string>

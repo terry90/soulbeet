@@ -816,6 +816,7 @@
     <string name="android_tv_now_playing">Reproduciendo</string>
     <string name="android_tv_play_failed">No se pudo iniciar la reproducción. Inténtalo de nuevo.</string>
     <string name="android_tv_play_here">Reproducir en esta TV</string>
+    <string name="android_tv_playing_on">Suena en %1$s</string>
     <string name="android_tv_server_hint">Introduce la dirección que usas para abrir Soulbeet en el navegador.</string>
     <string name="android_tv_sign_in">Inicia sesión en esta TV</string>
     <string name="android_tv_transfer_failed">Error al transferir. Revisa el otro dispositivo e inténtalo de nuevo.</string>

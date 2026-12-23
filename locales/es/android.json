@@ -864,6 +864,7 @@
   "android_tv_mixes": "Mix de Soulbeet",
   "android_tv_now_playing": "Reproduciendo",
   "android_tv_play_here": "Reproducir en esta TV",
+  "android_tv_playing_on": "Suena en {device}",
   "android_tv_control_hint": "Para escuchar aquí, abre «Dispositivos» en el móvil y toca {device}.",
   "android_tv_empty": "Si añades una playlist o un mix en el móvil, aparecerá aquí.",
   "android_tv_sign_in": "Inicia sesión en esta TV",

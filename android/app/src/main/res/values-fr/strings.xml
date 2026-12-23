@@ -816,6 +816,7 @@
     <string name="android_tv_now_playing">En cours</string>
     <string name="android_tv_play_failed">Impossible de lancer la lecture. Réessayez.</string>
     <string name="android_tv_play_here">Lire sur cette TV</string>
+    <string name="android_tv_playing_on">Lecture sur %1$s</string>
     <string name="android_tv_server_hint">Entrez l’adresse de Soulbeet que vous utilisez dans votre navigateur.</string>
     <string name="android_tv_sign_in">Connexion sur cette TV</string>
     <string name="android_tv_transfer_failed">Impossible de transférer la lecture. Vérifiez l’autre appareil et réessayez.</string>

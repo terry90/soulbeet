@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -63,13 +64,10 @@ import kotlinx.coroutines.delay
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
 import org.soulbeet.app.data.FormattingUtils
-import org.soulbeet.app.shortName
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
-import org.soulbeet.app.ui.components.devicePlatformIcon
 import org.soulbeet.app.ui.localizedMixTitle
-import org.soulbeet.app.ui.screens.PlayingBars
 import org.soulbeet.media.MediaPlaybackUiState
 
 @Composable
@@ -370,15 +368,14 @@ private fun TvPreview(
             )
             Row(
                 Modifier.widthIn(max = if (remote != null) Dp.Infinity else 238.dp)
-                    .fillMaxWidth().padding(top = 11.dp, bottom = if (remote != null) 0.dp else 10.dp),
+                    .fillMaxWidth().padding(top = 11.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (remote != null) {
-                    Icon(devicePlatformIcon(remote.platform), null, Modifier.size(17.dp), tint = colors.leafText)
-                    PlayingBars(colors.leafText, still = false)
+                    Icon(Icons.Filled.PhoneAndroid, null, Modifier.size(17.dp), tint = colors.leafText)
                     Text(
-                        stringResource(R.string.player_playing_on, shortName(remote.deviceName)),
+                        stringResource(R.string.android_tv_playing_on, remote.deviceName),
                         style = type.body,
                         color = colors.leafText,
                         maxLines = 1,
@@ -394,17 +391,6 @@ private fun TvPreview(
                     }
                 }
             }
-        }
-        if (remote != null) {
-            Text(
-                playback.title.takeIf { it.isNotBlank() && playback.currentTrackId != remote.songId }
-                    ?.let { stringResource(R.string.player_devices_replaces, it) }.orEmpty(),
-                Modifier.padding(start = 6.dp, bottom = 4.dp),
-                style = type.bodySm,
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
         TvAction(
             label = stringResource(if (remote != null) R.string.android_tv_play_here else R.string.android_tv_now_playing),

@@ -908,6 +908,7 @@
   "android_tv_mixes": "Миксы Soulbeet",
   "android_tv_now_playing": "Сейчас играет",
   "android_tv_play_here": "Слушать на этом ТВ",
+  "android_tv_playing_on": "Играет на {device}",
   "android_tv_control_hint": "Чтобы слушать здесь, откройте «Устройства» на телефоне и нажмите {device}.",
   "android_tv_empty": "Добавьте плейлист или микс на телефоне, и он появится здесь.",
   "android_tv_sign_in": "Вход на этом ТВ",
