@@ -261,8 +261,10 @@ for (const [width, locale] of [[320, 'en'], [320, 'de'], [320, 'ru'], [360, 'de'
       const empty = await fixed();
       expect(empty.play!.x + empty.play!.width).toBeCloseTo(width - 14, 0);
       expect(empty.devices === null).toBe(width === 320);
-      const cut = await bar.getByText(text['player.ready_to_listen']!).evaluate((el) => el.scrollWidth - el.clientWidth);
-      if (width === 320) expect(cut, 'the words of the empty bar are whole').toBeLessThanOrEqual(0);
+      for (const says of ['player.ready_to_listen', 'player.mobile_idle_hint']) {
+        const cut = await bar.getByText(text[says]!).evaluate((el) => el.scrollWidth - el.clientWidth);
+        expect(cut, `${text[says]} is whole`).toBeLessThanOrEqual(0);
+      }
 
       await page.getByRole('main').getByRole('button', { name: text['mix.card.play_aria']!.replace('{title}', 'Paper Lanterns') }).click();
       const [drop, keep] = [button('drop'), button('keep')];

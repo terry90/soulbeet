@@ -126,7 +126,7 @@ export async function openDiscover(context: BrowserContext, page: Page, choices:
     await server.answer;
     if (server.refuses) return route.fulfill({ status: 500, json: { message: 'The disk is full', code: 500 } });
     return route.fulfill({ json: {
-      song_id: req.song_id, action: what === 'drop' ? 'dropped' : 'kept', promoted_discovery: what !== 'drop',
+      song_id: req.song_id, action: what === 'drop' ? 'dropped_discovery' : 'kept', promoted_discovery: what !== 'drop',
       starred: what === 'star' ? true : null, rating: null, deleted_from_disk: what === 'drop',
       archival_upgrade_queued: false, guard_preview: null, message: '',
     } });
