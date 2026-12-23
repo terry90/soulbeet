@@ -1999,7 +1999,7 @@ async fn outbox_bootstrap_never_submits_a_discovery_preview() {
 }
 
 #[tokio::test]
-async fn outbox_bootstrap_failure_preserves_attempts_and_song_order() {
+async fn outbox_bootstrap_failure_preserves_attempts_and_holds_back_no_heart() {
     let dir = TempDir::new().unwrap();
     let (state, mut core) = restored_outbox(&dir).await;
     core.enqueue_mutation(queued_play("s1")).await.unwrap();
@@ -2010,7 +2010,8 @@ async fn outbox_bootstrap_failure_preserves_attempts_and_song_order() {
         .execute(core.pool())
         .await
         .unwrap();
-    let pending = core.pending_outbox().await.unwrap()[..3].to_vec();
+    let mut pending = core.pending_outbox().await.unwrap();
+    pending.retain(|row| row.kind == "scrobble");
     for missing in [true, false] {
         state
             .bootstrap_returns_no_navidrome
@@ -2020,7 +2021,7 @@ async fn outbox_bootstrap_failure_preserves_attempts_and_song_order() {
         }
         let before = now_unix();
         let report = core.drain_outbox().await.unwrap();
-        assert_eq!(report.remaining, 3);
+        assert_eq!(report.remaining, 2);
         assert_eq!(report.failed, 0);
         assert!(report.next_retry_at.unwrap() > before);
         let mut waiting = core.pending_outbox().await.unwrap();
@@ -2032,7 +2033,7 @@ async fn outbox_bootstrap_failure_preserves_attempts_and_song_order() {
         }
         assert_eq!(waiting, pending);
         assert!(core.dead_letter_outbox().await.unwrap().is_empty());
-        assert_eq!(*state.curation_log.lock().await, ["star:s3:true"]);
+        assert_eq!(*state.curation_log.lock().await, ["star:s1:true", "star:s3:true"]);
         let waiting = core.drain_outbox().await.unwrap();
         assert_eq!(waiting.next_retry_at, report.next_retry_at);
         assert_eq!(
@@ -2056,11 +2057,11 @@ async fn outbox_bootstrap_failure_preserves_attempts_and_song_order() {
         &["s1", "s2"],
     )
     .await;
-    assert_eq!(core.drain_outbox().await.unwrap().replayed, 3);
+    assert_eq!(core.drain_outbox().await.unwrap().replayed, 2);
     assert_eq!(state.bootstrap_hits.load(Ordering::SeqCst), 3);
     assert_eq!(
         *state.curation_log.lock().await,
-        ["star:s3:true", "scrobble:s1", "star:s1:true", "scrobble:s2"]
+        ["star:s1:true", "star:s3:true", "scrobble:s1", "scrobble:s2"]
     );
 }
 
@@ -2185,27 +2186,28 @@ async fn outbox_enforces_409_retryable_fifo_backoff_dead_letters_permanent_and_s
     assert_eq!(s1.play_count, 1);
 
     // First drain:
-    // - star:s1 returns HTTP 409 retryable -> MUST NOT be deleted, enters backoff, blocks rate:s1 & scrobble:s1
+    // - star:s1 returns HTTP 409 retryable -> MUST NOT be deleted, enters backoff, blocks rate:s1
+    // - scrobble:s1 goes to the music server, which has nothing to do with that
     // - drop:s3 returns HTTP 409 not_retryable -> dead-lettered (does NOT block s2)
     // - keep:s2 succeeds!
     // - corrupt-1 is dead-lettered without aborting drain!
     let first = core.drain_outbox().await.unwrap();
-    assert_eq!(first.replayed, 1);
+    assert_eq!(first.replayed, 2);
     assert_eq!(first.failed, 3); // star:s1 (retryable) + drop:s3 (permanent) + corrupt-1
-    assert_eq!(first.remaining, 3); // star:s1, rate:s1, scrobble:s1
-    assert_eq!(*state.curation_log.lock().await, vec!["keep:s2".to_string()]);
+    assert_eq!(first.remaining, 2); // star:s1, rate:s1
+    assert_eq!(*state.curation_log.lock().await, ["scrobble:s1", "keep:s2"]);
     assert_eq!(core.outbox().dead_lettered().await.unwrap().len(), 2);
 
     // CRITICAL FIFO BACKOFF CHECK: Drain AGAIN immediately while star:s1 is still in retry backoff
-    // (next_retry_at > now). Even though rate:s1 and scrobble:s1 have next_retry_at == 0,
-    // they MUST remain blocked behind star:s1 and NEVER overtake it!
+    // (next_retry_at > now). Even though rate:s1 has next_retry_at == 0,
+    // it MUST remain blocked behind star:s1 and NEVER overtake it!
     state.fail_star_409_retryable.store(false, Ordering::SeqCst);
     let while_backed_off = core.drain_outbox().await.unwrap();
     assert_eq!(while_backed_off.replayed, 0);
     assert_eq!(while_backed_off.failed, 0);
-    assert_eq!(while_backed_off.remaining, 3);
+    assert_eq!(while_backed_off.remaining, 2);
     assert_eq!(while_backed_off.next_retry_at, first.next_retry_at);
-    assert_eq!(*state.curation_log.lock().await, vec!["keep:s2".to_string()]);
+    assert_eq!(*state.curation_log.lock().await, ["scrobble:s1", "keep:s2"]);
 
     // Clear retry backoff timestamp to simulate backoff expiry.
     sqlx::query("UPDATE mutation_outbox SET next_retry_at = 0 WHERE dead_letter = 0")
@@ -2214,7 +2216,7 @@ async fn outbox_enforces_409_retryable_fifo_backoff_dead_letters_permanent_and_s
         .unwrap();
 
     let second = core.drain_outbox().await.unwrap();
-    assert_eq!(second.replayed, 3);
+    assert_eq!(second.replayed, 2);
     assert_eq!(second.failed, 0);
     assert_eq!(second.remaining, 0);
     assert_eq!(second.next_retry_at, None, "dead letters must not trigger retries");
@@ -2222,12 +2224,7 @@ async fn outbox_enforces_409_retryable_fifo_backoff_dead_letters_permanent_and_s
     // Exact FIFO order preserved for s1!
     assert_eq!(
         *state.curation_log.lock().await,
-        vec![
-            "keep:s2".to_string(),
-            "star:s1:true".to_string(),
-            "rate:s1:5".to_string(),
-            "scrobble:s1".to_string(),
-        ]
+        ["scrobble:s1", "keep:s2", "star:s1:true", "rate:s1:5"]
     );
 }
 

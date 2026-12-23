@@ -632,9 +632,9 @@ impl MutationOutbox {
         }
     }
 
-    fn server_of(&self, mutation: &OutboxMutation) -> Server {
-        match mutation {
-            OutboxMutation::Scrobble { .. } => Server::Music,
+    fn server_of(&self, kind: &str) -> Server {
+        match kind {
+            "scrobble" => Server::Music,
             _ if self.soulbeet_base_url.is_none() => Server::Music,
             _ => Server::Soulbeet,
         }
@@ -716,8 +716,8 @@ impl MutationOutbox {
 
     /// Replays due outbox mutations strictly in chronological order (`seq ASC`).
     /// Serialized by `drain_lock` so concurrent triggers never double-dispatch the same row.
-    /// If a mutation fails or is in retry backoff for a given `song_id`, subsequent mutations for
-    /// that same `song_id` are deferred so later edits never overtake earlier ones.
+    /// If a mutation fails or is in retry backoff for a given `song_id`, subsequent mutations of that
+    /// song for the same server are deferred so later edits never overtake earlier ones.
     /// Permanent (non-retryable) failures, max-retry exhaustion, and corrupt JSON payloads are
     /// dead-lettered without blocking unrelated songs or aborting the drain.
     pub async fn drain(&self) -> CoreResult<DrainReport> {
@@ -752,9 +752,9 @@ impl MutationOutbox {
         .await?;
 
         let mut report = DrainReport::default();
-        // Only the first outstanding mutation for each song is eligible to wake the
+        // Only the first outstanding mutation of each song for a server is eligible to wake the
         // scheduler. A later mutation can have a zero deadline but must wait its turn.
-        let mut blocked_songs: HashSet<String> = HashSet::new();
+        let mut blocked: HashSet<(String, Server)> = HashSet::new();
         let mut schedule_retry = |deadline: i64| {
             let earliest = report.next_retry_at.get_or_insert(deadline);
             *earliest = (*earliest).min(deadline);
@@ -769,14 +769,16 @@ impl MutationOutbox {
                 report.remaining += total - idx;
                 break;
             }
-            if blocked_songs.contains(&row.song_id) {
+            let server = self.server_of(&row.kind);
+            let turn = (row.song_id.clone(), server);
+            if blocked.contains(&turn) {
                 report.remaining += 1;
                 continue;
             }
             let now = now_unix();
             if row.next_retry_at > now {
                 schedule_retry(row.next_retry_at);
-                blocked_songs.insert(row.song_id.clone());
+                blocked.insert(turn);
                 report.remaining += 1;
                 continue;
             }
@@ -806,10 +808,9 @@ impl MutationOutbox {
                 }
             };
 
-            let server = self.server_of(&mutation);
             // Two songs in a row reached nobody there: it is the server, not the song.
             if unreached_in_a_row.get(&server) == Some(&2) {
-                blocked_songs.insert(row.song_id.clone());
+                blocked.insert(turn);
                 report.remaining += 1;
                 continue;
             }
@@ -850,7 +851,7 @@ impl MutationOutbox {
                     .await?;
                     if *submission && can_wait && now.saturating_sub(row.created_at) < 30 * 86_400 {
                         schedule_retry(self.missing_until(&row).await?);
-                        blocked_songs.insert(song_id.clone());
+                        blocked.insert(turn);
                         report.remaining += 1;
                         continue;
                     }
@@ -903,10 +904,10 @@ impl MutationOutbox {
                     report.replayed += 1;
                 }
                 Err(DispatchError::AwaitingCredentials) => {
-                    // No scrobble was sent. Keep its retry budget and defer later edits to this song.
+                    // No scrobble was sent. Keep its retry budget and defer later plays of this song.
                     let until = self.missing_until(&row).await?;
                     schedule_retry(*drain.credentials_retry_at.get_or_insert(until));
-                    blocked_songs.insert(row.song_id.clone());
+                    blocked.insert(turn);
                     report.remaining += 1;
                 }
                 Err(DispatchError::Unreached {
@@ -916,7 +917,7 @@ impl MutationOutbox {
                     schedule_retry(
                         self.wait_on(&row, Undecided::Unreached, &err, retry_after_secs).await?,
                     );
-                    blocked_songs.insert(row.song_id.clone());
+                    blocked.insert(turn);
                     report.failed += 1;
                     report.remaining += 1;
                     unreached.push(row.seq);
@@ -931,7 +932,7 @@ impl MutationOutbox {
                     schedule_retry(
                         self.wait_on(&row, Undecided::Later, &err, retry_after_secs).await?,
                     );
-                    blocked_songs.insert(row.song_id.clone());
+                    blocked.insert(turn);
                     report.failed += 1;
                     report.remaining += 1;
                 }
@@ -976,7 +977,7 @@ impl MutationOutbox {
                     .execute(&self.pool)
                     .await?;
                     schedule_retry(next_retry_at);
-                    blocked_songs.insert(row.song_id.clone());
+                    blocked.insert(turn);
                     report.failed += 1;
                     report.remaining += 1;
                 }

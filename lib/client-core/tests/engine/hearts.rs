@@ -483,9 +483,14 @@ async fn plays_that_wait_for_the_music_server_hold_back_no_heart() {
         core.enqueue_mutation(queued_play(song)).await.unwrap();
     }
     press(&core, "s3", true).await;
+    // The song that was just played, too.
+    press(&core, "s1", true).await;
     let report = core.drain_outbox().await.unwrap();
-    assert_eq!((report.replayed, report.remaining), (1, 2));
-    assert_eq!(*state.curation_log.lock().await, ["star:s3:true"]);
+    assert_eq!((report.replayed, report.remaining), (2, 2));
+    assert_eq!(
+        *state.curation_log.lock().await,
+        ["star:s3:true", "star:s1:true"]
+    );
 
     // What Soulbeet answers says nothing about the music server.
     let tries = || async {
@@ -506,7 +511,7 @@ async fn plays_that_wait_for_the_music_server_hold_back_no_heart() {
     music.base_url = live;
     core.set_navidrome_credentials(music).await;
     core.send_waiting().await.unwrap();
-    let mut sent = state.curation_log.lock().await.split_off(2);
+    let mut sent = state.curation_log.lock().await.split_off(3);
     sent.sort();
     assert_eq!(sent, ["scrobble:s1", "scrobble:s2"]);
 }
