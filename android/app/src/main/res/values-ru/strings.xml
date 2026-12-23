@@ -798,7 +798,6 @@
     <string name="android_sound_stat_songs">Треков в медиатеке</string>
     <string name="android_sound_subtitle">То, к чему вы возвращаетесь, кто растёт и главные эпохи вашей медиатеки.</string>
     <string name="android_sound_tap_era_hint">Нажмите для микса</string>
-    <string name="android_topbar_connect_cd">Подключённые устройства</string>
     <string name="android_topbar_notifications_cd">Уведомления</string>
     <string name="android_topbar_notifications_unread_cd">Непрочитанных уведомлений: %1$d</string>
     <string name="android_topbar_offline">Офлайн</string>

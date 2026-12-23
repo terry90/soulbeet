@@ -762,7 +762,6 @@
     <string name="android_sound_stat_songs">Canciones en biblio</string>
     <string name="android_sound_subtitle">A lo que siempre vuelves, lo que sube y las épocas que definen tu biblioteca.</string>
     <string name="android_sound_tap_era_hint">Toca para mezclar</string>
-    <string name="android_topbar_connect_cd">Conectar dispositivos</string>
     <string name="android_topbar_notifications_cd">Notificaciones</string>
     <string name="android_topbar_notifications_unread_cd">Notificaciones: %1$d sin leer</string>
     <string name="android_topbar_offline">Sin conexión</string>

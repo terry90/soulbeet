@@ -65,7 +65,6 @@
   "android_topbar_offline": "Sin conexión",
   "android_topbar_offline_active_cd": "Modo sin conexión activo. Toca para conectarte",
   "android_topbar_online_cd": "En línea. Toca para cambiar a sin conexión",
-  "android_topbar_connect_cd": "Conectar dispositivos",
   "android_topbar_notifications_cd": "Notificaciones",
   "android_topbar_notifications_unread_cd": "Notificaciones: {count} sin leer",
   "android_topbar_transfers_cd": "Transferencias",

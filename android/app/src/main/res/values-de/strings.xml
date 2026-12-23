@@ -762,7 +762,6 @@
     <string name="android_sound_stat_songs">Titel in Mediathek</string>
     <string name="android_sound_subtitle">Was du oft hörst, wer aufsteigt und welche Ären deine Mediathek prägen.</string>
     <string name="android_sound_tap_era_hint">Tippen zum Mixen</string>
-    <string name="android_topbar_connect_cd">Geräte verbinden</string>
     <string name="android_topbar_notifications_cd">Benachrichtigungen</string>
     <string name="android_topbar_notifications_unread_cd">Benachrichtigungen: %1$d ungelesen</string>
     <string name="android_topbar_offline">Offline</string>

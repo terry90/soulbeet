@@ -255,7 +255,7 @@ class PlaybackFailureLayoutTest {
     fun buttonsGiveTheirPlacesToAMessageAndComeBackToThem() {
         showBar()
         val heart = text(R.string.player_favorite_short)
-        val devices = text(R.string.android_topbar_connect_cd)
+        val devices = text(R.string.player_devices_title)
         play(null)
         val before = listOf(heart, devices).map { button(it).getUnclippedBoundsInRoot() }
         play(PlaybackNotice.Trying)
@@ -277,7 +277,7 @@ class PlaybackFailureLayoutTest {
         showBar()
         for (notice in listOf(PlaybackNotice.Trying, load)) {
             play(notice)
-            button(text(R.string.android_topbar_connect_cd)).assertExists()
+            button(text(R.string.player_devices_title)).assertExists()
             assertFalse(message(notice).cut())
         }
     }

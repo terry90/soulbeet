@@ -188,7 +188,7 @@ class MiniPlayerStatesTest {
         val cached = song.copy(isOfflineCached = true, bufferedPositionMs = song.durationMs)
         track("cached", cached)
         render("local-offline", local.copy(config = local.config.copy(offlineOnly = true), playback = cached), "Pause")
-        compose.onNodeWithContentDescription("Connect devices").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Devices").assertDoesNotExist()
         track("no-artwork", song.copy(coverArtId = null))
         track("missing-title", song.copy(coverArtId = null, title = "", artist = ""))
         compose.onNodeWithText("Untitled track").assertIsDisplayed()
@@ -212,9 +212,9 @@ class MiniPlayerStatesTest {
     fun otherPlayers() {
         showPanel()
         val desk = remote(FfiDevicePlatform.DESKTOP, "Studio PC", song)
-        render("local-devices-available", desk.copy(controlledDeviceId = null), "Connect devices")
+        render("local-devices-available", desk.copy(controlledDeviceId = null), "Devices")
         render("remote-desktop-playing", desk, "Pause")
-        compose.onNodeWithContentDescription("Connect devices").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Devices").assertIsDisplayed()
         val device = compose.onNodeWithText("Playing on Studio PC").fetchSemanticsNode().boundsInRoot
         compose.onRoot().performMouseInput { enter(device.center) }
         capture("hover-remote")
@@ -227,7 +227,7 @@ class MiniPlayerStatesTest {
         compose.onNodeWithText("Pick a track to begin").assertDoesNotExist()
         render("remote-web-paused", remote(FfiDevicePlatform.WEB, "Kitchen", paused), "Play")
         render("remote-car-compact", remote(FfiDevicePlatform.ANDROID_AUTO, "Family car", song), "Pause", 320)
-        compose.onNodeWithContentDescription("Connect devices").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Devices").assertDoesNotExist()
         render("remote-long-name", remote(FfiDevicePlatform.DESKTOP, "Recording studio in the upstairs bedroom", paused), "Play", 320)
         render("remote-desktop-idle", remote(FfiDevicePlatform.DESKTOP, "Studio PC", MediaPlaybackUiState()), "Play")
         compose.onNodeWithText("Pick a track to begin").assertIsDisplayed()
@@ -380,7 +380,7 @@ class MiniPlayerStatesTest {
         root.performMouseInput { enter(title) }
         capture("hover-song")
         root.performMouseInput { exit(Offset(-1f, -1f)) }
-        for ((name, description) in listOf("devices" to "Connect devices", "favorite" to "Favorite", "pause" to "Pause")) {
+        for ((name, description) in listOf("devices" to "Devices", "favorite" to "Favorite", "pause" to "Pause")) {
             val point = compose.onNodeWithContentDescription(description).fetchSemanticsNode().boundsInRoot.center
             root.performMouseInput { enter(point) }
             capture("hover-$name")

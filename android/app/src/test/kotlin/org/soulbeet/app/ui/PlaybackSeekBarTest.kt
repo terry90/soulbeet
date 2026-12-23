@@ -429,7 +429,7 @@ class PlaybackSeekBarTest {
     @Test
     fun narrowPlayerReservesSpaceForSongInfoAndPlayback() {
         val actions = showMiniPlayer(width = 320.dp)
-        compose.onNodeWithContentDescription("Connect devices").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Devices").assertDoesNotExist()
         for (description in listOf("Favorite", "Play")) {
             compose.onNodeWithContentDescription(description).performTouchInput { click(center) }
         }
@@ -545,7 +545,7 @@ class PlaybackSeekBarTest {
         val art = compose.onNodeWithTag("MiniPlayerArtwork", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val title = compose.onNodeWithText("Test song", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val play = compose.onNodeWithContentDescription("Play").fetchSemanticsNode().boundsInRoot
-        val cast = compose.onNodeWithContentDescription("Connect devices").fetchSemanticsNode().boundsInRoot
+        val cast = compose.onNodeWithContentDescription("Devices").fetchSemanticsNode().boundsInRoot
         val heart = compose.onNodeWithContentDescription("Favorite").fetchSemanticsNode().boundsInRoot
         val dp = compose.density.density
         // Right of the highlight, which ends 12 dp after the title.
@@ -595,7 +595,7 @@ class PlaybackSeekBarTest {
         showMiniPlayer(width = 325.dp, name = song)
         val root = compose.onRoot()
         val title = compose.onNodeWithText(song, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-        val cast = compose.onNodeWithContentDescription("Connect devices").fetchSemanticsNode().boundsInRoot
+        val cast = compose.onNodeWithContentDescription("Devices").fetchSemanticsNode().boundsInRoot
         val scale = compose.density.density
         assertTrue("Text must reserve an inset before the first button", cast.left - title.right >= 13 * scale)
         val idle = sample()
@@ -613,7 +613,7 @@ class PlaybackSeekBarTest {
     @Test
     fun miniPlayerControlsDoNotSeekOrExpand() {
         val actions = showMiniPlayer(width = 360.dp)
-        for (description in listOf("Connect devices", "Favorite", "Play")) {
+        for (description in listOf("Devices", "Favorite", "Play")) {
             compose.onNodeWithContentDescription(description).performTouchInput { click(center) }
         }
         compose.runOnIdle {

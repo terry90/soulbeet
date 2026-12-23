@@ -296,12 +296,6 @@
     "context": "Accessibility description for Offline toggle when online",
     "android": "app"
   },
-  "android_topbar_connect_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for Connect devices button",
-    "android": "app"
-  },
   "android_topbar_notifications_cd": {
     "slot": "android_a11y",
     "max_chars": 32,

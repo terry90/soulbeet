@@ -762,7 +762,6 @@
     <string name="android_sound_stat_songs">Songs in Library</string>
     <string name="android_sound_subtitle">What you return to, what is rising, and the eras that anchor your library.</string>
     <string name="android_sound_tap_era_hint">Tap any era to mix</string>
-    <string name="android_topbar_connect_cd">Connect devices</string>
     <string name="android_topbar_notifications_cd">Notifications</string>
     <string name="android_topbar_notifications_unread_cd">Notifications: %1$d unread</string>
     <string name="android_topbar_offline">Offline</string>

@@ -65,7 +65,6 @@
   "android_topbar_offline": "Offline",
   "android_topbar_offline_active_cd": "Offline Only active. Tap to go online",
   "android_topbar_online_cd": "Online. Tap to switch to Offline Only",
-  "android_topbar_connect_cd": "Connect devices",
   "android_topbar_notifications_cd": "Notifications",
   "android_topbar_notifications_unread_cd": "Notifications: {count} unread",
   "android_topbar_transfers_cd": "Server transfers",

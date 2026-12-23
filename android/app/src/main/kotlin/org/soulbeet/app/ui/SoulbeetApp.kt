@@ -1257,7 +1257,7 @@ internal fun SoulbeetTopAppBar(
                     ) {
                         Icon(
                             imageVector = if (isRemoteControlling) Icons.Filled.CastConnected else Icons.Filled.Cast,
-                            contentDescription = stringResource(R.string.android_topbar_connect_cd),
+                            contentDescription = stringResource(R.string.player_devices_title),
                             tint = if (isRemoteControlling) colors.leafText else colors.textSecondary,
                         )
                     }
@@ -1724,7 +1724,7 @@ internal fun MiniPlayer(
                     ) {
                         Icon(
                             imageVector = if (isRemote) Icons.Filled.CastConnected else Icons.Filled.Cast,
-                            contentDescription = stringResource(R.string.android_topbar_connect_cd),
+                            contentDescription = stringResource(R.string.player_devices_title),
                             tint = when {
                                 isRemote -> colors.leafText
                                 hasConnectOnline && hasSiblingDevices -> colors.leafText.copy(alpha = 0.85f)
