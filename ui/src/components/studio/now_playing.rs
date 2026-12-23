@@ -8,7 +8,7 @@ use soulbeet_i18n::{use_i18n, Translator};
 use crate::{
     use_player, DecisionSong, FailureAction, IconChevronDown, IconDisc3, IconDiscover, IconInfo,
     IconLaptop, IconListMusic, IconListPlus, IconMic2, IconMusic, IconRepeat, IconRepeatOne,
-    IconShare2, IconShuffle, IconSkipBack, IconSkipForward, PlayerTrack, RepeatMode, SongDecision,
+    IconShare2, IconShuffle, IconSkipBack, IconSkipForward, IconUser, PlayerTrack, RepeatMode, SongDecision,
     StarStrip, StarStripSize, UndoNotices, UndoPlace,
 };
 
@@ -432,12 +432,23 @@ fn Song(
     on_album_click: Option<EventHandler<String>>,
     on_leave: EventHandler<()>,
 ) -> Element {
+    let t = use_i18n();
     let artist = track.artist.clone();
     let album = track.album.clone().filter(|album| !album.trim().is_empty());
     rsx! {
         div { class: "shrink-0 min-w-0",
-            h2 { class: "text-[22px] leading-[28px] font-bold tracking-[-0.02em] text-beet-text-primary truncate",
-                "{track.title}"
+            div { class: "flex items-center gap-[8px] min-w-0",
+                h2 { class: "text-[22px] leading-[28px] font-bold tracking-[-0.02em] text-beet-text-primary truncate",
+                    "{track.title}"
+                }
+                if on_this_device(&track) {
+                    span {
+                        class: "size-[6px] rounded-full bg-beet-leaf-glow shrink-0",
+                        role: "img",
+                        title: t.player_available_offline(),
+                        aria_label: t.player_available_offline(),
+                    }
+                }
             }
             PlaybackNoticeLine { notice, class: "text-[14px] leading-[20px]",
                 div { class: "flex items-center gap-[6px] min-w-0 text-[14px] leading-[20px] text-beet-text-secondary",
@@ -479,6 +490,10 @@ fn Song(
     }
 }
 
+fn on_this_device(track: &PlayerTrack) -> bool {
+    !track.is_discovery && track.is_offline_cached
+}
+
 /// What the row of buttons has no place for. It closes when the song changes.
 #[component]
 fn More(
@@ -494,11 +509,28 @@ fn More(
     let t = use_i18n();
     let owned = !track.is_discovery && !track.id.is_empty();
     let album = track.album.clone().filter(|album| !album.trim().is_empty());
+    let artist = Some(track.artist.clone()).filter(|artist| !artist.trim().is_empty());
+    let place = if on_this_device(&track) {
+        t.player_on_this_device()
+    } else {
+        t.player_not_on_this_device()
+    };
+    let subtitle = match &artist {
+        Some(artist) => format!("{artist} · {place}"),
+        None => place.to_string(),
+    };
     rsx! {
         StudioMenuButton {
             label: t.track_row_more_actions_for(&track.title),
             title: track.title.clone(),
-            subtitle: track.artist.clone(),
+            subtitle: subtitle.clone(),
+            // The sheet has its own head with the same words.
+            header: rsx! {
+                div { class: "group-data-[form=sheet]/menu:hidden w-0 min-w-full px-[10px] pt-[6px] pb-[8px] mb-[6px] border-b border-beet-border-default",
+                    p { class: "text-[14px] leading-[20px] font-semibold text-beet-text-primary truncate", "{track.title}" }
+                    p { class: "text-[12px] leading-[17px] text-beet-text-secondary line-clamp-2", "{subtitle}" }
+                }
+            },
             class: "size-[44px] rounded-full text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface",
             size: 20,
             open,
@@ -534,6 +566,16 @@ fn More(
                     on_pick: move |_| {
                         on_leave.call(());
                         on_album.call(album.clone());
+                    },
+                }
+            }
+            if let (Some(on_artist), Some(artist)) = (on_artist_click, artist) {
+                StudioMenuItem {
+                    icon: rsx! { IconUser { size: 16 } },
+                    label: t.track_row_go_to_artist(),
+                    on_pick: move |_| {
+                        on_leave.call(());
+                        on_artist.call(artist.clone());
                     },
                 }
             }
