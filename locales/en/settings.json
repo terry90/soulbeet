@@ -438,7 +438,6 @@
   "settings.link_device.expired_desc": "For your security, pairing codes only last 90 seconds. Generate a fresh code to continue.",
   "settings.link_device.revoked_title": "Pairing code cancelled",
   "settings.link_device.revoked_desc": "This pairing code is no longer active. Generate a fresh code whenever you are ready.",
-  "settings.import.title": "Import Existing Library",
   "settings.import.subtitle": "Scan your music folder for unindexed albums and tracks.",
   "settings.import.unindexed_albums": {
     "one": "{count} unindexed album",

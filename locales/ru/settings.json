@@ -444,7 +444,6 @@
   "settings.link_device.expired_desc": "В целях безопасности коды привязки действуют только 90 секунд. Создайте новый код, чтобы продолжить.",
   "settings.link_device.revoked_title": "Код привязки отменён",
   "settings.link_device.revoked_desc": "Этот код привязки больше не активен. Создайте новый код, когда будете готовы.",
-  "settings.import.title": "Импорт существующей медиатеки",
   "settings.import.subtitle": "Просканируйте музыкальную папку для поиска неиндексированных альбомов и треков.",
   "settings.import.unindexed_albums": {
     "one": "{count} неиндексированный альбом",

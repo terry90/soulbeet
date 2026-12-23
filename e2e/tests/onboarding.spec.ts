@@ -330,7 +330,7 @@ test('leaves personal files untouched and only forces a copy for a confirmed ext
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   await expect(
-    dialog.getByRole('heading', { name: 'Import Existing Library', exact: true }),
+    dialog.getByRole('heading', { name: 'New import', exact: true }),
   ).toBeVisible();
   await expect(dialog.getByLabel('Source folder path')).toHaveValue('/music/my-rips');
   await expect(dialog.getByRole('radio', { name: /Tag & organize/i })).toBeChecked();
@@ -358,7 +358,7 @@ test('leaves personal files untouched and only forces a copy for a confirmed ext
 
   await expect(dialog).toBeVisible();
   await expect(
-    dialog.getByRole('heading', { name: 'Import Existing Library', exact: true }),
+    dialog.getByRole('heading', { name: 'New import', exact: true }),
   ).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Start Import' })).toBeEnabled();
   await expect(dialog.getByRole('radio', { name: /Tag In-Place/i })).toBeChecked();

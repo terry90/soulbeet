@@ -438,7 +438,6 @@
   "settings.link_device.expired_desc": "Pour votre sécurité, les codes d'association ne durent que 90 secondes. Générez un nouveau code pour continuer.",
   "settings.link_device.revoked_title": "Code d'association annulé",
   "settings.link_device.revoked_desc": "Ce code d'association n'est plus actif. Générez un nouveau code lorsque vous êtes prêt.",
-  "settings.import.title": "Importer une bibliothèque existante",
   "settings.import.subtitle": "Analysez votre dossier musical pour trouver les albums et titres non indexés.",
   "settings.import.unindexed_albums": {
     "one": "{count} album non indexé",

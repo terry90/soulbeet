@@ -452,7 +452,7 @@ pub fn ImportWindow(
             header: rsx! {
                 div { class: "space-y-1",
                     h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
-                        "{t.settings_import_title()}"
+                        "{t.activity_new_import()}"
                     }
                     p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
                         "{t.settings_import_subtitle()}"

@@ -438,7 +438,6 @@
   "settings.link_device.expired_desc": "Por tu seguridad, los códigos de vinculación solo duran 90 segundos. Genera un nuevo código para continuar.",
   "settings.link_device.revoked_title": "Código de vinculación cancelado",
   "settings.link_device.revoked_desc": "Este código de vinculación ya no está activo. Genera uno nuevo cuando estés listo.",
-  "settings.import.title": "Importar biblioteca existente",
   "settings.import.subtitle": "Escanea tu carpeta de música en busca de álbumes y canciones sin indexar.",
   "settings.import.unindexed_albums": {
     "one": "{count} álbum sin indexar",

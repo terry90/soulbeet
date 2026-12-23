@@ -438,7 +438,6 @@
   "settings.link_device.expired_desc": "Zu deiner Sicherheit sind Kopplungscodes nur 90 Sekunden gültig. Erstelle einen neuen Code, um fortzufahren.",
   "settings.link_device.revoked_title": "Kopplungscode abgebrochen",
   "settings.link_device.revoked_desc": "Dieser Kopplungscode ist nicht mehr aktiv. Erstelle einen neuen Code, sobald du bereit bist.",
-  "settings.import.title": "Bestehende Mediathek importieren",
   "settings.import.subtitle": "Durchsuche deinen Musikordner nach nicht indizierten Alben und Titeln.",
   "settings.import.unindexed_albums": {
     "one": "{count} nicht indiziertes Album",
