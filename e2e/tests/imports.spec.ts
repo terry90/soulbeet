@@ -369,7 +369,7 @@ test('a skipped row imports with the match picked from what beets found', async 
     .toBeLessThanOrEqual(0);
   const box = await row.boundingBox();
   expect(box!.x + box!.width).toBeLessThanOrEqual(412);
-  for (const part of [suggestions(row), row.getByRole('button', { name: 'Import with this match' })]) {
+  for (const part of [suggestions(row), submit]) {
     const at = await part.boundingBox();
     expect(at!.x).toBeGreaterThanOrEqual(box!.x);
     expect(at!.x + at!.width).toBeLessThanOrEqual(box!.x + box!.width);
@@ -382,6 +382,8 @@ test('a skipped row imports with the match picked from what beets found', async 
   page.on('request', (request) => {
     if (new URL(request.url()).pathname === '/api/downloads/retry-import') sent += 1;
   });
+  // A press right after the button moved does not count.
+  await page.waitForTimeout(600);
   await submit.dblclick();
   await expect(saysImported(row)).toBeVisible({ timeout: 120_000 });
   expect(sent).toBe(1);
