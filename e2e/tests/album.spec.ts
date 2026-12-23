@@ -3,6 +3,7 @@
 
 import { type BrowserContext, expect, type Locator, type Page, test } from '@playwright/test';
 import { freshSession } from '../helpers/app.js';
+import { words } from '../helpers/discover.js';
 
 type Song = Record<string, unknown> & { id: string; title: string; artist: string };
 
@@ -609,6 +610,8 @@ const measureBar = (page: Page) => bar(page).evaluate((root) => {
   const stands = (one: Element) => isSeen(one.parentElement!) && one.checkVisibility({ visibilityProperty: true });
   const seen = Array.from(root.querySelectorAll('button, input')).filter(stands).map((one) => ({
     name: one.getAttribute('aria-label') ?? one.textContent!.trim(), at: one.getBoundingClientRect(),
+    // The line about another device goes from edge to edge.
+    isLine: one.matches('[data-music-strip]'),
   })).filter(({ at }) => at.width > 0 && at.height > 0);
   const over = seen.flatMap((a, i) => seen.slice(i + 1).filter((b) =>
     Math.min(a.at.right, b.at.right) - Math.max(a.at.left, b.at.left) > 0.6
@@ -638,7 +641,7 @@ const measureBar = (page: Page) => bar(page).evaluate((root) => {
     faults: [
       ...over, ...cut.map((text) => `cut: ${text}`), ...seen.filter(({ name }) => !name).map(() => 'nameless'),
       // The target of the last icon reaches past the margin.
-      ...seen.filter(({ at }) => at.left < edge.left + 19 || at.right > edge.right - 11).map(({ name }) => `outside: ${name}`),
+      ...seen.filter(({ at, isLine }) => !isLine && (at.left < edge.left + 19 || at.right > edge.right - 11)).map(({ name }) => `outside: ${name}`),
     ],
     end: Math.round(edge.right - Math.max(...ends('svg'), ...ends('input'))),
     toDrop: drop === undefined ? undefined : drop - Math.max(...marks),
@@ -670,7 +673,10 @@ for (const width of [768, 860, 921, 1023, 1100, 1280, 1600]) {
     await expect(bar(page).getByRole('button', { name: /^Retry/ }).filter({ visible: true }).first()).toBeVisible();
     states.failed = await measureBar(page);
     states.plain = await start(4, 'Moth Lantern');
-    states.discovery = await start(1, 'Ivy');
+    await start(1, 'Ivy');
+    // After a song that failed the buttons beside the next ones come back a moment later.
+    await expect(bar(page).getByRole('button', { name: 'Drop', exact: true }).filter({ visible: true })).toBeVisible();
+    states.discovery = await measureBar(page);
     states.last = await start(2, 'Cold Frame');
     const own = states.own = await start(0, 'The Greenhouse');
 
@@ -679,7 +685,8 @@ for (const width of [768, 860, 921, 1023, 1100, 1280, 1600]) {
     await other.setViewportSize({ width, height: 800 });
     await answerLibrary(other, songs);
     await other.goto(`/album/${album.id}`);
-    await expect(bar(other).getByRole('status').filter({ hasText: /Listening on|Controlling/ })).toBeVisible({ timeout: 30_000 });
+    const elsewhere = new RegExp(words('en')['player.playing_on']!.replace('{device}', '.+'));
+    await expect(bar(other).getByRole('status').filter({ hasText: elsewhere })).toBeVisible({ timeout: 30_000 });
     await expect(inBar(other, 'The Greenhouse')).toBeVisible();
     states.remote = await measureBar(other);
 

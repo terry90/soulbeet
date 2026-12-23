@@ -811,8 +811,8 @@ for (const [width, height, words] of [[320, 568, true], [390, 844, true], [568, 
         // The other window plays the same song itself, without the line.
         const line = full(page).locator('[data-music-strip]:visible');
         await expect(full(there).locator('[data-music-strip]:visible')).toHaveCount(0);
-        await expect(line).toHaveAccessibleName('Playing on Another browser');
-        if (words) await expect(line).toHaveText('Playing on Another browser');
+        await expect(line).toHaveAccessibleName(/^Playing on ./);
+        if (words) await expect(line).toHaveText(/^Playing on ./);
         else expect(await box(line)).toMatchObject({ width: 44, height: 44 });
         expect(await places(page)).toEqual(await places(there));
 

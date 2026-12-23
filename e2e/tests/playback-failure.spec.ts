@@ -3,6 +3,7 @@
 
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { freshSession } from '../helpers/app.js';
+import { words } from '../helpers/discover.js';
 
 const FIRST = 'Paper Lanterns';
 const SECOND = 'Harbor Lights';
@@ -230,7 +231,7 @@ for (const width of [1024, 1280, 1600]) {
     };
     // The tools come back, and nothing lies there for as long as a double click may take.
     const staysEmpty = async (place: Awaited<ReturnType<typeof watchPlace>>) => {
-      await expect(button(page, 'Favorite track')).toBeVisible();
+      await expect(button(page, 'Favorite')).toBeVisible();
       const [failed, trying, empty, tool] = await place();
       expect([failed, trying, empty].map((there) => there?.name)).toEqual([RETRY, 'Pause', 'nothing']);
       if (tool) expect(tool.at - empty!.at, tool.name).toBeGreaterThan(490);
@@ -263,6 +264,22 @@ test('the keyboard goes to Play when Retry finds the song removed', async ({ con
   await expect(button(page, 'Play')).toBeFocused();
 });
 
+/** The words of the line under the title that can be read to their end. */
+const whole = (page: Page) => page.evaluate(() => {
+  const letters = document.createRange();
+  return Array.from(document.querySelectorAll('footer *'))
+    .filter((e) => e.childElementCount === 0 && ['Trying again…', 'Static Harbor'].includes(e.textContent!))
+    .filter((e) => {
+      letters.selectNodeContents(e);
+      const box = letters.getBoundingClientRect();
+      const middle = box.top + box.height / 2;
+      // An artist may be shortened, as always.
+      const ends = e.textContent === 'Static Harbor' ? [box.left + 1] : [box.left + 1, box.right - 1];
+      return box.width > 0 && ends.every((x) => document.elementFromPoint(x, middle) === e);
+    })
+    .map((e) => e.textContent);
+});
+
 test('an attempt is read whole, or the artist stays', async ({ context, page }) => {
   const stage = await stageAlbum(page);
   await freshSession(context, page, 'playback-attempt');
@@ -270,24 +287,10 @@ test('an attempt is read whole, or the artist stays', async ({ context, page }) 
   await playAlbum(page);
   await expect(says(page, 'Trying again…')).toBeVisible();
 
-  const whole = () => page.evaluate(() => {
-    const letters = document.createRange();
-    return Array.from(document.querySelectorAll('footer *'))
-      .filter((e) => e.childElementCount === 0 && ['Trying again…', 'Static Harbor'].includes(e.textContent!))
-      .filter((e) => {
-        letters.selectNodeContents(e);
-        const box = letters.getBoundingClientRect();
-        const middle = box.top + box.height / 2;
-        // An artist may be shortened, as always.
-        const ends = e.textContent === 'Static Harbor' ? [box.left + 1] : [box.left + 1, box.right - 1];
-        return box.width > 0 && ends.every((x) => document.elementFromPoint(x, middle) === e);
-      })
-      .map((e) => e.textContent);
-  });
   const seen: Record<number, (string | null)[]> = {};
   for (const width of [260, 390, 768, 1280]) {
     await page.setViewportSize({ width, height: 800 });
-    seen[width] = await whole();
+    seen[width] = await whole(page);
   }
   await expect(says(page, 'Trying again…'), 'the attempt was still under way').toHaveCount(1);
   expect(seen).toEqual({
@@ -301,24 +304,24 @@ test('an attempt leaves the line of a Discovery song as it was where the words d
   await playAlbum(page);
   await expect(button(page, 'Pause')).toBeVisible();
 
-  const lines = async () => {
-    const seen: Record<number, string> = {};
-    for (const width of [320, 768, 820]) {
-      await page.setViewportSize({ width, height: 800 });
-      // The narrow bar shows the artist, the wide one has only room for the badge.
-      const line = width < 768 ? says(page, 'Static Harbor') : bar(page).getByRole('img').filter({ visible: true });
-      seen[width] = (await page.screenshot({ clip: (await line.boundingBox())!, animations: 'disabled' })).toString('base64');
-    }
-    return seen;
+  // The words fit from 320 px on. Below that the line has to look as if nothing happened.
+  const line = async () => {
+    await page.setViewportSize({ width: 300, height: 800 });
+    return (await page.screenshot({ clip: (await says(page, 'Static Harbor').boundingBox())!, animations: 'disabled' })).toString('base64');
   };
-  const playing = await lines();
+  const playing = await line();
+  await page.setViewportSize({ width: 768, height: 800 });
   Object.assign(stage.server, { stream: 'refused', details: 'waits' });
   await button(page, 'Next track').click();
   await button(page, 'Previous track').click();
   await expect(says(page, 'Trying again…')).toBeVisible();
-  const trying = await lines();
+  const trying = await line();
+  for (const width of [320, 768, 820]) {
+    await page.setViewportSize({ width, height: 800 });
+    expect(await whole(page), `${width} px`).toEqual(['Trying again…']);
+  }
   await expect(says(page, 'Trying again…'), 'the attempt was still under way').toHaveCount(1);
-  for (const width of [320, 768, 820]) expect(trying[width] === playing[width], `${width} px`).toBe(true);
+  expect(trying === playing, 'the line stays').toBe(true);
 });
 
 test('an expired sign-in leads to Settings', async ({ context, page }) => {
@@ -480,6 +483,8 @@ test('a late answer still counts after Retry has asked again', async ({ context,
   expect(stage.soulbeet.questions).toBe(2);
 });
 
+const favorites = (page: Page) => page.getByRole('list', { name: words('en')['home.starred_tracks_aria']! });
+
 /** Playlists, recent albums and starred songs, each with one entry. */
 async function stageLists(page: Page) {
   const lists: Record<string, object> = {
@@ -493,7 +498,7 @@ async function stageLists(page: Page) {
 }
 
 async function showsTheLists(page: Page) {
-  await expect(page.getByRole('list', { name: 'Starred tracks' })).toContainText('Low Tide Lights');
+  await expect(favorites(page)).toContainText('Low Tide Lights');
   await expect(page.getByRole('main')).toContainText('Night Garden');
   await expect(page.getByRole('complementary').first()).toContainText('Slow Evenings');
 }
@@ -512,7 +517,7 @@ for (const [first, title] of [
     stage.soulbeet.next = first === 'fails' ? 'fails once' : 'waits';
     await page.goto('/');
     await expect(says(page, 'Server not answering')).toBeVisible(AFTER_THE_WAIT);
-    await expect(page.getByRole('list', { name: 'Starred tracks' })).toHaveCount(0);
+    await expect(favorites(page)).toHaveCount(0);
 
     stage.soulbeet.next = first === 'answers late' ? 'waits' : 'answers';
     stage.soulbeet.questions = 0;

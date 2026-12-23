@@ -59,7 +59,8 @@ export interface Server {
   asked: string[];
   /** The answer waits for this. */
   answer?: Promise<void>;
-  refuses?: boolean;
+  /** With 500, or with the status given here. */
+  refuses?: boolean | number;
   /** The songs whose lyrics were asked for. */
   lyrics: string[];
 }
@@ -132,7 +133,10 @@ export async function openDiscover(context: BrowserContext, page: Page, choices:
     const { req } = route.request().postDataJSON() as { req: { song_id: string } };
     server.asked.push(`${what} ${req.song_id}`);
     await server.answer;
-    if (server.refuses) return route.fulfill({ status: 500, json: { message: 'The disk is full', code: 500 } });
+    if (server.refuses) {
+      const status = server.refuses === true ? 500 : server.refuses;
+      return route.fulfill({ status, json: { message: 'The disk is full', code: status } });
+    }
     return route.fulfill({ json: {
       song_id: req.song_id, action: what === 'drop' ? 'dropped_discovery' : 'kept', promoted_discovery: what !== 'drop',
       starred: what === 'star' ? true : null, rating: null, deleted_from_disk: what === 'drop',
