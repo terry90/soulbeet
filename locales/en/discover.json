@@ -175,7 +175,7 @@
   "discover.reason.similar_to": "Similar to {artist}",
   "discover.no_listening_data": "No listening data yet. Play or star music in Navidrome.",
   "discover.triage_skip": "Skip",
-  "discover.preview_pending": "This pick is still being added. It can play in a moment.",
+  "discover.preview_pending": "This pick isn't ready yet.",
   "discover.culture.local_short": "LOCAL",
   "discover.culture.intl_short": "INTL",
   "discover.culture.split": "{local_pct}% {code} · {intl_pct}% {intl}",

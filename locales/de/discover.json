@@ -175,7 +175,7 @@
   "discover.reason.similar_to": "Ähnlich wie {artist}",
   "discover.no_listening_data": "Noch keine Hördaten vorhanden. Spiele oder markiere Musik in Navidrome.",
   "discover.triage_skip": "Weiter",
-  "discover.preview_pending": "Dieser Titel wird noch hinzugefügt. Er kann gleich abgespielt werden.",
+  "discover.preview_pending": "Dieser Titel ist noch nicht bereit.",
   "discover.culture.local_short": "LOKAL",
   "discover.culture.intl_short": "INTL",
   "discover.culture.split": "{local_pct} % {code} · {intl_pct} % {intl}",

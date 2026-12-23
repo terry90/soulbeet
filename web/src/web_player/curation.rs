@@ -11,8 +11,8 @@ use shared::client::{
 use soulbeet_i18n::Translator;
 use ui::{
     classify_album_guard_mode, classify_guard_mode, current_translator, friendly_error, song_ids,
-    AlbumDeletion, AlbumGuardModalMode, Auth, GuardModalMode, PendingDropItem, PlayerContext,
-    PlayerTrack, Removal, SongDecision, SongRemovals,
+    AlbumDeletion, AlbumGuardModalMode, Auth, DecisionSong, GuardModalMode, PendingDropItem,
+    PlayerContext, PlayerTrack, Removal, SongDecision, SongRemovals,
 };
 
 use super::studio_context::WebStudioContext;
@@ -61,6 +61,10 @@ impl WebStudioContext {
         track: PlayerTrack,
         decision: SongDecision,
     ) {
+        if !DecisionSong::from(&track).is_ready() {
+            self.show_toast(current_translator().discover_preview_pending());
+            return;
+        }
         match decision {
             SongDecision::Drop if track.is_discovery => self.drop_pick(auth, player, track),
             SongDecision::Drop | SongDecision::Remove => self.ask_to_remove(auth, track),

@@ -60,6 +60,11 @@ impl DecisionSong {
     pub fn is(&self, ids: &[String]) -> bool {
         self.ids.iter().any(|id| ids.contains(id))
     }
+
+    /// A New pick that is still being added has no ID yet, so nothing can be decided about it.
+    pub fn is_ready(&self) -> bool {
+        !self.discovery || !self.ids.is_empty()
+    }
 }
 
 impl From<&PlayerTrack> for DecisionSong {
@@ -432,6 +437,23 @@ mod tests {
             assert!(decisions.begin(&ids("a"), SongDecision::Drop));
             assert!(decisions.is_locked(), "a click right after the key may miss its song");
         });
+    }
+
+    #[test]
+    fn only_a_pick_without_any_id_is_not_ready() {
+        for (discovery_id, id, ready) in
+            [(None, "", false), (Some(""), "", false), (Some("d"), "", true), (None, "s", true)]
+        {
+            let mut track = PlayerTrack {
+                id: id.into(),
+                discovery_track_id: discovery_id.map(Into::into),
+                is_discovery: true,
+                ..Default::default()
+            };
+            assert_eq!(DecisionSong::from(&track).is_ready(), ready, "{discovery_id:?} {id:?}");
+            track.is_discovery = false;
+            assert!(DecisionSong::from(&track).is_ready());
+        }
     }
 
     #[test]

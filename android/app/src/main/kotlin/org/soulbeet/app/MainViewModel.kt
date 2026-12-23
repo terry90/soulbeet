@@ -6325,10 +6325,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Curation (Keep, Star, Rate, 5-Second Undo Drop, Multi-Listener Guard)
     // =========================================================================
 
+    /** Says so when the pick has no ID yet. */
+    private fun idsToDecideOn(trackId: String, discoveryTrackId: String?): List<String> {
+        val ids = listOfNotNull(trackId, discoveryTrackId).filter { it.isNotBlank() }.distinct()
+        if (ids.isEmpty()) showNotice(savedLanguageString(R.string.discover_preview_pending))
+        return ids
+    }
+
     fun keepDiscoveryTrack(trackId: String, discoveryTrackId: String? = null, title: String = "Track") {
-        val guardKeys = listOfNotNull(trackId, discoveryTrackId)
-            .filter { it.isNotBlank() }
-            .distinct()
+        val guardKeys = idsToDecideOn(trackId, discoveryTrackId)
         if (guardKeys.isEmpty() || guardKeys.any { it in inFlightTriageIds }) return
         inFlightTriageIds.addAll(guardKeys)
 
@@ -6460,9 +6465,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         title: String,
         discoveryTrackId: String? = null,
     ) {
-        val guardKeys = listOfNotNull(trackId, discoveryTrackId)
-            .filter { it.isNotBlank() }
-            .distinct()
+        val guardKeys = idsToDecideOn(trackId, discoveryTrackId)
         if (guardKeys.isEmpty() || guardKeys.any { it in inFlightTriageIds }) return
         val action = PendingDropAction(trackId, title, discoveryTrackId, PendingDropMode.DropDiscovery)
         if (waitsForUndo(action.ids)) return

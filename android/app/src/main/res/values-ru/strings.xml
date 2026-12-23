@@ -943,7 +943,7 @@
     </plurals>
     <string name="discover_new_picks_heading">Новые треки</string>
     <string name="discover_pick_of">%1$s из %2$d</string>
-    <string name="discover_preview_pending">Этот трек ещё добавляется. Скоро его можно будет включить.</string>
+    <string name="discover_preview_pending">Этот трек ещё не готов.</string>
     <string name="discover_saved_living_mix_toast">Живой микс «%1$s» сохранен</string>
     <string name="downloads_adding_to_library">Добавление в медиатеку</string>
     <string name="downloads_already_in">Уже в медиатеке: %1$d</string>

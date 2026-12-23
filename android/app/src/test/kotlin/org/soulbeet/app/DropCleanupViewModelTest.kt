@@ -124,6 +124,23 @@ class DropCleanupViewModelTest {
     }
 
     @Test
+    fun aPickWithoutAnyIdSaysThatItIsNotReady() = runTest(testDispatcher) {
+        val (vm, core) = newViewModel()
+        val presses = listOf(
+            { vm.dropDiscoveryTrackWithUndo(trackId = "", title = "Song", discoveryTrackId = "") },
+            { vm.keepDiscoveryTrack(trackId = "", discoveryTrackId = null) },
+        )
+        for (press in presses) {
+            press()
+            assertEquals("This pick isn't ready yet.", vm.uiState.value.notice?.message)
+            assertNull(vm.uiState.value.undoNotice)
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.notice)
+        }
+        assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
+    }
+
+    @Test
     fun confirmGuardedRemovalPurgesTrackFromQueueForBothLibraryAndDiscovery() = runTest(testDispatcher) {
         val (vm, _) = newViewModel()
         val cuts = FakeQueueCuts()

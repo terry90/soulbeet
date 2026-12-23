@@ -175,7 +175,7 @@
   "discover.reason.similar_to": "Similar a {artist}",
   "discover.no_listening_data": "Aún no hay datos de escucha. Reproduce o marca favoritos en Navidrome.",
   "discover.triage_skip": "Saltar",
-  "discover.preview_pending": "Esta canción aún se está añadiendo. Podrá sonar en un momento.",
+  "discover.preview_pending": "Esta canción aún no está lista.",
   "discover.culture.local_short": "LOCAL",
   "discover.culture.intl_short": "INTL",
   "discover.culture.split": "{local_pct} % {code} · {intl_pct} % {intl}",

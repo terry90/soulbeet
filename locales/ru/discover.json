@@ -181,7 +181,7 @@
   "discover.reason.similar_to": "Похоже на {artist}",
   "discover.no_listening_data": "Пока нет данных о прослушиваниях. Слушайте или отмечайте музыку в Navidrome.",
   "discover.triage_skip": "Дальше",
-  "discover.preview_pending": "Этот трек ещё добавляется. Скоро его можно будет включить.",
+  "discover.preview_pending": "Этот трек ещё не готов.",
   "discover.culture.local_short": "МЕСТН.",
   "discover.culture.intl_short": "МИР",
   "discover.culture.split": "{local_pct}% {code} · {intl_pct}% {intl}",
