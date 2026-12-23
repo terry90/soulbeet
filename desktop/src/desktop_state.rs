@@ -3552,6 +3552,10 @@ impl DesktopStudio {
         restored: bool,
         active_play: Option<client_core::ActiveDiscoveryPlay>,
     ) {
+        let mut state = player.state_signal();
+        if start_paused && state.peek().status != PlaybackStatus::Paused {
+            state.write().status = PlaybackStatus::Paused;
+        }
         let Some(core) = self.core.peek().clone() else {
             let load_gen = self.load_gen.peek().load(Ordering::SeqCst);
             self.playback_failed(player, load_gen, PlaybackFailure::NoServer);
@@ -3577,13 +3581,8 @@ impl DesktopStudio {
                     if load_gen_arc.load(Ordering::SeqCst) != my_gen {
                         return;
                     }
-                    // A pause or resume can land after the queue is installed but before
-                    // the source resolves. Loading with the original flag would undo it.
-                    let start_paused = match player.state_signal().peek().status {
-                        PlaybackStatus::Paused => true,
-                        PlaybackStatus::Playing => false,
-                        _ => start_paused,
-                    };
+                    // A pause or resume can land before the source resolves.
+                    let start_paused = state.peek().status == PlaybackStatus::Paused;
                     // Refresh start position if the user sought while the playback source
                     // was resolving, while ignoring stale TimePos updates from a prior track.
                     let start_position_secs = resolve_mpv_start_position(
@@ -4264,14 +4263,11 @@ impl DesktopStudio {
                     && !track_changed
                     && next_track.is_some();
                 if track_changed || restarted_same {
-                    if ended_while_paused {
-                        player.state_signal().write().status = PlaybackStatus::Paused;
-                    }
                     if let Some(track) = next_track {
                         self.load_current_track_in_mpv(player, track, ended_while_paused, None);
                     }
                 } else if matches!(next_state.status, PlaybackStatus::Paused)
-                    && matches!(prev_status, PlaybackStatus::Playing)
+                    && prev_status.is_active()
                 {
                     self.send_mpv(MpvCommand::Pause);
                 } else if pos == 0.0 {

@@ -663,21 +663,35 @@ mod tests {
         wav
     }
 
-    /// A music server that refuses every song until `up` is set.
-    async fn music_server(up: Arc<AtomicBool>) -> String {
+    /// How the music server answers.
+    #[derive(Default)]
+    struct Music {
+        up: AtomicBool,
+        /// Songs wait for their answer.
+        held: AtomicBool,
+        asked: AtomicBool,
+    }
+
+    async fn music_server(music: Arc<Music>) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let song = Arc::new(silence());
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
-                let (up, song) = (up.clone(), song.clone());
+                let (music, song) = (music.clone(), song.clone());
                 tokio::spawn(async move {
                     let mut head = Vec::new();
                     while !head.ends_with(b"\r\n\r\n") {
                         head.push(socket.read_u8().await?);
                     }
                     let head = String::from_utf8_lossy(&head).to_lowercase();
-                    if !up.load(Ordering::SeqCst) || !head.contains("stream") {
+                    if head.contains("stream") {
+                        music.asked.store(true, Ordering::SeqCst);
+                        while music.held.load(Ordering::SeqCst) {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    }
+                    if !music.up.load(Ordering::SeqCst) || !head.contains("stream") {
                         let refused = "HTTP/1.1 503 Service Unavailable\r\n\
                                        Content-Length: 0\r\nConnection: close\r\n\r\n";
                         return socket.write_all(refused.as_bytes()).await;
@@ -704,21 +718,25 @@ mod tests {
     /// The studio with the real mpv, without sound.
     struct Sound {
         rig: Rig,
-        up: Arc<AtomicBool>,
+        music: Arc<Music>,
+        /// Whether mpv says that it plays.
+        audible: bool,
         reports: mpsc::UnboundedReceiver<MpvEvent>,
         _mpv: MpvEngine,
     }
 
     impl Sound {
         async fn new(up: bool) -> Self {
-            let up = Arc::new(AtomicBool::new(up));
-            let mut rig = Rig::new(&music_server(up.clone()).await).await;
+            let music = Arc::new(Music::default());
+            music.up.store(up, Ordering::SeqCst);
+            let mut rig = Rig::new(&music_server(music.clone()).await).await;
             let mut mpv = MpvEngine::new_headless(ReplayGainMode::Track).unwrap();
             let commands = mpv.command_sender();
             rig.act(|studio, _| studio.mpv_cmd_tx.set(Some(commands)));
             Self {
                 rig,
-                up,
+                music,
+                audible: false,
                 reports: mpv.take_events().unwrap(),
                 _mpv: mpv,
             }
@@ -735,16 +753,19 @@ mod tests {
             while !done(seen.last().unwrap()) {
                 tokio::select! {
                     _ = tokio::time::sleep_until(end) => break,
-                    Some(report) = self.reports.recv() => self.rig.act(|studio, mut player| {
-                        match report {
+                    Some(report) = self.reports.recv() => {
+                        if let MpvEvent::StateChanged(state, _) = &report {
+                            self.audible = *state == MpvPlaybackState::Playing;
+                        }
+                        self.rig.act(|studio, mut player| match report {
                             MpvEvent::Progress { load_gen, position_secs, duration_secs } => {
                                 if studio.is_live(load_gen) {
                                     player.set_progress(position_secs, duration_secs);
                                 }
                             }
                             report => studio.mpv_reported(player, report),
-                        }
-                    }),
+                        })
+                    }
                     _ = self.rig.dom.wait_for_work() => {
                         self.rig.dom.render_immediate(&mut dioxus::core::NoOpMutations);
                     }
@@ -762,13 +783,23 @@ mod tests {
             assert!(done(seen.last().unwrap()), "{seen:?}");
         }
 
+        /// Runs until mpv asked the music server for a song.
+        async fn until_asked(&mut self) {
+            let end = std::time::Instant::now() + A_WHILE;
+            while !self.music.asked.swap(false, Ordering::SeqCst) {
+                assert!(std::time::Instant::now() < end, "mpv never asked");
+                self.run(Duration::from_millis(10), |_| false).await;
+            }
+        }
+
         /// The song waits, also while the server refuses it and after it is back.
         async fn stays_paused(&mut self) {
             let paused = vec![PlaybackStatus::Paused];
             assert_eq!(self.run(SOON, |_| false).await, paused);
-            self.up.store(true, Ordering::SeqCst);
+            self.music.up.store(true, Ordering::SeqCst);
             let longer_than_an_attempt = Duration::from_millis(3_500);
             assert_eq!(self.run(longer_than_an_attempt, |_| false).await, paused);
+            assert!(!self.audible, "mpv plays a paused song");
         }
 
         fn song(&self) -> String {
@@ -825,6 +856,64 @@ mod tests {
         sound.rig.press(PlayerCommand::RemoveFromQueue(0));
         sound.stays_paused().await;
         assert_eq!(sound.song(), "b");
+    }
+
+    #[tokio::test]
+    async fn the_song_after_a_removed_one_that_never_played_waits_for_play() {
+        for up in [true, false] {
+            let mut sound = Sound::new(up).await;
+            sound.rig.press(PlayerCommand::EnqueueLast(song("a")));
+            sound.rig.press(PlayerCommand::EnqueueLast(song("b")));
+            sound.rig.press(PlayerCommand::RemoveFromQueue(0));
+            sound.stays_paused().await;
+            assert_eq!(sound.song(), "b");
+            sound.rig.press(PlayerCommand::TogglePlayPause);
+            sound.until(PlaybackStatus::is_playing).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn next_on_the_last_song_ends_a_load_that_is_under_way() {
+        for up in [true, false] {
+            let mut sound = Sound::new(up).await;
+            sound.music.held.store(up, Ordering::SeqCst);
+            sound.rig.press(PlayerCommand::PlayQueue {
+                tracks: vec![song("a")],
+                start_index: 0,
+            });
+            if !up {
+                let trying = PlaybackStatus::Recovering(Recovery::Automatic);
+                sound.until(|status| *status == trying).await;
+                sound.music.held.store(true, Ordering::SeqCst);
+                sound.music.up.store(true, Ordering::SeqCst);
+                sound.music.asked.store(false, Ordering::SeqCst);
+            }
+            sound.until_asked().await;
+            sound.rig.press(PlayerCommand::Next);
+            sound.music.held.store(false, Ordering::SeqCst);
+            sound.stays_paused().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn mpv_pauses_whatever_the_last_song_was_doing_at_next() {
+        for status in [
+            PlaybackStatus::Loading,
+            PlaybackStatus::Buffering,
+            PlaybackStatus::Recovering(Recovery::Automatic),
+            PlaybackStatus::Recovering(Recovery::Retry),
+            PlaybackStatus::Playing,
+        ] {
+            let mut rig = Rig::new(NOWHERE).await;
+            rig.press(PlayerCommand::PlayTrack(song("a")));
+            assert_eq!(rig.next_load().await, PLAYS);
+            let doing = status.clone();
+            rig.act(|_, player| player.state_signal().write().status = doing);
+            rig.press(PlayerCommand::Next);
+            assert_eq!(rig.state().status, PlaybackStatus::Paused);
+            let mut asked = std::iter::from_fn(|| rig.mpv.try_recv().ok());
+            assert!(asked.any(|c| matches!(c, MpvCommand::Pause)), "{status:?}");
+        }
     }
 
     #[tokio::test]
