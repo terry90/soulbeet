@@ -2957,6 +2957,8 @@ pub struct FfiNotificationListPage {
     pub items: Vec<FfiUserNotification>,
     pub unread_count: u64,
     pub next_cursor: Option<String>,
+    /// The last notification that arrived. `None` from an older server.
+    pub newest_id: Option<String>,
 }
 
 impl From<shared::notifications::NotificationListPage> for FfiNotificationListPage {
@@ -2965,6 +2967,7 @@ impl From<shared::notifications::NotificationListPage> for FfiNotificationListPa
             items: p.items.into_iter().map(Into::into).collect(),
             unread_count: p.unread_count,
             next_cursor: p.next_cursor,
+            newest_id: p.newest_id,
         }
     }
 }
@@ -5347,6 +5350,20 @@ impl SoulbeetCoreHandle {
         let core = self.core.clone();
         self.run_async_uninterruptible(async move {
             core.mark_notifications_read(&ids, all)
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    /// Marks every notification read that had arrived when `up_to` did.
+    pub async fn mark_all_notifications_read(
+        &self,
+        up_to: Option<String>,
+    ) -> Result<u64, FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.mark_all_notifications_read(up_to.as_deref())
                 .await
                 .map_err(FfiError::from)
         })

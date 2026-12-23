@@ -229,7 +229,7 @@ pub fn NotificationsDrawer() -> Element {
                                 let mut s = studio;
                                 spawn(async move {
                                     if let Ok(resp) = auth
-                                        .call(api::mark_notifications_read(Vec::new(), true))
+                                        .call(api::mark_notifications_read(Vec::new(), true, None))
                                         .await
                                     {
                                         s.unread_notifications.set(resp.unread_count);
@@ -330,6 +330,7 @@ pub fn NotificationsDrawer() -> Element {
                                                                 .call(api::mark_notifications_read(
                                                                     vec![nid],
                                                                     false,
+                                                                    None,
                                                                 ))
                                                                 .await
                                                             {
@@ -356,6 +357,7 @@ pub fn NotificationsDrawer() -> Element {
                                                             .call(api::mark_notifications_read(
                                                                 vec![nid],
                                                                 false,
+                                                                None,
                                                             ))
                                                             .await
                                                         {

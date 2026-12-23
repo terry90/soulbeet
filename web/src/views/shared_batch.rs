@@ -390,7 +390,7 @@ pub fn SharedBatchModal(request: SharedBatchModalRequest, on_close: EventHandler
             let mut s = studio;
             spawn(async move {
                 if let Ok(resp) = auth
-                    .call(api::mark_notifications_read(vec![nid], false))
+                    .call(api::mark_notifications_read(vec![nid], false, None))
                     .await
                 {
                     s.unread_notifications.set(resp.unread_count);
