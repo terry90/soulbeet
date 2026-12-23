@@ -499,7 +499,7 @@ for (const [language, title, heartOff] of [
     const words = page.locator('p:has(+ [data-undo])');
     await expect(words).toContainText(title);
     const seen = await words.evaluate((e, first) => {
-      const text = e.firstChild as Text;
+      const text = document.createTreeWalker(e, NodeFilter.SHOW_TEXT).nextNode() as Text;
       const bottom = e.getBoundingClientRect().bottom + 1;
       const lines = (from: number, to: number) => {
         const range = document.createRange();
@@ -651,10 +651,14 @@ test('a Discovery song whose heart was taken off again does not lose a later hea
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Expand Now Playing' }).click();
 
-  const press = (name: string) => page.getByRole('dialog', { name: 'Now Playing' }).getByRole('button', { name, exact: true }).click();
-  await press('Favorite & keep');
+  const choice = (name: string) => page.getByRole('dialog', { name: 'Now Playing' }).getByRole('button', { name, exact: true });
+  await choice('Favorite & keep').click();
   await expect.poll(() => library.hearts.length).toBe(1);
-  await press('Favorited');
+  // Right after a decision a press counts for nothing.
+  await expect(async () => {
+    if (await choice('Favorited').count()) await choice('Favorited').click({ timeout: 1_000 });
+    await expect(choice('Favorite')).toBeVisible({ timeout: 500 });
+  }).toPass();
   await expect.poll(() => library.hearts).toEqual([{ song_id: 'song-0', starred: true }, { song_id: 'song-0', starred: false }]);
   await expect.poll(() => page.evaluate(() => localStorage.getItem('soulbeet.waiting_hearts.v1'))).toBeNull();
 

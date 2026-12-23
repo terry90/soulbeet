@@ -196,13 +196,13 @@ class QueueTurnedPhoneTest(private val letters: Float) {
         assertEquals(listOf(waiting.key), cuts.restored)
         turn { assertNotNull(vm.uiState.value.undoNotice) }
         pass(seconds = 6)
-        waitUntil("both removals") { core.enqueuedMutations.size == 2 && core.deletedTrackIds.isNotEmpty() }
+        waitUntil("both removals") { core.enqueuedMutations.size == 2 && vm.uiState.value.removals.isEmpty() }
         turn { assertNull(vm.uiState.value.undoNotice) }
         pass(seconds = 6)
         val sent = core.enqueuedMutations.map { (it as FfiOutboxMutation.Drop).songId }
         assertEquals("sent once each", listOf("s1", "s2"), sent.sorted())
-        // The row of a dropped song goes with the outbox.
-        assertEquals(listOf("s2"), core.deletedTrackIds)
+        // The rows go with the outbox. Once more would take away a song that the server kept.
+        assertEquals(emptyList<String>(), core.deletedTrackIds)
         assertEquals(1, cuts.restored.size)
         assertEquals(1, cuts.entries.size)
         assertEquals(asked, cuts.copies.size)

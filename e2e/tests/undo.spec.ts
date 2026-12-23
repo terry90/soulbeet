@@ -43,7 +43,7 @@ test('a deletion the server refuses brings the song back, with words for listene
   await page.goto('/album/night');
   await deleteSong(page, 'Song 2');
   await expect(row(page, 'Song 2')).toHaveCount(0);
-  await expect(page.getByText('Couldn’t delete “Song 2”: Something went wrong. Try again.')).toBeVisible({ timeout: 9_000 });
+  await expect(page.getByText('Not deleted. Something went wrong. Try again. (Song 2)')).toBeVisible({ timeout: 9_000 });
   await expect(row(page, 'Song 2')).toHaveCount(1);
   await expect(page.getByText('read-only')).toHaveCount(0);
   expect(library.calls.map(({ what }) => what)).toEqual(['drop']);
@@ -135,8 +135,12 @@ test('a session that ended sends nothing more, and its Drops go out after the ne
   await drop.click();
   await expect(notice(page)).toContainText('Moth Lantern');
   library.refuse = refusal('Unauthorized', undefined, 401);
-  // The second Drop sends the first.
-  await drop.click();
+  // The second Drop sends the first. Right after a decision a press counts for nothing.
+  const left = main(page).getByText('Cold Frame', { exact: true });
+  await expect(async () => {
+    if (await left.count()) await drop.click({ timeout: 1_000 });
+    await expect(left).toHaveCount(0, { timeout: 500 });
+  }).toPass();
   await expect(page).toHaveURL(/\/login/, { timeout: 9_000 });
   expect(await beacons(page), 'whoever is signed in now did not press it').toBeNull();
   library.refuse = undefined;
@@ -216,7 +220,7 @@ test('a deletion that is open when the session ends is not sent, and told after 
   await page.goto('/album/night');
   await expect(page.getByText('“Song 2” wasn’t deleted')).toBeVisible({ timeout: 15_000 });
   await expect(row(page, 'Song 2')).toHaveCount(1);
-  expect(sent()).toEqual(['star']);
+  await expect.poll(sent, 'the heart waited for the sign-in, the deletion did not').toEqual(['star', 'star']);
 });
 
 test('Ctrl+Z takes back what the notice names, but not while typing', async ({ context, page }) => {

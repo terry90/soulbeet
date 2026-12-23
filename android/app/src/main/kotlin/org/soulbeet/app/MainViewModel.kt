@@ -1669,11 +1669,13 @@ class MainViewModel @JvmOverloads constructor(
                     // Kept or loved on the lock screen, in the car or in the widget.
                     val decided = !pb.isPendingDiscovery &&
                         (prev.isPendingDiscovery || pb.isStarred != prev.isStarred)
+                    // A heart that can still be undone comes back only once the store has it.
+                    val canUndoHeart = undoHost.isOpen(heartKey(pb.currentTrackId.orEmpty()))
                     _uiState.update { state ->
                         val patched = if (decided) {
                             patchTrackAcrossUiState(
                                 state = state, songId = pb.currentTrackId.orEmpty(),
-                                starred = pb.isStarred, rating = null, kept = true, dropped = false,
+                                starred = pb.isStarred.takeUnless { canUndoHeart }, rating = null, kept = true, dropped = false,
                             )
                         } else {
                             state
@@ -7187,18 +7189,8 @@ class MainViewModel @JvmOverloads constructor(
         return true
     }
 
-    private fun showHeartInPlayer(trackId: String, starred: Boolean) {
-        val playback = _uiState.value.playback
-        if (playback.currentTrackId != trackId) return
-        playback.toTrackActionContext()?.let { ctx ->
-            SoulbeetMediaRepository.shared.updateTrackContext(
-                ctx.copy(
-                    isStarred = starred,
-                    isPendingDiscovery = if (starred) false else ctx.isPendingDiscovery,
-                ),
-            )
-        }
-    }
+    private fun showHeartInPlayer(trackId: String, starred: Boolean) =
+        showOnPlayer(trackId, isPending = !starred && _uiState.value.playback.isPendingDiscovery, isStarred = starred)
 
     private fun showHeartFailed(title: String, starred: Boolean, reason: Int) {
         val context = LocalizedContext.wrapSaved(appContext)
@@ -11276,7 +11268,7 @@ class MainViewModel @JvmOverloads constructor(
 
     private suspend fun refreshOutboxAndCacheStats() {
         val core = coreClientProvider() ?: return
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             val cacheStats = runCatching { core.cacheStats() }.getOrNull()
             val outbox = runCatching { core.outboxSummary() }.getOrNull()
             _uiState.update { it.copy(cacheStats = cacheStats, outboxSummary = outbox) }
