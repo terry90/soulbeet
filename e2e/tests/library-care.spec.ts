@@ -234,6 +234,8 @@ for (const [width, height] of [[390, 844], [1440, 900]] as const) {
       const { replies } = await openCare(context, page);
       replies['replace/review'] = { json: { ...review, total: 0, files: [] } };
       const dialog = await reviewFiles(page);
+      // Until then only the room kept for the word is there, and a click would wait for that one.
+      await expect(dialog.getByText(/^There are no files to replace here yet/)).toBeVisible();
       await dialog.getByText('Close', { exact: true }).last().click();
       await expect(dialog).toHaveCount(0);
       await expect(page.getByRole('main').getByRole('button', { name: /^More options/ })).toBeFocused();
