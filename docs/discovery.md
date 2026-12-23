@@ -133,7 +133,7 @@ On the web, change the minimum under **Advanced > Ratings from other apps**. At 
 
 While it is on, a rating sync can permanently delete files, including songs you rated one star before you turned it on. A song stays while another listener has it in their favorites or a regular playlist, or rated it above one star. Your own favorites are not protected. Turning it off does not bring files back. A rating sync that is already running deletes nothing more once it is off, and nothing while Soulbeet cannot read the setting. Check **Deletion Checks** in **My Library** on the web for protected songs and permission problems. See [what every deletion checks](mcp.md#what-every-deletion-checks).
 
-One star that you give a Discovery pick in Soulbeet deletes nothing while the pick waits. **Keep** and the heart take that star away, so the song comes into the library without a rating.
+One star that you give a Discovery pick in Soulbeet deletes nothing while the pick waits. **Keep**, the heart and connected apps take that star away before the song comes into the library. While Navidrome does not answer, the pick stays where it is.
 
 **Stats** in the web app shows whether the rule is on. **Manage** opens the switch and changes nothing.
 
