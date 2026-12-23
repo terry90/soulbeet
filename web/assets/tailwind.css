@@ -5166,9 +5166,17 @@
     content: var(--tw-content);
     top: 100%;
   }
+  .before\:right-0::before {
+    content: var(--tw-content);
+    right: 0px;
+  }
   .before\:h-\[8px\]::before {
     content: var(--tw-content);
     height: 8px;
+  }
+  .before\:w-\[44px\]::before {
+    content: var(--tw-content);
+    width: 44px;
   }
   .before\:rounded-full::before {
     content: var(--tw-content);

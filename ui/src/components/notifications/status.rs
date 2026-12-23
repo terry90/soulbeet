@@ -165,6 +165,8 @@ pub(super) fn InboxStatus(
                 class: if gone { "invisible opacity-0" },
                 class: if trouble.is_none() { "text-beet-text-secondary hover:text-beet-text-primary" } else { "text-beet-text-primary" },
                 class: if trouble.is_none() && !has_words() { "w-[44px]" },
+                // The 44 px reach over the gap, the circle keeps its distance.
+                class: if is_circle { "relative before:absolute before:inset-y-0 before:right-0 before:w-[44px]" },
                 onfocus: move |_| focused.set(true),
                 onblur: move |_| focused.set(false),
                 onclick: move |_| {

@@ -1,9 +1,12 @@
 // The messages about shared music on a server that answers as told. Dots, count and rows say what the
 // server confirmed, the header says once what failed, and nothing moves for either.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Locator, Page, Route, WebSocketRoute } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import { freshSession } from '../helpers/app.js';
+import { e2eRoot } from '../helpers/env.js';
 
 type Message = { id: string; read_at?: string; [key: string]: unknown };
 type Answer = 'ok' | 'fail' | 'hold';
@@ -66,6 +69,10 @@ async function withInbox(page: Page, messages: Message[]) {
 const dots = (drawer: Locator) => drawer.getByTestId('unread-dot');
 const badge = (page: Page) => page.getByTestId('notifications-unread-badge');
 const box = async (target: Locator) => (await target.boundingBox())!;
+/** What the app says in a language. */
+const texts = (locale: string): Record<string, string> =>
+  Object.assign({}, ...['notifications', 'library'].map((file) =>
+    JSON.parse(readFileSync(join(e2eRoot, '..', 'locales', locale, `${file}.json`), 'utf8')) as object));
 /** The list slides in from the right. */
 const atRest = (drawer: Locator) =>
   drawer.evaluate((panel) => Promise.all(panel.getAnimations().map((slide) => slide.finished.catch(() => undefined))).then(() => undefined));
@@ -238,52 +245,65 @@ test('a new message waits above a list that was scrolled', async ({ page }) => {
   expect(await box(row)).toEqual(before);
 });
 
-for (const [locale, view] of [['de', 'Ansehen'], ['ru', 'Открыть'], ['es', 'Ver'], ['fr', 'Voir'], ['en', 'View']] as const) {
-  test(`the card for new messages is as high as its words in ${locale}`, async ({ context, page }) => {
-    await context.addCookies([{ name: 'soulbeet_locale', value: locale, url: page.url() }]);
-    await page.setViewportSize({ width: 320, height: 640 });
-    const { arrive } = await withInbox(page, []);
-    const card = page.getByTestId('live-notification-toast');
-    const uncut = () => card.locator('p').evaluateAll((lines) => lines.map((line) => line.scrollHeight <= line.clientHeight && line.scrollWidth <= line.clientWidth));
-    arrive(album(2, 'Moth Lantern'));
-    await expect(card).toContainText('Moth Lantern');
-    expect(await uncut()).toEqual([true, true]);
-    const open = card.getByRole('button', { name: view, exact: true });
-    expect(await box(open)).toMatchObject({ width: 44, height: 44 });
-    expect(await box(open.locator('span').first())).toMatchObject({ width: 32, height: 32 });
-    arrive(album(3, 'Salt Radio'));
-    await expect(card).toContainText('2');
-    expect(await uncut()).toEqual([true, true]);
-    const around = await box(card);
-    expect([around.x, around.width]).toEqual([16, 288]);
+for (const locale of ['de', 'ru', 'es', 'fr', 'en']) {
+  test.describe(`the card for new messages in ${locale}`, () => {
+    test.use({ locale, viewport: { width: 320, height: 640 } });
+
+    test('is as high as its words', async ({ page }) => {
+      const { arrive } = await withInbox(page, []);
+      const card = page.getByTestId('live-notification-toast');
+      const uncut = () => card.locator('p').evaluateAll((lines) => lines.map((line) => line.scrollHeight <= line.clientHeight && line.scrollWidth <= line.clientWidth));
+      arrive(album(2, 'Moth Lantern'));
+      await expect(card).toContainText('Moth Lantern');
+      expect(await uncut()).toEqual([true, true]);
+      const open = card.getByRole('button', { name: texts(locale)['notifications.view']!, exact: true });
+      expect(await box(open)).toMatchObject({ width: 44, height: 44 });
+      expect(await box(open.locator('span').first())).toMatchObject({ width: 32, height: 32 });
+      arrive(album(3, 'Salt Radio'));
+      await expect(card).toContainText(texts(locale)['notifications.toast.ready_to_preview']!);
+      expect(await uncut()).toEqual([true, true]);
+      const around = await box(card);
+      expect([around.x, around.width]).toEqual([16, 288]);
+    });
   });
 }
 
-for (const [locale, width] of [['de', 320], ['ru', 390], ['en', 320]] as const) {
-  test(`what failed has its room beside the title in ${locale} at ${width}`, async ({ context, page }) => {
-    await context.addCookies([{ name: 'soulbeet_locale', value: locale, url: page.url() }]);
-    await page.setViewportSize({ width, height: 640 });
-    const messages = [album(2, 'Night Garden'), album(1, 'Tin Weather')];
-    const server = { read: 0 };
-    await page.route(/\/api\/notifications(\?|$)/, (route) => route.fulfill({ json: { items: messages, unread_count: 2, newest_id: 'n-2' } }));
-    await page.route('**/api/notifications/read', (route) => { server.read += 1; return route.fulfill(busy); });
-    await page.goto('/');
-    await page.getByRole('button', { name: /^(Notifications|Benachrichtigungen|Уведомления)/ }).click();
-    const drawer = page.getByRole('dialog');
-    const header = drawer.locator('div', { has: page.getByRole('heading') }).first();
-    const [title, close] = [header.getByRole('heading'), header.getByRole('button').last()];
-    await expect(close).toBeFocused();
-    await atRest(drawer);
-    const before = [await box(title), await box(close)];
-    await header.getByRole('button').first().click();
-    await expect.poll(() => server.read).toBe(1);
-    const retry = header.getByRole('button').first();
-    await expect(retry).toHaveAccessibleName(/^(Retry|Erneut versuchen|Повторить)$/);
-    expect([await box(title), await box(close)]).toEqual(before);
-    const at = await box(retry);
-    expect(at.x).toBeGreaterThanOrEqual(before[0]!.x + before[0]!.width + 12);
-    expect(at.x + at.width).toBeLessThanOrEqual(before[1]!.x + 0.5);
-    expect((await box(header)).height).toBe(68);
-    expect(await header.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+for (const [locale, width, shows] of [['de', 320, 'a sign'], ['de', 390, 'a sign'], ['ru', 390, 'its words'], ['en', 320, 'its words']] as const) {
+  test.describe(`what failed in ${locale} at ${width}`, () => {
+    test.use({ locale, viewport: { width, height: 640 } });
+
+    test(`shows ${shows} and a round Retry beside the title`, async ({ page }) => {
+      const say = texts(locale);
+      const { server, bell } = await withInbox(page, [album(2, 'Night Garden'), album(1, 'Tin Weather')]);
+      server.read = 'fail';
+      await bell.click();
+      const drawer = page.getByRole('dialog', { name: say['notifications.title']!, exact: true });
+      const header = drawer.locator('div', { has: page.getByRole('heading') }).first();
+      const [title, close] = [header.getByRole('heading'), header.getByRole('button', { name: say['notifications.close_aria']!, exact: true })];
+      await expect(close).toBeFocused();
+      await atRest(drawer);
+      const before = [await box(title), await box(close)];
+      await header.getByRole('button', { name: say['notifications.mark_all_read']!, exact: true }).click();
+      const retry = header.getByRole('button', { name: say['modal.retry']!, exact: true });
+      await expect(retry).toBeVisible();
+      const failed = say['notifications.mark_all_failed']!;
+      const sign = header.getByRole('img', { name: failed, exact: true });
+      const words = header.locator('.text-beet-gold', { hasText: failed });
+      await expect(shows === 'a sign' ? sign : words).toBeVisible();
+      await expect(shows === 'a sign' ? words : sign).toHaveCount(0);
+
+      expect([await box(title), await box(close)]).toEqual(before);
+      const [at, said] = [await box(retry), await box(shows === 'a sign' ? sign : words)];
+      expect(said.x).toBeGreaterThanOrEqual(before[0]!.x + before[0]!.width + 12);
+      expect(at.x - said.x - said.width).toBeGreaterThanOrEqual(12);
+      expect(at.x + at.width).toBeLessThanOrEqual(before[1]!.x + 0.5);
+      expect((await box(header)).height).toBe(68);
+      expect(await header.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+
+      // The finger has 44 px, 12 more than the circle shows.
+      await page.waitForTimeout(600);
+      await page.mouse.click(at.x + at.width - 43, at.y + 1);
+      await expect.poll(() => server.writes.length).toBe(2);
+    });
   });
 }
