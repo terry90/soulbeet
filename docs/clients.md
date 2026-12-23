@@ -190,14 +190,16 @@ Every album, playlist and mix has **Play**, **Shuffle** and three dots for every
 | Clock | Another download comes first. | Stops the download, see below. |
 | Ring | Songs are downloading. The ring shows how many are done. | Stops the download, see below. |
 | Warning sign | Some songs could not be downloaded, or you stopped the download. | Downloads the rest. |
-| Green cloud with a check | Every song is kept. | Removes the offline copy. Your library keeps the music. |
+| Green cloud with a check | Every song is kept. | Removes the offline copy, see below. Your library keeps the music. |
 
 Songs that come into kept music later, for example when you refresh a mix, are downloaded too. The green cloud returns when they are on the device.
 
-If you stop the first download, nothing is kept. If you stop a later one, the songs that are already on the device stay, and the rest waits until you ask for it. A song that fails is tried again after 15 minutes, then after an hour, then once a day, and at once when you press the warning sign or make room. While the warning sign shows, the three dots also offer **Remove offline copy**.
+If you stop the first download, nothing is kept. If you stop a later one, the songs that are already on the device stay, and the rest waits until you ask for it. A song that fails is tried again after 15 minutes, then after an hour, then once a day, and at once when you press the warning sign or make room. If the server cannot be reached, that does not count as a failed song. The download goes on with the next sync that works. While the warning sign shows, the three dots also offer **Remove offline copy**.
+
+When you remove an offline copy, you have five seconds to choose **Undo** or press the button again. Until then nothing is given up. If you close the app in that time, the copy stays.
 
 - **Album:** add it to the queue or a playlist, share it, look at its other **Editions** or delete it. In a wide browser window, **Editions** has a button of its own. Sharing, editions and deletion need the server.
-- **Playlist:** edit, duplicate or delete it. Smart playlists can only be duplicated.
+- **Playlist:** edit, duplicate or delete it. Smart playlists and playlists of other listeners can only be duplicated.
 - **Mix:** refresh it or save it as a playlist. A playlist of yours stays yours, even if you give it the name of a mix.
 
 When the window is too short for the menu, it opens as a sheet.
@@ -206,7 +208,9 @@ When the window is too short for the menu, it opens as a sheet.
 
 On shared Navidrome servers, deleting or dropping a library track runs the Multi-Listener Deletion Guard before touching disk. Any track starred, rated above 1 star, or kept in a playlist by another household listener is protected. When a track is protected or cannot be verified safely, the UI opens a guard preview modal explaining which listeners or checks blocked deletion.
 
-**Delete Album** opens this check first. You cannot confirm anything until the server has answered. If the check fails, nothing is deleted. You can close the dialog while the deletion runs. It goes on, and a message tells you how it ended.
+**Delete Album** opens this check first. You cannot confirm anything until the server has answered. If the check fails, nothing is deleted. You can close the dialog while the deletion runs. It goes on, and a message tells you how it ended. **Delete Album** opens the same dialog again until then.
+
+Sometimes the server gives no clear answer, for example when a proxy stops waiting during a long deletion. Soulbeet then checks the album several times for about a minute and says so in the dialog. It never sends the deletion a second time by itself.
 
 When you choose **Hide from my mixes**, the music stays in the library for everyone. Soulbeet removes the song from your favorites and sets your rating to one star. If you hide an album, this applies to every song on it.
 
