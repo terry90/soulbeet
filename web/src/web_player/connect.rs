@@ -12,8 +12,6 @@ use shared::client::{
     ConnectClientMessage, ConnectCommand, ConnectDevice, ConnectQueueItem, ConnectRepeatMode,
     PlaybackSnapshot,
 };
-#[cfg(any(feature = "web", test))]
-use shared::client::queue_row_to_remove;
 #[cfg(feature = "web")]
 use shared::client::{ConnectServerEvent, NavidromeSessionInfo};
 use shared::endless::QueueItemOrigin;
@@ -667,31 +665,21 @@ impl PendingConnectTransfer {
         }
     }
 
-    /// `snapshot` is the queue on its way here, which the position belongs to.
     #[cfg(any(feature = "web", test))]
     pub(super) fn defer_remote_index(
         edits: &mut ui::ConnectQueueEdits,
         generation: u64,
-        snapshot: &PlaybackSnapshot,
         command: &ConnectCommand,
     ) -> bool {
-        let cmd = match command {
-            ConnectCommand::JumpToQueueIndex { index } => PlayerCommand::SelectQueueIndex(*index),
-            ConnectCommand::RemoveFromQueue { index, song_id: None } => {
-                PlayerCommand::RemoveFromQueue(*index)
+        match command {
+            ConnectCommand::JumpToQueueIndex { index } => {
+                edits.defer_command(generation, PlayerCommand::SelectQueueIndex(*index))
             }
             ConnectCommand::RemoveFromQueue { index, song_id } => {
-                let start = snapshot.queue_window_start;
-                let queue = &snapshot.queue_song_ids;
-                let row = index.saturating_sub(start);
-                match queue_row_to_remove(queue, row, song_id.as_deref()) {
-                    Some(row) => PlayerCommand::RemoveFromQueue(start + row),
-                    None => return true,
-                }
+                edits.take_out_later(generation, *index, song_id.as_deref())
             }
-            _ => return false,
-        };
-        edits.defer_command(generation, cmd)
+            _ => false,
+        }
     }
 }
 
@@ -2796,8 +2784,13 @@ fn dispatch_connect_edits(
         } else {
             Some(cmd)
         };
-        if let Some(cmd) = translated {
-            player.dispatch(cmd);
+        match translated {
+            // Only another device takes out by row while a queue is on its way.
+            Some(PlayerCommand::RemoveFromQueue(row)) => {
+                player.remove_for_other(studio.connect_queue_edits, row);
+            }
+            Some(cmd) => player.dispatch(cmd),
+            None => {}
         }
     }
     if let Some(active_slots) = slots {
@@ -2901,14 +2894,13 @@ fn take_command(
         .pending_connect_transfer
         .peek()
         .as_ref()
-        .and_then(|transfer| transfer.hydrating_snapshot(current_gen))
-        .is_some_and(|snapshot| {
-            PendingConnectTransfer::defer_remote_index(
-                &mut studio.connect_queue_edits.write(),
-                current_gen,
-                snapshot,
-                &command,
-            )
+        .is_some_and(|transfer| {
+            transfer.is_hydrating(current_gen)
+                && PendingConnectTransfer::defer_remote_index(
+                    &mut studio.connect_queue_edits.write(),
+                    current_gen,
+                    &command,
+                )
         });
     if deferred {
         return;
@@ -2916,7 +2908,10 @@ fn take_command(
 
     let command = match command {
         ConnectCommand::EnqueueNext { song_ids, taken_out: Some(copies) } => {
-            let song_ids = player.bring_back(studio.connect_queue_edits, song_ids, copies);
+            let others = studio.connect_queue_edits.write().stay(current_gen, &song_ids, copies);
+            let song_ids = others.unwrap_or_else(|| {
+                player.bring_back(studio.connect_queue_edits, song_ids, copies)
+            });
             ConnectCommand::EnqueueNext { song_ids, taken_out: None }
         }
         command => command,
@@ -3176,7 +3171,8 @@ fn take_command(
                     let controlled_id = controlled_device_id;
                     let mut backup = local_backup;
                     studio.connect_hydration_gen.set(Some(my_gen));
-                    studio.connect_queue_edits.write().begin_load(my_gen);
+                    let first_row = snapshot.queue_window_start;
+                    studio.connect_queue_edits.write().begin_move(my_gen, first_row, queue_ids.clone());
                     let origins = snapshot.queue_endless.clone();
                     studio
                         .pending_connect_transfer

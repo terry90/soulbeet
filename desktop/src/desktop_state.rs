@@ -9033,7 +9033,14 @@ fn dispatch_connect_edits(
         studio.exit_remote_control_mode(player, true);
     }
     for cmd in edits {
-        studio.apply_local_player_command(player, cmd);
+        let PlayerCommand::RemoveFromQueue(row) = cmd else {
+            studio.apply_local_player_command(player, cmd);
+            continue;
+        };
+        let here = studio.connect_queue_edits.peek().row_here(row, &player.state_signal().peek());
+        if let Some(row) = here {
+            player.remove_for_other(studio.connect_queue_edits, row);
+        }
     }
 }
 
@@ -9061,8 +9068,16 @@ fn apply_hydrated_connect_edits(
     {
         let mut st = player.state_signal();
         let mut w = st.write();
-        for cmd in &edits {
-            w.apply_local_command(cmd, &mut pos, &mut dur);
+        for cmd in edits {
+            let PlayerCommand::RemoveFromQueue(row) = cmd else {
+                w.apply_local_command(&cmd, &mut pos, &mut dur);
+                continue;
+            };
+            if let Some(row) = edits_store.row_here(row, &w) {
+                let cut = w.cut(vec![row]);
+                w.apply_local_command(&PlayerCommand::RemoveFromQueue(row), &mut pos, &mut dur);
+                w.seal(cut).into_iter().for_each(|cut| edits_store.keep_cut(cut));
+            }
         }
     }
     player.set_progress(pos, dur);
@@ -9137,7 +9152,9 @@ fn apply_connect_command(
     // `tokio::select!` loop with a generation guard and mid-await Remote Control Mode check.
     // Crucially, `saved_local_player` and `remote_device_id` are NOT dropped until hydration
     // succeeds with non-empty tracks and passes the staleness/remote-mode guard.
-    let cmd = studio.bring_back_here(player, cmd);
+    let Some(cmd) = studio.change_for_other(player, cmd) else {
+        return;
+    };
     let enqueue_next = matches!(&cmd, ConnectCommandDto::EnqueueNext { .. });
     match cmd {
         ConnectCommandDto::EnqueueNext { song_ids, .. }
@@ -9286,7 +9303,11 @@ fn apply_connect_command(
             let connect_gen_arc = studio.connect_gen.peek().clone();
             let cmd_gen_arc = studio.connect_cmd_gen.peek().clone();
             let my_cmd_gen = cmd_gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
-            studio.connect_queue_edits.write().begin_load(my_cmd_gen);
+            studio.connect_queue_edits.write().begin_move(
+                my_cmd_gen,
+                snapshot.queue_window_start,
+                snapshot.queue_song_ids.clone(),
+            );
             let initial_controlled = studio.controlled_device_id.peek().clone();
             spawn(async move {
                 let source_ids: Vec<String> = if !snapshot.queue_song_ids.is_empty() {
@@ -9379,19 +9400,25 @@ fn apply_connect_command(
                 );
                 studio.send_mpv(MpvCommand::SetVolume(target_vol));
                 studio.send_mpv(MpvCommand::SetMute(snapshot.muted));
-                if let Some(track) = current {
+                // The moved song may have been dropped while its queue was on the way.
+                let moved = current.map(|track| track.id);
+                if let Some(track) = player.current_track() {
+                    let start_pos = *player.position_signal().peek();
+                    let active_play = snapshot.active_play.filter(|_| moved.as_ref() == Some(&track.id));
                     studio.load_track(
                         player,
                         track,
                         !snapshot.is_playing,
                         (start_pos > 0.0).then_some(start_pos),
                         true,
-                        snapshot.active_play,
+                        active_play,
                     );
                     studio.checkpoint_session(player, false);
                     if snapshot.is_playing {
                         studio.maybe_trigger_endless_refill(player);
                     }
+                } else {
+                    studio.send_mpv(MpvCommand::Stop);
                 }
                 studio.push_mini_snapshot(player);
                 // Avoid flashing `is_playing: false` while libmpv transitions from `Loading` to
@@ -9468,7 +9495,7 @@ fn apply_connect_command(
                 ConnectCommandDto::RemoveFromQueue { index, song_id } => {
                     let row = player.state_signal().peek().row_to_remove(index, song_id.as_deref());
                     if let Some(row) = row {
-                        studio.remove_here(player, row);
+                        player.remove_for_other(studio.connect_queue_edits, row);
                     }
                 }
                 ConnectCommandDto::SetEndless { enabled } => {
@@ -12677,6 +12704,39 @@ mod tests {
             assert_eq!(session.queue_track_ids, ["active", "up-next", "tail"]);
             let connect_snap = build_connect_snapshot_from_state(&snap_state, 24.0, 180.0, 1_000);
             assert_eq!(connect_snap.queue_song_ids, ["active", "up-next", "tail"]);
+        });
+    }
+
+    #[test]
+    fn a_song_dropped_while_its_queue_was_on_the_way_does_not_play_and_undo_puts_it_back() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let ids = |player: PlayerContext| {
+                let queue = player.snapshot().queue;
+                queue.iter().map(|t| t.id.clone()).collect::<Vec<_>>().join(" ")
+            };
+            let mut edits = Signal::new(ui::ConnectQueueEdits::default());
+            let moved = ["a", "b", "c", "d"].map(String::from).to_vec();
+            edits.write().begin_move(9, 20, moved);
+            assert!(edits.write().take_out_later(9, 21, Some("b")));
+
+            // "a" cannot be had here.
+            let mut state = Signal::new(PlayerState::default());
+            let queue = ["b", "c", "d"].map(song).to_vec();
+            state.write().hydrate_restored_session(queue, 0, PlaybackStatus::Loading);
+            let (position, duration) = (Signal::new(42.0), Signal::new(180.0));
+            let apply = Callback::new(move |cmd: PlayerCommand| {
+                state.write().apply_local_command(&cmd, &mut 0.0, &mut 0.0);
+            });
+            let player = PlayerContext::new(state, position, duration, Memo::new(|| false), apply);
+
+            apply_hydrated_connect_edits(&mut edits.write(), player, 9);
+            assert_eq!(ids(player), "c d");
+            assert_eq!(player.current_track().map(|t| t.id).as_deref(), Some("c"));
+            assert_eq!(*position.peek(), 0.0, "the next song starts at its beginning");
+
+            assert!(player.bring_back(edits, vec!["b".into()], 1).is_empty());
+            assert_eq!(ids(player), "b c d");
         });
     }
 

@@ -275,29 +275,30 @@ impl DesktopStudio {
         self.look_up_curation(player, untold);
     }
 
-    /// Another device takes a row out of the queue here and may ask for it back.
-    pub(super) fn remove_here(&mut self, player: PlayerContext, row: usize) {
-        if self.controlled_device_id.peek().is_none() {
-            player.remove_for_other(self.connect_queue_edits, row);
-        } else {
-            self.apply_local_player_command(player, PlayerCommand::RemoveFromQueue(row));
-        }
-    }
-
-    /// The Undo of another device: its song returns to its place. What is left to do is returned.
-    pub(super) fn bring_back_here(
+    /// Another device takes a song out of the queue here or brings it back. What is left to do is
+    /// returned.
+    pub(super) fn change_for_other(
         &self,
         player: PlayerContext,
         cmd: ConnectCommandDto,
-    ) -> ConnectCommandDto {
+    ) -> Option<ConnectCommandDto> {
+        let generation = self.connect_cmd_gen.peek().load(Ordering::SeqCst);
+        let mut edits = self.connect_queue_edits;
         match cmd {
-            ConnectCommandDto::EnqueueNext { song_ids, taken_out: Some(copies) }
-                if self.controlled_device_id.peek().is_none() =>
-            {
-                let song_ids = player.bring_back(self.connect_queue_edits, song_ids, copies);
-                ConnectCommandDto::EnqueueNext { song_ids, taken_out: None }
+            ConnectCommandDto::RemoveFromQueue { index, song_id } => {
+                let waits = edits.write().take_out_later(generation, index, song_id.as_deref());
+                (!waits).then_some(ConnectCommandDto::RemoveFromQueue { index, song_id })
             }
-            cmd => cmd,
+            ConnectCommandDto::EnqueueNext { mut song_ids, taken_out: Some(copies) } => {
+                let others = edits.write().stay(generation, &song_ids, copies);
+                if let Some(others) = others {
+                    song_ids = others;
+                } else if self.controlled_device_id.peek().is_none() {
+                    song_ids = player.bring_back(edits, song_ids, copies);
+                }
+                Some(ConnectCommandDto::EnqueueNext { song_ids, taken_out: None })
+            }
+            cmd => Some(cmd),
         }
     }
 
