@@ -39,7 +39,6 @@ fn hide_requests(item: &PendingDropItem) -> (StarTrackRequest, RateTrackRequest)
         song_id: item.song_id.clone(),
         starred: false,
         discovery_track_id: None,
-        leaves_rating: false,
     };
     let rate = RateTrackRequest {
         song_id: item.song_id.clone(),
@@ -186,19 +185,13 @@ impl WebStudioContext {
         spawn_forever(async move {
             let (song_id, discovery_track_id) = (track.id.clone(), track.discovery_track_id.clone());
             let sent = if favorite {
-                let req = StarTrackRequest {
-                    song_id,
-                    starred: true,
-                    discovery_track_id,
-                    leaves_rating: false,
-                };
+                let req = StarTrackRequest { song_id, starred: true, discovery_track_id };
                 auth.call(api::curation_star(req)).await
             } else {
                 let req = KeepTrackRequest {
                     song_id,
                     discovery_track_id,
                     target_folder_id: None,
-                    leaves_rating: false,
                 };
                 auth.call(api::curation_keep(req)).await
             };

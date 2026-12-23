@@ -636,16 +636,16 @@ async fn kept_before_result(
     db: &sqlx::SqlitePool,
     navi: &dyn CurationNavidrome,
     ctx: &UserCtx,
-    req: &KeepTrackRequest,
+    req_song_id: &str,
     track: &DiscoveryTrack,
 ) -> Result<CurationResult, Failure> {
-    let song_id = effective_song_id(&req.song_id, track);
-    if !song_id.is_empty() && !req.leaves_rating {
+    let song_id = effective_song_id(req_song_id, track);
+    if !song_id.is_empty() {
         if let Some(song) = navi.get_song(ctx, &song_id).await? {
             take_one_star_from_kept(db, navi, ctx, &song, song.starred.is_some()).await?;
         }
     }
-    Ok(kept_discovery_result(navi, ctx, &req.song_id, track, false).await)
+    Ok(kept_discovery_result(navi, ctx, req_song_id, track, false).await)
 }
 
 /// Builds the `CurationResult` for a promoted (or already-promoted) discovery track with the
@@ -792,8 +792,14 @@ pub(crate) async fn keep_track_in(
                                 existing.status,
                                 DiscoveryStatus::Promoted | DiscoveryStatus::Promoting
                             ) {
-                                return kept_before_result(guard.db, navi, ctx, req, &existing)
-                                    .await;
+                                return kept_before_result(
+                                    guard.db,
+                                    navi,
+                                    ctx,
+                                    &req.song_id,
+                                    &existing,
+                                )
+                                .await;
                             }
                         }
                     }
@@ -806,7 +812,7 @@ pub(crate) async fn keep_track_in(
                 track.status,
                 DiscoveryStatus::Promoted | DiscoveryStatus::Promoting
             ) {
-                return kept_before_result(guard.db, navi, ctx, req, &track).await;
+                return kept_before_result(guard.db, navi, ctx, &req.song_id, &track).await;
             }
             return Err(track_not_pending());
         }
@@ -959,9 +965,8 @@ pub(crate) async fn star_track_in(
                                     DiscoveryStatus::Promoted | DiscoveryStatus::Promoting
                                 ) {
                                     promoted_discovery = true;
-                                    if !req.leaves_rating
-                                        && take_one_star_from_kept(guard.db, navi, ctx, &song, true)
-                                            .await?
+                                    if take_one_star_from_kept(guard.db, navi, ctx, &song, true)
+                                        .await?
                                     {
                                         applied_rating = None;
                                     }
@@ -979,9 +984,7 @@ pub(crate) async fn star_track_in(
             }
             DiscoveryLookup::Already(_) => {
                 promoted_discovery = true;
-                if !req.leaves_rating
-                    && take_one_star_from_kept(guard.db, navi, ctx, &song, true).await?
-                {
+                if take_one_star_from_kept(guard.db, navi, ctx, &song, true).await? {
                     applied_rating = None;
                 }
                 archival_upgrade_queued =
@@ -2166,7 +2169,6 @@ mod tests {
                 song_id: "s1".into(),
                 starred: true,
                 discovery_track_id: None,
-                leaves_rating: false,
             },
         )
         .await
@@ -2419,7 +2421,6 @@ mod tests {
             song_id: "s1".into(),
             discovery_track_id: Some("dt-late".into()),
             target_folder_id: None,
-            leaves_rating: false,
         };
         keep_track_in(&guard, &navi, &effects, &queue, &alice, &keep).await.unwrap();
         lib.song("s1", "alice/A/x.flac", b"audio");
@@ -2546,7 +2547,6 @@ mod tests {
                 song_id: String::new(),
                 discovery_track_id: Some("dt-keep".into()),
                 target_folder_id: None,
-                leaves_rating: false,
             },
         )
         .await
@@ -2595,7 +2595,6 @@ mod tests {
                         song_id,
                         starred: true,
                         discovery_track_id,
-                        leaves_rating: false,
                     };
                     star_track_in(&guard, &navi, &effects, &queue, &alice, &req).await
                 } else {
@@ -2603,7 +2602,6 @@ mod tests {
                         song_id,
                         discovery_track_id,
                         target_folder_id: None,
-                        leaves_rating: false,
                     };
                     keep_track_in(&guard, &navi, &effects, &queue, &alice, &req).await
                 };
@@ -2645,7 +2643,6 @@ mod tests {
                 song_id: "s2".into(),
                 discovery_track_id: Some("dt-unrated".into()),
                 target_folder_id: None,
-                leaves_rating: false,
             },
         )
         .await
@@ -2667,7 +2664,6 @@ mod tests {
                 song_id: "s3".into(),
                 discovery_track_id: None,
                 target_folder_id: None,
-                leaves_rating: false,
             },
         )
         .await
@@ -2906,7 +2902,6 @@ mod tests {
                 song_id: "s1".into(),
                 discovery_track_id: Some("dt-dup".into()),
                 target_folder_id: None,
-                leaves_rating: false,
             },
         )
         .await
@@ -2926,7 +2921,6 @@ mod tests {
                 song_id: "s1".into(),
                 discovery_track_id: Some("dt-dup".into()),
                 target_folder_id: None,
-                leaves_rating: false,
             },
         )
         .await
@@ -2946,7 +2940,6 @@ mod tests {
                 song_id: "s1".into(),
                 starred: true,
                 discovery_track_id: Some("dt-dup".into()),
-                leaves_rating: false,
             },
         )
         .await
@@ -2970,7 +2963,6 @@ mod tests {
                 song_id: "s1".into(),
                 discovery_track_id: Some("dt-dup".into()),
                 target_folder_id: None,
-                leaves_rating: false,
             },
         )
         .await
@@ -3038,7 +3030,6 @@ mod tests {
                 song_id: "s2".into(),
                 discovery_track_id: Some("dt-dup-drop".into()),
                 target_folder_id: None,
-                leaves_rating: false,
             },
         )
         .await
@@ -3306,17 +3297,6 @@ mod tests {
         navi: &FakeCurationNavi,
         effects: &Arc<dyn DiscoveryEffects>,
     ) -> Result<Option<u8>, Failure> {
-        keep_late_by(by, false, guard, navi, effects).await
-    }
-
-    /// The same, for a Keep or a heart that waited when `leaves_rating`.
-    async fn keep_late_by(
-        by: By,
-        leaves_rating: bool,
-        guard: &Guard<'_>,
-        navi: &FakeCurationNavi,
-        effects: &Arc<dyn DiscoveryEffects>,
-    ) -> Result<Option<u8>, Failure> {
         let (queue, alice) = (test_queue(), test_ctx("alice"));
         let (song_id, discovery_track_id) = ("s1".to_string(), Some("dt-one".to_string()));
         match by {
@@ -3325,7 +3305,6 @@ mod tests {
                     song_id,
                     discovery_track_id,
                     target_folder_id: None,
-                    leaves_rating,
                 };
                 let kept = keep_track_in(guard, navi, effects, &queue, &alice, &req).await;
                 kept.map(|k| k.rating)
@@ -3335,7 +3314,6 @@ mod tests {
                     song_id,
                     starred: true,
                     discovery_track_id,
-                    leaves_rating,
                 };
                 let kept = star_track_in(guard, navi, effects, &queue, &alice, &req).await;
                 kept.map(|k| k.rating)
@@ -3452,47 +3430,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_keep_that_waited_leaves_the_star_a_kept_song_got_since() {
-        for (by, meanwhile) in [(By::Keep, false), (By::Heart, false), (By::Heart, true)] {
-            let lib = Library::new().await;
-            one_star_pick(&lib).await;
-            let music_root = lib.root.join("music");
-            let guard = Guard::new(&lib.db, &*lib.fake, Some(&music_root));
-            let mut navi = FakeCurationNavi::new(lib.fake.clone());
-            if meanwhile {
-                navi.kept_meanwhile = Some((lib.db.clone(), "dt-one".into()));
-            } else {
-                sqlx::query("UPDATE discovery_tracks SET status = 'Promoted' WHERE id = 'dt-one'")
-                    .execute(&lib.db)
-                    .await
-                    .unwrap();
-            }
-            let effects: Arc<dyn DiscoveryEffects> = Arc::new(TestDiscovery::default());
-            let kept = keep_late_by(by, true, &guard, &navi, &effects).await;
-            assert_eq!(kept.unwrap(), Some(1), "{by:?} {meanwhile}");
-            assert!(navi.ratings_written.lock().unwrap().is_empty(), "{by:?} {meanwhile}");
-        }
-    }
-
-    /// Otherwise the song that was just saved could be deleted for its star.
-    #[tokio::test]
-    async fn a_pick_that_still_waits_loses_its_one_star_also_when_the_keep_waited() {
-        for by in [By::Keep, By::Heart] {
-            let lib = Library::new().await;
-            one_star_pick(&lib).await;
-            let music_root = lib.root.join("music");
-            let guard = Guard::new(&lib.db, &*lib.fake, Some(&music_root));
-            let navi = FakeCurationNavi::new(lib.fake.clone());
-            let test = Arc::new(TestDiscovery::default());
-            let effects: Arc<dyn DiscoveryEffects> = test.clone();
-            let kept = keep_late_by(by, true, &guard, &navi, &effects).await;
-            assert_eq!(kept.unwrap(), None, "{by:?}");
-            assert_eq!(navi.ratings_written.lock().unwrap().last().unwrap().2, 0, "{by:?}");
-            assert_eq!(test.imports().len(), 1, "{by:?}");
-        }
-    }
-
-    #[tokio::test]
     async fn star_track_is_idempotent_when_promoted_track_song_id_was_rescanned() {
         let lib = Library::new().await;
         let _staged = insert_pending_discovery(
@@ -3526,7 +3463,6 @@ mod tests {
                 song_id: "old-gone-song-id".into(),
                 starred: true,
                 discovery_track_id: Some("dt-moved".into()),
-                leaves_rating: false,
             },
         )
         .await
@@ -3551,7 +3487,6 @@ mod tests {
                 song_id: "old-gone-song-id".into(),
                 starred: true,
                 discovery_track_id: Some("dt-moved".into()),
-                leaves_rating: false,
             },
         )
         .await
@@ -3637,7 +3572,6 @@ mod tests {
                 song_id: "s-fast-1".into(),
                 discovery_track_id: None,
                 target_folder_id: None,
-                leaves_rating: false,
             },
         )
         .await
@@ -3676,7 +3610,6 @@ mod tests {
                 song_id: "s-fast-2".into(),
                 starred: true,
                 discovery_track_id: None,
-                leaves_rating: false,
             },
         )
         .await

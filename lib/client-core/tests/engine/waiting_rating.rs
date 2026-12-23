@@ -66,6 +66,16 @@ async fn rate(State(house): State<Arc<House>>, Json(body): Json<Value>) -> impl 
     Json(json!({"song_id": "moth", "action": "rated", "rating": rating})).into_response()
 }
 
+/// Takes one star away, as the server does with everything that is kept.
+async fn keep(State(house): State<Arc<House>>, Json(body): Json<Value>) -> impl IntoResponse {
+    let said: Vec<_> = body["req"].as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(said, ["discovery_track_id", "song_id", "target_folder_id"], "nothing about the rating");
+    if *house.rating.lock().await == 1 {
+        house.write(0).await;
+    }
+    Json(json!({"song_id": "moth", "action": "kept"})).into_response()
+}
+
 fn subsonic(body: Value) -> Json<Value> {
     let mut answer = json!({"status": "ok", "version": "1.16.1"});
     answer.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
@@ -121,6 +131,7 @@ impl Phone {
         });
         let app = Router::new()
             .route("/api/curation/rate", post(rate))
+            .route("/api/curation/keep", post(keep))
             .route("/api/client/bootstrap", get(bootstrap))
             .route("/rest/getSong", get(song))
             .route("/rest/setRating", get(set_rating))
@@ -428,6 +439,35 @@ async fn stars_after_a_keep_replace_the_one_star_that_the_keep_took_away() {
     phone.comes_back().await;
     assert_eq!(phone.house.written().await, [4]);
     assert!(phone.is_quiet().await);
+}
+
+#[tokio::test]
+async fn a_song_with_one_star_ends_without_it_after_a_keep_that_waited() {
+    // It had the star already, or got it on another device while the Keep waited.
+    for saw in [1, 4] {
+        // A preview of this version stored whether the listener saw the star.
+        for note in [None, Some(false)] {
+            let phone = Phone::that_saw(saw, Soulbeet::Compares).await;
+            let keep = OutboxMutation::Keep {
+                song_id: "moth".into(),
+                discovery_track_id: Some("pick".into()),
+                target_folder_id: None,
+            };
+            phone.core.enqueue_mutation(keep).await.unwrap();
+            if let Some(note) = note {
+                sqlx::query("UPDATE mutation_outbox SET payload_json = json_set(payload_json, '$.one_star', json(?))")
+                    .bind(note.to_string())
+                    .execute(phone.core.pool())
+                    .await
+                    .unwrap();
+            }
+            phone.time_passes(16).await;
+            phone.house.elsewhere(1).await;
+            phone.comes_back().await;
+            assert_eq!(phone.house.written().await, [0], "{saw} {note:?}");
+            assert!(phone.has_file() && phone.is_quiet().await);
+        }
+    }
 }
 
 #[tokio::test]
