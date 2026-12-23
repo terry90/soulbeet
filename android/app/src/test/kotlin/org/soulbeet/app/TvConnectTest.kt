@@ -324,6 +324,22 @@ class TvConnectTest {
         assertEquals(listOf(3 to "song", 3 to null), bridge.removals)
     }
 
+    /** Also when nothing changes, such as Next on the last song: who pressed waits for the answer. */
+    @Test
+    fun everyPressOfTheControlsIsAnsweredWithTheState() = withTv {
+        val listener = requireNotNull(stub.capturedEventListener)
+        listener.onConnectStateChanged(online)
+        for (command in listOf(FfiConnectCommand.Play, FfiConnectCommand.Next, FfiConnectCommand.Previous)) {
+            advanceTimeBy(1_000)
+            runCurrent()
+            published.clear()
+            listener.onConnectEvent(FfiConnectEvent.Command("web", command))
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals("$command", 1, published.size)
+        }
+    }
+
     @Test
     fun aSongThatComesBackReturnsToItsPlaceAndPlaysNextWhenThatIsGone() = withTv {
         val listener = requireNotNull(stub.capturedEventListener)

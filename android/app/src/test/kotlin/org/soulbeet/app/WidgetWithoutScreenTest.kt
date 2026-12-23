@@ -316,11 +316,14 @@ class WidgetWithoutScreenTest {
         runCurrent()
         assertEquals("the device is heard again", false, saysNotReached)
 
+        val controlled = newProcess()
         tv = null
         WidgetNextAction().press(id)
         assertEquals(true, saysNotReached)
+        assertNotNull(controlled.words.value)
         WidgetContextAction().press(id, *pick)
         assertEquals("this press worked", false, saysNotReached)
+        assertNull("the app does not say it later", controlled.words.value)
     }
 
     @Test

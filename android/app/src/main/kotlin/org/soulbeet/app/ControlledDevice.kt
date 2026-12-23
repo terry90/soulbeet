@@ -86,6 +86,7 @@ internal class ControlledDevice(
 
     private fun setNotReached(value: Boolean) {
         ControlledPlayer.showNotReached(value)
+        if (!value) _words.value = null
         save(ControlledPlayer.current.value)
     }
 

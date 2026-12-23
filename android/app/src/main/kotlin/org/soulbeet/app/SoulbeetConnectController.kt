@@ -1225,9 +1225,11 @@ class SoulbeetConnectController internal constructor(
                 }
                 is FfiConnectCommand.Next -> {
                     playbackBridge.skipNext()
+                    scheduleSnapshotPublish()
                 }
                 is FfiConnectCommand.Previous -> {
                     playbackBridge.skipPrevious()
+                    scheduleSnapshotPublish()
                 }
                 is FfiConnectCommand.Seek -> {
                     playbackBridge.seekTo(cmd.positionMs.toLong().coerceAtLeast(0L))
