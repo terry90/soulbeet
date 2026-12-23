@@ -1,8 +1,8 @@
 mod album_asks;
-pub use album_asks::{use_album_asks, use_album_asks_provider, AlbumAsks};
+pub use album_asks::{use_album_asks, use_album_asks_provider, AlbumAsks, LibraryAlbum};
 
 mod catalog;
-pub use catalog::{CatalogSlot, CatalogSubheading, SearchBack, SearchHeading};
+pub use catalog::{focus_if, CatalogSlot, CatalogSubheading, SearchBack, SearchHeading};
 use catalog::{CatalogDetailHead, CatalogKind, CatalogLegend, CatalogRow, SearchMusicBrainz};
 
 mod catalog_view;
@@ -21,6 +21,8 @@ mod folder;
 pub use folder::{use_folder_answer, use_folder_answer_provider, FolderAnswer, FolderCheck};
 
 mod head;
+mod mixes;
+pub use mixes::{mixes_for_search, SearchMixes, MIX_NAME};
 pub(crate) use head::SearchMore;
 pub use head::{
     focus_search_field, use_search_commands, use_search_commands_provider, SearchCommandSet,

@@ -45,6 +45,8 @@ pub(super) enum AcquireEffect {
         codec: Option<String>,
         /// None when nothing speaks against it.
         music_choice: Option<MusicChoice>,
+        /// It was there before it was asked for.
+        already_owned: bool,
     },
     /// It is in the library and nobody waits to hear it.
     Added {
@@ -52,6 +54,7 @@ pub(super) enum AcquireEffect {
         request: Rc<AcquireAndPlayRequest>,
         song_id: Option<String>,
         codec: Option<String>,
+        already_owned: bool,
     },
     Toast(String),
 }
@@ -163,6 +166,7 @@ fn apply_acquire_stage(
         AcquireAndPlayStage::Ready {
             navidrome_song_id,
             codec,
+            already_owned,
             ..
         } => {
             // Consume the local intent before dispatching any command, including to Connect.
@@ -176,12 +180,14 @@ fn apply_acquire_stage(
                     song_id,
                     codec,
                     music_choice: state.music_choice,
+                    already_owned,
                 },
                 song_id => AcquireEffect::Added {
                     key,
                     request,
                     song_id,
                     codec,
+                    already_owned,
                 },
             })
         }
@@ -531,6 +537,8 @@ pub(super) fn use_downloads_and_state_sync_ws(
                 }
                 DownloadEvent::Snapshot(rows) => {
                     shared::download::apply_snapshot(&mut dl_sig.write(), rows);
+                    let mut lists = studio.download_lists;
+                    lists += 1;
                     if !*dl_loaded_sig.peek() {
                         dl_loaded_sig.set(true);
                     }

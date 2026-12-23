@@ -989,6 +989,9 @@
     <string name="errors_code_permission_not_granted">L\'autorisation n\'a pas été accordée pour cette action.</string>
     <string name="errors_code_rate_limited">Trop de requêtes. Patientez un instant puis réessayez.</string>
     <string name="errors_code_search_lost">La recherche en cours a été perdue côté backend. Relancez la recherche.</string>
+    <string name="errors_code_search_no_results">Aucun fichier correspondant n\'a été trouvé.</string>
+    <string name="errors_code_search_rate_limited">La recherche est temporairement limitée. Patientez puis réessayez.</string>
+    <string name="errors_code_search_timeout">La recherche a expiré avant de se terminer.</string>
     <string name="errors_code_settings_unreadable">Soulbeet n\'a pas pu lire sa base de paramètres.</string>
     <string name="errors_code_slskd_too_old">Votre version de slskd est trop ancienne. Veuillez mettre à jour slskd.</string>
     <string name="errors_code_unknown_handle">La référence demandée est inconnue.</string>
@@ -1057,6 +1060,8 @@
     <string name="modal_select_all">Tout sélectionner</string>
     <string name="modal_undo">Annuler</string>
     <string name="nav_more">Plus</string>
+    <string name="nav_more_waiting">Plus : %1$s</string>
+    <string name="nav_more_waiting_both">Plus : %1$s, %2$s</string>
     <string name="player_add_to_up_next">Ajouter à la suite</string>
     <string name="player_available_offline">Disponible hors ligne</string>
     <string name="player_clear_up_next">Vider la suite</string>
@@ -1197,17 +1202,23 @@
         <item quantity="one">Le titre est déjà en cours de téléchargement</item>
         <item quantity="other">%1$d titres sont déjà en cours de téléchargement</item>
     </plurals>
+    <string name="search_already_in_library">%1$s est déjà dans votre bibliothèque</string>
     <string name="search_back_to_search">Recherche directe, retour à la recherche</string>
     <string name="search_bar_aria">Rechercher de la musique</string>
     <string name="search_best_match">Meilleur résultat</string>
     <string name="search_catalog_heading">Catalogue</string>
     <string name="search_checking_folder">Vérification…</string>
+    <string name="search_choose_edition_aria">Choisir une édition d\'album</string>
     <string name="search_choose_other_source">Choisir une autre source</string>
+    <string name="search_choose_source_named">Choisir une source pour %1$s</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d titre</item>
         <item quantity="other">%2$s/%1$d titres</item>
     </plurals>
+    <string name="search_desktop_artist_not_found">Détails de l\'artiste introuvables dans le catalogue.</string>
     <string name="search_desktop_downloading">Téléchargement…</string>
+    <string name="search_desktop_eps">EP</string>
+    <string name="search_desktop_singles">Singles</string>
     <string name="search_direct_search">Recherche directe</string>
     <string name="search_dismiss_notice">Fermer l\'avis</string>
     <string name="search_download_aria">Télécharger</string>
@@ -1219,6 +1230,7 @@
     <string name="search_download_play">Télécharger et lire</string>
     <string name="search_download_play_song">Télécharger et lire %1$s</string>
     <string name="search_downloading_named">Téléchargement de %1$s</string>
+    <string name="search_downloading_named_percent">Téléchargement de %1$s, %2$s %%</string>
     <string name="search_editions_btn">Éditions</string>
     <string name="search_filter_all">Tout</string>
     <string name="search_filters">Filtres</string>
@@ -1250,6 +1262,7 @@
     <string name="search_no_other_source_song">Aucune autre source ne propose ce titre</string>
     <string name="search_no_other_source_songs">Aucune autre source ne propose ces titres</string>
     <string name="search_no_results_found">Aucun résultat trouvé</string>
+    <string name="search_not_downloaded_named">%1$s n’a pas été téléchargé</string>
     <string name="search_other_artists_named">Autres artistes nommés %1$s</string>
     <plurals name="search_others_queued">
         <item quantity="one">L\'autre titre est en file.</item>
@@ -1263,6 +1276,7 @@
         <item quantity="one">« %2$s » (%1$d titre) ajouté aux téléchargements</item>
         <item quantity="other">« %2$s » (%1$d titres) ajouté aux téléchargements</item>
     </plurals>
+    <string name="search_queued_item_download">« %1$s » ajouté aux téléchargements</string>
     <plurals name="search_queued_n_download">
         <item quantity="one">%1$d titre ajouté à la file de téléchargement</item>
         <item quantity="other">%1$d titres ajoutés à la file de téléchargement</item>
@@ -1300,6 +1314,14 @@
         <item quantity="one">Réessayez dans %1$d seconde.</item>
         <item quantity="other">Réessayez dans %1$d secondes.</item>
     </plurals>
+    <string name="search_release_album">Album</string>
+    <string name="search_release_compilation">Compilation</string>
+    <string name="search_release_ep">EP</string>
+    <string name="search_release_live">Live</string>
+    <string name="search_release_remix">Remix</string>
+    <string name="search_release_single">Single</string>
+    <string name="search_release_soundtrack">Bande originale</string>
+    <string name="search_releases_incomplete">Liste incomplète</string>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s en file, %1$d sans source</item>
         <item quantity="other">%2$s en file, %1$d sans source</item>
@@ -1326,6 +1348,7 @@
         <item quantity="other">%1$d titres non envoyés</item>
     </plurals>
     <string name="search_retry_n">Réessayer (%1$s)</string>
+    <string name="search_retry_named">Réessayer %1$s</string>
     <string name="search_searching">Recherche…</string>
     <string name="search_searching_sources">Recherche dans les sources…</string>
     <string name="search_see_album">Voir l’album</string>

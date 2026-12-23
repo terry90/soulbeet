@@ -652,6 +652,11 @@ pub struct RemoteArtistDetail {
     pub others: Vec<RemoteCatalogArtist>,
     pub top_tracks: Vec<RemoteCatalogTrack>,
     pub albums: Vec<RemoteCatalogAlbum>,
+    /// Whether every album and every single the artist has is among `albums`.
+    #[serde(default)]
+    pub albums_complete: bool,
+    #[serde(default)]
+    pub singles_complete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

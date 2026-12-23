@@ -1,6 +1,5 @@
 use dioxus::prelude::*;
 use shared::download::AcquireAndPlayStage;
-use shared::transfers::TransferProblem;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
@@ -76,7 +75,7 @@ impl AcquireStageBadge {
                 message: Some(t.track_row_ambiguous_match().to_string()),
             }),
             AcquireAndPlayStage::Failed { failure } => Some(Self::Failed {
-                message: Some(crate::problem_text(t, TransferProblem::of(failure)).to_string()),
+                message: Some(crate::download_failure(failure, t).to_string()),
             }),
             AcquireAndPlayStage::Ready { .. } => None,
         }

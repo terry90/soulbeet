@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use reqwest::Client;
+use serde::Deserialize;
 use serde_json::{json, Value};
+use shared::failure::Failure;
 use shared::metadata::{
     Album as WireAlbum, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist,
     CatalogProvider, CatalogTrack, UnifiedCatalogSearch,
@@ -12,6 +14,7 @@ use shared::search_norm::{
     album_dedup_key, base_song_title_key, canonical_artist_key, classify_track_variant,
     fold_search_text, track_dedup_key, TrackVariantKind,
 };
+use shared::standing::has_whole_album;
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 use tokio::sync::RwLock;
 
@@ -352,6 +355,8 @@ impl SearchEngine {
             others: c.others.into_iter().map(Into::into).collect(),
             top_tracks: c.top_tracks.into_iter().map(Into::into).collect(),
             albums: c.albums.into_iter().map(Into::into).collect(),
+            albums_complete: c.albums_complete,
+            singles_complete: c.singles_complete,
         }))
     }
 
@@ -396,16 +401,9 @@ impl SearchEngine {
         {
             return Ok(batch_id.to_string());
         }
-        if let Some(err_obj) = val.get("Error") {
-            let msg = err_obj
-                .get("message")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .unwrap_or_else(|| err_obj.to_string());
-            return Err(CoreError::ServerHttp {
-                status: status.as_u16(),
-                body: msg,
-            });
+        if let Some(why) = val.get("Error") {
+            let why = Failure::deserialize(why)?;
+            return Err(CoreError::DownloadRefused(Box::new(why)));
         }
         Err(CoreError::ServerHttp {
             status: status.as_u16(),
@@ -635,8 +633,8 @@ impl SearchEngine {
             return Ok(remote);
         }
 
-        let owned_rows: Vec<(String, String)> =
-            sqlx::query_as("SELECT artist_name, name FROM albums")
+        let owned_rows: Vec<(String, String, i64)> =
+            sqlx::query_as("SELECT artist_name, name, song_count FROM albums")
                 .fetch_all(&self.pool)
                 .await?;
 
@@ -814,9 +812,8 @@ impl From<RemoteArtistDetail> for ArtistCatalog {
             others: detail.others.into_iter().map(Into::into).collect(),
             top_tracks: detail.top_tracks.into_iter().map(Into::into).collect(),
             albums: detail.albums.into_iter().map(Into::into).collect(),
-            // What was left out is not kept here.
-            albums_complete: true,
-            singles_complete: true,
+            albums_complete: detail.albums_complete,
+            singles_complete: detail.singles_complete,
         }
     }
 }
@@ -884,18 +881,22 @@ fn deduplicate_tracks_against_owned(
         .collect()
 }
 
+/// Takes out the albums the library has whole. `owned_rows` are artist, album and number of songs.
 fn deduplicate_albums_against_owned(
-    owned_rows: &[(String, String)],
+    owned_rows: &[(String, String, i64)],
     remote: Vec<RemoteCatalogAlbum>,
 ) -> Vec<RemoteCatalogAlbum> {
-    let owned_keys: HashSet<(String, String)> = owned_rows
-        .iter()
-        .map(|(artist, album)| album_dedup_key(artist, album))
-        .collect();
-
+    let mut owned: HashMap<(String, String), u32> = HashMap::new();
+    for (artist, album, songs) in owned_rows {
+        let known = owned.entry(album_dedup_key(artist, album)).or_default();
+        *known = u32::try_from(*songs).unwrap_or(0).max(*known);
+    }
     remote
         .into_iter()
-        .filter(|r| !owned_keys.contains(&album_dedup_key(&r.artist, &r.title)))
+        .filter(|album| {
+            let songs = owned.get(&album_dedup_key(&album.artist, &album.title));
+            !has_whole_album(songs.copied().unwrap_or(0), album.track_count)
+        })
         .collect()
 }
 
@@ -965,6 +966,50 @@ mod tests {
         assert_eq!(page.tracks[0].cover_url, song.cover_url);
     }
 
+    #[tokio::test]
+    async fn an_album_that_is_refused_keeps_its_reason() {
+        use axum::{routing::post, Json, Router};
+        use shared::failure::{FailureCode, RetryAdvice, Stage};
+        let why = Failure::new(
+            FailureCode::FolderRequired,
+            Stage::Input,
+            RetryAdvice::NeedsUser,
+            "raw words",
+        );
+        let answer = json!({ "Error": why });
+        let app = Router::new().route(
+            "/api/download/album",
+            post(move || async move { Json(answer) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let search = SearchEngine::new(
+            SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+            crate::test_http_client(),
+            Some(format!("http://{addr}")),
+            Default::default(),
+        );
+        let album = RemoteCatalogAlbum {
+            id: "7".into(),
+            title: "Salt Lines".into(),
+            artist: "Low Tide Choir".into(),
+            artist_id: None,
+            release_date: None,
+            cover_url: None,
+            mbid: None,
+            release_types: Vec::new(),
+            track_count: None,
+            provider: "deezer".into(),
+        };
+        let refused = search.download_remote_album(&album).await;
+        server.abort();
+        let Err(CoreError::DownloadRefused(kept)) = refused else {
+            panic!("{refused:?}")
+        };
+        assert_eq!(kept.code, FailureCode::FolderRequired);
+    }
+
     #[test]
     fn dedup_matches_diacritics_parentheses_and_smart_quotes() {
         let owned = vec![
@@ -995,10 +1040,19 @@ mod tests {
 
     #[test]
     fn dedup_hides_owned_albums_across_editions_and_accents() {
-        let owned = vec![(
-            "Blue Oyster Cult".to_string(),
-            "Agents of Fortune".to_string(),
-        )];
+        let owned = vec![
+            (
+                "Blue Oyster Cult".to_string(),
+                "Agents of Fortune".to_string(),
+                10,
+            ),
+            // One song of it, so the rest can still be had.
+            (
+                "Blue Oyster Cult".to_string(),
+                "Fire of Unknown Origin".to_string(),
+                1,
+            ),
+        ];
         let remote = vec![
             RemoteCatalogAlbum {
                 id: "a1".to_string(),

@@ -47,6 +47,10 @@ pub enum CoreError {
         gone: bool,
     },
 
+    /// It takes no download for a reason of its own.
+    #[error("the server refused the download: {}", .0.code.as_str())]
+    DownloadRefused(Box<shared::failure::Failure>),
+
     #[error("invalid input: {0}")]
     InvalidInput(String),
 }

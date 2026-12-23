@@ -8,15 +8,17 @@ use shared::failure::Failure;
 use shared::metadata::CatalogAlbum;
 use shared::source_pick::{request_failure, SendRequest, Unanswered};
 use ui::{
-    friendly_error, use_album_asks_provider, use_folder_answer_provider, use_pick_held,
-    use_pick_notice, use_player, use_source_pick, AlbumAsks, AutoDownloadSignal, FolderAnswer,
-    FolderCheck, Pending, PickHandle, PickHeld, PickNotice, PickServer,
+    album_failure, friendly_error, use_album_asks_provider, use_folder_answer_provider,
+    use_offline_only_memo, use_pick_held, use_pick_notice, use_player, use_source_pick, AlbumAsks,
+    AutoDownloadSignal, FolderAnswer, FolderCheck, LibraryAlbum, Pending, PickHandle, PickHeld,
+    PickNotice, PickServer,
 };
 
 use api::models::user_settings::LossyFallback;
 
 use crate::auth::use_auth;
-use crate::views::SearchRouteQuery;
+use crate::navidrome_web::find_albums;
+use crate::views::{active_translator, SearchRouteQuery};
 use crate::web_player::use_studio;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -93,13 +95,43 @@ fn use_albums(notice: PickNotice) -> AlbumAsks {
             let request = api::AutoDownloadRequest { query };
             match auth.call(api::auto_download(request)).await {
                 Ok(api::AutoDownloadResult::Accepted { batch_id }) => Ok(batch_id),
-                Ok(api::AutoDownloadResult::Error(failure)) => Err(failure.message),
+                Ok(api::AutoDownloadResult::Error(failure)) => {
+                    Err(album_failure(&failure, active_translator()).to_string())
+                }
                 Err(error) => Err(friendly_error(&error)),
             }
         })
     });
+    let mut studio = use_studio();
+    let look = use_callback(move |text: String| -> Pending<Option<Vec<LibraryAlbum>>> {
+        let info = studio.navidrome_info();
+        Box::pin(async move {
+            let found = find_albums(&info?, &text).await.ok()?;
+            let albums = found.into_iter().map(|album| LibraryAlbum {
+                artist: album.artist,
+                title: album.name,
+                songs: album.song_count,
+            });
+            Some(albums.collect())
+        })
+    });
     let AutoDownloadSignal(said) = use_context();
-    use_album_asks_provider(notice, send, said)
+    let albums = use_album_asks_provider(notice, send, look, said);
+    use_effect(move || {
+        if (studio.download_lists)() > 0 {
+            albums.listed();
+        }
+    });
+    let account = use_memo(move || auth.user_id());
+    let offline = use_offline_only_memo(use_player().state_signal());
+    use_effect(move || {
+        account.read();
+        if offline() {
+            studio.forget_acquires();
+        }
+        albums.forget();
+    });
+    albums
 }
 
 fn use_pick(

@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::Duration;
 
+use serde::Deserialize;
 use thiserror::Error;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -30,7 +31,7 @@ use crate::share::{
     ShareTracksRequest, ShareTracksResponse,
 };
 use crate::transfers::{
-    map_transfer_item, TransferEvent, TransferItem, TransferSnapshot, TransferState,
+    error_details, map_transfer_item, TransferEvent, TransferItem, TransferSnapshot, TransferState,
 };
 use crate::{ActiveDiscoveryPlay, SoulbeetCore};
 use shared::download::{
@@ -39,6 +40,9 @@ use shared::download::{
     TrackFit,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
+use shared::failure::Failure;
+use shared::search_norm::album_dedup_key;
+use shared::standing::{name_key, NameKey, OnItsWay, Standing, Why};
 use shared::transfers::{
     history_items, problem, SongResult, TransferAction, TransferCard, TransferNote,
     TransferProblem, TransferRefusal, TransferSection,
@@ -77,6 +81,11 @@ pub enum FfiError {
         reason: FfiTransferRefusal,
         /// Nothing of the download is kept any more, so its row has no place left for the reason.
         gone: bool,
+    },
+    #[error("the server refused the download: {code}")]
+    DownloadRefused {
+        code: String,
+        problem: FfiTransferProblem,
     },
     #[error("invalid input: {detail}")]
     InvalidInput { detail: String },
@@ -121,6 +130,10 @@ impl From<CoreError> for FfiError {
             CoreError::TransferRefused { reason, gone } => Self::TransferRefused {
                 reason: reason.into(),
                 gone,
+            },
+            CoreError::DownloadRefused(failure) => Self::DownloadRefused {
+                code: failure.code.as_str().to_string(),
+                problem: TransferProblem::of(&failure).into(),
             },
             CoreError::InvalidInput(detail) => Self::InvalidInput { detail },
         }
@@ -660,11 +673,15 @@ pub struct FfiAlbum {
     pub starred: bool,
     pub created_at: Option<String>,
     pub updated_at: i64,
+    /// The same as of the `FfiOnlineAlbumMatch` that is this album.
+    #[uniffi(default = None)]
+    pub library_key: Option<String>,
 }
 
 impl From<LocalAlbum> for FfiAlbum {
     fn from(v: LocalAlbum) -> Self {
         Self {
+            library_key: Some(one_key(album_dedup_key(&v.artist_name, &v.name))),
             id: v.id,
             name: v.name,
             artist_id: v.artist_id,
@@ -1108,11 +1125,15 @@ pub struct FfiOnlineTrackMatch {
     pub cover_url: Option<String>,
     pub variant_label: Option<String>,
     pub provider: String,
+    /// Finds it in `FfiOnItsWay.songs`.
+    #[uniffi(default = None)]
+    pub name_key: Option<String>,
 }
 
 impl From<RemoteCatalogTrack> for FfiOnlineTrackMatch {
     fn from(v: RemoteCatalogTrack) -> Self {
         Self {
+            name_key: name_key(&v.artist, &v.title).map(one_key),
             id: v.id,
             mbid: v.mbid,
             release_mbid: v.release_mbid,
@@ -1142,11 +1163,25 @@ pub struct FfiOnlineAlbumMatch {
     pub release_types: Vec<String>,
     pub track_count: Option<u32>,
     pub provider: String,
+    /// Finds it in `FfiOnItsWay.albums`.
+    #[uniffi(default = None)]
+    pub name_key: Option<String>,
+    /// Finds any edition of it in the library, see `FfiAlbum`.
+    #[uniffi(default = None)]
+    pub library_key: Option<String>,
+}
+
+/// `album` with the keys it is found by, for one put together outside the core.
+#[uniffi::export]
+pub fn keyed_album(album: FfiOnlineAlbumMatch) -> FfiOnlineAlbumMatch {
+    RemoteCatalogAlbum::from(album).into()
 }
 
 impl From<RemoteCatalogAlbum> for FfiOnlineAlbumMatch {
     fn from(v: RemoteCatalogAlbum) -> Self {
         Self {
+            name_key: name_key(&v.artist, &v.title).map(one_key),
+            library_key: Some(one_key(album_dedup_key(&v.artist, &v.title))),
             id: v.id,
             title: v.title,
             artist: v.artist,
@@ -1248,6 +1283,9 @@ pub struct FfiRemoteArtistDetail {
     pub others: Vec<FfiOnlineArtistMatch>,
     pub top_tracks: Vec<FfiOnlineTrackMatch>,
     pub albums: Vec<FfiOnlineAlbumMatch>,
+    /// Whether nothing of what the artist released is left out of `albums`.
+    #[uniffi(default = true)]
+    pub complete: bool,
 }
 
 impl From<RemoteArtistDetail> for FfiRemoteArtistDetail {
@@ -1258,6 +1296,7 @@ impl From<RemoteArtistDetail> for FfiRemoteArtistDetail {
             others: v.others.into_iter().map(Into::into).collect(),
             top_tracks: v.top_tracks.into_iter().map(Into::into).collect(),
             albums: v.albums.into_iter().map(Into::into).collect(),
+            complete: v.albums_complete && v.singles_complete,
         }
     }
 }
@@ -2657,6 +2696,61 @@ impl From<TransferCard> for FfiTransferGroup {
     }
 }
 
+/// What the files of a song or an album say together (`shared::standing`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiStanding {
+    /// Its listener stopped it.
+    Free,
+    Getting { percent: Option<u8> },
+    Failed { problem: FfiTransferProblem },
+    NeedsMatch,
+    /// Something of it is in the library and nothing is on its way.
+    Ready,
+}
+
+impl From<Standing> for FfiStanding {
+    fn from(v: Standing) -> Self {
+        match v {
+            Standing::Getting { percent } => Self::Getting { percent },
+            Standing::Ready => Self::Ready,
+            Standing::Failed(Some(Why::NeedsMatch)) => Self::NeedsMatch,
+            Standing::Failed(Some(Why::Problem(problem))) => Self::Failed {
+                problem: problem.into(),
+            },
+            // Only a request leaves a choice, or fails without files.
+            Standing::Free | Standing::Choose | Standing::Failed(None) => Self::Free,
+        }
+    }
+}
+
+/// `shared::standing::OnItsWay`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct FfiOnItsWay {
+    /// By job and by batch.
+    pub requests: HashMap<String, FfiStanding>,
+    /// By the `name_key` of a song or an album of the catalog, and only what is on its way.
+    pub songs: HashMap<String, FfiStanding>,
+    pub albums: HashMap<String, FfiStanding>,
+}
+
+/// The names hold no line break.
+fn one_key((artist, title): NameKey) -> String {
+    format!("{artist}\n{title}")
+}
+
+impl From<OnItsWay> for FfiOnItsWay {
+    fn from(v: OnItsWay) -> Self {
+        fn all<K>(of: HashMap<K, Standing>, key: fn(K) -> String) -> HashMap<String, FfiStanding> {
+            (of.into_iter()).map(|(name, standing)| (key(name), standing.into())).collect()
+        }
+        Self {
+            requests: all(v.requests, |id| id),
+            songs: all(v.songs, one_key),
+            albums: all(v.albums, one_key),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiTransferSnapshot {
     pub connected: bool,
@@ -2666,12 +2760,20 @@ pub struct FfiTransferSnapshot {
     pub history: Vec<String>,
     pub active_count: u32,
     pub needs_attention_count: u32,
+    /// How many complete lists came. What was said before the last one may be lost.
+    #[uniffi(default = 0)]
+    pub lists: u32,
+    #[uniffi(default = None)]
+    pub on_its_way: Option<FfiOnItsWay>,
 }
 
 impl From<TransferSnapshot> for FfiTransferSnapshot {
     fn from(v: TransferSnapshot) -> Self {
+        let on_its_way = OnItsWay::of(v.cards.iter().flat_map(|card| &card.rows));
         Self {
             connected: v.connected,
+            lists: v.lists,
+            on_its_way: Some(on_its_way.into()),
             items: v.items.into_iter().map(Into::into).collect(),
             history: history_items(&v.cards),
             groups: v.cards.into_iter().map(Into::into).collect(),
@@ -3122,6 +3224,7 @@ pub enum FfiAcquireAndPlayStage {
     Failed {
         code: String,
         message: String,
+        problem: FfiTransferProblem,
     },
 }
 
@@ -3166,11 +3269,29 @@ impl From<AcquireAndPlayStage> for FfiAcquireAndPlayStage {
                 threshold,
             },
             AcquireAndPlayStage::Failed { failure } => Self::Failed {
+                problem: TransferProblem::of(&failure).into(),
                 code: failure.code.as_str().to_string(),
                 message: failure.message,
             },
         }
     }
+}
+
+/// Why the server does not get a song or an album.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiDownloadRefusal {
+    pub code: String,
+    pub problem: FfiTransferProblem,
+}
+
+/// Reads it from the body of the answer. None when that is not the server's own refusal.
+#[uniffi::export]
+pub fn download_refusal(body: String) -> Option<FfiDownloadRefusal> {
+    let failure = Failure::deserialize(error_details(&body)?).ok()?;
+    Some(FfiDownloadRefusal {
+        code: failure.code.as_str().to_string(),
+        problem: TransferProblem::of(&failure).into(),
+    })
 }
 
 /// WebSocket event pushed during 1-tap Acquire & Play.
@@ -3250,6 +3371,7 @@ pub enum FfiAutoDownloadEvent {
         batch_id: String,
         code: String,
         message: String,
+        problem: FfiTransferProblem,
     },
 }
 
@@ -3305,6 +3427,7 @@ impl From<AutoDownloadEvent> for FfiAutoDownloadEvent {
             },
             AutoDownloadEvent::Failed { batch_id, failure } => Self::Failed {
                 batch_id,
+                problem: TransferProblem::of(&failure).into(),
                 code: failure.code.as_str().to_string(),
                 message: failure.message,
             },

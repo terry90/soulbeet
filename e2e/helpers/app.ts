@@ -308,6 +308,14 @@ export async function downloadTrackRow(row: Locator, options?: { tap?: boolean }
   }
 }
 
+/** Waits until the download of a row went wrong, and reads why in its menu. */
+export async function expectNotDownloaded(row: Locator, why: string, timeout = 90_000) {
+  await expect(row).toContainText('Couldn’t download', { timeout });
+  await row.getByRole('button', { name: /^More options for / }).click();
+  await expect(row.getByText(why, { exact: true })).toBeVisible();
+  await row.page().keyboard.press('Escape');
+}
+
 /** Opens Download options for a song or an album, from the menu of its row. */
 export async function searchTrackSources(row: Locator, options?: { tap?: boolean }): Promise<void> {
   const more = row.getByRole('button', { name: /^More options for / });

@@ -3,11 +3,12 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use shared::recommendation::ContextualMixKind;
+use shared::recommendation::ContextualMixSummary;
 use soulbeet_i18n::use_i18n;
 use ui::{
-    use_player, ArtFallbackKind, ArtistAvatar, CatalogSubheading, CoverImage, IconPlay, PlayerTrack,
-    SearchFilter, SearchHeading, SongRowsLoading, TrackRow, TrackRowState, SONG_ROWS,
+    mixes_for_search, use_player, ArtFallbackKind, ArtistAvatar, CatalogSubheading, CoverImage,
+    IconPlay, PlayerTrack, SearchFilter, SearchHeading, SearchMixes, SongRowsLoading, TrackRow,
+    TrackRowState, MIX_NAME, SONG_ROWS,
 };
 
 use crate::auth::use_auth;
@@ -15,8 +16,9 @@ use crate::navidrome_web::{SubsonicAlbumSummary, SubsonicArtistSummary};
 use crate::web_player::use_studio;
 use crate::Route;
 
-/// Artists and albums keep their tiles and start and end with the rows below them.
-const TILES: &str = "grid gap-[12px] sm:gap-[16px]";
+/// Artists and albums keep their tiles and start and end with the rows below them, which bring the
+/// same 9 px of air under them.
+const TILES: &str = "grid gap-[12px] sm:gap-[16px] mb-[9px]";
 
 /// A song of the library. Playing it plays the list it stands in from there.
 #[component]
@@ -127,13 +129,13 @@ pub(super) fn LibraryArtists(artists: Vec<SubsonicArtistSummary>) -> Element {
                     ArtistAvatar {
                         name: artist.name.clone(),
                         picture_url: artist.cover_art_url.clone(),
-                        class: "w-[40px] h-[40px] text-[13px]",
+                        class: "w-[44px] h-[44px] text-[13px]",
                     }
                     div { class: "min-w-0",
-                        p { class: "text-[13px] font-semibold text-beet-text-primary truncate",
+                        p { class: "text-[13px] font-semibold text-beet-text-primary line-clamp-2 [overflow-wrap:anywhere]",
                             "{artist.name}"
                         }
-                        p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary truncate",
+                        p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary line-clamp-2",
                             "{t.library_album_count(u64::from(artist.album_count))}"
                         }
                     }
@@ -179,7 +181,13 @@ pub(super) fn LibraryAlbums(
                             class: "block text-[13px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:content-[''] after:rounded-[12px]",
                             "{album.name}"
                         }
-                        p { class: "text-[11px] text-beet-text-secondary truncate", "{album.artist}" }
+                        p { class: "text-[11px] text-beet-text-secondary truncate",
+                            if let Some(year) = album.year.filter(|&year| year > 0) {
+                                "{album.artist} · {year}"
+                            } else {
+                                "{album.artist}"
+                            }
+                        }
                     }
                 }
             }
@@ -228,12 +236,6 @@ pub(super) fn LibraryResults(
                     }
                     LibraryArtists { artists }
                 }
-                if albums_shown {
-                    if named {
-                        CatalogSubheading { title: t.library_albums() }
-                    }
-                    LibraryAlbums { albums: albums.into_iter().take(most).collect::<Vec<_>>(), on_play: on_play_album }
-                }
                 if songs_shown {
                     if named {
                         CatalogSubheading { title: t.library_tracks() }
@@ -246,6 +248,12 @@ pub(super) fn LibraryResults(
                             LibrarySong { key: "{song.id}", songs: songs.clone(), at }
                         }
                     }
+                }
+                if albums_shown {
+                    if named {
+                        CatalogSubheading { title: t.library_albums() }
+                    }
+                    LibraryAlbums { albums: albums.into_iter().take(most).collect::<Vec<_>>(), on_play: on_play_album }
                 }
             }
         }
@@ -261,11 +269,7 @@ pub(super) fn SearchIdle() -> Element {
     let mut studio = use_studio();
     let ready = (studio.browse_loaded)() && (studio.mixes_loaded)();
     let starred = studio.use_starred_tracks();
-    let mixes: Vec<_> = (studio.contextual_mixes.read().iter())
-        .filter(|mix| mix.kind != ContextualMixKind::Seasonal || mix.track_count > 0)
-        .take(6)
-        .cloned()
-        .collect();
+    let mixes = mixes_for_search(&studio.contextual_mixes.read());
     let bar = "rounded bg-beet-surface-high animate-pulse motion-reduce:animate-none";
     let grid = "mt-[12px] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-[12px]";
 
@@ -298,39 +302,12 @@ pub(super) fn SearchIdle() -> Element {
             }
         } else {
             if !mixes.is_empty() {
-                section {
-                    SearchHeading { title: t.search_quick_stations() }
-                    div { class: grid,
-                        for mix in mixes {
-                            {
-                                let title = ui::studio::i18n::format_mix_title_localized(&mix, t);
-                                let slug = mix.slug.clone();
-                                rsx! {
-                                    article {
-                                        key: "{mix.slug}",
-                                        class: "group relative flex items-center justify-between gap-3 p-3.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors",
-                                        div { class: "min-w-0",
-                                            Link {
-                                                to: Route::MixDetailPage { slug: mix.slug.clone() },
-                                                class: "block text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:content-[''] after:rounded-[12px]",
-                                                "{title}"
-                                            }
-                                            p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary mt-0.5",
-                                                "{t.library_track_count_upper(u64::from(mix.track_count))}"
-                                            }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            aria_label: t.player_play_track_aria(&title),
-                                            class: "relative z-10 min-w-[40px] min-h-[40px] w-[40px] h-[40px] sm:min-w-[36px] sm:min-h-[36px] sm:w-[36px] sm:h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center shrink-0 hover:scale-105 transition-transform cursor-pointer",
-                                            onclick: move |_| studio.play_contextual_mix(auth, player, slug.clone()),
-                                            IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                SearchMixes {
+                    mixes,
+                    name: |(mix, title): (ContextualMixSummary, String)| rsx! {
+                        Link { to: Route::MixDetailPage { slug: mix.slug }, class: MIX_NAME, "{title}" }
+                    },
+                    on_play: move |slug| studio.play_contextual_mix(auth, player, slug),
                 }
             }
             if !starred.is_empty() {

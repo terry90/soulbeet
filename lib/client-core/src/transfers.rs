@@ -92,6 +92,8 @@ pub struct TransferItem {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TransferSnapshot {
     pub connected: bool,
+    /// How many complete lists came. What was said before the last one may be lost.
+    pub lists: u32,
     pub items: Vec<TransferItem>,
     /// The same downloads as the list shows them, in its order.
     pub cards: Vec<TransferCard>,
@@ -135,6 +137,7 @@ pub enum TransferEvent {
 #[derive(Default)]
 struct TransfersInner {
     connected: bool,
+    lists: u32,
     raw_rows: HashMap<String, DownloadProgress>,
     reported_imported: HashSet<String>,
 }
@@ -185,7 +188,7 @@ impl TransfersClient {
 
     pub async fn snapshot(&self) -> TransferSnapshot {
         let guard = self.inner.read().await;
-        build_snapshot(guard.connected, &guard.raw_rows)
+        build_snapshot(&guard)
     }
 
     /// Connects to `ws(s)://<soulbeet_base_url>/api/downloads/updates?snapshot=true` and runs a
@@ -225,7 +228,7 @@ impl TransfersClient {
                 let snap = {
                     let mut st = self.inner.write().await;
                     st.connected = true;
-                    build_snapshot(st.connected, &st.raw_rows)
+                    build_snapshot(&st)
                 };
                 let _ = self.snapshot_tx.send(snap);
                 (Some(stream), None)
@@ -276,7 +279,7 @@ impl TransfersClient {
                                 let snap = {
                                     let mut st = inner.write().await;
                                     st.connected = true;
-                                    build_snapshot(st.connected, &st.raw_rows)
+                                    build_snapshot(&st)
                                 };
                                 let _ = snapshot_tx.send(snap);
                                 stream
@@ -321,7 +324,7 @@ impl TransfersClient {
                     let snap = {
                         let mut st = inner.write().await;
                         st.connected = false;
-                        build_snapshot(st.connected, &st.raw_rows)
+                        build_snapshot(&st)
                     };
                     let _ = snapshot_tx.send(snap);
                 }
@@ -408,7 +411,7 @@ impl TransfersClient {
             st.connected = false;
             st.raw_rows.clear();
             st.reported_imported.clear();
-            build_snapshot(false, &st.raw_rows)
+            build_snapshot(&st)
         };
         let _ = self.snapshot_tx.send(snap);
     }
@@ -438,7 +441,7 @@ impl TransfersClient {
             st.connected = false;
             st.raw_rows.clear();
             st.reported_imported.clear();
-            build_snapshot(false, &st.raw_rows)
+            build_snapshot(&st)
         };
         let _ = self.snapshot_tx.send(snap);
     }
@@ -661,7 +664,7 @@ impl TransfersClient {
         let changed = change(&mut st.raw_rows);
         let rows = &st.raw_rows;
         st.reported_imported.retain(|item| rows.contains_key(item));
-        let _ = self.snapshot_tx.send(build_snapshot(st.connected, rows));
+        let _ = self.snapshot_tx.send(build_snapshot(st));
         changed
     }
 
@@ -928,8 +931,9 @@ async fn handle_download_event(
                     return;
                 }
                 apply_snapshot(&mut st.raw_rows, rows);
+                st.lists = st.lists.wrapping_add(1);
                 let imported = collect_newly_imported(&mut st);
-                let snap = build_snapshot(st.connected, &st.raw_rows);
+                let snap = build_snapshot(&st);
                 (snap, imported)
             };
             let _ = snapshot_tx.send(snap);
@@ -950,7 +954,7 @@ async fn handle_download_event(
                     st.raw_rows.insert(row.item.clone(), row);
                 }
                 let imported = collect_newly_imported(&mut st);
-                let snap = build_snapshot(st.connected, &st.raw_rows);
+                let snap = build_snapshot(&st);
                 (snap, imported)
             };
             let _ = snapshot_tx.send(snap);
@@ -975,7 +979,7 @@ async fn handle_download_event(
                 }
                 st.raw_rows.insert(entry.item.clone(), entry);
                 let imported = collect_newly_imported(&mut st);
-                let snap = build_snapshot(st.connected, &st.raw_rows);
+                let snap = build_snapshot(&st);
                 (snap, imported)
             };
             let _ = snapshot_tx.send(snap);
@@ -1050,11 +1054,8 @@ fn collect_newly_imported(st: &mut TransfersInner) -> Vec<TransferEvent> {
     newly_imported
 }
 
-pub(crate) fn build_snapshot(
-    connected: bool,
-    raw_rows: &HashMap<String, DownloadProgress>,
-) -> TransferSnapshot {
-    let cards = transfer_cards(raw_rows.values());
+fn build_snapshot(list: &TransfersInner) -> TransferSnapshot {
+    let cards = transfer_cards(list.raw_rows.values());
     let items: Vec<TransferItem> = (cards.iter())
         .flat_map(|card| {
             card.rows
@@ -1064,7 +1065,8 @@ pub(crate) fn build_snapshot(
         .collect();
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     TransferSnapshot {
-        connected,
+        connected: list.connected,
+        lists: list.lists,
         active_count: count(items.iter().filter(|item| item.is_active).count()),
         needs_attention_count: count(attention_count(&cards)),
         items,
@@ -1237,7 +1239,11 @@ mod tests {
         raw.insert(row1.item.clone(), row1);
         raw.insert(row2.item.clone(), row2);
 
-        let snap = build_snapshot(true, &raw);
+        let snap = build_snapshot(&TransfersInner {
+            connected: true,
+            raw_rows: raw,
+            ..Default::default()
+        });
         assert!(snap.connected);
         assert_eq!(snap.items.len(), 2);
         assert_eq!(snap.active_count, 1);
@@ -1263,6 +1269,75 @@ mod tests {
                 ("Music Is Math", TransferState::Downloading),
             ]
         );
+    }
+
+    #[test]
+    fn the_catalog_finds_what_is_on_its_way_by_the_keys_the_core_gives_it() {
+        use crate::ffi::{keyed_album, FfiOnlineAlbumMatch, FfiStanding, FfiTransferSnapshot};
+        let row = DownloadProgress {
+            percent: 42.0,
+            asked_album: Some(shared::download::AskedAlbum {
+                artist: "Björn Åkers".into(),
+                title: "Salt Lines".into(),
+            }),
+            ..DownloadProgress::queued("t-1".into(), "peer".into(), "x/01 Tide.flac".into(), 10)
+                .with_batch("b1".into(), "Björn Åkers - Salt Lines".into())
+                .with_state(DownloadState::InProgress)
+        };
+        let list = TransfersInner {
+            connected: true,
+            lists: 3,
+            raw_rows: HashMap::from([(row.item.clone(), row)]),
+            ..Default::default()
+        };
+        let shown = FfiTransferSnapshot::from(build_snapshot(&list));
+        assert_eq!(shown.lists, 3);
+        let known = shown.on_its_way.unwrap();
+        let getting = Some(&FfiStanding::Getting { percent: Some(42) });
+        assert_eq!(known.requests.get("b1"), getting);
+        let album = |artist: &str, title: &str| {
+            keyed_album(FfiOnlineAlbumMatch {
+                id: "7".into(),
+                title: title.into(),
+                artist: artist.into(),
+                artist_id: None,
+                release_date: None,
+                cover_url: None,
+                mbid: None,
+                release_types: Vec::new(),
+                track_count: None,
+                provider: "deezer".into(),
+                name_key: None,
+                library_key: None,
+            })
+        };
+        let found = |album: &FfiOnlineAlbumMatch| known.albums.get(album.name_key.as_ref()?);
+        assert_eq!(found(&album("Bjorn Akers", "Salt lines")), getting);
+        assert_eq!(found(&album("Hollow Pines", "Salt Lines")), None);
+        assert_eq!(found(&album("", "Salt Lines")), None);
+        assert_eq!(
+            album("Björn Åkers", "Salt Lines (Deluxe Edition)").library_key,
+            album("Bjorn Akers", "Salt Lines").library_key
+        );
+    }
+
+    #[test]
+    fn a_refused_song_keeps_the_reason_of_the_server() {
+        use crate::ffi::{download_refusal, FfiTransferProblem};
+        use shared::failure::{FailureCode, RetryAdvice, Stage};
+        let why = shared::failure::Failure::new(
+            FailureCode::TransferTimedOut,
+            Stage::Transfer,
+            RetryAdvice::OtherSource,
+            "raw words",
+        );
+        let body = json!({ "data": { "ServerError": { "details": why } } }).to_string();
+        let read = download_refusal(body).unwrap();
+        assert_eq!(read.code, FailureCode::TransferTimedOut.as_str());
+        assert_eq!(read.problem, FfiTransferProblem::TookTooLong);
+        for other in ["<html>Bad gateway</html>", "{}", ""] {
+            assert_eq!(download_refusal(other.into()), None, "{other}");
+        }
     }
 
     #[tokio::test]
@@ -1379,6 +1454,7 @@ mod tests {
             }
         }
         assert!(saw_imported, "expected Imported event from WS stream");
+        assert_eq!(client.snapshot().await.lists, 1, "a change is no new list");
 
         client
             .cancel_download("dl-1", "peer1", Some("slskd"))

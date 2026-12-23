@@ -3,24 +3,35 @@
 //! shown, and nothing but `get` and a press on the slot asks for a download.
 
 use dioxus::prelude::*;
-use shared::download::{DownloadProgress, DownloadQuery, DownloadState};
+use shared::download::DownloadQuery;
 use shared::metadata::{
     ArtistCatalog, CatalogAlbum, CatalogArtist, CatalogProvider, CatalogTrack, UnifiedCatalogSearch,
 };
 use shared::search_norm::fold_search_text;
+use shared::standing::{Asked, OnItsWay, Standing, Why};
 use soulbeet_i18n::{use_i18n, Translator};
 
+use super::catalog::focus_if;
 use super::{
     use_folder_answer, CatalogDetailHead, CatalogKind, CatalogLegend, CatalogRow, CatalogSlot,
     CatalogSubheading, FolderCheck, SearchBack, SearchHeading, SearchMusicBrainz,
 };
+use crate::components::track_row::format_duration;
+use crate::i18n::active_translator;
 use crate::{
-    AcquireStageBadge, IconActivity, IconCloudPlay, IconDisc3, IconDownload, IconMusic,
+    problem_text, AcquireStageBadge, IconActivity, IconCloudPlay, IconDisc3, IconDownload, IconMusic,
     IconSlidersHorizontal, SongRowsLoading, StudioMenuItem, TextTabs, SONG_ROWS,
 };
 
-/// What stands in the slot, and why it went wrong.
-pub type CatalogState = (CatalogSlot, Option<String>);
+/// What stands in the slot, and what belongs to it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CatalogState {
+    pub slot: CatalogSlot,
+    /// Why it went wrong.
+    pub reason: Option<String>,
+    /// Transfers has something to show for it.
+    pub listed: bool,
+}
 
 /// What the rows and pages of the catalog can do. The app fills it in once.
 #[derive(Clone, Copy, PartialEq)]
@@ -39,6 +50,8 @@ pub struct CatalogActions {
     pub open_artist: Callback<(String, String)>,
     pub editions: Option<Callback<CatalogAlbum>>,
     pub sources: Callback<DownloadQuery>,
+    /// Finds out what the library has of an album, or without a title of an artist.
+    pub look_up: Callback<(String, Option<String>)>,
     pub view_transfers: Callback<()>,
     pub open_settings: Callback<()>,
     /// The row that is pressed, for the page it opens. The app takes it.
@@ -47,6 +60,9 @@ pub struct CatalogActions {
     pub returned: Signal<Option<String>>,
 }
 
+/// The row that stands for the artist in the head of a page.
+const ARTIST_LINE: &str = "artist-line";
+
 impl CatalogActions {
     /// A row can open the page of its album or artist too, and the focus comes back to the row.
     fn pressed_in(self, row: &str) -> Self {
@@ -54,6 +70,60 @@ impl CatalogActions {
         pressed.set(Some(row.to_string()));
         self
     }
+
+    /// Whether the listener comes back from the page that `row` had opened.
+    fn is_back_at(self, row: &str) -> bool {
+        self.returned.peek().as_deref() == Some(row)
+    }
+
+    /// Whether one of these rows takes the focus, so that the way back does not.
+    fn is_back_at_one<'a>(self, rows: impl IntoIterator<Item = &'a String>) -> bool {
+        rows.into_iter().any(|row| self.is_back_at(row))
+    }
+}
+
+/// What the rows of a page say when something becomes of a download. There is one region for all of
+/// them, and it is always there: one that comes together with its words is not read.
+#[derive(Clone, Copy)]
+struct Said(Signal<(String, Option<String>)>);
+
+#[component]
+fn SaidRegion(said: ReadSignal<(String, Option<String>)>) -> Element {
+    let said = said.read();
+    rsx! {
+        p { role: "status", class: "sr-only",
+            span { "{said.0}" }
+            if let Some(why) = &said.1 {
+                span { " {why}" }
+            }
+        }
+    }
+}
+
+fn use_said_region() -> Element {
+    let Said(said) = use_context_provider(|| Said(Signal::new(Default::default())));
+    rsx! { SaidRegion { said } }
+}
+
+/// Says it when a download begins, waits for a choice or goes wrong, but not what was so before.
+fn use_say(title: &str, state: &CatalogState) {
+    let t = use_i18n();
+    let region = use_hook(try_consume_context::<Said>);
+    let mut before = use_hook(|| CopyValue::new(None));
+    let news = match state.slot {
+        CatalogSlot::Get | CatalogSlot::Ready => None,
+        CatalogSlot::Getting { .. } => Some((t.search_downloading_named(title), None)),
+        CatalogSlot::Choose => Some((t.search_choose_source_named(title), None)),
+        CatalogSlot::Failed => Some((t.search_not_downloaded_named(title), state.reason.clone())),
+    };
+    use_effect(use_reactive(&news, move |news| {
+        let known = before.replace(Some(news.clone()));
+        if let (Some(Said(mut said)), Some(known), Some(news)) = (region, known, news) {
+            if known.as_ref() != Some(&news) {
+                said.set(news);
+            }
+        }
+    }));
 }
 
 /// An album of which only this much is known.
@@ -89,50 +159,41 @@ fn album_of(track: &CatalogTrack) -> Option<CatalogAlbum> {
     })
 }
 
-pub(super) fn is_running(row: &DownloadProgress) -> bool {
-    matches!(
-        row.state,
-        DownloadState::Queued
-            | DownloadState::InProgress
-            | DownloadState::Completed
-            | DownloadState::ImportQueued(_)
-            | DownloadState::Importing
-    )
-}
-
-/// How much of `rows` has come, while files are still coming.
-pub(super) fn percent_of<'a>(rows: impl Iterator<Item = &'a DownloadProgress> + Clone) -> Option<u8> {
-    let size: u64 = rows.clone().map(|row| row.size).sum();
-    let coming = rows.clone().any(|row| row.state == DownloadState::InProgress);
-    let come: u64 = rows.map(|row| row.transferred.min(row.size)).sum();
-    (coming && size > 0).then(|| (come * 100 / size) as u8)
-}
-
-/// What the slot of a song shows, given everything among the transfers. `asked` is its own request
-/// with the job that works on it.
-pub fn song_state<'a>(
-    asked: Option<(&AcquireStageBadge, Option<&str>)>,
-    transfers: impl Iterator<Item = &'a DownloadProgress> + Clone,
-    artist: &str,
-    title: &str,
-) -> CatalogState {
-    let (artist, title) = (fold_search_text(artist), fold_search_text(title));
-    let is_it = |row: &DownloadProgress| {
-        let item = fold_search_text(&row.item);
-        !title.is_empty() && item.contains(&title) && item.contains(&artist)
+/// `own` is why the own request went wrong.
+pub(super) fn catalog_state(standing: Standing, own: Option<String>, listed: bool) -> CatalogState {
+    let (slot, reason) = match standing {
+        Standing::Free => (CatalogSlot::Get, None),
+        Standing::Getting { percent } => (CatalogSlot::Getting { percent }, None),
+        Standing::Choose => (CatalogSlot::Choose, None),
+        Standing::Ready => (CatalogSlot::Ready, None),
+        Standing::Failed(why) => {
+            let t = active_translator();
+            let why = why.map(|why| match why {
+                Why::Problem(problem) => problem_text(t, problem).to_string(),
+                Why::NeedsMatch => t.downloads_state_needs_match().to_string(),
+            });
+            (CatalogSlot::Failed, why.or(own))
+        }
     };
-    let job = asked.and_then(|(_, job)| job);
-    let rows = transfers.filter(|row| match job {
-        Some(job) => row.job_id.as_deref() == Some(job),
-        // It may come with its album or from a page of sources.
-        None => is_running(row) && is_it(row),
-    });
-    match asked {
-        Some((AcquireStageBadge::NeedsManualChoice { .. }, _)) => (CatalogSlot::Choose, None),
-        Some((AcquireStageBadge::Failed { message }, _)) => (CatalogSlot::Failed, message.clone()),
-        None if rows.clone().next().is_none() => (CatalogSlot::Get, None),
-        _ => (CatalogSlot::Getting { percent: percent_of(rows) }, None),
-    }
+    CatalogState { slot, reason, listed }
+}
+
+/// What the slot of a song shows. `asked` is its own request with the job that works on it.
+pub fn song_state(
+    on_its_way: &OnItsWay,
+    asked: Option<(&AcquireStageBadge, Option<&str>)>,
+    in_library: bool,
+    track: &CatalogTrack,
+) -> CatalogState {
+    let (asked, why) = match asked {
+        None => (Asked::No, None),
+        Some((AcquireStageBadge::NeedsManualChoice { .. }, job)) => (Asked::Choose(job), None),
+        Some((AcquireStageBadge::Failed { message }, job)) => (Asked::Failed(job), message.clone()),
+        Some((_, job)) => (Asked::Running(job), None),
+    };
+    let standing = on_its_way.song(asked, in_library, &track.artist, &track.title);
+    let listed = on_its_way.lists_song(asked, &track.artist, &track.title);
+    catalog_state(standing, why, listed)
 }
 
 fn album_year(album: &CatalogAlbum) -> Option<String> {
@@ -147,23 +208,44 @@ fn release_kinds(album: &CatalogAlbum) -> impl Iterator<Item = &str> {
     kinds.filter(|kind| !kind.is_empty())
 }
 
-/// Year, kind of release and number of songs.
-fn album_facts(album: &CatalogAlbum, listed: Option<usize>, t: Translator) -> Option<String> {
+/// The common kinds are in the language of the listener.
+fn release_word(kind: &str, t: Translator) -> String {
+    let known = match kind.to_ascii_lowercase().as_str() {
+        "album" => t.search_release_album(),
+        "ep" => t.search_release_ep(),
+        "single" => t.search_release_single(),
+        "compilation" => t.search_release_compilation(),
+        "live" => t.search_release_live(),
+        "remix" => t.search_release_remix(),
+        "soundtrack" => t.search_release_soundtrack(),
+        _ => kind,
+    };
+    known.to_string()
+}
+
+/// Year and kind of a release.
+fn release_facts(album: &CatalogAlbum, t: Translator) -> Vec<String> {
     let mut facts: Vec<String> = album_year(album).into_iter().collect();
-    for kind in release_kinds(album) {
-        if !facts.iter().any(|fact| fact.eq_ignore_ascii_case(kind)) {
-            facts.push(kind.to_string());
+    for kind in release_kinds(album).map(|kind| release_word(kind, t)) {
+        if !facts.contains(&kind) {
+            facts.push(kind);
         }
     }
-    let count = (album.track_count.map(u64::from)).or(listed.map(|count| count as u64));
-    facts.extend(count.filter(|&count| count > 0).map(|count| t.player_track_count(count)));
+    facts
+}
+
+/// Year, kind of release and number of songs.
+fn album_facts(album: &CatalogAlbum, t: Translator) -> Option<String> {
+    let mut facts = release_facts(album, t);
+    let count = album.track_count.filter(|&count| count > 0);
+    facts.extend(count.map(|count| t.player_track_count(u64::from(count))));
     (!facts.is_empty()).then(|| facts.join(" · "))
 }
 
 fn song_length(track: &CatalogTrack) -> Option<String> {
     let written = track.duration.as_deref().map(str::trim).filter(|length| !length.is_empty());
-    let counted = track.duration_secs.filter(|&secs| secs > 0);
-    written.map(str::to_string).or(counted.map(|secs| format!("{}:{:02}", secs / 60, secs % 60)))
+    let counted = track.duration_secs.or_else(|| track.to_track().duration_secs());
+    counted.filter(|&secs| secs > 0).map(format_duration).or(written.map(str::to_string))
 }
 
 /// What tells this recording apart, unless its title says it already.
@@ -273,7 +355,9 @@ pub fn CatalogSong(
     with_album: bool,
 ) -> Element {
     let actions = use_context::<CatalogActions>();
-    let (mut slot, reason) = use_song_state(&track);
+    let state = use_song_state(&track);
+    use_say(&track.title, &state);
+    let CatalogState { mut slot, reason, listed: in_transfers } = state;
     if with_album && slot == CatalogSlot::Get {
         slot = CatalogSlot::Getting { percent: None };
     }
@@ -304,12 +388,12 @@ pub fn CatalogSong(
             slot: slot.clone(),
             reason,
             can_download: use_can_download(),
-            returned: actions.returned.peek().as_ref() == Some(&track.id),
+            returned: actions.is_back_at(&track.id),
             on_open: (!listed).then(|| EventHandler::new(open)),
             on_slot: move |()| actions.press_song.call(pressed.clone()),
             on_artist: move |()| here.call(()).open_artist.call(artist.clone()),
             on_album: (album.clone()).map(|album| EventHandler::new(move |()| here.call(()).open_album.call(album.clone()))),
-            SongEntries { track, slot, album }
+            SongEntries { track, slot, in_transfers, album }
         }
     }
 }
@@ -319,6 +403,7 @@ pub fn CatalogSong(
 fn SongEntries(
     track: CatalogTrack,
     slot: CatalogSlot,
+    in_transfers: bool,
     #[props(default)] album: Option<CatalogAlbum>,
 ) -> Element {
     let t = use_i18n();
@@ -326,7 +411,7 @@ fn SongEntries(
     let folder = use_folder_answer().get();
     let busy = matches!(slot, CatalogSlot::Getting { .. });
     let held = busy || folder != FolderCheck::Ready;
-    let tracked = busy || slot == CatalogSlot::Failed;
+    let tracked = in_transfers && (busy || slot == CatalogSlot::Failed);
     let (play, only, row) = (track.clone(), track.clone(), track.id.clone());
 
     rsx! {
@@ -372,9 +457,17 @@ fn folder_hint(folder: FolderCheck, t: Translator) -> Option<String> {
 }
 
 #[component]
-pub fn CatalogAlbumRow(album: CatalogAlbum) -> Element {
+pub fn CatalogAlbumRow(
+    album: CatalogAlbum,
+    /// On the page of its artist, where the year and the kind tell more than the name.
+    #[props(default)]
+    of_artist: bool,
+) -> Element {
+    let t = use_i18n();
     let actions = use_context::<CatalogActions>();
-    let (slot, reason) = use_album_state(&album);
+    let state = use_album_state(&album);
+    use_say(&album.title, &state);
+    let CatalogState { slot, reason, listed } = state;
     let artist = (album.artist_id.clone().unwrap_or_default(), album.artist.clone());
     let (opened, pressed) = (album.clone(), album.clone());
     let row = album.id.clone();
@@ -386,26 +479,32 @@ pub fn CatalogAlbumRow(album: CatalogAlbum) -> Element {
             artist: album.artist.clone(),
             cover_url: album.cover_url.clone(),
             detail: album_year(&album),
+            facts: of_artist.then(|| release_facts(&album, t).join(" · ")),
             slot: slot.clone(),
             reason,
             can_download: use_can_download(),
-            returned: actions.returned.peek().as_ref() == Some(&album.id),
+            returned: actions.is_back_at(&album.id),
             on_open: move |()| actions.open_album.call(opened.clone()),
             on_slot: move |()| actions.press_album.call(pressed.clone()),
             on_artist: move |()| actions.pressed_in(&row).open_artist.call(artist.clone()),
-            AlbumEntries { album, slot, on_page: false }
+            AlbumEntries { album, slot, in_transfers: listed, on_page: false }
         }
     }
 }
 
 /// What the dots of an album offer, beside its row and on its page.
 #[component]
-fn AlbumEntries(album: CatalogAlbum, slot: CatalogSlot, on_page: bool) -> Element {
+fn AlbumEntries(
+    album: CatalogAlbum,
+    slot: CatalogSlot,
+    in_transfers: bool,
+    on_page: bool,
+) -> Element {
     let t = use_i18n();
     let actions = use_context::<CatalogActions>();
     let folder = use_folder_answer().get();
     let busy = matches!(slot, CatalogSlot::Getting { .. });
-    let tracked = busy || slot == CatalogSlot::Failed;
+    let tracked = in_transfers && (busy || slot == CatalogSlot::Failed);
     let editions = actions.editions.filter(|_| on_page || album.mbid.is_some());
     let (get, source, opened) = (album.clone(), album.clone(), album.clone());
 
@@ -529,6 +628,7 @@ pub fn CatalogResults(
     on_musicbrainz: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
+    let said = use_said_region();
     let provider = found.as_ref().map(|found| found.provider);
     let note = if searching {
         Some(t.search_searching().to_string())
@@ -538,6 +638,7 @@ pub fn CatalogResults(
 
     rsx! {
         section {
+            {said}
             SearchHeading { title: t.search_catalog_heading(), note, live: true }
             if let Some(found) = found {
                 CatalogMatches { filter, found, songs, albums, text: text.clone() }
@@ -617,11 +718,16 @@ fn CatalogArtists(artists: Vec<CatalogArtist>) -> Element {
     let t = use_i18n();
     let actions = use_context::<CatalogActions>();
     rsx! {
-        div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-[12px] sm:gap-[16px]",
+        // Rows bring the same 9 px of air under them.
+        div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-[12px] sm:gap-[16px] mb-[9px]",
             for artist in artists {
                 button {
                     key: "{artist.id}",
                     r#type: "button",
+                    onmounted: {
+                        let returned = actions.is_back_at(&artist.id);
+                        move |evt: MountedEvent| focus_if(returned, evt)
+                    },
                     class: "flex items-center gap-3 p-2.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors cursor-pointer min-w-0 group",
                     onclick: {
                         let link = (artist.id.clone(), artist.name.clone());
@@ -633,11 +739,11 @@ fn CatalogArtists(artists: Vec<CatalogArtist>) -> Element {
                         class: "w-[44px] h-[44px] text-[13px]",
                     }
                     div { class: "min-w-0",
-                        p { class: "text-[13px] font-semibold text-beet-text-primary truncate group-hover:text-beet-leaf-text transition-colors",
+                        p { class: "text-[13px] font-semibold text-beet-text-primary line-clamp-2 [overflow-wrap:anywhere] group-hover:text-beet-leaf-text transition-colors",
                             "{artist.name}"
                         }
                         if let Some(about) = artist_about(&artist, t) {
-                            p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary truncate",
+                            p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary line-clamp-2",
                                 "{about}"
                             }
                         }
@@ -667,6 +773,12 @@ fn DetailError(message: String, on_retry: EventHandler<()>) -> Element {
     }
 }
 
+/// A page shows what the library has of it, whatever was found in Search.
+fn use_look_up(artist: String, title: Option<String>) {
+    let actions = use_context::<CatalogActions>();
+    use_effect(use_reactive(&(artist, title), move |names| actions.look_up.call(names)));
+}
+
 /// An artist of the catalog. `catalog` is none while it loads.
 #[component]
 pub fn CatalogArtistPage(
@@ -680,10 +792,20 @@ pub fn CatalogArtistPage(
 ) -> Element {
     let t = use_i18n();
     let artist = catalog.as_ref().map(|catalog| catalog.artist.clone());
+    let said = use_said_region();
+    let actions = use_context::<CatalogActions>();
+    let returning = catalog.as_ref().is_some_and(|catalog| {
+        let songs = catalog.top_tracks.iter().map(|track| &track.id);
+        let albums = catalog.albums.iter().map(|album| &album.id);
+        let others = catalog.others.iter().map(|other| &other.id);
+        actions.is_back_at_one(songs.chain(albums).chain(others))
+    });
+    use_look_up(name.clone(), None);
 
     rsx! {
         section { class: "space-y-[20px] sm:space-y-[24px]",
-            SearchBack { label: back, on_back }
+            {said}
+            SearchBack { label: back, returning, on_back }
             header { class: "flex items-center gap-[12px] sm:gap-[16px]",
                 ArtistAvatar {
                     name: name.clone(),
@@ -747,6 +869,10 @@ fn OtherArtists(name: String, others: Vec<CatalogArtist>) -> Element {
                     button {
                         key: "{other.id}",
                         r#type: "button",
+                        onmounted: {
+                            let returned = actions.is_back_at(&other.id);
+                            move |evt: MountedEvent| focus_if(returned, evt)
+                        },
                         class: "inline-flex items-center min-h-[44px] sm:min-h-[36px] py-[6px] px-[12px] rounded-[8px] border border-beet-border-default text-left text-[13px] text-beet-text-secondary hover:text-beet-text-primary hover:border-beet-border-strong transition-colors cursor-pointer",
                         onclick: {
                             let link = (other.id.clone(), other.name.clone());
@@ -792,8 +918,14 @@ impl ReleaseKind {
 
 /// Everything an artist released, with a tab for each kind there is.
 #[component]
-fn Discography(albums: Vec<CatalogAlbum>, complete: bool, folder: bool) -> Element {
+fn Discography(
+    albums: Vec<CatalogAlbum>,
+    complete: bool,
+    /// Nothing above says where downloads go.
+    folder: bool,
+) -> Element {
     let t = use_i18n();
+    let folder = folder && !use_can_download();
     let mut picked = use_signal(|| None::<ReleaseKind>);
     let kinds: Vec<ReleaseKind> = [ReleaseKind::Album, ReleaseKind::Ep, ReleaseKind::Single]
         .into_iter()
@@ -815,7 +947,7 @@ fn Discography(albums: Vec<CatalogAlbum>, complete: bool, folder: bool) -> Eleme
                     FolderLegend { songs: false }
                 } else if !complete {
                     span { class: "text-[13px] leading-[18px] text-right text-beet-text-tertiary",
-                        "{t.search_showing_releases_upper(albums.len() as u64)}"
+                        "{t.search_releases_incomplete()}"
                     }
                 }
             }
@@ -833,11 +965,12 @@ fn Discography(albums: Vec<CatalogAlbum>, complete: bool, folder: bool) -> Eleme
             }
             div {
                 id: "releases-{selected}-panel",
-                class: SONG_ROWS,
-                role: "list",
-                aria_label: t.search_albums_eps_singles(),
-                for album in albums.into_iter().filter(|album| shown.is_none_or(|kind| ReleaseKind::of(album) == kind)) {
-                    CatalogAlbumRow { key: "{album.id}", album }
+                role: (kinds.len() > 1).then_some("tabpanel"),
+                aria_labelledby: (kinds.len() > 1).then(|| format!("releases-{selected}-tab")),
+                div { class: SONG_ROWS, role: "list", aria_label: t.search_albums_eps_singles(),
+                    for album in albums.into_iter().filter(|album| shown.is_none_or(|kind| ReleaseKind::of(album) == kind)) {
+                        CatalogAlbumRow { key: "{album.id}", album, of_artist: true }
+                    }
                 }
             }
         }
@@ -861,16 +994,28 @@ pub fn CatalogAlbumPage(
 ) -> Element {
     let t = use_i18n();
     let actions = use_context::<CatalogActions>();
-    let (slot, reason) = use_album_state(&album);
+    let listed = tracks.as_ref().map(Vec::len).filter(|&count| count > 0);
+    let album = CatalogAlbum {
+        track_count: album.track_count.or(listed.map(|count| count as u32)),
+        ..album
+    };
+    use_look_up(album.artist.clone(), Some(album.title.clone()));
+    let said = use_said_region();
+    let returning = actions.is_back_at(ARTIST_LINE)
+        || actions.is_back_at_one(tracks.iter().flatten().map(|track| &track.id));
+    let state = use_album_state(&album);
+    use_say(&album.title, &state);
+    let CatalogState { slot, reason, listed: in_transfers } = state;
     let with_album = matches!(slot, CatalogSlot::Getting { .. });
-    let facts = album_facts(&album, tracks.as_ref().map(Vec::len), t);
+    let facts = album_facts(&album, t);
     let artist = (album.artist_id.clone().unwrap_or_default(), album.artist.clone());
     let pressed = album.clone();
 
     rsx! {
         section { class: "space-y-[20px] sm:space-y-[24px]",
+            {said}
             if let Some(label) = back {
-                SearchBack { label, on_back }
+                SearchBack { label, returning, on_back }
             }
             CatalogDetailHead {
                 kind: CatalogKind::Album,
@@ -881,12 +1026,13 @@ pub fn CatalogAlbumPage(
                 slot: slot.clone(),
                 reason,
                 can_download: use_can_download(),
+                returned: actions.is_back_at(ARTIST_LINE),
                 on_slot: move |()| actions.press_album.call(pressed.clone()),
                 on_artist: move |()| match on_artist {
                     Some(open) => open.call(()),
-                    None => actions.open_artist.call(artist.clone()),
+                    None => actions.pressed_in(ARTIST_LINE).open_artist.call(artist.clone()),
                 },
-                AlbumEntries { album: album.clone(), slot, on_page: true }
+                AlbumEntries { album: album.clone(), slot, in_transfers, on_page: true }
             }
             if let Some(message) = error {
                 DetailError { message, on_retry }
@@ -916,13 +1062,15 @@ pub fn CatalogAlbumPage(
 #[component]
 pub fn CatalogSongPage(track: CatalogTrack, back: String, on_back: EventHandler<()>) -> Element {
     let actions = use_context::<CatalogActions>();
-    let (slot, reason) = use_song_state(&track);
+    let said = use_said_region();
+    let state = use_song_state(&track);
+    use_say(&track.title, &state);
+    let CatalogState { slot, reason, listed: in_transfers } = state;
     let artist = (track.artist_id.clone().unwrap_or_default(), track.artist.clone());
     let facts: Vec<String> = [
         recording_detail(&track),
         track.album_title.clone().filter(|title| !title.trim().is_empty()),
         song_length(&track),
-        Some(track.provider.display_name().to_string()),
     ]
     .into_iter()
     .flatten()
@@ -931,21 +1079,26 @@ pub fn CatalogSongPage(track: CatalogTrack, back: String, on_back: EventHandler<
 
     rsx! {
         section { class: "space-y-[20px] sm:space-y-[24px]",
-            SearchBack { label: back, on_back }
-            CatalogDetailHead {
-                kind: CatalogKind::Song,
-                title: track.title.clone(),
-                artist: track.artist.clone(),
-                cover_url: track.cover_url.clone(),
-                facts: facts.join(" · "),
-                slot: slot.clone(),
-                reason,
-                can_download: use_can_download(),
-                on_slot: move |()| actions.press_song.call(pressed.clone()),
-                on_artist: move |()| actions.open_artist.call(artist.clone()),
-                SongEntries { track, slot }
+            {said}
+            SearchBack { label: back, returning: actions.is_back_at(ARTIST_LINE), on_back }
+            div {
+                CatalogDetailHead {
+                    kind: CatalogKind::Song,
+                    title: track.title.clone(),
+                    artist: track.artist.clone(),
+                    cover_url: track.cover_url.clone(),
+                    facts: Some(facts.join(" · ")).filter(|facts| !facts.is_empty()),
+                    slot: slot.clone(),
+                    reason,
+                    can_download: use_can_download(),
+                    returned: actions.is_back_at(ARTIST_LINE),
+                    on_slot: move |()| actions.press_song.call(pressed.clone()),
+                    on_artist: move |()| actions.pressed_in(ARTIST_LINE).open_artist.call(artist.clone()),
+                    SongEntries { track, slot, in_transfers }
+                }
+                // As high as the folder needs when it has something to say.
+                div { class: "flex justify-end items-start min-h-[44px] mt-[8px]", FolderLegend {} }
             }
-            div { class: "flex justify-end items-center min-h-[44px]", FolderLegend {} }
         }
     }
 }
@@ -954,6 +1107,7 @@ pub fn CatalogSongPage(track: CatalogTrack, back: String, on_back: EventHandler<
 mod tests {
     use super::*;
     use crate::components::search::{use_folder_answer_provider, Pending};
+    use shared::download::DownloadProgress;
     use crate::components::simple::{click, click_and_find, settle, Buttons};
     use dioxus::core::ElementId;
     use std::cell::{Cell, RefCell};
@@ -961,6 +1115,7 @@ mod tests {
     thread_local! {
         static ASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
         static FOLDER: Cell<Option<bool>> = const { Cell::new(Some(true)) };
+        static LOOKED_UP: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
 
     fn asked(what: impl Into<String>) {
@@ -1014,7 +1169,8 @@ mod tests {
                 true => CatalogSlot::Getting { percent: None },
                 false => CatalogSlot::Get,
             };
-            (slot, None)
+            let listed = slot != CatalogSlot::Get;
+            CatalogState { slot, reason: None, listed }
         };
         let get = move |id: String, title: String, play: bool| {
             if running.peek().contains(&id) {
@@ -1046,6 +1202,9 @@ mod tests {
             open_artist: use_callback(move |(_, name)| opened(format!("artist {name}"))),
             editions: Some(use_callback(|_| asked("editions"))),
             sources: use_callback(|_| asked("sources")),
+            look_up: use_callback(|(artist, title): (String, Option<String>)| {
+                LOOKED_UP.with_borrow_mut(|names| names.push(title.unwrap_or(artist)));
+            }),
             view_transfers: use_callback(|()| asked("transfers")),
             open_settings: use_callback(|()| asked("settings")),
             pressed: row,
@@ -1071,31 +1230,34 @@ mod tests {
     }
 
     #[test]
-    fn a_song_shows_how_much_of_it_has_come() {
-        let row = |item: &str, job: &str, state: DownloadState, come: u64| -> DownloadProgress {
-            let sent = serde_json::json!({
-                "id": item, "source": "peer", "item": item, "size": 200, "transferred": come,
-                "state": state, "percent": 0.0, "error": null, "backend": "slskd", "job_id": job,
-            });
-            serde_json::from_value(sent).unwrap()
+    fn a_song_shows_its_own_request_before_what_only_has_its_name() {
+        let row = |item: &str, job: &str, percent: f64| {
+            serde_json::from_value::<DownloadProgress>(serde_json::json!({
+                "id": item, "source": "peer", "item": item, "size": 200, "transferred": 0,
+                "state": "InProgress", "percent": percent, "error": null, "job_id": job,
+            }))
         };
+        let live = "Static Harbor/Live/01 Tidal Memory (Live).flac";
         let rows = [
-            row("Other/01 One.flac", "j2", DownloadState::InProgress, 150),
-            row("Static Harbor/01 Tidal Memory.flac", "j1", DownloadState::InProgress, 84),
+            row("Static Harbor/Codes/01 Tidal Memory.flac", "j1", 42.0).unwrap(),
+            row(live, "j2", 75.0).unwrap(),
         ];
         let state = |rows: &[DownloadProgress], asked: Option<(&AcquireStageBadge, Option<&str>)>| {
-            song_state(asked, rows.iter(), "Static Harbor", "Tidal Memory").0
+            song_state(&OnItsWay::of(rows), asked, false, &track("Tidal Memory", None)).slot
         };
+        let getting = |percent| CatalogSlot::Getting { percent };
         let asked = AcquireStageBadge::Acquiring { label: None };
-        let half = CatalogSlot::Getting { percent: Some(42) };
-        assert_eq!(state(&rows, Some((&asked, Some("j1")))), half);
-        assert_eq!(state(&rows, None), half, "it came along with its album");
-        assert_eq!(state(&rows[..1], Some((&asked, None))), CatalogSlot::Getting { percent: None });
-        assert_eq!(state(&rows[..1], None), CatalogSlot::Get);
-        let queued = [row("Static Harbor/01 Tidal Memory.flac", "j1", DownloadState::Queued, 0)];
-        assert_eq!(state(&queued, None), CatalogSlot::Getting { percent: None });
+        assert_eq!(state(&rows, Some((&asked, Some("j2")))), getting(Some(75)));
+        assert_eq!(state(&rows, None), getting(Some(42)), "it came along with its album");
+        assert_eq!(state(&rows[1..], None), CatalogSlot::Get, "the live version is another song");
+        assert_eq!(state(&rows[1..], Some((&asked, None))), getting(None));
         let choose = AcquireStageBadge::NeedsManualChoice { message: None };
-        assert_eq!(state(&rows, Some((&choose, Some("j1")))), CatalogSlot::Choose);
+        assert_eq!(state(&[], Some((&choose, Some("j1")))), CatalogSlot::Choose);
+        let failed = AcquireStageBadge::Failed { message: Some("Why".into()) };
+        let shown = song_state(&OnItsWay::default(), Some((&failed, None)), false, &track("X", None));
+        let reason = Some("Why".into());
+        let failed = CatalogState { slot: CatalogSlot::Failed, reason, listed: false };
+        assert_eq!(shown, failed, "Transfers has no row to lead to");
     }
 
     #[test]
@@ -1166,12 +1328,14 @@ mod tests {
         }
         let mut dom = VirtualDom::new(app);
         let all = Buttons::of(&mut dom);
+        settle(&mut dom);
+        assert_eq!(LOOKED_UP.take(), ["Driftwood Codes"], "only the page looks in the library");
         for look in all.unnamed() {
             click(&mut dom, look);
         }
         // The row leads to the album and its artist, the page to its artist, and so does its song.
         let looked = looked();
-        assert_eq!(looked[..3], ["album Driftwood Codes", "album Driftwood Codes", "artist Static Harbor"]);
+        assert_eq!(looked[..3], ["album Driftwood Codes", "album Driftwood Codes", "artist Static Harbor from artist-line"]);
         assert_eq!(
             looked[3..],
             [
@@ -1229,11 +1393,13 @@ mod tests {
     #[test]
     fn facts_of_an_album_and_an_artist_read_as_one_line() {
         let en = Translator(soulbeet_i18n::Locale::En);
-        let facts = |album: &CatalogAlbum, listed| album_facts(album, listed, en);
-        assert_eq!(facts(&album("Discovery"), None).as_deref(), Some("2001 · Album · 14 tracks"));
-        let bare = bare_album("1".into(), "Discovery".into(), String::new(), CatalogProvider::Deezer);
-        assert_eq!(facts(&bare, Some(1)).as_deref(), Some("1 track"));
-        assert_eq!(facts(&bare, None), None);
+        assert_eq!(album_facts(&album("Discovery"), en).as_deref(), Some("2001 · Album · 14 tracks"));
+        let bare = |track_count| CatalogAlbum {
+            track_count,
+            ..bare_album("1".into(), "Discovery".into(), String::new(), CatalogProvider::Deezer)
+        };
+        assert_eq!(album_facts(&bare(Some(1)), en).as_deref(), Some("1 track"));
+        assert_eq!(album_facts(&bare(None), en), None);
         for (fans, words) in
             [(1_250_000, "1.2M fans"), (42_500, "42.5K fans"), (320, "320 fans"), (1, "1 fan")]
         {
@@ -1242,6 +1408,104 @@ mod tests {
         assert_eq!(initials("Daft Punk"), "DP");
         assert_eq!(initials("Édith"), "É");
         assert_eq!(initials("..."), "?");
+    }
+
+    #[test]
+    fn the_kind_of_a_release_is_said_in_the_language_of_the_listener() {
+        let de = Translator(soulbeet_i18n::Locale::De);
+        let single = CatalogAlbum {
+            release_types: Some(vec!["single".into(), "Remix".into()]),
+            track_count: None,
+            ..album("Discovery")
+        };
+        let words = [de.search_release_single(), de.search_release_remix()];
+        let line = format!("2001 · {}", words.join(" · "));
+        assert_eq!(album_facts(&single, de), Some(line));
+    }
+
+    #[test]
+    fn an_artist_page_says_year_and_kind_and_that_something_is_missing() {
+        fn page(complete: bool) -> Element {
+            use_app();
+            let single = CatalogAlbum { release_types: Some(vec!["Single".into()]), ..album("Salt") };
+            rsx! {
+                Discography { albums: vec![album("Discovery"), single], complete, folder: false }
+            }
+        }
+        let html = |complete: bool| {
+            let mut dom = VirtualDom::new_with_props(page, complete);
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let (all, some) = (html(true), html(false));
+        assert!(all.contains("2001 · Album") && all.contains("2001 · Single"), "{all}");
+        assert!(!all.contains("Static Harbor"), "it is their page: {all}");
+        assert!(all.contains("role=\"tabpanel\""), "{all}");
+        assert!(!all.contains("Not all are listed") && some.contains("Not all are listed"));
+    }
+
+    #[test]
+    fn a_length_reads_as_in_the_library_whoever_wrote_it() {
+        let song = |secs, written: Option<&str>| CatalogTrack {
+            duration_secs: secs,
+            duration: written.map(str::to_string),
+            ..track("Tidal Memory", None)
+        };
+        assert_eq!(song_length(&song(Some(245), None)).as_deref(), Some("04:05"));
+        assert_eq!(song_length(&song(None, Some("4:05"))).as_deref(), Some("04:05"));
+        assert_eq!(song_length(&song(None, None)), None);
+        assert_eq!(song_length(&song(Some(0), None)), None);
+    }
+
+    #[test]
+    fn the_page_of_a_song_does_not_name_the_catalog_it_came_from() {
+        fn app() -> Element {
+            use_app();
+            rsx! {
+                CatalogSongPage { track: track("Tidal Memory", None), back: "Search", on_back: |()| {} }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("03:45") && !html.contains("Deezer"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn one_line_says_what_becomes_of_a_download_and_not_what_was_so_before() {
+        #[component]
+        fn Row(state: CatalogState) -> Element {
+            use_say("Tidal Memory", &state);
+            rsx! {}
+        }
+        thread_local! {
+            static STATE: RefCell<CatalogState> = RefCell::new(catalog_state(
+                Standing::Failed(None), Some("Old".into()), false,
+            ));
+        }
+        fn app() -> Element {
+            let said = use_said_region();
+            rsx! {
+                {said}
+                Row { state: STATE.with_borrow(Clone::clone) }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        settle(&mut dom);
+        let mut say = |standing, why: Option<&str>| {
+            STATE.set(catalog_state(standing, why.map(str::to_string), false));
+            dom.mark_dirty(ScopeId::APP);
+            settle(&mut dom);
+            dioxus_ssr::render(&dom)
+        };
+        let old = say(Standing::Failed(None), Some("Old"));
+        assert!(old.contains("role=\"status\"") && !old.contains("Tidal Memory"), "{old}");
+        let getting = say(Standing::Getting { percent: None }, None);
+        assert!(getting.contains("Downloading Tidal Memory"), "{getting}");
+        let failed = say(Standing::Failed(None), Some("The source went offline"));
+        assert!(failed.contains("Couldn’t download Tidal Memory"), "{failed}");
+        assert!(failed.contains("The source went offline"), "{failed}");
     }
 
     #[test]

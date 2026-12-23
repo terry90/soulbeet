@@ -63,6 +63,8 @@ pub struct WebStudioContext {
     pub connect_outbound: Signal<Option<UnboundedSender<ConnectClientMessage>>>,
     pub connect_ui_action: Signal<Option<Callback<ConnectUiAction>>>,
     pub downloads: Signal<HashMap<String, DownloadProgress>>,
+    /// How many complete lists of them came. What was said before the last one may be lost.
+    pub download_lists: Signal<u32>,
     pub downloads_drawer_open: Signal<bool>,
     pub downloads_toggle_ref: Signal<Option<Rc<MountedData>>>,
     pub notifications: Signal<Vec<UserNotificationDto>>,
@@ -1865,6 +1867,12 @@ impl WebStudioContext {
         });
     }
 
+    /// In Offline Only nobody says what becomes of a song that is on its way.
+    pub fn forget_acquires(&mut self) {
+        self.acquire_states.write().clear();
+        self.manual_choice_modal.set(None);
+    }
+
     pub fn trigger_acquire(
         &mut self,
         auth: Auth,
@@ -1962,6 +1970,10 @@ impl WebStudioContext {
         effect: Option<AcquireEffect>,
     ) {
         let t = active_translator();
+        let in_library = |title: &str, already_owned: bool| match already_owned {
+            true => t.search_already_in_library(title),
+            false => t.search_added_named(title),
+        };
         match effect {
             Some(AcquireEffect::Play {
                 key,
@@ -1969,6 +1981,7 @@ impl WebStudioContext {
                 song_id,
                 codec,
                 music_choice,
+                already_owned,
             }) => {
                 let track = self.acquired_track(&request, song_id, codec);
                 self.acquired_songs.write().insert(key, track.clone());
@@ -1977,7 +1990,7 @@ impl WebStudioContext {
                     player.play_track(track);
                     self.show_toast(t.search_playing_named(&request.title));
                 } else {
-                    self.show_toast(t.search_added_named(&request.title));
+                    self.show_toast(in_library(&request.title, already_owned));
                 }
             }
             Some(AcquireEffect::Added {
@@ -1985,12 +1998,13 @@ impl WebStudioContext {
                 request,
                 song_id,
                 codec,
+                already_owned,
             }) => {
                 if let Some(song_id) = song_id {
                     let track = self.acquired_track(&request, song_id, codec);
                     self.acquired_songs.write().insert(key, track);
                 }
-                self.show_toast(t.search_added_named(&request.title));
+                self.show_toast(in_library(&request.title, already_owned));
             }
             Some(AcquireEffect::Toast(message)) => self.show_toast(message),
             None => {}

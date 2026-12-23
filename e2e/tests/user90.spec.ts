@@ -10,6 +10,7 @@ import {
   catalogRow,
   downloadSource,
   downloadTrackRow,
+  expectNotDownloaded,
   freshSession,
   openServiceStatus,
   performSearch,
@@ -48,11 +49,10 @@ test('a broken config is visible and refuses downloads', async ({ context, page 
   const banner = page.getByRole('link', { name: 'Check service status' }).locator('..');
   await expect(banner.getByText(BROKEN, { exact: true })).toBeVisible();
 
-  // The row says that it failed, with the words of Transfers for the reason as its tooltip.
   await performSearch(page, maritime.title, 'TRACK');
   const row = catalogRow(page, maritime.title);
   await downloadTrackRow(row);
-  await expect(row.getByTitle('Could not be added to your library')).toContainText('Couldn’t download');
+  await expectNotDownloaded(row, 'Could not be added to your library');
 
   // A hand-picked source: the queue request is refused and the reason shown.
   await searchTrackSources(row);

@@ -6,7 +6,7 @@ use client_core::models::{LocalAlbum, LocalArtist};
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 use ui::{
-    use_player, ArtistAvatar, CatalogActions, CatalogSubheading, IconDisc3, IconPlay, IconRefreshCw,
+    focus_if, use_player, ArtistAvatar, CatalogActions, CatalogSubheading, IconDisc3, IconPlay, IconRefreshCw,
     PlayerTrack, SearchBack, SearchFilter, SearchHeading, SongRowsLoading, TrackRow, TrackRowState,
     SONG_ROWS,
 };
@@ -14,8 +14,9 @@ use ui::{
 use crate::desktop_state::{desktop_cover_art_url, load_artist_detail, use_desktop_studio};
 use crate::local_album::{play_local_album, LocalAlbumCard};
 
-/// Artists and albums keep their tiles and start and end with the rows below them.
-const TILES: &str = "grid gap-[12px] sm:gap-[16px]";
+/// Artists and albums keep their tiles and start and end with the rows below them, which bring the
+/// same 9 px of air under them.
+const TILES: &str = "grid gap-[12px] sm:gap-[16px] mb-[9px]";
 
 /// A song of the library. Playing it plays the list it stands in from there.
 #[component]
@@ -82,7 +83,12 @@ fn LibrarySongs(songs: Vec<PlayerTrack>, label: String) -> Element {
 }
 
 #[component]
-fn LibraryAlbums(albums: Vec<LocalAlbum>, on_open: EventHandler<LocalAlbum>) -> Element {
+fn LibraryAlbums(
+    albums: Vec<LocalAlbum>,
+    /// The album the listener comes back from.
+    returned: Option<String>,
+    on_open: EventHandler<LocalAlbum>,
+) -> Element {
     let studio = use_desktop_studio();
     let player = use_player();
     rsx! {
@@ -90,6 +96,7 @@ fn LibraryAlbums(albums: Vec<LocalAlbum>, on_open: EventHandler<LocalAlbum>) -> 
             for album in albums {
                 LocalAlbumCard {
                     key: "{album.id}",
+                    returned: returned.as_ref() == Some(&album.id),
                     on_open: {
                         let album = album.clone();
                         move |()| on_open.call(album.clone())
@@ -106,7 +113,12 @@ fn LibraryAlbums(albums: Vec<LocalAlbum>, on_open: EventHandler<LocalAlbum>) -> 
 }
 
 #[component]
-fn LibraryArtists(artists: Vec<LocalArtist>, on_open: EventHandler<(String, String)>) -> Element {
+fn LibraryArtists(
+    artists: Vec<LocalArtist>,
+    /// The artist the listener comes back from.
+    returned: Option<String>,
+    on_open: EventHandler<(String, String)>,
+) -> Element {
     let t = use_i18n();
     rsx! {
         div { class: "{TILES} grid-cols-2 sm:grid-cols-3 lg:grid-cols-4",
@@ -115,6 +127,10 @@ fn LibraryArtists(artists: Vec<LocalArtist>, on_open: EventHandler<(String, Stri
                     key: "{artist.id}",
                     r#type: "button",
                     class: "flex items-center gap-3 p-2.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors cursor-pointer min-w-0",
+                    onmounted: {
+                        let returned = returned.as_ref() == Some(&artist.id);
+                        move |evt: MountedEvent| focus_if(returned, evt)
+                    },
                     onclick: {
                         let link = (artist.id.clone(), artist.name.clone());
                         move |_| on_open.call(link.clone())
@@ -122,13 +138,13 @@ fn LibraryArtists(artists: Vec<LocalArtist>, on_open: EventHandler<(String, Stri
                     ArtistAvatar {
                         name: artist.name.clone(),
                         picture_url: desktop_cover_art_url(artist.cover_art_id.as_deref()),
-                        class: "w-[40px] h-[40px] text-[13px]",
+                        class: "w-[44px] h-[44px] text-[13px]",
                     }
                     div { class: "min-w-0",
-                        p { class: "text-[13px] font-semibold text-beet-text-primary truncate",
+                        p { class: "text-[13px] font-semibold text-beet-text-primary line-clamp-2 [overflow-wrap:anywhere]",
                             "{artist.name}"
                         }
-                        p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary truncate",
+                        p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary line-clamp-2",
                             "{t.library_album_count(artist.album_count.max(0) as u64)}"
                         }
                     }
@@ -150,6 +166,7 @@ pub(super) fn LibraryResults(
     on_open_album: EventHandler<LocalAlbum>,
 ) -> Element {
     let t = use_i18n();
+    let returned = use_context::<CatalogActions>().returned.peek().clone();
     let artists_shown = filter.shows_artists() && !artists.is_empty();
     let albums_shown = filter.shows_albums() && !albums.is_empty();
     let songs_shown = filter.shows_tracks() && !songs.is_empty();
@@ -175,19 +192,19 @@ pub(super) fn LibraryResults(
                     if named {
                         CatalogSubheading { title: t.library_artists() }
                     }
-                    LibraryArtists { artists, on_open: on_open_artist }
-                }
-                if albums_shown {
-                    if named {
-                        CatalogSubheading { title: t.library_albums() }
-                    }
-                    LibraryAlbums { albums, on_open: on_open_album }
+                    LibraryArtists { artists, returned: returned.clone(), on_open: on_open_artist }
                 }
                 if songs_shown {
                     if named {
                         CatalogSubheading { title: t.library_tracks() }
                     }
                     LibrarySongs { songs, label: t.search_library_matches_aria() }
+                }
+                if albums_shown {
+                    if named {
+                        CatalogSubheading { title: t.library_albums() }
+                    }
+                    LibraryAlbums { albums, returned, on_open: on_open_album }
                 }
             }
         }
@@ -209,6 +226,8 @@ pub(super) fn LibraryArtistPage(
     let mut studio = use_desktop_studio();
     let player = use_player();
     let catalog = use_context::<CatalogActions>();
+    // Its albums are read again, so they come after the page that was left is forgotten.
+    let returned = use_hook(|| catalog.returned.peek().clone());
     let offline = use_memo(move || player.offline_only());
     let mut detail = use_resource(use_reactive(&id, move |id| {
         let core = studio.core.read().clone();
@@ -238,7 +257,7 @@ pub(super) fn LibraryArtistPage(
             let failed = found.is_some();
             return rsx! {
                 section { class: "space-y-[20px] sm:space-y-[24px]",
-                    SearchBack { label: back, on_back }
+                    SearchBack { label: back, returning: returned.is_some() && !failed, on_back }
                     if failed {
                         div { role: "alert",
                             p { class: "text-[14px] leading-[20px] text-beet-text-secondary",
@@ -263,11 +282,12 @@ pub(super) fn LibraryArtistPage(
         t.library_album_count(albums.len() as u64),
         t.player_track_count(songs.len() as u64),
     ];
+    let returning = albums.iter().any(|album| Some(&album.id) == returned.as_ref());
     let (queue, played, explored) = (songs.clone(), artist.name.clone(), artist.name.clone());
 
     rsx! {
         section { class: "space-y-[20px] sm:space-y-[24px]",
-            SearchBack { label: back, on_back }
+            SearchBack { label: back, returning, on_back }
             header { class: "flex flex-wrap items-center gap-[12px] sm:gap-[16px]",
                 ArtistAvatar {
                     name: artist.name.clone(),
@@ -306,7 +326,7 @@ pub(super) fn LibraryArtistPage(
             if !albums.is_empty() {
                 div {
                     CatalogSubheading { title: t.library_albums() }
-                    LibraryAlbums { albums: albums.clone(), on_open: on_open_album }
+                    LibraryAlbums { albums: albums.clone(), returned, on_open: on_open_album }
                 }
             }
             if !songs.is_empty() {

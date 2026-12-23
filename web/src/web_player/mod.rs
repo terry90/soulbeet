@@ -145,6 +145,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let culture_loaded = use_signal(|| false);
     let upgrades_loaded = use_signal(|| false);
     let downloads_loaded = use_signal(|| false);
+    let download_lists = use_signal(|| 0);
     let connect_devices = use_signal(Vec::<ConnectDevice>::new);
     let connect_status = use_signal(|| ConnectHubStatus::Connecting);
     let local_device_id = use_signal(load_or_create_device_id);
@@ -269,6 +270,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         culture_loaded,
         upgrades_loaded,
         downloads_loaded,
+        download_lists,
         connect_devices,
         connect_status,
         local_device_id,

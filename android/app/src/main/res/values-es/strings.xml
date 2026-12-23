@@ -989,6 +989,9 @@
     <string name="errors_code_permission_not_granted">No se ha concedido permiso para esta acción.</string>
     <string name="errors_code_rate_limited">Demasiadas solicitudes. Espera un momento e inténtalo de nuevo.</string>
     <string name="errors_code_search_lost">Se perdió la búsqueda activa en el backend. Vuelve a buscar.</string>
+    <string name="errors_code_search_no_results">No se encontraron archivos coincidentes.</string>
+    <string name="errors_code_search_rate_limited">La búsqueda está limitada temporalmente. Espera y vuelve a intentarlo.</string>
+    <string name="errors_code_search_timeout">La búsqueda agotó el tiempo de espera.</string>
     <string name="errors_code_settings_unreadable">Soulbeet no pudo leer su base de datos de ajustes.</string>
     <string name="errors_code_slskd_too_old">Tu versión de slskd es demasiado antigua. Actualiza slskd.</string>
     <string name="errors_code_unknown_handle">La referencia solicitada es desconocida.</string>
@@ -1057,6 +1060,8 @@
     <string name="modal_select_all">Seleccionar todo</string>
     <string name="modal_undo">Deshacer</string>
     <string name="nav_more">Más</string>
+    <string name="nav_more_waiting">Más: %1$s</string>
+    <string name="nav_more_waiting_both">Más: %1$s, %2$s</string>
     <string name="player_add_to_up_next">Añadir a continuación</string>
     <string name="player_available_offline">Disponible sin conexión</string>
     <string name="player_clear_up_next">Quitar siguientes</string>
@@ -1197,17 +1202,23 @@
         <item quantity="one">La canción ya se está descargando</item>
         <item quantity="other">%1$d canciones ya se están descargando</item>
     </plurals>
+    <string name="search_already_in_library">%1$s ya está en tu biblioteca</string>
     <string name="search_back_to_search">Búsqueda directa, volver a búsqueda</string>
     <string name="search_bar_aria">Buscar música</string>
     <string name="search_best_match">Mejor coincidencia</string>
     <string name="search_catalog_heading">Catálogo</string>
     <string name="search_checking_folder">Comprobando…</string>
+    <string name="search_choose_edition_aria">Elegir edición del álbum</string>
     <string name="search_choose_other_source">Elegir otra fuente</string>
+    <string name="search_choose_source_named">Elegir una fuente para %1$s</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d canción</item>
         <item quantity="other">%2$s/%1$d canciones</item>
     </plurals>
+    <string name="search_desktop_artist_not_found">No se encontraron detalles del artista en el catálogo.</string>
     <string name="search_desktop_downloading">Descargando…</string>
+    <string name="search_desktop_eps">EPs</string>
+    <string name="search_desktop_singles">Sencillos</string>
     <string name="search_direct_search">Búsqueda directa</string>
     <string name="search_dismiss_notice">Descartar aviso</string>
     <string name="search_download_aria">Descargar</string>
@@ -1219,6 +1230,7 @@
     <string name="search_download_play">Descargar y reproducir</string>
     <string name="search_download_play_song">Descargar y reproducir %1$s</string>
     <string name="search_downloading_named">Descargando %1$s</string>
+    <string name="search_downloading_named_percent">Descargando %1$s, %2$s %%</string>
     <string name="search_editions_btn">Ediciones</string>
     <string name="search_filter_all">Todo</string>
     <string name="search_filters">Filtros</string>
@@ -1250,6 +1262,7 @@
     <string name="search_no_other_source_song">Ninguna otra fuente tiene esta canción</string>
     <string name="search_no_other_source_songs">Ninguna otra fuente tiene estas canciones</string>
     <string name="search_no_results_found">No se encontraron resultados</string>
+    <string name="search_not_downloaded_named">No se descargó %1$s</string>
     <string name="search_other_artists_named">Otros artistas llamados %1$s</string>
     <plurals name="search_others_queued">
         <item quantity="one">La otra canción está en cola.</item>
@@ -1263,6 +1276,7 @@
         <item quantity="one">\"%2$s\" (%1$d canción) en cola de descarga</item>
         <item quantity="other">\"%2$s\" (%1$d canciones) en cola de descarga</item>
     </plurals>
+    <string name="search_queued_item_download">\"%1$s\" en cola de descarga</string>
     <plurals name="search_queued_n_download">
         <item quantity="one">%1$d canción en cola de descarga</item>
         <item quantity="other">%1$d canciones en cola de descarga</item>
@@ -1300,6 +1314,14 @@
         <item quantity="one">Inténtalo de nuevo en %1$d segundo.</item>
         <item quantity="other">Inténtalo de nuevo en %1$d segundos.</item>
     </plurals>
+    <string name="search_release_album">Álbum</string>
+    <string name="search_release_compilation">Recopilatorio</string>
+    <string name="search_release_ep">EP</string>
+    <string name="search_release_live">En directo</string>
+    <string name="search_release_remix">Remix</string>
+    <string name="search_release_single">Sencillo</string>
+    <string name="search_release_soundtrack">Banda sonora</string>
+    <string name="search_releases_incomplete">No están todos</string>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s en cola, %1$d necesita una fuente</item>
         <item quantity="other">%2$s en cola, %1$d necesitan una fuente</item>
@@ -1326,6 +1348,7 @@
         <item quantity="other">%1$d canciones sin enviar</item>
     </plurals>
     <string name="search_retry_n">Reintentar (%1$s)</string>
+    <string name="search_retry_named">Reintentar %1$s</string>
     <string name="search_searching">Buscando…</string>
     <string name="search_searching_sources">Buscando en las fuentes…</string>
     <string name="search_see_album">Ver álbum</string>

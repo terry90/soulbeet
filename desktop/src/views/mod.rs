@@ -12,6 +12,6 @@ pub use activity::{ActivityTab, ActivityView, DesktopTransfersDrawer};
 pub use discover::DiscoverView;
 pub use home::HomeView;
 pub use library::LibraryView;
-pub use search::SearchView;
+pub use search::{CatalogEditions, SearchView};
 pub use settings::SettingsView;
 pub use setup::SetupView;

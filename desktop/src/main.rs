@@ -48,8 +48,8 @@ use crate::desktop_state::{
 };
 use crate::views::settings::{settings_commands, SettingsTarget};
 use crate::views::{
-    ActivityTab, ActivityView, DesktopTransfersDrawer, DiscoverView, HomeView, LibraryView,
-    SearchView, SettingsView, SetupView,
+    ActivityTab, ActivityView, CatalogEditions, DesktopTransfersDrawer, DiscoverView, HomeView,
+    LibraryView, SearchView, SettingsView, SetupView,
 };
 use crate::window_chrome::DesktopWindowFrame;
 
@@ -715,6 +715,8 @@ fn DesktopShell() -> Element {
             }
 
             ui::FloatingNotice { notices: studio.notices }
+
+            CatalogEditions {}
 
             // Shared Add-to-Playlist Picker Modal
             if let Some(songs) = studio.collections.add_to_playlist.read().clone() {
