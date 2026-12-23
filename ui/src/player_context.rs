@@ -391,6 +391,12 @@ impl Default for PlayerState {
 }
 
 impl PlayerState {
+    /// The song that would move to another device. Without one there is no music.
+    pub fn song_to_move(&self) -> Option<&str> {
+        let current = self.current_track.as_ref();
+        current.or_else(|| self.queue.get(self.queue_index?)).map(|track| track.id.as_str())
+    }
+
     /// Returns the originating mix slug while local playback is actively playing or loading.
     pub fn active_mix_slug(&self) -> Option<&str> {
         if self.remote_device_id.is_none()

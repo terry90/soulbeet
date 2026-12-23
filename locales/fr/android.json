@@ -819,6 +819,7 @@
   "android_lyrics_none_saved": "Aucune parole synchronisée enregistrée",
   "android_lyrics_fetch": "Chercher les paroles",
   "android_queue_loading": "Chargement de la file...",
+  "android_connect_disconnected_msg": "Déconnecté de Soulbeet Connect",
   "android_settings_search": "Rechercher un paramètre",
   "android_settings_no_matches": "Aucun paramètre trouvé",
   "android_settings_no_changes": "Aucun paramètre avancé modifié",

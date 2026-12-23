@@ -179,9 +179,10 @@ On Android, reopening the app brings back the phone's queue and your place in th
 
 - Tap a device to move the music there, with its queue and your place in the song. Tap the browser, computer or phone you are using to bring it back. A paused song stays paused.
 - If the device has music of its own, Soulbeet asks which of the two should play. Nothing is replaced by a single tap. A queue that you moved away is no longer its own: that device says **Nothing playing**, and one tap brings the music back. At most 500 songs of a queue travel, so with 500 or more Soulbeet still asks.
-- To use another device as it is, open its three dots and choose **Control without moving music**. The three dots of the device you are using have **Stop controlling**, and its own queue is still there.
+- To use another device as it is, choose the music that plays there when Soulbeet asks. If the device has no music of its own, open its three dots and choose **Control without moving music**. Without music on the device you are using, a tap on another one only takes the controls. The three dots of the device you are using have **Stop controlling**, and its own queue is still there.
 - While the music moves, it is paused where it was, and the player says **Moving to** with the name of the device. It says **Playing on** only once that device really plays the song. If no answer comes within ten seconds, the song stays paused where it was, and you choose **Play here** or **Try again**. Nothing starts by itself. An answer that comes later still counts, unless you chose something else meanwhile.
-- Two devices with the same name get a number. The pencil renames the device you are using.
+- Two devices with the same name get a number, which stays with the device. The pencil renames the device you are using.
+- If a device leaves while **Devices** is open, its row stays and says **No longer online**. If your own connection breaks, the rows keep what they said last and the line above them says why nothing can be chosen.
 
 Older apps and servers can take part. They do not confirm a move, so the player waits until the song shows up on the other device.
 
@@ -355,7 +356,7 @@ Install the same Android APK on Android TV or Google TV. Open Soulbeet from the 
 
 Use the arrow keys to browse playlists and mixes. Press **OK** to play one. In **Now Playing**, use Previous, Play or Pause, and Next. Press **Back** to return to the same selection while the music continues. Select **Now Playing** or the playing card to reopen the player without restarting the music.
 
-If another device on your account is playing, choose **Play on this TV** to bring its queue and position to the TV. To pick an individual song, search, seek or change the queue, open **Devices** on your phone and choose **Control without moving music** in the three dots of the TV. The TV plays the audio. You can still start a playlist or mix with the remote when the phone is away.
+If another device on your account is playing, choose **Play on this TV** to bring its queue and position to the TV. To pick an individual song, search, seek or change the queue, open **Devices** on your phone and tap the TV. If your phone has music too, choose the music that is already on the TV. The TV plays the audio. You can still start a playlist or mix with the remote when the phone is away.
 
 New TV installs leave automatic downloads off. To disconnect a shared TV, move up to the device name on the browse screen and confirm that you want to disconnect. You can then pair a different account or server.
 

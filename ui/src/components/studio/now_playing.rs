@@ -300,7 +300,7 @@ pub(super) fn NowPlayingSheet(
                     div { class: "shrink-0 pt-[8px] [@media(max-height:360px)]:landscape:pt-0 flex items-center justify-between gap-[8px]",
                         button {
                             r#type: "button",
-                            aria_label: "{t.player_connect_devices_aria()}",
+                            "data-devices-button": "",
                             class: utility_button(remote.is_some()),
                             onclick: move |_| on_open_connect.call(()),
                             span { class: "relative inline-flex",

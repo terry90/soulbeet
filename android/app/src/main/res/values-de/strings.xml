@@ -82,6 +82,7 @@
     <string name="android_comp_share_household">Im Haushalt teilen</string>
     <string name="android_comp_start_radio">Radio starten</string>
     <string name="android_comp_track_options_cd">Titel-Optionen</string>
+    <string name="android_connect_disconnected_msg">Von Soulbeet Connect getrennt</string>
     <string name="android_discover_active_now_upper">JETZT AKTIV</string>
     <string name="android_discover_all_moments_count">Alle Momente (%1$d)</string>
     <string name="android_discover_all_moments_sub">Tippe auf einen Moment für eine Vorschau oder starte die Wiedergabe.</string>
@@ -1087,7 +1088,7 @@
     <string name="player_devices_paused_this_phone">Auf diesem Handy pausiert</string>
     <string name="player_devices_pauses_this_phone">Dieses Handy pausiert und steuert %1$s.</string>
     <string name="player_devices_play_on">Auf %1$s abspielen</string>
-    <string name="player_devices_playing_this_phone">Läuft auf diesem Handy</string>
+    <string name="player_devices_playing_this_phone">Wiedergabe auf diesem Handy</string>
     <string name="player_devices_rename_this_phone">Dieses Handy umbenennen</string>
     <string name="player_devices_renamed">Dieses Gerät heißt jetzt %1$s.</string>
     <string name="player_devices_replaces">Ersetzt %1$s und die Warteschlange.</string>

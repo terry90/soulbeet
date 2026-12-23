@@ -2,7 +2,8 @@
 const dialog = document.getElementById(id);
 if (dialog && !dialog.open) {
   const held = new AbortController();
-  window[id] = { back: document.activeElement, held };
+  const back = document.activeElement;
+  window[id] = { back, home: back?.closest('[data-bottom-bar], [role="dialog"]'), held };
   const bar = document.querySelector("[data-player-row]");
   const place = () => {
     const box = bar.getBoundingClientRect();

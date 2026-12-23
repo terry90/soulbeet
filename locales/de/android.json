@@ -819,6 +819,7 @@
   "android_lyrics_none_saved": "Noch keine synchronisierten Songtexte",
   "android_lyrics_fetch": "Songtexte laden",
   "android_queue_loading": "Liste wird geladen...",
+  "android_connect_disconnected_msg": "Von Soulbeet Connect getrennt",
   "android_settings_search": "Einstellungen durchsuchen",
   "android_settings_no_matches": "Keine passenden Einstellungen",
   "android_settings_no_changes": "Keine Änderungen unter „Erweitert“",

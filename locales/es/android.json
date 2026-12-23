@@ -819,6 +819,7 @@
   "android_lyrics_none_saved": "Aún no hay letras sincronizadas guardadas",
   "android_lyrics_fetch": "Buscar letras",
   "android_queue_loading": "Cargando cola...",
+  "android_connect_disconnected_msg": "Desconectado de Soulbeet Connect",
   "android_settings_search": "Buscar ajustes",
   "android_settings_no_matches": "No se encontraron ajustes",
   "android_settings_no_changes": "Sin cambios en Avanzados",

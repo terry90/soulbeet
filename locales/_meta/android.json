@@ -4574,6 +4574,15 @@
     "context": "Loading message inside Up Next queue sheet body",
     "android": "app"
   },
+  "android_connect_disconnected_msg": {
+    "slot": "android_empty_state",
+    "max_chars": 48,
+    "context": "Connect sheet message when disconnected from server",
+    "android": "app",
+    "protected_terms": [
+      "Soulbeet Connect"
+    ]
+  },
   "android_settings_search": {
     "slot": "android_title",
     "max_chars": 32,

@@ -82,6 +82,7 @@
     <string name="android_comp_share_household">Compartir con tu hogar</string>
     <string name="android_comp_start_radio">Iniciar Radio</string>
     <string name="android_comp_track_options_cd">Opciones de canción</string>
+    <string name="android_connect_disconnected_msg">Desconectado de Soulbeet Connect</string>
     <string name="android_discover_active_now_upper">ACTIVO AHORA</string>
     <string name="android_discover_all_moments_count">Todos los momentos (%1$d)</string>
     <string name="android_discover_all_moments_sub">Toca cualquier momento para ver canciones abajo o pulsa Reproducir.</string>

@@ -819,6 +819,7 @@
   "android_lyrics_none_saved": "No synced lyrics saved yet",
   "android_lyrics_fetch": "Fetch Lyrics",
   "android_queue_loading": "Loading queue...",
+  "android_connect_disconnected_msg": "Disconnected from Soulbeet Connect",
   "android_settings_search": "Search settings",
   "android_settings_no_matches": "No matching settings",
   "android_settings_no_changes": "No changes in Advanced",

@@ -82,6 +82,7 @@
     <string name="android_comp_share_household">Поделиться с близкими</string>
     <string name="android_comp_start_radio">Запустить радио</string>
     <string name="android_comp_track_options_cd">Действия с треком</string>
+    <string name="android_connect_disconnected_msg">Нет связи с Soulbeet Connect</string>
     <string name="android_discover_active_now_upper">АКТИВНО СЕЙЧАС</string>
     <string name="android_discover_all_moments_count">Все моменты (%1$d)</string>
     <string name="android_discover_all_moments_sub">Нажмите на момент для просмотра треков или сразу включите его.</string>
