@@ -1833,6 +1833,11 @@
     "context": "Beside the heading Tracks, above Open Settings. One line at 320 px",
     "android": "app"
   },
+  "search.back_to_search": {
+    "slot": "label",
+    "context": "Name for screen readers of the row that leaves Direct search. The row shows Direct search",
+    "android": "app"
+  },
   "search.folder_unknown_short": {
     "slot": "status",
     "max_chars": 32,

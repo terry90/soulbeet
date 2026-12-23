@@ -1403,7 +1403,12 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     }
                     if in_direct_mode {
                         div { class: "sm:mt-[12px]",
-                            SearchBack { label: t.search_direct_search(), on_back: toggle_direct }
+                            SearchBack {
+                                label: t.search_direct_search(),
+                                // The head has a Direct search too, which is not the way back.
+                                name: t.search_back_to_search(),
+                                on_back: toggle_direct,
+                            }
                         }
                     } else {
                         SearchTabs { selected: active_filter, on_select: select_tab }
