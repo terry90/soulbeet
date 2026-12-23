@@ -43,6 +43,7 @@ import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerDetailUi
 import org.soulbeet.app.ContainerKind
 import org.soulbeet.app.LocalSongDecisions
+import org.soulbeet.app.R
 import org.soulbeet.app.SongDecisions
 import org.soulbeet.app.buildFallbackFfiTrack
 import org.soulbeet.app.data.PersistedAppConfig
@@ -256,6 +257,16 @@ class AlbumTracksTest {
         detail.value = detail.value.copy(tracks = mixed)
         show()
         compose.saveScreen(picture)
+        val shown = compose.onAllNodes(keyIsDefined(GetTextLayoutResult), useUnmergedTree = true)
+        for (index in 0 until shown.fetchSemanticsNodes().size) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            shown[index].performSemanticsAction(GetTextLayoutResult) { it(layouts) }
+            val text = layouts.single()
+            val word = text.layoutInput.text.text
+            if (mixed.any { it.title == word }) continue
+            val whole = (0 until text.lineCount).none { text.isLineEllipsized(it) || text.getLineRight(it) > text.size.width + 1f }
+            assertTrue("$word is cut", whole)
+        }
         for (track in mixed) {
             val label = track.title
             row(label).performScrollTo()
@@ -282,7 +293,7 @@ class AlbumTracksTest {
                 if (index == 0) assertEquals(16.dp, bounds.left) else assertTrue("$word: $bounds", bounds.left >= 52.dp)
                 assertTrue("$word: $bounds", bounds.right <= width.dp)
             }
-            val dots = inRow(label, "Track options").getUnclippedBoundsInRoot()
+            val dots = inRow(label, compose.activity.getString(R.string.android_comp_track_options_cd)).getUnclippedBoundsInRoot()
             assertEquals(48f, dots.width.value, 0.6f)
             assertEquals(48f, dots.height.value, 0.6f)
             assertEquals(width.toFloat(), dots.right.value, 0.6f)
@@ -295,6 +306,14 @@ class AlbumTracksTest {
     @Test
     @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
     fun theRowsFitTheSmallestPhone() = assertRowsFit(320, "album-rows-320")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun theRowsFitTheSmallestPhoneInRussian() = assertRowsFit(320, "album-rows-320-ru")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun theRowsFitTheSmallestPhoneInGerman() = assertRowsFit(320, "album-rows-320-de")
 
     @Test
     fun theRowsFitWithLargeText() {
