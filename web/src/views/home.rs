@@ -11,12 +11,12 @@ use shared::transfers::is_active;
 use ui::soulbeet_i18n::{use_locale_signal, RichSegment};
 use ui::resume::{Card, ResumeCard};
 use ui::{
-    normalize_mix_slug, partition_discover_mixes, use_i18n,
+    normalize_mix_slug, partition_discover_mixes, use_favorite_rows, use_i18n,
     use_player, use_system_health, DiskImportRequest,
     DecisionSong, DismissedOnboardingStrip, EmptyLibraryWorkbench, IconArrowRight, IconCheck, IconDiscover,
     IconLibrary, IconShieldAlert, IconX, LibraryImportModal, Locale,
     NavidromeOnboardingState, OnboardingTab, OnboardingWarmingRibbon,
-    PlaylistImportModal, SongDecision, TrackRow, TrackRowState, Translator,
+    PlaylistImportModal, SongRowsLoading, TrackRow, TrackRowState, Translator, SONG_ROWS,
 };
 
 use super::discover_cards::{DailyMixCard, MomentSleeveCard, SeasonalSpotlightStrip};
@@ -799,28 +799,7 @@ fn HomeLoadingSkeleton() -> Element {
             // 3. Track Strip Skeleton
             section { class: "space-y-3",
                 div { class: "h-5 w-36 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
-                div { class: "space-y-1.5",
-                    for (idx, (title_w, sub_w)) in [
-                        ("w-2/5", "w-1/4"),
-                        ("w-1/2", "w-1/3"),
-                        ("w-1/3", "w-1/4"),
-                        ("w-2/5", "w-1/3"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        div {
-                            key: "home-skel-track-{idx}",
-                            class: "flex items-center gap-3 px-2.5 py-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle",
-                            div { class: "w-10 h-10 rounded-[6px] bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
-                            div { class: "min-w-0 flex-1 space-y-1.5",
-                                div { class: "h-3.5 {title_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
-                                div { class: "h-3 {sub_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
-                            }
-                            div { class: "h-3 w-10 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
-                        }
-                    }
-                }
+                SongRowsLoading { count: 4 }
             }
         }
     }
@@ -1100,6 +1079,7 @@ fn SessionHome(user_id: String) -> Element {
     let recent_albums = studio.recent_albums.read().clone();
     let playlists = studio.playlists.read().clone();
     let starred = studio.use_starred_tracks();
+    let favorite_rows = use_favorite_rows("home-favorites", &starred[..starred.len().min(10)]);
 
     let points = crate::web_player::resume::use_home_history(auth, player);
     let late = ui::resume::use_late_starts(player);
@@ -1561,7 +1541,7 @@ fn SessionHome(user_id: String) -> Element {
                     h2 { class: "text-[18px] font-semibold tracking-[-0.015em] text-beet-text-primary",
                         "{t.home_starred_favorites()}"
                     }
-                    div { class: "space-y-1", role: "list", aria_label: "{t.home_starred_tracks_aria()}",
+                    div { id: "home-favorites", class: SONG_ROWS, role: "list", aria_label: "{t.home_starred_tracks_aria()}",
                         for (idx, track) in starred.iter().take(10).enumerate() {
                             {
                                 let all_tracks = starred.clone();
@@ -1573,10 +1553,12 @@ fn SessionHome(user_id: String) -> Element {
                                 let t_decide = track.clone();
                                 let t_rate = track.clone();
                                 let t_inspect = track.clone();
+                                let rows = favorite_rows.clone();
                                 let row_state = TrackRowState::of(track, offline_only);
                                 rsx! {
                                     TrackRow {
                                         key: "home-star-{track.id}",
+                                        class: rows.class(&track.id),
                                         title: track.title.clone(),
                                         artist: track.artist.clone(),
                                         album: track.album.clone(),
@@ -1597,7 +1579,10 @@ fn SessionHome(user_id: String) -> Element {
                                         },
                                         on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                                         on_album_click: move |album| studio.navigate_to_album(nav, album),
-                                        on_star: move |next| studio.decide(auth, player, t_star.clone(), SongDecision::Favorite(next)),
+                                        on_star: move |next| {
+                                            rows.press(&t_star.id);
+                                            studio.star_among_favorites(auth, player, t_star.clone(), next);
+                                        },
                                         song: DecisionSong::from(track),
                                         on_decide: move |decision| studio.decide(auth, player, t_decide.clone(), decision),
                                         on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),

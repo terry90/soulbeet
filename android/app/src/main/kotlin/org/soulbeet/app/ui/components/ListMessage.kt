@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -50,6 +51,7 @@ internal data class ListHint(val title: String, val line: String, val hasButton:
  * reads the change.
  *
  * @param action the words of the one button.
+ * @param actionIcon with it the button is the main one of the page.
  * @param busy the list is on its way: a spinner in place of [icon], the button held back.
  * @param failed the list could not be loaded, which trying again can mend.
  * @param roomFor the title for a list that failed. The place then always has the height of that
@@ -64,6 +66,7 @@ internal fun ListMessage(
     modifier: Modifier = Modifier,
     line: String? = null,
     action: String? = null,
+    actionIcon: ImageVector? = null,
     onAction: () -> Unit = {},
     busy: Boolean = false,
     failed: Boolean = false,
@@ -111,10 +114,10 @@ internal fun ListMessage(
                 OutlinedButton(
                     onClick = { if (!busy) onAction() },
                     shape = SoulbeetShapes.full,
-                    border = BorderStroke(1.dp, colors.borderDefault),
+                    border = if (actionIcon == null) BorderStroke(1.dp, colors.borderDefault) else null,
                     colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = colors.surfaceHighest,
-                        contentColor = colors.textPrimary,
+                        containerColor = if (actionIcon == null) colors.surfaceHighest else colors.leafSolid,
+                        contentColor = if (actionIcon == null) colors.textPrimary else colors.leafInk,
                     ),
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                     modifier = Modifier
@@ -123,6 +126,10 @@ internal fun ListMessage(
                         .alpha(if (busy) 0.5f else 1f)
                         .semantics { if (busy) disabled() },
                 ) {
+                    if (actionIcon != null) {
+                        Icon(actionIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                    }
                     Text(text = action, style = actionStyle)
                 }
             }

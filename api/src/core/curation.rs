@@ -697,7 +697,7 @@ pub(crate) async fn star_track_in(
                     deleted_from_disk: false,
                     archival_upgrade_queued: false,
                     guard_preview: None,
-                    message: format!("Starred and saved '{}' to your library", track.title),
+                    message: format!("Added '{}' to favorites and kept it in your library", track.title),
                 });
             }
             return Err(song_not_found());
@@ -803,14 +803,14 @@ pub(crate) async fn star_track_in(
     let (action, message) = if req.starred && promoted_discovery {
         (
             CurationAction::Starred,
-            format!("Starred and saved '{}' to your library", song.title),
+            format!("Added '{}' to favorites and kept it in your library", song.title),
         )
     } else if req.starred {
-        (CurationAction::Starred, format!("Starred '{}'", song.title))
+        (CurationAction::Starred, format!("Added '{}' to favorites", song.title))
     } else {
         (
             CurationAction::Unstarred,
-            format!("Removed star from '{}'", song.title),
+            format!("Removed '{}' from favorites", song.title),
         )
     };
 
@@ -1140,7 +1140,7 @@ pub(crate) async fn drop_track_with_outcome_in(
                         archival_upgrade_queued: false,
                         guard_preview: Some(preview),
                         message:
-                            "File is shared with another listener; confirm to unstar and hide it from your mixes"
+                            "File is shared with another listener; confirm to remove it from favorites and hide it from your mixes"
                                 .to_string(),
                     },
                     dropped_seasonal_pack_slug: None,
@@ -1213,7 +1213,7 @@ pub(crate) async fn drop_track_with_outcome_in(
                     archival_upgrade_queued: false,
                     guard_preview: Some(preview),
                     message:
-                        "File kept because another listener uses it; unstarred and hidden from your mixes"
+                        "File kept because another listener uses it; removed from favorites and hidden from your mixes"
                             .to_string(),
                 },
                 dropped_seasonal_pack_slug: None,
@@ -1618,7 +1618,7 @@ pub(crate) async fn drop_album_with_outcome_in(
                 protected_song_ids,
                 blocked_song_ids: Vec::new(),
                 message: format!(
-                    "Kept '{album_name}' on disk; unstarred and hidden {protected_tracks} track(s) from your mixes"
+                    "Kept '{album_name}' on disk; removed {protected_tracks} track(s) from favorites and hid them from your mixes"
                 ),
             },
             dropped_seasonal_pack_slugs: Vec::new(),
@@ -1716,7 +1716,7 @@ pub(crate) async fn drop_album_with_outcome_in(
         )
     } else if protected_tracks > 0 {
         format!(
-            "Kept '{album_name}' on disk for other listeners; unstarred and hidden {protected_tracks} track(s) from your mixes"
+            "Kept '{album_name}' on disk for other listeners; removed {protected_tracks} track(s) from favorites and hid them from your mixes"
         )
     } else {
         format!("Could not delete '{album_name}'")

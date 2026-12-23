@@ -1038,9 +1038,9 @@ mod tests {
         );
         assert_eq!(
             note(DuplicateNote::Blocked(
-                "Another listener rated, starred or kept this track in a playlist"
+                "Another listener rated this track or has it in their favorites or a playlist"
             )),
-            "kept the library's earlier copy A/x.flac, /elsewhere/y.flac: Another listener rated, starred or kept this track in a playlist"
+            "kept the library's earlier copy A/x.flac, /elsewhere/y.flac: Another listener rated this track or has it in their favorites or a playlist"
         );
         assert_eq!(
             note(DuplicateNote::Unconfirmed),

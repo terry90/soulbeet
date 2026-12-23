@@ -12,6 +12,9 @@ use tokio::task::JoinHandle;
 use crate::cache::PendingPin;
 use crate::connect::ConnectState;
 use crate::endless::{EndlessSettings, FfiEndlessSync};
+use crate::deletions::RefusedDeletion;
+use crate::hearts::RefusedHeart;
+use crate::insights::FfiLibraryInsights;
 use crate::error::CoreError;
 pub use crate::mixes::{FfiDiscoveryMix, FfiDiscoveryMixSettings};
 use crate::models::{
@@ -1077,19 +1080,15 @@ impl From<OutboxRow> for FfiOutboxRow {
     }
 }
 
-/// A Keep or a heart that the server would not take. The song is what it was before.
+/// A Keep that the server would not take. The song is what it was before.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiRefusedDecision {
     pub song_id: String,
     pub discovery_track_id: Option<String>,
     pub title: String,
     pub artist: String,
-    /// It was kept, with a heart or without. Otherwise only its heart was changed.
-    pub kept: bool,
     /// It waits in Discovery again.
     pub waits_again: bool,
-    /// The heart it has again, if the decision had changed it.
-    pub starred: Option<bool>,
 }
 
 impl From<RefusedDecision> for FfiRefusedDecision {
@@ -1099,9 +1098,7 @@ impl From<RefusedDecision> for FfiRefusedDecision {
             discovery_track_id: v.discovery_track_id,
             title: v.title,
             artist: v.artist,
-            kept: v.kept,
             waits_again: v.waits_again,
-            starred: v.starred,
         }
     }
 }
@@ -4774,6 +4771,68 @@ impl SoulbeetCoreHandle {
         .await
     }
 
+    pub async fn library_insights(&self) -> Result<FfiLibraryInsights, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            Ok(core.library_insights().await.map_err(FfiError::from)?.into())
+        })
+        .await
+    }
+
+    /// The whole library was fetched at least once, so a list without songs is really empty.
+    pub async fn has_synced(&self) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.has_synced().await.map_err(FfiError::from) })
+            .await
+    }
+
+    /// The account has a music server, so there are songs to ask for.
+    pub async fn has_music_server(&self) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { Ok(core.has_music_server().await) })
+            .await
+    }
+
+    /// The hearts that went back since the last call, each told once.
+    pub async fn take_refused_hearts(&self) -> Result<Vec<RefusedHeart>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.take_refused_hearts().await.map_err(FfiError::from) })
+            .await
+    }
+
+    /// The songs the server did not delete, each told once. They are in the library again.
+    pub async fn take_refused_deletions(&self) -> Result<Vec<RefusedDeletion>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.take_refused_deletions().await.map_err(FfiError::from) })
+            .await
+    }
+
+    /// Takes a song out of the favorites here and tells the server once Undo is over, see
+    /// `send_heart`. Undo is a press that puts the heart on again.
+    pub async fn take_heart_off_with_undo(&self, song_id: String) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.take_heart_off_with_undo(&song_id).await.map_err(FfiError::from)
+        })
+        .await
+    }
+
+    /// Undo is over: the heart goes out with the next `drain_outbox`.
+    pub async fn send_heart(&self, song_id: String) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.send_heart(&song_id).await.map_err(FfiError::from)
+        })
+        .await
+    }
+
+    /// Whether the heart of a song is newer here than what a message of the server says about it.
+    pub async fn is_heart_ahead(&self, song_id: String) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.is_heart_ahead(&song_id).await.map_err(FfiError::from) })
+            .await
+    }
+
     // --- Playback, Cache & Cover Art ---
 
     pub async fn playback_session_headers(
@@ -5246,6 +5305,16 @@ impl SoulbeetCoreHandle {
             .await?;
         self.emit_event(CoreEvent::OutboxDrained(report.clone()));
         Ok(report)
+    }
+
+    /// Tries everything once more before the session ends, whenever its next turn would have been.
+    pub async fn drain_outbox_last(&self) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_cooperative(|cancel| async move {
+            core.drain_outbox_last(&cancel).await.map_err(FfiError::from)?;
+            Ok(())
+        })
+        .await
     }
 
     // --- Unified Search & Android Auto ---

@@ -503,19 +503,15 @@ pub struct OutboxRow {
     pub dead_letter: bool,
 }
 
-/// A Keep or a heart that the server would not take. The song is what it was before.
+/// A Keep that the server would not take. The song is what it was before.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefusedDecision {
     pub song_id: String,
     pub discovery_track_id: Option<String>,
     pub title: String,
     pub artist: String,
-    /// It was kept, with a heart or without. Otherwise only its heart was changed.
-    pub kept: bool,
     /// It waits in Discovery again.
     pub waits_again: bool,
-    /// The heart it has again. `None` if the decision did not change it, or if it was changed since.
-    pub starred: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -827,6 +823,8 @@ pub struct ClientBootstrapDto {
     pub scrobble_discovery_generation: Option<i64>,
     #[serde(default)]
     pub locale: Option<String>,
+    #[serde(default)]
+    pub account_key: Option<String>,
 }
 
 fn default_promote_threshold() -> u8 {

@@ -1,14 +1,18 @@
+mod accounts;
 mod audio_storage;
 pub mod auto_browse;
 pub mod cache;
 mod collections;
 pub mod connect;
 pub mod db;
+mod deletions;
 mod discovery_play;
 pub mod endless;
 pub mod error;
 pub mod ffi;
+mod hearts;
 mod history;
+mod insights;
 pub mod locale;
 mod mixes;
 mod refusals;
@@ -28,6 +32,9 @@ pub mod transfers;
 pub use crate::endless::{EndlessEngine, EndlessSettings, EndlessState, EndlessSync};
 pub use crate::ffi::FfiDiscoveryHistory as DiscoveryHistory;
 pub use crate::ffi::FfiDiscoveryPlay as DiscoveryPlay;
+pub use crate::accounts::OpenedLibrary;
+pub use crate::deletions::{DeletionRefusal, RefusedDeletion};
+pub use crate::hearts::{HeartRefusal, RefusedHeart};
 pub use crate::mixes::{
     FfiDiscoveryMix as DiscoveryMix, FfiDiscoveryMixSettings as DiscoveryMixSettings,
 };
@@ -138,10 +145,15 @@ fn test_http_client() -> Client {
 }
 
 impl SoulbeetCore {
-    pub async fn init(mut config: ClientConfig) -> CoreResult<Self> {
+    pub async fn init(config: ClientConfig) -> CoreResult<Self> {
+        let pool = db::open_pool(&config.db_path).await?;
+        Self::with_pool(config, pool).await
+    }
+
+    async fn with_pool(mut config: ClientConfig, pool: SqlitePool) -> CoreResult<Self> {
+        outbox::end_earlier_deletions(&pool, &config.db_path).await?;
         config.soulbeet_base_url = normalize_base_url(config.soulbeet_base_url);
         let runtime = tokio::runtime::Handle::current();
-        let pool = db::open_pool(&config.db_path).await?;
         sync::settle_playlists(&pool).await?;
         let locale = Arc::new(LocaleState::load_from_db(&pool).await?);
         let http = api_http_client_builder().build()?;
@@ -241,6 +253,7 @@ impl SoulbeetCore {
             config.platform,
             soulbeet_auth.clone(),
         ));
+        runtime.spawn(outbox.clone().send_when_connected(connect.subscribe_state()));
 
         Ok(Self {
             pool,
@@ -350,6 +363,11 @@ impl SoulbeetCore {
     pub async fn set_navidrome_credentials(&self, mut creds: NavidromeCredentials) {
         creds.resolve_against_server(self.config.soulbeet_base_url.as_deref());
         *self.navidrome.write().await = Some(creds);
+    }
+
+    /// The account has a music server, so there are songs to ask for.
+    pub async fn has_music_server(&self) -> bool {
+        self.navidrome.read().await.is_some()
     }
 
     pub async fn clear_navidrome_credentials(&self) {
@@ -492,7 +510,8 @@ impl SoulbeetCore {
         if self.is_offline_only() {
             return Err(CoreError::Offline("sync disabled in offline_only mode".into()));
         }
-        self.sync.sync(force_full).await
+        let never = AtomicBool::new(false);
+        self.sync_now_cancellable(force_full, &never).await
     }
 
     pub async fn sync_now_cancellable(
@@ -503,7 +522,9 @@ impl SoulbeetCore {
         if self.is_offline_only() {
             return Err(CoreError::Offline("sync disabled in offline_only mode".into()));
         }
-        self.sync.sync_cancellable(force_full, cancelled).await
+        let report = self.sync.sync_cancellable(force_full, cancelled).await?;
+        self.outbox.server_is_back(cancelled).await?;
+        Ok(report)
     }
 
     /// Fetches a single song (and its parent album when available) from Navidrome and persists
@@ -666,6 +687,16 @@ impl SoulbeetCore {
 
     pub async fn library_stats(&self) -> CoreResult<LibraryStats> {
         db::library_stats(&self.pool).await
+    }
+
+    /// The whole library was fetched at least once, so a list without songs is really empty.
+    pub async fn has_synced(&self) -> CoreResult<bool> {
+        Ok(db::get_cursor(&self.pool, sync::CURSOR_LAST_FULL_SYNC).await?.is_some())
+    }
+
+    /// What the Stats section of Library shows, counted in the local copy.
+    pub async fn library_insights(&self) -> CoreResult<shared::navidrome::LibraryStats> {
+        insights::library_insights(&self.pool).await
     }
 
     // --- Playback, Cache & Cover Art ---
@@ -891,6 +922,19 @@ impl SoulbeetCore {
         self.outbox.enqueue_with_key(mutation, idempotency_key).await
     }
 
+    /// Sends a mutation past the outbox. If it fails nothing is kept and nothing changed here.
+    pub async fn send_mutation_now(&self, mutation: &OutboxMutation) -> CoreResult<()> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline("offline only".into()));
+        }
+        self.outbox.send_now(mutation).await
+    }
+
+    /// Gives up the Drops and deletions that wait when the session ends. Returns their songs.
+    pub async fn discard_removals(&self) -> CoreResult<Vec<String>> {
+        self.outbox.discard_removals().await
+    }
+
     pub async fn outbox_summary(&self) -> CoreResult<OutboxSummary> {
         self.outbox.summary().await
     }
@@ -911,8 +955,45 @@ impl SoulbeetCore {
         self.outbox.take_refused_decisions().await
     }
 
+    /// The hearts that went back since the last call, each told once.
+    pub async fn take_refused_hearts(&self) -> CoreResult<Vec<RefusedHeart>> {
+        hearts::take_refused(&self.pool).await
+    }
+
+    /// The songs the server did not delete, each told once. They are in the library again.
+    pub async fn take_refused_deletions(&self) -> CoreResult<Vec<RefusedDeletion>> {
+        deletions::take_refused(&self.pool).await
+    }
+
+    /// Takes a song out of the favorites here and tells the server once Undo is over, see
+    /// [`Self::send_heart`]. Undo is a press that puts the heart on again.
+    pub async fn take_heart_off_with_undo(&self, song_id: &str) -> CoreResult<()> {
+        self.outbox.enqueue_with_undo(song_id).await
+    }
+
+    /// Undo is over: the heart goes out with the next [`Self::drain_outbox`].
+    pub async fn send_heart(&self, song_id: &str) -> CoreResult<()> {
+        hearts::release(&self.pool, song_id).await
+    }
+
+    /// Whether the heart of a song is newer here than what a message of the server says about it.
+    pub async fn is_heart_ahead(&self, song_id: &str) -> CoreResult<bool> {
+        hearts::is_ahead(&self.pool, song_id).await
+    }
+
+    /// Sends what waited for the server without its pause.
+    pub async fn send_waiting(&self) -> CoreResult<DrainReport> {
+        self.outbox.server_is_back(&AtomicBool::new(false)).await?;
+        self.outbox.drain().await
+    }
+
     pub async fn drain_outbox(&self) -> CoreResult<DrainReport> {
         self.outbox.drain().await
+    }
+
+    /// Tries everything once more before the session ends, whenever its next turn would have been.
+    pub async fn drain_outbox_last(&self, cancelled: &AtomicBool) -> CoreResult<DrainReport> {
+        self.outbox.drain_last(cancelled).await
     }
 
     pub async fn drain_outbox_cancellable(

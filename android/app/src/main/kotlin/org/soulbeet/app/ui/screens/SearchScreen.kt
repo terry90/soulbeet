@@ -109,6 +109,7 @@ import org.soulbeet.app.ui.components.EqualWidthActions
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.sheetSection
+import org.soulbeet.app.ui.components.songRow
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.PlaylistArtwork
@@ -285,6 +286,7 @@ fun SearchScreen(
         // Keep room for the controls and a complete result above the player.
         val pinControls = maxHeight - bottomContentPadding.calculateBottomPadding() >= 240.dp
         val inline = !pinControls && maxWidth >= 640.dp
+        val between = if (inline) 8.dp else 14.dp
         val header: @Composable LazyItemScope.() -> Unit = { controls(inline) }
         LaunchedEffect(pinControls) {
             if (!pinControls && queryFocused) listState.scrollToItem(0)
@@ -294,7 +296,7 @@ fun SearchScreen(
             modifier = Modifier.fillMaxSize(),
             state = listState,
             contentPadding = bottomContentPadding.tabListPadding(top = 0.dp),
-            verticalArrangement = Arrangement.spacedBy(if (inline) 8.dp else 14.dp),
+            verticalArrangement = Arrangement.spacedBy(between),
         ) {
             if (pinControls) {
                 stickyHeader(key = "search_controls", content = header)
@@ -505,7 +507,8 @@ fun SearchScreen(
                                 Text(text = stringResource(R.string.android_search_tracks_upper), style = type.monoXs, color = colors.textMuted)
                             }
                         }
-                        items(localTracks.take(if (state.searchFilter == SearchFilter.TRACKS) 30 else 10), key = { "lt_${it.id}" }) { track ->
+                        val shownTracks = localTracks.take(if (state.searchFilter == SearchFilter.TRACKS) 30 else 10)
+                        itemsIndexed(shownTracks, key = { _, t -> "lt_${t.id}" }) { index, track ->
                             val isCached = state.offlineTrackIds.contains(track.id)
                             TrackRow(
                                 title = track.title,
@@ -527,6 +530,7 @@ fun SearchScreen(
                                 onSoundProfileClick = onSoundProfileTrack?.let { cb -> { cb(track) } },
                                 onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
                                 onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
+                                modifier = Modifier.songRow(between, last = index == shownTracks.lastIndex),
                             )
                         }
                     }

@@ -140,10 +140,7 @@ class LockScreenDecisionTest {
 
     private companion object {
         fun refusal(song: FfiTrack) =
-            FfiRefusedDecision(
-                song.id, "pick-${song.id}", song.title, song.artistName,
-                kept = true, waitsAgain = true, starred = null,
-            )
+            FfiRefusedDecision(song.id, "pick-${song.id}", song.title, song.artistName, waitsAgain = true)
     }
 
     private class Phone(val vm: MainViewModel, val core: Core, val lockScreen: MediaController) {

@@ -91,18 +91,35 @@ fn failure_code(error: &ServerFnError) -> Option<FailureCode> {
     serde_json::from_value(details.get("code")?.clone()).ok()
 }
 
-/// Why the server did not delete something, never in its own English words.
-pub fn deletion_error(error: &ServerFnError, t: Translator) -> String {
+/// Why the server did not do it, never in its own words: those are English and may be technical.
+pub fn failure_reason(error: &ServerFnError, t: Translator) -> String {
     if let Some(code) = failure_code(error) {
         return failure_code_message(code, t).to_string();
     }
     match http_status(error) {
-        Some(403) => t.errors_permission_denied().to_string(),
-        Some(429) => t.errors_code_rate_limited().to_string(),
+        Some(api::FORBIDDEN_CODE) => t.errors_permission_denied().to_string(),
+        Some(api::RATE_LIMITED_CODE) => t.errors_code_rate_limited().to_string(),
         Some(502..=504) => t.errors_server_unreachable().to_string(),
         Some(status) if status != 401 => t.errors_try_again().to_string(),
         _ => friendly_error_in(error, t),
     }
+}
+
+/// Where the answer of a server function carries the `Failure` of a refusal.
+pub fn refusal_details(answer: &serde_json::Value) -> Option<&serde_json::Value> {
+    answer.pointer("/data/ServerError/details")
+}
+
+/// [`failure_reason`] for a client that reads the answer itself.
+pub fn refusal_reason(status: u16, body: &str, t: Translator) -> String {
+    let answer = serde_json::from_str(body).unwrap_or_default();
+    let details = refusal_details(&answer).cloned();
+    let error = ServerFnError::ServerError {
+        message: String::new(),
+        code: status,
+        details,
+    };
+    failure_reason(&error, t)
 }
 
 /// Localized, human-readable summary for a structured [`FailureCode`].
@@ -269,12 +286,12 @@ mod tests {
     #[test]
     fn a_refused_deletion_is_told_without_the_words_of_the_server() {
         let t = Translator(Locale::En);
-        assert_eq!(deletion_error(&refused(FailureCode::DeleteInUse), t), t.errors_code_delete_in_use());
-        assert_eq!(deletion_error(&server_error(api::REFUSAL_CODE, "beets said no"), t), t.errors_try_again());
-        assert_eq!(deletion_error(&server_error(500, "already gone"), t), t.errors_try_again());
-        assert_eq!(deletion_error(&server_error(401, ""), t), t.errors_session_expired());
+        assert_eq!(failure_reason(&refused(FailureCode::DeleteInUse), t), t.errors_code_delete_in_use());
+        assert_eq!(failure_reason(&server_error(api::REFUSAL_CODE, "beets said no"), t), t.errors_try_again());
+        assert_eq!(failure_reason(&server_error(500, "already gone"), t), t.errors_try_again());
+        assert_eq!(failure_reason(&server_error(401, ""), t), t.errors_session_expired());
         let away = ServerFnError::Request(dioxus::fullstack::RequestError::Timeout("60 s".into()));
-        assert_eq!(deletion_error(&away, t), t.errors_server_unreachable());
+        assert_eq!(failure_reason(&away, t), t.errors_server_unreachable());
     }
 
     #[test]
@@ -326,6 +343,33 @@ mod tests {
         assert_eq!(friendly_error(&e), "beets cannot start");
         let e = server_error(api::REFUSAL_CODE, "Folder not found");
         assert_eq!(friendly_error(&e), "Folder not found");
+    }
+
+    #[test]
+    fn a_reason_never_repeats_the_words_of_the_server() {
+        let raw = "Navidrome answered with invalid JSON";
+        let failure = Failure::new(
+            FailureCode::NavidromeUnreachable,
+            shared::failure::Stage::Input,
+            shared::failure::RetryAdvice::NotRetryable,
+            raw,
+        );
+        let refused = api::failure_error(failure);
+        let codes = [api::REFUSAL_CODE, api::FORBIDDEN_CODE, api::RATE_LIMITED_CODE, 500];
+        for locale in [Locale::En, Locale::Fr, Locale::Ru] {
+            let t = Translator(locale);
+            assert_eq!(failure_reason(&refused, t), t.errors_code_navidrome_unreachable());
+            let body = serde_json::json!({ "message": raw, "code": 409, "data": refused });
+            assert_eq!(
+                refusal_reason(api::REFUSAL_CODE, &body.to_string(), t),
+                t.errors_code_navidrome_unreachable()
+            );
+            assert_eq!(refusal_reason(502, "<html>Bad gateway</html>", t), t.errors_server_unreachable());
+            for code in codes {
+                let reason = failure_reason(&server_error(code, "already gone: database error"), t);
+                assert!(!reason.contains("already") && !reason.contains("database"), "{reason}");
+            }
+        }
     }
 
     #[test]

@@ -51,15 +51,18 @@ private fun Rect.hides(control: Rect, gap: Float): Float {
  * window: nothing that scrolls or comes later moves it.
  */
 @Composable
-internal fun PageUndoNotice(notice: UndoNotice?, onUndo: (key: String) -> Unit, page: PaddingValues, of: Any = Unit) {
-    if (notice == null) return
+internal fun PageUndoNotice(undoNotice: UndoNotice?, onUndo: (key: String) -> Unit, page: PaddingValues, of: Any = Unit) {
     val free = LocalKeptFree.current
-    key(notice.key, notice.deadlineMs, of) {
+    // The place of a notice that is gone rests for a moment.
+    val last = remember { arrayOfNulls<UndoNotice>(1) }
+    if (undoNotice != null) last[0] = undoNotice
+    key(last[0]?.key, last[0]?.deadlineMs, of) {
         val decided = remember { arrayOfNulls<Pair<IntSize, Boolean>>(1) }
         Layout(
-            content = { UndoNoticeBar(notice, onUndo, Modifier.undoNoticePlace(page)) },
+            content = { UndoNoticeBar(undoNotice, onUndo, Modifier.undoNoticePlace(page)) },
             modifier = Modifier.fillMaxSize(),
-        ) { (bar), constraints ->
+        ) { bars, constraints ->
+            val bar = bars.firstOrNull() ?: return@Layout layout(constraints.maxWidth, constraints.maxHeight) {}
             val placed = bar.measure(constraints.copy(minWidth = 0, minHeight = 0))
             val low = constraints.maxHeight - placed.height
             val under = (page.calculateTopPadding() + 4.dp).roundToPx()

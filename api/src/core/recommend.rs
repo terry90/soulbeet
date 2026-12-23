@@ -804,7 +804,7 @@ pub(crate) fn no_listening_data() -> Failure {
     )
     .with_user_action(UserAction::new(
         UserActionCode::ListenInNavidrome,
-        "Play or star music in Navidrome",
+        "Play music or add favorites in Navidrome",
         "Navidrome",
     ))
 }
@@ -983,7 +983,7 @@ mod tests {
             (f.code.as_str(), f.message.as_str()),
             (
                 "no_listening_data",
-                "No listening data yet. Play or star music in Navidrome."
+                "No listening data yet. Play music or add favorites in Navidrome."
             )
         );
         assert_eq!(

@@ -487,6 +487,7 @@ private fun MainStudioShell(
                         onOpenTriage = { viewModel.selectTab(AppTab.DISCOVER) },
                         onOpenPlaylist = viewModel::openPlaylistDetail,
                         onPlayTrack = { track -> viewModel.playTrack(track, sourceLabel = quickPlayLabel) },
+                        onQuickPlayHeart = viewModel::toggleQuickPlayHeart,
                         onAddToPlaylist = viewModel::openAddToPlaylist,
                         onShareTrack = viewModel::openShareTrack,
                         onPlayNextTrack = viewModel::enqueueTrackNext,
@@ -612,6 +613,8 @@ private fun MainStudioShell(
                     onPlayShuffledLibraryTracks = { viewModel.libraryTracks.play(LibraryTracksQueue.SHUFFLE) },
                     onSubmitLibraryTrackQuery = viewModel.libraryTracks::submit,
                     onPlayLibraryTrack = viewModel::playLibraryTrack,
+                    onTakeOffFavorites = viewModel::takeOffFavorites,
+                    onPlayStarredTrack = viewModel::playStarredTrack,
                     onPlayAllStarredTracks = viewModel::playAllStarredTracks,
                     onPlayShuffledStarredTracks = viewModel::playShuffledStarredTracks,
                     onOpenMix = viewModel::openMixDetail,
@@ -620,10 +623,13 @@ private fun MainStudioShell(
                             aboveTracks = viewModel.uiState.value.libraryCategory == LibraryCategory.TRACKS,
                         )
                     },
+                    onFindSong = { viewModel.selectTab(AppTab.SEARCH) },
+                    onRetryStats = viewModel::loadLibraryInsights,
+                    onPlaySong = viewModel::playSongFromStats,
                 )
             }
             PageUndoNotice(
-                notice = state.undoNotice.takeUnless { state.showNowPlayingSheet },
+                undoNotice = state.undoNotice,
                 onUndo = viewModel::undo,
                 page = contentPadding,
                 of = state.selectedTab,
@@ -873,6 +879,7 @@ private fun MainStudioShell(
             onDismissNotice = viewModel::dismissNotice,
             playlistMutationInFlight = state.playlistMutationInFlight,
             deletingPlaylistId = state.deletingPlaylistId,
+            onUndo = viewModel::undo,
             artAuthority = viewModel.artAuthority,
             onDismiss = viewModel::closeContainerDetail,
             onPlayAll = {
@@ -955,7 +962,6 @@ private fun MainStudioShell(
             onRemoveOfflineCopy = {
                 detail.pinTarget?.let { target -> viewModel.removeOfflineCopy(target, detail.title) }
             },
-            onUndo = viewModel::undo,
             onAddAllToQueue = { viewModel.enqueueTracksLast(detail.tracks, sourceLabel = detail.title) },
             onAddAllToPlaylist = {
                 viewModel.addSongsToPlaylist(detail.title, detail.artist, detail.tracks.map { it.id })

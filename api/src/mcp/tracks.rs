@@ -50,7 +50,7 @@ pub(crate) const INSPECT_TRACKS: ToolSpec = ToolSpec {
     title: "Inspect library tracks",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Inspects up to {SONGS_PER_CALL} tracks in this user's Navidrome library: exact local file path, which Soulbeet folder holds each track (folder_id, name, path, in_navidrome), Navidrome library id, beets database entry and stored tags, album peer count and album rating/star, caller's playlists, whether other listeners see the track or hold it in a static playlist (never naming who), sidecar files (.lrc, cover art), and whether it is a pending discovery track. Read-only; does not require the file-management switch. Failure codes: {common}, {NAVIDROME_CODES}, partial, and per song unknown_handle.")
+        format!("Inspects up to {SONGS_PER_CALL} tracks in this user's Navidrome library: exact local file path, which Soulbeet folder holds each track (folder_id, name, path, in_navidrome), Navidrome library id, beets database entry and stored tags, album peer count, album rating and whether the album is a favorite, caller's playlists, whether other listeners see the track or hold it in a static playlist (never naming who), sidecar files (.lrc, cover art), and whether it is a pending discovery track. Read-only; does not require the file-management switch. Failure codes: {common}, {NAVIDROME_CODES}, partial, and per song unknown_handle.")
     },
     input_schema: r#"{"type": "object", "additionalProperties": false, "required": ["song_ids"], "properties": {"song_ids": {"type": "array", "minItems": 1, "maxItems": 25, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}}}"#,
     read_only: true,

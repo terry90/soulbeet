@@ -499,7 +499,7 @@ mod tests {
     fn after_a_decision_no_row_takes_a_press_and_keys_are_not_held() {
         for (name, what) in [
             ("Play track", "play"),
-            ("Favorite Wisteria", "heart"),
+            ("Add Wisteria to favorites", "heart"),
             ("More actions for Wisteria", "menu"),
         ] {
             for (is_locked, by_key, counts) in [
@@ -539,13 +539,13 @@ mod tests {
     fn the_right_side_is_empty_until_it_is_known_which_songs_wait() {
         let html = dioxus_ssr::render(&shown_album(false, WaitingSongs::Asked));
         assert_eq!(html.matches("aria-label=\"Play track").count(), 2, "{html}");
-        for early in ["Favorite", "data-decision"] {
+        for early in ["to favorites", "data-decision"] {
             assert!(!html.contains(early), "{early}: {html}");
         }
         assert_eq!(html.matches("min-w-[96px]").count(), 4, "{html}");
         let known = dioxus_ssr::render(&shown_album(false, WaitingSongs::Known));
         assert!(
-            known.contains("Favorite Wisteria") && !known.contains("min-w-[96px]"),
+            known.contains("Add Wisteria to favorites") && !known.contains("min-w-[96px]"),
             "{known}"
         );
 
@@ -565,7 +565,7 @@ mod tests {
         }
         let unread = dioxus_ssr::render(&shown_album(true, WaitingSongs::Unread));
         assert!(
-            unread.contains("Favorite Wisteria") && unread.contains("aria-label=\"Drop\""),
+            unread.contains("Add Wisteria to favorites") && unread.contains("aria-label=\"Drop\""),
             "{unread}"
         );
     }
@@ -577,8 +577,8 @@ mod tests {
         for name in ["Drop", "Favorite &#38;\u{a0}keep", "Keep"] {
             assert!(discovery.contains(&format!("aria-label=\"{name}\"")), "{name}: {discovery}");
         }
-        assert!(discovery.contains("2d left") && !discovery.contains("Favorite Aurora"), "{discovery}");
-        assert!(own.contains("Favorite Wisteria") && !own.contains("data-decision"), "{own}");
+        assert!(discovery.contains("2d left") && !discovery.contains("Add Aurora"), "{discovery}");
+        assert!(own.contains("Add Wisteria to favorites") && !own.contains("data-decision"), "{own}");
 
         let menu_of = |title: &str| {
             let mut dom = shown_album(true, WaitingSongs::Known);

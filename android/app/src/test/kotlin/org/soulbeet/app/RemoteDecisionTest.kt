@@ -47,6 +47,7 @@ import org.soulbeet.core.FfiRefusedDecision
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.SongDecisionLock.Companion.NEXT_SONG_LOCK_MS
 
 /** Drop, Keep, the favorite, the stars and Undo while this phone controls a TV. */
@@ -76,6 +77,7 @@ class RemoteDecisionTest {
     fun tearDown() {
         ControlledPlayer.show(null)
         SoulbeetApplication.setForegroundForTesting(false)
+        SoulbeetMediaRepository.shared.reset()
     }
 
     private fun snapshot(queue: List<String>, at: Int = 0, pending: Boolean = true, playing: Boolean = true) =
@@ -231,9 +233,9 @@ class RemoteDecisionTest {
         press(SongDecision.KEEP)
         runCurrent()
         assertFalse(vm.uiState.value.effectivePlayback.isPendingDiscovery)
-        core.refused = listOf(FfiRefusedDecision("a", null, "a", "Artist", kept = true, waitsAgain = true, starred = null))
+        core.refused = listOf(FfiRefusedDecision("a", null, "a", "Artist", waitsAgain = true))
         SoulbeetApplication.setForegroundForTesting(true)
-        vm.giveBackRefused()
+        vm.showRefusedChanges(core)
         assertTrue(vm.uiState.value.effectivePlayback.isPendingDiscovery)
     }
 
@@ -258,7 +260,12 @@ class RemoteDecisionTest {
 
         vm.switchToLocalControl()
         runCurrent()
-        vm.updateUiStateForTest { it.copy(playback = MediaPlaybackUiState(currentTrackId = "a")) }
+        SoulbeetMediaRepository.shared.updateActiveTrack(
+            trackId = "a", title = "a", artist = "Artist", album = "Album", coverArtId = null,
+            durationMs = 180_000L, queueTrackIds = listOf("a"), currentIndex = 0,
+            isPendingDiscovery = false, isStarred = false, userRating = 0, isOfflineCached = false, sourceLabel = null,
+        )
+        vm.updateUiStateForTest { it.copy(playback = SoulbeetMediaRepository.shared.playbackState.value) }
         press(SongDecision.FAVORITE)
         runCurrent()
         assertTrue("the song that plays here again", vm.uiState.value.playback.isStarred)

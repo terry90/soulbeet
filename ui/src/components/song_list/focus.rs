@@ -53,7 +53,7 @@ pub(super) fn use_kept_focus<R: SongRow>(list: SongListHandle<R>) {
 }
 
 /// Keeps the focus in the list when the button that had it goes away.
-pub(super) fn focus_line() {
+pub(crate) fn focus_line() {
     focus_in_place("document.querySelector('[data-list-status]')");
 }
 

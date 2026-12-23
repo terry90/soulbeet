@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -23,6 +25,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.R
@@ -60,7 +63,7 @@ internal fun String.shortenedTo(letters: Int): String {
 
 /**
  * The line between the tools of a list and the list. It is always there and always as high, also
- * with nothing to say, so the list below stays where it is.
+ * with nothing to say or only one line, so the list below stays where it is.
  *
  * @param onRetry tries again what failed. Its word ends where the line ends.
  * @param saidBelow the place of the list says the same, and one of them is enough for TalkBack.
@@ -74,10 +77,16 @@ internal fun ListStatus(
     saidBelow: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
+    val style = LocalSoulbeetTypography.current.bodySm
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val twoLines = remember(measurer, density, style) {
+        with(density) { measurer.measure("\n", style).size.height.toDp() }
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp),
+            .heightIn(min = maxOf(48.dp, twoLines)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (tone == ListStatusTone.BUSY) {
@@ -90,7 +99,7 @@ internal fun ListStatus(
         }
         Text(
             text = text?.shown.orEmpty(),
-            style = LocalSoulbeetTypography.current.bodySm,
+            style = style,
             color = when (tone) {
                 ListStatusTone.QUIET -> colors.textSecondary
                 ListStatusTone.BUSY -> colors.textPrimary

@@ -20,6 +20,7 @@ import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.data.ShareNotificationStateStore
 import org.soulbeet.app.data.ShareNotificationWorkScheduler
+import org.soulbeet.app.data.WaitingRemovalStore
 import org.soulbeet.app.widget.SoulbeetGlanceWidget
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.corebindings.SoulbeetCoreProvider
@@ -50,6 +51,8 @@ class SoulbeetApplication : Application(), ImageLoaderFactory {
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     internal val listeningHistory = ListeningHistory()
+
+    internal val waitingRemovals by lazy { WaitingRemovalStore(this) }
 
     val isAppInForeground: StateFlow<Boolean>
         get() = Companion.isAppInForeground

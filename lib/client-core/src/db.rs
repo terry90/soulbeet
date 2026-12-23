@@ -237,7 +237,8 @@ pub async fn upsert_album(pool: &SqlitePool, album: &LocalAlbum) -> CoreResult<(
 /// Inserts or updates a track in the local mirror using any SQLite executor/transaction.
 /// Preserves existing local `starred`, `user_rating`, and `is_discovery` values whenever
 /// `preserve_pending_curation` is true OR a live (non-dead-letter) outbox mutation exists
-/// for `tracks.id`, eliminating TOCTOU clobber races during long syncs.
+/// for `tracks.id`, eliminating TOCTOU clobber races during long syncs. A `heart:` mark keeps the
+/// heart alone, see [`crate::hearts::delivered`].
 /// Skips inserting/updating tracks that have a live pending `drop` outbox mutation, a
 /// `removed`/`removing`/`expired` tombstone in `discovery_tracks`, or a row in
 /// `dropped_song_tombstones` so concurrent or delta syncs can never resurrect a dropped or
@@ -304,7 +305,7 @@ where
                 WHEN ? OR EXISTS (
                     SELECT 1 FROM mutation_outbox
                     WHERE song_id = tracks.id AND dead_letter = 0
-                )
+                ) OR EXISTS (SELECT 1 FROM sync_cursor WHERE key = 'heart:' || tracks.id)
                 THEN tracks.starred
                 ELSE excluded.starred
             END,
@@ -312,7 +313,7 @@ where
                 WHEN ? OR EXISTS (
                     SELECT 1 FROM mutation_outbox
                     WHERE song_id = tracks.id AND dead_letter = 0
-                )
+                ) OR EXISTS (SELECT 1 FROM sync_cursor WHERE key = 'heart:' || tracks.id)
                 THEN tracks.starred_at
                 WHEN excluded.starred = 1
                 THEN COALESCE(excluded.starred_at, tracks.starred_at)

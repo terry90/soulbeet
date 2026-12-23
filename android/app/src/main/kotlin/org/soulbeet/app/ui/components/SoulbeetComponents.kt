@@ -596,6 +596,8 @@ fun TrackRow(
     isHeld: Boolean = false,
     /** Gives the row its buttons: Drop and Keep, or the heart. */
     song: DecisionSong? = null,
+    /** The heart in a list that the song can leave with it. */
+    onHeart: (() -> Unit)? = null,
     /** A Discovery song can be swiped to Keep or Drop. */
     swipes: Boolean = false,
     discoveryExpiryLabel: String? = null,
@@ -707,7 +709,7 @@ fun TrackRow(
                     .fillMaxWidth()
                     .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
                     .then(swipeModifier)
-                    .heightIn(min = 60.dp)
+                    .heightIn(min = SongHeight)
                     .clickable(
                         interactionSource = touches,
                         indication = null,
@@ -716,7 +718,7 @@ fun TrackRow(
                     )
                     .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier)
                     .graphicsLayer { alpha = rowAlpha }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = SongReach, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (inAlbum != null) {
@@ -851,24 +853,26 @@ fun TrackRow(
                             onGoToArtistClick != null ||
                             canShare
                         val hasMenu = hasPrimaryMenuItems || onRemoveClick != null
-                        // On the page of an album the dots end on the page margin, their button at the edge of the page.
-                        val reach = when {
-                            inAlbum == null -> 0.dp
-                            hasMenu -> 16.dp
-                            else -> 8.dp
-                        }
+                        // The dots end on the page margin, their button at the edge of the page. So does a circle.
                         Row(
-                            Modifier.reachesOver(end = reach, vertical = if (inAlbum != null) 2.dp else 0.dp),
+                            Modifier.reachesOver(end = if (hasMenu) 16.dp else 4.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            song?.let { DiscoveryCurationRow(it, DecisionSize.CIRCLES, keepsRoom = inAlbum?.hadChoices == true) }
+                            song?.let {
+                                DiscoveryCurationRow(
+                                    song = it,
+                                    size = DecisionSize.CIRCLES,
+                                    keepsRoom = inAlbum?.hadChoices == true,
+                                    onHeart = onHeart,
+                                )
+                            }
                             if (hasMenu) {
                                 DotsMenu(
                                     label = stringResource(R.string.android_comp_track_options_cd),
                                     title = title,
                                     subtitle = artist,
                                     tint = colors.textMuted,
-                                    dotsToEnd = if (inAlbum != null) 16.dp else DotsToEnd,
+                                    dotsToEnd = 16.dp,
                                     takesPress = takesPress,
                                 ) {
                                     onPlayNextClick?.let {
@@ -1025,14 +1029,14 @@ fun OfflineDownloadIconButton(
                     if (progressFraction != null) {
                         CircularProgressIndicator(
                             progress = { progressFraction },
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(18.dp),
                             strokeWidth = 2.5.dp,
                             color = colors.leafText,
                             trackColor = colors.surfaceHighest,
                         )
                     } else {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(18.dp),
                             strokeWidth = 2.5.dp,
                             color = colors.leafText,
                             trackColor = colors.surfaceHighest,
@@ -1120,21 +1124,24 @@ internal fun SheetList(
     rowSpacing: Dp = 8.dp,
     contentKey: Any? = Unit,
     undoNotice: UndoNotice? = null,
-    onUndo: (key: String) -> Unit = {},
+    onUndo: ((key: String) -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     SheetContent {
         // Keep the position across refreshes, but start a different album or playlist at its heading.
         val listState = key(contentKey) { rememberLazyListState() }
-        Box {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(rowSpacing),
-                content = content,
-            )
-            UndoNoticeBar(undoNotice, onUndo, Modifier.align(Alignment.BottomCenter).padding(16.dp))
+        val undoRoom = rememberUndoRoom(least = 88.dp)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(
+                start = 16.dp, end = 16.dp, bottom = if (onUndo == null) 24.dp else undoRoom.height,
+            ),
+            verticalArrangement = Arrangement.spacedBy(rowSpacing),
+            content = content,
+        )
+        if (onUndo != null) {
+            UndoNoticeBar(undoNotice, onUndo, Modifier.overEnd().fitsInto(undoRoom).padding(16.dp))
         }
     }
 }

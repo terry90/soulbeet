@@ -29,7 +29,12 @@ import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiOutboxMutation
+import org.soulbeet.core.DeletionRefusal
+import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiRefusedDecision
+import org.soulbeet.core.HeartRefusal
+import org.soulbeet.core.RefusedDeletion
+import org.soulbeet.core.RefusedHeart
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SongDecisionLock.Companion.NEXT_SONG_LOCK_MS
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -183,22 +188,25 @@ class SongDecisionsTest {
         )
     }
 
-    private fun refused(
-        song: DecisionSong,
-        kept: Boolean = true,
-        waitsAgain: Boolean = true,
-        starred: Boolean? = null,
-    ) = FfiRefusedDecision(song.trackId, song.discoveryTrackId, song.title, song.artist, kept, waitsAgain, starred)
+    private fun refused(song: DecisionSong, waitsAgain: Boolean = true) =
+        FfiRefusedDecision(song.trackId, song.discoveryTrackId, song.title, song.artist, waitsAgain)
+
+    private fun waiting(song: DecisionSong) = FfiDiscoveryTrack(
+        id = checkNotNull(song.discoveryTrackId), songId = song.trackId, artist = song.artist, title = song.title,
+        album = "", folderPath = null, profileSlug = "fresh_picks", mixSlug = null, status = "pending",
+        createdAt = null, expiresAt = null, reasonJson = null, excludeFromCoreTaste = false, updatedAt = 0L,
+    )
 
     @Test
     fun whatTheServerRefusesWaitsForItsDecisionAgain() = runTest(testDispatcher) {
         val screen = playing(pick)
         screen.vm.decisions.decide(pick, SongDecision.FAVORITE_AND_KEEP)
         advanceUntilIdle()
-        screen.vm.giveBackRefused()
-        assertNull("nothing was refused yet", screen.notice)
-        screen.core.refused = listOf(refused(pick, starred = false))
-        screen.vm.giveBackRefused()
+        assertFalse("nothing was refused yet", screen.vm.showRefusedChanges(screen.core))
+        assertNull(screen.notice)
+        screen.core.waitingPicks = listOf(waiting(pick))
+        screen.core.refusedHearts = listOf(RefusedHeart("song-a", "Paper Lanterns", true, HeartRefusal.REFUSED))
+        screen.vm.showRefusedChanges(screen.core)
         assertTrue(screen.playback.isPendingDiscovery)
         assertFalse(screen.playback.isStarred)
         assertTrue(checkNotNull(screen.notice).isError)
@@ -213,6 +221,23 @@ class SongDecisionsTest {
     }
 
     @Test
+    fun aKeepAHeartAndADeletionThatAreRefusedAreToldTogetherAndOnce() = runTest(testDispatcher) {
+        val screen = playing(pick)
+        screen.core.waitingPicks = listOf(waiting(pick), waiting(next))
+        screen.core.refused = listOf(refused(pick))
+        screen.core.refusedHearts = listOf(RefusedHeart("song-b", "Moth Lantern", true, HeartRefusal.REFUSED))
+        screen.core.refusedDeletions = listOf(RefusedDeletion("song-c", "Own Song", DeletionRefusal.REFUSED))
+        assertTrue(screen.vm.showRefusedChanges(screen.core))
+        val told = screen.notice?.message.orEmpty()
+        for (title in listOf("Paper Lanterns", "Moth Lantern", "Own Song")) {
+            assertEquals("$title in: $told", 2, told.split(title).size)
+        }
+        screen.vm.dismissNotice()
+        assertFalse(screen.vm.showRefusedChanges(screen.core))
+        assertNull("it was told", screen.notice)
+    }
+
+    @Test
     fun severalRefusalsAreOneMessageAndAHeartFromLaterStays() = runTest(testDispatcher) {
         val screen = playing(pick)
         screen.vm.decisions.decide(pick, SongDecision.KEEP)
@@ -221,7 +246,7 @@ class SongDecisionsTest {
         screen.vm.decisions.decide(checkNotNull(screen.vm.uiState.value.playingSong), SongDecision.FAVORITE)
         advanceUntilIdle()
         screen.core.refused = listOf(refused(pick), refused(next))
-        screen.vm.giveBackRefused()
+        screen.vm.showRefusedChanges(screen.core)
         assertTrue(screen.playback.isPendingDiscovery && screen.playback.isStarred)
         assertEquals(
             "Some choices couldn’t be saved. Those songs are what they were before.",
@@ -236,23 +261,18 @@ class SongDecisionsTest {
         screen.vm.decisions.decide(own, SongDecision.FAVORITE)
         advanceUntilIdle()
         assertTrue(screen.playback.isStarred)
-        screen.core.refused = listOf(refused(own, kept = false, waitsAgain = false, starred = false))
-        screen.vm.giveBackRefused()
+        screen.core.refusedHearts = listOf(RefusedHeart(own.trackId, own.title, true, HeartRefusal.REFUSED))
+        screen.vm.showRefusedChanges(screen.core)
         assertFalse(screen.playback.isStarred || screen.playback.isPendingDiscovery)
-        assertTrue(screen.notice?.message.orEmpty().contains("favorite"))
+        assertTrue(screen.notice?.message.orEmpty().contains("Paper Lanterns"))
     }
 
     @Test
-    fun aRefusedKeepOfASongThatIsGoneIsNoRefusedHeart() = runTest(testDispatcher) {
-        for (starred in listOf(null, false)) {
-            val screen = playing(pick)
-            screen.core.refused = listOf(refused(pick, waitsAgain = false, starred = starred))
-            screen.vm.giveBackRefused()
-            assertEquals(
-                "Couldn’t keep “Paper Lanterns”: Something went wrong. Try again.",
-                screen.notice?.message,
-            )
-        }
+    fun aRefusedKeepOfASongThatIsGoneIsTold() = runTest(testDispatcher) {
+        val screen = playing(pick)
+        screen.core.refused = listOf(refused(pick, waitsAgain = false))
+        screen.vm.showRefusedChanges(screen.core)
+        assertEquals("Couldn’t keep “Paper Lanterns”: Something went wrong. Try again.", screen.notice?.message)
     }
 
     @Test
@@ -260,7 +280,7 @@ class SongDecisionsTest {
         SoulbeetApplication.setForegroundForTesting(false)
         val screen = playing(pick)
         screen.core.refused = listOf(refused(pick))
-        screen.vm.giveBackRefused()
+        screen.vm.showRefusedChanges(screen.core)
         assertNull(screen.notice)
         assertEquals("nobody was told", 1, screen.core.refused.size)
 

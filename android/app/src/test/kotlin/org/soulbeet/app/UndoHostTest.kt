@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -35,6 +36,11 @@ class UndoHostTest {
         alone = alone,
         onUndo = { done += "undo $key" },
         onCommit = { done += "commit $key" },
+        onLeave = {
+            done += "leave $key"
+            delay(if (key == "silent") 60_000 else 300)
+            done += "left $key"
+        },
     )
 
     @Test
@@ -60,6 +66,18 @@ class UndoHostTest {
         assertFalse(host.undo("a"))
         advanceTimeBy(20_000)
         assertEquals(listOf("commit a"), done)
+    }
+
+    @Test
+    fun aNoticeBehindOneThatHasGoneRestsForAMoment() = runTest {
+        val host = host()
+        host.offer(offer("a"))
+        advanceTimeBy(1_000)
+        host.offer(offer("b"))
+        assertEquals("nothing has gone yet", 0L, host.notice.value?.placeRestsUntilMs)
+        host.undo("b")
+        assertEquals("a", host.notice.value?.key)
+        assertEquals(1_500L, host.notice.value?.placeRestsUntilMs)
     }
 
     @Test
@@ -109,15 +127,31 @@ class UndoHostTest {
     }
 
     @Test
-    fun whatIsOpenCommitsWhenTheScreenGoes() = runTest {
+    fun aTapAfterTheDeviceSleptEndsTheNotice() = runTest {
+        var slept = 0L
+        val host = UndoHost(backgroundScope, backgroundScope) { testScheduler.currentTime + slept }
+        host.offer(offer("a"))
+        advanceTimeBy(1_000)
+        slept = 60_000
+        assertFalse(host.undo("a"))
+        assertNull(host.notice.value)
+        advanceTimeBy(20_000)
+        assertEquals(listOf("commit a"), done)
+    }
+
+    @Test
+    fun whatIsOpenLeavesWithTheScreenAndNobodyWaitsLongerThanTwoSeconds() = runTest {
         val screen = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         val host = host(timerScope = screen)
         host.offer(offer("a"))
-        host.offer(offer("b"))
-        advanceTimeBy(500)
-        host.flush()
+        host.offer(offer("silent"))
+        val asked = testScheduler.currentTime
+        val leaving = host.leave()
+        assertNull(host.notice.value)
         screen.cancel()
-        advanceTimeBy(20_000)
-        assertEquals(listOf("commit a", "commit b"), done)
+        leaving.join()
+        assertEquals(UndoHost.LEAVE_LIMIT_MS, testScheduler.currentTime - asked)
+        advanceTimeBy(90_000)
+        assertEquals(listOf("leave a", "leave silent", "left a"), done)
     }
 }

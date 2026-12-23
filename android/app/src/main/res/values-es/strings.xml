@@ -207,7 +207,6 @@
     <string name="android_library_cat_albums">Álbumes</string>
     <string name="android_library_cat_artists">Artistas</string>
     <string name="android_library_cat_cached">En caché</string>
-    <string name="android_library_cat_discovery">Descubrir</string>
     <string name="android_library_cat_playlists">Playlists</string>
     <string name="android_library_cat_starred">Favoritos</string>
     <string name="android_library_cat_tracks">Canciones</string>
@@ -225,7 +224,6 @@
     <string name="android_library_empty_discovery">No hay canciones de descubrimiento pendientes.</string>
     <string name="android_library_empty_playlist_tracks">No hay canciones en esta playlist.</string>
     <string name="android_library_empty_playlists">Aún no tienes playlists. Toca + Nueva Playlist para crear una.</string>
-    <string name="android_library_empty_starred">Aún no tienes canciones favoritas.</string>
     <string name="android_library_loading_albums">Cargando álbumes...</string>
     <string name="android_library_loading_artists">Cargando artistas...</string>
     <string name="android_library_loading_cached">Cargando caché...</string>
@@ -260,7 +258,6 @@
     <string name="android_library_syncing_artists">Sincronizando artistas...</string>
     <string name="android_library_syncing_cached">Sincronizando caché...</string>
     <string name="android_library_syncing_playlists">Sincronizando playlists...</string>
-    <string name="android_library_syncing_starred">Sincronizando favoritos...</string>
     <string name="android_library_syncing_tracks">Sincronizando canciones...</string>
     <string name="android_library_top_tracks_upper">MÁS ESCUCHADAS</string>
     <string name="android_living_active_summary">%1$s de %2$s activos</string>
@@ -287,7 +284,7 @@
     <string name="android_lyrics_fetch">Buscar letras</string>
     <string name="android_lyrics_none_saved">Aún no hay letras sincronizadas guardadas</string>
     <string name="android_lyrics_not_found">No se encontraron letras para esta canción</string>
-    <string name="android_mix_awaiting_body">Escucha música o marca tus favoritas. Aquí verás sugerencias de Soulbeet.</string>
+    <string name="android_mix_awaiting_body">Escucha música o añade favoritos. Aquí verás sugerencias de Soulbeet.</string>
     <string name="android_mix_awaiting_fill">Esperando sugerencias</string>
     <string name="android_mix_awaiting_title">Esperando sugerencias</string>
     <string name="android_mix_badge_mix">MIX</string>
@@ -575,7 +572,7 @@
     <string name="android_settings_autopin_seasonal">Mixes de temporada</string>
     <string name="android_settings_autopin_seasonal_sub">Descarga los mixes de la temporada actual.</string>
     <string name="android_settings_autopin_starred">Favoritos</string>
-    <string name="android_settings_autopin_starred_sub">Guarda tus favoritas para escucharlas sin conexión.</string>
+    <string name="android_settings_autopin_starred_sub">Guarda tus favoritos para escucharlos sin conexión.</string>
     <string name="android_settings_autopin_wifi">Solo redes de uso no medido</string>
     <string name="android_settings_autopin_wifi_sub">Evita las redes de uso medido, incluso si son Wi-Fi. Las descargas manuales pueden usar datos móviles.</string>
     <string name="android_settings_cache_summary">%1$s · %2$s (%3$s de música temporal)</string>
@@ -878,6 +875,28 @@
         <item quantity="one">Demasiados intentos. Inténtalo de nuevo en %1$d segundo.</item>
         <item quantity="other">Demasiados intentos. Inténtalo de nuevo en %1$d segundos.</item>
     </plurals>
+    <plurals name="care_n_plays">
+        <item quantity="one">%1$d reproducción</item>
+        <item quantity="other">%1$d reproducciones</item>
+    </plurals>
+    <string name="dashboard_albums_and_artists">%1$s · %2$s</string>
+    <string name="dashboard_empty_title">Tu biblioteca aún no tiene canciones indexadas</string>
+    <string name="dashboard_genres_title">Géneros</string>
+    <string name="dashboard_most_played_tracks">Canciones más escuchadas</string>
+    <string name="dashboard_no_artist_plays">Aún no hay historial de artistas.</string>
+    <string name="dashboard_no_genres_indexed">Aún no hay etiquetas de género indexadas.</string>
+    <string name="dashboard_no_genres_yet">Sin etiquetas de género aún</string>
+    <string name="dashboard_no_plays_yet">Sin reproducciones aún</string>
+    <string name="dashboard_no_track_plays">Aún no hay historial de canciones.</string>
+    <string name="dashboard_rated_unrated">%1$s valoradas · %2$s sin valorar</string>
+    <string name="dashboard_rating_dist">Distribución de valoraciones</string>
+    <string name="dashboard_rating_health">Estado de valoraciones</string>
+    <string name="dashboard_runtime">%1$s de duración</string>
+    <string name="dashboard_top_artist">Top: %1$s</string>
+    <string name="dashboard_top_genre_line">Género principal: %1$s</string>
+    <string name="dashboard_top_genres">Géneros principales</string>
+    <string name="dashboard_top_played_artists">Artistas más escuchados</string>
+    <string name="dashboard_total_plays">Reproducciones totales</string>
     <string name="discover_new_picks_heading">Nuevas selecciones</string>
     <string name="discover_offline_only_active">El modo Solo sin conexión está activo.</string>
     <string name="discover_pick_of">%1$s de %2$d</string>
@@ -1010,7 +1029,7 @@
     <string name="errors_code_backend_not_configured">El backend de descargas no está configurado.</string>
     <string name="errors_code_backend_response_unreadable">El backend de descargas devolvió una respuesta inesperada.</string>
     <string name="errors_code_backend_unreachable">No se pudo conectar con el backend de descargas.</string>
-    <string name="errors_code_delete_blocked_by_other_user">Conservada porque otro miembro del hogar valoró, destacó o guardó esta canción.</string>
+    <string name="errors_code_delete_blocked_by_other_user">Conservada porque otro miembro del hogar valoró esta canción, la añadió a favoritos o la guardó.</string>
     <string name="errors_code_delete_changed_since_preview">Los archivos cambiaron desde la vista previa de borrado. Vuelve a generarla.</string>
     <string name="errors_code_delete_failed">No se pudo eliminar el archivo del disco.</string>
     <string name="errors_code_delete_in_use">Esta canción está en uso y todavía no se puede eliminar.</string>
@@ -1038,6 +1057,7 @@
     <string name="errors_code_slskd_too_old">Tu versión de slskd es demasiado antigua. Actualiza slskd.</string>
     <string name="errors_code_unknown_handle">La referencia solicitada es desconocida.</string>
     <string name="errors_invalid_credentials">Usuario o contraseña incorrectos</string>
+    <string name="errors_permission_denied">No tienes permiso para esta acción.</string>
     <string name="errors_server_unreachable">No se pudo conectar con el servidor. Comprueba tu conexión.</string>
     <string name="errors_session_expired">La sesión ha caducado. Inicia sesión de nuevo.</string>
     <string name="errors_sso_failed">El inicio de sesión único ha fallado. Inténtalo de nuevo o usa tu contraseña.</string>
@@ -1055,8 +1075,16 @@
     <string name="guard_hide_from_mixes">Ocultar de mis mixes</string>
     <string name="guard_protected_body">La canción seguirá en la biblioteca. La quitarás de tus favoritos y le darás 1 estrella.</string>
     <string name="library_added_to_playlist_toast">Añadido a \"%1$s\"</string>
+    <plurals name="library_album_count">
+        <item quantity="one">%1$d álbum</item>
+        <item quantity="other">%1$d álbumes</item>
+    </plurals>
     <string name="library_album_deleted_toast">Eliminado: %1$s</string>
     <string name="library_album_still_there_toast">Sigue en la biblioteca. Puedes volver a intentarlo: %1$s</string>
+    <plurals name="library_artist_count">
+        <item quantity="one">%1$d artista</item>
+        <item quantity="other">%1$d artistas</item>
+    </plurals>
     <string name="library_clear_filter">Limpiar filtro</string>
     <string name="library_copy_suffix">%1$s (Copia)</string>
     <string name="library_created_playlist_toast">Playlist \"%1$s\" creada</string>
@@ -1064,6 +1092,15 @@
     <string name="library_duplicate">Duplicar</string>
     <string name="library_empty_tracks_none">No se encontraron canciones en tu biblioteca de Navidrome</string>
     <string name="library_empty_tracks_query">Ninguna canción coincide con «%1$s»</string>
+    <string name="library_favorites_connect">Conectar Navidrome</string>
+    <string name="library_favorites_failed">No se pudieron cargar los favoritos</string>
+    <string name="library_favorites_failed_hint">Tu servidor de música no respondió. Inténtalo de nuevo en un momento.</string>
+    <string name="library_favorites_find">Buscar una canción</string>
+    <string name="library_favorites_none_hint">Toca el corazón de una canción para encontrarla aquí.</string>
+    <string name="library_favorites_offline_hint">No hay favoritos guardados en este dispositivo. Conéctate para verlos todos.</string>
+    <string name="library_favorites_refresh_failed">No se pudo actualizar</string>
+    <string name="library_favorites_unlinked">Conecta tu biblioteca</string>
+    <string name="library_favorites_unlinked_hint">Vincula Navidrome para ver tus canciones favoritas.</string>
     <string name="library_filter_tracks_aria">Filtrar canciones por título, artista o álbum</string>
     <string name="library_filter_tracks_placeholder">Título, artista, álbum</string>
     <string name="library_imported_playlist_toast">\"%1$s\" importada: %2$s en biblioteca, %3$s en cola.</string>
@@ -1072,6 +1109,8 @@
     <string name="library_load_more_tracks_of">Cargar más (%1$s de %2$s)</string>
     <string name="library_load_tracks_failed">No se pudieron cargar tus canciones</string>
     <string name="library_loading_all_tracks">Cargando todas las canciones…</string>
+    <string name="library_loading_stats">Cargando estadísticas...</string>
+    <string name="library_no_starred_yet">Tus canciones favoritas</string>
     <string name="library_offline_incomplete">Descargar el resto (%1$s de %2$s)</string>
     <string name="library_offline_keep">Guardar sin conexión</string>
     <string name="library_offline_keep_failed_toast">No se pudo guardar \"%1$s\" sin conexión. Inténtalo de nuevo.</string>
@@ -1091,10 +1130,19 @@
     <string name="library_refresh_failed">No se pudo actualizar. Última vez: %1$s</string>
     <string name="library_search_failed">No se pudo buscar «%1$s»</string>
     <string name="library_searching_for">Buscando «%1$s»…</string>
+    <string name="library_sections_aria">Secciones de la biblioteca</string>
     <string name="library_sort_asc_short">Asc.</string>
     <string name="library_sort_desc_short">Desc.</string>
     <string name="library_sort_failed">No se pudieron ordenar tus canciones</string>
     <string name="library_sorting_tracks">Ordenando…</string>
+    <plurals name="library_starred_track_count">
+        <item quantity="one">%1$s canción</item>
+        <item quantity="other">%1$s canciones</item>
+    </plurals>
+    <string name="library_stats_failed">No se pudieron cargar las estadísticas</string>
+    <string name="library_tab_discovery">Descubrir</string>
+    <string name="library_tab_stats">Estadísticas</string>
+    <string name="library_title">Biblioteca</string>
     <string name="mix_detail_actions_menu_aria">Acciones del mix</string>
     <string name="mix_detail_refresh_failed_toast">Error al actualizar: %1$s</string>
     <string name="mix_detail_refresh_mix">Actualizar mix</string>
@@ -1104,10 +1152,12 @@
     <string name="modal_back">Volver</string>
     <string name="modal_cancel">Cancelar</string>
     <string name="modal_close">Cerrar</string>
+    <string name="modal_dismiss">Descartar</string>
     <string name="modal_done">Listo</string>
     <string name="modal_edit">Editar</string>
     <string name="modal_loading_more">Cargando más...</string>
     <string name="modal_lossy_chip">LOSSY · %1$s</string>
+    <string name="modal_offline_only">Solo sin conexión</string>
     <string name="modal_retry">Reintentar</string>
     <string name="modal_saving">Guardando...</string>
     <string name="modal_select_all">Seleccionar todo</string>
@@ -1137,9 +1187,19 @@
     <string name="player_endless_toggle_aria">Seguir al terminar la cola</string>
     <string name="player_expires_today">Caduca hoy</string>
     <string name="player_favorite_and_keep">Favorito y guardar</string>
-    <string name="player_favorite_failed">No se pudo cambiar el favorito «%1$s»: %2$s</string>
     <string name="player_favorite_short">Favorito</string>
     <string name="player_favorited">En favoritos</string>
+    <string name="player_heart_add_failed">No se pudo añadir «%1$s» a favoritos. %2$s</string>
+    <string name="player_heart_reason_gone">Ya no está en tu biblioteca.</string>
+    <string name="player_heart_reason_refused">Tu servidor no aceptó el cambio.</string>
+    <string name="player_heart_reason_unsaved">No se pudo guardar en este dispositivo.</string>
+    <string name="player_heart_reason_unsent">No se pudo contactar con tu servidor.</string>
+    <string name="player_heart_remove_failed">No se pudo quitar «%1$s» de favoritos. %2$s</string>
+    <plurals name="player_hearts_failed">
+        <item quantity="one">No se pudo cambiar %1$d favorito. %2$s</item>
+        <item quantity="other">No se pudieron cambiar %1$d favoritos. %2$s</item>
+    </plurals>
+    <string name="player_hearts_reason_gone">Ya no están en tu biblioteca.</string>
     <string name="player_keep">Guardar</string>
     <string name="player_keep_failed">No se pudo guardar «%1$s»: %2$s</string>
     <string name="player_kept">Guardado</string>
@@ -1148,6 +1208,7 @@
     <string name="player_move_song">Mover %1$s</string>
     <string name="player_move_up">Subir</string>
     <string name="player_not_on_this_device">No está en este dispositivo</string>
+    <string name="player_now_playing">Reproduciendo</string>
     <string name="player_on_device_badge">En %1$s</string>
     <string name="player_on_this_device">En este dispositivo</string>
     <string name="player_playing_from">Reproduciendo desde</string>
@@ -1155,6 +1216,7 @@
     <string name="player_queue_empty_remote_hint">Reproduce una canción, álbum o mix para escuchar en %1$s.</string>
     <string name="player_queue_empty_remote_title">La cola en %1$s está vacía</string>
     <string name="player_queue_empty_title">La cola está vacía</string>
+    <string name="player_queue_place">%1$s de %2$d</string>
     <string name="player_radio">Radio</string>
     <string name="player_refresh_songs">Buscar otras canciones</string>
     <string name="player_remove">Quitar</string>
@@ -1179,11 +1241,15 @@
     <string name="playlists_preview_btn">Vista previa</string>
     <string name="playlists_public_only_hint">Solo playlists públicas. Las canciones ya presentes se añaden al instante y las que faltan se ponen en cola automáticamente.</string>
     <string name="playlists_queue_playlist_default">Playlist de cola</string>
+    <string name="playlists_review_already_there">Esta playlist ya está ahí. Ábrela para ver sus canciones.</string>
     <string name="playlists_review_check_again">Comprobar de nuevo</string>
     <string name="playlists_review_clear">Quitar selección</string>
     <string name="playlists_review_fact_library">%1$d en tu biblioteca</string>
     <string name="playlists_review_fact_queued">%1$d en cola</string>
-    <string name="playlists_review_fact_running">%1$d descargando</string>
+    <plurals name="playlists_review_fact_running">
+        <item quantity="one">%1$d descargando</item>
+        <item quantity="other">%1$d descargando</item>
+    </plurals>
     <string name="playlists_review_failed">No se pudo iniciar la importación. Inténtalo de nuevo.</string>
     <plurals name="playlists_review_first_songs">
         <item quantity="one">Solo la primera canción</item>
@@ -1196,12 +1262,14 @@
     <string name="playlists_review_import_none">Importar canciones</string>
     <string name="playlists_review_library_away">Soulbeet no pudo comprobar tu biblioteca.</string>
     <string name="playlists_review_link_away">El servicio de música no responde. Inténtalo de nuevo en un momento.</string>
+    <string name="playlists_review_link_no_playlist">Este enlace no lleva a una playlist con canciones.</string>
     <string name="playlists_review_link_unusable">No se puede abrir este enlace. Comprueba que esté completo y sea público.</string>
     <string name="playlists_review_match_note">Lo más parecido en la biblioteca: %1$s. Al importar se puede descargar otra versión.</string>
     <string name="playlists_review_name_taken">Ya tienes una playlist con este nombre. Elige otro.</string>
     <string name="playlists_review_no_answer">El servidor no responde. Puede que la importación haya empezado. Comprobar de nuevo nunca importa dos veces.</string>
     <string name="playlists_review_none_started">No se pudo iniciar ninguna canción</string>
     <string name="playlists_review_offline">El modo Solo sin conexión está activo. Desactívalo para importar.</string>
+    <string name="playlists_review_open_playlist">Abrir playlist</string>
     <plurals name="playlists_review_open_refused">
         <item quantity="one">Revisar canción</item>
         <item quantity="other">Revisar canciones</item>
@@ -1226,6 +1294,10 @@
     <string name="playlists_review_retry_gone">Esta importación ya no se conserva. Busca las canciones para añadirlas.</string>
     <string name="playlists_review_retry_none">Reintentar canciones</string>
     <string name="playlists_review_retry_note">Cada canción mantiene su lugar en la playlist.</string>
+    <plurals name="playlists_review_retry_refused">
+        <item quantity="one">%1$d canción sigue sin poder iniciarse</item>
+        <item quantity="other">%1$d canciones siguen sin poder iniciarse</item>
+    </plurals>
     <string name="playlists_review_retrying">Reintentando...</string>
     <string name="playlists_review_select_all">Seleccionar todo</string>
     <plurals name="playlists_review_selected">
@@ -1253,10 +1325,13 @@
     <string name="playlists_review_total_download">%1$d por descargar</string>
     <string name="playlists_review_total_library">%1$d en la biblioteca</string>
     <plurals name="playlists_review_total_possible">
-        <item quantity="one">%1$d posible coincidencia</item>
-        <item quantity="other">%1$d posibles coincidencias</item>
+        <item quantity="one">%1$d por revisar</item>
+        <item quantity="other">%1$d por revisar</item>
     </plurals>
-    <string name="playlists_review_total_unchecked">%1$d sin comprobar</string>
+    <plurals name="playlists_review_total_unchecked">
+        <item quantity="one">%1$d sin comprobar</item>
+        <item quantity="other">%1$d sin comprobar</item>
+    </plurals>
     <string name="playlists_save_playlist_btn">Guardar playlist</string>
     <string name="playlists_select_one_track">Selecciona al menos una canción para importar.</string>
     <plurals name="playlists_songs_in_order">
@@ -1488,6 +1563,7 @@
     <string name="share_added_queue_single">Añadido a la cola</string>
     <string name="share_capture_edit_link">Editar enlace</string>
     <string name="share_no_recipients_title">No hay destinatarios disponibles</string>
+    <string name="share_play_all">Reproducir todo</string>
     <string name="share_playing_next_single">A continuación</string>
     <string name="share_recipients_failed">No se pudieron cargar los destinatarios</string>
     <string name="share_target_label">Importar a Soulbeet</string>
@@ -1498,10 +1574,27 @@
     <string name="track_row_paused_number_aria">En pausa: pista %1$s, %2$s de %3$s</string>
     <string name="track_row_play_number_aria">Reproducir la pista %1$s, %2$s de %3$s</string>
     <string name="undo_back_in_discover">«%1$s» vuelve a estar en Descubrir</string>
+    <plurals name="undo_changes_not_saved">
+        <item quantity="one">No se guardó %1$d cambio</item>
+        <item quantity="other">No se guardaron %1$d cambios</item>
+    </plurals>
+    <string name="undo_delete_failed">No se ha eliminado. %1$s (%2$s)</string>
+    <plurals name="undo_deletes_failed">
+        <item quantity="one">No se pudo eliminar %1$d canción: %2$s</item>
+        <item quantity="other">No se pudieron eliminar %1$d canciones: %2$s</item>
+    </plurals>
     <string name="undo_deleting">Eliminando «%1$s» de la biblioteca</string>
     <string name="undo_dropped">Se descartó «%1$s»</string>
     <string name="undo_hiding">Ocultando «%1$s» de tus mix</string>
+    <string name="undo_not_deleted">No se eliminó «%1$s»</string>
+    <string name="undo_not_dropped">No se descartó «%1$s»</string>
+    <string name="undo_not_hidden">No se ocultó «%1$s»</string>
+    <plurals name="undo_not_removed">
+        <item quantity="one">No se quitó %1$d canción</item>
+        <item quantity="other">No se quitaron %1$d canciones</item>
+    </plurals>
     <string name="undo_restored">Se restauró «%1$s»</string>
+    <string name="undo_unfavorited">Se quitó de favoritos: %1$s</string>
     <string name="vibe_energy_and_up">%1$s o más</string>
     <string name="vibe_energy_any">Cualquier energía</string>
     <string name="vibe_energy_electric">Eléctrico</string>

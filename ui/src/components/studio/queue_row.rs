@@ -25,7 +25,6 @@ pub(super) fn PlayingCard(
             role: "listitem",
             "data-slot": "{entry.display_index}",
             "data-queue-index": "{entry.queue_index}",
-            "data-focus-row": "true",
             class: "beet-queue-row relative grid grid-cols-[44px_minmax(0,1fr)_auto] items-center gap-x-[12px] min-h-[68px] p-[12px] rounded-[12px] bg-beet-surface",
             div { class: "size-[44px] rounded-[6px] overflow-hidden bg-beet-surface-high",
                 CoverImage {
@@ -92,7 +91,6 @@ pub(super) fn QueueRow(
             "data-max": range.map(|r| r.last),
             "data-song": "{song.id}",
             "data-queue-index": "{entry.queue_index}",
-            "data-focus-row": "true",
             class: "beet-queue-row relative grid grid-cols-[44px_minmax(0,1fr)_auto] items-center gap-x-[12px] min-h-[56px] md:pointer-fine:min-h-[52px] px-[12px] py-[6px] rounded-[8px] hover:bg-beet-surface-low has-focus-visible:bg-beet-surface-low",
             div { class: "beet-queue-cell justify-items-center items-center",
                 span { class: "beet-queue-fact tabular-nums-mono text-[12px] text-beet-text-tertiary", "{at + 1}" }

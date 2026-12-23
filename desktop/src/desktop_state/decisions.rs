@@ -2,16 +2,14 @@
 
 use std::sync::Arc;
 
-use client_core::models::{OutboxMutation, RefusedDecision};
+use client_core::models::OutboxMutation;
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use ui::{
     song_ids, DecisionSong, PendingDropItem, PlayerContext, PlayerTrack, Removal, SongDecision,
 };
 
-use super::{
-    compute_discovery_days_remaining, discard_error, spawn_studio_task, DesktopStudio,
-};
+use super::{discard_error, spawn_studio_task, DesktopStudio};
 
 impl DesktopStudio {
     /// Every button, key and menu entry that decides about a song ends here, also from the mini
@@ -99,11 +97,11 @@ impl DesktopStudio {
         });
     }
 
-    /// Sends what waits on this computer. A Keep or a heart that the server will not take is taken
-    /// back here as well, however long ago it was. True if there was one.
+    /// Sends what waits on this computer. What the server will not take is taken back here as well,
+    /// however long ago it was. True if there was something.
     pub(super) async fn send_outbox(&mut self, core: &Arc<SoulbeetCore>) -> bool {
         self.drain_outbox(core).await;
-        self.take_refused(core).await
+        self.tell_refused_changes(core).await
     }
 
     pub(super) async fn drain_outbox(&mut self, core: &Arc<SoulbeetCore>) {
@@ -115,69 +113,33 @@ impl DesktopStudio {
         }
     }
 
-    /// The core has given the refused songs back already. The lists, the player and the details
-    /// follow, with one message.
-    pub(super) async fn take_refused(&mut self, core: &Arc<SoulbeetCore>) -> bool {
-        if !self.is_current_core(core) {
-            return false;
-        }
-        let refused = core.take_refused_decisions().await.unwrap_or_else(|err| {
-            tracing::warn!("refused decisions could not be read: {err}");
-            Vec::new()
-        });
-        let picks = if refused.is_empty() {
-            Vec::new()
-        } else {
-            core.list_discovery_triage(true).await.unwrap_or_default()
-        };
-        if refused.is_empty() || !self.is_current_core(core) {
-            return false;
-        }
-        let player = self.player();
-        for one in &refused {
-            let ids = song_ids(one.discovery_track_id.as_deref(), &one.song_id);
-            let pick = picks.iter().find(|pick| {
-                ids.contains(&pick.id) || pick.song_id.as_ref().is_some_and(|id| ids.contains(id))
-            });
-            self.show_given_back(player, one, pick.and_then(compute_discovery_days_remaining));
-            self.decisions.end_refused(&ids);
-        }
-        self.push_mini_snapshot(player);
-        self.bump_library();
-        let t = self.settings_translator();
-        self.notices.show(match refused.as_slice() {
-            [one] if one.kept => t.player_keep_failed(&one.title, t.errors_try_again()),
-            [one] => t.player_favorite_failed(&one.title, t.errors_try_again()),
-            _ => t.player_decisions_failed().to_string(),
-        });
-        true
-    }
-
-    /// Only what the decision had changed. Stars and a heart from a later moment stay.
-    fn show_given_back(
+    /// Only what the decision had changed. Stars and a heart from a later moment stay. `pick` is the
+    /// song if it waits in Discovery again.
+    pub(super) fn show_given_back(
         &mut self,
         player: PlayerContext,
-        one: &RefusedDecision,
-        days_remaining: Option<u32>,
+        song_id: &str,
+        pick: Option<&PlayerTrack>,
+        starred: Option<bool>,
     ) {
-        let pick = one.discovery_track_id.as_deref();
+        let discovery_id = pick.and_then(|pick| pick.discovery_track_id.as_deref());
         {
             let mut state = player.state_signal();
             let mut state = state.write();
-            if one.waits_again {
-                state.restore_discovery_state(&one.song_id, pick, days_remaining);
+            if let Some(pick) = pick {
+                state.restore_discovery_state(song_id, discovery_id, pick.days_remaining);
             }
-            if one.starred.is_some() {
-                state.apply_curation_update(&one.song_id, one.starred, None, false);
+            if starred.is_some() {
+                state.apply_curation_update(song_id, starred, None, false);
             }
         }
-        self.change_inspected(&song_ids(pick, &one.song_id), |shown| {
-            if one.waits_again {
+        self.change_inspected(&song_ids(discovery_id, song_id), |shown| {
+            if let Some(pick) = pick {
                 shown.is_discovery = true;
-                shown.discovery_track_id = one.discovery_track_id.clone();
-                shown.days_remaining = days_remaining;
+                shown.discovery_track_id = pick.discovery_track_id.clone();
+                shown.days_remaining = pick.days_remaining;
             }
-            shown.starred = one.starred.unwrap_or(shown.starred);
+            shown.starred = starred.unwrap_or(shown.starred);
         });
     }
 
@@ -206,47 +168,6 @@ impl DesktopStudio {
         if let Some(shown) = inspected.as_mut().filter(|t| DecisionSong::from(&**t).is(ids)) {
             change(shown);
         }
-    }
-
-    fn star_track(&mut self, player: PlayerContext, track: PlayerTrack, starred: bool) {
-        let Some(core) = self.core.peek().clone().filter(|_| !track.id.is_empty()) else {
-            return;
-        };
-        self.show_star(player, &track, starred);
-        let mut studio = *self;
-        spawn_studio_task(self.core, async move {
-            let saved = core
-                .enqueue_mutation(OutboxMutation::Star {
-                    song_id: track.id.clone(),
-                    starred,
-                    discovery_track_id: track.discovery_track_id.clone(),
-                })
-                .await;
-            if !studio.is_current_core(&core) {
-                return;
-            }
-            let t = studio.settings_translator();
-            if let Err(err) = saved {
-                studio.show_star(player, &track, !starred);
-                let reason = discard_error(t, &err);
-                studio.notices.show(t.player_favorite_failed(&track.title, &reason));
-                return;
-            }
-            if starred {
-                studio.decisions.say(t.player_favorited());
-            }
-            studio.finish_curation(&core).await;
-        });
-    }
-
-    fn show_star(&mut self, player: PlayerContext, track: &PlayerTrack, starred: bool) {
-        player
-            .state_signal()
-            .write()
-            .apply_curation_update(&track.id, Some(starred), None, false);
-        let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
-        self.change_inspected(&ids, |shown| shown.starred = starred);
-        self.push_mini_snapshot(player);
     }
 
     /// A Discovery song leaves at once and can be brought back for five seconds.

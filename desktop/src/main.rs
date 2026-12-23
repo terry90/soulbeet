@@ -18,6 +18,7 @@ mod playback_cause;
 mod source_picks;
 mod vibe_api;
 mod views;
+mod waiting_removals;
 mod window_chrome;
 
 #[cfg(any(target_os = "macos", test))]
@@ -44,7 +45,7 @@ use crate::assets::StudioAssets;
 use crate::audio_mpv::ensure_c_numeric_locale;
 use crate::desktop_state::{
     fail_closed_guard_preview, play_inspected, use_desktop_studio, DesktopConfig,
-    DesktopLibraryTab, DesktopStudioProvider, PlaylistAddition,
+    DesktopStudioProvider, PlaylistAddition,
 };
 use crate::views::settings::{settings_commands, SettingsTarget};
 use crate::views::{
@@ -134,6 +135,7 @@ fn DesktopRoot() -> Element {
     rsx! {
         DesktopWindowFrame { oled_mode, show_brand_logo: !is_configured,
             if !is_configured {
+                ui::FloatingNotice { notices: studio.notices }
                 SetupView {}
             } else {
                 DesktopShell {}
@@ -274,13 +276,17 @@ fn DesktopShell() -> Element {
                     const role = active ? active.getAttribute("role") : null;
                     const lowerRole = role ? role.toLowerCase() : "";
                     const editable = !!(active && active.isContentEditable);
-                    const nativeDialogOpen = !!document.querySelector("dialog[open]");
-                    const dialogOpen = nativeDialogOpen
-                        || !!document.querySelector('[role="dialog"][aria-modal="true"]:not([inert])');
                     const ctrlOrMeta = !!(evt.ctrlKey || evt.metaKey);
                     const key = evt.key || "";
+                    const isUndo = ctrlOrMeta && !evt.shiftKey && !evt.altKey && key.toLowerCase() === "z";
+                    if (isUndo && evt.repeat) return;
+                    // The notice lies in front of drawers and sheets, only a native dialog covers it.
+                    const nativeDialogOpen = !!document.querySelector("dialog[open]");
+                    const dialogOpen = nativeDialogOpen
+                        || (!isUndo && !!document.querySelector('[role="dialog"][aria-modal="true"]:not([inert])'));
 
-                    const handled = (ctrlOrMeta && key.toLowerCase() === "k")
+                    const handled = isUndo
+                        || (ctrlOrMeta && key.toLowerCase() === "k")
                         || key === "Escape"
                         || (!ctrlOrMeta && !evt.altKey && (
                             key === " "
@@ -383,6 +389,10 @@ fn DesktopShell() -> Element {
                     continue;
                 }
 
+                if ui::is_undo_chord(key, ctrl, shift, alt) {
+                    st.undo.undo_latest();
+                    continue;
+                }
                 if ctrl && key.eq_ignore_ascii_case("k") {
                     st.cmdk_open.toggle();
                     continue;
@@ -528,7 +538,7 @@ fn DesktopShell() -> Element {
                             StudioNavSection::Home => rsx! { HomeView {} },
                             StudioNavSection::Discover => rsx! { DiscoverView {} },
                             StudioNavSection::Search => rsx! { SearchView {} },
-                            StudioNavSection::Library => rsx! { LibraryView {} },
+                            StudioNavSection::Library => rsx! { LibraryView { settings: settings_target } },
                             StudioNavSection::Activity => rsx! { ActivityView {} },
                             StudioNavSection::Settings => rsx! { SettingsView { target: settings_target } },
                         }
@@ -716,6 +726,7 @@ fn DesktopShell() -> Element {
             }
 
             ui::FloatingNotice { notices: studio.notices }
+            desktop_state::ImportNotice {}
 
             // Shared Add-to-Playlist Picker Modal
             if let Some(songs) = studio.collections.add_to_playlist.read().clone() {
@@ -815,7 +826,7 @@ fn DesktopShell() -> Element {
                         }
                         "nav.search" => studio.active_section.set(StudioNavSection::Search),
                         "nav.library" => studio.active_section.set(StudioNavSection::Library),
-                        "nav.library_care" => studio.open_library_tab(DesktopLibraryTab::Care),
+                        "nav.library_care" => studio.open_library_tab(ui::LibrarySection::Care),
                         "nav.activity" => studio.open_activity(ActivityTab::Transfers),
                         "nav.settings" => {
                             settings_target.set(None);

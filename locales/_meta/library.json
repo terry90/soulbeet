@@ -2,7 +2,8 @@
   "library.title": {
     "slot": "page_title",
     "max_chars": 20,
-    "context": "Heading for the Library view"
+    "context": "Heading for the Library view",
+    "android": "app"
   },
   "library.albums": {
     "slot": "filter_tab",
@@ -97,7 +98,8 @@
   },
   "modal.dismiss": {
     "slot": "button",
-    "max_chars": 20
+    "max_chars": 20,
+    "android": "app"
   },
   "modal.undo": {
     "slot": "button",
@@ -128,6 +130,12 @@
     "context": "Notice with Undo. The song loses its favorite and gets one star when the five seconds are over",
     "android": "app"
   },
+  "undo.unfavorited": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Notice with Undo after the heart of a song was taken off in a list of favorites. The title stands last, a small screen cuts the end",
+    "android": "app"
+  },
   "undo.restored": {
     "slot": "android_toast",
     "max_chars": 48,
@@ -144,7 +152,12 @@
     "context": "The song is back in Discovery"
   },
   "undo.delete_failed": {
-    "context": "The file is still there"
+    "context": "The file is still there",
+    "android": "app"
+  },
+  "undo.deletes_failed": {
+    "context": "Several songs are still there. The error is a sentence",
+    "android": "app"
   },
   "undo.hide_failed": {
     "context": "The song keeps its favorite and stars"
@@ -152,13 +165,44 @@
   "undo.drop_waiting": {
     "context": "The connection failed after the five seconds. Nothing is lost"
   },
+  "undo.not_dropped": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Said after signing out when the server could not be reached. The song is still in Discovery",
+    "android": "app"
+  },
+  "undo.not_deleted": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Said after signing out or at the next start. The file is still there",
+    "android": "app"
+  },
+  "undo.not_hidden": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Said after signing out or at the next start. The song keeps its favorite and stars",
+    "android": "app"
+  },
+  "undo.not_removed": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Several songs whose Drop or deletion did not reach the server",
+    "android": "app"
+  },
+  "undo.changes_not_saved": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Said after signing out. Favorites, ratings, plays or removals that did not reach the server any more",
+    "android": "app"
+  },
   "modal.ok": {
     "slot": "button",
     "max_chars": 10
   },
   "modal.offline_only": {
     "slot": "compact_pill",
-    "max_chars": 24
+    "max_chars": 24,
+    "android": "app"
   },
   "modal.online": {
     "slot": "compact_pill",
@@ -337,7 +381,7 @@
   "playlists.review_total_possible": {
     "slot": "totals",
     "max_chars": 40,
-    "context": "Part of the totals above Import, these songs are also in the number to download",
+    "context": "Part of the totals above Import: the library has a similar version, so the listener should look at these songs",
     "android": "app"
   },
   "playlists.review_total_unchecked": {
@@ -362,6 +406,18 @@
     "slot": "note",
     "max_chars": 90,
     "context": "Why the import cannot start",
+    "android": "app"
+  },
+  "playlists.review_already_there": {
+    "slot": "note",
+    "max_chars": 90,
+    "context": "An import without an answer was asked for again and its playlist exists",
+    "android": "app"
+  },
+  "playlists.review_open_playlist": {
+    "slot": "button",
+    "max_chars": 30,
+    "context": "Opens the playlist an unanswered import has made",
     "android": "app"
   },
   "playlists.review_offline": {
@@ -502,10 +558,22 @@
     "context": "Asking again for refused songs failed",
     "android": "app"
   },
+  "playlists.review_retry_refused": {
+    "slot": "note",
+    "max_chars": 70,
+    "context": "Songs were asked for again and refused again",
+    "android": "app"
+  },
   "playlists.review_link_unusable": {
     "slot": "note",
     "max_chars": 100,
     "context": "A pasted or shared link leads to nothing",
+    "android": "app"
+  },
+  "playlists.review_link_no_playlist": {
+    "slot": "note",
+    "max_chars": 100,
+    "context": "A pasted link leads to a single song, an empty playlist or something else",
     "android": "app"
   },
   "playlists.review_link_away": {
@@ -747,6 +815,60 @@
     "protected_terms": [
       "Navidrome"
     ]
+  },
+  "dashboard.empty_title": {
+    "android": "app"
+  },
+  "dashboard.top_artist": {
+    "android": "app"
+  },
+  "dashboard.no_plays_yet": {
+    "android": "app"
+  },
+  "dashboard.albums_and_artists": {
+    "android": "app"
+  },
+  "dashboard.runtime": {
+    "android": "app"
+  },
+  "dashboard.rating_health": {
+    "android": "app"
+  },
+  "dashboard.rated_unrated": {
+    "android": "app"
+  },
+  "dashboard.total_plays": {
+    "android": "app"
+  },
+  "dashboard.genres_title": {
+    "android": "app"
+  },
+  "dashboard.top_genre_line": {
+    "android": "app"
+  },
+  "dashboard.no_genres_yet": {
+    "android": "app"
+  },
+  "dashboard.rating_dist": {
+    "android": "app"
+  },
+  "dashboard.top_genres": {
+    "android": "app"
+  },
+  "dashboard.no_genres_indexed": {
+    "android": "app"
+  },
+  "dashboard.top_played_artists": {
+    "android": "app"
+  },
+  "dashboard.no_artist_plays": {
+    "android": "app"
+  },
+  "dashboard.most_played_tracks": {
+    "android": "app"
+  },
+  "dashboard.no_track_plays": {
+    "android": "app"
   },
   "modal.lossy_chip": {
     "context": "Mark on a download from a service that has lossy files only",
@@ -1578,17 +1700,15 @@
       "FLAC"
     ]
   },
-  "library.tab_starred": {
-    "slot": "filter_tab",
-    "max_chars": 16
-  },
   "library.tab_discovery": {
     "slot": "filter_tab",
-    "max_chars": 16
+    "max_chars": 16,
+    "android": "app"
   },
   "library.tab_stats": {
     "slot": "filter_tab",
-    "max_chars": 16
+    "max_chars": 16,
+    "android": "app"
   },
   "library.empty_tracks_offline": {
     "protected_terms": [
@@ -1959,6 +2079,87 @@
   },
   "library.previous_tracks_aria": {
     "context": "Spoken name of the list while a new search runs or after it failed"
+  },
+  "library.favorites_none_hint": {
+    "slot": "empty_state",
+    "context": "Under Your favorite songs when there are none yet",
+    "android": "app"
+  },
+  "library.favorites_find": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Opens Search from the empty favorites",
+    "android": "app"
+  },
+  "library.favorites_unlinked": {
+    "slot": "empty_state",
+    "context": "Favorites without a linked Navidrome account",
+    "android": "app"
+  },
+  "library.favorites_unlinked_hint": {
+    "protected_terms": [
+      "Navidrome"
+    ],
+    "android": "app"
+  },
+  "library.favorites_connect": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Opens the settings of the Navidrome account",
+    "protected_terms": [
+      "Navidrome"
+    ],
+    "android": "app"
+  },
+  "library.favorites_failed": {
+    "slot": "empty_state",
+    "context": "The favorites could not be fetched",
+    "android": "app"
+  },
+  "library.favorites_refresh_failed": {
+    "slot": "status",
+    "max_chars": 32,
+    "context": "In the place of the number of songs, before Retry. The songs shown are the last known ones",
+    "android": "app"
+  },
+  "library.favorites_offline_hint": {
+    "context": "Under Offline Only when no favorite is saved on this device",
+    "android": "app"
+  },
+  "library.no_starred_yet": {
+    "android": "app"
+  },
+  "library.favorites_failed_hint": {
+    "android": "app"
+  },
+  "library.starred_track_count": {
+    "android": "app"
+  },
+  "library.sections_aria": {
+    "android": "app"
+  },
+  "share.play_all": {
+    "android": "app"
+  },
+  "library.stats_failed": {
+    "slot": "empty_state",
+    "context": "The statistics could not be read, above Retry",
+    "android": "app"
+  },
+  "care.n_plays": {
+    "android": "app"
+  },
+  "library.loading_stats": {
+    "android": "app"
+  },
+  "library.album_count": {
+    "android": "app"
+  },
+  "library.album_count_more": {
+    "context": "At least this many albums, more can be loaded"
+  },
+  "library.artist_count": {
+    "android": "app"
   },
   "playlists.save_playlist_btn": {
     "slot": "button",

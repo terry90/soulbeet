@@ -25,19 +25,35 @@
   "modal.removing": "Suppression...",
   "modal.retrying": "Nouvelle tentative...",
   "modal.applying": "Application...",
-  "modal.dismiss": "Fermer",
+  "modal.dismiss": "Ignorer",
   "modal.dismiss_notification": "Fermer la notification",
   "modal.undo": "Annuler",
   "undo.dropped": "« {title} » ignoré",
   "undo.dropped_aria": "Annuler : « {title} » ignoré",
   "undo.deleting": "Suppression de « {title} » de la bibliothèque",
   "undo.hiding": "Masquage de « {title} » de vos mix",
+  "undo.unfavorited": "Retiré des favoris : {title}",
   "undo.restored": "« {title} » rétabli",
   "undo.back_in_discover": "« {title} » est de retour dans Découvrir",
   "undo.drop_failed": "Impossible d’ignorer « {title} » : {error}",
   "undo.delete_failed": "Non supprimé. {error} ({title})",
+  "undo.deletes_failed": {
+    "one": "Impossible de supprimer {count} titre : {error}",
+    "other": "Impossible de supprimer {count} titres : {error}"
+  },
   "undo.hide_failed": "Non masqué. {error} ({title})",
   "undo.drop_waiting": "« {title} » sera ignoré dès que votre serveur répondra.",
+  "undo.not_dropped": "« {title} » n’a pas été ignoré",
+  "undo.not_deleted": "« {title} » n’a pas été supprimé",
+  "undo.not_hidden": "« {title} » n’a pas été masqué",
+  "undo.not_removed": {
+    "one": "{count} titre n’a pas été retiré",
+    "other": "{count} titres n’ont pas été retirés"
+  },
+  "undo.changes_not_saved": {
+    "one": "{count} modification n’a pas été enregistrée",
+    "other": "{count} modifications n’ont pas été enregistrées"
+  },
   "modal.ok": "OK",
   "modal.select_all": "Tout sélectionner",
   "modal.deselect_all": "Tout désélectionner",
@@ -299,10 +315,11 @@
   "shortcuts.focus_search": "Activer la recherche ou le filtre",
   "shortcuts.show_shortcuts": "Afficher les raccourcis clavier",
   "shortcuts.close_modal": "Fermer la fenêtre ou le panneau",
-  "shortcuts.favorite": "Ajouter ou retirer le titre des favoris",
+  "shortcuts.favorite": "Ajouter aux favoris ou retirer",
   "shortcuts.rate": "Noter le titre de 1 à 5 étoiles",
   "shortcuts.keep": "Conserver la suggestion actuelle",
   "shortcuts.drop_remove": "Retirer ou supprimer le titre actuel",
+  "shortcuts.undo": "Annuler, tant que c’est proposé",
   "shortcuts.track_radio": "Lancer la radio depuis le titre actuel",
   "shortcuts.toggle_queue": "Afficher / masquer la file d'attente",
   "shortcuts.toggle_lyrics": "Afficher / masquer les paroles synchronisées",
@@ -385,7 +402,6 @@
   "share.capture_input_label": "Collez un lien Spotify, YouTube Music, Deezer ou ListenBrainz",
   "share.capture_lookup_btn": "Analyser le lien",
   "share.capture_looking_up": "Analyse du lien partagé...",
-  "share.capture_error_title": "Impossible d'ouvrir ce lien",
   "share.capture_search_soulbeet": "Rechercher dans Soulbeet",
   "share.capture_edit_link": "Modifier le lien",
   "share.capture_cover_alt": "Pochette de {title}",
@@ -484,16 +500,21 @@
   "playlists.review_total_library": "{count} dans la bibliothèque",
   "playlists.review_total_download": "{count} à télécharger",
   "playlists.review_total_possible": {
-    "one": "{count} correspondance possible",
-    "other": "{count} correspondances possibles"
+    "one": "{count} à vérifier",
+    "other": "{count} à vérifier"
   },
-  "playlists.review_total_unchecked": "{count} non vérifiés",
+  "playlists.review_total_unchecked": {
+    "one": "{count} non vérifié",
+    "other": "{count} non vérifiés"
+  },
   "playlists.review_import": {
     "one": "Importer {count} titre",
     "other": "Importer {count} titres"
   },
   "playlists.review_import_none": "Importer des titres",
   "playlists.review_name_taken": "Vous avez déjà une playlist de ce nom. Choisissez un autre nom.",
+  "playlists.review_already_there": "Cette playlist existe maintenant. Ouvrez-la pour voir ses titres.",
+  "playlists.review_open_playlist": "Ouvrir la playlist",
   "playlists.review_offline": "Le mode Hors ligne uniquement est actif. Désactivez-le pour importer.",
   "playlists.review_library_away": "Soulbeet n'a pas pu vérifier votre bibliothèque.",
   "playlists.review_check_again": "Vérifier à nouveau",
@@ -506,7 +527,10 @@
   "playlists.review_none_started": "Aucun titre n'a pu démarrer",
   "playlists.review_fact_library": "{count} dans votre bibliothèque",
   "playlists.review_fact_queued": "{count} en file",
-  "playlists.review_fact_running": "{count} en téléchargement",
+  "playlists.review_fact_running": {
+    "one": "{count} en téléchargement",
+    "other": "{count} en téléchargement"
+  },
   "playlists.review_refused": {
     "one": "{count} titre n'a pas pu démarrer",
     "other": "{count} titres n'ont pas pu démarrer"
@@ -532,7 +556,12 @@
   "playlists.review_retry_note": "Chaque titre garde sa place dans la playlist.",
   "playlists.review_retry_gone": "Cette importation n'est plus conservée. Cherchez les titres pour les ajouter.",
   "playlists.review_retry_failed": "Cela n'a pas fonctionné. Réessayez.",
+  "playlists.review_retry_refused": {
+    "one": "{count} titre n'a toujours pas pu démarrer",
+    "other": "{count} titres n'ont toujours pas pu démarrer"
+  },
   "playlists.review_link_unusable": "Ce lien ne peut pas être ouvert. Vérifiez qu'il est complet et public.",
+  "playlists.review_link_no_playlist": "Ce lien ne mène pas à une playlist avec des titres.",
   "playlists.review_link_away": "Le service de musique ne répond pas. Réessayez dans un instant.",
   "playlists.review_toast_refused": {
     "one": "« {name} » importée. {count} titre n'a pas pu démarrer.",
@@ -1539,7 +1568,7 @@
   "activity.lossy_badge": "Avec perte",
   "activity.skip": "Ignorer",
   "activity.archival_title": "Mises à niveau FLAC d'archivage",
-  "activity.archival_desc": "Titres avec perte remplacés automatiquement en qualité sans perte une fois conservés ou mis en favoris.",
+  "activity.archival_desc": "Titres avec perte remplacés automatiquement en qualité sans perte une fois conservés ou ajoutés aux favoris.",
   "activity.loading_upgrades": "Chargement des mises à niveau...",
   "activity.no_upgrades": "Aucune mise à niveau FLAC prévue pour le moment.",
   "activity.already_lossless": "Déjà Lossless",
@@ -1568,7 +1597,6 @@
   "activity.received_from": "Reçu de {user}",
   "activity.load_more_shares": "Charger plus de partages",
   "library.sections_aria": "Sections de la bibliothèque",
-  "library.tab_starred": "Favoris",
   "library.tab_discovery": "Découverte",
   "library.tab_stats": "Stats",
   "library.matching_track_count": {
@@ -1583,13 +1611,14 @@
     "one": "{count} album",
     "other": "{count} albums"
   },
+  "library.album_count_more": "{formatted}+ albums",
   "library.artist_count": {
     "one": "{count} artiste",
     "other": "{count} artistes"
   },
   "library.starred_track_count": {
-    "one": "{count} titre favori",
-    "other": "{count} titres favoris"
+    "one": "{formatted} titre",
+    "other": "{formatted} titres"
   },
   "library.track_count_upper": {
     "one": "{count} TITRE",
@@ -1670,7 +1699,16 @@
   "library.previous_tracks_aria": "Titres de la recherche précédente",
   "library.load_more_tracks_of": "Charger plus ({shown} sur {total})",
   "library.loading_starred_aria": "Chargement des favoris",
-  "library.no_starred_yet": "Aucun titre favori. Appuyez sur S pendant la lecture pour en ajouter un.",
+  "library.no_starred_yet": "Vos titres favoris",
+  "library.favorites_none_hint": "Touchez le cœur d’un titre pour le retrouver ici.",
+  "library.favorites_find": "Trouver un titre",
+  "library.favorites_unlinked": "Connectez votre bibliothèque",
+  "library.favorites_unlinked_hint": "Associez Navidrome pour voir vos titres favoris.",
+  "library.favorites_connect": "Connecter Navidrome",
+  "library.favorites_failed": "Impossible de charger les favoris",
+  "library.favorites_failed_hint": "Votre serveur de musique n’a pas répondu. Réessayez dans un instant.",
+  "library.favorites_refresh_failed": "Actualisation échouée",
+  "library.favorites_offline_hint": "Aucun favori n’est enregistré sur cet appareil. Repassez en ligne pour tous les voir.",
   "library.starred_tracks_aria": "Titres favoris",
   "library.loading_discovery_aria": "Chargement des titres de découverte",
   "library.no_pending_discovery": "Aucun titre de découverte en attente pour le moment.",
@@ -1682,6 +1720,7 @@
   "library.play_playlist": "Lire la playlist",
   "library.rename_edit": "Renommer / Modifier",
   "library.err_load_stats": "Impossible de charger les statistiques : {err}",
+  "library.stats_failed": "Impossible de charger les statistiques",
   "library.loading_stats": "Chargement des statistiques...",
   "library.playing_next_toast": "« {title} » à suivre",
   "library.added_queue_toast": "« {title} » ajouté à la file",
@@ -1802,8 +1841,6 @@
   "library.desktop_awaiting_title": "En attente du premier remplissage",
   "library.desktop_awaiting_hint": "Les titres seront récupérés lors de la prochaine actualisation de Découverte.",
   "library.desktop_empty_pl": "Aucun titre dans cette playlist. Utilisez Ajouter à une playlist sur n'importe quel titre.",
-  "library.desktop_add_track_pl_aria": "Ajouter {title} à une playlist",
-  "library.desktop_remove_track_pl_aria": "Retirer {title} de la playlist",
   "library.desktop_select_pl_hint": "Sélectionnez une playlist pour voir ses titres, la modifier ou l'épingler hors ligne.",
   "library.desktop_back_albums": "Retour aux albums",
   "library.desktop_back_artists": "Retour aux artistes",

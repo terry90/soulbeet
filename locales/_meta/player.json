@@ -29,10 +29,6 @@
     "context": "A Discovery song could not be kept. Its three buttons are back. {error} is a short sentence",
     "android": "app"
   },
-  "player.favorite_failed": {
-    "context": "The heart of a song could not be saved, it shows again what it was before. {error} is a short sentence",
-    "android": "app"
-  },
   "player.rating_failed": {
     "context": "The stars of a song could not be saved, they show again what they were before. {error} is a short sentence"
   },
@@ -68,7 +64,9 @@
     "slot": "compact_pill",
     "max_chars": 18,
     "context": "Audio quality badge for lossless playback",
-    "protected_terms": ["Lossless"],
+    "protected_terms": [
+      "Lossless"
+    ],
     "android": "app"
   },
   "player.play": {
@@ -94,7 +92,8 @@
   "player.now_playing": {
     "slot": "panel_title",
     "max_chars": 24,
-    "context": "Heading for the active playback view"
+    "context": "Heading for the active playback view",
+    "android": "app"
   },
   "player.now_playing_upper": {
     "slot": "compact_pill",
@@ -132,13 +131,18 @@
     "slot": "inspector_note",
     "max_chars": 80,
     "context": "Rich-text audio pipeline notice showing quality and backend",
-    "tags": ["strong", "code"]
+    "tags": [
+      "strong",
+      "code"
+    ]
   },
   "player.connect_brand": {
     "slot": "panel_title",
     "max_chars": 24,
     "context": "Brand heading for multi-device Connect popover",
-    "protected_terms": ["Soulbeet"]
+    "protected_terms": [
+      "Soulbeet"
+    ]
   },
   "player.connect_offline_badge": {
     "slot": "compact_pill",
@@ -447,6 +451,43 @@
     "context": "The player went on to a downloaded song because this one is not on the device",
     "android": "media"
   },
+  "player.heart_add_failed": {
+    "context": "The song is shown as before. The reason is a sentence",
+    "android": "app"
+  },
+  "player.heart_remove_failed": {
+    "context": "The song is shown as before. The reason is a sentence",
+    "android": "app"
+  },
+  "player.heart_reason_gone": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.heart_reason_refused": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.heart_reason_unsent": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.heart_reason_unsaved": {
+    "context": "The reason after Could not add or remove a favorite",
+    "android": "app"
+  },
+  "player.hearts_reason_gone": {
+    "context": "The reason after Could not change several favorites",
+    "android": "app"
+  },
+  "player.hearts_failed": {
+    "context": "Several songs are shown as before. The reason is a sentence",
+    "android": "app"
+  },
+  "player.heart_upgrade": {
+    "protected_terms": [
+      "FLAC"
+    ]
+  },
   "player.clear_up_next": {
     "slot": "button",
     "max_chars": 20,
@@ -475,6 +516,12 @@
     "slot": "accessibility",
     "max_chars": 80,
     "context": "Spoken when a song in the queue got a new place",
+    "android": "app"
+  },
+  "player.queue_place": {
+    "slot": "status_subtitle",
+    "max_chars": 24,
+    "context": "Under the artist in the dialog that moves a song: its place among the songs of the queue",
     "android": "app"
   },
   "player.endless_label": {

@@ -131,7 +131,7 @@ impl PlayerState {
     /// Endless adds nothing while a queue can still come back: a cleared one, or the one behind New
     /// picks, which would never return if songs followed the last pick.
     pub fn endless_waits(&self) -> bool {
-        self.endless_held || self.queue_waits()
+        self.endless_held() || self.queue_waits()
     }
 
     fn begin_preview(&mut self, behind: Preview) {
@@ -408,7 +408,7 @@ mod tests {
             let mut player = Player::new();
             player.preview(&["x"], 0);
             player.run(command.clone());
-            player.state.endless_held = false;
+            player.state.endless_holds.clear();
             assert!(!player.state.endless_waits(), "{command:?}");
             player.run(PlayerCommand::TrackEnded);
             player.run(PlayerCommand::TrackEnded);
@@ -426,7 +426,7 @@ mod tests {
     #[derive(Clone, Copy)]
     struct Parts {
         player: PlayerContext,
-        songs: SongRemovals,
+        songs: SongRemovals<fn() -> String>,
         queue: crate::QueueUndo,
         coming: Signal<bool>,
     }
@@ -460,7 +460,7 @@ mod tests {
                 let queue = crate::use_queue_undo_host(player, undo);
                 let coming = use_signal(|| false);
                 use_queue_after_preview(player, move || *coming.read());
-                let songs = SongRemovals { player, undo, waiting };
+                let songs = SongRemovals { player, undo, waiting, listener: (|| "anna".into()) as fn() -> String };
                 use_hook(|| *slot.borrow_mut() = Some(Parts { player, songs, queue, coming }));
                 rsx! {}
             };
@@ -493,7 +493,7 @@ mod tests {
             let item = PendingDropItem { song_id: id.into(), discovery_track_id: None, title };
             let t = soulbeet_i18n::Translator::default();
             let offered =
-                self.act(|on| on.songs.offer(&item, removal, t, |_, _| {}, |_| async {}, || {}));
+                self.act(|on| on.songs.offer(&item, removal, t, |_, _| {}, |_| async {}, |_| async {}));
             assert!(offered);
         }
 

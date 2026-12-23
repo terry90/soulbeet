@@ -49,6 +49,15 @@ impl Message {
     fn is_confirmation(&self) -> bool {
         matches!(self, Self::Confirmation(_) | Self::Queue { .. })
     }
+
+    fn millis(&self) -> u32 {
+        match self {
+            Self::Confirmation(_) | Self::Queue { .. } => 1800,
+            Self::Disconnected => 3000,
+            // Long enough to read a reason, too.
+            Self::Status(text) => (text.chars().count() as u32 * 55).clamp(3000, 8000),
+        }
+    }
 }
 
 /// One slot per player. A new action replaces the previous message, even if its label is identical.
@@ -67,12 +76,7 @@ pub fn use_notices() -> Notices {
     use_resource(move || async move {
         let (id, message) = slot();
         if let Some(message) = message {
-            sleep_ms(if message.is_confirmation() {
-                1800
-            } else {
-                3000
-            })
-            .await;
+            sleep_ms(message.millis()).await;
             notices.expire(id);
         }
     });
@@ -93,13 +97,12 @@ impl Notices {
         self.post(Message::Status(text));
     }
 
-    /// For news of its own accord: it never takes the place of a message that is still read.
-    pub fn show_if_free(self, text: String) {
+    /// News nobody waits for. It never takes the place of a message that is still read.
+    pub fn mention(self, text: String) {
         if self.slot.peek().1.as_ref().is_none_or(Message::is_confirmation) {
             self.show(text);
         }
     }
-
     pub fn confirm(self, text: String) {
         self.post(Message::Confirmation(text));
     }
@@ -152,6 +155,11 @@ impl Notices {
 
     pub(super) fn close_dialog(mut self, id: &str) {
         self.dialogs.write().retain(|open| open != id);
+    }
+
+    /// A dialog is open, so nothing outside it can be pressed.
+    pub(crate) fn behind_dialog(self) -> bool {
+        !self.dialogs.read().is_empty()
     }
 
     fn expire(mut self, id: u64) {
@@ -256,6 +264,19 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_stays_long_enough_to_be_read() {
+        let millis = |text: &str| Message::Status(text.into()).millis();
+        assert_eq!(millis("Saved"), 3000);
+        assert!(
+            millis(
+                "Couldn’t remove “Night Drive” from favorites. It is no longer in your library."
+            ) > 4000
+        );
+        assert_eq!(millis(&"a".repeat(900)), 8000);
+        assert_eq!(Message::Confirmation("a".repeat(900)).millis(), 1800);
+    }
+
+    #[test]
     fn replacement_survives_previous_timer_and_only_one_status_renders() {
         let mut dom = VirtualDom::new(|| {
             let notices = use_notices();
@@ -291,12 +312,12 @@ mod tests {
         };
         let html = shown(|notices| {
             notices.show("Not kept".into());
-            notices.show_if_free("Synced".into());
+            notices.mention("Synced".into());
         });
         assert!(html.contains("Not kept") && !html.contains("Synced"), "{html}");
         let html = shown(|notices| {
             notices.confirm("Saved".into());
-            notices.show_if_free("Synced".into());
+            notices.mention("Synced".into());
         });
         assert!(html.contains("Synced") && !html.contains("Saved"), "{html}");
     }
@@ -359,6 +380,17 @@ mod tests {
         });
         assert!(html.contains("Added to queue"));
         assert_eq!(html.matches("beet-notice-check").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn news_nobody_waits_for_never_replaces_a_message() {
+        let html = shown_after(|notices| {
+            notices.mention("Synced".into());
+            assert_eq!(notices.slot.peek().1, Some(Message::Status("Synced".into())));
+            notices.show("Not deleted".into());
+            notices.mention("Synced".into());
+        });
+        assert!(html.contains("Not deleted"));
     }
 
     #[test]

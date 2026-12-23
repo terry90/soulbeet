@@ -1073,7 +1073,7 @@ pub(crate) fn blocked_by_other_user() -> Failure {
         FailureCode::DeleteBlockedByOtherUser,
         Stage::Delete,
         RetryAdvice::NotRetryable,
-        "Another listener rated, starred or kept this track in a playlist",
+        "Another listener rated this track or has it in their favorites or a playlist",
     )
 }
 
@@ -1346,7 +1346,7 @@ mod tests {
             refusal(lib.guard().check_song(&lib.alice(), "s1").await),
             (
                 FailureCode::DeleteBlockedByOtherUser,
-                "Another listener rated, starred or kept this track in a playlist".into()
+                "Another listener rated this track or has it in their favorites or a playlist".into()
             )
         );
     }
@@ -1395,7 +1395,7 @@ mod tests {
         library_verdict(lib.guard().check_song(&lib.alice(), "s1").await);
     }
 
-    const KEPT: &str = "Another listener rated, starred or kept this track in a playlist";
+    const KEPT: &str = "Another listener rated this track or has it in their favorites or a playlist";
 
     #[tokio::test]
     async fn another_users_private_playlist_keeps_the_track_without_naming_it() {
@@ -3392,7 +3392,7 @@ mod tests {
                 DeleteBlockedByOtherUser,
                 Stage::Delete,
                 NotRetryable,
-                "Another listener rated, starred or kept this track in a playlist",
+                "Another listener rated this track or has it in their favorites or a playlist",
                 None,
             ),
             (

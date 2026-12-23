@@ -1,5 +1,6 @@
-//! Keep and the heart change a song on this device before the server knows. If the server refuses,
-//! the song goes back to what it was, and the app tells the listener once.
+//! A Keep changes a song on this device before the server knows. If the server refuses, the song
+//! waits for its decision again, and the app tells the listener once. Hearts have their own rule,
+//! see `hearts`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -7,6 +8,7 @@ use sqlx::{SqliteConnection, SqliteExecutor, SqlitePool};
 
 use crate::db::now_unix;
 use crate::error::CoreResult;
+use crate::hearts;
 use crate::models::{OutboxMutation, OutboxRow, RefusedDecision};
 
 /// The kind of a row whose song was given back and whose message is still to be told.
@@ -15,25 +17,16 @@ pub(crate) const REFUSED: &str = "refused";
 const BEFORE: &str = "before";
 const GIVEN_BACK: &str = "given_back";
 
-/// What a decision changes, stored beside it. Rows of older versions have none and stay as they are.
+/// What a Keep changes, stored beside it. Rows of older versions have none and stay as they are.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub(crate) struct Before {
+struct Before {
     /// For the message, as a sync may take the song away before the listener is told.
     title: String,
     artist: String,
     /// The Discovery entries of the song that waited for their decision.
     picks: Vec<String>,
     is_discovery: bool,
-    heart: Option<Heart>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Heart {
-    starred: bool,
-    starred_at: Option<i64>,
-    /// What the decision wrote. Anything else in the database is a later change.
-    wrote: (bool, Option<i64>),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -41,27 +34,11 @@ struct Heart {
 struct GivenBack {
     title: String,
     artist: String,
-    kept: bool,
     waits_again: bool,
-    starred: Option<bool>,
 }
 
 pub(crate) fn can_be_given_back(mutation: &OutboxMutation) -> bool {
-    matches!(mutation, OutboxMutation::Keep { .. } | OutboxMutation::Star { .. })
-}
-
-fn keeps(mutation: &OutboxMutation) -> bool {
-    matches!(
-        mutation,
-        OutboxMutation::Keep { .. } | OutboxMutation::Star { starred: true, .. }
-    )
-}
-
-async fn heart(conn: &mut SqliteConnection, song_id: &str) -> CoreResult<Option<(bool, Option<i64>)>> {
-    Ok(sqlx::query_as("SELECT starred, starred_at FROM tracks WHERE id = ?")
-        .bind(song_id)
-        .fetch_optional(conn)
-        .await?)
+    matches!(mutation, OutboxMutation::Keep { .. })
 }
 
 /// Title and artist.
@@ -81,68 +58,52 @@ async fn names(
 
 fn pick_id(mutation: &OutboxMutation) -> Option<&str> {
     match mutation {
-        OutboxMutation::Keep { discovery_track_id, .. }
-        | OutboxMutation::Star { discovery_track_id, .. } => discovery_track_id.as_deref(),
+        OutboxMutation::Keep { discovery_track_id, .. } => discovery_track_id.as_deref(),
         _ => None,
     }
 }
 
-/// Reads the song before the decision changes it, inside the transaction that does.
-pub(crate) async fn before(
+/// The queued form of a Keep, with what the song is before it. Read inside the transaction that
+/// changes the song.
+pub(crate) async fn payload(
     conn: &mut SqliteConnection,
     mutation: &OutboxMutation,
-) -> CoreResult<Before> {
+) -> CoreResult<Option<String>> {
+    if !can_be_given_back(mutation) {
+        return Ok(None);
+    }
     let song_id = mutation.song_id();
     let (title, artist) = names(&mut *conn, mutation).await?.unwrap_or_default();
-    let mut before = Before { title, artist, ..Before::default() };
-    if let OutboxMutation::Star { .. } = mutation {
-        before.heart = heart(&mut *conn, song_id).await?.map(|(starred, starred_at)| Heart {
-            starred,
-            starred_at,
-            wrote: (starred, starred_at),
-        });
-    }
-    if let OutboxMutation::Keep { discovery_track_id, .. }
-    | OutboxMutation::Star { starred: true, discovery_track_id, .. } = mutation
-    {
-        // The same entries that the decision promotes.
-        before.picks = sqlx::query_scalar(
-            "SELECT id FROM discovery_tracks
-             WHERE LOWER(TRIM(status)) = 'pending' AND CASE WHEN ?1 IS NULL THEN song_id = ?2 ELSE id = ?1 END",
-        )
-        .bind(discovery_track_id)
-        .bind(song_id)
-        .fetch_all(&mut *conn)
-        .await?;
-        before.is_discovery =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tracks WHERE id = ? AND is_discovery = 1)")
-                .bind(song_id)
-                .fetch_one(conn)
-                .await?;
-    }
-    Ok(before)
-}
-
-/// Stores what the song was, after the decision has changed it.
-pub(crate) async fn remember(
-    conn: &mut SqliteConnection,
-    seq: i64,
-    mutation: &OutboxMutation,
-    mut before: Before,
-) -> CoreResult<()> {
-    if let Some(remembered) = &mut before.heart {
-        if let Some(wrote) = heart(&mut *conn, mutation.song_id()).await? {
-            remembered.wrote = wrote;
-        }
-    }
+    // The same entries that the decision promotes.
+    let picks = sqlx::query_scalar(
+        "SELECT id FROM discovery_tracks
+         WHERE LOWER(TRIM(status)) = 'pending' AND CASE WHEN ?1 IS NULL THEN song_id = ?2 ELSE id = ?1 END",
+    )
+    .bind(pick_id(mutation))
+    .bind(song_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let is_discovery =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tracks WHERE id = ? AND is_discovery = 1)")
+            .bind(song_id)
+            .fetch_one(conn)
+            .await?;
     let mut payload = serde_json::to_value(mutation)?;
-    payload[BEFORE] = serde_json::to_value(before)?;
-    write_payload(conn, seq, &payload).await
+    payload[BEFORE] = serde_json::to_value(Before { title, artist, picks, is_discovery })?;
+    Ok(Some(payload.to_string()))
 }
 
 async fn write_payload(conn: &mut SqliteConnection, seq: i64, payload: &Value) -> CoreResult<()> {
     sqlx::query("UPDATE mutation_outbox SET payload_json = ? WHERE seq = ?")
         .bind(payload.to_string())
+        .bind(seq)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+async fn forget(conn: &mut SqliteConnection, seq: i64) -> CoreResult<()> {
+    sqlx::query("DELETE FROM mutation_outbox WHERE seq = ?")
         .bind(seq)
         .execute(conn)
         .await?;
@@ -171,7 +132,7 @@ pub(crate) async fn fail<'e>(
     Ok(())
 }
 
-/// The server will not take this change. A Keep or a heart goes back in the same transaction.
+/// The server will not take this Keep. The song goes back in the same transaction.
 pub(crate) async fn refuse(pool: &SqlitePool, row: &OutboxRow, error: &str) -> CoreResult<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     fail(&mut *tx, row, error).await?;
@@ -198,23 +159,11 @@ async fn give_back(conn: &mut SqliteConnection, seq: i64) -> CoreResult<()> {
     if !can_be_given_back(&mutation) {
         return Ok(());
     }
-    let song_id = mutation.song_id();
-    // A heart also keeps a pick, or a song that this device does not have.
-    let keeps_it = match &mutation {
-        OutboxMutation::Star { starred, .. } => {
-            *starred && (before.is_discovery || !before.picks.is_empty() || before.heart.is_none())
-        }
-        _ => true,
-    };
-    let superseded = hand_on(conn, seq, &mutation, &mut before).await?;
+    if hand_on(conn, seq, &mutation, &mut before).await? {
+        return forget(conn, seq).await;
+    }
 
     let (title, artist) = names(&mut *conn, &mutation).await?.unwrap_or((before.title, before.artist));
-    let mut given = GivenBack {
-        title,
-        artist,
-        kept: keeps_it && !superseded.keep,
-        ..GivenBack::default()
-    };
     let mut waiting = 0;
     for pick in &before.picks {
         waiting += sqlx::query(
@@ -230,44 +179,27 @@ async fn give_back(conn: &mut SqliteConnection, seq: i64) -> CoreResult<()> {
     if before.is_discovery && (waiting > 0 || before.picks.is_empty()) {
         waiting += sqlx::query("UPDATE tracks SET is_discovery = 1, updated_at = ? WHERE id = ?")
             .bind(now_unix())
-            .bind(song_id)
+            .bind(mutation.song_id())
             .execute(&mut *conn)
             .await?
             .rows_affected();
     }
-    given.waits_again = waiting > 0;
-
-    if let (OutboxMutation::Star { starred, .. }, false) = (&mutation, superseded.heart) {
-        let mut old = !starred;
-        if let Some(heart) = &before.heart {
-            old = heart.starred;
-            let (starred, starred_at) = heart.wrote;
-            sqlx::query(
-                "UPDATE tracks SET starred = ?, starred_at = ?, updated_at = ?
-                 WHERE id = ? AND starred = ? AND starred_at IS ?",
-            )
-            .bind(heart.starred)
-            .bind(heart.starred_at)
-            .bind(now_unix())
-            .bind(song_id)
-            .bind(starred)
-            .bind(starred_at)
-            .execute(&mut *conn)
-            .await?;
-        }
-        // Without the song here only the app that shows it can turn the heart back.
-        let now = heart(&mut *conn, song_id).await?;
-        given.starred = (old != *starred && now.is_none_or(|(now, _)| now == old)).then_some(old);
+    // Its heart was refused as well, and that says it all.
+    let told_with_its_heart = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM mutation_outbox WHERE kind = 'star' AND song_id = ? AND dead_letter = 1
+             AND json_valid(payload_json) AND json_extract(payload_json, '$.refused') IS NOT NULL)",
+    )
+    .bind(mutation.song_id())
+    .fetch_one(&mut *conn)
+    .await?;
+    if told_with_its_heart {
+        return forget(conn, seq).await;
     }
-
-    if !given.kept && given.starred.is_none() {
-        sqlx::query("DELETE FROM mutation_outbox WHERE seq = ?")
-            .bind(seq)
-            .execute(conn)
-            .await?;
-        return Ok(());
-    }
-    payload[GIVEN_BACK] = serde_json::to_value(given)?;
+    payload[GIVEN_BACK] = serde_json::to_value(GivenBack {
+        title,
+        artist,
+        waits_again: waiting > 0,
+    })?;
     write_payload(&mut *conn, seq, &payload).await?;
     sqlx::query("UPDATE mutation_outbox SET kind = ? WHERE seq = ?")
         .bind(REFUSED)
@@ -277,22 +209,16 @@ async fn give_back(conn: &mut SqliteConnection, seq: i64) -> CoreResult<()> {
     Ok(())
 }
 
-/// Which part of a decision a later one has taken over.
-struct Superseded {
-    keep: bool,
-    heart: bool,
-}
-
-/// A later decision about the song wins. If it is still on its way, what the song was before is
-/// handed to it, for the case that it is refused as well.
+/// Whether a later decision about the song wins. If that one is still on its way, what the song was
+/// before is handed to it, for the case that it is refused as well.
 async fn hand_on(
     conn: &mut SqliteConnection,
     seq: i64,
     mutation: &OutboxMutation,
     before: &mut Before,
-) -> CoreResult<Superseded> {
+) -> CoreResult<bool> {
     let song_id = mutation.song_id();
-    let dropped: bool = sqlx::query_scalar(
+    let mut superseded: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM discovery_tracks
              WHERE (song_id = ?1 OR id = ?2) AND LOWER(TRIM(status)) IN ('removing', 'removed'))",
     )
@@ -300,7 +226,6 @@ async fn hand_on(
     .bind(pick_id(mutation))
     .fetch_one(&mut *conn)
     .await?;
-    let mut superseded = Superseded { keep: dropped, heart: dropped };
     let later: Vec<(i64, String)> = sqlx::query_as(
         "SELECT seq, payload_json FROM mutation_outbox
          WHERE song_id = ? AND seq > ? AND dead_letter = 0 ORDER BY seq",
@@ -310,70 +235,87 @@ async fn hand_on(
     .fetch_all(&mut *conn)
     .await?;
     for (seq, payload) in later {
-        let Ok(mut payload) = serde_json::from_str::<Value>(&payload) else {
-            continue;
-        };
-        let Ok(mutation) = OutboxMutation::deserialize(&payload) else {
-            continue;
-        };
-        if matches!(mutation, OutboxMutation::Drop { .. }) {
-            superseded = Superseded { keep: true, heart: true };
-        }
-        // Stars, a Drop and a play are never given back, so they carry nothing.
-        if !can_be_given_back(&mutation) {
-            continue;
-        }
-        let mut next = read::<Before>(&payload, BEFORE).unwrap_or_default();
-        if keeps(&mutation) {
-            superseded.keep = true;
-            next.picks.append(&mut before.picks);
-            next.is_discovery |= std::mem::take(&mut before.is_discovery);
-        }
-        if matches!(mutation, OutboxMutation::Star { .. }) {
-            superseded.heart = true;
-            if let (Some(old), Some(heart)) = (before.heart.take(), &mut next.heart) {
-                (heart.starred, heart.starred_at) = (old.starred, old.starred_at);
+        match serde_json::from_str(&payload) {
+            Ok(OutboxMutation::Drop { .. }) => superseded = true,
+            Ok(OutboxMutation::Star { starred: true, .. }) => {
+                superseded = true;
+                if std::mem::take(&mut before.is_discovery) | !std::mem::take(&mut before.picks).is_empty() {
+                    hearts::keeps_the_song(&mut *conn, seq, &payload, &before.title).await?;
+                }
             }
+            Ok(OutboxMutation::Keep { .. }) => {
+                superseded = true;
+                let picks = std::mem::take(&mut before.picks);
+                keeps_the_song(&mut *conn, seq, &payload, picks, std::mem::take(&mut before.is_discovery)).await?;
+            }
+            _ => {}
         }
-        payload[BEFORE] = serde_json::to_value(next)?;
-        write_payload(&mut *conn, seq, &payload).await?;
     }
     Ok(superseded)
 }
 
-/// The listener decides again about a song, so an earlier refusal is no news any more.
+/// What came before this Keep did not take place, so this one takes the song out of Discovery.
+async fn keeps_the_song(
+    conn: &mut SqliteConnection,
+    seq: i64,
+    payload: &str,
+    mut picks: Vec<String>,
+    is_discovery: bool,
+) -> CoreResult<()> {
+    let mut payload: Value = serde_json::from_str(payload)?;
+    let mut before = read::<Before>(&payload, BEFORE).unwrap_or_default();
+    before.picks.append(&mut picks);
+    before.is_discovery |= is_discovery;
+    payload[BEFORE] = serde_json::to_value(before)?;
+    write_payload(conn, seq, &payload).await
+}
+
+/// A Keep of the song still holds, sent or not. It takes over what a refused heart had kept.
+pub(crate) async fn holds(
+    conn: &mut SqliteConnection,
+    song_id: &str,
+    discovery_track_id: Option<&str>,
+) -> CoreResult<bool> {
+    let keep: Option<(i64, String)> = sqlx::query_as(
+        "SELECT seq, payload_json FROM mutation_outbox
+         WHERE kind = 'keep' AND song_id = ? AND json_valid(payload_json) ORDER BY seq LIMIT 1",
+    )
+    .bind(song_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((seq, payload)) = keep else {
+        return Ok(false);
+    };
+    let picks = sqlx::query_scalar(
+        "SELECT id FROM discovery_tracks WHERE (song_id = ?1 OR id = ?2) AND status = 'promoted'",
+    )
+    .bind(song_id)
+    .bind(discovery_track_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    keeps_the_song(conn, seq, &payload, picks, true).await?;
+    Ok(true)
+}
+
+/// The listener decides again about a song, so an earlier refusal is no news any more. Taking the
+/// heart away says nothing about a Keep.
 pub(crate) async fn decided_again(
     conn: &mut SqliteConnection,
     mutation: &OutboxMutation,
 ) -> CoreResult<()> {
-    if !can_be_given_back(mutation) && !matches!(mutation, OutboxMutation::Drop { .. }) {
+    if !matches!(
+        mutation,
+        OutboxMutation::Keep { .. }
+            | OutboxMutation::Star { starred: true, .. }
+            | OutboxMutation::Drop { .. }
+    ) {
         return Ok(());
     }
-    let untold: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT seq, payload_json FROM mutation_outbox WHERE song_id = ? AND dead_letter = 1 AND kind = ?",
-    )
-    .bind(mutation.song_id())
-    .bind(REFUSED)
-    .fetch_all(&mut *conn)
-    .await?;
-    for (seq, payload) in untold {
-        // Taking the heart away says nothing about a Keep.
-        if let (OutboxMutation::Star { starred: false, .. }, Ok(mut payload)) =
-            (mutation, serde_json::from_str::<Value>(&payload))
-        {
-            let mut given = read::<GivenBack>(&payload, GIVEN_BACK).unwrap_or_default();
-            if given.kept {
-                given.starred = None;
-                payload[GIVEN_BACK] = serde_json::to_value(given)?;
-                write_payload(&mut *conn, seq, &payload).await?;
-                continue;
-            }
-        }
-        sqlx::query("DELETE FROM mutation_outbox WHERE seq = ?")
-            .bind(seq)
-            .execute(&mut *conn)
-            .await?;
-    }
+    sqlx::query("DELETE FROM mutation_outbox WHERE song_id = ? AND dead_letter = 1 AND kind = ?")
+        .bind(mutation.song_id())
+        .bind(REFUSED)
+        .execute(conn)
+        .await?;
     Ok(())
 }
 
@@ -388,10 +330,7 @@ pub(crate) async fn take(pool: &SqlitePool) -> CoreResult<Vec<RefusedDecision>> 
     .await?;
     let mut refused: Vec<RefusedDecision> = Vec::with_capacity(rows.len());
     for (seq, payload) in rows {
-        sqlx::query("DELETE FROM mutation_outbox WHERE seq = ?")
-            .bind(seq)
-            .execute(&mut *tx)
-            .await?;
+        forget(&mut tx, seq).await?;
         let Ok(payload) = serde_json::from_str::<Value>(&payload) else {
             continue;
         };
@@ -401,11 +340,7 @@ pub(crate) async fn take(pool: &SqlitePool) -> CoreResult<Vec<RefusedDecision>> 
         let given = read::<GivenBack>(&payload, GIVEN_BACK).unwrap_or_default();
         let one = as_it_is_now(&mut tx, &mutation, given).await?;
         match refused.iter_mut().find(|other| other.song_id == one.song_id) {
-            Some(other) => {
-                other.kept |= one.kept;
-                other.waits_again |= one.waits_again;
-                other.starred = one.starred.or(other.starred);
-            }
+            Some(other) => other.waits_again |= one.waits_again,
             None => refused.push(one),
         }
     }
@@ -427,16 +362,13 @@ async fn as_it_is_now(
     )
     .bind(song_id)
     .bind(pick_id(mutation))
-    .fetch_one(&mut *conn)
+    .fetch_one(conn)
     .await?;
-    let starred = heart(conn, song_id).await?.map(|(starred, _)| starred);
     Ok(RefusedDecision {
         song_id: song_id.to_string(),
         discovery_track_id: pick_id(mutation).map(str::to_string),
         title: given.title,
         artist: given.artist,
-        kept: given.kept,
         waits_again: given.waits_again && waits,
-        starred: given.starred.filter(|old| starred.is_none_or(|now| now == *old)),
     })
 }

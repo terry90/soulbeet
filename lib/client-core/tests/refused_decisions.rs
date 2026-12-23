@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 /// Status and body.
 type Answer = (u16, String);
 
+const NOTHING: [&str; 0] = [];
 const TAKEN: &str = r#"{ "subsonic-response": { "status": "ok" } }"#;
 
 /// Answers every change with the next answer, and takes it when none is left.
@@ -157,16 +158,23 @@ impl Device {
         (waits, song.starred, song.starred_at)
     }
 
-    /// What the app is told: was it a Keep, does the song wait again, which heart has it again?
-    async fn told(&self) -> Vec<(bool, bool, Option<bool>)> {
-        let refused = self.core.take_refused_decisions().await.unwrap();
-        for one in &refused {
+    /// What the app is told: a Keep, whether its song waits again, and hearts.
+    async fn told(&self) -> Vec<&'static str> {
+        let keeps = self.core.take_refused_decisions().await.unwrap();
+        let hearts = self.core.take_refused_hearts().await.unwrap();
+        let mut told = Vec::new();
+        for one in &keeps {
             assert_eq!(
                 (one.song_id.as_str(), one.title.as_str(), one.artist.as_str()),
                 (SONG, "Moth Lantern", "Paper Birds")
             );
+            told.push(if one.waits_again { "keep, waits again" } else { "keep" });
         }
-        refused.iter().map(|one| (one.kept, one.waits_again, one.starred)).collect()
+        for one in &hearts {
+            assert_eq!((one.song_id.as_str(), one.title.as_str()), (SONG, "Moth Lantern"));
+            told.push(if one.starred { "heart on" } else { "heart off" });
+        }
+        told
     }
 
     fn asked(&self) -> usize {
@@ -240,7 +248,7 @@ async fn a_keep_that_is_refused_later_waits_again_and_is_told_once() {
     device.decide(keep()).await;
     device.send(&[503]).await;
     assert_eq!(device.song().await, (false, false, None), "no answer yet");
-    assert_eq!(device.told().await, []);
+    assert_eq!(device.told().await, NOTHING);
 
     device.restart().await;
     device.send(&[409]).await;
@@ -248,8 +256,8 @@ async fn a_keep_that_is_refused_later_waits_again_and_is_told_once() {
     assert_eq!(device.song().await, (true, false, None));
 
     device.restart().await;
-    assert_eq!(device.told().await, [(true, true, None)]);
-    assert_eq!(device.told().await, []);
+    assert_eq!(device.told().await, ["keep, waits again"]);
+    assert_eq!(device.told().await, NOTHING);
 
     let asked = device.asked();
     assert_eq!(device.core.outbox_summary().await.unwrap().dead_letter_count, 0);
@@ -268,7 +276,7 @@ async fn a_refused_favorite_gives_its_heart_back_and_leaves_the_stars() {
     assert_eq!(device.song().await, (true, false, None));
     let song = get_track(device.core.pool(), SONG).await.unwrap().unwrap();
     assert_eq!(song.user_rating, 4);
-    assert_eq!(device.told().await, [(true, true, Some(false))]);
+    assert_eq!(device.told().await, ["heart on"]);
 }
 
 #[tokio::test]
@@ -279,7 +287,7 @@ async fn a_refused_heart_of_an_own_song_gets_its_old_place_among_the_favorites()
     assert_eq!(device.song().await, (false, false, None));
     device.send(&[409]).await;
     assert_eq!(device.song().await, (false, true, Some(77)));
-    assert_eq!(device.told().await, [(false, false, Some(true))]);
+    assert_eq!(device.told().await, ["heart off"]);
 }
 
 #[tokio::test]
@@ -291,7 +299,7 @@ async fn a_later_decision_wins_over_a_refused_one() {
     device.send(&[409, 200]).await;
     let (waits, starred, _) = device.song().await;
     assert_eq!((waits, starred), (false, true));
-    assert_eq!(device.told().await, []);
+    assert_eq!(device.told().await, NOTHING);
 
     // Both refused: one message, and the song is what it was before the first.
     let device = Device::new().await;
@@ -299,7 +307,7 @@ async fn a_later_decision_wins_over_a_refused_one() {
     device.decide(favorite(true)).await;
     device.send(&[409, 409]).await;
     assert_eq!(device.song().await, (true, false, None));
-    assert_eq!(device.told().await, [(true, true, Some(false))]);
+    assert_eq!(device.told().await, ["heart on"]);
 
     // Dropped since.
     let device = Device::new().await;
@@ -307,17 +315,17 @@ async fn a_later_decision_wins_over_a_refused_one() {
     device.decide(drop_it()).await;
     device.send(&[409, 200]).await;
     assert_eq!(device.status().await.0, "removed");
-    assert_eq!(device.told().await, []);
+    assert_eq!(device.told().await, NOTHING);
 
-    // The heart was taken away again.
+    // The heart was put on again before anybody knew.
     let device = Device::new().await;
     device.own_favorite().await;
     device.decide(favorite(false)).await;
     device.decide(favorite(true)).await;
-    device.send(&[409, 200]).await;
-    let (_, starred, starred_at) = device.song().await;
-    assert!(starred && starred_at > Some(77));
-    assert_eq!(device.told().await, []);
+    device.send(&[409]).await;
+    assert_eq!(device.song().await, (false, true, Some(77)));
+    assert_eq!(device.asked(), 0);
+    assert_eq!(device.told().await, NOTHING);
 }
 
 #[tokio::test]
@@ -328,7 +336,7 @@ async fn stars_and_a_drop_that_are_refused_behind_a_keep_can_be_sent_again() {
     device.send(&[409, 409]).await;
     assert_eq!(device.song().await, (true, false, None));
     assert_eq!(device.failed_changes().await, 1, "the stars");
-    assert_eq!(device.told().await, [(true, true, None)]);
+    assert_eq!(device.told().await, ["keep, waits again"]);
     assert_eq!(device.retry().await, ["/api/curation/rate"]);
 
     let device = Device::new().await;
@@ -336,8 +344,8 @@ async fn stars_and_a_drop_that_are_refused_behind_a_keep_can_be_sent_again() {
     device.decide(drop_it()).await;
     device.send(&[409, 409]).await;
     assert_eq!(device.status().await.0, "removed");
+    assert_eq!(device.told().await, NOTHING, "dropped since");
     assert_eq!(device.failed_changes().await, 1, "the drop");
-    assert_eq!(device.told().await, [], "dropped since");
     assert_eq!(device.retry().await, ["/api/curation/drop"]);
 }
 
@@ -345,29 +353,37 @@ async fn stars_and_a_drop_that_are_refused_behind_a_keep_can_be_sent_again() {
 async fn a_server_that_is_away_takes_nothing_back() {
     // Down, signed out, and the sign-in page or the "not found" of a proxy in front of it.
     for status in [502, 401, 403, 302, 404] {
-        let device = Device::new().await;
-        device.decide(favorite(true)).await;
-        for _ in 0..20 {
-            device.send(&[status]).await;
-        }
-        let (waits, starred, _) = device.song().await;
-        assert_eq!((waits, starred), (false, true), "{status}");
-        assert_eq!(device.told().await, [], "{status}");
-        assert_eq!(device.failed_changes().await, 1, "{status}");
+        for (decision, path, heart) in [
+            (keep(), "/api/curation/keep", false),
+            (favorite(true), "/api/curation/star", true),
+        ] {
+            let device = Device::new().await;
+            device.decide(decision).await;
+            for _ in 0..20 {
+                device.send(&[status]).await;
+            }
+            let (waits, starred, _) = device.song().await;
+            assert_eq!((waits, starred), (false, heart), "{status}");
+            assert_eq!(device.told().await, NOTHING, "{status}");
+            assert_eq!(device.failed_changes().await, 0, "{status}: it goes out by itself");
 
-        assert_eq!(device.retry().await, ["/api/curation/star"], "{status}");
-        let (waits, starred, _) = device.song().await;
-        assert_eq!((waits, starred), (false, true), "{status}");
-        assert_eq!(device.told().await, [], "{status}");
+            device.sent();
+            device.send(&[]).await;
+            assert_eq!(device.sent(), [path], "{status}");
+            let (waits, starred, _) = device.song().await;
+            assert_eq!((waits, starred), (false, heart), "{status}");
+            assert_eq!(device.told().await, NOTHING, "{status}");
+        }
     }
 }
 
-/// A 409 of Soulbeet with what it advises. Older servers advise nothing.
-fn conflict(advice: Option<&str>) -> Answer {
+/// An answer of Soulbeet itself with what it advises. Older servers advise nothing.
+fn soulbeet(status: u16, advice: Option<&str>) -> Answer {
     let details = advice.map(|retry| {
         json!({ "code": "navidrome_refused", "stage": "library_check", "message": "No", "retry": retry })
     });
-    (409, json!({ "message": "No", "code": 409, "details": details }).to_string())
+    let error = json!({ "message": "No", "code": status, "details": details });
+    (status, json!({ "message": "No", "code": status, "data": { "ServerError": error } }).to_string())
 }
 
 fn navidrome_error(code: i64) -> Answer {
@@ -377,67 +393,66 @@ fn navidrome_error(code: i64) -> Answer {
 }
 
 #[tokio::test]
-async fn an_answer_that_says_nothing_about_the_song_takes_nothing_back() {
-    // The password of Navidrome changed, Navidrome is away, the app or the server is too old.
-    for (soulbeet, answer) in [
-        (true, conflict(Some("needs_user"))),
-        (true, conflict(Some("same_source_later"))),
-        (false, navidrome_error(10)),
-        (false, navidrome_error(20)),
-        (false, navidrome_error(30)),
+async fn an_answer_that_says_nothing_about_the_song_takes_no_keep_back() {
+    // The password of Navidrome changed, Soulbeet fails, or it is too old for this.
+    for answer in [
+        soulbeet(409, Some("needs_user")),
+        soulbeet(500, None),
+        soulbeet(404, Some("not_retryable")),
     ] {
-        let device = Device::with(soulbeet).await;
-        device.decide(favorite(true)).await;
+        let device = Device::new().await;
+        device.decide(keep()).await;
         for _ in 0..20 {
             device.send_with([answer.clone()]).await;
         }
-        let (waits, starred, _) = device.song().await;
-        assert_eq!((waits, starred), (false, true), "{answer:?}");
-        assert_eq!(device.told().await, [], "{answer:?}");
+        assert_eq!(device.song().await, (false, false, None), "{answer:?}");
+        assert_eq!(device.told().await, NOTHING, "{answer:?}");
         assert_eq!(device.failed_changes().await, 1, "{answer:?}");
 
-        assert_eq!(device.retry().await.len(), 1, "{answer:?}");
-        let (waits, starred, _) = device.song().await;
-        assert_eq!((waits, starred), (false, true), "{answer:?}");
+        assert_eq!(device.retry().await, ["/api/curation/keep"], "{answer:?}");
+        assert_eq!(device.song().await, (false, false, None), "{answer:?}");
     }
 }
 
 #[tokio::test]
 async fn an_answer_that_refuses_the_song_gives_it_back() {
-    for (soulbeet, answer) in [
-        (true, conflict(Some("not_retryable"))),
-        (true, conflict(None)),
-        (false, navidrome_error(50)),
-        (false, navidrome_error(70)),
+    for (asks_soulbeet, decision, answer, told) in [
+        (true, keep(), soulbeet(409, Some("not_retryable")), "keep, waits again"),
+        (true, keep(), soulbeet(409, None), "keep, waits again"),
+        (true, favorite(true), soulbeet(409, Some("not_retryable")), "heart on"),
+        (true, favorite(true), soulbeet(409, Some("needs_user")), "heart on"),
+        (true, favorite(true), soulbeet(409, None), "heart on"),
+        (false, favorite(true), navidrome_error(50), "heart on"),
+        (false, favorite(true), navidrome_error(70), "heart on"),
     ] {
-        let device = Device::with(soulbeet).await;
-        device.decide(favorite(true)).await;
+        let device = Device::with(asks_soulbeet).await;
+        device.decide(decision).await;
         device.send_with([answer.clone()]).await;
         assert_eq!(device.song().await, (true, false, None), "{answer:?}");
-        assert_eq!(device.told().await, [(true, true, Some(false))], "{answer:?}");
+        assert_eq!(device.told().await, [told], "{answer:?}");
         assert_eq!(device.failed_changes().await, 0, "{answer:?}");
     }
 }
 
 #[tokio::test]
 async fn a_refusal_of_a_song_that_a_sync_removed_is_told_with_its_title() {
-    let gone_after = |decision: OutboxMutation, told: (bool, bool, Option<bool>)| async move {
+    let gone_after = |decision: OutboxMutation, told: &'static str| async move {
         let device = Device::new().await;
         device.decide(decision).await;
         device.send(&[409]).await;
         device.song_is_gone().await;
         assert_eq!(device.told().await, [told]);
-        assert_eq!(device.told().await, []);
+        assert_eq!(device.told().await, NOTHING);
     };
-    gone_after(keep(), (true, false, None)).await;
-    gone_after(favorite(true), (true, false, Some(false))).await;
+    gone_after(keep(), "keep").await;
+    gone_after(favorite(true), "heart on").await;
 
     // Removed while the decision still waited.
     let device = Device::new().await;
     device.decide(keep()).await;
     device.song_is_gone().await;
     device.send(&[409]).await;
-    assert_eq!(device.told().await, [(true, false, None)]);
+    assert_eq!(device.told().await, ["keep"]);
 
     // Only stars came since. They say nothing about the Keep.
     let device = Device::new().await;
@@ -445,7 +460,7 @@ async fn a_refusal_of_a_song_that_a_sync_removed_is_told_with_its_title() {
     device.send(&[409]).await;
     device.decide(rate(2)).await;
     device.song_is_gone().await;
-    assert_eq!(device.told().await, [(true, false, None)]);
+    assert_eq!(device.told().await, ["keep"]);
 }
 
 #[tokio::test]
@@ -456,14 +471,14 @@ async fn a_song_that_is_refused_twice_is_told_once() {
         device.send(&[409]).await;
     }
     assert_eq!(device.song().await, (true, false, None));
-    assert_eq!(device.told().await, [(true, true, None)]);
+    assert_eq!(device.told().await, ["keep, waits again"]);
 
     let device = Device::new().await;
     device.decide(favorite(true)).await;
     device.decide(keep()).await;
     device.send(&[409, 409]).await;
     assert_eq!(device.song().await, (true, false, None));
-    assert_eq!(device.told().await, [(true, true, Some(false))]);
+    assert_eq!(device.told().await, ["heart on"]);
 }
 
 #[tokio::test]
@@ -473,20 +488,19 @@ async fn a_song_that_is_dropped_before_the_app_asks_is_not_told() {
     device.send(&[409]).await;
     device.decide(drop_it()).await;
     device.send(&[200]).await;
-    assert_eq!(device.told().await, []);
+    assert_eq!(device.told().await, NOTHING);
 
     // Dropped while the Keep was a failed change, which is then sent again.
     let device = Device::new().await;
     device.decide(keep()).await;
-    for _ in 0..20 {
-        device.send(&[502]).await;
-    }
+    device.send_with([soulbeet(409, Some("needs_user"))]).await;
+    assert_eq!(device.failed_changes().await, 1);
     device.decide(drop_it()).await;
     device.send(&[200]).await;
     device.core.retry_dead_letters().await.unwrap();
     device.send(&[409]).await;
     assert_eq!(device.status().await.0, "removed");
-    assert_eq!(device.told().await, []);
+    assert_eq!(device.told().await, NOTHING);
 }
 
 #[tokio::test]
@@ -495,7 +509,7 @@ async fn a_song_that_is_kept_again_before_the_app_asks_is_not_told() {
     device.decide(keep()).await;
     device.send(&[409]).await;
     device.decide(keep()).await;
-    assert_eq!(device.told().await, []);
+    assert_eq!(device.told().await, NOTHING);
     device.send(&[200]).await;
     assert_eq!(device.song().await, (false, false, None));
 }
@@ -513,7 +527,7 @@ async fn a_keep_that_an_older_version_queued_stays_a_failed_change() {
     device.restart().await;
     device.send(&[409]).await;
     assert_eq!(device.song().await, (false, false, None));
-    assert_eq!(device.told().await, []);
+    assert_eq!(device.told().await, NOTHING);
     assert_eq!(device.core.retry_dead_letters().await.unwrap(), 1);
     device.send(&[200]).await;
     assert_eq!(device.asked(), 2);

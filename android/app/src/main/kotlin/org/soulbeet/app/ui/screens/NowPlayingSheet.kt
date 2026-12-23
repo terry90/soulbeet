@@ -719,11 +719,11 @@ fun NowPlayingSheet(
                 val undoNotice: @Composable (Modifier) -> Unit = { modifier ->
                     val shown = state.undoNotice.takeUnless { state.showQueueSheet }
                     if (shown != null) DisposableEffect(Unit) { onDispose { undoStands.value = null } }
+                    val place = Modifier.onGloballyPositioned { undoStands.value = it.boundsInWindow() }
                     UndoNoticeBar(
-                        notice = shown,
+                        undoNotice = state.undoNotice,
                         onUndo = queueActions.onUndo,
-                        modifier = modifier.overContent(top = 4.dp)
-                            .onGloballyPositioned { undoStands.value = it.boundsInWindow() },
+                        modifier = modifier.overContent(top = 4.dp).then(if (shown != null) place else Modifier),
                     )
                 }
                 if (!landscape) header()

@@ -1,6 +1,7 @@
 package org.soulbeet.app
 
 import androidx.media3.common.Player
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1605,8 +1606,9 @@ class ConnectRemoteControlTest {
         var getTracksByIdsCalls: Int = 0
         val transferredSnapshots = mutableListOf<Pair<String, FfiPlaybackSnapshot>>()
         val sentCommands = mutableListOf<Pair<String, FfiConnectCommand>>()
-        val deletedTrackIds = mutableListOf<String>()
-        val enqueuedMutations = mutableListOf<FfiOutboxMutation>()
+        // Two removals can be sent at the same moment.
+        val deletedTrackIds = CopyOnWriteArrayList<String>()
+        val enqueuedMutations = CopyOnWriteArrayList<FfiOutboxMutation>()
         var activeLocaleValue: String = "en"
         var localePreferenceValue: String? = null
         var localeDirty: Boolean = false
@@ -1667,6 +1669,7 @@ class ConnectRemoteControlTest {
         /** Told once, like the core does it. */
         var refused: List<FfiRefusedDecision> = emptyList()
         override suspend fun takeRefusedDecisions(): List<FfiRefusedDecision> = refused.also { refused = emptyList() }
+        override suspend fun drainOutboxLast() = Unit
         override suspend fun deleteAlbumLocal(albumId: String): Boolean = false
         override suspend fun deletePlaylistLocal(playlistId: String): Boolean = false
         override suspend fun deleteTracksLocal(songIds: List<String>): ULong {
@@ -1749,7 +1752,8 @@ class ConnectRemoteControlTest {
         override suspend fun libraryStats(): FfiLibraryStats = throw UnsupportedOperationException()
         override suspend fun listAlbums(artistId: String?): List<FfiAlbum> = emptyList()
         override suspend fun listArtists(): List<FfiArtist> = emptyList()
-        override suspend fun listDiscoveryTriage(pendingOnly: Boolean): List<FfiDiscoveryTrack> = emptyList()
+        var waitingPicks: List<FfiDiscoveryTrack> = emptyList()
+        override suspend fun listDiscoveryTriage(pendingOnly: Boolean): List<FfiDiscoveryTrack> = waitingPicks
         override suspend fun listOfflineTracks(): List<FfiDownloadOutcome> = emptyList()
         override suspend fun listPinnedTargets(): List<FfiPinState> = emptyList()
         override suspend fun recordListen(listen: org.soulbeet.core.FfiListen) = Unit
@@ -1758,6 +1762,18 @@ class ConnectRemoteControlTest {
         override suspend fun listPlaylists(): List<FfiPlaylist> = emptyList()
         override suspend fun listShareRecipients(songId: String?, albumId: String?): List<FfiShareRecipient> = emptyList()
         override suspend fun listStarredTracks(): List<FfiTrack> = emptyList()
+        override suspend fun libraryInsights(): org.soulbeet.core.FfiLibraryInsights = throw UnsupportedOperationException()
+        override suspend fun hasSynced(): Boolean = true
+        override suspend fun hasMusicServer(): Boolean = true
+        var refusedHearts: List<org.soulbeet.core.RefusedHeart> = emptyList()
+        override suspend fun takeRefusedHearts(): List<org.soulbeet.core.RefusedHeart> =
+            refusedHearts.also { refusedHearts = emptyList() }
+        var refusedDeletions: List<org.soulbeet.core.RefusedDeletion> = emptyList()
+        override suspend fun takeRefusedDeletions(): List<org.soulbeet.core.RefusedDeletion> =
+            refusedDeletions.also { refusedDeletions = emptyList() }
+        override suspend fun takeHeartOffWithUndo(songId: String) = Unit
+        override suspend fun sendHeart(songId: String) = Unit
+        override suspend fun isHeartAhead(songId: String): Boolean = false
         override suspend fun listTracks(query: String?, sort: FfiTrackSort, ascending: Boolean, offlineOnly: Boolean, starredOnly: Boolean, limit: UInt, offset: UInt): FfiTrackPage = throw UnsupportedOperationException()
         override suspend fun listTracksByAlbum(albumId: String): List<FfiTrack> = emptyList()
         override suspend fun listTracksByPlaylist(playlistId: String): List<FfiTrack> = emptyList()

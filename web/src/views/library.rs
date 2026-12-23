@@ -1,19 +1,22 @@
 //! Studio Library view: Playlists browser, Tracks catalog, Albums grid, Artists index,
-//! Starred list, Pending Discovery tracks, and Library Stats overview.
+//! Favorites, Pending Discovery tracks, and Library Stats overview.
 
 use std::collections::HashSet;
 
 use dioxus::prelude::*;
 use shared::navidrome::{LibraryStats, TopPlayedTrack};
 use soulbeet_i18n::format::format_number;
-use soulbeet_i18n::{use_i18n, Locale, Translator};
+#[cfg(test)]
+use soulbeet_i18n::Locale;
+use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     dashboard::StatsOverview, friendly_error, normalize_mix_slug, playlist_mix_sleeve, use_player,
     web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, DecisionSong, IconFolderInput,
-    IconListMusic, IconLoader, IconPencil, IconPlay, IconRefreshCw, IconSearch, IconShuffle,
-    IconTrash2, IconX, LibraryCareStudio, LibraryImportModal, MenuTone, PlayerTrack,
-    PlaylistArtwork, PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SongDecision,
-    StudioMenuButton, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
+    IconListMusic, IconLoader, IconPencil, IconPlay, IconRefreshCw, IconSearch, IconTrash2, IconX,
+    LibraryCareStudio, LibraryImportModal, LibrarySection, MenuTone, PlayerTrack, PlaylistArtwork,
+    PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SectionCount, SectionPicker,
+    SongRowsLoading, StripTab, StudioMenuButton, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
+    SONG_ROWS,
 };
 
 use crate::auth::use_auth;
@@ -22,25 +25,17 @@ use crate::navidrome_web::{
     SubsonicAlbumSummary, SubsonicArtistSummary, SubsonicPlaylistSummary, ALBUM_LIST_PAGE_SIZE,
 };
 use crate::views::album_card_menu::AlbumCardMenu;
+use crate::views::library_favorites::FavoritesPanel;
 use crate::views::library_songs::{use_library_songs, LibrarySongsPanel};
 use crate::playlist_imports::use_import_service;
 use crate::views::SearchRouteQuery;
 use crate::web_player::use_studio;
 use crate::Route;
 
-const TRACKS_PAGE_SIZE: usize = 100;
-
 /// Formats a non-negative integer with English thousands separators (e.g., `1444` -> `"1,444"`).
 #[cfg(test)]
 fn format_count(n: u64) -> String {
     format_number(Locale::En, n)
-}
-
-/// The number on the Tracks tab. A filter never changes it.
-fn tracks_badge_text(locale: Locale, unfiltered_total: Option<u64>) -> Option<String> {
-    unfiltered_total
-        .filter(|&n| n > 0)
-        .map(|n| format_number(locale, n))
 }
 
 fn album_sort_label(sort: AlbumListSort, t: Translator) -> &'static str {
@@ -73,19 +68,13 @@ fn merge_album_page(
     (next_offset, has_more)
 }
 
-fn albums_badge_text_localized(locale: Locale, count: usize, has_more: bool) -> Option<String> {
-    if count == 0 {
-        None
-    } else if has_more {
-        Some(format!("{}+", format_number(locale, count as u64)))
+/// `has_more` while only a part of the albums is loaded.
+fn albums_count_text(t: Translator, count: usize, has_more: bool) -> String {
+    if has_more {
+        t.library_album_count_more(format_number(t.0, count as u64))
     } else {
-        Some(format_number(locale, count as u64))
+        t.library_album_count(count as u64)
     }
-}
-
-#[cfg(test)]
-fn albums_badge_text(count: usize, has_more: bool) -> Option<String> {
-    albums_badge_text_localized(Locale::En, count, has_more)
 }
 
 fn empty_albums_message_localized(
@@ -138,28 +127,6 @@ fn empty_albums_message(has_navidrome: bool, offline_only: bool, sort: AlbumList
     empty_albums_message_localized(Translator::new(Locale::En), has_navidrome, offline_only, sort)
 }
 
-fn render_track_row_skeletons(prefix: &str, label: &str, count: usize) -> Element {
-    rsx! {
-        div {
-            role: "status",
-            aria_label: "{label}",
-            class: "space-y-1.5 py-2",
-            for i in 0..count {
-                div {
-                    key: "{prefix}-{i}",
-                    class: "h-14 rounded-[8px] bg-beet-surface border border-beet-border-subtle px-3 flex items-center gap-3 animate-pulse motion-reduce:animate-none",
-                    div { class: "w-10 h-10 rounded-[6px] bg-beet-surface-high shrink-0" }
-                    div { class: "flex-1 min-w-0 space-y-2",
-                        div { class: "h-3 w-48 max-w-[60%] rounded bg-beet-surface-high" }
-                        div { class: "h-2.5 w-32 max-w-[40%] rounded bg-beet-surface-high/70" }
-                    }
-                    div { class: "h-3 w-10 rounded bg-beet-surface-high shrink-0" }
-                }
-            }
-        }
-    }
-}
-
 fn render_playlist_grid_skeletons(t: Translator) -> Element {
     rsx! {
         div {
@@ -184,71 +151,7 @@ fn render_playlist_grid_skeletons(t: Translator) -> Element {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum LibraryTab {
-    #[default]
-    Playlists,
-    Tracks,
-    Albums,
-    Artists,
-    Starred,
-    Discovery,
-    Care,
-    Stats,
-}
-
-impl LibraryTab {
-    const ALL: [Self; 8] = [
-        Self::Playlists,
-        Self::Tracks,
-        Self::Albums,
-        Self::Artists,
-        Self::Starred,
-        Self::Discovery,
-        Self::Care,
-        Self::Stats,
-    ];
-
-    const fn id(self) -> &'static str {
-        match self {
-            Self::Playlists => "playlists",
-            Self::Tracks => "tracks",
-            Self::Albums => "albums",
-            Self::Artists => "artists",
-            Self::Starred => "starred",
-            Self::Discovery => "discovery",
-            Self::Care => "care",
-            Self::Stats => "stats",
-        }
-    }
-
-    fn from_slug(slug: &str) -> Option<Self> {
-        match slug.trim().to_ascii_lowercase().as_str() {
-            "playlists" => Some(Self::Playlists),
-            "tracks" => Some(Self::Tracks),
-            "albums" => Some(Self::Albums),
-            "artists" => Some(Self::Artists),
-            "starred" => Some(Self::Starred),
-            "discovery" => Some(Self::Discovery),
-            "care" => Some(Self::Care),
-            "stats" => Some(Self::Stats),
-            _ => None,
-        }
-    }
-
-    const fn index(self) -> usize {
-        match self {
-            Self::Playlists => 0,
-            Self::Tracks => 1,
-            Self::Albums => 2,
-            Self::Artists => 3,
-            Self::Starred => 4,
-            Self::Discovery => 5,
-            Self::Care => 6,
-            Self::Stats => 7,
-        }
-    }
-}
+type LibraryTab = LibrarySection;
 
 #[component]
 pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
@@ -257,9 +160,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     let player = use_player();
     let mut studio = use_studio();
     let navigator = use_navigator();
-    let mut tab_elements =
-        use_hook(|| CopyValue::new([const { None::<std::rc::Rc<MountedData>> }; 8]));
-
     let mut active_tab = use_signal(|| {
         tab.as_deref()
             .and_then(LibraryTab::from_slug)
@@ -274,7 +174,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
             active_tab.set(resolved);
         }
     }));
-    let mut select_library_tab = move |next_tab: LibraryTab| {
+    let select_library_tab = move |next_tab: LibraryTab| {
         if *active_tab.peek() != next_tab {
             active_tab.set(next_tab);
         }
@@ -315,7 +215,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     let mut loaded_artists_key = use_signal(|| None::<(String, String)>);
 
     let tracks = use_library_songs(move || active_tab() == LibraryTab::Tracks);
-    let tracks_total = use_memo(move || tracks.read().unfiltered_total());
 
     let load_artists = use_callback(move |()| {
         if player.offline_only() {
@@ -713,15 +612,12 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
         })
         .cloned()
         .collect();
-    let total_playlists_count = playlists.len() + synth_preparing_mixes.len();
     let albums: Vec<_> = albums_list
         .read()
         .iter()
         .filter(|a| !deleted_albums.iter().any(|d| d == &a.id))
         .cloned()
         .collect();
-    let starred = studio.use_starred_tracks();
-    let starred_limit = use_signal(|| TRACKS_PAGE_SIZE);
     let triage = studio.visible_triage_tracks();
 
     // Honor any legacy Left Rail playlist selection by pushing the dedicated route.
@@ -735,118 +631,28 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     let artists = artists_list.read().clone();
     rsx! {
         div { class: "space-y-6",
-            // Category Tabs
-            div { class: "mb-[16px] flex flex-wrap items-center justify-between gap-3",
-                div { class: "relative w-full min-w-0 sm:w-auto",
-                    div {
-                        role: "tablist",
-                        aria_label: t.library_sections_aria(),
-                        "data-scrollable-tabs": "true",
-                        class: "inline-flex items-center gap-1 p-1 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle overflow-x-auto no-scrollbar max-w-full",
-                        for (tab, label, badge) in [
-                            (
-                                LibraryTab::Playlists,
-                                t.library_playlists(),
-                                (!playlists_loading && total_playlists_count > 0)
-                                    .then(|| format_number(t.0, total_playlists_count as u64)),
-                            ),
-                            (
-                                LibraryTab::Tracks,
-                                t.library_tracks(),
-                                tracks_badge_text(t.0, tracks_total()),
-                            ),
-                            (
-                                LibraryTab::Albums,
-                                t.library_albums(),
-                                albums_badge_text_localized(t.0, albums.len(), albums_has_more()),
-                            ),
-                            (
-                                LibraryTab::Artists,
-                                t.library_artists(),
-                                (!artists.is_empty()).then(|| format_number(t.0, artists.len() as u64)),
-                            ),
-                            (
-                                LibraryTab::Starred,
-                                t.library_tab_starred(),
-                                (!starred.is_empty()).then(|| format_number(t.0, starred.len() as u64)),
-                            ),
-                            (
-                                LibraryTab::Discovery,
-                                t.library_tab_discovery(),
-                                (!triage.is_empty()).then(|| format_number(t.0, triage.len() as u64)),
-                            ),
-                            (LibraryTab::Care, t.care_tab_short(), None),
-                            (LibraryTab::Stats, t.library_tab_stats(), None),
-                        ] {
-                            {
-                                let active = active_tab() == tab;
-                                let tab_id = tab.id();
-                                let tab_idx = tab.index();
-                                let cls = if active {
-                                    "bg-beet-surface-high text-beet-text-primary border border-beet-border-default rounded-[8px]"
-                                } else {
-                                    "text-beet-text-secondary hover:text-beet-text-primary border border-transparent rounded-[8px]"
-                                };
-                                rsx! {
-                                    button {
-                                        key: "{tab_id}",
-                                        id: "library-tab-{tab_id}",
-                                        r#type: "button",
-                                        role: "tab",
-                                        tabindex: if active { "0" } else { "-1" },
-                                        aria_selected: if active { "true" } else { "false" },
-                                        aria_controls: active.then(|| format!("library-panel-{tab_id}")),
-                                        class: "inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 min-h-[36px] py-1.5 px-3 text-[13px] font-medium transition-colors cursor-pointer {cls}",
-                                        onmounted: move |evt| {
-                                            tab_elements.write()[tab_idx] = Some(evt.data());
-                                        },
-                                        onclick: move |_| {
-                                            select_library_tab(tab);
-                                        },
-                                        onkeydown: move |evt: KeyboardEvent| {
-                                            let next_idx = match evt.key() {
-                                                Key::ArrowRight => (tab_idx + 1) % LibraryTab::ALL.len(),
-                                                Key::ArrowLeft => (tab_idx + LibraryTab::ALL.len() - 1) % LibraryTab::ALL.len(),
-                                                Key::Home => 0,
-                                                Key::End => LibraryTab::ALL.len() - 1,
-                                                _ => return,
-                                            };
-                                            evt.prevent_default();
-                                            select_library_tab(LibraryTab::ALL[next_idx]);
-                                            if let Some(el) = tab_elements.read()[next_idx].clone() {
-                                                spawn(async move {
-                                                    let _ = el.set_focus(true).await;
-                                                });
-                                            }
-                                        },
-                                        span { "{label}" }
-                                        if let Some(count) = badge {
-                                            span { class: "tabular-nums-mono text-[11px] opacity-75",
-                                                "{count}"
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+            div { class: "mb-[16px]",
+                SectionPicker {
+                    page: "library",
+                    page_name: t.library_title(),
+                    aria_label: t.library_sections_aria(),
+                    sections: LibraryTab::ALL.to_vec(),
+                    current: active_tab(),
+                    on_select: select_library_tab,
+                    beside_for: LibraryTab::Playlists,
+                    beside: rsx! {
+                        PlaylistLibraryButtons {
+                            on_new: move |()| studio.open_create_playlist("", Vec::new()),
+                            on_import: move |()| import_modal_open.set(true),
                         }
-                    }
-                    div {
-                        class: "pointer-events-none sm:hidden absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-beet-canvas via-beet-canvas/80 to-transparent",
-                        aria_hidden: "true",
-                    }
-                }
-                if active_tab() == LibraryTab::Playlists {
-                    PlaylistLibraryButtons {
-                        on_new: move |()| studio.open_create_playlist("", Vec::new()),
-                        on_import: move |()| import_modal_open.set(true),
-                    }
+                    },
                 }
             }
 
             div {
                 id: format!("library-panel-{}", active_tab().id()),
                 role: "tabpanel",
-                aria_labelledby: format!("library-tab-{}", active_tab().id()),
+                aria_label: active_tab().label(t),
                 tabindex: "0",
                 class: "focus:outline-none",
                 {
@@ -1217,6 +1023,13 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                     "{t.library_no_albums_match(alb_q.trim())}"
                                 }
                             } else {
+                                SectionCount {
+                                    text: albums_count_text(
+                                        t,
+                                        filtered_albums.len(),
+                                        albums_has_more() && alb_q_norm.is_empty(),
+                                    ),
+                                }
                                 div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4",
                                     for alb in filtered_albums.iter() {
                                         {
@@ -1361,6 +1174,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                     "{t.library_no_artists_match(art_q.trim())}"
                                 }
                             } else {
+                                SectionCount { text: t.library_artist_count(filtered_artists.len() as u64) }
                                 div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5",
                                     for art in filtered_artists.iter() {
                                         {
@@ -1406,113 +1220,19 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                             on_import_disk: move |()| library_import_modal_open.set(true),
                         }
                     },
-                    LibraryTab::Starred => rsx! {
-                        if !browse_loaded && starred.is_empty() {
-                            {render_track_row_skeletons("star-skel", t.library_loading_starred_aria(), 6)}
-                        } else if starred.is_empty() {
-                            div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
-                                "{t.library_no_starred_yet()}"
-                            }
-                        } else {
-                            div { class: "space-y-3",
-                                div { class: "flex flex-wrap items-center justify-between gap-2",
-                                    p { class: "tabular-nums-mono text-[12px] text-beet-text-tertiary",
-                                        "{t.library_starred_track_count(starred.len() as u64)}"
-                                    }
-                                    div { class: "flex items-center gap-2",
-                                        {
-                                            let starred_play = starred.clone();
-                                            let starred_shuf = starred.clone();
-                                            rsx! {
-                                                button {
-                                                    r#type: "button",
-                                                    class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold transition-[filter] cursor-pointer",
-                                                    onclick: move |_| {
-                                                        player.play_all(starred_play.to_vec());
-                                                    },
-                                                    IconPlay { size: 13, filled: true }
-                                                    span { "{t.share_play_all()}" }
-                                                }
-                                                button {
-                                                    r#type: "button",
-                                                    class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface border border-beet-border-default hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-primary transition-colors cursor-pointer",
-                                                    onclick: move |_| {
-                                                        player.play_queue_shuffled(starred_shuf.to_vec());
-                                                    },
-                                                    IconShuffle { size: 13 }
-                                                    span { "{t.player_shuffle()}" }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                div { class: "space-y-1", role: "list", aria_label: t.library_starred_tracks_aria(),
-                                for (idx, track) in starred.iter().take(starred_limit()).enumerate() {
-                                    {
-                                        let all = starred.clone();
-                                        let t_next = track.clone();
-                                        let t_queue = track.clone();
-                                        let t_pl = track.clone();
-                                        let t_star = track.clone();
-                                        let t_decide = track.clone();
-                                        let t_rate = track.clone();
-                                        let t_share = track.clone();
-                                        let t_inspect = track.clone();
-                                        let t_drop = track.clone();
-                                        let on_drop_library = (!offline_only).then(|| {
-                                            EventHandler::new(move |()| {
-                                                studio.decide(auth, player, t_drop.clone(), SongDecision::Remove);
-                                            })
-                                        });
-                                        let state = TrackRowState::of(track, offline_only);
-                                        rsx! {
-                                            TrackRow {
-                                                key: "lib-star-{track.id}",
-                                                title: track.title.clone(),
-                                                artist: track.artist.clone(),
-                                                album: track.album.clone(),
-                                                cover_art_url: track.cover_art_url.clone(),
-                                                duration_secs: track.duration_secs,
-                                                codec_badge: track.codec_badge.clone(),
-                                                is_playing: player.is_track_playing(&track.id),
-                                                state,
-                                                on_play: move |_| player.play_queue(all.to_vec(), idx),
-                                                on_play_next: move |_| {
-                                                    player.enqueue_next(t_next.clone());
-                                                },
-                                                on_add_to_queue: move |_| {
-                                                    player.enqueue_last(t_queue.clone());
-                                                },
-                                                on_add_to_playlist: move |_| {
-                                                    studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
-                                                },
-                                                on_artist_click: move |artist| studio.navigate_to_artist(navigator, artist),
-                                                on_album_click: move |album| studio.navigate_to_album(navigator, album),
-                                                on_star: move |next| studio.decide(auth, player, t_star.clone(), SongDecision::Favorite(next)),
-                                                song: DecisionSong::from(track),
-                                                on_decide: move |decision| studio.decide(auth, player, t_decide.clone(), decision),
-                                                on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
-                                                on_share: move |_| studio.open_share_track(&t_share),
-                                                on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
-                                                on_drop: on_drop_library,
-                                            }
-                                        }
-                                    }
-                                }
-                                ui::TrackPageEnd { limit: starred_limit, total: starred.len(), page_size: TRACKS_PAGE_SIZE }
-                                }
-                            }
-                        }
-                    },
+                    LibraryTab::Starred => rsx! { FavoritesPanel {} },
                     LibraryTab::Discovery => rsx! {
                         if !triage_loaded && triage.is_empty() {
-                            {render_track_row_skeletons("lib-disc-skel", t.library_loading_discovery_aria(), 5)}
+                            SongRowsLoading { label: t.library_loading_discovery_aria(), count: 5 }
                         } else if triage.is_empty() {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
                                 "{t.library_no_pending_discovery()}"
                             }
                         } else {
-                            div { class: "space-y-1", role: "list",
+                            SectionCount {
+                                text: t.library_starred_track_count(triage.len() as u64, format_number(t.0, triage.len() as u64)),
+                            }
+                            div { class: SONG_ROWS, role: "list", aria_label: t.home_pending_discovery_aria(),
                                 for dt in triage.iter() {
                                     {
                                         let track = studio.track_from_discovery(dt);
@@ -2039,10 +1759,11 @@ mod tests {
     }
 
     #[test]
-    fn albums_badge_text_formats_counts_and_more_indicator() {
-        assert_eq!(albums_badge_text(0, false), None);
-        assert_eq!(albums_badge_text(11, false), Some("11".to_string()));
-        assert_eq!(albums_badge_text(200, true), Some("200+".to_string()));
+    fn the_line_of_the_albums_says_when_there_are_more() {
+        let t = Translator::new(Locale::En);
+        assert_eq!(albums_count_text(t, 1, false), "1 album");
+        assert_eq!(albums_count_text(t, 11, false), "11 albums");
+        assert_eq!(albums_count_text(t, 1200, true), "1,200+ albums");
     }
 
     #[test]
@@ -2062,9 +1783,6 @@ mod tests {
         assert_eq!(format_count(42), "42");
         assert_eq!(format_count(1444), "1,444");
         assert_eq!(format_count(1_234_567), "1,234,567");
-        assert_eq!(tracks_badge_text(Locale::En, None), None);
-        assert_eq!(tracks_badge_text(Locale::En, Some(0)), None);
-        assert_eq!(tracks_badge_text(Locale::En, Some(1444)), Some("1,444".to_string()));
     }
 
     #[test]

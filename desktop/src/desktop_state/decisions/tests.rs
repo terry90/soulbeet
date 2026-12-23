@@ -28,8 +28,11 @@ const TITLE: &str = "Paper Lanterns";
 const NOT_KEPT: &str = "Couldn’t keep “Paper Lanterns”: Something went wrong. Try again.";
 const EMPTY_LIBRARY: &str = r#"{"subsonic-response":{"status":"ok","artists":{},"albumList2":{},"playlists":{},"starred2":{},"genres":{},"searchResult3":{}}}"#;
 
-/// Answers every decision with the next status, and with 200 when none is left. Its music server
-/// has no songs.
+/// What Soulbeet itself says when it will not do something.
+const OWN_ERROR: &str = r#"{"message":"No","code":409,"data":{"ServerError":{"message":"No","code":409,"details":{"code":"navidrome_refused","stage":"library_check","message":"No","retry":"not_retryable"}}}}"#;
+
+/// Answers every decision with the next status, and with 200 when none is left. 404 and 409 are
+/// its own answers. Its music server has no songs.
 #[derive(Clone)]
 struct Server {
     answers: Arc<Mutex<VecDeque<u16>>>,
@@ -54,7 +57,8 @@ impl Server {
                         server.slow_may_answer.acquire().await.unwrap().forget();
                     }
                     let (status, body) = if request.starts_with("POST /api/curation") {
-                        (server.answers.lock().unwrap().pop_front().unwrap_or(200), "{}")
+                        let status = server.answers.lock().unwrap().pop_front().unwrap_or(200);
+                        (status, if matches!(status, 404 | 409) { OWN_ERROR } else { "{}" })
                     } else if request.starts_with("GET /rest/") {
                         (200, EMPTY_LIBRARY)
                     } else {
@@ -350,9 +354,9 @@ async fn a_keep_that_is_refused_later_gives_only_the_decision_back() {
     assert_eq!(desk.notices, [NOT_KEPT]);
 }
 
-/// Something in front of the server can answer that, so it says nothing about the song.
+/// It says nothing about the song.
 #[tokio::test]
-async fn a_server_that_is_not_found_takes_no_keep_back() {
+async fn a_server_that_does_not_know_the_question_takes_no_keep_back() {
     let mut desk = Desk::new().await;
     let pick = desk.picks().await.remove(0);
     desk.shows(&pick);
@@ -436,10 +440,45 @@ async fn a_refused_heart_of_an_own_song_turns_back() {
     desk.settle().await;
     assert!(desk.shown().iter().all(|shown| !shown.starred && !shown.is_discovery));
     assert!(!get_track(desk.core.pool(), OWN).await.unwrap().unwrap().starred);
-    assert_eq!(
-        desk.notices,
-        ["Couldn’t change the favorite “Own Song”: Something went wrong. Try again."]
-    );
+    let t = desk.with(|studio, _| studio.settings_translator());
+    assert_eq!(desk.notices, [t.player_heart_add_failed("Own Song", t.player_heart_reason_refused())]);
+}
+
+#[tokio::test]
+async fn a_keep_a_heart_and_a_deletion_that_are_refused_are_told_together_and_once() {
+    let mut desk = Desk::new().await;
+    desk.core.set_navidrome_credentials(desk.music_server()).await;
+    sqlx::query(
+        "INSERT INTO tracks (id, title, artist_name, album_name, is_discovery, updated_at)
+         VALUES ('own-2', 'Cold Frame', 'Static Harbor', '', 0, 1)",
+    )
+    .execute(desk.core.pool())
+    .await
+    .unwrap();
+    let heart = OutboxMutation::Star { song_id: OWN.into(), starred: true, discovery_track_id: None };
+    let deletion = OutboxMutation::Drop {
+        song_id: "own-2".into(),
+        discovery_track_id: None,
+        confirm_delete: true,
+    };
+    for change in [keep(), heart, deletion] {
+        desk.core.enqueue_mutation(change).await.unwrap();
+    }
+    desk.answers(&[409, 409, 409]);
+    desk.send_again().await;
+    let core = desk.core.clone();
+    desk.with(|studio, _| {
+        let studio = *studio;
+        spawn(async move { studio.tell_lost_removals(&core).await });
+    });
+    desk.settle().await;
+    desk.with(|studio, _| studio.sync_now(false));
+    desk.settle().await;
+    let told = desk.notices.iter().filter(|said| !said.starts_with("Synced ")).collect::<Vec<_>>();
+    assert_eq!(told.len(), 1, "{told:?}");
+    for title in [TITLE, "Own Song", "Cold Frame"] {
+        assert_eq!(told[0].matches(title).count(), 1, "{title}: {told:?}");
+    }
 }
 
 #[tokio::test]

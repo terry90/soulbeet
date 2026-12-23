@@ -207,7 +207,6 @@
     <string name="android_library_cat_albums">Альбомы</string>
     <string name="android_library_cat_artists">Исполнители</string>
     <string name="android_library_cat_cached">В кэше</string>
-    <string name="android_library_cat_discovery">Обзор</string>
     <string name="android_library_cat_playlists">Плейлисты</string>
     <string name="android_library_cat_starred">Избранное</string>
     <string name="android_library_cat_tracks">Треки</string>
@@ -225,7 +224,6 @@
     <string name="android_library_empty_discovery">Нет треков обзора на оценку.</string>
     <string name="android_library_empty_playlist_tracks">В этом плейлисте нет треков.</string>
     <string name="android_library_empty_playlists">Своих плейлистов пока нет. Нажмите + Новый плейлист, чтобы создать.</string>
-    <string name="android_library_empty_starred">Избранных треков пока нет.</string>
     <string name="android_library_loading_albums">Загрузка альбомов...</string>
     <string name="android_library_loading_artists">Загрузка исполнителей...</string>
     <string name="android_library_loading_cached">Загрузка кэша...</string>
@@ -260,7 +258,6 @@
     <string name="android_library_syncing_artists">Синхронизация исполнителей...</string>
     <string name="android_library_syncing_cached">Синхронизация кэша...</string>
     <string name="android_library_syncing_playlists">Синхронизация плейлистов...</string>
-    <string name="android_library_syncing_starred">Синхронизация избранного...</string>
     <string name="android_library_syncing_tracks">Синхронизация треков...</string>
     <string name="android_library_top_tracks_upper">ПОПУЛЯРНЫЕ ТРЕКИ</string>
     <string name="android_living_active_summary">Активно %1$s из %2$s</string>
@@ -918,6 +915,30 @@
         <item quantity="many">Слишком много попыток. Повторите через %1$d секунд.</item>
         <item quantity="other">Слишком много попыток. Повторите через %1$d секунды.</item>
     </plurals>
+    <plurals name="care_n_plays">
+        <item quantity="one">%1$d прослушивание</item>
+        <item quantity="few">%1$d прослушивания</item>
+        <item quantity="many">%1$d прослушиваний</item>
+        <item quantity="other">%1$d прослушиваний</item>
+    </plurals>
+    <string name="dashboard_albums_and_artists">%1$s · %2$s</string>
+    <string name="dashboard_empty_title">В вашей медиатеке еще нет проиндексированных треков</string>
+    <string name="dashboard_genres_title">Жанры</string>
+    <string name="dashboard_most_played_tracks">Часто слушаемые треки</string>
+    <string name="dashboard_no_artist_plays">История прослушиваний исполнителей пока пуста.</string>
+    <string name="dashboard_no_genres_indexed">Теги жанров еще не проиндексированы.</string>
+    <string name="dashboard_no_genres_yet">Жанров пока нет</string>
+    <string name="dashboard_no_plays_yet">Пока без прослушиваний</string>
+    <string name="dashboard_no_track_plays">История прослушиваний треков пока пуста.</string>
+    <string name="dashboard_rated_unrated">%1$s с оценкой · %2$s без оценки</string>
+    <string name="dashboard_rating_dist">Распределение оценок</string>
+    <string name="dashboard_rating_health">Оценки треков</string>
+    <string name="dashboard_runtime">Длительность: %1$s</string>
+    <string name="dashboard_top_artist">Топ: %1$s</string>
+    <string name="dashboard_top_genre_line">Главный жанр: %1$s</string>
+    <string name="dashboard_top_genres">Топ жанров</string>
+    <string name="dashboard_top_played_artists">Часто слушаемые исполнители</string>
+    <string name="dashboard_total_plays">Всего прослушиваний</string>
     <string name="discover_new_picks_heading">Новые треки</string>
     <string name="discover_offline_only_active">Включен режим «Только офлайн».</string>
     <string name="discover_pick_of">%1$s из %2$d</string>
@@ -1080,7 +1101,7 @@
     <string name="errors_code_index_not_found_after_scan">Импортированные треки не появились в Navidrome после сканирования.</string>
     <string name="errors_code_invalid_input">Некорректные данные.</string>
     <string name="errors_code_navidrome_auth_failed">Navidrome отклонил сохранённые учётные данные.</string>
-    <string name="errors_code_navidrome_circuit_open">Подключение к Navidrome временно приостановлено после повторных ошибок.</string>
+    <string name="errors_code_navidrome_circuit_open">Navidrome временно на паузе из-за сбоев связи.</string>
     <string name="errors_code_navidrome_not_linked">Сначала подключите аккаунт Navidrome.</string>
     <string name="errors_code_navidrome_refused">Navidrome отклонил запрос.</string>
     <string name="errors_code_navidrome_unreachable">Не удалось подключиться к Navidrome.</string>
@@ -1092,6 +1113,7 @@
     <string name="errors_code_slskd_too_old">Версия slskd устарела. Обновите slskd.</string>
     <string name="errors_code_unknown_handle">Указанная ссылка не найдена.</string>
     <string name="errors_invalid_credentials">Неверное имя пользователя или пароль</string>
+    <string name="errors_permission_denied">У вас нет прав для этого действия.</string>
     <string name="errors_server_unreachable">Не удалось подключиться к серверу. Проверьте соединение.</string>
     <string name="errors_session_expired">Сессия истекла. Войдите снова.</string>
     <string name="errors_sso_failed">Ошибка единого входа. Попробуйте ещё раз или войдите с паролем.</string>
@@ -1111,8 +1133,20 @@
     <string name="guard_hide_from_mixes">Скрыть из миксов</string>
     <string name="guard_protected_body">Трек останется в медиатеке. Вы уберёте его из избранного и поставите ему 1 звезду.</string>
     <string name="library_added_to_playlist_toast">Добавлено в «%1$s»</string>
+    <plurals name="library_album_count">
+        <item quantity="one">%1$d альбом</item>
+        <item quantity="few">%1$d альбома</item>
+        <item quantity="many">%1$d альбомов</item>
+        <item quantity="other">%1$d альбомов</item>
+    </plurals>
     <string name="library_album_deleted_toast">Удалено: %1$s</string>
     <string name="library_album_still_there_toast">Все еще в медиатеке. Можно попробовать снова: %1$s</string>
+    <plurals name="library_artist_count">
+        <item quantity="one">%1$d исполнитель</item>
+        <item quantity="few">%1$d исполнителя</item>
+        <item quantity="many">%1$d исполнителей</item>
+        <item quantity="other">%1$d исполнителей</item>
+    </plurals>
     <string name="library_clear_filter">Сбросить фильтр</string>
     <string name="library_copy_suffix">%1$s (копия)</string>
     <string name="library_created_playlist_toast">Плейлист «%1$s» создан</string>
@@ -1120,6 +1154,15 @@
     <string name="library_duplicate">Дублировать</string>
     <string name="library_empty_tracks_none">В вашей медиатеке Navidrome треки не найдены</string>
     <string name="library_empty_tracks_query">Нет треков по запросу «%1$s»</string>
+    <string name="library_favorites_connect">Подключить Navidrome</string>
+    <string name="library_favorites_failed">Не удалось загрузить избранное</string>
+    <string name="library_favorites_failed_hint">Музыкальный сервер не ответил. Попробуйте ещё раз чуть позже.</string>
+    <string name="library_favorites_find">Найти трек</string>
+    <string name="library_favorites_none_hint">Нажмите на сердце у трека, и он появится здесь.</string>
+    <string name="library_favorites_offline_hint">На этом устройстве нет сохранённых избранных треков. Выйдите в сеть, чтобы увидеть все.</string>
+    <string name="library_favorites_refresh_failed">Список устарел</string>
+    <string name="library_favorites_unlinked">Подключите медиатеку</string>
+    <string name="library_favorites_unlinked_hint">Привяжите Navidrome, чтобы видеть избранные треки.</string>
     <string name="library_filter_tracks_aria">Фильтр треков по названию, исполнителю или альбому</string>
     <string name="library_filter_tracks_placeholder">Трек, артист, альбом</string>
     <string name="library_imported_playlist_toast">Плейлист «%1$s» импортирован: %2$s в медиатеке, %3$s в очереди.</string>
@@ -1128,6 +1171,8 @@
     <string name="library_load_more_tracks_of">Загрузить еще (%1$s из %2$s)</string>
     <string name="library_load_tracks_failed">Не удалось загрузить треки</string>
     <string name="library_loading_all_tracks">Загрузка всех треков…</string>
+    <string name="library_loading_stats">Загрузка статистики...</string>
+    <string name="library_no_starred_yet">Ваши избранные треки</string>
     <string name="library_offline_incomplete">Загрузить остальное (%1$s из %2$s)</string>
     <string name="library_offline_keep">Сохранить офлайн</string>
     <string name="library_offline_keep_failed_toast">Не удалось сохранить «%1$s» офлайн. Попробуйте еще раз.</string>
@@ -1149,10 +1194,21 @@
     <string name="library_refresh_failed">Не удалось обновить. Последнее обновление: %1$s</string>
     <string name="library_search_failed">Не удалось выполнить поиск «%1$s»</string>
     <string name="library_searching_for">Поиск «%1$s»…</string>
+    <string name="library_sections_aria">Разделы медиатеки</string>
     <string name="library_sort_asc_short">Возр.</string>
     <string name="library_sort_desc_short">Убыв.</string>
     <string name="library_sort_failed">Не удалось отсортировать треки</string>
     <string name="library_sorting_tracks">Сортировка…</string>
+    <plurals name="library_starred_track_count">
+        <item quantity="one">%1$s трек</item>
+        <item quantity="few">%1$s трека</item>
+        <item quantity="many">%1$s треков</item>
+        <item quantity="other">%1$s треков</item>
+    </plurals>
+    <string name="library_stats_failed">Не удалось загрузить статистику</string>
+    <string name="library_tab_discovery">Рекомендации</string>
+    <string name="library_tab_stats">Статистика</string>
+    <string name="library_title">Медиатека</string>
     <string name="mix_detail_actions_menu_aria">Действия с миксом</string>
     <string name="mix_detail_refresh_failed_toast">Ошибка обновления: %1$s</string>
     <string name="mix_detail_refresh_mix">Обновить микс</string>
@@ -1162,10 +1218,12 @@
     <string name="modal_back">Назад</string>
     <string name="modal_cancel">Отмена</string>
     <string name="modal_close">Закрыть</string>
+    <string name="modal_dismiss">Скрыть</string>
     <string name="modal_done">Готово</string>
     <string name="modal_edit">Изменить</string>
     <string name="modal_loading_more">Загрузка...</string>
     <string name="modal_lossy_chip">LOSSY · %1$s</string>
+    <string name="modal_offline_only">Только офлайн</string>
     <string name="modal_retry">Повторить</string>
     <string name="modal_saving">Сохранение...</string>
     <string name="modal_select_all">Выбрать все</string>
@@ -1197,9 +1255,21 @@
     <string name="player_endless_toggle_aria">Автоподбор в конце очереди</string>
     <string name="player_expires_today">Истекает сегодня</string>
     <string name="player_favorite_and_keep">В избранное и оставить</string>
-    <string name="player_favorite_failed">Не удалось изменить избранное «%1$s»: %2$s</string>
     <string name="player_favorite_short">В избранное</string>
     <string name="player_favorited">В избранном</string>
+    <string name="player_heart_add_failed">Не удалось добавить «%1$s» в избранное. %2$s</string>
+    <string name="player_heart_reason_gone">Его больше нет в вашей медиатеке.</string>
+    <string name="player_heart_reason_refused">Сервер не принял изменение.</string>
+    <string name="player_heart_reason_unsaved">Не удалось сохранить на этом устройстве.</string>
+    <string name="player_heart_reason_unsent">Не удалось связаться с сервером.</string>
+    <string name="player_heart_remove_failed">Не удалось убрать «%1$s» из избранного. %2$s</string>
+    <plurals name="player_hearts_failed">
+        <item quantity="one">Не удалось изменить избранное для %1$d трека. %2$s</item>
+        <item quantity="few">Не удалось изменить избранное для %1$d треков. %2$s</item>
+        <item quantity="many">Не удалось изменить избранное для %1$d треков. %2$s</item>
+        <item quantity="other">Не удалось изменить избранное для %1$d трека. %2$s</item>
+    </plurals>
+    <string name="player_hearts_reason_gone">Их больше нет в вашей медиатеке.</string>
     <string name="player_keep">Оставить</string>
     <string name="player_keep_failed">Не удалось оставить «%1$s»: %2$s</string>
     <string name="player_kept">Оставлено</string>
@@ -1208,6 +1278,7 @@
     <string name="player_move_song">Переместить %1$s</string>
     <string name="player_move_up">Выше</string>
     <string name="player_not_on_this_device">Не на этом устройстве</string>
+    <string name="player_now_playing">Сейчас играет</string>
     <string name="player_on_device_badge">На %1$s</string>
     <string name="player_on_this_device">На этом устройстве</string>
     <string name="player_playing_from">Сейчас играет из</string>
@@ -1215,6 +1286,7 @@
     <string name="player_queue_empty_remote_hint">Включите любой трек, альбом или микс, чтобы слушать на %1$s.</string>
     <string name="player_queue_empty_remote_title">Очередь на %1$s пуста</string>
     <string name="player_queue_empty_title">Очередь пуста</string>
+    <string name="player_queue_place">%1$s из %2$d</string>
     <string name="player_radio">Радио</string>
     <string name="player_refresh_songs">Подобрать другие</string>
     <string name="player_remove">Удалить</string>
@@ -1241,11 +1313,17 @@
     <string name="playlists_preview_btn">Предпросмотр</string>
     <string name="playlists_public_only_hint">Только публичные плейлисты. Имеющиеся треки добавятся сразу, а недостающие встанут в очередь загрузки.</string>
     <string name="playlists_queue_playlist_default">Плейлист из очереди</string>
+    <string name="playlists_review_already_there">Этот плейлист уже есть. Откройте его, чтобы увидеть треки.</string>
     <string name="playlists_review_check_again">Проверить снова</string>
     <string name="playlists_review_clear">Снять выбор</string>
     <string name="playlists_review_fact_library">%1$d в вашей медиатеке</string>
     <string name="playlists_review_fact_queued">%1$d в очереди</string>
-    <string name="playlists_review_fact_running">%1$d загружается</string>
+    <plurals name="playlists_review_fact_running">
+        <item quantity="one">%1$d загружается</item>
+        <item quantity="few">%1$d загружаются</item>
+        <item quantity="many">%1$d загружаются</item>
+        <item quantity="other">%1$d загружаются</item>
+    </plurals>
     <string name="playlists_review_failed">Не удалось начать импорт. Попробуйте ещё раз.</string>
     <plurals name="playlists_review_first_songs">
         <item quantity="one">Только первый %1$d трек</item>
@@ -1262,12 +1340,14 @@
     <string name="playlists_review_import_none">Импортировать треки</string>
     <string name="playlists_review_library_away">Soulbeet не удалось проверить медиатеку.</string>
     <string name="playlists_review_link_away">Музыкальный сервис не отвечает. Попробуйте чуть позже.</string>
+    <string name="playlists_review_link_no_playlist">Эта ссылка не ведёт к плейлисту с треками.</string>
     <string name="playlists_review_link_unusable">Не удалось открыть ссылку. Проверьте, что она полная и публичная.</string>
     <string name="playlists_review_match_note">Ближайший трек в медиатеке: %1$s. При импорте может загрузиться другая версия.</string>
     <string name="playlists_review_name_taken">Плейлист с таким названием уже есть. Выберите другое.</string>
     <string name="playlists_review_no_answer">Сервер не ответил. Импорт мог начаться. Повторная проверка не импортирует дважды.</string>
     <string name="playlists_review_none_started">Ни один трек не удалось начать</string>
     <string name="playlists_review_offline">Включён режим «Только офлайн». Выключите его, чтобы импортировать.</string>
+    <string name="playlists_review_open_playlist">Открыть плейлист</string>
     <plurals name="playlists_review_open_refused">
         <item quantity="one">Проверить трек</item>
         <item quantity="few">Проверить треки</item>
@@ -1300,6 +1380,12 @@
     <string name="playlists_review_retry_gone">Этот импорт больше не хранится. Найдите треки через поиск, чтобы добавить их.</string>
     <string name="playlists_review_retry_none">Повторить треки</string>
     <string name="playlists_review_retry_note">Каждый трек сохранит своё место в плейлисте.</string>
+    <plurals name="playlists_review_retry_refused">
+        <item quantity="one">%1$d трек снова не удалось начать</item>
+        <item quantity="few">%1$d трека снова не удалось начать</item>
+        <item quantity="many">%1$d треков снова не удалось начать</item>
+        <item quantity="other">%1$d треков снова не удалось начать</item>
+    </plurals>
     <string name="playlists_review_retrying">Повтор...</string>
     <string name="playlists_review_select_all">Выбрать все</string>
     <plurals name="playlists_review_selected">
@@ -1335,12 +1421,17 @@
     <string name="playlists_review_total_download">%1$d к загрузке</string>
     <string name="playlists_review_total_library">%1$d в медиатеке</string>
     <plurals name="playlists_review_total_possible">
-        <item quantity="one">%1$d возможное совпадение</item>
-        <item quantity="few">%1$d возможных совпадения</item>
-        <item quantity="many">%1$d возможных совпадений</item>
-        <item quantity="other">%1$d возможных совпадений</item>
+        <item quantity="one">%1$d к проверке</item>
+        <item quantity="few">%1$d к проверке</item>
+        <item quantity="many">%1$d к проверке</item>
+        <item quantity="other">%1$d к проверке</item>
     </plurals>
-    <string name="playlists_review_total_unchecked">%1$d не проверено</string>
+    <plurals name="playlists_review_total_unchecked">
+        <item quantity="one">%1$d не проверен</item>
+        <item quantity="few">%1$d не проверены</item>
+        <item quantity="many">%1$d не проверено</item>
+        <item quantity="other">%1$d не проверено</item>
+    </plurals>
     <string name="playlists_save_playlist_btn">Сохранить плейлист</string>
     <string name="playlists_select_one_track">Выберите хотя бы один трек для импорта.</string>
     <plurals name="playlists_songs_in_order">
@@ -1624,6 +1715,7 @@
     <string name="share_added_queue_single">Добавлено в очередь</string>
     <string name="share_capture_edit_link">Изменить ссылку</string>
     <string name="share_no_recipients_title">Нет доступных получателей</string>
+    <string name="share_play_all">Слушать все</string>
     <string name="share_playing_next_single">Будет следующим</string>
     <string name="share_recipients_failed">Не удалось загрузить получателей</string>
     <string name="share_target_label">Импорт в Soulbeet</string>
@@ -1634,10 +1726,33 @@
     <string name="track_row_paused_number_aria">На паузе трек %1$s: %2$s (%3$s)</string>
     <string name="track_row_play_number_aria">Включить трек %1$s: %2$s (%3$s)</string>
     <string name="undo_back_in_discover">Трек «%1$s» снова в Обзоре</string>
+    <plurals name="undo_changes_not_saved">
+        <item quantity="one">%1$d изменение не сохранено</item>
+        <item quantity="few">%1$d изменения не сохранены</item>
+        <item quantity="many">%1$d изменений не сохранено</item>
+        <item quantity="other">%1$d изменения не сохранено</item>
+    </plurals>
+    <string name="undo_delete_failed">Не удалено. %1$s (%2$s)</string>
+    <plurals name="undo_deletes_failed">
+        <item quantity="one">Не удалось удалить %1$d трек: %2$s</item>
+        <item quantity="few">Не удалось удалить %1$d трека: %2$s</item>
+        <item quantity="many">Не удалось удалить %1$d треков: %2$s</item>
+        <item quantity="other">Не удалось удалить %1$d трека: %2$s</item>
+    </plurals>
     <string name="undo_deleting">Удаление «%1$s» из медиатеки</string>
     <string name="undo_dropped">Трек «%1$s» убран</string>
     <string name="undo_hiding">Скрытие «%1$s» из ваших миксов</string>
+    <string name="undo_not_deleted">Трек «%1$s» не удалён</string>
+    <string name="undo_not_dropped">Трек «%1$s» не убран</string>
+    <string name="undo_not_hidden">Трек «%1$s» не скрыт</string>
+    <plurals name="undo_not_removed">
+        <item quantity="one">%1$d трек не убран</item>
+        <item quantity="few">%1$d трека не убраны</item>
+        <item quantity="many">%1$d треков не убраны</item>
+        <item quantity="other">%1$d трека не убраны</item>
+    </plurals>
     <string name="undo_restored">Трек «%1$s» возвращён</string>
+    <string name="undo_unfavorited">Убрано из избранного: %1$s</string>
     <string name="vibe_energy_and_up">%1$s и выше</string>
     <string name="vibe_energy_any">Любая энергия</string>
     <string name="vibe_energy_electric">Драйв</string>

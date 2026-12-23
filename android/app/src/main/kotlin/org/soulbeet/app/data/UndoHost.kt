@@ -9,7 +9,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What a notice says, as resources, so that it follows a change of language. */
 sealed interface UndoMessage {
@@ -23,11 +25,13 @@ data class UndoNotice(
     val key: String,
     val message: UndoMessage,
     val deadlineMs: Long,
+    /** Set while the notice before it has only just gone, see [UndoHost.PLACE_REST_MS]. */
+    val placeRestsUntilMs: Long = 0L,
 )
 
 /**
- * One action and what happens to it: either [onUndo] or [onCommit] runs, once, or neither when it
- * is withdrawn.
+ * One action and what happens to it: one of [onUndo], [onUndoneElsewhere], [onCommit] and [onLeave]
+ * runs, once, or none when it is withdrawn.
  */
 class UndoOffer(
     val key: String,
@@ -36,8 +40,11 @@ class UndoOffer(
     val group: String? = null,
     /** Commits the others of its group at once. */
     val alone: Boolean = false,
+    val onUndoneElsewhere: () -> Unit = {},
     val onUndo: () -> Unit,
     val onCommit: suspend () -> Unit,
+    /** Replaces [onCommit] when the app closes or the session ends. */
+    val onLeave: suspend () -> Unit = {},
 )
 
 /**
@@ -55,7 +62,11 @@ class UndoHost(
 
     /** Oldest first. */
     private val open = mutableListOf<Open>()
+
+    /** Commits that are on their way, and some that are done. */
+    private val commits = mutableListOf<Job>()
     private val _notice = MutableStateFlow<UndoNotice?>(null)
+    private var placeRestsUntilMs = 0L
 
     /** The newest action that can be taken back. */
     val notice: StateFlow<UndoNotice?> = _notice.asStateFlow()
@@ -76,14 +87,23 @@ class UndoHost(
         }
     }
 
-    /** False when it is too late or the action is gone. Nothing happens then. */
+    /**
+     * False when it is too late or the action is gone. Timers stand still while the device sleeps,
+     * so a late press commits what its timer still holds.
+     */
     fun undo(key: String): Boolean {
         val entry = open.lastOrNull { it.offer.key == key } ?: return false
-        if (clockMs() >= entry.notice.deadlineMs) return false
-        take { it === entry.offer }
+        val taken = take { it === entry.offer }
+        if (clockMs() >= entry.notice.deadlineMs) {
+            commit(taken)
+            return false
+        }
         entry.offer.onUndo()
         return true
     }
+
+    /** The listener took it back in another place, such as the notification. */
+    fun undoneElsewhere(key: String) = take { it.key == key }.forEach { it.onUndoneElsewhere() }
 
     /** Forgets an action without undoing or committing it. */
     fun withdraw(key: String) {
@@ -94,12 +114,22 @@ class UndoHost(
         take { it.group == group }
     }
 
-    fun withdrawAll() {
-        take { true }
-    }
+    fun isOpen(key: String): Boolean = open.any { it.offer.key == key }
 
-    /** Commits everything now, before the screen goes. */
-    fun flush() = commit(take { true })
+    /**
+     * Hands over what is still open. The job also waits for commits that are on their way, and ends
+     * after [LEAVE_LIMIT_MS] at the latest.
+     */
+    fun leave(): Job {
+        val leaving = take { true }
+        val running = commits.toList()
+        return commitScope.launch {
+            withTimeoutOrNull(LEAVE_LIMIT_MS) {
+                for (offer in leaving) launch { offer.onLeave() }
+                running.joinAll()
+            }
+        }
+    }
 
     private fun take(matches: (UndoOffer) -> Boolean): List<UndoOffer> {
         val taken = open.filter { matches(it.offer) }
@@ -111,14 +141,25 @@ class UndoHost(
     }
 
     private fun commit(offers: List<UndoOffer>) {
-        for (offer in offers) commitScope.launch { offer.onCommit() }
+        commits.removeAll { it.isCompleted }
+        offers.mapTo(commits) { offer -> commitScope.launch { offer.onCommit() } }
     }
 
     private fun publish() {
-        _notice.value = open.lastOrNull()?.notice
+        val shown = _notice.value
+        if (shown != null && open.none { it.offer.key == shown.key && it.notice.deadlineMs == shown.deadlineMs }) {
+            placeRestsUntilMs = clockMs() + PLACE_REST_MS
+        }
+        _notice.value = open.lastOrNull()?.notice?.copy(placeRestsUntilMs = placeRestsUntilMs)
     }
 
     companion object {
         const val UNDO_WINDOW_MS: Long = 5_000L
+
+        /** A press meant for a notice that has just gone must not reach what lies under it. */
+        const val PLACE_REST_MS: Long = 500L
+
+        /** How long closing the app or signing out waits for what is still open. */
+        const val LEAVE_LIMIT_MS: Long = 2_000L
     }
 }

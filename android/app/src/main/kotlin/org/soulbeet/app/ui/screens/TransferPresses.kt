@@ -27,7 +27,7 @@ import org.soulbeet.core.FfiTransferAction
 // was meant for.
 
 /** How long what moved cannot be pressed. */
-private const val HOLD_MS = 500L
+internal const val HOLD_MS = 500L
 
 /** What is scrolled as one. It stands on the lower edge, so what comes at its end moves all above it. */
 internal class PressGround(val scope: CoroutineScope) {
@@ -100,7 +100,9 @@ internal fun rememberHold(does: Any? = null, ground: PressGround? = LocalPressGr
 }
 
 /** A finger works nothing in it while it is on [hold]. Keys and TalkBack do, and a scroll goes on. */
-internal fun Modifier.passedOver(hold: Hold): Modifier = pointerInput(hold) {
+internal fun Modifier.passedOver(hold: Hold): Modifier = passedOver(hold) { hold.isOn }
+
+internal fun Modifier.passedOver(key: Any, isHeld: () -> Boolean): Modifier = pointerInput(key) {
     awaitPointerEventScope {
         var scrolls = false
         while (true) {
@@ -108,7 +110,7 @@ internal fun Modifier.passedOver(hold: Hold): Modifier = pointerInput(hold) {
             if (event.changes.none { it.previousPressed }) scrolls = false
             if (event.type == PointerEventType.Move) {
                 scrolls = scrolls || awaitPointerEvent(PointerEventPass.Final).changes.any { it.isConsumed }
-            } else if (hold.isOn && !scrolls) {
+            } else if (isHeld() && !scrolls) {
                 event.changes.forEach { if (it.changedToDown() || it.changedToUp()) it.consume() }
             }
         }

@@ -109,10 +109,10 @@ impl Widths {
     }
 }
 
-const PILL: &str = "inline-flex items-center justify-center gap-[8px] h-[44px] sm:h-[40px] rounded-full border text-[14px] leading-[20px] transition-[color,background-color,border-color,filter]";
-const ONE_LINE: &str = "shrink-0 whitespace-nowrap";
+pub(crate) const PILL: &str = "inline-flex items-center justify-center gap-[8px] h-[44px] sm:h-[40px] rounded-full border text-[14px] leading-[20px] transition-[color,background-color,border-color,filter]";
+pub(crate) const ONE_LINE: &str = "shrink-0 whitespace-nowrap";
 const CIRCLE: &str = "w-[44px] sm:w-[40px]";
-const WORDED: &str = "px-[16px]";
+pub(crate) const WORDED: &str = "px-[16px]";
 
 fn cursor(held: bool, working: bool) -> &'static str {
     match (held, working) {
@@ -124,13 +124,16 @@ fn cursor(held: bool, working: bool) -> &'static str {
 
 /// A round button with an icon, and with its word where there is room for it.
 #[component]
-fn ToolButton(
+pub(crate) fn ToolButton(
     word: String,
     title: String,
     worded: bool,
     /// Not usable now. It keeps its size and its place in the order of the keys.
     held: bool,
     working: bool,
+    /// Its own icon turns while it works.
+    #[props(default)]
+    turns: bool,
     /// Another button does the same now. Only its place stays.
     #[props(default)]
     left_out: bool,
@@ -165,7 +168,9 @@ fn ToolButton(
                     focus.call(false);
                 }
             },
-            if working {
+            if working && turns {
+                span { class: "inline-flex animate-spin motion-reduce:animate-none", {icon} }
+            } else if working {
                 IconLoader { size: 16 }
             } else {
                 {icon}
@@ -193,13 +198,19 @@ pub fn SongListTools<R: SongRow>(
     let mut phone = use_signal(|| false);
     let mut widths = use_signal(Widths::default);
     let words = use_memo(move || widths().words(room(), phone()));
-    let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
+    let width = crate::own_width;
 
     let typed = list.typed();
     let songs = list.read();
     let query = songs.query().clone();
     let preparing = songs.preparing();
     let playable = songs.playable().is_some();
+    // Nothing to play has no main button, so that the one that helps stands out.
+    let play_look = if songs.songs().is_empty() {
+        ButtonVariant::Secondary.classes().to_string()
+    } else {
+        format!("border-transparent {}", ButtonVariant::Primary.classes())
+    };
     let pending = songs.pending();
     let refreshing = songs.refreshing();
     let retries_elsewhere = songs.offers_retry();
@@ -352,7 +363,7 @@ pub fn SongListTools<R: SongRow>(
                         worded: words().play,
                         held: disabled || !playable || preparing == Some(true),
                         working: preparing == Some(false),
-                        class: format!("border-transparent {}", ButtonVariant::Primary.classes()),
+                        class: play_look,
                         onclick: move |_| list.play(false),
                         icon: rsx! { IconPlay { size: 16, filled: true } },
                     }

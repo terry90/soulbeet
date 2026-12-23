@@ -1075,10 +1075,16 @@ impl AutoBrowseEngine {
                 "liked tracks",
                 "favoris",
                 "mes favoris",
+                "titres favoris",
                 "favoriten",
+                "meine favoriten",
+                "lieblingstitel",
                 "favoritos",
                 "favoritas",
+                "mis favoritos",
+                "canciones favoritas",
                 "избранное",
+                "избранные треки",
             ]) {
                 let nodes = self.starred_track_nodes(offline_only).await?;
                 if !nodes.is_empty() {
@@ -2796,9 +2802,9 @@ mod tests {
             .voice_search("play my liked songs", false)
             .await
             .unwrap()
-            .expect("liked songs phrase should resolve to Starred");
+            .expect("liked songs phrase should resolve to Favorites");
         assert_eq!(voice.target_id, AUTO_PLAYLIST_STARRED);
-        assert_eq!(voice.label, "Starred");
+        assert_eq!(voice.label, "Favorites");
         assert_eq!(
             voice.track_ids,
             vec!["newest-offline", "new-stream", "mid-offline", "old-hit"]
@@ -2808,7 +2814,7 @@ mod tests {
             .voice_search("play my liked songs", true)
             .await
             .unwrap()
-            .expect("offline liked songs phrase should resolve to downloaded Starred");
+            .expect("offline liked songs phrase should resolve to downloaded Favorites");
         assert_eq!(
             voice_offline.track_ids,
             vec!["newest-offline", "mid-offline", "old-hit"]
@@ -2818,7 +2824,7 @@ mod tests {
             .voice_search("joue mes favoris", false)
             .await
             .unwrap()
-            .expect("French favorites phrase should resolve to Starred");
+            .expect("French favorites phrase should resolve to Favorites");
         assert_eq!(voice_fr.target_id, AUTO_PLAYLIST_STARRED);
     }
 }

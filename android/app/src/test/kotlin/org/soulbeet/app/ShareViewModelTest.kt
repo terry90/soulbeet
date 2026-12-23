@@ -985,6 +985,7 @@ class ShareViewModelTest {
         override fun coverArtLocalPathSync(coverArtId: String): String? = null
         override suspend fun deadLetterOutbox(): List<FfiOutboxRow> = emptyList()
         override suspend fun takeRefusedDecisions(): List<FfiRefusedDecision> = emptyList()
+        override suspend fun drainOutboxLast() = Unit
         override suspend fun deleteAlbumLocal(albumId: String): Boolean = false
         override suspend fun deletePlaylistLocal(playlistId: String): Boolean = false
         override suspend fun deleteTracksLocal(songIds: List<String>): ULong = 0uL
@@ -1039,6 +1040,14 @@ class ShareViewModelTest {
         override suspend fun resumeTiles(): List<org.soulbeet.core.FfiResumeTile> = emptyList()
         override suspend fun listPlaylists(): List<FfiPlaylist> = emptyList()
         override suspend fun listStarredTracks(): List<FfiTrack> = emptyList()
+        override suspend fun libraryInsights(): org.soulbeet.core.FfiLibraryInsights = throw UnsupportedOperationException()
+        override suspend fun hasSynced(): Boolean = true
+        override suspend fun hasMusicServer(): Boolean = true
+        override suspend fun takeRefusedHearts(): List<org.soulbeet.core.RefusedHeart> = emptyList()
+        override suspend fun takeRefusedDeletions(): List<org.soulbeet.core.RefusedDeletion> = emptyList()
+        override suspend fun takeHeartOffWithUndo(songId: String) = Unit
+        override suspend fun sendHeart(songId: String) = Unit
+        override suspend fun isHeartAhead(songId: String): Boolean = false
         override suspend fun listTracks(query: String?, sort: FfiTrackSort, ascending: Boolean, offlineOnly: Boolean, starredOnly: Boolean, limit: UInt, offset: UInt): FfiTrackPage = FfiTrackPage(emptyList(), 0uL)
         override suspend fun listTracksByAlbum(albumId: String): List<FfiTrack> = emptyList()
         override suspend fun listTracksByPlaylist(playlistId: String): List<FfiTrack> = emptyList()

@@ -205,7 +205,7 @@ for (const [width, height, high] of [[320, 640, true], [360, 560, false], [600, 
     await places(main).first().evaluate((button: HTMLElement) => button.click());
     await expect(main.getByText('Moth Lantern')).toBeVisible();
     await expect(undo(page)).toBeVisible();
-    if (high) await expect(undo(page)).toHaveAttribute('data-high', 'true');
+    if (high) await expect(undo(page).locator('..')).toHaveAttribute('data-high', 'true');
     const notice = await atRest(undo(page));
     expect(await boxes(places(main)), 'nothing moves for it').toEqual(before);
     for (const place of before) expect(apart(notice, place)).toBe(true);

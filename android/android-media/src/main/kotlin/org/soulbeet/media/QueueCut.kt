@@ -1,5 +1,6 @@
 package org.soulbeet.media
 
+import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -15,6 +16,18 @@ internal sealed interface QueuePick {
     data class Copies(val trackId: String) : QueuePick
 
     data object UpNext : QueuePick
+
+    companion object {
+        fun from(args: Bundle): QueuePick {
+            val trackId = args.getString(AutoBrowseTree.EXTRA_TRACK_ID).orEmpty()
+            return when {
+                args.getBoolean(AutoCustomActions.EXTRA_CUT_UP_NEXT) -> UpNext
+                args.containsKey(AutoCustomActions.EXTRA_INDEX) ->
+                    Entry(args.getInt(AutoCustomActions.EXTRA_INDEX), trackId)
+                else -> Copies(trackId)
+            }
+        }
+    }
 }
 
 /**
@@ -114,7 +127,8 @@ internal object QueueCutter {
 
     /**
      * Puts the songs back without touching the one that plays. When nothing plays any more, the
-     * song that was current is ready again, paused. False if no song could come back.
+     * song that was current is ready again, paused. When the queue ran out in the meantime, the next
+     * song plays. False if no song could come back.
      */
     fun restore(
         player: Player,
@@ -128,6 +142,7 @@ internal object QueueCutter {
         val before = uids(player)
         val order = playbackOrder(player)
         val current = if (before.isEmpty()) C.INDEX_UNSET else player.currentMediaItemIndex
+        val ranOut = player.playWhenReady && player.playbackState == Player.STATE_ENDED
         val idle = before.isEmpty() ||
             (!player.playWhenReady && player.playbackState == Player.STATE_ENDED)
         fun isEndless(index: Int) =
@@ -173,7 +188,11 @@ internal object QueueCutter {
             applyShuffleOrder(shuffled.toIntArray())
         }
         val played = songs.indexOfFirst { it.wasCurrent }
-        if (idle && played >= 0) player.seekTo(newIndex[played], 0L)
+        if (idle && played >= 0) {
+            player.seekTo(newIndex[played], 0L)
+        } else if (ranOut && player.hasNextMediaItem()) {
+            player.seekTo(player.nextMediaItemIndex, 0L)
+        }
         return true
     }
 
