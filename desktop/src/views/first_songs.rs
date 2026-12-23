@@ -165,7 +165,7 @@ pub(super) fn FirstSongsPlace(songs: Songs, navidrome: NavidromeOnboardingState)
     let import_requests = imports.use_window(t);
     let mut is_importing = use_signal(|| false);
     let songs_arriving = studio.transfers_snapshot.read().active_count as usize;
-    let folder_arriving = imports.view().read().is_running();
+    let folder_arriving = imports.is_running();
     let arriving = (songs_arriving > 0 || folder_arriving).then_some(Arriving {
         songs: songs_arriving,
         folder: folder_arriving,

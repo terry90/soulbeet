@@ -27,6 +27,7 @@ pub struct DesktopImports {
     // Whoever shows only these is not drawn again with every file.
     open_songs: Memo<usize>,
     unfinished: Memo<usize>,
+    is_running: Memo<bool>,
 }
 
 /// Follows the imports for as long as the window is there.
@@ -68,11 +69,13 @@ pub fn use_library_imports_provider() -> DesktopImports {
         true => view.read().unfinished(),
         false => 0,
     });
+    let is_running = use_memo(move || is_listed() && view.read().is_running());
     use_context_provider(|| DesktopImports {
         client,
         view,
         open_songs,
         unfinished,
+        is_running,
     })
 }
 
@@ -89,6 +92,11 @@ impl DesktopImports {
     /// How many imports are not over.
     pub fn unfinished(self) -> usize {
         (self.unfinished)()
+    }
+
+    /// Whether one brings songs right now.
+    pub fn is_running(self) -> bool {
+        (self.is_running)()
     }
 
     /// Whether the cards are in sight, also for a server that is connected later.

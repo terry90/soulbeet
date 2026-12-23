@@ -308,10 +308,11 @@ fn the_desktop_app_has_no_skip_and_opens_the_website_only_for_the_assistant() {
     let html = dioxus_ssr::render(&dom);
     assert!(!html.contains("Skip for now") && !html.contains("Configure Taste"), "{html}");
     assert!(html.contains("<h3") && !html.contains("<h1"), "{html}");
-    for name in ["New import", "Ask an AI assistant (opens the website)"] {
-        let row = opening_tag(&html, &format!("title=\"{name}\""));
-        assert!(row.contains(&format!("aria-label=\"{name}\"")), "{row}");
-    }
+    let leaves = "Ask an AI assistant (opens the website)";
+    let row = opening_tag(&html, &format!("title=\"{leaves}\""));
+    assert!(row.contains(&format!("aria-label=\"{leaves}\"")), "{row}");
+    assert_eq!(html.matches("(opens the website)").count(), 2, "{html}");
+    assert!(shown(&html).contains("\nNew import\n"), "{html}");
     for row in &rows {
         click(&mut dom, *row);
     }

@@ -48,10 +48,10 @@ pub(in super::super) fn FactLine(facts: Vec<String>) -> Element {
             if nth > 0 {
                 " "
             }
-            span { class: "inline-block",
+            span { class: "inline-block max-w-full",
                 "{fact}"
                 if nth < last {
-                    " ·"
+                    "\u{a0}·"
                 }
             }
         }
@@ -243,7 +243,7 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         assert_eq!(
             html,
-            "<span class=\"inline-block\">2021 ·</span> <span class=\"inline-block\">US</span>"
+            "<span class=\"inline-block max-w-full\">2021\u{a0}·</span> <span class=\"inline-block max-w-full\">US</span>"
         );
     }
 }

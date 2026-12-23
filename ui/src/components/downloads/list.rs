@@ -2374,8 +2374,8 @@ mod tests {
         assert_eq!(
             line[..3],
             [
-                "2 already in your library ·",
-                "1 still downloading ·",
+                "2 already in your library\u{a0}·",
+                "1 still downloading\u{a0}·",
                 "1 failed"
             ],
             "{page}"

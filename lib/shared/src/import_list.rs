@@ -2593,6 +2593,21 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_import_brings_no_songs() {
+        let mut server = Server::new(&songs(1, 0));
+        let mut view = open_page(&mut server).view(5_000);
+        for (status, brings) in [
+            (Status::Queued, true),
+            (Status::Running, true),
+            (Status::Paused, false),
+            (Status::Completed, false),
+        ] {
+            view.cards[0].status = status;
+            assert_eq!(view.is_running(), brings, "{status:?}");
+        }
+    }
+
+    #[test]
     fn pause_and_resume_do_not_take_the_second_press_that_was_meant_for_the_other() {
         let (pause, resume) = (ImportControl::Pause, ImportControl::Resume);
         let mut server = Server::new(&songs(1, 0));
