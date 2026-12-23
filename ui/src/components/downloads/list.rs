@@ -2514,8 +2514,9 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn what_moved_cannot_be_pressed_for_half_a_second() {
+        let passes = |ms| tokio::time::advance(std::time::Duration::from_millis(ms));
         let [a, b] = ["Cinder Psalm.flac", "Glass Meadow.flac"].map(|i| song(i, State::Queued));
         let loads = |percent| DownloadProgress {
             percent,
@@ -2541,17 +2542,17 @@ mod tests {
         );
 
         // Progress moves nothing, and a second move does not end the first hold.
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        passes(300).await;
         change(&mut dom, vec![misses(&a), listed(b.clone()), loads(40.0)]);
         assert_eq!(held(&dom), below);
         change(&mut dom, vec![misses(&a), listed(b.clone())]);
         assert_eq!(held(&dom), below[2..]);
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        crate::settle_and_find(&mut dom, "click");
-        assert_eq!(held(&dom), below[2..]);
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        crate::settle_and_find(&mut dom, "click");
-        assert!(held(&dom).is_empty(), "{:?}", held(&dom));
+        for (ms, still) in [(199, true), (300, true), (2, false)] {
+            passes(ms).await;
+            crate::settle_and_find(&mut dom, "click");
+            let held = held(&dom);
+            assert_eq!(held, if still { &below[2..] } else { &[] });
+        }
         change(&mut dom, vec![misses(&a), listed(b)]);
         assert!(held(&dom).is_empty(), "{:?}", held(&dom));
     }
