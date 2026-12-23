@@ -450,8 +450,9 @@ class TransfersSheetTest {
         assertEquals(listOf(what), press(place))
     }
 
-    private fun picker(state: MatchPickerUiState, item: String = "Cold Frame.flac") = compose.runOnIdle {
-        this.state.value = this.state.value.copy(matchPickers = mapOf(item to state))
+    private fun picker(state: MatchPickerUiState, item: String = "Cold Frame.flac", isHeld: Boolean = false) {
+        compose.runOnIdle { this.state.value = this.state.value.copy(matchPickers = mapOf(item to state)) }
+        if (!isHeld) holdEnds()
     }
 
     private fun bounds(text: String) =
@@ -957,11 +958,10 @@ class TransfersSheetTest {
         for (rows in listOf(arrayOf(failed("Amber")), many(::failed))) {
             compose.runOnIdle { state.value = listing(nightGarden, *rows) }
             picker(MatchPickerUiState(isFinding = true), item)
-            holdEnds()
             // Every place a button had before they came, and where they are now.
             val places = compose.onAllNodesWithContentDescription("Remove from list: ", substring = true)
                 .fetchSemanticsNodes().map { it.boundsInRoot }.filter { it.height > 40f }.map { it.center }
-            picker(found, item)
+            picker(found, item, isHeld = true)
             val choices = compose.onAllNodes(isSelectable()).fetchSemanticsNodes().map { it.boundsInRoot }
             assertTrue("$places $choices", places.isNotEmpty() && choices.size == 4)
             for (place in places + choices.filter { it.height > 40f }.map { it.center }) {
@@ -1578,12 +1578,15 @@ class TransfersSheetTest {
         compose.onNodeWithText("Use a MusicBrainz link").assertDoesNotExist()
         compose.onNodeWithText("Other ways to import").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
         compose.saveScreen("transfers-other-ways")
+        holdEnds()
         compose.onNodeWithText("Use a MusicBrainz link").performScrollTo().performClick()
+        holdEnds()
         val link = "https://musicbrainz.org/release/5f8c"
         compose.onNodeWithText("Import with this link").performScrollTo().assertIsNotEnabled()
         compose.onNodeWithContentDescription("MusicBrainz release link or ID").performScrollTo().performTextInput(link)
         compose.onNodeWithText("Import with this link").performScrollTo().performClick()
         compose.onNodeWithText("Edit tags").performScrollTo().performClick()
+        holdEnds()
         // One way is open at a time, and what was typed in the other stays.
         compose.onNodeWithText("Import with this link").assertDoesNotExist()
         compose.onNodeWithContentDescription("Artist / Album Artist (required)").performScrollTo()
@@ -1669,6 +1672,7 @@ class TransfersSheetTest {
         compose.onAllNodes(isSelectable())[1].performScrollTo().assertIsNotEnabled().performTouchInput { click() }
         compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
         // It can still be hidden.
+        holdEnds()
         compose.onNodeWithText("Hide matches").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(listOf("hide Cold Frame.flac"), asked) }
     }
@@ -1727,6 +1731,7 @@ class TransfersSheetTest {
             compose.onNodeWithText(part).assertIsDisplayed()
         }
         compose.onNodeWithText("Night Garden").performClick()
+        holdEnds()
         compose.saveScreen("transfers-mixed-album")
         compose.onAllNodesWithText("In library").assertCountEquals(2)
         compose.onNodeWithText("The source went offline").performScrollTo().assertIsDisplayed()
@@ -1757,6 +1762,7 @@ class TransfersSheetTest {
         show(album(isSent = false))
         compose.onNodeWithText("Night Garden").performClick()
         val tryAgain = {
+            holdEnds()
             compose.onNodeWithContentDescription("More options for Last Frost").performScrollTo().performClick()
             compose.focusSheet()
             compose.onAllNodesWithText("Try again").onLast()
@@ -1777,7 +1783,7 @@ class TransfersSheetTest {
         val name = compose.onNodeWithText("Last Frost").performScrollTo().getUnclippedBoundsInRoot()
         compose.saveScreen("transfers-mixed-album-de-320")
         val word = compose.onAllNodesWithText("Fehlgeschlagen").onLast().getUnclippedBoundsInRoot()
-        assertTrue("$name $word", name.right <= word.left)
+        assertTrue("$name $word", name.bottom <= word.top)
     }
 
     @Test
