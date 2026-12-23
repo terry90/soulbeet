@@ -2,7 +2,9 @@
 // every request for music can be counted.
 
 import { type BrowserContext, expect, type Locator, type Page, test } from '@playwright/test';
-import { freshSession } from '../helpers/app.js';
+import { countDownloads, freshSession } from '../helpers/app.js';
+import { openLibrary, visit } from '../helpers/library.js';
+import { answerUpdates } from '../helpers/updates.js';
 
 type Song = Record<string, unknown> & { id: string; title: string; artist: string };
 
@@ -731,3 +733,47 @@ for (const [width, size] of [[1023, 125], [768, 150], [768, 200]] as const) {
     expect((await measureBar(page)).faults).toEqual([]);
   });
 }
+
+test('another edition is asked for once, says so, and waits while the list of transfers is old', async ({ context, page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const updates = await answerUpdates(page);
+  updates.list([]);
+  await openLibrary(context, page);
+  const edition = { id: 'mb-1', title: 'Night Garden', artist: 'Hollow Pines', artist_id: null, release_date: '2020', cover_url: null, mbid: 'mb-1', track_count: 8, provider: 'musicbrainz' };
+  await page.route('**/api/metadata/editions', (route) => route.fulfill({ json: [{ id: 'mb-1', title: 'Night Garden', year: '2020', disambiguation: 'Lantern pressing', track_count: 8 }] }));
+  await page.route('**/api/metadata/album/detail', (route) => route.fulfill({ json: { album: edition, tracks: [] } }));
+  await page.route('**/api/auto-download', (route) => route.fulfill({ json: { Accepted: { batch_id: 'batch-1' } } }));
+  const asked = countDownloads(page);
+  const choose = async () => {
+    await page.getByRole('main').getByRole('button', { name: /edition/i }).first().click();
+    await page.getByRole('option', { name: /Lantern pressing/ }).click();
+  };
+  await page.goto('/album/night');
+  await choose();
+  const main = page.getByRole('main');
+  const button = main.getByRole('button', { name: /^(Download Edition|Downloading…)$/ });
+  await expect(button).toHaveAccessibleName('Download Edition');
+
+  updates.list(null);
+  await updates.drop();
+  const why = page.getByText('No connection to the server. You can download when it is back.');
+  await page.waitForTimeout(1_500);
+  await button.click();
+  await expect(why).toBeVisible();
+  expect(asked, 'nothing is asked for while the list is old').toEqual([]);
+  updates.list([]);
+  await expect(why).toBeHidden({ timeout: 15_000 });
+
+  const width = (await button.boundingBox())!.width;
+  await button.dblclick();
+  await expect(button).toHaveAccessibleName('Downloading…');
+  expect((await button.boundingBox())!.width).toBe(width);
+  expect(asked).toHaveLength(1);
+  // The answer to the request does not free it. Its files or a message from the server do.
+  await visit(page, /Discover/);
+  await page.goBack();
+  await choose();
+  await expect(button).toHaveAccessibleName('Downloading…');
+  await button.click({ force: true });
+  expect(asked).toHaveLength(1);
+});

@@ -7,7 +7,7 @@ use shared::download::DownloadableItem;
 use shared::recommendation::ContextualMixKind;
 use shared::source_pick::{song_quality, source_about};
 use shared::system::NavidromeStatus;
-use shared::transfers::TransferProblem;
+use shared::transfers::{ListedSongs, TransferProblem};
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 use ui::i18n::format_mix_title_localized;
 use ui::{
@@ -1579,7 +1579,19 @@ fn ManualSourceChoiceModal(
     let longest_title = titles
         .map(|item| item.title.clone())
         .max_by_key(String::len);
+    let player = use_player();
+    let (artist, title) = (state.artist.clone(), state.title.clone());
     let queue_item = use_callback(move |(item, search_id): (DownloadableItem, String)| {
+        // The answer to an earlier press may have got lost.
+        let listed = ListedSongs::of(studio.downloads.peek().values()).status(&artist, &title, None);
+        if listed.and_then(AcquireStageBadge::of_listed).is_some() {
+            studio.manual_choice_modal.set(None);
+            studio.open_downloads_drawer();
+            return;
+        }
+        if studio.holds_request(player) {
+            return;
+        }
         queueing.set(true);
         err_msg.set(None);
         let acq_key = acquire_state_key.clone();

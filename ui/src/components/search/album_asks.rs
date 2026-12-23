@@ -158,6 +158,22 @@ impl AlbumAsks {
         songs: &[CatalogTrack],
         on_its_way: &OnItsWay,
     ) -> CatalogState {
+        self.state_of(album, songs, on_its_way, false)
+    }
+
+    /// Like [`Self::state`] for another edition of an album that the library has, which is no reason
+    /// not to download this one.
+    pub fn edition_state(self, album: &CatalogAlbum, on_its_way: &OnItsWay) -> CatalogState {
+        self.state_of(album, &[], on_its_way, true)
+    }
+
+    fn state_of(
+        self,
+        album: &CatalogAlbum,
+        songs: &[CatalogTrack],
+        on_its_way: &OnItsWay,
+        is_edition: bool,
+    ) -> CatalogState {
         let asks = self.asks.read();
         let ask = asks.get(&album.id);
         let names = album_dedup_key(&album.artist, &album.title);
@@ -165,7 +181,7 @@ impl AlbumAsks {
         let asked = ask.map(Ask::asked).unwrap_or_default();
         let standing = on_its_way.album(
             asked,
-            has_whole_album(in_library, album.track_count),
+            !is_edition && has_whole_album(in_library, album.track_count),
             (&album.artist, &album.title),
             songs.iter().map(|song| (song.artist.as_str(), song.title.as_str())),
         );
@@ -547,6 +563,32 @@ mod tests {
         answer(&mut dom, Ok("batch-1".into()));
         with(&mut dom, |asks| asks.get(album("Driftwood Codes")));
         assert_eq!(SENT.with_borrow(Vec::len), 0, "the server still looks for a source");
+    }
+
+    #[tokio::test]
+    async fn an_edition_is_asked_for_once_although_the_library_has_the_album() {
+        let mut dom = asked();
+        LIBRARY.set(vec![LibraryAlbum {
+            artist: "Static Harbor".into(),
+            title: "Driftwood Codes".into(),
+            songs: 12,
+        }]);
+        let shown = with(&mut dom, |asks| asks.listed());
+        LIBRARY.take();
+        assert!(shown.starts_with("Ready"), "{shown}");
+        let edition = |dom: &mut VirtualDom| {
+            let mut slot = CatalogSlot::Ready;
+            let rows: [&DownloadProgress; 0] = [];
+            with(dom, |asks| {
+                slot = asks.edition_state(&album("Driftwood Codes"), &OnItsWay::of(rows)).slot;
+            });
+            slot
+        };
+        assert_eq!(edition(&mut dom), CatalogSlot::Get);
+        with(&mut dom, |asks| asks.get(album("Driftwood Codes")));
+        assert_eq!(edition(&mut dom), CatalogSlot::Getting { percent: None });
+        with(&mut dom, |asks| asks.get(album("Driftwood Codes")));
+        assert_eq!(SENT.with_borrow(Vec::len), 1);
     }
 
     #[tokio::test]
