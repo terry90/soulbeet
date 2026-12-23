@@ -299,6 +299,10 @@ fn scroll_lyric_line_script(idx: usize) -> String {
     )
 }
 
+/// Under a low cover a line of two rows is still whole: the edges are soft only beside its middle,
+/// where the line that is sung stands, and the lines are too far apart to show two at once.
+const LOW_BOX: &str = "[@container(max-height:150px)]:py-[calc(50cqh_-_30px)] [@container(max-height:150px)]:space-y-[14px] [@container(max-height:150px)]:[mask-image:linear-gradient(to_bottom,transparent,black_max(4px,50%_-_24px),black_min(100%_-_4px,50%_+_24px),transparent)]";
+
 /// Interactive karaoke / plain lyrics drawer panel.
 /// Subscribes directly to `player.position_signal()` so 4-10Hz audio ticks only re-render
 /// this panel when visible, never the outer studio shell.
@@ -542,7 +546,7 @@ pub fn LyricsPanel(
                 // Soft edges, so that no line is cut through its letters. The first and the last one
                 // stand clear of them.
                 class: if in_player {
-                    "flex-1 min-h-0 overflow-y-auto studio-scrollbar pt-[12px] pb-[32px] pl-[6px] pr-[calc(4%+6px)] [mask-image:linear-gradient(to_bottom,transparent,black_12px,black_calc(100%-32px),transparent)]"
+                    "flex-1 min-h-0 overflow-y-auto studio-scrollbar pt-[12px] pb-[32px] pl-[6px] pr-[calc(4%+6px)] [mask-image:linear-gradient(to_bottom,transparent,black_12px,black_calc(100%-32px),transparent)] {LOW_BOX}"
                 } else {
                     "pt-[5px] pb-12 pl-[5px] pr-[calc(4%+4px)] motion-reduce:pr-[5px]"
                 },
@@ -571,6 +575,7 @@ pub fn LyricsPanel(
                                     id: "beet-lyric-line-{idx}",
                                     r#type: "button",
                                     class: "w-full text-left rounded-[6px] leading-[1.45] font-semibold text-[16px] border-l-2 pl-[12px] pr-2 py-1.5 cursor-pointer origin-left transition-all duration-[280ms] ease-out motion-reduce:transition-none {line_class}",
+                                    class: if in_player { "[@container(max-height:150px)]:py-0" },
 
                                     onclick: move |_| player.seek(seek_secs),
                                     "{display_text}"

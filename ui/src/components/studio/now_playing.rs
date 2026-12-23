@@ -174,7 +174,7 @@ pub(super) fn NowPlayingSheet(
                     if shows_lyrics {
                         // As wide as the page, as the lines have a mark before their text.
                         div { class: "{COVER_BOX} relative",
-                            div { class: "absolute inset-y-0 -inset-x-[20px]", {lyrics.clone()} }
+                            div { class: "absolute inset-y-0 -inset-x-[20px]", style: "container-type: size;", {lyrics.clone()} }
                         }
                     } else {
                         div { class: "{COVER_BOX} grid place-items-center [@media(max-height:460px)]:portrait:hidden", style: "container-type: size;",

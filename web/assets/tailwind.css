@@ -7060,6 +7060,22 @@
       flex-basis: 100%;
     }
   }
+  @container (max-height:150px) {
+    :where(.\[\@container\(max-height\:150px\)\]\:space-y-\[14px\] > :not(:last-child)) {
+      --tw-space-y-reverse: 0;
+      margin-block-start: calc(14px * var(--tw-space-y-reverse));
+      margin-block-end: calc(14px * calc(1 - var(--tw-space-y-reverse)));
+    }
+    .\[\@container\(max-height\:150px\)\]\:\[mask-image\:linear-gradient\(to_bottom\,transparent\,black_max\(4px\,50\%_-_24px\)\,black_min\(100\%_-_4px\,50\%_\+_24px\)\,transparent\)\] {
+      mask-image: linear-gradient(to bottom,transparent,black max(4px, 50% - 24px),black min(100% - 4px, 50% + 24px),transparent);
+    }
+    .\[\@container\(max-height\:150px\)\]\:py-0 {
+      padding-block: 0px;
+    }
+    .\[\@container\(max-height\:150px\)\]\:py-\[calc\(50cqh_-_30px\)\] {
+      padding-block: calc(50cqh - 30px);
+    }
+  }
   @media (hover:hover) {
     @media (width >= 48rem) {
       .\[\@media\(hover\:hover\)\]\:md\:flex {

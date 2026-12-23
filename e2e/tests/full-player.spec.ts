@@ -75,6 +75,36 @@ for (const [width, height] of [[390, 844], [320, 640], [600, 600], [568, 320]] a
   });
 }
 
+test('under a low cover a line of two rows is whole while it is sung', async ({ context, page }) => {
+  await page.setViewportSize({ width: 360, height: 560 });
+  await openDiscover(context, page);
+  await page.route('**/api/client/lyrics?*', (route) => route.fulfill({ json: [{
+    lang: 'eng', synced: true, lines: Array.from({ length: 30 }, (_, i) => ({ start_ms: i * 20_000, text: `Line ${i + 1} of the song is long enough for two rows` })),
+  }] }));
+  const sheet = await openPlayer(page);
+  await lyricsButton(sheet).click();
+  const line = sheet.getByRole('button', { name: /^Line 1 of/ });
+  await expect(line).toBeVisible();
+  const text = line.locator('..');
+  // How far both rows stand inside the part that is not faded. The letters begin 5 px inside a row.
+  await expect.poll(() => text.evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node.querySelector('button')!);
+    const [words, own] = [range.getBoundingClientRect(), node.getBoundingClientRect()];
+    const clear = getComputedStyle(node).maskImage.match(/(?<=rgb\(0, 0, 0\) )(\w+\([^)]*\)|[\d.]+px)/g)!.map((stop) => {
+      const probe = document.createElement('div');
+      probe.style.cssText = `position:fixed;height:${own.height}px`;
+      probe.innerHTML = `<div style="height:${stop}"></div>`;
+      document.body.append(probe);
+      const px = probe.firstElementChild!.getBoundingClientRect().height;
+      probe.remove();
+      return px;
+    });
+    return Math.min(words.top - own.top - clear[0]!, own.top + clear[1]! - words.bottom);
+  })).toBeGreaterThanOrEqual(-5);
+  expect((await box(line)).height).toBeGreaterThan(40);
+});
+
 test('in a window without room for a cover the lyrics take the place of the details', async ({ context, page }) => {
   await page.setViewportSize({ width: 360, height: 420 });
   await openDiscover(context, page);
