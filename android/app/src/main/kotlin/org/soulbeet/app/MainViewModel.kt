@@ -1287,6 +1287,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         readState = { _uiState.value },
         updateState = { transform -> _uiState.update(transform) },
         coreProvider = { SoulbeetCoreProvider.getOrNull() },
+        session = sessionGen::get,
         onDiscarded = { title, deleted ->
             val resources = LocalizedContext.wrapSaved(appContext).resources
             showNotice(
@@ -1306,6 +1307,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         readState = { _uiState.value },
         updateState = { transform -> _uiState.update(transform) },
         coreProvider = { SoulbeetCoreProvider.getOrNull() },
+        session = sessionGen::get,
         text = ::savedLanguageString,
         onRefused = { reason -> showNotice(reason, isError = true) },
     )

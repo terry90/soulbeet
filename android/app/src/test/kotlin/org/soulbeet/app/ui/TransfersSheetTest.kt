@@ -548,6 +548,7 @@ class TransfersSheetTest {
             readState = { state.value },
             updateState = { transform -> state.value = transform(state.value) },
             coreProvider = { core },
+            session = { 0L },
             text = context::getString,
             onRefused = { state.value = state.value.copy(notice = UiNotice(it, isError = true)) },
             ioDispatcher = Dispatchers.Unconfined,

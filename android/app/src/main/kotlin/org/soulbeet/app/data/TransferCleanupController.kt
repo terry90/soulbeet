@@ -54,14 +54,16 @@ class TransferCleanupController(
     private val readState: () -> AppUiState,
     private val updateState: ((AppUiState) -> AppUiState) -> Unit,
     private val coreProvider: () -> CoreClient?,
+    /** Another one from the moment the listener signs out. */
+    private val session: () -> Long,
     private val onDiscarded: (title: String, deleted: Int) -> Unit,
     private val text: (Int) -> String,
-    /** Told why, when the row that asked is out of sight. */
+    /** Told why, when no row in sight says it. */
     private val onStopRefused: (reason: String) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     fun stop(items: List<FfiTransferItem>) {
-        val core = coreProvider() ?: return
+        if (coreProvider() == null) return
         val asked = items.map { it.item } - readState().stoppingTransfers
         if (asked.isEmpty()) return
         updateState {
@@ -71,16 +73,13 @@ class TransferCleanupController(
             )
         }
         scope.launch {
-            val refused = withContext(ioDispatcher) { runCatching { core.stopDownloads(asked) }.exceptionOrNull() }
-            val refusal = refused?.let { TransferRefusal(TransferRequest.STOP, text(refusalText(it))) }
+            val answer = ask { it.stopDownloads(asked) } ?: return@launch
+            val refusal = answer.exceptionOrNull()?.let { TransferRefusal(TransferRequest.STOP, text(refusalText(it))) }
             updateState { state ->
-                state.copy(
-                    stoppingTransfers = state.stoppingTransfers - asked.toSet(),
-                    transferRefusals = refusal?.let { state.transferRefusals + asked.associateWith { _ -> it } }
-                        ?: state.transferRefusals,
-                )
+                val stopped = state.copy(stoppingTransfers = state.stoppingTransfers - asked.toSet())
+                if (refusal == null) stopped else stopped.withRefusal(asked, refusal)
             }
-            if (refusal != null && !readState().showsTransferCards) onStopRefused(refusal.reason)
+            if (refusal != null && !readState().says(asked, refusal)) onStopRefused(refusal.reason)
         }
     }
 
@@ -118,7 +117,7 @@ class TransferCleanupController(
         val deleting = review.copy(step = DiscardStep.Deleting(shown.files))
         advance(review, deleting.step)
         scope.launch {
-            val answer = ask { it.discardDownloads(review.item, shown.scope) }.toStep()
+            val answer = ask { it.discardDownloads(review.item, shown.scope) }?.toStep() ?: return@launch
             val step = if (answer is DiscardStep.Review) DiscardStep.Changed else answer
             if (step is DiscardStep.Left && step.files.isEmpty()) {
                 updateState { if (it.discardReview == deleting) it.copy(discardReview = null) else it }
@@ -131,7 +130,7 @@ class TransferCleanupController(
 
     private fun check(item: String) {
         scope.launch {
-            val step = ask { it.previewDiscard(item) }.toStep()
+            val step = ask { it.previewDiscard(item) }?.toStep() ?: return@launch
             readState().discardReview?.takeIf { it.item == item && it.step == DiscardStep.Checking }
                 ?.let { advance(it, step) }
         }
@@ -142,9 +141,12 @@ class TransferCleanupController(
         updateState { if (it.discardReview == from) it.copy(discardReview = from.copy(step = step)) else it }
     }
 
-    private suspend fun ask(request: suspend (CoreClient) -> FfiDiscardReply): Result<FfiDiscardReply> {
+    /** Null once the listener who asked has signed out. */
+    private suspend fun <T> ask(request: suspend (CoreClient) -> T): Result<T>? {
         val core = coreProvider() ?: return Result.failure(IllegalStateException())
-        return withContext(ioDispatcher) { runCatching { request(core) } }
+        val asked = session()
+        val answer = withContext(ioDispatcher) { runCatching { request(core) } }
+        return answer.takeIf { session() == asked }
     }
 
     private fun Result<FfiDiscardReply>.toStep(): DiscardStep = fold(
