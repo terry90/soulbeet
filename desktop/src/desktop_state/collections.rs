@@ -70,7 +70,10 @@ impl OfflineCopy {
         match work {
             _ if !kept => Self::None,
             _ if total > 0 && saved >= total => Self::Complete,
-            Some(OfflineWork::Loading { left }) => Self::Loading { done: total.saturating_sub(left), total },
+            // A pin can hold more than this collection.
+            Some(OfflineWork::Loading { left }) => {
+                Self::Loading { done: total.saturating_sub(left).max(saved), total }
+            }
             Some(OfflineWork::Failed) => Self::Incomplete { done: saved, total },
             Some(OfflineWork::Waiting) | None => Self::Waiting,
         }
@@ -84,8 +87,8 @@ pub struct Collections {
     /// The mix being filled again.
     pub refreshing_mix: Signal<Option<String>>,
     offline_work: Signal<Vec<(PinTarget, OfflineWork)>>,
-    /// Offline copies that were removed and are still here, since that can be taken back.
-    leaving: Signal<Vec<PinTarget>>,
+    /// Pins of offline copies that were removed, with the key of the Undo that gives them back.
+    leaving: Signal<Vec<(PinTarget, String)>>,
 }
 
 pub(super) fn use_collections() -> Collections {
@@ -108,16 +111,25 @@ impl Collections {
         self.leaving.set(Vec::new());
     }
 
-    pub fn set_leaving(mut self, target: &PinTarget, leaving: bool) {
-        if self.leaving.peek().contains(target) != leaving {
-            self.leaving.write().retain(|other| other != target);
-            self.leaving.write().extend(leaving.then(|| target.clone()));
-        }
+    /// Whether one of the `pins` that hold a collection is to stay.
+    pub fn is_kept(self, pins: &[PinTarget]) -> bool {
+        let leaving = self.leaving.read();
+        pins.iter().any(|pin| !leaving.iter().any(|(other, _)| other == pin))
     }
 
-    /// Whether a collection that is pinned is to stay here.
-    pub fn is_kept(self, target: &PinTarget, pinned: bool) -> bool {
-        pinned && !self.leaving.read().contains(target)
+    pub(super) fn leave(mut self, pins: &[PinTarget], undo: &str) {
+        self.leaving.write().extend(pins.iter().map(|pin| (pin.clone(), undo.to_string())));
+    }
+
+    /// The key of the Undo that gives `pin` back, if it was removed.
+    pub(super) fn leaves_with(self, pin: &PinTarget) -> Option<String> {
+        self.leaving.peek().iter().find(|(other, _)| other == pin).map(|(_, undo)| undo.clone())
+    }
+
+    pub(super) fn stay(mut self, pin: &PinTarget) {
+        if self.leaves_with(pin).is_some() {
+            self.leaving.write().retain(|(other, _)| other != pin);
+        }
     }
 
     pub(super) fn set_offline_work(mut self, target: &PinTarget, work: Option<OfflineWork>) {
@@ -139,10 +151,10 @@ impl Collections {
         }
     }
 
-    /// `kept` when the songs are to stay here, `saved` of `total` were here when last read.
-    pub fn offline_copy(self, target: &PinTarget, kept: bool, saved: usize, total: usize) -> OfflineCopy {
-        let work = self.offline_work.read().iter().find(|(other, _)| other == target).map(|w| w.1);
-        OfflineCopy::new(self.is_kept(target, kept), saved, total, work)
+    /// `pins` hold the songs, `saved` of `total` were here when last read.
+    pub fn offline_copy(self, pins: &[PinTarget], saved: usize, total: usize) -> OfflineCopy {
+        let work = self.offline_work.read().iter().find(|(pin, _)| pins.contains(pin)).map(|w| w.1);
+        OfflineCopy::new(self.is_kept(pins), saved, total, work)
     }
 }
 
@@ -368,15 +380,15 @@ mod tests {
             };
             let mix = PinTarget::Playlist("mix".into());
             work.set_offline_work(&mix, Some(OfflineWork::Loading { left: 0 }));
-            assert_eq!(work.offline_copy(&mix, true, 12, 12), OfflineCopy::Complete);
+            assert_eq!(work.offline_copy(std::slice::from_ref(&mix), 12, 12), OfflineCopy::Complete);
             work.forget_finished_work(&mix);
-            assert_eq!(work.offline_copy(&mix, true, 12, 13), OfflineCopy::Waiting);
+            assert_eq!(work.offline_copy(std::slice::from_ref(&mix), 12, 13), OfflineCopy::Waiting);
 
             let running = OfflineWork::Loading { left: 1 };
             work.set_offline_work(&mix, Some(running));
             work.forget_finished_work(&mix);
             assert_eq!(
-                work.offline_copy(&mix, true, 12, 13),
+                work.offline_copy(std::slice::from_ref(&mix), 12, 13),
                 OfflineCopy::Loading { done: 12, total: 13 }
             );
         });

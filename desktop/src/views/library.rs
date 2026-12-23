@@ -701,7 +701,7 @@ pub fn LibraryView() -> Element {
                                                                 OfflineButton {
                                                                     target: PinTarget::Playlist(pl_id.clone()),
                                                                     name: pl_name.clone(),
-                                                                    kept: pl_item.is_pinned,
+                                                                    pins: pl_item.pins.clone(),
                                                                     saved,
                                                                     total: pl_tracks.len(),
                                                                 }
@@ -736,9 +736,8 @@ pub fn LibraryView() -> Element {
                                                                     },
                                                                 }
                                                                 OfflineRemovalItem {
-                                                                    target: PinTarget::Playlist(pl_id.clone()),
                                                                     name: pl_name.clone(),
-                                                                    kept: pl_item.is_pinned,
+                                                                    pins: pl_item.pins.clone(),
                                                                     saved,
                                                                     total: pl_tracks.len(),
                                                                 }
@@ -776,9 +775,8 @@ pub fn LibraryView() -> Element {
                                                                     },
                                                                 }
                                                                 OfflineRemovalItem {
-                                                                    target: PinTarget::Playlist(pl_id.clone()),
                                                                     name: pl_name.clone(),
-                                                                    kept: pl_item.is_pinned,
+                                                                    pins: pl_item.pins.clone(),
                                                                     saved,
                                                                     total: pl_tracks.len(),
                                                                 }
@@ -1074,7 +1072,7 @@ pub fn LibraryView() -> Element {
                                                         OfflineButton {
                                                             target: PinTarget::Album(album.id.clone()),
                                                             name: album.name.clone(),
-                                                            kept: kept.is_some(),
+                                                            pins: kept.map(|_| PinTarget::Album(album.id.clone())).into_iter().collect::<Vec<_>>(),
                                                             saved: songs.saved,
                                                             total: songs.total,
                                                             look: OfflineLook::Tile,
@@ -1804,11 +1802,11 @@ fn DesktopPlaylistRow(
                     }
                 }
             }
-            if !is_empty_preparing || item.is_pinned {
+            if !is_empty_preparing || !item.pins.is_empty() {
                 OfflineButton {
                     target: PinTarget::Playlist(item.playlist.id.clone()),
                     name: item.playlist.name.clone(),
-                    kept: item.is_pinned,
+                    pins: item.pins.clone(),
                     saved: songs.saved,
                     total: songs.total,
                     look: OfflineLook::Chip,

@@ -24,35 +24,35 @@ pub enum OfflineLook {
 pub fn OfflineButton(
     target: PinTarget,
     name: String,
-    /// It is to stay on this computer.
-    kept: bool,
+    /// What keeps it on this computer, its own pin or one that holds it as well.
+    pins: Vec<PinTarget>,
     /// How many of its `total` songs are here.
     saved: usize,
     total: usize,
     #[props(default)] look: OfflineLook,
 ) -> Element {
     let mut studio = use_desktop_studio();
-    let copy = studio.collections.offline_copy(&target, kept, saved, total);
-    use_effect(use_reactive((&target, &copy, &kept), move |(target, copy, kept)| {
+    let copy = studio.collections.offline_copy(&pins, saved, total);
+    let disabled = total == 0 && pins.is_empty();
+    use_effect(use_reactive((&pins, &copy), move |(pins, copy)| {
         if copy == OfflineCopy::Complete {
-            studio.collections.forget_finished_work(&target);
-        }
-        if !kept {
-            studio.collections.set_leaving(&target, false);
+            for pin in &pins {
+                studio.collections.forget_finished_work(pin);
+            }
         }
     }));
     let on_click = use_callback(move |()| match copy {
         OfflineCopy::None | OfflineCopy::Incomplete { .. } => {
-            studio.pin_target_offline(target.clone(), name.clone());
+            studio.pin_target_offline(pins.first().unwrap_or(&target).clone(), name.clone());
         }
         OfflineCopy::Waiting | OfflineCopy::Loading { .. } => {
-            studio.stop_offline_download(target.clone(), name.clone());
+            studio.stop_offline_download(pins.clone(), name.clone());
         }
-        OfflineCopy::Complete => studio.unpin_target_offline(target.clone(), name.clone()),
+        OfflineCopy::Complete => studio.unpin_target_offline(pins.clone(), name.clone()),
     });
     match look {
         OfflineLook::Circle => rsx! {
-            OfflineCircle { copy, disabled: total == 0 && !kept, on_click }
+            OfflineCircle { copy, disabled, on_click }
         },
         OfflineLook::Chip => rsx! { OfflineChip { copy, saved, total, on_click } },
         OfflineLook::Tile => rsx! { OfflineTile { copy, on_click } },
@@ -164,11 +164,11 @@ fn OfflineTile(copy: OfflineCopy, on_click: EventHandler<()>) -> Element {
 /// Gives up the whole offline copy, for a song that can never be downloaded. A menu that is open
 /// keeps its entries, whatever comes in meanwhile.
 #[component]
-pub fn OfflineRemovalItem(target: PinTarget, name: String, kept: bool, saved: usize, total: usize) -> Element {
+pub fn OfflineRemovalItem(name: String, pins: Vec<PinTarget>, saved: usize, total: usize) -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
     let offered = use_hook(|| {
-        let copy = studio.collections.offline_copy(&target, kept, saved, total);
+        let copy = studio.collections.offline_copy(&pins, saved, total);
         matches!(copy, OfflineCopy::Incomplete { .. })
     });
     rsx! {
@@ -176,7 +176,7 @@ pub fn OfflineRemovalItem(target: PinTarget, name: String, kept: bool, saved: us
             StudioMenuItem {
                 icon: rsx! { IconCloudOff { size: 16 } },
                 label: t.library_offline_remove(),
-                on_pick: move |()| studio.unpin_target_offline(target.clone(), name.clone()),
+                on_pick: move |()| studio.unpin_target_offline(pins.clone(), name.clone()),
             }
         }
     }

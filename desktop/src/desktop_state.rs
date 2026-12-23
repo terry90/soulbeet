@@ -715,7 +715,8 @@ pub struct HomeSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopPlaylist {
     pub playlist: LocalPlaylist,
-    pub is_pinned: bool,
+    /// Every pin that keeps it here. A mix can have one from its page and one from Discover.
+    pub pins: Vec<PinTarget>,
     pub songs: SavedSongs,
     /// It belongs to another listener, so it can not be changed here.
     pub of_another: bool,
@@ -1348,7 +1349,7 @@ pub async fn load_pending_discovery_tracks(
 }
 
 pub async fn load_desktop_playlists(core: &SoulbeetCore) -> Vec<DesktopPlaylist> {
-    let pins = load_pinned_targets(core).await;
+    let kept = kept_targets(core).await;
     let rows = sqlx::query_as::<_, LocalPlaylist>(
         "SELECT * FROM playlists ORDER BY CASE kind WHEN 'seasonal' THEN 0 WHEN 'discovery' THEN 1 ELSE 2 END, name COLLATE NOCASE ASC",
     )
@@ -1357,7 +1358,6 @@ pub async fn load_desktop_playlists(core: &SoulbeetCore) -> Vec<DesktopPlaylist>
     .unwrap_or_default();
 
     let listener = core.listener().await.unwrap_or_default();
-    let drive_mix_pinned = pins.contains(&("drive_mix".to_string(), "drive_mix".to_string()));
     let songs = load_saved_songs(
         core,
         "SELECT pt.playlist_id, COUNT(d.track_id), COUNT(*)
@@ -1375,17 +1375,17 @@ pub async fn load_desktop_playlists(core: &SoulbeetCore) -> Vec<DesktopPlaylist>
                         "drive" | "drive_mix" | "drive-mix"
                     )
                 });
-            let is_pinned = pins.contains(&("playlist".to_string(), playlist.id.clone()))
-                || (playlist.kind == "discovery"
-                    && pins.contains(&("weekly_radar".to_string(), "weekly_radar".to_string())))
-                || playlist.slug.as_ref().is_some_and(|slug| {
-                    playlist.kind == "seasonal"
-                        && pins.contains(&("seasonal_pack".to_string(), slug.clone()))
-                })
-                || (drive_mix_pinned && is_drive_priority);
+            let seasonal_slug = playlist.slug.clone().filter(|_| playlist.kind == "seasonal");
+            let held_by = [
+                Some(PinTarget::Playlist(playlist.id.clone())),
+                (playlist.kind == "discovery").then_some(PinTarget::WeeklyRadar),
+                seasonal_slug.map(PinTarget::SeasonalPack),
+                is_drive_priority.then_some(PinTarget::DriveMix),
+            ];
+            let pins = held_by.into_iter().flatten().filter(|pin| kept.contains(pin)).collect();
             let songs = songs.get(&playlist.id).copied().unwrap_or_default();
             let of_another = is_of_another(playlist.owner.as_deref(), listener.as_deref());
-            DesktopPlaylist { playlist, is_pinned, songs, of_another }
+            DesktopPlaylist { playlist, pins, songs, of_another }
         })
         .collect()
 }
@@ -3359,7 +3359,7 @@ impl DesktopStudio {
                         .unwrap_or_else(|| p.playlist.name.clone()),
                     song_count,
                     is_smart: p.playlist.is_smart,
-                    is_offline_pinned: p.is_pinned,
+                    is_offline_pinned: !p.pins.is_empty(),
                     category,
                     is_preparing,
                     is_actively_preparing,
@@ -7313,10 +7313,10 @@ impl DesktopStudio {
                 if away {
                     break;
                 }
-                if studio.undo.is_open(&offline_undo_key(&target)) {
+                if work.leaves_with(&target).is_some_and(|undo| studio.undo.is_open(&undo)) {
                     continue;
                 }
-                work.set_leaving(&target, false);
+                work.stay(&target);
                 let _guard = downloads.serial.lock().await;
                 if !studio.is_current_core(&core) {
                     return;
@@ -7405,16 +7405,13 @@ impl DesktopStudio {
     }
 
     pub fn pin_target_offline(&mut self, target: PinTarget, label: String) {
-        let key = offline_undo_key(&target);
-        if self.undo.is_open(&key) {
-            self.undo.withdraw(&key);
-            self.take_back_offline_removal(&target);
+        if self.collections.leaves_with(&target).is_some_and(|undo| self.undo.undo(&undo)) {
             return;
         }
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        self.collections.set_leaving(&target, false);
+        self.collections.stay(&target);
         self.collections.set_offline_work(&target, Some(OfflineWork::Waiting));
         let t = self.settings_translator();
         let mut studio = *self;
@@ -7449,83 +7446,105 @@ impl DesktopStudio {
         });
     }
 
-    /// Stops what is on its way and keeps the songs that are here. Only a first download is given
-    /// up as a whole.
-    pub fn stop_offline_download(&mut self, target: PinTarget, label: String) {
+    /// Stops what is on its way for the collection that `pins` hold, and keeps the songs that are
+    /// here. Only a first download that runs is given up as a whole. One that waits can have most of
+    /// its songs, so it is removed like any other copy.
+    pub fn stop_offline_download(&mut self, pins: Vec<PinTarget>, label: String) {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        self.pin_downloads.peek().cancel(Some(&target));
+        let runs = pins.iter().any(|pin| self.collections.is_loading(pin));
+        for pin in &pins {
+            self.pin_downloads.peek().cancel(Some(pin));
+        }
         let mut studio = *self;
         spawn_studio_task(self.pin_downloads, async move {
-            let stopped = core.cache().stop_pin_download(&target).await;
+            let mut stopped = false;
+            for pin in &pins {
+                match core.cache().stop_pin_download(pin).await {
+                    Ok(stays) => stopped |= stays,
+                    Err(err) => {
+                        tracing::warn!("Failed to stop a download: {err}");
+                        return;
+                    }
+                }
+            }
             if !studio.is_current_core(&core) {
                 return;
             }
-            match stopped {
-                Ok(true) => {
-                    studio.pin_downloads.peek().cancel(Some(&target));
-                    studio.collections.set_offline_work(&target, Some(OfflineWork::Failed));
-                    studio.refresh_pin_state(&core).await;
+            if stopped {
+                for pin in &pins {
+                    studio.pin_downloads.peek().cancel(Some(pin));
+                    studio.collections.set_offline_work(pin, Some(OfflineWork::Failed));
                 }
-                Ok(false) => {
-                    if studio.give_up_offline_copy(&core, &target, &label).await {
-                        let t = studio.settings_translator();
-                        studio.show_notice(t.library_offline_removed_toast(&label));
-                    }
-                }
-                Err(err) => tracing::warn!("Failed to stop a download: {err}"),
+                studio.refresh_pin_state(&core).await;
+            } else if !runs {
+                studio.unpin_target_offline(pins, label);
+            } else if studio.give_up_offline_copy(&core, &pins, &label).await {
+                let t = studio.settings_translator();
+                studio.show_notice(t.library_offline_removed_toast(&label));
             }
         });
     }
 
-    /// Can be taken back until the notice is gone. Until then nothing of the copy is given up.
-    pub fn unpin_target_offline(&mut self, target: PinTarget, label: String) {
-        let Some(core) = self.core.peek().clone() else {
+    /// Removes the offline copy with every pin that holds it. Can be taken back until the notice is
+    /// gone. Until then nothing of the copy is given up.
+    pub fn unpin_target_offline(&mut self, mut pins: Vec<PinTarget>, label: String) {
+        pins.retain(|pin| self.collections.leaves_with(pin).is_none());
+        let (Some(core), Some(first)) = (self.core.peek().clone(), pins.first()) else {
             return;
         };
-        self.pin_downloads.peek().cancel(Some(&target));
-        self.collections.set_leaving(&target, true);
+        let key = offline_undo_key(first);
+        for pin in &pins {
+            self.pin_downloads.peek().cancel(Some(pin));
+        }
+        self.collections.leave(&pins, &key);
         let notice = self.settings_translator().library_offline_removed_toast(&label);
-        let (mut back, mut studio, kept) = (*self, *self, target.clone());
+        let (mut back, mut studio, kept) = (*self, *self, pins.clone());
         self.undo.offer(
-            ui::UndoOffer::new(offline_undo_key(&target), notice)
+            ui::UndoOffer::new(key, notice)
                 .group(UNDO_OFFLINE)
                 .on_undo(move || back.take_back_offline_removal(&kept))
                 // Nothing on leave: whoever closes the window in that time keeps the copy.
                 .on_commit(move || async move {
-                    studio.give_up_offline_copy(&core, &target, &label).await;
+                    studio.give_up_offline_copy(&core, &pins, &label).await;
                 }),
         );
     }
 
-    fn take_back_offline_removal(&mut self, target: &PinTarget) {
-        self.collections.set_leaving(target, false);
+    fn take_back_offline_removal(&mut self, pins: &[PinTarget]) {
+        for pin in pins {
+            self.collections.stay(pin);
+        }
         let core = self.core.peek().clone();
         if let Some(core) = core {
             self.refresh_pinned_downloads(core, None);
         }
     }
 
-    async fn give_up_offline_copy(&mut self, core: &Arc<SoulbeetCore>, target: &PinTarget, label: &str) -> bool {
+    async fn give_up_offline_copy(&mut self, core: &Arc<SoulbeetCore>, pins: &[PinTarget], label: &str) -> bool {
+        let mut given_up = true;
+        for pin in pins {
+            if !self.is_current_core(core) {
+                return false;
+            }
+            if let Err(err) = core.unpin(pin).await {
+                tracing::warn!("Failed to unpin music: {err}");
+                self.collections.stay(pin);
+                given_up = false;
+            }
+            self.pin_downloads.peek().cancel(Some(pin));
+        }
         if !self.is_current_core(core) {
             return false;
         }
-        let result = core.unpin(target).await;
-        if !self.is_current_core(core) {
-            return false;
-        }
-        if let Err(err) = &result {
-            tracing::warn!("Failed to unpin music: {err}");
-            self.collections.set_leaving(target, false);
+        if !given_up {
             let t = self.settings_translator();
             self.show_notice(t.library_offline_remove_failed_toast(label));
-            return false;
         }
-        self.pin_downloads.peek().cancel(Some(target));
         self.refresh_pin_state(core).await;
         self.refresh_pinned_downloads(core.clone(), None);
-        true
+        given_up
     }
 
     /// Asks the server who else listens to a song. Without an answer it can not be deleted.

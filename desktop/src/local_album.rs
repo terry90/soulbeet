@@ -213,6 +213,7 @@ pub fn LocalAlbumDetail(
         let owned_track_count = album_tracks.iter().filter(|t| !t.is_discovery).count();
         let can = AlbumMenuState::new(&album_tracks, has_server, offline_only);
         let no_server = no_server_reason(t, has_server, offline_only);
+        let pins: Vec<_> = is_pinned.then(|| PinTarget::Album(album.id.clone())).into_iter().collect();
         let no_songs = album_tracks.is_empty().then(|| t.library_desktop_no_alb_tracks());
         let hint = |can: bool, reason: Option<&'static str>| reason.filter(|_| !can).map(str::to_string);
         let saved = album_tracks.iter().filter(|t| t.is_offline_cached).count();
@@ -288,7 +289,7 @@ pub fn LocalAlbumDetail(
                                     OfflineButton {
                                         target: PinTarget::Album(album.id.clone()),
                                         name: album.name.clone(),
-                                        kept: is_pinned,
+                                        pins: pins.clone(),
                                         saved,
                                         total: album_tracks.len(),
                                     }
@@ -339,9 +340,8 @@ pub fn LocalAlbumDetail(
                                     on_pick: move |()| editions_of.set(Some(to_editions.clone())),
                                 }
                                 OfflineRemovalItem {
-                                    target: PinTarget::Album(album.id.clone()),
                                     name: album.name.clone(),
-                                    kept: is_pinned,
+                                    pins: pins.clone(),
                                     saved,
                                     total: album_tracks.len(),
                                 }
