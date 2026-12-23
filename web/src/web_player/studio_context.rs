@@ -930,7 +930,7 @@ impl WebStudioContext {
             .filter(|id| !id.trim().is_empty())
             .collect();
         if clean_ids.is_empty() {
-            self.show_toast("This track is not in Navidrome yet.");
+            self.show_toast(active_translator().discover_preview_pending());
             return;
         }
         self.notices.clear_confirmation();
@@ -1646,7 +1646,7 @@ impl WebStudioContext {
             seed_artist_mbid: None,
             limit: Some(25),
         };
-        studio.show_toast(format!("Building radio from {}…", track.artist));
+        studio.show_toast(active_translator().player_radio_starting());
         spawn(async move {
             let result = auth.call(api::start_seed_radio(req)).await;
             if *studio.radio_req_gen.peek() != my_gen {
@@ -1707,37 +1707,36 @@ impl WebStudioContext {
                         })
                         .collect();
                     if tracks.is_empty() {
-                        studio.show_toast("No matching library tracks found for radio seed.");
+                        studio
+                            .show_toast(active_translator().library_radio_no_match(&track.artist));
                     } else if matches_current {
                         let upcoming: Vec<PlayerTrack> = tracks
                             .into_iter()
                             .filter(|t| t.id.trim() != seed_id)
                             .collect();
                         if upcoming.is_empty() {
-                            studio.show_toast("No additional tracks found for radio");
+                            studio.show_toast(active_translator().library_radio_no_more());
                         } else {
                             let count = upcoming.len();
                             player.replace_upcoming(upcoming);
                             if player.remote_device_id().is_none() {
-                                studio.show_toast(format!(
-                                    "Radio queued after {} ({count} tracks)",
-                                    track.title
-                                ));
+                                studio.show_toast(
+                                    active_translator()
+                                        .library_radio_queued(count as u64, &track.artist),
+                                );
                             }
                         }
                     } else {
-                        let count = tracks.len();
                         player.play_queue(tracks, 0);
                         if player.remote_device_id().is_none() {
-                            studio.show_toast(format!(
-                                "Started {} radio ({count} tracks)",
-                                res.seed_label
-                            ));
+                            studio.show_toast(
+                                active_translator().library_radio_playing(&res.seed_label),
+                            );
                         }
                     }
                 }
                 Err(e) => {
-                    studio.show_toast(format!("Radio failed: {}", friendly_error(&e)));
+                    studio.show_toast(active_translator().library_radio_failed(friendly_error(&e)));
                 }
             }
         });
@@ -1769,21 +1768,19 @@ impl WebStudioContext {
                         .filter(|t| !is_player_track_hidden_by_pending_drop(&pending_drops, t))
                         .collect();
                     if tracks.is_empty() {
-                        studio.show_toast(
-                            "No ready tracks in this mix yet. Generate Discovery or add library tracks.",
-                        );
+                        studio.show_toast(active_translator().mix_detail_no_ready_tracks());
                     } else {
                         let title = ui::format_mix_title(&pl.summary);
-                        let count = tracks.len();
                         let mix_slug = pl.summary.slug.clone();
                         let playlist_id = pl.summary.navidrome_playlist_id.clone();
                         player.play_queue(tracks, 0);
                         player.set_playback_source(Some(mix_slug), playlist_id);
-                        studio.show_toast(format!("Playing {title} ({count} tracks)"));
+                        studio.show_toast(active_translator().search_playing_named(title));
                     }
                 }
                 Err(e) => {
-                    studio.show_toast(format!("Could not load mix: {}", friendly_error(&e)));
+                    warn!("Living Mix failed: {e}");
+                    studio.show_toast(active_translator().mix_detail_load_error());
                 }
             }
         });

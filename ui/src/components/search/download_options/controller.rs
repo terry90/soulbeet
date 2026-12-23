@@ -194,8 +194,10 @@ impl PickSession {
 
     /// A song that failed since can be sent again, which only the server can say.
     fn check(&self) {
-        let mut record = self.record;
+        let (mut record, mut looked_at) = (self.record, self.looked_at);
         record.write().check(clock());
+        // Nobody followed Transfers while no page was in sight.
+        looked_at.set(None);
         self.look();
         self.watch();
     }
@@ -218,7 +220,7 @@ impl PickSession {
             let (shown, now) = (*this.now_ms.peek(), clock());
             let record = this.record.peek();
             record.waits(now)
-                || !record.is_empty() && this.is_any_in_sight()
+                || this.is_any_in_sight()
                 || this.any_page(|page, record| page.pick.counts_down(record, shown))
         };
         let mut watching = self.watching;
@@ -254,9 +256,12 @@ impl PickSession {
                 record.write().transfers_changed(now);
             }
             let is_unsure = record.peek().is_unsure();
-            if is_unsure {
+            if is_unsure || self.is_any_in_sight() {
                 let listed = self.server.transfers.call(());
                 let is_news = record.write().compare_with_transfers(&listed, now);
+                if record.write().sees_others(&listed) {
+                    self.hear(|_| {});
+                }
                 self.on_news(is_news);
             }
         }

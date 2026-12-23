@@ -904,6 +904,9 @@ impl SourcePick {
         match decisive(&tries).map(|(_, tried)| tried.answer) {
             Some(None) => return SongState::Sending,
             Some(Some(answer)) if answer.is_spoken_for() => return SongState::Answered(answer),
+            None if record.is_asked_for_elsewhere(file.identity) => {
+                return SongState::Answered(SongAnswer::AlreadyRunning)
+            }
             _ => {}
         }
         let is_open = |song: &&AskedSong| {

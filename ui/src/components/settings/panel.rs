@@ -301,7 +301,7 @@ pub fn SecretInput(
 
     rsx! {
         div { class: "relative flex items-center w-full",
-            input {
+            crate::KeptInput {
                 id: id,
                 name: name,
                 r#type: input_type,

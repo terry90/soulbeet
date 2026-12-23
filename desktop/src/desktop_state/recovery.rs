@@ -454,7 +454,8 @@ mod tests {
                 acquired_tracks acquire_choices downloads_only auto_downloads
                 transfers_snapshot connect_devices controlled_device_id saved_local_player
                 remote_queue_offset told_curation left_devices last_seen_device
-                guard_modal_track guard_preview guard_loading inspector_sound_profile
+                guard_modal_track guard_modal_found guard_preview guard_loading
+                inspector_sound_profile
                 inspector_sound_profile_song_id inspector_sound_profile_loading
                 inspector_sound_profile_error inspector_sound_profile_offline
                 sound_profile_req_id library_revision mpv_error load_gen seek_gen

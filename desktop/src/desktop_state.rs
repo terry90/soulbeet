@@ -2439,12 +2439,12 @@ impl AccountTasks {
         });
     }
 
-    /// The end of the session as far as it is still running, for [`LEAVE_LIMIT`] at most.
+    /// The end of the session as far as it is still running, for [`LAST_LIMIT`] at most.
     fn ending(&self) -> impl std::future::Future<Output = ()> {
         let ending = self.ending.clone();
         async move {
             if let Some(ending) = ending {
-                let _ = tokio::time::timeout(LEAVE_LIMIT, ending).await;
+                let _ = tokio::time::timeout(LAST_LIMIT, ending).await;
             }
         }
     }
@@ -3176,6 +3176,8 @@ pub struct DesktopStudio {
     last_seen_device: Signal<Option<ConnectDevice>>,
     taken_music: Signal<Option<ui::TakenMusic>>,
     pub guard_modal_track: Signal<Option<PlayerTrack>>,
+    /// What the check found for the song the dialog asks about, None while it runs.
+    pub guard_modal_found: Signal<Option<DeleteGuardPreview>>,
     pub guard_preview: Signal<Option<DeleteGuardPreview>>,
     pub guard_loading: Signal<bool>,
     pub inspector_sound_profile: Signal<Option<shared::vibe::TrackSoundProfile>>,
@@ -3394,6 +3396,29 @@ fn spawn_studio_task<T: 'static>(
     dioxus::core::Runtime::current().in_scope(owner.origin_scope(), || spawn(task));
 }
 
+/// Whom or what a radio is named after.
+fn radio_name(seed: &PlayerTrack) -> &str {
+    let artist = seed.artist.trim();
+    if artist.is_empty() {
+        &seed.title
+    } else {
+        artist
+    }
+}
+
+async fn check_song(core: &SoulbeetCore, t: ui::Translator, song_id: &str) -> DeleteGuardPreview {
+    core.song_delete_preview(song_id)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!("Song check failed: {err}");
+            let reason = match err {
+                CoreError::Http(_) | CoreError::Offline(_) => t.errors_server_unreachable(),
+                _ => t.guard_song_check_failed(),
+            };
+            fail_closed_guard_preview(song_id.to_string(), reason.to_string())
+        })
+}
+
 fn removal_mutations(item: &PendingDropItem, removal: Removal) -> Vec<OutboxMutation> {
     let song_id = item.song_id.clone();
     if removal == Removal::Hide {
@@ -3459,7 +3484,7 @@ async fn drain_until(core: &SoulbeetCore, end: tokio::time::Instant) {
     let mut drain = std::pin::pin!(core.drain_outbox_last(&is_over));
     if tokio::time::timeout_at(end, &mut drain).await.is_err() {
         is_over.store(true, Ordering::SeqCst);
-        let _ = tokio::time::timeout(Duration::from_secs(1), drain).await;
+        let _ = tokio::time::timeout(LAST_ANSWER, drain).await;
     }
 }
 
@@ -3609,6 +3634,16 @@ async fn lost_removals(
 
 /// How long signing out and closing the app wait for the server.
 const LEAVE_LIMIT: Duration = Duration::from_millis(ui::LEAVE_MS as u64);
+
+/// How much longer what is on its way by then may take, because without its answer it would go out
+/// again.
+const LAST_ANSWER: Duration = Duration::from_secs(1);
+
+/// How long closing the app waits for a sign-out: as long as it can take, and a moment for the
+/// files on this computer.
+const LAST_LIMIT: Duration = LEAVE_LIMIT
+    .saturating_add(LAST_ANSWER)
+    .saturating_add(Duration::from_millis(500));
 
 /// Blocks until `work` is done. The window is gone by then and nothing else runs on this thread.
 fn finish_before_exit(work: impl std::future::Future<Output = ()>) {
@@ -3975,7 +4010,7 @@ impl DesktopStudio {
             return;
         }
         if !self.has_soulbeet_server_peek() {
-            self.show_notice("Connect a Soulbeet server in Settings to share music.");
+            self.show_notice(self.settings_translator().discover_connect_server_first());
             return;
         }
         let offline = self.config.peek().offline_only
@@ -7024,7 +7059,10 @@ impl DesktopStudio {
         let seed_song_id = (!seed.id.trim().is_empty()).then(|| seed.id.clone());
         let seed_artist = (!seed.artist.trim().is_empty()).then(|| seed.artist.clone());
         if seed_song_id.is_none() && seed_artist.is_none() {
-            self.show_notice("Cannot start radio for a track without metadata.");
+            self.show_notice(
+                self.settings_translator()
+                    .library_radio_no_match(&seed.title),
+            );
             return;
         }
         player.music_chosen();
@@ -7040,7 +7078,8 @@ impl DesktopStudio {
                 .map(|t| t.id.trim())
                 == Some(seed_id_at_start.as_str());
         let mut studio = *self;
-        studio.show_notice(format!("Building radio from \"{}\"...", seed.title));
+        let t = self.settings_translator();
+        studio.show_notice(t.player_radio_starting());
         spawn(async move {
             let result = core.start_radio(seed_song_id, seed_artist, 20).await;
             if radio_gen_arc.load(Ordering::SeqCst) != my_gen {
@@ -7083,7 +7122,7 @@ impl DesktopStudio {
                             .filter(|t| t.id.trim() != seed_id)
                             .collect();
                         if upcoming.is_empty() {
-                            studio.show_notice("No additional tracks found for radio");
+                            studio.show_notice(t.library_radio_no_more());
                         } else {
                             let count = upcoming.len();
                             studio.handle_player_command(
@@ -7091,10 +7130,9 @@ impl DesktopStudio {
                                 PlayerCommand::ReplaceUpcoming { tracks: upcoming },
                             );
                             if studio.controlled_device_id.peek().is_none() {
-                                studio.show_notice(format!(
-                                    "Radio queued after \"{}\" ({count} tracks)",
-                                    seed.title
-                                ));
+                                studio.show_notice(
+                                    t.library_radio_queued(count as u64, radio_name(&seed)),
+                                );
                             }
                         }
                     } else {
@@ -7104,22 +7142,18 @@ impl DesktopStudio {
                             radio.push(fallback_seed);
                         }
                         if radio.is_empty() {
-                            studio.show_notice("No matching library tracks found for radio seed.");
+                            studio.show_notice(t.library_radio_no_match(radio_name(&seed)));
                         } else {
-                            let count = radio.len();
                             player.play_queue(radio, 0);
                             if studio.controlled_device_id.peek().is_none() {
-                                studio.show_notice(format!(
-                                    "Started Track Radio from \"{}\" ({count} tracks)",
-                                    seed.title
-                                ));
+                                studio.show_notice(t.library_radio_playing(radio_name(&seed)));
                             }
                         }
                     }
                 }
                 Err(err) => {
                     tracing::warn!("Desktop Start Radio failed: {err}");
-                    studio.show_notice(format!("Radio failed: {err}"));
+                    studio.show_notice(t.library_radio_failed(refusal_reason(t, &err)));
                 }
             }
         });
@@ -7672,10 +7706,10 @@ impl DesktopStudio {
                     studio
                         .end_of_sync(
                             &core,
-                            format!(
-                                "Synced {} tracks, {} albums, {} playlists",
-                                report.tracks_synced, report.albums_synced, report.playlists_synced
-                            ),
+                            studio
+                                .settings_translator()
+                                .library_synced_toast()
+                                .to_string(),
                         )
                         .await;
                     studio.refresh_pinned_downloads(core.clone(), None);
@@ -8052,39 +8086,73 @@ impl DesktopStudio {
         given_up
     }
 
-    /// Asks the server who else listens to a song. Without an answer it can not be deleted.
-    pub fn audit_delete_guard(&mut self, song_id: String) {
+    /// Who can be asked about a song, or why nobody can.
+    fn delete_check(&self) -> Result<Arc<SoulbeetCore>, &'static str> {
         let t = self.settings_translator();
         let cfg = self.config.peek().clone();
-        let blocked = |song_id: &str, reason: &str| {
-            Some(fail_closed_guard_preview(song_id.to_string(), reason.to_string()))
-        };
-        let no_server = no_server_reason(t, cfg.soulbeet_base_url.is_some(), cfg.offline_only);
-        let core = self.core.peek().clone().filter(|_| no_server.is_none());
-        self.guard_loading.set(core.is_some());
-        let waiting = no_server.unwrap_or_else(|| t.guard_inspecting_protection());
-        self.guard_preview.set(blocked(&song_id, waiting));
-        let Some(core) = core else {
+        match no_server_reason(t, cfg.soulbeet_base_url.is_some(), cfg.offline_only) {
+            Some(reason) => Err(reason),
+            None => self
+                .core
+                .peek()
+                .clone()
+                .ok_or(t.guard_inspecting_protection()),
+        }
+    }
+
+    /// Asks the server who else listens to the song in the side panel. Without an answer it can not
+    /// be deleted.
+    pub fn audit_delete_guard(&mut self, song_id: String) {
+        let t = self.settings_translator();
+        let core = self.delete_check();
+        self.guard_loading.set(core.is_ok());
+        let waiting = core
+            .as_ref()
+            .err()
+            .copied()
+            .unwrap_or_else(|| t.guard_inspecting_protection());
+        self.guard_preview.set(Some(fail_closed_guard_preview(
+            song_id.clone(),
+            waiting.into(),
+        )));
+        let Ok(core) = core else {
             return;
         };
         let mut studio = *self;
         spawn_studio_task(self.guard_loading, async move {
-            let checked = core.song_delete_preview(&song_id).await;
+            let checked = check_song(&core, t, &song_id).await;
             // Another song is asked about by now.
             if studio.guard_preview.peek().as_ref().is_none_or(|asked| asked.song_id != song_id) {
                 return;
             }
-            studio.guard_preview.set(match checked {
-                Ok(preview) => Some(preview),
-                Err(err) => {
-                    tracing::warn!("Song check failed: {err}");
-                    blocked(&song_id, match err {
-                        CoreError::Http(_) | CoreError::Offline(_) => t.errors_server_unreachable(),
-                        _ => t.guard_song_check_failed(),
-                    })
-                }
-            });
+            studio.guard_preview.set(Some(checked));
             studio.guard_loading.set(false);
+        });
+    }
+
+    /// As `audit_delete_guard`, for the dialog. The side panel can ask about its own song meanwhile.
+    fn check_for_dialog(&mut self, song_id: String) {
+        let t = self.settings_translator();
+        let core = self.delete_check();
+        let refused = core
+            .as_ref()
+            .err()
+            .map(|why| fail_closed_guard_preview(song_id.clone(), why.to_string()));
+        self.guard_modal_found.set(refused);
+        let Ok(core) = core else {
+            return;
+        };
+        let mut studio = *self;
+        spawn_studio_task(self.guard_modal_found, async move {
+            let checked = check_song(&core, t, &song_id).await;
+            if studio
+                .guard_modal_track
+                .peek()
+                .as_ref()
+                .is_some_and(|asked| asked.id == song_id)
+            {
+                studio.guard_modal_found.set(Some(checked));
+            }
         });
     }
 
@@ -8307,13 +8375,18 @@ impl DesktopStudio {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
         else {
-            self.notices.show("Connect a Soulbeet server to play Living Mixes.".into());
+            self.notices.show(
+                self.settings_translator()
+                    .discover_connect_server_first()
+                    .into(),
+            );
             return;
         };
         let auth = cfg.soulbeet_auth();
         let client = self.http_client();
         let core_opt = self.core.peek().clone();
         let studio = *self;
+        let t = self.settings_translator();
         spawn(async move {
             match crate::vibe_api::fetch_contextual_mix_playlist(&client, &base, auth.as_ref(), &slug).await {
                 Ok(pl) => {
@@ -8333,22 +8406,20 @@ impl DesktopStudio {
                         .map(|t| crate::vibe_api::contextual_track_to_desktop_player_track(t, &cached_ids))
                         .collect();
                     if tracks.is_empty() {
-                        studio.notices.show(
-                            "No matching songs in this Living Mix yet.".into(),
-                        );
+                        studio.notices.show(t.mix_detail_no_ready_tracks().into());
                     } else {
-                        let count = tracks.len();
                         let title = ui::format_mix_title(&pl.summary);
                         player.play_queue(tracks, 0);
                         player.set_playback_source(
                             Some(pl.summary.slug.clone()),
                             pl.summary.navidrome_playlist_id.clone(),
                         );
-                        studio.notices.show(format!("Playing {title} ({count} songs)"));
+                        studio.notices.show(t.search_playing_named(title));
                     }
                 }
                 Err(err) => {
-                    studio.notices.show(format!("Could not load mix: {err}"));
+                    tracing::warn!("Living Mix failed: {err}");
+                    studio.notices.show(t.mix_detail_load_error().into());
                 }
             }
         });
@@ -9035,6 +9106,7 @@ impl DesktopStudio {
         self.inspected_track.set(None);
         self.active_drawer.set(None);
         self.guard_modal_track.set(None);
+        self.guard_modal_found.set(None);
         self.guard_preview.set(None);
         self.search_seed_query.set(String::new());
         self.vibe_initial_filter.set(None);
@@ -10517,6 +10589,7 @@ fn use_studio(
     let last_seen_device = use_signal(|| None::<ConnectDevice>);
     let taken_music = ui::use_taken_music(player_state);
     let guard_modal_track = use_signal(|| None::<PlayerTrack>);
+    let guard_modal_found = use_signal(|| None::<DeleteGuardPreview>);
     let guard_preview = use_signal(|| None::<DeleteGuardPreview>);
     let guard_loading = use_signal(|| false);
     let notices = ui::use_notices();
@@ -10659,6 +10732,7 @@ fn use_studio(
         last_seen_device,
         taken_music,
         guard_modal_track,
+        guard_modal_found,
         guard_preview,
         guard_loading,
         inspector_sound_profile,
@@ -11489,6 +11563,13 @@ pub(crate) mod tests {
                 answer(songs);
                 let rows = asked_rows(songs, &without_it);
                 let badge = songs.badges.peek().get("low").cloned();
+                if badge == Some(AcquireStageBadge::Indexing) {
+                    assert!(
+                        !songs.ask("low"),
+                        "it would come twice while the library is read"
+                    );
+                    songs.badges.write().remove("low");
+                }
                 let is_free = songs.ask("low");
                 assert!(is_free, "it can be asked for again");
                 songs.refused.write().clear();
@@ -11512,7 +11593,7 @@ pub(crate) mod tests {
             assert!(!songs.ask("low"), "a press while the library is read brings it no second time");
             songs.badges.write().remove("low");
         });
-        assert_eq!((rows, badge), (vec![], None));
+        assert_eq!((rows, badge), (vec![], Some(AcquireStageBadge::Indexing)));
 
         let (rows, badge) = lost(&|songs| {
             songs.follow("r1", &acquire_failed("transfer_timed_out", "transfer"), &without_it, t);
@@ -11546,7 +11627,7 @@ pub(crate) mod tests {
             assert_eq!(songs.follow("r1", &ready, &without_it, t), Some(SongEnd::Show));
             songs.badges.write().remove("low");
         });
-        assert_eq!((rows, badge), (vec![], None));
+        assert_eq!((rows, badge), (vec![], Some(AcquireStageBadge::Indexing)));
     }
 
     #[test]
@@ -11734,7 +11815,27 @@ pub(crate) mod tests {
         });
         let started = Instant::now();
         finish_before_exit(silent);
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(4));
+
+        // The last request may start just before the limit, and its answer still counts.
+        let sent = Arc::new(AtomicBool::new(false));
+        let at_sent = sent.clone();
+        let late = dom.in_scope(ScopeId::APP, || {
+            let owner = Signal::new(AccountTasks::default());
+            let work = async move {
+                tokio::time::sleep(LEAVE_LIMIT + LAST_ANSWER).await;
+                at_sent.store(true, Ordering::SeqCst);
+            };
+            AccountTasks::finish(owner, work, |()| ());
+            let ending = owner.peek().ending();
+            ending
+        });
+        dom.process_events();
+        finish_before_exit(late);
+        assert!(
+            sent.load(Ordering::SeqCst),
+            "a decision that was on its way is not cut off"
+        );
     }
 
     #[test]

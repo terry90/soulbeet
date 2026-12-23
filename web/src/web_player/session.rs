@@ -493,7 +493,6 @@ fn save_persisted_web_prefs(prefs: &PersistedWebPrefs) {
 /// Persists only ReplayGain preferences without clobbering local volume/mute/shuffle/repeat
 /// when the tab is currently mirroring a remote Soulbeet Connect device.
 #[cfg(feature = "web")]
-#[cfg(feature = "web")]
 pub(super) fn save_web_replay_gain_prefs(
     mode: ReplayGainMode,
     preamp_db: f32,

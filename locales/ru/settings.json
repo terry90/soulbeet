@@ -510,7 +510,7 @@
   "settings.import.preview_summary": "Найдено: {albums} и {tracks} ({files}), уже проиндексировано: {indexed}",
   "settings.import.enrich_summary_indexed": "Обогатит на месте: {albums} и {tracks} ({files}), включая {indexed} уже проиндексированных",
   "settings.import.enrich_summary": "Обогатит на месте: {albums} и {tracks} ({files})",
-  "settings.import.starting": "Запуск...",
+  "settings.import.starting": "Запуск…",
   "settings.import.start_enrich": "Начать обогащение",
   "settings.import.start_import": "Начать импорт",
   "settings.import.mode_tag_in_place_title": "Тегировать на месте",

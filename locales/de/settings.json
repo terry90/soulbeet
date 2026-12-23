@@ -492,7 +492,7 @@
   "settings.import.preview_summary": "{albums} und {tracks} gefunden ({files}), {indexed} bereits indiziert",
   "settings.import.enrich_summary_indexed": "Reichert {albums} und {tracks} ({files}) direkt an, einschließlich {indexed} bereits indizierter",
   "settings.import.enrich_summary": "Reichert {albums} und {tracks} ({files}) direkt an",
-  "settings.import.starting": "Wird gestartet...",
+  "settings.import.starting": "Wird gestartet…",
   "settings.import.start_enrich": "Anreicherung starten",
   "settings.import.start_import": "Import starten",
   "settings.import.mode_tag_in_place_title": "Vor Ort taggen",

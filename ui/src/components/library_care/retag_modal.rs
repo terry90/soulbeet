@@ -467,82 +467,82 @@ pub fn TrackRetagDialog(
                         div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3",
                             label { class: "space-y-1",
                                 span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_title()}" }
-                                input {
+                                crate::KeptInput {
                                     r#type: "text",
                                     disabled: !editable || submitting(),
                                     value: "{title}",
-                                    oninput: move |e| title.set(e.value()),
+                                    oninput: move |e: FormEvent| title.set(e.value()),
                                     class: "w-full h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] text-beet-text-primary focus:outline-none focus:border-beet-leaf-solid",
                                 }
                             }
                             label { class: "space-y-1",
                                 span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_artist()}" }
-                                input {
+                                crate::KeptInput {
                                     r#type: "text",
                                     disabled: !editable || submitting(),
                                     value: "{artist}",
-                                    oninput: move |e| artist.set(e.value()),
+                                    oninput: move |e: FormEvent| artist.set(e.value()),
                                     class: "w-full h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] text-beet-text-primary focus:outline-none focus:border-beet-leaf-solid",
                                 }
                             }
                             label { class: "space-y-1",
                                 span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_album()}" }
-                                input {
+                                crate::KeptInput {
                                     r#type: "text",
                                     disabled: !editable || submitting(),
                                     value: "{album}",
-                                    oninput: move |e| album.set(e.value()),
+                                    oninput: move |e: FormEvent| album.set(e.value()),
                                     class: "w-full h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] text-beet-text-primary focus:outline-none focus:border-beet-leaf-solid",
                                 }
                             }
                             label { class: "space-y-1",
                                 span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_album_artist()}" }
-                                input {
+                                crate::KeptInput {
                                     r#type: "text",
                                     disabled: !editable || submitting(),
                                     value: "{album_artist}",
-                                    oninput: move |e| album_artist.set(e.value()),
+                                    oninput: move |e: FormEvent| album_artist.set(e.value()),
                                     class: "w-full h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] text-beet-text-primary focus:outline-none focus:border-beet-leaf-solid",
                                 }
                             }
                             label { class: "space-y-1",
                                 span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_genre()}" }
-                                input {
+                                crate::KeptInput {
                                     r#type: "text",
                                     disabled: !editable || submitting(),
                                     value: "{genre}",
-                                    oninput: move |e| genre.set(e.value()),
+                                    oninput: move |e: FormEvent| genre.set(e.value()),
                                     class: "w-full h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] text-beet-text-primary focus:outline-none focus:border-beet-leaf-solid",
                                 }
                             }
                             div { class: "grid grid-cols-3 gap-2",
                                 label { class: "space-y-1",
                                     span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_year()}" }
-                                    input {
+                                    crate::KeptInput {
                                         r#type: "text",
                                         disabled: !editable || submitting(),
                                         value: "{year}",
-                                        oninput: move |e| year.set(e.value()),
+                                        oninput: move |e: FormEvent| year.set(e.value()),
                                         class: "w-full h-9 px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-default tabular-nums-mono text-[13px] text-beet-text-primary focus:outline-none focus:border-beet-leaf-solid",
                                     }
                                 }
                                 label { class: "space-y-1",
                                     span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_track_num()}" }
-                                    input {
+                                    crate::KeptInput {
                                         r#type: "text",
                                         disabled: !editable || submitting(),
                                         value: "{track_number}",
-                                        oninput: move |e| track_number.set(e.value()),
+                                        oninput: move |e: FormEvent| track_number.set(e.value()),
                                         class: "w-full h-9 px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-default tabular-nums-mono text-[13px] text-beet-text-primary focus:outline-none focus:border-beet-leaf-solid",
                                     }
                                 }
                                 label { class: "space-y-1",
                                     span { class: "block text-[11px] font-medium text-beet-text-tertiary", "{t.care_field_disc_num()}" }
-                                    input {
+                                    crate::KeptInput {
                                         r#type: "text",
                                         disabled: !editable || submitting(),
                                         value: "{disc_number}",
-                                        oninput: move |e| disc_number.set(e.value()),
+                                        oninput: move |e: FormEvent| disc_number.set(e.value()),
                                         class: "w-full h-9 px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-default tabular-nums-mono text-[13px] text-beet-text-primary focus:outline-none focus:border-beet-leaf-solid",
                                     }
                                 }

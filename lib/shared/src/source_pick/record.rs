@@ -80,6 +80,8 @@ pub struct SentRecord {
     answers: u64,
     /// The searches the server no longer knows, so nothing can be asked for under them.
     pub(super) expired: HashSet<String>,
+    /// Songs on their way that were asked for elsewhere: by their arrow in Search, or by a rule.
+    elsewhere: Vec<Identity>,
 }
 
 impl Try {
@@ -233,6 +235,37 @@ impl SentRecord {
 
     // What Transfers shows
 
+    /// Takes over which songs of `rows`, the transfers, are on their way without a try. Says
+    /// whether anything changed.
+    pub fn sees_others<'a>(
+        &mut self,
+        rows: impl IntoIterator<Item = &'a DownloadProgress>,
+    ) -> bool {
+        let is_other = |row: &&DownloadProgress| {
+            matches!(row.request_end(), RequestEnd::OnItsWay)
+                && !self.tries.iter().any(|tried| tried.is_file_of(row))
+        };
+        let mut others: Vec<Identity> = Vec::new();
+        for row in rows.into_iter().filter(is_other) {
+            let of_album = row.asked_album.as_ref().map(|album| album.artist.as_str());
+            for (artist, title) in [song_name(row, true), song_name(row, false)] {
+                for artist in [Some(artist.as_str()), of_album].into_iter().flatten() {
+                    let named = Identity::named(artist, &title);
+                    if !others.contains(&named) {
+                        others.push(named);
+                    }
+                }
+            }
+        }
+        let changed = self.elsewhere != others;
+        self.elsewhere = others;
+        changed
+    }
+
+    pub(super) fn is_asked_for_elsewhere(&self, song: &Identity) -> bool {
+        self.elsewhere.iter().any(|other| song.is_surely(other))
+    }
+
     /// Whether Transfers may tell what became of a song.
     pub fn is_unsure(&self) -> bool {
         self.tries.iter().any(Try::is_unsure)
@@ -316,12 +349,6 @@ impl SentRecord {
     fn spoken_for(&mut self) -> impl Iterator<Item = &mut Try> {
         let is_it = |tried: &&mut Try| tried.answer.is_some_and(SongAnswer::is_spoken_for);
         self.tries.iter_mut().filter(is_it)
-    }
-
-    /// Whether nothing was sent yet. Else a song on its way may fail, and one that failed may
-    /// come after all.
-    pub fn is_empty(&self) -> bool {
-        self.tries.is_empty()
     }
 
     /// A page is opened. A song that failed meanwhile gets its box back, which only the server

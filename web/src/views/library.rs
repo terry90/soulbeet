@@ -884,7 +884,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                     span { class: "pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-beet-text-tertiary inline-flex",
                                         IconSearch { size: 14 }
                                     }
-                                    input {
+                                    ui::KeptInput {
                                         r#type: "search",
                                         "data-search-input": "true",
                                         value: "{alb_q}",
@@ -892,7 +892,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                         placeholder: t.library_filter_albums_placeholder(),
                                         aria_label: t.library_filter_albums_aria(),
                                         class: "w-full min-h-[36px] py-1.5 pl-9 pr-9 rounded-[8px] bg-beet-surface border border-beet-border-subtle focus:border-beet-leaf-solid/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary disabled:opacity-40 transition-colors",
-                                        oninput: move |evt| albums_filter.set(evt.value()),
+                                        oninput: move |evt: FormEvent| albums_filter.set(evt.value()),
                                     }
                                     if !alb_q.is_empty() {
                                         button {
@@ -1122,7 +1122,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                 span { class: "pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-beet-text-tertiary inline-flex",
                                     IconSearch { size: 14 }
                                 }
-                                input {
+                                ui::KeptInput {
                                     r#type: "search",
                                     "data-search-input": "true",
                                     value: "{art_q}",
@@ -1130,7 +1130,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                     placeholder: t.library_filter_artists_placeholder(),
                                     aria_label: t.library_filter_artists_aria(),
                                     class: "w-full min-h-[36px] py-1.5 pl-9 pr-9 rounded-[8px] bg-beet-surface border border-beet-border-subtle focus:border-beet-leaf-solid/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary disabled:opacity-40 transition-colors",
-                                    oninput: move |evt| artists_filter.set(evt.value()),
+                                    oninput: move |evt: FormEvent| artists_filter.set(evt.value()),
                                 }
                                 if !art_q.is_empty() {
                                     button {

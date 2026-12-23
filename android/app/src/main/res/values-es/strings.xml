@@ -1140,10 +1140,10 @@
     <string name="errors_code_backend_not_configured">El backend de descargas no está configurado.</string>
     <string name="errors_code_backend_response_unreadable">El backend de descargas devolvió una respuesta inesperada.</string>
     <string name="errors_code_backend_unreachable">No se pudo conectar con el backend de descargas.</string>
-    <string name="errors_code_delete_blocked_by_other_user">Conservada porque otro miembro del hogar valoró esta canción, la añadió a favoritos o la guardó.</string>
+    <string name="errors_code_delete_blocked_by_other_user">Se conserva porque otra persona de la casa lo valoró, lo añadió a favoritos o lo guardó.</string>
     <string name="errors_code_delete_changed_since_preview">Los archivos cambiaron desde la vista previa de borrado. Vuelve a generarla.</string>
     <string name="errors_code_delete_failed">No se pudo eliminar el archivo del disco.</string>
-    <string name="errors_code_delete_in_use">Esta canción está en uso y todavía no se puede eliminar.</string>
+    <string name="errors_code_delete_in_use">Esta música está en uso y todavía no se puede eliminar.</string>
     <string name="errors_code_delete_not_a_track">Se rechazó borrar porque la ruta no corresponde a una canción.</string>
     <string name="errors_code_delete_outside_library">Se rechazó borrar un archivo fuera de tu carpeta de biblioteca.</string>
     <string name="errors_code_delete_path_unresolved">No se pudo resolver la ruta del archivo en el disco.</string>
@@ -1217,7 +1217,7 @@
     <string name="home_onboarding_warming_view_activity">Ver actividad</string>
     <string name="home_onboarding_website_unopened">Abre %1$s en tu navegador.</string>
     <string name="home_open_library">Abrir biblioteca</string>
-    <string name="library_added_to_playlist_toast">Añadido a \"%1$s\"</string>
+    <string name="library_added_to_playlist_toast">Añadido a «%1$s»</string>
     <plurals name="library_album_count">
         <item quantity="one">%1$d álbum</item>
         <item quantity="other">%1$d álbumes</item>
@@ -1230,7 +1230,7 @@
     </plurals>
     <string name="library_clear_filter">Limpiar filtro</string>
     <string name="library_copy_suffix">%1$s (Copia)</string>
-    <string name="library_created_playlist_toast">Playlist \"%1$s\" creada</string>
+    <string name="library_created_playlist_toast">Playlist «%1$s» creada</string>
     <string name="library_desktop_keep_before_share">Guarda al menos una canción de este álbum antes de compartir</string>
     <string name="library_duplicate">Duplicar</string>
     <string name="library_empty_tracks_none">No se encontraron canciones en tu biblioteca de Navidrome</string>
@@ -1246,7 +1246,7 @@
     <string name="library_favorites_unlinked_hint">Vincula Navidrome para ver tus canciones favoritas.</string>
     <string name="library_filter_tracks_aria">Filtrar canciones por título, artista o álbum</string>
     <string name="library_filter_tracks_placeholder">Título, artista, álbum</string>
-    <string name="library_imported_playlist_toast">\"%1$s\" importada: %2$s en biblioteca, %3$s en cola.</string>
+    <string name="library_imported_playlist_toast">«%1$s» importada: %2$s en biblioteca, %3$s en cola.</string>
     <string name="library_kept_hidden_toast">Sigue en la biblioteca, pero ya no en tus mix: %1$s</string>
     <string name="library_load_more_failed">No se pudieron cargar más canciones</string>
     <string name="library_load_more_tracks_of">Cargar más (%1$s de %2$s)</string>
@@ -1256,14 +1256,14 @@
     <string name="library_no_starred_yet">Tus canciones favoritas</string>
     <string name="library_offline_incomplete">Descargar el resto (%1$s de %2$s)</string>
     <string name="library_offline_keep">Guardar sin conexión</string>
-    <string name="library_offline_keep_failed_toast">No se pudo guardar \"%1$s\" sin conexión. Inténtalo de nuevo.</string>
-    <string name="library_offline_later_toast">\"%1$s\" se descargará cuando vuelvas a tener conexión</string>
+    <string name="library_offline_keep_failed_toast">No se pudo guardar «%1$s» sin conexión. Inténtalo de nuevo.</string>
+    <string name="library_offline_later_toast">«%1$s» se descargará cuando vuelvas a tener conexión</string>
     <string name="library_offline_loading">Detener la descarga (%1$s de %2$s)</string>
-    <string name="library_offline_queued_toast">Descargando \"%1$s\" en este dispositivo</string>
-    <string name="library_offline_ready_toast">\"%1$s\" está disponible sin conexión</string>
+    <string name="library_offline_queued_toast">Descargando «%1$s» en este dispositivo</string>
+    <string name="library_offline_ready_toast">«%1$s» está disponible sin conexión</string>
     <string name="library_offline_remove">Quitar la copia sin conexión</string>
-    <string name="library_offline_remove_failed_toast">No se pudo quitar la copia sin conexión de \"%1$s\". Inténtalo de nuevo.</string>
-    <string name="library_offline_removed_toast">Copia sin conexión de \"%1$s\" eliminada</string>
+    <string name="library_offline_remove_failed_toast">No se pudo quitar la copia sin conexión de «%1$s». Inténtalo de nuevo.</string>
+    <string name="library_offline_removed_toast">Copia sin conexión de «%1$s» eliminada</string>
     <string name="library_offline_waiting">Detener la descarga (en espera)</string>
     <string name="library_partly_deleted_toast">%1$s de %2$s canciones eliminadas: %3$s</string>
     <plurals name="library_queue_cut_short">
@@ -1583,12 +1583,12 @@
     <string name="playlists_review_state_library">En la biblioteca</string>
     <string name="playlists_review_state_match">Revisar versión</string>
     <string name="playlists_review_state_unchecked">Sin comprobar</string>
-    <string name="playlists_review_toast_failed">No se pudo importar \"%1$s\". Inténtalo de nuevo.</string>
+    <string name="playlists_review_toast_failed">No se pudo importar «%1$s». Inténtalo de nuevo.</string>
     <plurals name="playlists_review_toast_refused">
-        <item quantity="one">\"%2$s\" importada. No se pudo iniciar %1$d canción.</item>
-        <item quantity="other">\"%2$s\" importada. No se pudieron iniciar %1$d canciones.</item>
+        <item quantity="one">«%2$s» importada. No se pudo iniciar %1$d canción.</item>
+        <item quantity="other">«%2$s» importada. No se pudieron iniciar %1$d canciones.</item>
     </plurals>
-    <string name="playlists_review_toast_unknown">Sin respuesta sobre \"%1$s\". Mira tus playlists antes de volver a importarla.</string>
+    <string name="playlists_review_toast_unknown">Sin respuesta sobre «%1$s». Mira tus playlists antes de volver a importarla.</string>
     <string name="playlists_review_total_download">%1$d por descargar</string>
     <string name="playlists_review_total_library">%1$d en la biblioteca</string>
     <plurals name="playlists_review_total_possible">
@@ -1732,10 +1732,10 @@
     <string name="search_playing_named">Reproduciendo %1$s</string>
     <string name="search_queue_pos">Cola: %1$s</string>
     <plurals name="search_queued_album_download">
-        <item quantity="one">\"%2$s\" (%1$d canción) en cola de descarga</item>
-        <item quantity="other">\"%2$s\" (%1$d canciones) en cola de descarga</item>
+        <item quantity="one">«%2$s» (%1$d canción) en cola de descarga</item>
+        <item quantity="other">«%2$s» (%1$d canciones) en cola de descarga</item>
     </plurals>
-    <string name="search_queued_item_download">\"%1$s\" en cola de descarga</string>
+    <string name="search_queued_item_download">«%1$s» en cola de descarga</string>
     <plurals name="search_queued_n_download">
         <item quantity="one">%1$d canción en cola de descarga</item>
         <item quantity="other">%1$d canciones en cola de descarga</item>

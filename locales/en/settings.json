@@ -492,7 +492,7 @@
   "settings.import.preview_summary": "Found {albums} and {tracks} ({files}), {indexed} already indexed",
   "settings.import.enrich_summary_indexed": "Will enrich {albums} and {tracks} ({files}) in place, including {indexed} already indexed",
   "settings.import.enrich_summary": "Will enrich {albums} and {tracks} ({files}) in place",
-  "settings.import.starting": "Starting...",
+  "settings.import.starting": "Starting…",
   "settings.import.start_enrich": "Start Enrich",
   "settings.import.start_import": "Start Import",
   "settings.import.mode_tag_in_place_title": "Tag In-Place",

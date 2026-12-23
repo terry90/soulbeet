@@ -45,8 +45,8 @@ use ui::{
 use crate::assets::StudioAssets;
 use crate::audio_mpv::ensure_c_numeric_locale;
 use crate::desktop_state::{
-    fail_closed_guard_preview, play_inspected, use_desktop_studio, use_shared_songs_requests,
-    DesktopConfig, DesktopStudioProvider, PlaylistAddition,
+    play_inspected, use_desktop_studio, use_shared_songs_requests, DesktopConfig,
+    DesktopStudioProvider, PlaylistAddition,
 };
 use crate::views::settings::{settings_commands, SettingsTarget};
 use crate::views::{
@@ -525,6 +525,7 @@ fn DesktopShell() -> Element {
                 StudioSidebar {
                     active: active_section,
                     on_navigate: navigate,
+                    navidrome_connected: studio.config.read().navidrome.is_some(),
                     offline: offline_shown,
                     on_go_online: move |()| player.set_offline_only(false),
                     active_transfers_count: total_active_badge,
@@ -824,17 +825,7 @@ fn DesktopShell() -> Element {
             if let Some(track) = guard_modal_track {
                 {
                     let track_confirm = track.clone();
-                    // Nothing found yet while the server checks the song.
-                    let preview = (!guard_loading).then(|| {
-                        guard_preview
-                            .filter(|p| p.song_id == track.id)
-                            .unwrap_or_else(|| {
-                                fail_closed_guard_preview(
-                                    track.id.clone(),
-                                    t.guard_verifying_protection().into(),
-                                )
-                            })
-                    });
+                    let preview = studio.guard_modal_found.read().clone();
                     let found = preview.clone();
                     rsx! {
                         MultiListenerGuardModal {
@@ -1203,13 +1194,13 @@ fn AddToPlaylistModal(songs: PlaylistAddition, on_close: EventHandler<()>) -> El
                         "{t.playlists_quick_create()}"
                     }
                     div { class: "flex items-center gap-2",
-                        input {
+                        ui::KeptInput {
                             r#type: "text",
                             value: "{new_name}",
                             placeholder: t.playlists_new_name_placeholder(),
                             disabled: !can_edit,
                             class: "flex-1 h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none disabled:opacity-50",
-                            oninput: move |evt| new_name.set(evt.value()),
+                            oninput: move |evt: FormEvent| new_name.set(evt.value()),
                         }
                         button {
                             r#type: "button",
@@ -1244,12 +1235,12 @@ fn AddToPlaylistModal(songs: PlaylistAddition, on_close: EventHandler<()>) -> El
                     }
 
                     if editable_playlists.len() > 5 {
-                        input {
+                        ui::KeptInput {
                             r#type: "text",
                             value: "{filter_text}",
                             placeholder: t.playlists_filter_placeholder(),
                             class: "w-full h-8 px-3 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-[12px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none",
-                            oninput: move |evt| filter_text.set(evt.value()),
+                            oninput: move |evt: FormEvent| filter_text.set(evt.value()),
                         }
                     }
 
@@ -1690,6 +1681,10 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                 button {
                     r#type: "button",
                     class: "h-9 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter]",
+                    onmounted: move |event: MountedEvent| async move {
+                        // Share had the focus and is gone.
+                        let _ = event.set_focus(true).await;
+                    },
                     onclick: move |_| on_close.call(()),
                     "{t.modal_done()}"
                 }

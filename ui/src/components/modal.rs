@@ -4,14 +4,15 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::IconX;
+use crate::{use_press_place, IconX};
 
 /// Gives each open modal its own element ids.
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Props, PartialEq, Clone)]
 pub struct Props {
-    /// Called by the close button, a click outside and Escape.
+    /// Called by the close button, a click outside and Escape. The second half of the double click
+    /// that opened the window does not count as a click outside.
     pub on_close: EventHandler,
     /// The content to be displayed inside the modal
     pub children: Element,
@@ -110,6 +111,8 @@ pub fn Modal(props: Props) -> Element {
     let id = use_hook(|| format!("modal-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed)));
     // Set once the browser shows the dialog, which never happens on the server.
     let shown = use_hook(|| Rc::new(Cell::new(false)));
+    let mut outside = use_press_place();
+    use_hook(move || outside.changed());
 
     let width = props.max_width_class.as_deref().unwrap_or("max-w-lg");
     let open = {
@@ -167,7 +170,11 @@ pub fn Modal(props: Props) -> Element {
         div {
           class: "modal-area flex flex-col h-full w-full items-center [--modal-inset:calc(1rem+var(--beet-window-top,0px)+env(safe-area-inset-top,0px))] pt-[var(--modal-inset)] pb-[calc(1rem+var(--beet-window-edge,0px)+env(safe-area-inset-bottom,0px))] pl-[calc(1rem+var(--beet-window-edge,0px)+env(safe-area-inset-left,0px))] pr-[calc(1rem+var(--beet-window-edge,0px)+env(safe-area-inset-right,0px))]",
           class: if props.grows || props.tall.is_some() { "[--modal-room:0] [--modal-top:max(0px,calc(7.5dvh-var(--modal-inset)))]" },
-          onclick: move |_| props.on_close.call(()),
+          onclick: move |_| {
+              if outside.press() {
+                  props.on_close.call(());
+              }
+          },
 
           // Content
           div {
@@ -286,6 +293,10 @@ mod tests {
         click(&mut dom, clicks[1]);
         assert_eq!(closed(), 0);
         click(&mut dom, clicks[0]);
+        assert_eq!(closed(), 0, "the second half of a double click");
+        crate::components::simple::later(600);
+        click(&mut dom, clicks[0]);
+        assert_eq!(closed(), 1);
         click(&mut dom, clicks[2]);
         assert_eq!(closed(), 2);
     }

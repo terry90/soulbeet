@@ -1449,24 +1449,24 @@ fn PlaylistEditorModal(
             div { class: "space-y-4",
                 label { class: "block space-y-1.5",
                     span { class: "text-[12px] text-beet-text-secondary", "{t.playlists_name_label()}" }
-                    input {
+                    ui::KeptInput {
                         r#type: "text",
                         value: "{name}",
                         placeholder: t.library_desktop_pl_placeholder(),
                         disabled: busy,
                         class: "w-full h-10 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[14px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none disabled:opacity-50",
-                        oninput: move |evt| name.set(evt.value()),
+                        oninput: move |evt: FormEvent| name.set(evt.value()),
                     }
                 }
                 label { class: "block space-y-1.5",
                     span { class: "text-[12px] text-beet-text-secondary", "{t.playlists_field_desc_optional()}" }
-                    textarea {
+                    ui::KeptTextarea {
                         rows: "3",
                         value: "{comment}",
                         placeholder: t.library_desktop_desc_placeholder(),
                         disabled: busy,
                         class: "w-full px-3 py-2 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none resize-none disabled:opacity-50",
-                        oninput: move |evt| comment.set(evt.value()),
+                        oninput: move |evt: FormEvent| comment.set(evt.value()),
                     }
                 }
                 if is_create_mode {

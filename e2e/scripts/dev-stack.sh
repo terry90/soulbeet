@@ -116,6 +116,7 @@ up() {
     BEETS_CONFIG="$E2E_DIR/.fixtures/beets-e2e.yaml" \
     BEETS_CONFIG_OVERLAY="" \
     MUSICBRAINZ_HOST="127.0.0.1:5050" \
+    DEEZER_HOST="127.0.0.1:5062" \
     ARCHIVE_HOST="127.0.0.1:5064" \
     YTDLP_SITE_PACKAGES="$E2E_DIR/.fixtures/ytdlp-site-packages" \
     YTDLP_DENO="$E2E_DIR/fixtures/ytdlp-bin/deno" \
@@ -138,6 +139,7 @@ up() {
     BEETS_CONFIG="$RUNTIME/user90-config/config.yaml" \
     BEETS_CONFIG_OVERLAY="" \
     MUSICBRAINZ_HOST="127.0.0.1:5050" \
+    DEEZER_HOST="127.0.0.1:5062" \
     ARCHIVE_HOST="127.0.0.1:5064" \
     GDSTUDIO_HOST="127.0.0.1:5063" \
     PORT=9766 IP=127.0.0.1 \

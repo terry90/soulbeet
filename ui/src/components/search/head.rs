@@ -75,7 +75,7 @@ pub fn SearchField(
     let t = use_i18n();
     let mut input = use_signal(|| None::<Rc<MountedData>>);
     let empty = text.read().is_empty();
-    let OwnText { value, typed } = use_own_text(text);
+    let OwnText { value, typed } = use_own_text(Some(text()));
     let clear = move || {
         on_clear.call(());
         let input = input.peek().clone();
@@ -354,12 +354,11 @@ mod tests {
             },
             text.clone(),
         );
-        // What a browser makes of a value in a field of one line.
         let writes = |edits: Vec<Mutation>| -> Vec<String> {
             (edits.into_iter())
                 .filter_map(|edit| match edit {
                     Mutation::SetAttribute { name: "value", value, .. } => Some(match value {
-                        AttributeValue::Text(text) => text.replace('\n', ""),
+                        AttributeValue::Text(text) => text,
                         _ => String::new(),
                     }),
                     _ => None,

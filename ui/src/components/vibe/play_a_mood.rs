@@ -525,14 +525,14 @@ pub fn SaveLivingMixModal(
                         class: "block text-[12px] font-semibold text-beet-text-primary",
                         "{t.vibe_modal_mix_name()}"
                     }
-                    input {
+                    crate::KeptInput {
                         id: "save-living-mix-name",
                         r#type: "text",
                         maxlength: "80",
                         placeholder: "{t.vibe_modal_mix_name_placeholder()}",
                         value: "{title}",
                         class: "w-full h-10 px-3 rounded-[9px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary",
-                        oninput: move |evt| title.set(evt.value()),
+                        oninput: move |evt: FormEvent| title.set(evt.value()),
                     }
                 }
 
@@ -543,14 +543,14 @@ pub fn SaveLivingMixModal(
                         class: "block text-[12px] font-semibold text-beet-text-primary",
                         "{t.vibe_modal_short_note()}"
                     }
-                    input {
+                    crate::KeptInput {
                         id: "save-living-mix-note",
                         r#type: "text",
                         maxlength: "160",
                         placeholder: "{t.vibe_modal_short_note_placeholder()}",
                         value: "{subtitle}",
                         class: "w-full h-10 px-3 rounded-[9px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary",
-                        oninput: move |evt| subtitle.set(evt.value()),
+                        oninput: move |evt: FormEvent| subtitle.set(evt.value()),
                     }
                 }
 
@@ -635,13 +635,13 @@ pub fn SaveLivingMixModal(
                                     div { class: "grid grid-cols-2 gap-2 pt-1",
                                         div {
                                             label { class: "block text-[11px] text-beet-text-tertiary mb-1", "{t.vibe_modal_start_hour()}" }
-                                            input {
+                                            crate::KeptInput {
                                                 r#type: "number",
                                                 min: "0",
                                                 max: "23",
                                                 value: "{custom_start_hour}",
                                                 class: "w-full h-8 px-2.5 rounded-[7px] bg-beet-surface border border-beet-border-default tabular-nums-mono text-[12px] text-beet-text-primary",
-                                                oninput: move |evt| {
+                                                oninput: move |evt: FormEvent| {
                                                     if let Ok(v) = evt.value().parse::<u8>() {
                                                         custom_start_hour.set(v.min(23));
                                                     }
@@ -650,13 +650,13 @@ pub fn SaveLivingMixModal(
                                         }
                                         div {
                                             label { class: "block text-[11px] text-beet-text-tertiary mb-1", "{t.vibe_modal_end_hour()}" }
-                                            input {
+                                            crate::KeptInput {
                                                 r#type: "number",
                                                 min: "0",
                                                 max: "23",
                                                 value: "{custom_end_hour}",
                                                 class: "w-full h-8 px-2.5 rounded-[7px] bg-beet-surface border border-beet-border-default tabular-nums-mono text-[12px] text-beet-text-primary",
-                                                oninput: move |evt| {
+                                                oninput: move |evt: FormEvent| {
                                                     if let Ok(v) = evt.value().parse::<u8>() {
                                                         custom_end_hour.set(v.min(23));
                                                     }

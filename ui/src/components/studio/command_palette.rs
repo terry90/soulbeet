@@ -452,7 +452,7 @@ fn CommandPaletteDialog(
                     // Search Input Header
                     div { class: "flex items-center gap-3 px-4 h-14 border-b border-beet-border-subtle bg-beet-surface-low",
                         IconSearch { size: 18, class: "text-beet-text-tertiary".to_string() }
-                        input {
+                        crate::KeptInput {
                             id: "{id}-input",
                             r#type: "text",
                             aria_label: t.palette_placeholder(),
@@ -462,7 +462,7 @@ fn CommandPaletteDialog(
                             placeholder: t.palette_placeholder(),
                             autocomplete: "off",
                             class: "beet-pill-input min-w-0 flex-1 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none",
-                            oninput: move |evt| {
+                            oninput: move |evt: FormEvent| {
                                 query.set(evt.value());
                                 selected_idx.set(0);
                             },

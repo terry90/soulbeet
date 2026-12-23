@@ -967,25 +967,25 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                     span { class: "text-[11px] tabular-nums-mono uppercase tracking-wider text-beet-text-tertiary",
                                         "{t.discover_home_country_label()}"
                                     }
-                                    input {
+                                    ui::KeptInput {
                                         r#type: "text",
                                         maxlength: "2",
                                         placeholder: "{t.discover_home_country_placeholder()}",
                                         value: "{country_input}",
                                         class: "w-full h-10 px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid/60 text-[13px] text-beet-text-primary uppercase",
-                                        oninput: move |evt| country_input.set(evt.value()),
+                                        oninput: move |evt: FormEvent| country_input.set(evt.value()),
                                     }
                                 }
                                 label { class: "space-y-1 block",
                                     span { class: "text-[11px] tabular-nums-mono uppercase tracking-wider text-beet-text-tertiary",
                                         "{t.discover_preferred_languages_label()}"
                                     }
-                                    input {
+                                    ui::KeptInput {
                                         r#type: "text",
                                         placeholder: "{t.discover_preferred_languages_placeholder()}",
                                         value: "{langs_input}",
                                         class: "w-full h-10 px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid/60 text-[13px] text-beet-text-primary",
-                                        oninput: move |evt| langs_input.set(evt.value()),
+                                        oninput: move |evt: FormEvent| langs_input.set(evt.value()),
                                     }
                                 }
                             }
@@ -994,13 +994,13 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                 span { class: "text-[11px] tabular-nums-mono uppercase tracking-wider text-beet-text-tertiary",
                                     "{t.discover_weather_city_label()}"
                                 }
-                                input {
+                                ui::KeptInput {
                                     r#type: "text",
                                     maxlength: "100",
                                     placeholder: "{t.discover_weather_city_placeholder()}",
                                     value: "{weather_city_input}",
                                     class: "w-full h-10 px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid/60 text-[13px] text-beet-text-primary",
-                                    oninput: move |evt| weather_city_input.set(evt.value()),
+                                    oninput: move |evt: FormEvent| weather_city_input.set(evt.value()),
                                 }
                                 p { class: "text-[11px] text-beet-text-tertiary",
                                     "{t.discover_weather_city_hint()}"

@@ -541,7 +541,7 @@ pub fn SetupView() -> Element {
                         }
                     }
                 }
-                input {
+                ui::KeptInput {
                     id: URL_ID,
                     r#type: "url",
                     autocapitalize: "none",
@@ -551,7 +551,7 @@ pub fn SetupView() -> Element {
                     value: "{soulbeet_url}",
                     placeholder: "https://music.example.com",
                     class: "{FIELD_CLASS} tabular-nums-mono",
-                    oninput: move |evt| {
+                    oninput: move |evt: FormEvent| {
                         failure.set(None);
                         asked_again.set(false);
                         soulbeet_url.set(evt.value());
@@ -641,7 +641,7 @@ pub fn SetupView() -> Element {
                                 span { class: "font-semibold text-beet-text-primary", "{t.setup_pairing_instructions_path()}" }
                                 "."
                             }
-                            input {
+                            ui::KeptInput {
                                 id: PAIRING_ID,
                                 r#type: "text",
                                 autocapitalize: "characters",
@@ -652,7 +652,7 @@ pub fn SetupView() -> Element {
                                 placeholder: "K7P4-M9X2",
                                 aria_label: "{t.setup_pairing_input_aria()}",
                                 class: "w-full h-[52px] px-[15px] rounded-[8px] bg-beet-surface-low border border-beet-border-default tabular-nums-mono text-[19px] font-semibold tracking-[0.14em] text-center text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none",
-                                oninput: move |evt| {
+                                oninput: move |evt: FormEvent| {
                                     failure.set(None);
                                     pairing_input.set(evt.value());
                                 },
@@ -680,7 +680,7 @@ pub fn SetupView() -> Element {
                             div { class: "grid grid-cols-1 sm:grid-cols-2 gap-[12px]",
                                 div {
                                     label { r#for: USERNAME_ID, class: LABEL_CLASS, "{t.auth_username_label()}" }
-                                    input {
+                                    ui::KeptInput {
                                         id: USERNAME_ID,
                                         r#type: "text",
                                         value: "{login_username}",
@@ -691,13 +691,13 @@ pub fn SetupView() -> Element {
                                         spellcheck: "false",
                                         readonly: working,
                                         class: FIELD_CLASS,
-                                        oninput: move |evt| login_username.set(evt.value()),
+                                        oninput: move |evt: FormEvent| login_username.set(evt.value()),
                                     }
                                 }
                                 div {
                                     label { r#for: PASSWORD_ID, class: LABEL_CLASS, "{t.auth_password_label()}" }
                                     div { class: "relative",
-                                        input {
+                                        ui::KeptInput {
                                             id: PASSWORD_ID,
                                             r#type: if show_password() { "text" } else { "password" },
                                             value: "{login_password}",
@@ -708,7 +708,7 @@ pub fn SetupView() -> Element {
                                             spellcheck: "false",
                                             readonly: working,
                                             class: "{FIELD_CLASS} pr-[44px]",
-                                            oninput: move |evt| login_password.set(evt.value()),
+                                            oninput: move |evt: FormEvent| login_password.set(evt.value()),
                                         }
                                         PasswordEye { shown: show_password(), on_toggle: move |_| show_password.toggle() }
                                     }
@@ -791,7 +791,7 @@ pub fn SetupView() -> Element {
                         div { class: "grid grid-cols-1 sm:grid-cols-3 gap-[12px]",
                             label { class: "sm:col-span-2 block",
                                 span { class: LABEL_CLASS, "{t.setup_advanced_token_label()}" }
-                                input {
+                                ui::KeptInput {
                                     r#type: "password",
                                     autocapitalize: "none",
                                     "autocorrect": "off",
@@ -800,7 +800,7 @@ pub fn SetupView() -> Element {
                                     value: "{auth_token}",
                                     placeholder: "{t.setup_advanced_token_placeholder()}",
                                     class: FIELD_CLASS,
-                                    oninput: move |evt| auth_token.set(evt.value()),
+                                    oninput: move |evt: FormEvent| auth_token.set(evt.value()),
                                 }
                             }
                             div {
@@ -841,7 +841,7 @@ pub fn SetupView() -> Element {
                             div { class: "grid grid-cols-1 sm:grid-cols-2 gap-[12px]",
                                 label { class: "block",
                                     span { class: LABEL_CLASS, "{t.setup_advanced_music_server_url()}" }
-                                    input {
+                                    ui::KeptInput {
                                         r#type: "url",
                                         autocapitalize: "none",
                                         "autocorrect": "off",
@@ -850,12 +850,12 @@ pub fn SetupView() -> Element {
                                         value: "{nav_url}",
                                         placeholder: "https://navidrome.example.com",
                                         class: FIELD_CLASS,
-                                        oninput: move |evt| nav_url.set(evt.value()),
+                                        oninput: move |evt: FormEvent| nav_url.set(evt.value()),
                                     }
                                 }
                                 label { class: "block",
                                     span { class: LABEL_CLASS, "{t.auth_username_label()}" }
-                                    input {
+                                    ui::KeptInput {
                                         r#type: "text",
                                         autocapitalize: "none",
                                         "autocorrect": "off",
@@ -864,12 +864,12 @@ pub fn SetupView() -> Element {
                                         value: "{nav_user}",
                                         placeholder: "listener",
                                         class: FIELD_CLASS,
-                                        oninput: move |evt| nav_user.set(evt.value()),
+                                        oninput: move |evt: FormEvent| nav_user.set(evt.value()),
                                     }
                                 }
                                 label { class: "block",
                                     span { class: LABEL_CLASS, "{t.setup_advanced_server_token()}" }
-                                    input {
+                                    ui::KeptInput {
                                         r#type: "password",
                                         autocapitalize: "none",
                                         "autocorrect": "off",
@@ -878,12 +878,12 @@ pub fn SetupView() -> Element {
                                         value: "{nav_token}",
                                         placeholder: "{t.setup_advanced_server_token_placeholder()}",
                                         class: FIELD_CLASS,
-                                        oninput: move |evt| nav_token.set(evt.value()),
+                                        oninput: move |evt: FormEvent| nav_token.set(evt.value()),
                                     }
                                 }
                                 label { class: "block",
                                     span { class: LABEL_CLASS, "{t.setup_advanced_server_salt()}" }
-                                    input {
+                                    ui::KeptInput {
                                         r#type: "text",
                                         autocapitalize: "none",
                                         "autocorrect": "off",
@@ -892,7 +892,7 @@ pub fn SetupView() -> Element {
                                         value: "{nav_salt}",
                                         placeholder: "{t.setup_advanced_server_salt_placeholder()}",
                                         class: FIELD_CLASS,
-                                        oninput: move |evt| nav_salt.set(evt.value()),
+                                        oninput: move |evt: FormEvent| nav_salt.set(evt.value()),
                                     }
                                 }
                             }

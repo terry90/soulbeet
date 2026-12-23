@@ -1222,10 +1222,10 @@
     <string name="errors_code_backend_not_configured">Источник загрузок не настроен.</string>
     <string name="errors_code_backend_response_unreadable">Источник загрузок вернул неожиданный ответ.</string>
     <string name="errors_code_backend_unreachable">Не удалось подключиться к источнику загрузок.</string>
-    <string name="errors_code_delete_blocked_by_other_user">Файл сохранён: другой слушатель оценил этот трек, добавил его в избранное или в плейлист.</string>
+    <string name="errors_code_delete_blocked_by_other_user">Оставлено: другой слушатель поставил оценку, добавил в избранное или сохранил.</string>
     <string name="errors_code_delete_changed_since_preview">Файлы изменились после предпросмотра удаления. Повторите предпросмотр.</string>
     <string name="errors_code_delete_failed">Не удалось удалить файл с диска.</string>
-    <string name="errors_code_delete_in_use">Этот трек сейчас используется и пока не может быть удалён.</string>
+    <string name="errors_code_delete_in_use">Эта музыка сейчас используется, удалить её пока нельзя.</string>
     <string name="errors_code_delete_not_a_track">Удаление отклонено: указанный путь не является аудиотреком.</string>
     <string name="errors_code_delete_outside_library">Удаление отклонено: файл находится вне папки вашей медиатеки.</string>
     <string name="errors_code_delete_path_unresolved">Не удалось определить путь к файлу на диске.</string>

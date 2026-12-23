@@ -1252,11 +1252,11 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                             div { class: ROW,
                                 label { class: LABEL, r#for: "settings-device-name", "{t.settings_desktop_device_name_label()}" }
                                 div { class: "flex flex-wrap gap-2 items-center justify-end w-full @3xl:w-auto",
-                                    input {
+                                    ui::KeptInput {
                                         id: "settings-device-name",
                                         r#type: "text", value: "{device_name_draft}",
                                         class: "{INPUT} @3xl:w-64",
-                                        oninput: move |evt| device_name_draft.set(evt.value()),
+                                        oninput: move |evt: FormEvent| device_name_draft.set(evt.value()),
                                     }
                                     if device_name_draft.read().trim() != cfg.device_name.trim() {
                                         button {
