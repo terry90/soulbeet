@@ -405,7 +405,26 @@ impl DesktopStudio {
         self.push_mini_snapshot(player);
         self.notices.show(told.join(" "));
         self.bump_library();
+        self.fetch_missing(core, &deletions).await;
         true
+    }
+
+    /// The rows of deleted songs left the library here. What the server did not give back at once
+    /// comes with a sync, on its own because this may run at the end of another one.
+    async fn fetch_missing(self, core: &Arc<SoulbeetCore>, deletions: &[RefusedDeletion]) {
+        let mut is_missing = false;
+        for song in deletions {
+            is_missing |= matches!(core.get_track(&song.song_id).await, Ok(None));
+        }
+        if !is_missing {
+            return;
+        }
+        let (mut studio, core) = (self, core.clone());
+        spawn_studio_task(self.core, async move {
+            if core.sync_now(false).await.is_ok() && studio.is_current_core(&core) {
+                studio.bump_library();
+            }
+        });
     }
 
     /// Asks the server again. The line above the list says how that went.

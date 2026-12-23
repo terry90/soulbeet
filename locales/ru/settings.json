@@ -436,7 +436,7 @@
   "settings.link_device.row_desc": "Войдите как {username} на телефоне, компьютере или телевизоре по одноразовому коду.",
   "settings.link_device.modal_subtitle": "Откройте Soulbeet на телефоне, компьютере или телевизоре и отсканируйте или введите этот код, чтобы войти как <strong>{username}</strong>.",
   "settings.link_device.modal_subtitle_type": "Откройте Soulbeet на телефоне, компьютере или телевизоре и введите этот код, чтобы войти как <strong>{username}</strong>.",
-  "settings.link_device.link_another": "Привязать ещё устройство",
+  "settings.link_device.link_another": "Привязать ещё одно",
   "settings.link_device.generate_new": "Создать новый код",
   "settings.link_device.generating": "Создаём код...",
   "settings.link_device.ready": "Код готов",

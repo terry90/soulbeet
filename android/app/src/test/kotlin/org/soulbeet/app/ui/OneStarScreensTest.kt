@@ -294,7 +294,7 @@ class OneStarScreensTest {
         compose.onNodeWithText(text(R.string.modal_undo)).assertHeightIsAtLeast(18.dp).performClick()
         assertEquals(listOf("settings", "undo rate:Moth Lantern"), asked)
         val undo = compose.onNodeWithText(text(R.string.modal_undo)).getUnclippedBoundsInRoot()
-        assertEquals("The word ends where the sentence does", 390f - 16f - 16f, undo.right.value - 12f, 1f)
+        assertEquals("The word ends where the sentence does", 390f - 16f - 16f, undo.right.value - 16f, 1f)
 
         val long = "Moth Lantern in the Greenhouse, Third Version for Two Pianos and a Very Small Orchestra"
         compose.runOnIdle { shown = notice(long, certain = false) }

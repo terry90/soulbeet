@@ -51,7 +51,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -502,12 +505,15 @@ private fun CatalogRow(
                     style = type.body,
                     color = colors.textPrimary,
                 )
-                SlotNote(slot, canDownload) {
+                // Large text gets two lines, kept in every state so the row never changes its height.
+                val lines = if (LocalDensity.current.fontScale >= 1.3f) 2 else 1
+                SlotNote(slot, canDownload, lines) {
                     Text(
                         text = line,
                         style = type.bodySm,
                         color = colors.textSecondary,
-                        maxLines = 1,
+                        minLines = lines,
+                        maxLines = lines,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -633,34 +639,36 @@ private fun CatalogSlotButton(
 
 /** What the slot is doing, in the place of the artist. */
 @Composable
-internal fun SlotNote(slot: CatalogSlot, canDownload: Boolean, artist: @Composable () -> Unit) {
+internal fun SlotNote(slot: CatalogSlot, canDownload: Boolean, lines: Int = 1, artist: @Composable () -> Unit) {
     val colors = LocalSoulbeetColors.current
     when (slot) {
         CatalogSlot.Get, CatalogSlot.Ready -> artist()
         is CatalogSlot.Getting -> if (slot.isOld && slot.percent == null) {
             artist()
         } else if (slot.isOld) {
-            Note(stringResource(R.string.downloads_last_update, slot.percent.toString()), colors.textSecondary)
+            Note(stringResource(R.string.downloads_last_update, slot.percent.toString()), colors.textSecondary, lines)
         } else {
-            Note(stringResource(R.string.search_desktop_downloading), colors.leafText)
+            Note(stringResource(R.string.search_desktop_downloading), colors.leafText, lines)
         }
-        CatalogSlot.Choose -> Note(stringResource(R.string.search_pick_a_source), colors.gold)
+        CatalogSlot.Choose -> Note(stringResource(R.string.search_pick_a_source), colors.gold, lines)
         // Without a folder there is nothing to try again.
         is CatalogSlot.Failed -> Note(
             text = stringResource(R.string.search_download_failed),
             color = colors.gold,
+            lines = lines,
             more = stringResource(R.string.android_common_retry).takeIf { canDownload },
         )
         is CatalogSlot.InTransfers -> Note(
             text = stringResource(if (slot.needsAttention) R.string.activity_badge_attention else R.string.downloads_state_imported),
             color = colors.gold,
+            lines = lines,
         )
     }
 }
 
-/** [more] stands behind [text] only where it fits whole. */
+/** [more] stands behind [text] only where that is one line and it fits whole. */
 @Composable
-private fun Note(text: String, color: Color, more: String? = null) {
+private fun Note(text: String, color: Color, lines: Int, more: String? = null) {
     val style = LocalSoulbeetTypography.current.bodySm
     Layout(
         content = {
@@ -668,7 +676,8 @@ private fun Note(text: String, color: Color, more: String? = null) {
                 text = text,
                 style = style,
                 color = color,
-                maxLines = 1,
+                minLines = lines,
+                maxLines = lines,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
@@ -679,7 +688,7 @@ private fun Note(text: String, color: Color, more: String? = null) {
     ) { words, constraints ->
         val first = words[0].measure(constraints.copy(minWidth = 0))
         val second = words.getOrNull(1)?.measure(Constraints())
-            ?.takeIf { first.width + it.width <= constraints.maxWidth }
+            ?.takeIf { first[FirstBaseline] == first[LastBaseline] && first.width + it.width <= constraints.maxWidth }
         layout(first.width + (second?.width ?: 0), first.height) {
             first.placeRelative(0, 0)
             second?.placeRelative(first.width, 0)

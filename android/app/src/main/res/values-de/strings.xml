@@ -1566,7 +1566,7 @@
     <string name="search_direct_too_long">Die Quellen brauchen zu lange</string>
     <string name="search_dismiss_notice">Hinweis schließen</string>
     <string name="search_download_aria">Herunterladen</string>
-    <string name="search_download_failed">Nicht heruntergeladen</string>
+    <string name="search_download_failed">Nicht geladen</string>
     <string name="search_download_n">Herunterladen (%1$d)</string>
     <string name="search_download_named">%1$s herunterladen</string>
     <string name="search_download_only">Nur herunterladen</string>

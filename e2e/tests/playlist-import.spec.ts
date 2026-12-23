@@ -132,13 +132,13 @@ async function edgeSongs(inside: Locator) {
   return inside.evaluate((node) => {
     const scrolled: number[] = [];
     for (let box: Element | null = node; box; box = box.parentElement) scrolled.push(box.scrollTop);
-    const whole = [...node.querySelectorAll('input[type=checkbox]')].flatMap((input, nth) => {
+    const whole = Array.from(node.querySelectorAll('input[type=checkbox]')).flatMap((input, nth) => {
       const row = input.closest('label')!.getBoundingClientRect();
       const [x, y] = [row.left + row.width / 2, row.top + row.height / 2];
       const isSeen = [row.top + 1, row.bottom - 1].every((edge) => input.closest('label')!.contains(document.elementFromPoint(x, edge)));
       return isSeen ? [{ nth, x, y }] : [];
     });
-    return { scrolled, edges: [whole[0]!, whole[whole.length - 1]!] };
+    return { scrolled, edges: [whole[0]!, whole[whole.length - 1]!] as const };
   });
 }
 

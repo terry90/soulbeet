@@ -603,7 +603,7 @@
     <string name="android_settings_auto_download">Téléchargements automatiques</string>
     <string name="android_settings_auto_drop_warning">Sur un nouveau titre à trier, ce bouton devient « Ignorer », lui aussi sans annulation.</string>
     <string name="android_settings_auto_one_star">1★ et passer</string>
-    <string name="android_settings_auto_one_star_warning">« 1★ et ignorer » peut supprimer le titre quand la suppression à une étoile est activée. Pas d\'annulation possible en voiture ni dans la notification.</string>
+    <string name="android_settings_auto_one_star_warning">« 1★ et passer » peut supprimer le titre quand la suppression à une étoile est activée. Pas d\'annulation possible en voiture ni dans la notification.</string>
     <string name="android_settings_auto_track_radio">Radio du titre</string>
     <string name="android_settings_autopin_drive">Mix Route</string>
     <string name="android_settings_autopin_drive_sub">Garde votre mix de trajet prêt hors ligne</string>

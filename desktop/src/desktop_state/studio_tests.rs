@@ -1066,29 +1066,45 @@ async fn a_deletion_without_a_connection_is_never_sent_at_the_next_start_and_tol
 }
 
 #[tokio::test]
-async fn a_refused_deletion_returns_to_the_queue_and_is_told_once_with_its_reason() {
-    let mut library = two_playlists();
-    library.replies.insert("/api/curation/drop", refusal("delete_blocked"));
-    library.replies.insert("/api/curation/guard-preview/a", (200, song_check("a")));
-    let mut app = App::new(library).await;
-    let t = app.t();
-    let said = t.undo_delete_failed(t.player_heart_reason_refused(), "a");
-    delete_song(&mut app);
-    assert_eq!(queue(&app), ["z"]);
-    app.until(&said, |app| app.html().contains(&said)).await;
-    app.rest().await;
-    assert_eq!(queue(&app), ["z", "a"]);
-    assert_eq!(app.html().matches(&said).count(), 1);
-    assert!(app.core.get_track("a").await.unwrap().is_some());
+async fn a_refused_deletion_returns_and_is_told_once_with_its_reason() {
+    for is_late in [false, true] {
+        let mut library = two_playlists();
+        let refused = refusal("delete_blocked");
+        library.replies.insert("/api/curation/drop", if is_late { (503, json!(null)) } else { refused.clone() });
+        library.replies.insert("/api/curation/guard-preview/a", (200, song_check("a")));
+        let mut app = App::new(library).await;
+        let t = app.t();
+        let said = t.undo_delete_failed(t.player_heart_reason_refused(), "a");
+        let core = app.core.clone();
+        delete_song(&mut app);
+        assert_eq!(queue(&app), ["z"]);
+        if is_late {
+            app.until("the server is asked", |app| app.server.was_asked("/api/curation/drop") > 0).await;
+            app.rest().await;
+            app.server.library().replies.insert("/api/curation/drop", refused);
+            core.drain_outbox_last(&AtomicBool::new(false)).await.unwrap();
+            let core = core.clone();
+            app.on_page(|studio| {
+                spawn(async move {
+                    studio.tell_refused_changes(&core).await;
+                });
+            });
+        }
+        app.until(&said, |app| app.html().contains(&said)).await;
+        app.rest().await;
+        assert_eq!(app.html().matches(&said).count(), 1);
+        assert!(app.core.get_track("a").await.unwrap().is_some());
+        let in_queue = queue(&app);
+        assert!(is_late || in_queue == ["z", "a"], "{in_queue:?}");
 
-    let core = app.core.clone();
-    app.on_page(|studio| studio.notices.clear());
-    app.on_page(|studio| {
-        spawn(async move { studio.tell_lost_removals(&core).await });
-    });
-    app.rest().await;
-    assert!(!app.html().contains("(a)") && !app.html().contains(&t.undo_not_deleted("a")));
-    assert_eq!(queue(&app), ["z", "a"]);
+        app.on_page(|studio| studio.notices.clear());
+        app.on_page(|studio| {
+            spawn(async move { studio.tell_lost_removals(&core).await });
+        });
+        app.rest().await;
+        assert!(!app.html().contains("(a)") && !app.html().contains(&t.undo_not_deleted("a")));
+        assert_eq!(queue(&app), in_queue);
+    }
 }
 
 /// What the server says when it refuses, with the reason in `code`.

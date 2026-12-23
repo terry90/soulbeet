@@ -142,7 +142,7 @@ import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.LocalOpenOneStarDeletion
-import org.soulbeet.app.ui.components.PageUndoNotice
+import org.soulbeet.app.ui.components.PageNotices
 import org.soulbeet.app.ui.components.hidesSongTools
 import org.soulbeet.app.ui.components.playControl
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
@@ -756,25 +756,15 @@ private fun MainStudioShell(
                 top = contentPadding.calculateTopPadding(),
                 bottom = contentPadding.calculateBottomPadding() + if (isDirect) directBar else 0.dp,
             )
-            var undoBar by remember { mutableStateOf(0.dp) }
-            PageUndoNotice(
+            PickNoticeTime(pickNotice, viewModel.sourcePicks::dismissNotice)
+            PageNotices(
                 undoNotice = state.undoNotice,
                 onUndo = viewModel::undo,
                 page = page,
                 of = state.selectedTab to isDirect,
-                onBar = { undoBar = it },
-            )
-            PickNoticeTime(pickNotice, viewModel.sourcePicks::dismissNotice)
-            pickNotice?.takeIf { !hasOpenOverlay }?.let { notice ->
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                    // The message stands above, so that it never covers or moves what can be taken back.
-                    Box(
-                        Modifier
-                            .undoNoticePlace(page)
-                            .padding(bottom = if (undoBar > 0.dp) undoBar + 8.dp else 0.dp),
-                    ) {
-                        PickNoticeCard(notice, viewTransfers, viewModel.sourcePicks::dismissNotice)
-                    }
+            ) {
+                pickNotice?.takeIf { !hasOpenOverlay }?.let { notice ->
+                    PickNoticeCard(notice, viewTransfers, viewModel.sourcePicks::dismissNotice)
                 }
             }
         }

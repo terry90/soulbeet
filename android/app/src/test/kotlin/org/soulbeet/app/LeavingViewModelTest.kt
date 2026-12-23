@@ -369,8 +369,12 @@ class LeavingViewModelTest {
         slow.answer.complete(Unit)
         waitUntil { vm.uiState.value.removals.isEmpty() }
         assertTrue("a closed screen takes nothing", slow.refuses.get())
+        SoulbeetApplication.setForegroundForTesting(false)
         val (next, _) = start { slow }
         next.refreshLibrarySnapshot()
+        assertNull("nobody sees it yet", next.uiState.value.notice)
+        SoulbeetApplication.setForegroundForTesting(true)
+        runCurrent()
         assertEquals(
             "Not deleted. Your server didn’t accept the change. (Slow Harbour)",
             next.uiState.value.notice?.message,

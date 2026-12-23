@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import org.soulbeet.app.R
 import org.soulbeet.app.data.OneStarUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -180,9 +181,9 @@ internal fun CarButtonWords(oneStar: Boolean) {
     }
 }
 
-/** Keeps its room when it is not shown, and nobody hears of it. */
+/** Keeps its room when it is not shown, and nobody hears of it. What is shown lies in front and takes the press. */
 internal fun Modifier.shownIf(shown: Boolean): Modifier =
-    if (shown) this else alpha(0f).clearAndSetSemantics {}
+    if (shown) zIndex(1f) else alpha(0f).clearAndSetSemantics {}
 
 @Composable
 private fun CarOneStarWarning() {
