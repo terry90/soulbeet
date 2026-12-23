@@ -244,21 +244,15 @@ impl Controller {
     }
 
     fn ask_again(self: &Arc<Self>, service: String) {
-        let whose = self.change(|page| {
-            let whose = page.pick.asked_last();
-            page.pick.search_started(whose, [service.as_str()]);
-            whose
-        });
-        self.ask(whose, service);
+        if let Some(whose) = self.change(|page| page.pick.ask_again(&service)) {
+            self.ask(whose, service);
+        }
     }
 
     fn search_again(self: &Arc<Self>) {
-        let whose = self.change(|page| {
-            let whose = page.pick.searches_for();
-            page.pick.search_opened(whose);
-            whose
-        });
-        self.search(whose);
+        if let Some(whose) = self.change(|page| page.pick.search_again()) {
+            self.search(whose);
+        }
     }
 
     // Sending

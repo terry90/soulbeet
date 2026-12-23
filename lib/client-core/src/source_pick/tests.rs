@@ -559,10 +559,14 @@ async fn sources_that_were_too_slow_are_not_told_as_nothing_and_are_asked_again(
     assert_eq!(view.unavailable.len(), 2);
 
     *opened.server.slow.lock().unwrap() = false;
+    opened.server.asked.lock().unwrap().clear();
+    // Two presses before the page is drawn again.
+    opened.page.search_again();
     opened.page.search_again();
     let view = FfiPickView::from(opened.page.view());
     assert_eq!(view.no_answer, Some(FfiPickNoAnswer::TimedOut), "meanwhile");
     assert_eq!(opened.searched().await.no_answer, None);
+    assert_eq!(opened.server.asked().len(), 2, "each service once");
 }
 
 #[tokio::test]

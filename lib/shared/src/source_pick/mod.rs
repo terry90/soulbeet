@@ -276,6 +276,26 @@ impl SourcePick {
         search.preparing = true;
     }
 
+    /// Opens the search of the page once more, unless one still runs. Gives what it is for.
+    pub fn search_again(&mut self) -> Option<SearchFor> {
+        let whose = self.searches_for();
+        let is_free = !self.search_mut(whose).is_running();
+        is_free.then(|| {
+            self.search_opened(whose);
+            whose
+        })
+    }
+
+    /// The same for one service.
+    pub fn ask_again(&mut self, backend: &str) -> Option<SearchFor> {
+        let whose = self.asked_last();
+        let is_free = !self.search_mut(whose).is_asking(backend);
+        is_free.then(|| {
+            self.search_started(whose, [backend]);
+            whose
+        })
+    }
+
     /// The listener searches for the same once more.
     pub fn search_anew(&mut self) {
         self.put_away();
@@ -1158,6 +1178,13 @@ impl Search {
     fn is_running(&self) -> bool {
         let running = |service: &Searched| service.state == SearchState::Running;
         self.preparing || self.services.iter().any(running)
+    }
+
+    fn is_asking(&self, backend: &str) -> bool {
+        let asks = |service: &Searched| {
+            service.backend == backend && service.state == SearchState::Running
+        };
+        self.preparing || self.services.iter().any(asks)
     }
 
     fn set_state(&mut self, backend: &str, state: SearchState) {
