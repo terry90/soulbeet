@@ -616,7 +616,12 @@ fn import_problem(t: Translator, job: &ImportJobSummary) -> &'static str {
 }
 
 fn import_details(t: Translator, job: &ImportJobSummary) -> RowDetails {
-    let problem = (job.state == "failed").then(|| import_problem(t, job).to_string());
+    let problem = match job.state.as_str() {
+        "failed" => Some(import_problem(t, job)),
+        "needs_decision" => Some(problem_text(t, TransferProblem::NotAdded)),
+        _ => None,
+    };
+    let problem = problem.map(String::from);
     RowDetails {
         title: job.title.clone(),
         results: problem.into_iter().chain(job.error.clone()).collect(),
@@ -2514,12 +2519,20 @@ mod tests {
             import_details(t, &job).results,
             [t.downloads_problem_not_found(), "raw words"]
         );
-        // What the server says of one that goes on is no result.
-        let waits = ImportJobSummary {
-            state: "needs_decision".into(),
-            ..job.clone()
-        };
-        assert_eq!(import_details(t, &waits).results, ["raw words"]);
+        // One that needs a match reads as on Transfers. The others did not fail.
+        for (state, results) in [
+            (
+                "needs_decision",
+                vec![t.downloads_problem_not_added(), "raw words"],
+            ),
+            ("needs_source_choice", vec!["raw words"]),
+        ] {
+            let waits = ImportJobSummary {
+                state: state.into(),
+                ..job.clone()
+            };
+            assert_eq!(import_details(t, &waits).results, results, "{state}");
+        }
         assert!(!row.busy);
         // Only the song that was asked for waits.
         assert!(import_job_row(t, &job, true).busy);
