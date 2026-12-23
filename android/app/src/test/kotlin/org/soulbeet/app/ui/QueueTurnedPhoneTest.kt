@@ -129,6 +129,9 @@ class QueueTurnedPhoneTest(private val letters: Float) {
                 isBooting = false,
                 showNowPlayingSheet = true,
                 showQueueSheet = true,
+                // What still waits for Undo goes on. Without it the app would take a noted drop for a
+                // left over one and send it on its next look.
+                removals = it.removals,
                 undoNotice = it.undoNotice,
             )
         }
@@ -184,6 +187,7 @@ class QueueTurnedPhoneTest(private val letters: Float) {
         showQueue(titles - "Cold Frame")
         val waiting = checkNotNull(vm.uiState.value.undoNotice)
         val asked = cuts.copies.size
+        assertEquals(listOf("s1", "s2"), vm.uiState.value.removals.map { it.trackId })
         turn {
             assertEquals("the five seconds go on", waiting.deadlineMs, vm.uiState.value.undoNotice?.deadlineMs)
             button(R.string.modal_undo).assertIsDisplayed()
