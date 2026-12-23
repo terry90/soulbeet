@@ -103,6 +103,12 @@ class PlaybackRecoveryTest {
         return done()
     }
 
+    /** The words follow the notice a moment later. */
+    private fun Player.awaitArtist(words: String) {
+        waitFor { mediaMetadata.artist == words }
+        assertEquals(words, mediaMetadata.artist)
+    }
+
     private fun playing(vararg ids: String, check: (Player) -> Unit) = runTest {
         repository.reset()
         ids.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
@@ -136,14 +142,14 @@ class PlaybackRecoveryTest {
         failWith(unreachable)
         playing("a", "b") { player ->
             assertTrue(waitFor { notice == PlaybackNotice.Trying })
+            player.awaitArtist("Trying again…")
             assertEquals(Player.STATE_BUFFERING, player.playbackState)
             assertNull(player.playerError)
-            assertEquals("Trying again…", player.mediaMetadata.artist)
             assertTrue(player.playWhenReady)
 
             assertTrue(waitFor { notice == PlaybackNotice.Failed(PlaybackFailure.SERVER) })
+            player.awaitArtist("Server not answering")
             assertEquals("Server not answering", player.playerError?.message)
-            assertEquals("Server not answering", player.mediaMetadata.artist)
             assertEquals("a", player.currentMediaItem?.mediaId)
             assertEquals("its notification stays", Player.STATE_READY, player.playbackState)
             assertFalse("the next press plays", player.playWhenReady)
@@ -162,8 +168,10 @@ class PlaybackRecoveryTest {
             player.play()
             assertTrue(waitFor { player.isPlaying })
             assertTrue(waitFor { notice == null })
+            assertTrue(waitFor { player.mediaMetadata.artist != "Retrying…" })
+            val current = checkNotNull(player.currentMediaItem).mediaId
+            assertEquals(FakeCoreClient.sampleTrack(current).artistName, player.mediaMetadata.artist)
             assertNull(player.playerError)
-            assertEquals(FakeCoreClient.sampleTrack("a").artistName, player.mediaMetadata.artist)
         }
     }
 

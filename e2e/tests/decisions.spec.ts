@@ -301,8 +301,25 @@ for (const locale of ['de', 'fr', 'es', 'ru']) {
       await openDiscover(context, page);
       const all = places(page.getByRole('main'));
       await expect(all.first()).toHaveAccessibleName(words(locale)['player.drop']!);
-      const cut = await all.evaluateAll((buttons) => buttons.filter((button) =>
-        button.scrollWidth > button.clientWidth + 1 || button.getBoundingClientRect().right > innerWidth - 14));
+      // Three equal places hold the widest word, or there are signs alone.
+      const every = ['drop', 'remove', 'favorite_and_keep', 'favorite_short', 'favorited', 'keep', 'kept', 'radio']
+        .map((key) => words(locale)[`player.${key}`]!);
+      const fits = await all.first().locator('..').evaluate((group, every) => {
+        const lines = group.parentElement!.appendChild(document.createElement('div'));
+        lines.style.cssText = 'position: absolute; width: min-content; font-size: 12px; font-weight: 600';
+        lines.append(...every.map((word) => Object.assign(document.createElement('div'), { textContent: word })));
+        const widest = lines.getBoundingClientRect().width;
+        lines.remove();
+        return 3 * widest + 2 * 8 <= group.getBoundingClientRect().width + 0.5;
+      }, every);
+      // The page brings its own letters for the others. The Russian ones are those of the computer.
+      if (locale !== 'ru') expect(fits).toBe(true);
+      for (const [at, key] of ['drop', 'favorite_and_keep', 'keep'].entries()) {
+        const word = all.nth(at).getByText(words(locale)[`player.${key}`]!, { exact: true }).filter({ visible: true });
+        await expect(word).toHaveCount(fits ? 1 : 0);
+      }
+      const cut = await all.evaluateAll((buttons, fits) => buttons.filter((button) =>
+        (fits && button.scrollWidth > button.clientWidth + 1) || button.getBoundingClientRect().right > innerWidth - 14), fits);
       expect(cut).toHaveLength(0);
       const widths = (await boxes(all)).map((box) => Math.round(box.width));
       expect(new Set(widths).size, 'three equal places').toBe(1);
