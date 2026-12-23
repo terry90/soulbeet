@@ -512,6 +512,25 @@ test.describe('in German', () => {
     await expect(page.getByText('Download not found')).toHaveCount(0);
   });
 
+  test('a refused deletion is told in the language of the listener', async ({ context, page }) => {
+    const say = (key: string) => texts('de')[key]!;
+    await page.route('**/api/downloads/discard-preview', (route) =>
+      route.fulfill({ json: { scope: 's1', items: ['Low Water.flac'], files: ['Low Water.flac'] } }));
+    await page.route('**/api/downloads/discard-files', (route) =>
+      route.fulfill({ status: 400, json: { message: 'no', code: 400, data: { ServerError: { message: 'no', code: 400 } } } }));
+    const send = await openTransfers(context, page);
+    send([row('Low Water.flac', 'ImportSkipped', undecided)]);
+    await section(page, 'needs-match').getByRole('button', { name: /^Aktionen/ }).click();
+    await page.getByRole('menuitem', { name: say('downloads.discard_files') }).click();
+    const review = page.getByRole('dialog').filter({ has: page.getByRole('heading', { level: 2 }) });
+    await expect(review.getByText('Low Water.flac', { exact: true })).toBeVisible();
+    // The press that opened the review can be a double one, so the first moment takes none.
+    await page.waitForTimeout(600);
+    await review.getByRole('button').last().click();
+    const reason = texts('de', 'errors')['errors.server_status']!.replace('{code}', '400');
+    await expect(review.getByText(reason)).toBeVisible();
+  });
+
   test('the button of a row keeps its size through everything it says', async ({ context, page }) => {
     const answers: (() => Promise<void>)[] = [];
     await page.route('**/api/downloads/import-choices', (route) => {

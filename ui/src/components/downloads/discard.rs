@@ -10,8 +10,8 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use super::{focus, kept_after};
 use crate::{
-    button_classes, friendly_error, sleep_ms, use_press_place, ButtonShape, ButtonSize,
-    ButtonVariant, ChangingWords, IconLoader, Modal, Notices,
+    button_classes, friendly_error, friendly_error_in, sleep_ms, use_press_place, ButtonShape,
+    ButtonSize, ButtonVariant, ChangingWords, IconLoader, Modal, Notices,
 };
 
 /// One of each plural form, the last as wide as a number gets.
@@ -57,7 +57,10 @@ pub fn read_preview(answer: Result<DiscardPreview, ServerFnError>) -> Result<Dis
 }
 
 /// Only a refusal says that nothing was deleted.
-pub fn read_discard(answer: Result<DiscardOutcome, ServerFnError>) -> Result<DiscardReply, String> {
+pub fn read_discard(
+    answer: Result<DiscardOutcome, ServerFnError>,
+    t: Translator,
+) -> Result<DiscardReply, String> {
     let error = match answer {
         Ok(outcome) => return Ok(outcome.into()),
         Err(error) => error,
@@ -69,7 +72,7 @@ pub fn read_discard(answer: Result<DiscardOutcome, ServerFnError>) -> Result<Dis
             ServerFnError::ServerError {
                 code: 400..=499, ..
             },
-        ) => Err(friendly_error(&error)),
+        ) => Err(friendly_error_in(&error, t)),
         _ => Ok(DiscardReply::Unconfirmed),
     }
 }
@@ -689,6 +692,7 @@ mod tests {
 
     #[test]
     fn only_an_answer_says_what_became_of_the_files() {
+        let t = Translator(soulbeet_i18n::Locale::En);
         let error = |code| ServerFnError::ServerError {
             message: "no".into(),
             code,
@@ -700,15 +704,18 @@ mod tests {
                 Ok(DiscardReply::Unsupported)
             );
             assert_eq!(
-                read_discard(Err(error(code))),
+                read_discard(Err(error(code)), t),
                 Ok(DiscardReply::Unsupported)
             );
         }
-        assert!(read_discard(Err(error(401))).is_err());
+        assert_eq!(
+            read_discard(Err(error(401)), t),
+            Err(t.errors_session_expired().into())
+        );
         assert!(read_preview(Err(error(502))).is_err());
         let garbled = ServerFnError::Deserialization("eof".into());
         for lost in [error(502), garbled] {
-            assert_eq!(read_discard(Err(lost)), Ok(DiscardReply::Unconfirmed));
+            assert_eq!(read_discard(Err(lost), t), Ok(DiscardReply::Unconfirmed));
         }
     }
 }

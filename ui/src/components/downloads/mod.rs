@@ -247,6 +247,7 @@ fn use_page_requests(mut downloads: Panel) -> TransferRequests {
 
 fn use_discard_requests(mut downloads: Panel) -> DiscardRequests {
     let auth = try_use_context::<Auth>();
+    let t = use_i18n();
     DiscardRequests {
         preview: use_callback(move |item: String| -> DiscardAnswer {
             Box::pin(async move {
@@ -260,7 +261,7 @@ fn use_discard_requests(mut downloads: Panel) -> DiscardRequests {
             Box::pin(async move {
                 let answer =
                     call_with_auth(auth, api::discard_downloads(item.clone(), scope)).await;
-                let reply = read_discard(answer)?;
+                let reply = read_discard(answer, t)?;
                 // The list can be gone, as when the answer comes after signing out.
                 if let Ok(mut rows) = downloads.try_write() {
                     apply_discard(&mut rows, &item, &reply);
