@@ -236,6 +236,8 @@ test('Keep and the favorite show in both windows and stay', async ({ baseURL, br
       await expect(inPlayer(there, press === 'Pause' ? 'Play' : 'Pause')).toBeVisible();
       for (const window of [there, page]) await expect(drop(window)).toHaveCount(0);
     }
+    // No button takes a press in the first 0.6 seconds after a decision.
+    await page.waitForTimeout(700);
     await inPlayer(page, 'Favorite').click();
     for (const window of [there, page]) await expect(inPlayer(window, 'Favorited')).toBeVisible();
     expect(library.decisions).toEqual([{ what: 'keep', song: 's1' }, { what: 'star', song: 's1' }]);
