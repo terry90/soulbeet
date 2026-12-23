@@ -180,7 +180,7 @@ pub(super) fn NowPlayingSheet(
                     }
                 }
 
-                div { class: "min-h-0 min-w-0 flex flex-col landscape:justify-center landscape:w-[55%]",
+                div { class: "min-h-0 min-w-0 flex flex-col landscape:justify-center landscape:w-[62%]",
                     // It cuts what stands out at its sides, so it leaves room for the ring of the focus.
                     div { class: "min-h-0 overflow-y-auto overflow-x-clip studio-scrollbar -mx-[6px] px-[6px] flex flex-col gap-[12px] [@media(max-height:360px)]:landscape:gap-[4px] pb-[4px]",
                         if let Some(track) = current.clone() {

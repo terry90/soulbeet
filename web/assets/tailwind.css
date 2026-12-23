@@ -6858,8 +6858,8 @@
     .landscape\:min-h-0 {
       min-height: 0px;
     }
-    .landscape\:w-\[55\%\] {
-      width: 55%;
+    .landscape\:w-\[62\%\] {
+      width: 62%;
     }
     .landscape\:max-w-none {
       max-width: none;
@@ -6879,8 +6879,8 @@
       .max-sm\:landscape\:ml-0 {
         margin-left: 0px;
       }
-      .max-sm\:landscape\:w-\[calc\(\(100\%-40px\)\*0\.55-2px\)\] {
-        width: calc((100% - 40px) * 0.55 - 2px);
+      .max-sm\:landscape\:w-\[calc\(\(100\%-40px\)\*0\.62-2px\)\] {
+        width: calc((100% - 40px) * 0.62 - 2px);
       }
     }
   }
@@ -7002,6 +7002,15 @@
       }
       .\[\@media\(max-height\:360px\)\]\:landscape\:pt-0 {
         padding-top: 0px;
+      }
+    }
+  }
+  @media (width < 40rem) {
+    @media (orientation: landscape) {
+      @media (max-height:360px) {
+        .max-sm\:landscape\:\[\@media\(max-height\:360px\)\]\:min-w-\[100vw\] {
+          min-width: 100vw;
+        }
       }
     }
   }

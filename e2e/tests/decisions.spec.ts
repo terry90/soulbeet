@@ -1,8 +1,15 @@
 // The buttons that decide about a new song: where they stand, that nothing moves around them, and
 // that one press decides about one song, the one that was shown. The library is answered here.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { type BrowserContext, expect, type Locator, type Page, test } from '@playwright/test';
 import { freshSession } from '../helpers/app.js';
+import { e2eRoot } from '../helpers/env.js';
+
+const words = (locale: string): Record<string, string> => Object.assign({}, ...['player', 'discover'].map((part) =>
+  JSON.parse(readFileSync(join(e2eRoot, '..', 'locales', locale, `${part}.json`), 'utf8'))));
 
 const ok = (data: Record<string, unknown>) => ({
   json: { 'subsonic-response': { status: 'ok', version: '1.16.1', ...data } },
@@ -119,10 +126,12 @@ const boxes = (all: Locator) => all.evaluateAll((nodes) => nodes.map((node) => {
   return { x, y, width, height };
 }));
 
-async function openPlayer(page: Page): Promise<Locator> {
-  await page.getByRole('main').getByRole('button', { name: 'Play Paper Lanterns' }).click();
-  await page.getByRole('button', { name: 'Expand Now Playing' }).click();
-  const sheet = page.getByRole('dialog', { name: 'Now Playing' });
+async function openPlayer(page: Page, locale = 'en'): Promise<Locator> {
+  const text = words(locale);
+  const play = text['mix.card.play_aria']!.replace('{title}', 'Paper Lanterns');
+  await page.getByRole('main').getByRole('button', { name: play }).click();
+  await page.getByRole('button', { name: text['player.expand_now_playing']! }).click();
+  const sheet = page.getByRole('dialog');
   await expect(sheet.getByText('Paper Lanterns')).toBeVisible();
   return sheet;
 }
@@ -265,26 +274,39 @@ test('the three dots close when the song changes', async ({ context, page }) => 
   await expect(menu).toHaveCount(0);
 });
 
-for (const [width, height, name] of [[360, 560, 'a short phone'], [568, 320, 'a phone on its side'], [600, 600, 'a square screen']] as const) {
-  test(`Play stays in view on ${name}`, async ({ context, page }) => {
-    await page.setViewportSize({ width, height });
-    await openDiscover(context, page);
-    const sheet = await openPlayer(page);
-    await expect(sheet.getByRole('button', { name: /^(Play|Pause)$/ })).toBeInViewport({ ratio: 1 });
-    await places(sheet).first().scrollIntoViewIfNeeded();
-    for (const place of await places(sheet).all()) await expect(place).toBeInViewport({ ratio: 0.99 });
+for (const [width, height, locale, name] of [
+  [360, 560, 'en', 'a short phone'],
+  [568, 320, 'en', 'a phone on its side'],
+  [568, 320, 'ru', 'a phone on its side'],
+  [600, 600, 'en', 'a square screen'],
+] as const) {
+  test.describe(`${name} in ${locale}`, () => {
+    test.use({ locale, viewport: { width, height } });
+
+    test('Play and the three choices are in view', async ({ context, page }) => {
+      const text = words(locale);
+      await openDiscover(context, page);
+      const sheet = await openPlayer(page, locale);
+      const play = sheet.getByRole('button', { name: new RegExp(`^(${text['player.play']}|${text['player.pause']})$`) });
+      await expect(play).toBeInViewport({ ratio: 1 });
+      for (const place of await places(sheet).all()) await expect(place).toBeInViewport({ ratio: 0.99 });
+    });
   });
 }
 
 for (const locale of ['de', 'fr', 'es', 'ru']) {
-  test(`no word of the three choices is cut on a narrow phone in ${locale}`, async ({ context, page, baseURL }) => {
-    await page.setViewportSize({ width: 320, height: 640 });
-    await context.addCookies([{ name: 'soulbeet_locale', value: locale, url: baseURL! }]);
-    await openDiscover(context, page);
-    const cut = await places(page.getByRole('main')).evaluateAll((all) => all.filter((button) =>
-      button.scrollWidth > button.clientWidth + 1 || button.getBoundingClientRect().right > innerWidth - 14));
-    expect(cut).toHaveLength(0);
-    const words = await places(page.getByRole('main')).evaluateAll((all) => all.map((button) => button.getBoundingClientRect().width));
-    expect(new Set(words.map(Math.round)).size, 'three equal places').toBe(1);
+  test.describe(`a narrow phone in ${locale}`, () => {
+    test.use({ locale, viewport: { width: 320, height: 640 } });
+
+    test('no word of the three choices is cut', async ({ context, page }) => {
+      await openDiscover(context, page);
+      const all = places(page.getByRole('main'));
+      await expect(all.first()).toHaveAccessibleName(words(locale)['player.drop']!);
+      const cut = await all.evaluateAll((buttons) => buttons.filter((button) =>
+        button.scrollWidth > button.clientWidth + 1 || button.getBoundingClientRect().right > innerWidth - 14));
+      expect(cut).toHaveLength(0);
+      const widths = (await boxes(all)).map((box) => Math.round(box.width));
+      expect(new Set(widths).size, 'three equal places').toBe(1);
+    });
   });
 }

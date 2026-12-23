@@ -588,7 +588,7 @@ pub(crate) fn DecisionRuler() -> Element {
             // player on its side has less beside the cover.
             div { class: "safe-x",
                 div {
-                    class: "mx-[29px] max-sm:landscape:ml-0 max-sm:landscape:w-[calc((100%-40px)*0.55-2px)] h-px",
+                    class: "mx-[29px] max-sm:landscape:ml-0 max-sm:landscape:w-[calc((100%-40px)*0.62-2px)] h-px",
                     onresize: move |e| decisions.measure(|m| m.page = width(&e)),
                 }
             }
@@ -615,9 +615,9 @@ pub(crate) fn DecisionRuler() -> Element {
                 }
             }
             // The widest word there is, for three equal places. In plain lines, as WebKit finds no
-            // smallest width for words in a grid.
+            // smallest width for words in a grid. A low phone on its side has no height for them.
             div {
-                class: "w-min text-[12px] font-semibold",
+                class: "w-min max-sm:landscape:[@media(max-height:360px)]:min-w-[100vw] text-[12px] font-semibold",
                 onresize: move |e| decisions.measure(|m| m.below = width(&e).map(|word| 3.0 * word + 16.0)),
                 for (at, word) in places.iter().flatten().enumerate() {
                     div { key: "{at}", "{word}" }
