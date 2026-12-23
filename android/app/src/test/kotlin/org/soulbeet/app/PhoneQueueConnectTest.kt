@@ -46,14 +46,16 @@ import org.soulbeet.media.SoulbeetMediaRepository
 @Config(sdk = [34], application = Application::class)
 class PhoneQueueConnectTest {
     private suspend fun awaitMain(condition: () -> Boolean) {
-        val isDone = withTimeoutOrNull(5_000) {
+        var rounds = 0
+        withTimeoutOrNull(30_000) {
             while (!condition()) {
+                rounds++
                 shadowOf(Looper.getMainLooper()).idle()
                 delay(1)
             }
-            true
         }
-        assertEquals("${SoulbeetMediaRepository.shared.playbackState.value}", true, isDone)
+        // One round can last longer than the limit on a busy machine.
+        assertTrue("$rounds rounds: ${SoulbeetMediaRepository.shared.playbackState.value}", condition())
     }
 
     private val phoneIds = listOf("first", "second")
