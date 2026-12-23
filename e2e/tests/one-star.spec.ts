@@ -279,7 +279,8 @@ test.describe('on a phone', () => {
     const place = await star.boundingBox();
     await star.tap();
     await expect(sheet.locator('[data-undo]')).toBeVisible();
-    expect(await star.boundingBox()).toEqual(place);
+    // Pressed, the star is smaller for a moment.
+    await expect.poll(() => star.boundingBox()).toEqual(place);
     expect(rated).toEqual([]);
     await sheet.getByRole('button', { name: 'One-star deletion' }).tap();
     await expect(sheet).toHaveCount(0);
