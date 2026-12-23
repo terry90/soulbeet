@@ -12,6 +12,7 @@ import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
@@ -295,7 +296,12 @@ class NewPicksPlaybackTest {
         picks("x")
         cut("x")
         shows("a *b c paused at 61")
-        send(AutoCustomActions.COMMAND_RESTORE_QUEUE_CUT, AutoCustomActions.EXTRA_CUT_KEY to "removal:x")
+        val undo = controller.sendCustomCommand(
+            AutoCustomActions.COMMAND_RESTORE_QUEUE_CUT,
+            Bundle().apply { putString(AutoCustomActions.EXTRA_CUT_KEY, "removal:x") },
+        )
+        until("Undo is answered") { undo.isDone }
+        assertEquals("nothing is left to bring back", SessionError.ERROR_INVALID_STATE, undo.get().resultCode)
         shows("a *b c paused at 61", "after Undo")
     }
 
