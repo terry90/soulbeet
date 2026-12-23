@@ -248,7 +248,7 @@ pub fn DiscardReview(
                 }
             },
             footer: rsx! {
-                div { class: "grid grid-cols-1 [&>*]:col-start-1 [&>*]:row-start-1",
+                div { class: "grid grid-cols-1 select-none [&>*]:col-start-1 [&>*]:row-start-1",
                     div { class: "flex flex-wrap justify-end content-end gap-2.5 whitespace-nowrap max-sm:[&>*]:grow",
                         button {
                             r#type: "button",
