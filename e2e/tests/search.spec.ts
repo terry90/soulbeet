@@ -257,14 +257,16 @@ test('looking around downloads nothing, and every way to get a song asks once', 
 }) => {
   await freshSession(context, page, 'search-once');
   // Accepted and never done, so the song stays on its way.
-  await page.route('**/api/acquire-and-play', (route) =>
-    route.fulfill({
+  let request = {};
+  await page.route('**/api/acquire-and-play', async (route) => {
+    request = route.request().postDataJSON();
+    await route.fulfill({
       json: {
         request_id: 'req-1',
         status: { kind: 'started', batch_id: 'b-1', job_id: 'j-1', backend_ids: ['slskd'] },
       },
-    }),
-  );
+    });
+  });
   const asked = countDownloads(page);
   await performSearch(page, 'Blue oyster the reaper', 'ALL');
   const title = "(Don't Fear) The Reaper";
@@ -302,6 +304,7 @@ test('looking around downloads nothing, and every way to get a song asks once', 
     await expect(page.getByRole('menuitem', { name })).toBeDisabled();
   }
   expect(asked).toEqual(['/api/acquire-and-play']);
+  expect(request).toMatchObject({ req: { play_now: true } });
 });
 
 test('Download only asks once and starts no music', async ({ context, page }) => {
@@ -322,7 +325,7 @@ test('Download only asks once and starts no music', async ({ context, page }) =>
   await downloadTrackRow(row);
   await expect(row).toContainText('Downloading…');
   expect(asked).toEqual(['/api/acquire-and-play']);
-  expect(request).toMatchObject({ req: { prefer_fast: false } });
+  expect(request).toMatchObject({ req: { prefer_fast: false, play_now: false } });
 });
 
 /** Where the head and the tabs stand. */

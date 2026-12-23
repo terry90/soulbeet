@@ -94,7 +94,7 @@ test('a source picked by hand names the archive and links its page', async ({
   await expect(page.getByText(`No confident match for ${driftwoodCodes.title}.`)).toBeVisible({
     timeout: 60_000,
   });
-  await page.getByText('Pick a source manually').click();
+  await card.getByRole('button', { name: /^Choose a source/ }).click();
   await expect(downloadOptions(page)).toBeVisible();
 
   const source = sourceCards(page, ARCHIVE);

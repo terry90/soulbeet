@@ -713,25 +713,26 @@ pub fn CatalogArtistPage(
                 if !catalog.others.is_empty() {
                     OtherArtists { name: catalog.artist.name.clone(), others: catalog.others.clone() }
                 }
-                if !catalog.top_tracks.is_empty() {
+                if catalog.top_tracks.is_empty() && catalog.albums.is_empty() {
+                    p { class: "text-[13px] text-beet-text-tertiary", "{t.search_no_releases_artist()}" }
+                } else {
                     div {
-                        CatalogSubheading { title: t.search_top_tracks(), FolderLegend {} }
-                        div { class: SONG_ROWS, role: "list", aria_label: t.search_top_tracks(),
-                            for track in catalog.top_tracks.clone() {
-                                CatalogSong { key: "{track.id}", track }
+                        if !catalog.top_tracks.is_empty() {
+                            CatalogSubheading { title: t.search_top_tracks(), FolderLegend {} }
+                            div { class: SONG_ROWS, role: "list", aria_label: t.search_top_tracks(),
+                                for track in catalog.top_tracks.clone() {
+                                    CatalogSong { key: "{track.id}", track }
+                                }
+                            }
+                        }
+                        if !catalog.albums.is_empty() {
+                            Discography {
+                                albums: catalog.albums.clone(),
+                                complete: catalog.albums_complete && catalog.singles_complete,
+                                folder: catalog.top_tracks.is_empty(),
                             }
                         }
                     }
-                }
-                if !catalog.albums.is_empty() {
-                    Discography {
-                        albums: catalog.albums.clone(),
-                        complete: catalog.albums_complete && catalog.singles_complete,
-                        folder: catalog.top_tracks.is_empty(),
-                    }
-                }
-                if catalog.top_tracks.is_empty() && catalog.albums.is_empty() {
-                    p { class: "text-[13px] text-beet-text-tertiary", "{t.search_no_releases_artist()}" }
                 }
             } else if miss.is_none() {
                 SongRowsLoading { label: t.search_loading_discography(&name) }

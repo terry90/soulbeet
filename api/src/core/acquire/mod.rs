@@ -266,6 +266,7 @@ pub(crate) async fn prepare_target(folder: &Folder) -> Result<PathBuf, Failure> 
 /// client may disconnect at any await and drop the caller: dropping the
 /// task's handle does not stop it, so the request always gets as far as a
 /// monitor or a release.
+#[cfg(test)]
 pub(crate) async fn enqueue_and_watch(
     ledger: &Ledger,
     ctx: &UserCtx,

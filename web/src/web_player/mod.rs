@@ -726,6 +726,11 @@ pub fn WebStudioProvider(children: Element) -> Element {
         }
     });
 
+    use_effect(move || {
+        let mut studio = studio;
+        studio.leave_requests_to_downloads();
+    });
+
     // Clear stale lyrics immediately on track change (even when Lyrics tab is closed),
     // and auto-fetch when the Lyrics tab is open.
     use_effect(move || {

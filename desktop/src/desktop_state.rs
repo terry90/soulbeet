@@ -2432,7 +2432,7 @@ async fn ask_for_song(
     remote: &RemoteCatalogTrack,
     play: bool,
     t: ui::Translator,
-) -> Result<AcquireAndPlayResponse, &'static str> {
+) -> Result<AcquireAndPlayResponse, String> {
     let url = format!("{}/api/acquire-and-play", base.trim_end_matches('/'));
     let said = |text: &str| Some(text.to_string()).filter(|text| !text.trim().is_empty());
     let payload = AcquireAndPlayRequest {
@@ -2444,6 +2444,7 @@ async fn ask_for_song(
         duration_s: (remote.duration_secs > 0).then_some(remote.duration_secs),
         // A song that is wanted at once comes from the fastest source.
         prefer_fast: play,
+        play_now: Some(play),
     };
     let mut req = client
         .post(&url)
@@ -2456,18 +2457,19 @@ async fn ask_for_song(
         Ok(resp) if resp.status().is_success() => {
             resp.json::<AcquireAndPlayResponse>().await.map_err(|err| {
                 tracing::warn!("Instant Play got no usable answer: {err}");
-                t.errors_try_again()
+                t.errors_try_again().to_string()
             })
         }
         Ok(resp) => {
             let code = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
             tracing::warn!("Instant Play was refused: HTTP {code}: {}", body.trim());
-            Err(t.errors_try_again())
+            let why = ui::refused_song(client_core::error_details(&body).as_ref(), t);
+            Err(why.unwrap_or_else(|| t.errors_try_again().to_string()))
         }
         Err(err) => {
             tracing::warn!("Instant Play did not reach the server: {}", err.without_url());
-            Err(t.errors_server_unreachable())
+            Err(t.errors_server_unreachable().to_string())
         }
     }
 }
@@ -6590,7 +6592,7 @@ impl DesktopStudio {
             let answer = match answer {
                 Ok(answer) => answer,
                 Err(why) => {
-                    let message = Some(why.to_string());
+                    let message = Some(why);
                     let failed = AcquireStageBadge::Failed { message };
                     studio.set_acquire_stage(&request.row_key, failed);
                     return;
@@ -12961,12 +12963,15 @@ mod tests {
         assert!(stages["song"].is_in_flight());
     }
 
-    #[tokio::test]
-    async fn the_list_the_details_and_the_menu_together_send_one_request() {
+    /// Answers every request for a song the same, and tells what was asked.
+    async fn song_server(
+        status: &'static str,
+        body: serde_json::Value,
+    ) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>, tokio::task::JoinHandle<()>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}/", listener.local_addr().unwrap());
-        let (asked, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let (asked, requests) = tokio::sync::mpsc::unbounded_channel();
         let server = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut request = Vec::new();
@@ -12974,22 +12979,20 @@ mod tests {
                     request.push(stream.read_u8().await.unwrap());
                 }
                 asked.send(String::from_utf8(request).unwrap()).unwrap();
-                let body = serde_json::json!({
-                    "request_id": "r1",
-                    "status": {
-                        "kind": "started", "batch_id": "b1", "job_id": "j1", "backend_ids": ["slskd"],
-                    },
-                })
-                .to_string();
+                let body = body.to_string();
                 let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
                      Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 stream.write_all(head.as_bytes()).await.unwrap();
             }
         });
-        let song = RemoteCatalogTrack {
+        (base, requests, server)
+    }
+
+    fn tidal_memory() -> RemoteCatalogTrack {
+        RemoteCatalogTrack {
             id: "3".into(),
             mbid: String::new(),
             release_mbid: None,
@@ -13003,7 +13006,35 @@ mod tests {
             cover_url: None,
             variant_label: None,
             provider: "deezer".into(),
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_song_says_why() {
+        let details = serde_json::json!({
+            "cause": null, "code": "importer_broken", "message": "No metadata source plugin loaded",
+            "retry": "needs_user", "retry_after_seconds": null, "stage": "import",
+        });
+        let refusal = serde_json::json!({
+            "message": "error running server function", "code": 409,
+            "data": {"ServerError": {"message": "-", "code": 409, "details": details}},
+        });
+        let (base, _requests, server) = song_server("409 Conflict", refusal).await;
+        let t = ui::Translator(ui::Locale::En);
+        let client = reqwest::Client::new();
+        let answer = ask_for_song(&client, &base, None, &tidal_memory(), true, t).await;
+        server.abort();
+        assert_eq!(answer.err().as_deref(), Some("Could not be added to your library"));
+    }
+
+    #[tokio::test]
+    async fn the_list_the_details_and_the_menu_together_send_one_request() {
+        let started = serde_json::json!({
+            "request_id": "r1",
+            "status": {"kind": "started", "batch_id": "b1", "job_id": "j1", "backend_ids": ["slskd"]},
+        });
+        let (base, mut requests, server) = song_server("200 OK", started).await;
+        let song = tidal_memory();
         // The same song as the page of its album has it.
         let on_album_page = RemoteCatalogTrack {
             album_id: None,
@@ -13028,6 +13059,7 @@ mod tests {
         assert!(request.starts_with("POST /api/acquire-and-play "), "{request}");
         assert!(request.to_ascii_lowercase().contains("cookie: auth_token=signed-in"), "{request}");
         assert!(request.contains(r#""prefer_fast":false"#), "Download only is in no hurry: {request}");
+        assert!(request.contains(r#""play_now":false"#), "nobody waits to hear it: {request}");
         assert!(requests.recv().await.is_none(), "nothing else was asked for");
     }
 

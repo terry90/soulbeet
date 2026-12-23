@@ -1233,9 +1233,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
     let transfers_processing = downloads_snapshot.values().filter(|d| d.in_flight()).count();
 
     let acquire_needs_attention = studio.acquire_needs_attention_count();
-    let active_acquires = (studio.acquire_states.read().values())
-        .filter(|item| item.badge.is_in_flight())
-        .count();
+    let active_acquires = studio.active_acquires_count();
 
     let all_batches = library_batches.read().clone();
     let total_batches = all_batches.len();

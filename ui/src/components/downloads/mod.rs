@@ -112,6 +112,10 @@ pub fn use_hosted_list(
             };
             if let Some(handler) = handler {
                 handler.call(item.key.clone());
+                // The download behind it goes too, or it would come forward in its place.
+                if let Some(card) = item.listed(&cards.peek()) {
+                    requests.dismiss.call(card.removable());
+                }
             }
             return;
         }
@@ -272,16 +276,9 @@ fn TransfersBody(
 ) -> Element {
     let t = use_i18n();
     let cards = hosted.cards;
-    let shown = cards.read();
-    let songs = || shown.iter().flat_map(|card| &card.rows);
-    let mut rows: Vec<ListRow> = (hosted.acquire_items.iter())
-        .filter(|item| !item.is_downloading_as_one_of(songs()))
-        .map(|item| rows::acquire_row(t, item))
-        .collect();
-    rows.extend(shown.iter().map(|card| transfer_row(t, card)));
     rsx! {
         TransferList {
-            rows,
+            rows: rows::list_rows(t, &hosted.acquire_items, &cards.read()),
             empty: Some(empty),
             is_shown,
             handlers: hosted.handlers,
@@ -305,7 +302,10 @@ fn TransferDialogs(hosted: HostedList) -> Element {
                 .or_else(|| {
                     (hosted.acquire_items.iter())
                         .find(|item| item.list_key() == key)
-                        .map(AcquireTransferRow::details)
+                        .map(|item| match item.listed(&cards) {
+                            Some(card) => details::transfer_details(t, card),
+                            None => item.details(),
+                        })
                 });
             rsx! {
                 LiveDetails {
@@ -805,6 +805,57 @@ mod tests {
         assert!(at("Roygbiv") < at("Pick source"), "{html}");
         assert!(at("Pick source") < at("Daydreaming"), "{html}");
         assert!(at("No matching source found.") < at("Try again"), "{html}");
+    }
+
+    thread_local! {
+        static ASKED_AGAIN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
+    }
+
+    #[test]
+    fn a_song_that_failed_is_on_the_list_once_and_its_new_try_takes_its_place() {
+        let mut dom = VirtualDom::new(|| {
+            let mut lost = row("Roygbiv.flac", DownloadState::Failed("offline".into()));
+            lost.job_id = Some("j1".into());
+            let downloads = use_signal(|| panel(vec![lost]));
+            let request = AcquireTransferRow {
+                key: "k1".into(),
+                title: "Roygbiv".into(),
+                artist: "Boards of Canada".into(),
+                stage: AcquireStage::Failed {
+                    reason: "The source went offline".into(),
+                    told: None,
+                    can_pick_source: false,
+                },
+                service: None,
+                job_id: Some("j1".into()),
+            };
+            // The page forgets the old answer of a request once it asks again.
+            let requests = if downloads.read().is_empty() {
+                vec![]
+            } else {
+                vec![request]
+            };
+            rsx! {
+                InlineTransfers {
+                    downloads,
+                    acquire_items: requests,
+                    on_retry_acquire: |key| ASKED_AGAIN.with_borrow_mut(|asked| asked.push(key)),
+                }
+            }
+        });
+        // Its dots, then its button.
+        let clicks = crate::listeners(&mut dom, "click");
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(
+            html.matches("data-testid=\"transfer-row\"").count(),
+            1,
+            "{html}"
+        );
+        assert!(html.contains("Try again"), "{html}");
+        crate::click(&mut dom, clicks[1]);
+        assert_eq!(ASKED_AGAIN.take(), ["k1"]);
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("transfer-row"), "{html}");
     }
 
     /// A refusal as the client gets it: built by the server's helper and

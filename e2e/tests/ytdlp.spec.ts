@@ -109,7 +109,7 @@ test('an album only YouTube Music has is offered as lossy, and the pick imports'
   await expect(
     page.getByText(`Only ${YOUTUBE} has ${morseBloom.title}, and its files are lossy.`),
   ).toBeVisible({ timeout: 90_000 });
-  await page.getByText('Pick a source manually').click();
+  await catalogRow(page, morseBloom.title).getByRole('button', { name: /^Choose a source/ }).click();
   await expect(downloadOptions(page)).toBeVisible();
   await expect(page.getByText(`Lossy, from ${YOUTUBE}`, { exact: true })).toBeVisible();
 
@@ -161,7 +161,7 @@ test('a user who never takes lossy files is not offered them', async ({ context,
 
   // Soulseek has no peer for it, and YouTube Music is not asked.
   const card = catalogRow(page, semaphoreGardens.title);
-  await expect(card.getByTitle('No results found')).toBeVisible({ timeout: 90_000 });
+  await expect(card.getByTitle('No matching files were found.')).toBeVisible({ timeout: 90_000 });
   await expect(page.getByText(`Lossy, from ${YOUTUBE}`)).toHaveCount(0);
 });
 
@@ -171,7 +171,7 @@ test('a rate limit from YouTube shows on the status line', async ({ context, pag
   // YouTube Music answers the search for this album with a rate limit.
   await autoDownload(page, rateLimitedRelease.title);
   const card = catalogRow(page, rateLimitedRelease.title);
-  await expect(card.getByTitle('No results found')).toBeVisible({ timeout: 90_000 });
+  await expect(card.getByTitle('No matching files were found.')).toBeVisible({ timeout: 90_000 });
 
   await openServiceStatus(page);
   await expect(

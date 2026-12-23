@@ -729,3 +729,57 @@ fn SearchIdle(offline_only: bool) -> Element {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn artist(name: &str) -> PageOf {
+        PageOf::Artist {
+            id: name.into(),
+            name: name.into(),
+            catalog: None,
+        }
+    }
+
+    #[test]
+    fn a_late_answer_fills_only_the_page_that_asked() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let asked = CopyValue::new(Vec::new());
+            let mut pages = Signal::new(Vec::new());
+            let place = SearchPlace {
+                query: Signal::new("tidal".to_string()),
+                is_direct: Signal::new(false),
+                pages,
+                requests: CopyValue::new(0),
+                opened_by: CopyValue::new(None),
+                returned: Signal::new(None),
+                ask: Callback::new(move |request| {
+                    let mut asked = asked;
+                    asked.write().push(request);
+                }),
+            };
+            let shown = move || -> Vec<PageOf> {
+                (pages.peek().iter())
+                    .map(|page: &Page| page.shows.clone())
+                    .collect()
+            };
+
+            place.open(artist("Static Harbor"), Some("row 1".into()), false);
+            place.open(artist("Mira Vale"), Some("row 2".into()), false);
+            assert_eq!(*asked.peek(), [1, 2]);
+            answer_page(&mut pages.write(), 1, Ok(artist("Static Harbor, all")));
+            assert_eq!(shown(), [artist("Static Harbor, all"), artist("Mira Vale")]);
+
+            place.back();
+            answer_page(&mut pages.write(), 2, Err(CatalogTrouble::TimedOut));
+            assert_eq!(shown(), [artist("Static Harbor, all")]);
+            assert_eq!(pages.peek()[0].miss, None);
+            assert_eq!(*place.returned.peek(), None, "a page is still open");
+            place.back();
+            assert!(pages.peek().is_empty());
+            assert_eq!(place.returned.peek().as_deref(), Some("row 1"));
+        });
+    }
+}

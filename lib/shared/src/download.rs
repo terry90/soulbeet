@@ -1255,6 +1255,9 @@ pub struct AcquireAndPlayRequest {
     /// Prefer fast secondary backends before falling back to archival P2P (Soulseek).
     #[serde(default = "default_prefer_fast")]
     pub prefer_fast: bool,
+    /// Whether somebody waits to hear it. An app that does not say so yet may be waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_now: Option<bool>,
 }
 
 fn default_prefer_fast() -> bool {
@@ -1534,6 +1537,17 @@ pub enum ManualReason {
 mod tests {
     use super::*;
     use crate::failure::{FailureCode, RetryAdvice, Stage};
+
+    #[test]
+    fn a_request_for_a_song_sent_before_it_said_who_waits_reads_and_stays_the_same() {
+        let old = concat!(
+            r#"{"artist":"Hollow Pines","title":"Tin Roof","album":null,"recording_mbid":null,"#,
+            r#""release_mbid":null,"duration_s":200,"prefer_fast":false}"#,
+        );
+        let request: AcquireAndPlayRequest = serde_json::from_str(old).unwrap();
+        assert_eq!(request.play_now, None);
+        assert_eq!(serde_json::to_string(&request).unwrap(), old);
+    }
 
     #[test]
     fn a_fallback_says_why_and_one_sent_before_it_did_reads_as_no_confident_match() {
