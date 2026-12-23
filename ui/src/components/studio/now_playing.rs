@@ -169,12 +169,15 @@ pub(super) fn NowPlayingSheet(
             }
 
             // On its side the phone shows the cover beside the rest.
-            div { class: "flex-1 min-h-0 w-full max-w-md landscape:max-w-none mx-auto px-[20px] pb-[8px] flex flex-col landscape:flex-row landscape:gap-[20px]",
-                div { class: "flex-1 min-h-[88px] landscape:min-h-0 min-w-0 flex flex-col items-center justify-center gap-[12px] py-[8px] [@media(max-height:460px)]:portrait:hidden",
+            div { class: "flex-1 min-h-0 w-full max-w-[600px] landscape:max-w-none mx-auto px-[20px] pb-[8px] flex flex-col landscape:flex-row landscape:gap-[20px]",
+                div { class: "flex-1 min-h-[88px] landscape:min-h-0 [@media(max-height:460px)]:portrait:min-h-[40px] min-w-0 flex flex-col items-center justify-center gap-[12px] py-[8px]",
                     if shows_lyrics {
-                        div { class: "flex-1 min-h-0 w-full overflow-y-auto overflow-x-clip studio-scrollbar", {lyrics.clone()} }
+                        // As wide as the page, as the lines have a mark before their text.
+                        div { class: "{COVER_BOX} relative",
+                            div { class: "absolute inset-y-0 -inset-x-[20px]", {lyrics.clone()} }
+                        }
                     } else {
-                        div { class: "flex-initial min-h-0 w-full h-[260px] grid place-items-center", style: "container-type: size;",
+                        div { class: "{COVER_BOX} grid place-items-center [@media(max-height:460px)]:portrait:hidden", style: "container-type: size;",
                             div { class: "size-[min(100cqw,100cqh)] rounded-[16px] overflow-hidden bg-beet-surface border border-beet-border-default shadow-2xl grid place-items-center",
                                 if let Some(track) = current.as_ref() {
                                     CoverImage {
@@ -190,7 +193,7 @@ pub(super) fn NowPlayingSheet(
                         }
                     }
                     if had_line {
-                        div { class: "h-[24px] shrink-0",
+                        div { class: "h-[24px] shrink-0 flex items-center",
                             if let Some(track) = current.as_ref().filter(|track| track.is_discovery) {
                                 span {
                                     role: "img",
@@ -207,7 +210,11 @@ pub(super) fn NowPlayingSheet(
 
                 div { class: "min-h-0 min-w-0 flex flex-col landscape:justify-center landscape:w-[62%]",
                     // It cuts what stands out at its sides, so it leaves room for the ring of the focus.
-                    div { class: "min-h-0 overflow-y-auto overflow-x-clip studio-scrollbar -mx-[6px] px-[6px] flex flex-col gap-[12px] [@media(max-height:360px)]:landscape:gap-[4px] pb-[4px]",
+                    // In a window with no room for a cover the lyrics take its place.
+                    div {
+                        class: "min-h-0 overflow-y-auto overflow-x-clip studio-scrollbar -mx-[6px] px-[6px] flex flex-col gap-[12px] [@media(max-height:360px)]:landscape:gap-[4px] pb-[4px]",
+                        class: if shows_lyrics { "[@media(max-height:460px)]:portrait:hidden" },
+                        class: if more_below() { "[mask-image:linear-gradient(to_top,transparent,black_24px)]" },
                         if let Some(track) = current.clone() {
                             Song { track, notice, on_artist_click, on_album_click, on_leave }
                         } else {
@@ -243,6 +250,16 @@ pub(super) fn NowPlayingSheet(
                                     on_rate: move |rating| on_rate.call((track.clone(), rating)),
                                 }
                             }
+                        }
+                        div {
+                            class: "shrink-0 h-px -mt-[13px]",
+                            aria_hidden: "true",
+                            onvisible: move |evt| {
+                                let more = !evt.is_intersecting().unwrap_or(true);
+                                if *more_below.peek() != more {
+                                    more_below.set(more);
+                                }
+                            },
                         }
                     }
 

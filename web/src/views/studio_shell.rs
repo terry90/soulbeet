@@ -69,6 +69,7 @@ fn SheetLyrics() -> Element {
             fetched: (studio.lyrics_fetched)(),
             error: (studio.lyrics_error)(),
             has_track: player.current_track().is_some(),
+            in_player: true,
             on_fetch: move |()| {
                 if let Some(track) = player.current_track() {
                     studio.fetch_lyrics_for(auth, track);

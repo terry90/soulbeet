@@ -647,10 +647,10 @@ pub(crate) fn DecisionRuler() -> Element {
             // Nothing measured stands in another one: the desktop app tells a size to all around it.
             div { class: "h-px", onresize: move |e| decisions.measure(|m| m.window = width(&e)) }
             // The room in the card on Discover: 14 beside the card, its line and 14 inside. The full
-            // player on its side has less beside the cover.
+            // player on its side has less beside the cover, and never more than 600 with its sides.
             div { class: "safe-x",
                 div {
-                    class: "mx-[29px] max-sm:landscape:ml-0 max-sm:landscape:w-[calc((100%-40px)*0.62-2px)] h-px",
+                    class: "mx-[29px] max-w-[558px] max-sm:landscape:ml-0 max-sm:landscape:w-[calc((100%-40px)*0.62-2px)] h-px",
                     onresize: move |e| decisions.measure(|m| m.page = width(&e)),
                 }
             }
