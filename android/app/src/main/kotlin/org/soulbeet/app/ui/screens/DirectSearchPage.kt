@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,6 +55,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -294,26 +295,37 @@ private fun Field(words: String, isSearching: Boolean, focus: FocusRequester, ac
 private fun Scopes(chosen: FfiDirectScope, onChoose: (FfiDirectScope) -> Unit) {
     val colors = LocalSoulbeetColors.current
     val group = stringResource(R.string.search_direct_scope_aria)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .background(colors.sunken, FieldShape)
-            .border(1.dp, colors.borderSubtle, FieldShape)
-            .selectableGroup()
-            .semantics { contentDescription = group },
-    ) {
-        Scope(Icons.Outlined.Folder, R.string.search_scope_folders, chosen == FfiDirectScope.FOLDERS) {
+    val track = Modifier
+        .fillMaxWidth()
+        .background(colors.sunken, FieldShape)
+        .border(1.dp, colors.borderSubtle, FieldShape)
+        .selectableGroup()
+        .semantics { contentDescription = group }
+    val scopes = @Composable { modifier: Modifier ->
+        Scope(Icons.Outlined.Folder, R.string.search_scope_folders, chosen == FfiDirectScope.FOLDERS, modifier) {
             onChoose(FfiDirectScope.FOLDERS)
         }
-        Scope(Icons.Outlined.MusicNote, R.string.search_scope_files, chosen == FfiDirectScope.FILES) {
+        Scope(Icons.Outlined.MusicNote, R.string.search_scope_files, chosen == FfiDirectScope.FILES, modifier) {
             onChoose(FfiDirectScope.FILES)
         }
+    }
+    // The longest word of all languages takes 71 sp, and 130 dp of the page are margins and pictures.
+    val fitsInHalf = LocalConfiguration.current.screenWidthDp >= 130 + 2 * 71 * LocalDensity.current.fontScale
+    if (fitsInHalf) {
+        Row(track.height(IntrinsicSize.Min)) { scopes(Modifier.weight(1f).fillMaxHeight()) }
+    } else {
+        Column(track) { scopes(Modifier.fillMaxWidth()) }
     }
 }
 
 @Composable
-private fun RowScope.Scope(icon: ImageVector, @StringRes word: Int, isChosen: Boolean, onClick: () -> Unit) {
+private fun Scope(
+    icon: ImageVector,
+    @StringRes word: Int,
+    isChosen: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     val color = if (isChosen) colors.textPrimary else colors.textSecondary
     val look = if (isChosen) {
@@ -324,9 +336,7 @@ private fun RowScope.Scope(icon: ImageVector, @StringRes word: Int, isChosen: Bo
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        modifier = Modifier
-            .weight(1f)
-            .fillMaxHeight()
+        modifier = modifier
             .clip(FieldShape)
             .selectable(isChosen, role = Role.RadioButton, onClick = onClick)
             .heightIn(min = 48.dp)

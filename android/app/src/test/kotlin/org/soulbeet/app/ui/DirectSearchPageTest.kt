@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult
+import androidx.compose.ui.test.SemanticsMatcher.Companion.keyIsDefined
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
@@ -18,16 +20,20 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
@@ -248,6 +254,27 @@ class DirectSearchPageTest {
             val bounds = node.boundsInRoot
             val (edge, end) = with(compose.density) { 1.dp.toPx() to 321.dp.toPx() }
             assertTrue("$bounds", bounds.left >= -edge && bounds.right <= end)
+        }
+        assertScopesBreakBetweenWords()
+    }
+
+    @Test
+    @Config(qualifiers = "es-w320dp-h700dp-xhdpi", fontScale = 2f)
+    fun largeSpanishWordsStayWhole() {
+        show()
+        assertScopesBreakBetweenWords()
+    }
+
+    private fun assertScopesBreakBetweenWords() {
+        val scopes = compose.onAllNodes(hasAnyAncestor(isSelectable()) and keyIsDefined(GetTextLayoutResult), true)
+        assertEquals(2, scopes.fetchSemanticsNodes().size)
+        repeat(2) { index ->
+            val layouts = mutableListOf<TextLayoutResult>()
+            scopes[index].performSemanticsAction(GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            val text = layout.layoutInput.text.text
+            val lines = (0 until layout.lineCount).map { text.substring(layout.getLineStart(it), layout.getLineEnd(it)) }
+            assertTrue("$lines", lines.dropLast(1).all { it.endsWith(" ") })
         }
     }
 
