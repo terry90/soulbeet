@@ -738,7 +738,7 @@ pub fn StudioPlayerBar(
         names: &names,
         elsewhere: elsewhere.as_ref(),
         open: moves.open().as_ref(),
-        has_music: has_track || !state.queue.is_empty(),
+        has_music: state.song_to_move().is_some(),
         playing: state.status.is_active(),
     }
     .place(t, &connect_devices);
@@ -911,8 +911,12 @@ pub fn StudioPlayerBar(
                         aria_haspopup: "dialog",
                         "data-devices-button": "",
                         aria_expanded: if connect_open() { "true" } else { "false" },
-                        aria_label: "{t.player_connect_devices_aria()}",
-                        title: "{t.player_connect_devices_title()}",
+                        aria_label: "{t.player_devices_title()}",
+                        title: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
+                            t.player_devices_unreachable()
+                        } else {
+                            t.player_devices_title()
+                        },
                         class: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
                             "relative size-[40px] rounded-full before:absolute before:content-[''] before:-inset-x-[4px] before:-inset-y-[2px] inline-flex items-center justify-center text-beet-gold hover:bg-beet-surface-high active:scale-95 transition-colors cursor-pointer"
                         } else if is_remote_mode || connect_open() || other_device_count > 0 {
@@ -1371,11 +1375,11 @@ pub fn StudioPlayerBar(
                     aria_haspopup: "dialog",
                     "data-devices-button": "",
                     aria_expanded: if connect_open() { "true" } else { "false" },
-                    aria_label: "{t.player_connect_devices_aria()}",
+                    aria_label: "{t.player_devices_title()}",
                     title: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
-                        t.player_connect_offline_title()
+                        t.player_devices_unreachable()
                     } else {
-                        t.player_connect_devices_title()
+                        t.player_devices_title()
                     },
                     class: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
                         "relative w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-gold hover:bg-beet-surface-high cursor-pointer transition-colors"
@@ -1487,7 +1491,12 @@ pub fn StudioPlayerBar(
                 moves,
                 on_act: on_device,
                 on_rename: on_rename_device,
-                on_open_status,
+                on_open_status: on_open_status.map(|open| {
+                    EventHandler::new(move |()| {
+                        now_playing_open.set(false);
+                        open.call(());
+                    })
+                }),
                 on_close: move |()| connect_open.set(false),
             }
         }

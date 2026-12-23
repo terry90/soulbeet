@@ -442,12 +442,41 @@ pub fn numbers_of_equal_names<'a>(names: impl IntoIterator<Item = &'a str>) -> V
         .collect()
 }
 
+/// Another device that this client met. It stays known when it leaves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownDevice {
+    pub id: String,
+    pub name: String,
+    /// Behind the name if another device had it first. It is not given to anybody else.
+    pub number: Option<usize>,
+}
+
+/// Takes over who is new and who has another name by now.
+pub fn meet(known: &mut Vec<KnownDevice>, online: &[ConnectDevice], here: &str) {
+    let same = |one: &str, other: &str| one.trim().to_lowercase() == other.trim().to_lowercase();
+    for device in online.iter().filter(|device| device.device_id != here) {
+        let at = known.iter().position(|met| met.id == device.device_id);
+        let number = match at {
+            Some(at) if same(&known[at].name, &device.name) => known[at].number,
+            _ => {
+                let others = known.iter().filter(|met| met.id != device.device_id && same(&met.name, &device.name));
+                others.map(|met| met.number.unwrap_or(1) + 1).max()
+            }
+        };
+        let met = KnownDevice { id: device.device_id.clone(), name: device.name.trim().into(), number };
+        match at {
+            Some(at) => known[at] = met,
+            None => known.push(met),
+        }
+    }
+}
+
 /// The devices in the order in which this client met them, so that a row never moves under a
-/// finger and a number never changes its owner. `known` is what was shown before.
-pub fn in_order_of_arrival<'a>(known: &[String], online: &'a [ConnectDevice]) -> Vec<&'a ConnectDevice> {
+/// finger.
+pub fn in_order_of_arrival<'a>(known: &[KnownDevice], online: &'a [ConnectDevice]) -> Vec<&'a ConnectDevice> {
     let mut devices: Vec<&ConnectDevice> = online.iter().collect();
     devices.sort_by_key(|device| {
-        known.iter().position(|id| *id == device.device_id).unwrap_or(usize::MAX)
+        known.iter().position(|met| met.id == device.device_id).unwrap_or(usize::MAX)
     });
     devices
 }
@@ -822,8 +851,10 @@ mod tests {
         assert_eq!(numbers_of_equal_names(names), [None, None, Some(2), Some(3), Some(2)]);
 
         let ids = |known: &[&str], online: &[&str]| {
-            let known: Vec<String> = known.iter().map(|id| id.to_string()).collect();
-            let online: Vec<ConnectDevice> = online.iter().map(|id| device(id, None)).collect();
+            let named = |ids: &[&str]| ids.iter().map(|id| device(id, None)).collect::<Vec<_>>();
+            let mut met = Vec::new();
+            meet(&mut met, &named(known), "here");
+            let (known, online) = (met, named(online));
             in_order_of_arrival(&known, &online)
                 .iter()
                 .map(|device| device.device_id.clone())
@@ -831,5 +862,22 @@ mod tests {
         };
         assert_eq!(ids(&[], &["a", "b"]), ["a", "b"]);
         assert_eq!(ids(&["c", "b"], &["a", "b", "c", "d"]), ["c", "b", "a", "d"]);
+    }
+
+    #[test]
+    fn a_number_stays_with_its_device_also_when_the_first_of_that_name_leaves() {
+        let named = |id: &str, name: &str| ConnectDevice { name: name.into(), ..device(id, None) };
+        let numbers = |known: &[KnownDevice]| {
+            known.iter().map(|met| (met.id.clone(), met.number)).collect::<Vec<_>>()
+        };
+        let mut known = Vec::new();
+        meet(&mut known, &[named("here", "Kitchen"), named("a", "Kitchen"), named("b", " kitchen")], "here");
+        assert_eq!(numbers(&known), [("a".into(), None), ("b".into(), Some(2))]);
+        meet(&mut known, &[named("b", "Kitchen")], "here");
+        meet(&mut known, &[named("c", "Kitchen"), named("a", "Attic")], "here");
+        assert_eq!(numbers(&known), [("a".into(), None), ("b".into(), Some(2)), ("c".into(), Some(3))]);
+        assert_eq!(known[0].name, "Attic");
+        meet(&mut known, &[named("a", "Kitchen")], "here");
+        assert_eq!(known[0].number, Some(4), "somebody else could mean the first one by now");
     }
 }

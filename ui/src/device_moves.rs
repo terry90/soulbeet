@@ -6,8 +6,8 @@ use std::future::Future;
 use dioxus::prelude::*;
 use shared::client::{ConnectClientMessage, ConnectDevice, PlaybackSnapshot};
 use shared::device_move::{
-    new_move_id, on_device_tap, own_as_listed, song_of, DeviceMove, DeviceTap, MoveAnswer,
-    MoveArrivals, MoveEnd, MovePhase, MoveReceipt, MusicThere,
+    meet, new_move_id, on_device_tap, own_as_listed, song_of, DeviceMove, DeviceTap, KnownDevice,
+    MoveAnswer, MoveArrivals, MoveEnd, MovePhase, MoveReceipt, MusicThere,
 };
 
 use crate::player_context::{music_choices, peek_music_choices};
@@ -69,7 +69,7 @@ pub struct DeviceMoves {
     question: Signal<Option<OpenQuestion>>,
     arrivals: Signal<MoveArrivals>,
     /// The devices this app met, in that order.
-    known: Signal<Vec<String>>,
+    known: Signal<Vec<KnownDevice>>,
 }
 
 /// For a component that lives as long as the player.
@@ -88,20 +88,16 @@ impl DeviceMoves {
     }
 
     /// The devices in the order in which this app met them.
-    pub fn known(&self) -> Vec<String> {
+    pub fn known(&self) -> Vec<KnownDevice> {
         self.known.try_peek().map(|known| known.clone()).unwrap_or_default()
     }
 
-    fn meets(&self, devices: &[ConnectDevice]) {
-        let mut met = self.known();
-        let before = met.len();
-        for device in devices {
-            if !met.contains(&device.device_id) {
-                met.push(device.device_id.clone());
-            }
-        }
+    fn meets(&self, devices: &[ConnectDevice], here: &str) {
+        let before = self.known();
+        let mut met = before.clone();
+        meet(&mut met, devices, here);
         let mut known = self.known;
-        if met.len() > before {
+        if met != before {
             if let Ok(mut known) = known.try_write() {
                 *known = met;
             }
@@ -226,8 +222,8 @@ impl DeviceMoves {
 
     /// The server tells who is there. The move that is confirmed by a receipt in it. A device that
     /// is gone will not answer any more.
-    pub fn listed(&self, devices: &[ConnectDevice]) -> Option<DeviceMove> {
-        self.meets(devices);
+    pub fn listed(&self, devices: &[ConnectDevice], here: &str) -> Option<DeviceMove> {
+        self.meets(devices, here);
         let confirmed = self.learns(|music| music.listed(devices));
         if confirmed.is_none() {
             // The timer stands still while a computer sleeps.
@@ -349,7 +345,10 @@ pub trait MoveMusic: MoveHost {
         match act {
             DeviceAct::MoveTo { device_id, replaces } => self.move_to(&device_id, replaces.as_deref()),
             DeviceAct::Control(Some(id)) if id != self.here() => self.control(&id),
-            DeviceAct::Control(_) => self.let_go(),
+            DeviceAct::Control(_) => {
+                self.moves().ask_which(None);
+                self.let_go();
+            }
             DeviceAct::Again => self.move_again(),
             DeviceAct::Stay => self.stay(),
         }
@@ -498,7 +497,7 @@ pub trait MoveMusic: MoveHost {
     /// The server tells who is there. An empty list only means that the connection is new.
     fn listed(&self, devices: &[ConnectDevice]) -> bool {
         if !devices.is_empty() {
-            self.confirm(self.moves().listed(devices));
+            self.confirm(self.moves().listed(devices, &self.here()));
         }
         self.moves().peek().is_some()
     }
@@ -699,11 +698,11 @@ mod tests {
         let (mut dom, moves, _) = app();
         dom.in_scope(ScopeId::ROOT, || {
             moves.ask(to_kitchen("m1"));
-            assert!(moves.listed(&[device("kitchen", Some(plays("s1")))]).is_none());
+            assert!(moves.listed(&[device("kitchen", Some(plays("s1")))], "browser").is_none());
             assert!(moves.is_moving(), "a list proves nothing");
-            assert!(moves.listed(&[device("browser", None)]).is_none());
+            assert!(moves.listed(&[device("browser", None)], "browser").is_none());
             assert_eq!(moves.peek().unwrap().phase, MovePhase::Unanswered);
-            assert!(moves.listed(&[device("kitchen", Some(settled("m1")))]).is_some(), "back again");
+            assert!(moves.listed(&[device("kitchen", Some(settled("m1")))], "browser").is_some(), "back again");
         });
         pass(&mut dom, 1).await;
     }
@@ -734,7 +733,7 @@ mod tests {
         tokio::time::advance(std::time::Duration::from_millis(MOVE_ANSWER_MS)).await;
         dom.in_scope(ScopeId::ROOT, || {
             assert!(moves.is_moving(), "its timer has slept");
-            moves.listed(&[device("kitchen", None)]);
+            moves.listed(&[device("kitchen", None)], "browser");
             assert!(!moves.is_moving());
         });
     }

@@ -1,10 +1,10 @@
 use std::cell::RefCell;
 
 use dioxus::html::{PlatformEventData, SerializedCancelData};
-use shared::device_move::MoveEnd;
+use shared::device_move::{DeviceMove, MoveEnd};
 
 use super::*;
-use crate::components::simple::testing;
+use crate::components::simple::{later, testing};
 use crate::{monotonic_ms, use_device_moves, PlaybackStatus, PlayerContext, PlayerState, PlayerTrack};
 
 fn holds(song: &str, title: &str, playing: bool) -> PlaybackSnapshot {
@@ -258,6 +258,7 @@ fn a_device_with_its_own_music_asks_which_one_should_play() {
     let choices = html.split_once("-question").expect("the question is open").1;
     assert_eq!(choices.matches("<button").count(), 2);
 
+    later(600);
     sheet.press_after(r#"-question""#);
     let agreed = DeviceAct::MoveTo { device_id: "l".into(), replaces: Some(gives_way(&held)) };
     assert_eq!(done(), [format!("{agreed:?}")]);
@@ -266,10 +267,12 @@ fn a_device_with_its_own_music_asks_which_one_should_play() {
     let html = sheet.html();
     let shown = html.find("data-open").expect("the question is open");
     let there = html[shown..].find("Already there.").unwrap() + shown;
+    later(600);
     sheet.press_nth(html[..there].matches("<button").count() - 1);
     assert_eq!(done(), [format!("{:?}", DeviceAct::Control(Some("l".into())))]);
 
     let mut sheet = Sheet::new(Case { question, ..Case::default() });
+    later(600);
     sheet.press_after(r#"data-device="l""#);
     assert!(done().is_empty(), "a second tap on the row takes the question back");
     assert!(!row(&sheet).contains("What should play there?"));
@@ -314,7 +317,7 @@ fn there_is_always_a_way_back_also_without_a_connection() {
     assert!(sheet.html().contains("Your music keeps playing here."));
     assert!(sheet.ids().is_empty());
     sheet.press_on("Service status");
-    assert_eq!(done(), ["status"]);
+    assert_eq!(done(), ["close", "status"], "the page is not opened behind Devices");
     let offline = Sheet::new(Case { devices: Vec::new(), offline: true, ..Case::default() }).html();
     assert!(offline.contains("Offline mode is on") && !offline.contains("Service status"), "{offline}");
 }
@@ -372,4 +375,184 @@ fn escape_ends_the_renaming_first_and_then_closes_devices_alone() {
     assert!(!sheet.html().contains("<input"));
     sheet.escape();
     assert_eq!(done(), ["close"]);
+}
+
+/// The two answers of the open question.
+fn answers(sheet: &Sheet) -> String {
+    sheet.html().split_once("-question").expect("the question is open").1.to_string()
+}
+
+#[test]
+fn a_press_that_was_meant_for_something_else_does_nothing() {
+    let mut sheet = Sheet::new(Case::default());
+    sheet.press_after(r#"data-device="l""#);
+    assert_eq!(done().len(), 1);
+    // The question has opened where the finger still is.
+    sheet.press_after(r#"-question""#);
+    sheet.press_after(r#"data-device="b""#);
+    assert!(done().is_empty(), "one press counts for the whole list");
+    later(600);
+    sheet.press_after(r#"data-device="b""#);
+    assert_eq!(done(), [format!("{:?}", DeviceAct::move_to("b"))]);
+    // It closed the other question, and the rows under that one went up.
+    sheet.press_after(r#"data-device="k""#);
+    assert!(done().is_empty());
+
+    let mut sheet = Sheet::new(Case::default());
+    later(10_000);
+    sheet.show(|case| case.elsewhere = Some(kitchen(true, false)));
+    sheet.press_after(r#"data-device="here""#);
+    assert!(done().is_empty(), "Kitchen stood there a moment ago");
+    later(600);
+    sheet.press_after(r#"data-device="here""#);
+    assert_eq!(done(), [format!("{:?}", DeviceAct::move_to("here"))]);
+}
+
+#[test]
+fn a_press_on_a_row_that_is_off_counts_as_the_last_one() {
+    let mut sheet = Sheet::new(Case::default());
+    sheet.show(|case| case.devices.retain(|device| device.device_id != "k"));
+    later(600);
+    sheet.press_after(r#"data-device="k""#);
+    sheet.press_after(r#"data-device="b""#);
+    assert!(done().is_empty());
+}
+
+#[test]
+fn a_new_device_takes_nobodys_press_away() {
+    let mut sheet = Sheet::new(Case::default());
+    sheet.show(|case| case.devices.push(device("n", "Attic", None)));
+    sheet.press_after(r#"data-device="k""#);
+    assert_eq!(done().len(), 1, "it came to the end of the list");
+
+    let mut sheet = Sheet::new(Case { devices: Vec::new(), ..Case::default() });
+    later(600);
+    sheet.show(|case| case.devices = Case::default().devices);
+    sheet.press_after(r#"data-device="k""#);
+    assert!(done().is_empty(), "Service status could have been there");
+}
+
+#[test]
+fn a_question_stays_open_when_its_device_leaves() {
+    let question = Some(MoveQuestion { device: end("l"), held: holds("s9", "Night Bus", false) });
+    let mut sheet = Sheet::new(Case { question, ..Case::default() });
+    sheet.show(|case| case.devices.retain(|device| device.device_id != "l"));
+    later(600);
+    assert!(sheet.rows()[1].1.contains("No longer online"), "{}", sheet.rows()[1].1);
+    assert_eq!(answers(&sheet).split("</li>").next().unwrap().matches(r#"aria-disabled="true""#).count(), 2);
+    sheet.press_after(r#"-question""#);
+    assert!(done().is_empty());
+    later(600);
+    sheet.show(|case| case.devices = Case::default().devices);
+    assert!(!answers(&sheet).contains(r#"aria-disabled="true""#), "it came back");
+    sheet.show(|case| case.devices.retain(|device| device.device_id != "l"));
+    later(600);
+    sheet.press_after(r#"data-device="l""#);
+    assert!(!sheet.html().contains("-question"), "the listener closes it");
+    assert_eq!(sheet.ids(), ["k", "l", "b"]);
+}
+
+#[test]
+fn a_device_that_was_away_when_devices_opened_has_a_row_when_its_control_ends() {
+    let mut case = Case { elsewhere: Some(kitchen(true, true)), ..Case::default() };
+    case.devices.retain(|device| device.device_id != "k");
+    let mut sheet = Sheet::new(case);
+    assert_eq!(sheet.ids(), ["here", "l", "b"]);
+    sheet.show(|case| case.elsewhere = None);
+    assert_eq!(sheet.ids(), ["k", "l", "b"], "nothing moves up");
+    assert!(sheet.rows()[0].1.contains("No longer online"));
+}
+
+#[test]
+fn without_a_connection_no_other_device_is_said_to_be_gone() {
+    let question = Some(MoveQuestion { device: end("l"), held: holds("s9", "Night Bus", false) });
+    for (status, offline, says) in [
+        (ConnectHubStatus::Connecting, false, "Looking for devices…"),
+        (ConnectHubStatus::Connected, false, "Looking for devices…"),
+        (ConnectHubStatus::Unavailable, false, "Devices can’t be reached"),
+        (ConnectHubStatus::Unavailable, true, "Offline mode is on"),
+    ] {
+        let mut sheet = Sheet::new(Case { question: question.clone(), offline, ..Case::default() });
+        sheet.show(|case| (case.devices, case.status) = (Vec::new(), status));
+        let html = sheet.html();
+        let (over, rows) = html.split_once("data-device=").unwrap();
+        assert!(!html.contains("No longer online"), "{html}");
+        assert!(over.contains("data-no-connection") && over.contains(says), "{over}");
+        assert!(!rows.contains(says), "said once: {rows}");
+        assert!(rows.contains("Paused · Signal Path") && rows.contains("-question"), "{rows}");
+        assert_eq!(sheet.ids(), ["k", "l", "b"]);
+        later(600);
+        for place in [r#"data-device="b""#, r#"-question""#] {
+            sheet.press_after(place);
+            later(600);
+        }
+        assert!(done().is_empty(), "nothing can be reached");
+        assert_eq!(over.contains("Service status"), says == "Devices can’t be reached");
+    }
+}
+
+#[test]
+fn bringing_music_to_a_device_with_its_own_asks_under_the_card() {
+    let own = holds("s1", "Signal Path", false);
+    let question = Some(MoveQuestion { device: end("here"), held: own.clone() });
+    let mut case = Case { question, playing: false, ..Case::default() };
+    case.devices[0].snapshot = Some(holds("s7", "Paper Lanterns", true));
+    case.devices[0].is_active = true;
+    let mut sheet = Sheet::new(case.clone());
+    assert_eq!(sheet.ids(), ["here", "k", "l", "b"]);
+    let html = answers(&sheet);
+    assert!(sheet.html().contains("What should play here?"));
+    assert!(html.contains("Moves here from Kitchen. Replaces Signal Path and its queue."), "{html}");
+    assert!(html.contains("Paper Lanterns") && html.contains("Kitchen keeps playing without you."), "{html}");
+    later(600);
+    sheet.press_after(r#"-question""#);
+    let agreed = DeviceAct::MoveTo { device_id: "here".into(), replaces: Some(gives_way(&own)) };
+    assert_eq!(done()[0], format!("{agreed:?}"));
+
+    let mut sheet = Sheet::new(case);
+    sheet.show(|case| case.devices.retain(|device| device.device_id != "k"));
+    let html = answers(&sheet);
+    assert!(html.contains("Kitchen · No longer online"), "{html}");
+    later(600);
+    sheet.press_after(r#"-question""#);
+    assert!(done().is_empty());
+    later(600);
+    sheet.press_after(r#"data-device="here""#);
+    assert_eq!(sheet.ids(), ["k", "l", "b"]);
+}
+
+#[test]
+fn a_press_on_a_device_ends_the_renaming() {
+    let mut sheet = Sheet::new(Case::default());
+    sheet.press_on("Rename this device");
+    assert!(sheet.html().contains("<input"));
+    later(600);
+    sheet.press_after(r#"data-device="k""#);
+    assert!(!sheet.html().contains("<input"));
+}
+
+#[tokio::test]
+async fn the_card_has_room_from_the_start_for_everything_about_its_device() {
+    let mut there = kitchen(true, false);
+    there.name = "Chrome on Windows".into();
+    let sheet = Sheet::new(Case { elsewhere: Some(there), devices: Vec::new(), ..Case::default() });
+    let html = dioxus_ssr::render(&sheet.dom);
+    for line in [
+        "Reconnecting to Chrome on Windows…",
+        "Paused on Chrome on Windows for a moment",
+        "Chrome on Windows did not answer",
+        "Nothing playing on Chrome on Windows",
+        "Nothing playing here",
+    ] {
+        assert!(html.contains(&format!(">{line}<")), "{line} in {html}");
+    }
+}
+
+#[tokio::test]
+async fn equal_names_keep_their_number_in_every_sentence() {
+    let mut case = Case { sent: Some(("here", true)), elsewhere: Some(kitchen(false, false)), ..Case::default() };
+    case.devices.insert(0, device("a", "Kitchen", None));
+    let html = Sheet::new(case).html();
+    assert!(html.contains(r#"title="Play on Kitchen (2)""#), "{html}");
+    assert!(html.contains("Kitchen (2) did not answer"), "{html}");
 }

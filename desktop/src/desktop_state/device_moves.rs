@@ -41,7 +41,7 @@ impl DesktopStudio {
             names: &names,
             elsewhere: elsewhere.as_ref(),
             open: self.device_moves.peek().as_ref(),
-            has_music: state.current_track.is_some(),
+            has_music: state.song_to_move().is_some(),
             playing: state.status.is_playing(),
         }
         .place(ui::Translator(locale), &devices)

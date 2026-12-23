@@ -471,6 +471,9 @@
   .bottom-2 {
     bottom: calc(var(--spacing) * 2);
   }
+  .bottom-\[1px\] {
+    bottom: 1px;
+  }
   .bottom-\[8px\] {
     bottom: 8px;
   }
@@ -1697,6 +1700,9 @@
   .w-\[384px\] {
     width: 384px;
   }
+  .w-\[calc\(50\%-4px\)\] {
+    width: calc(50% - 4px);
+  }
   .w-\[calc\(100cqw-32px\)\] {
     width: calc(100cqw - 32px);
   }
@@ -2261,9 +2267,6 @@
   }
   .place-items-start {
     place-items: start;
-  }
-  .content-end {
-    align-content: flex-end;
   }
   .items-baseline {
     align-items: baseline;
@@ -4477,6 +4480,9 @@
   }
   .opacity-25 {
     opacity: 25%;
+  }
+  .opacity-40 {
+    opacity: 40%;
   }
   .opacity-45 {
     opacity: 45%;
