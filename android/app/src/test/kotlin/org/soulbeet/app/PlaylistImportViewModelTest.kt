@@ -2,11 +2,17 @@ package org.soulbeet.app
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import kotlin.concurrent.thread
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -21,10 +27,6 @@ import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ReviewStage
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.corebindings.SoulbeetCoreProvider
-import java.net.ServerSocket
-import java.net.Socket
-import java.util.concurrent.CountDownLatch
-import kotlin.concurrent.thread
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -128,7 +130,8 @@ class PlaylistImportViewModelTest {
     @Test
     fun anImportInItsSheetIsTakenIntoTheLibraryWithoutANotice() = import(meanwhile = {}) { vm, syncs ->
         vm.shareCaptureState.first { it.review?.stage == ReviewStage.RESULT }
-        vm.uiState.first { syncs() > 0 }
+        // The state may have changed for the last time before that.
+        while (syncs() == 0) withContext(Dispatchers.IO) { Thread.sleep(5) }
         assertNull(vm.uiState.value.notice)
     }
 

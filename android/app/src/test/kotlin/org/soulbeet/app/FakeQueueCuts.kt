@@ -1,21 +1,23 @@
 package org.soulbeet.app
 
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import org.soulbeet.app.data.QueueCuts
+import java.util.concurrent.CopyOnWriteArrayList
 
-/** Notes what is asked of the player's queue. Like the player it takes only what is there. */
+/** Notes what is asked of the player's queue, from any thread. Like the player it takes only what is there. */
 internal class FakeQueueCuts(private val onCut: () -> Unit = {}) : QueueCuts {
     var queue = emptyList<String>()
     override val openCuts = MutableStateFlow(emptySet<String>())
-    val entries = mutableListOf<Pair<Int, String>>()
-    val copies = mutableListOf<String>()
+    val entries = CopyOnWriteArrayList<Pair<Int, String>>()
+    val copies = CopyOnWriteArrayList<String>()
     var clearedUpNext = 0
-    val restored = mutableListOf<String>()
-    val forgotten = mutableListOf<String>()
+    val restored = CopyOnWriteArrayList<String>()
+    val forgotten = CopyOnWriteArrayList<String>()
 
     private fun open(key: String) {
         onCut()
-        openCuts.value += key
+        openCuts.update { it + key }
     }
 
     override fun cutEntry(key: String, index: Int, trackId: String, onTaken: () -> Unit) {
@@ -39,11 +41,11 @@ internal class FakeQueueCuts(private val onCut: () -> Unit = {}) : QueueCuts {
 
     override fun restore(key: String) {
         restored += key
-        openCuts.value -= key
+        openCuts.update { it - key }
     }
 
     override fun forget(key: String) {
         forgotten += key
-        openCuts.value -= key
+        openCuts.update { it - key }
     }
 }
