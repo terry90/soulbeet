@@ -27,19 +27,31 @@ use crate::desktop_state::{
 /// Spawns the `360×110px` frameless always-on-top Mini-Player secondary window.
 pub async fn open_mini_player_window(bridge: MiniPlayerBridge) -> DesktopContext {
     let dom = VirtualDom::new_with_props(MiniPlayerApp, MiniPlayerProps { bridge });
+    let size = LogicalSize::new(360.0, 110.0);
     let cfg = Config::new()
         .with_menu(None)
         .with_window(
             WindowBuilder::new()
                 .with_title("Soulbeet Mini")
-                .with_inner_size(LogicalSize::new(360.0, 110.0))
-                .with_min_inner_size(LogicalSize::new(360.0, 110.0))
-                .with_max_inner_size(LogicalSize::new(360.0, 110.0))
+                .with_inner_size(size)
+                .with_min_inner_size(size)
+                .with_max_inner_size(size)
                 .with_resizable(false)
                 .with_decorations(false)
                 .with_always_on_top(true),
         )
         .with_background_color((15, 5, 24, 255));
+    #[cfg(target_os = "linux")]
+    let cfg = cfg.with_on_window(move |window, _| {
+        use dioxus_desktop::tao::platform::unix::WindowExtUnix;
+        use gtk::prelude::WidgetExt;
+
+        // GTK makes a fixed window 200px high when its content asks for no height.
+        if let Some(content) = window.default_vbox() {
+            content.set_size_request(360, 110);
+        }
+        window.set_inner_size(size);
+    });
 
     dioxus_desktop::window().new_window(dom, cfg).await
 }
