@@ -4414,6 +4414,10 @@ impl DesktopStudio {
                         }
                     }
                     PlaybackStatus::Playing => {
+                        // The state leaves with this command, and mpv has not started yet.
+                        if self.device_moves.waits_for_sound(next_track_id.as_deref()) {
+                            player.state_signal().write().status = PlaybackStatus::Loading;
+                        }
                         if self.has_live_source() {
                             self.send_mpv(MpvCommand::Play);
                         } else {

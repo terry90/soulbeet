@@ -276,6 +276,20 @@ impl Desktop {
         panic!("nothing was sent: {own:?}")
     }
 
+    /// The next state of this app that reaches the other devices: whether it plays, where, and what
+    /// it answers.
+    async fn says(&mut self) -> (bool, u64, Option<MoveReceipt>) {
+        for _ in 0..100 {
+            self.pass(20).await;
+            while let Ok(message) = self.sent.try_recv() {
+                if let ConnectClientMessage::UpdateState { snapshot } = message {
+                    return (snapshot.is_playing, snapshot.position_ms, snapshot.receipt);
+                }
+            }
+        }
+        panic!("it said nothing")
+    }
+
     fn plays(&mut self, status: PlaybackStatus) {
         self.run(|host| {
             let songs = ["s1", "s2", "s1"].map(|id| PlayerTrack {
@@ -534,6 +548,38 @@ async fn a_song_that_was_sent_starts_after_a_break_only_while_somebody_waits_for
         }
         tokio::time::resume();
     }
+}
+
+/// The connection is back in time and the song goes on. It may still load for a while.
+#[tokio::test]
+async fn a_song_that_goes_on_after_a_break_plays_for_the_others_only_when_it_is_heard() {
+    let mut app = Desktop::new(two_devices()).await;
+    let says = |playing| {
+        (playing, 104_000, Some(MoveReceipt { move_id: "m1".into(), settled: playing }))
+    };
+    assert!(app.run(|host| host.studio.device_moves.arrives(Some("m1"), &snapshot("s1", true))));
+    app.plays(PlaybackStatus::Loading);
+    app.run(|host| {
+        let mut source = host.studio.live_source_gen;
+        source.set(Some(host.studio.load_gen.peek().load(Ordering::SeqCst)));
+    });
+    for about in ["the first break", "the second break"] {
+        app.run(|host| host.loses_the_others());
+        assert_eq!(app.status(), PlaybackStatus::Paused, "{about}");
+        assert_eq!(app.says().await, says(false), "{about}");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(3)).await;
+        tokio::time::resume();
+        app.run(|host| host.listed(&first_list(true, Some("m1"))));
+        assert_eq!(app.says().await, says(false), "{about}: it goes on and is not heard yet");
+        assert_eq!(app.status(), PlaybackStatus::Loading, "{about}");
+    }
+    app.run(|host| {
+        let mut state = host.player.state_signal();
+        assert!(apply_mpv_status_update(&mut state, &PlaybackStatus::Playing, true));
+        host.studio.publish_connect_snapshot(host.player);
+    });
+    assert_eq!(app.says().await, says(true));
 }
 
 /// Music that plays, and music that was asked for on this device.

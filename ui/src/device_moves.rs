@@ -308,6 +308,12 @@ impl DeviceMoves {
         self.arrivals.try_peek().is_ok_and(|arrivals| arrivals.holds())
     }
 
+    /// The song was sent here, may start by itself and has not been heard yet.
+    pub fn waits_for_sound(&self, song_id: Option<&str>) -> bool {
+        let answer = self.answer(song_id, &PlaybackStatus::Loading);
+        !self.holds() && answer.is_some_and(|answer| !answer.settled)
+    }
+
     fn lost(&self, song_id: Option<&str>, status: &PlaybackStatus) -> bool {
         let mut arrivals = self.arrivals;
         let (playing, starts) = (status.is_playing(), status.is_active());
@@ -539,6 +545,11 @@ pub trait MoveMusic: MoveHost {
             let (song, status) = self.loaded_here();
             if self.moves().back(song.as_deref(), &self.here(), devices) && !status.is_active() {
                 self.player().toggle_play_pause();
+                // Only the real start is an answer to the device that waits.
+                let mut state = self.player().state_signal();
+                if state.peek().status.is_playing() {
+                    state.write().status = PlaybackStatus::Loading;
+                }
             }
         }
         self.moves().peek().is_some()
