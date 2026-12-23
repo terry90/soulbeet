@@ -874,7 +874,17 @@ test('what a deletion did is told without the words of the server', async ({ con
   await page.getByRole('dialog').getByRole('button', { name: 'Delete 12 Tracks' }).click();
   const notice = page.locator('#soulbeet-notice');
   await expect(notice).toHaveText('1 of 3 songs deleted: Night Garden');
-  await expect(page.getByText('said in English')).toHaveCount(0);
+
+  const [, song] = removals;
+  await page.route('**/api/curation/guard-preview/s3', (route) => route.fulfill({ json: { ...song.answers[2][1], song_id: 's3' } }));
+  await page.route(/\/api\/curation\/(star|rate)$/, (route) => route.fulfill({ status: 409, json: { message: 'said in English', code: 409 } }));
+  await page.getByRole('main').getByRole('button', { name: 'More actions for Song 4', exact: true }).click();
+  await page.getByRole('menuitem', { name: song.entry }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Hide from my mixes' }).click();
+  // After the five seconds of Undo.
+  await expect(notice).toContainText('Song 4', { timeout: 9_000 });
+  await expect(notice).not.toContainText('said in English');
+  await expect(notice).toHaveText('Not hidden. Something went wrong. Try again. (Song 4)');
 });
 
 test('after the last look the album is still there, and the server is not called away', async ({ context, page }) => {

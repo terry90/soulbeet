@@ -799,7 +799,7 @@ impl WebStudioContext {
                 self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
             }
             Err(e) => {
-                let reason = friendly_error(&e);
+                let reason = deletion_error(&e);
                 self.show_toast(Removal::Hide.failure(current_translator(), &item.title, &reason));
             }
         }
