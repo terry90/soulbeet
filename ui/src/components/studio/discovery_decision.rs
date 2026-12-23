@@ -247,6 +247,9 @@ pub fn DiscoveryDecision(
     /// Nothing can be decided now. The buttons stay in their places.
     #[props(default)]
     off: bool,
+    /// A press while nothing can be decided.
+    #[props(default)]
+    on_off: Option<EventHandler<()>>,
     #[props(default)] class: String,
 ) -> Element {
     let decisions = use_hook(try_consume_context::<Decisions>);
@@ -302,7 +305,7 @@ pub fn DiscoveryDecision(
     };
 
     rsx! {
-        DecisionButtons { song, stage, size, on_decide, keeps_room, shortcuts, off, class }
+        DecisionButtons { song, stage, size, on_decide, keeps_room, shortcuts, off, on_off, class }
     }
 }
 
@@ -316,6 +319,7 @@ fn DecisionButtons(
     #[props(default)] keeps_room: bool,
     #[props(default)] shortcuts: bool,
     #[props(default)] off: bool,
+    #[props(default)] on_off: Option<EventHandler<()>>,
     #[props(default)] class: String,
 ) -> Element {
     let t = use_i18n();
@@ -360,6 +364,9 @@ fn DecisionButtons(
             let began_on = pressed_on.take();
             let now = monotonic_ms();
             let before = std::mem::replace(&mut last_press.write()[at], now);
+            if let (true, Some(on_off)) = (off, on_off) {
+                on_off.call(());
+            }
             let Some(decision) = face.decision().filter(|_| !off) else {
                 return;
             };

@@ -666,8 +666,8 @@ pub struct MiniPlayerSnapshot {
     pub current_track: Option<PlayerTrack>,
     /// Nothing can be decided: the song is leaving, or its device cannot be reached.
     pub off: bool,
-    /// The controlled device cannot be reached.
-    pub away: bool,
+    /// The controlled device cannot be reached, and this is the answer to a press.
+    pub not_reached: Option<String>,
     pub status: PlaybackStatus,
     pub notice: Option<ui::PlaybackNotice>,
     /// Where the music is, when it is not simply on this computer.
@@ -3474,7 +3474,10 @@ impl DesktopStudio {
                     .current_track
                     .as_ref()
                     .is_some_and(|track| self.pending_drops.peek().waits(&track.into())),
-            away: st.remote_away,
+            not_reached: st.remote_away.then(|| {
+                let device = st.remote_device_name.as_deref().unwrap_or_default();
+                ui::Translator(locale).player_connect_not_reached(device)
+            }),
             current_track: st.current_track.clone(),
             status: st.status.clone(),
             notice: st.playback_notice(),
