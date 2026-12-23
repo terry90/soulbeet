@@ -1,8 +1,10 @@
 package org.soulbeet.media
 
 import android.content.Context
+import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -29,8 +31,12 @@ class QueueBehindPicksTest {
     @After
     fun release() = player.release()
 
-    private fun play(ids: String, at: Int, positionMs: Long = 0L, order: IntArray? = null) {
-        val items = ids.split(' ').map { MediaItem.Builder().setMediaId(it).setUri("file:///example/$it.mp3").build() }
+    private fun play(ids: String, at: Int, positionMs: Long = 0L, order: IntArray? = null, areNewPicks: Boolean = false) {
+        val items = ids.split(' ').map {
+            val extras = Bundle().apply { putBoolean(AutoBrowseTree.EXTRA_IS_NEW_PICK, areNewPicks) }
+            val metadata = MediaMetadata.Builder().setExtras(extras).build()
+            MediaItem.Builder().setMediaId(it).setUri("file:///example/$it.mp3").setMediaMetadata(metadata).build()
+        }
         player.setMediaItems(items, at, positionMs)
         player.shuffleModeEnabled = order != null
         if (order != null) player.setShuffleOrder(DefaultShuffleOrder(order, 7))
@@ -53,7 +59,7 @@ class QueueBehindPicksTest {
     fun aSecondPickHasTheSameQueueBehindItAndSoHasOneThatHadNone() {
         play("a b c", at = 1, positionMs = 61_000L)
         assertTrue(behind.hold(player, 61_000L))
-        play("x y", at = 0)
+        play("x y", at = 0, areNewPicks = true)
         behind.isOver = true
         assertFalse(behind.hold(player, 0L))
         assertTrue(behind.isWaiting && !behind.isOver)
@@ -61,10 +67,19 @@ class QueueBehindPicksTest {
         assertEquals(listOf(true, false), waits)
 
         player.clearMediaItems()
-        assertTrue(behind.hold(player, 0L))
-        play("x", at = 0)
         assertFalse("nothing was there", behind.hold(player, 0L) || behind.isWaiting)
+        play("x", at = 0, areNewPicks = true)
+        assertFalse("only picks", behind.hold(player, 0L) || behind.isWaiting)
         assertNull(comesBack())
+    }
+
+    @Test
+    fun songsAddedToThePicksFollowTheQueueInItsOrderOfPlay() {
+        play("a b c", at = 1, positionMs = 61_000L, order = intArrayOf(2, 1, 0))
+        behind.hold(player, 61_000L)
+        play("n b n", at = 0)
+        assertFalse(behind.hold(player, 0L))
+        assertEquals("a *b c n 61 in turn c b a n", comesBack())
     }
 
     @Test

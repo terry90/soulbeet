@@ -109,9 +109,15 @@ data class MediaPlaybackUiState(
     val isRemoteControlling: Boolean = false,
     /** A queue comes back when no New pick is left to play. */
     val queueWaits: Boolean = false,
+    /** Nobody put a song between the New picks that play. */
+    val hasOnlyPicks: Boolean = false,
     val notice: PlaybackNotice? = null,
     val activePlay: FfiActiveDiscoveryPlay? = null,
 ) {
+    /** A press on the pick that plays brings the queue back. A song put in since would be lost, so then it pauses. */
+    val pressEndsPreview: Boolean
+        get() = queueWaits && hasOnlyPicks
+
     val previewCanCount: Boolean
         get() = activePlay?.isPreview == true && activePlay.generation != null &&
             (durationMs <= 0L || durationMs >= ScrobbleTracker.MIN_SCROBBLE_DURATION_MS)
@@ -369,9 +375,11 @@ class SoulbeetMediaRepository {
         currentIndex: Int,
         queueTrackMetas: List<QueueTrackMeta> = emptyList(),
         shuffleOrder: List<Int> = emptyList(),
+        hasOnlyPicks: Boolean = false,
     ) {
         _playbackState.update { prev ->
             prev.copy(
+                hasOnlyPicks = hasOnlyPicks,
                 queueTrackIds = queueTrackIds,
                 queueTrackMetas = queueTrackMetas,
                 shuffleOrder = shuffleOrder,

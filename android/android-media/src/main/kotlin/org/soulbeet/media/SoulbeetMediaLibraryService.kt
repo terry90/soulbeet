@@ -4557,7 +4557,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         } else {
             emptyList()
         }
-        repository.updateQueue(queueIds, currentIdx, queueMetas, shuffleOrder)
+        repository.updateQueue(
+            queueIds, currentIdx, queueMetas, shuffleOrder,
+            hasOnlyPicks = QueueBehindPicks.playsOnlyPicks(currentPlayer),
+        )
     }
 
     companion object {

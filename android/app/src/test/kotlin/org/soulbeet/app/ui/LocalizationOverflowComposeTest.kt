@@ -601,7 +601,7 @@ class LocalizationOverflowComposeTest {
                         item = samplePick,
                         artAuthority = "org.soulbeet.app.art",
                         isPlaying = false,
-                        queueWaits = false,
+                        pressEndsPreview = false,
                         isActionInFlight = false,
                         canSkip = true,
                         onPreview = {},
@@ -636,14 +636,14 @@ class LocalizationOverflowComposeTest {
 
     @Test
     fun theButtonOfThePickThatPlaysSaysWhatAPressDoes() {
-        var waits by mutableStateOf(false)
+        var ends by mutableStateOf(false)
         composeRule.setContent {
             LocalizedViewport(localeTag = "en", fontScale = 1f) {
                 CompactTriageStrip(
                     item = samplePick,
                     artAuthority = "org.soulbeet.app.art",
                     isPlaying = true,
-                    queueWaits = waits,
+                    pressEndsPreview = ends,
                     isActionInFlight = false,
                     canSkip = true,
                     onPreview = {},
@@ -654,7 +654,7 @@ class LocalizationOverflowComposeTest {
             }
         }
         composeRule.onNodeWithContentDescription("Pause preview", useUnmergedTree = true).assertIsDisplayed()
-        waits = true
+        ends = true
         composeRule.onNodeWithContentDescription("Stop preview", useUnmergedTree = true).assertIsDisplayed()
     }
 

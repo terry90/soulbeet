@@ -108,12 +108,12 @@ These preferences also apply when Soulbeet reuses earlier suggestions to refill 
 The same on the website, in the desktop app, on an Android phone and in the car:
 
 - **It waits whole.** Nothing is taken out of it while it waits. When it comes back, the songs that are gone by then are left out: dropped with the time for Undo over, removed, hidden, or deleted, also with their album. If the song it stood on is gone, it starts at the next one.
-- **It comes back paused, at its song and position, when no pick is left to play:** the last one ends, you press Next on the last one, from any place, or you drop the last one in the order of play, with shuffle too. A press on the pick that plays, **Stop preview**, brings it back as well. Songs you added to the picks play first, and with repeat all the picks start again.
-- **Anything newer wins,** and [Endless](endless.md) then goes on as usual: something else you play, Clear, Track Radio or anything else that replaces what comes next, a queue sent from another device, also while its songs are still being looked up, and signing out. Undo of a Clear brings the wait back too.
+- **It comes back paused, at its song and position, when no pick is left to play:** the last one ends, you press Next on the last one, from any place, or you drop the last one in the order of play, with shuffle too. A press on the pick that plays, **Stop preview**, brings it back as well. Songs you added to the picks play first, so with them the button says Pause and only pauses. With repeat all the picks start again.
+- **Anything newer wins,** and [Endless](endless.md) then goes on as usual: something else you play, Clear, after which nothing waits behind the next picks either, Track Radio or anything else that replaces what comes next, a queue sent from another device, also while its songs are still being looked up, and signing out. Undo of a Clear brings the wait back too.
 - **It belongs to the device it was put aside on.** While you control another device it is not sent there and does not come back here. It waits until you stop controlling.
-- **A second pick has the same queue behind it.** Starting New picks again, on the phone or in the car, never throws away a queue that already waits.
+- **A second pick has the same queue behind it.** Starting New picks again, on the phone or in the car, never throws away a queue that already waits. Songs you added to the first picks join its end. If nothing was there before them, those songs wait with the picks they were added to.
 
-A reload or restart forgets the queue that waits.
+A reload or restart forgets the queue that waits. So does swiping the Android app away.
 
 ### Automatic quality upgrades
 

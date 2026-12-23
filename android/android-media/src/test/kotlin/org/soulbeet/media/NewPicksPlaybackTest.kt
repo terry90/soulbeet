@@ -99,6 +99,18 @@ class NewPicksPlaybackTest {
 
         fun atTheEnd() = controller.seekTo(DURATION_MS - 50L)
 
+        fun add(ids: String) {
+            val before = exo.mediaItemCount
+            controller.addMediaItems(songs(ids))
+            until("$ids are added") { exo.mediaItemCount > before }
+        }
+
+        /** Nothing was there before the first pick. */
+        fun forgetTheQueue() {
+            controller.clearMediaItems()
+            until("empty") { exo.mediaItemCount == 0 }
+        }
+
         fun cut(trackId: String, key: String? = "removal:$trackId") = send(
             AutoCustomActions.COMMAND_CUT_QUEUE,
             AutoBrowseTree.EXTRA_TRACK_ID to trackId,
@@ -265,11 +277,12 @@ class NewPicksPlaybackTest {
     @Test
     fun thePickThatPlaysPressedAgainBringsTheQueueBack() = listening {
         picks()
+        assertTrue(repository.playbackState.value.pressEndsPreview)
         send(AutoCustomActions.COMMAND_LEAVE_PICKS)
         shows("a *b c paused at 61")
         picks()
-        controller.addMediaItems(songs("n"))
-        until("n is added") { exo.mediaItemCount == 3 }
+        add("n")
+        assertFalse("the button says Pause", repository.playbackState.value.pressEndsPreview)
         send(AutoCustomActions.COMMAND_LEAVE_PICKS)
         until("only a pause") { queue.startsWith("*x y n paused") }
     }
@@ -303,6 +316,41 @@ class NewPicksPlaybackTest {
         for (id in listOf("a", "b", "c")) repository.songIsGone(id)
         atTheEnd()
         until("Endless") { queue.startsWith("x *e") }
+    }
+
+    @Test
+    fun aSecondPickPutsAsideWhatWasAddedToAnEmptyQueue() = listening {
+        forgetTheQueue()
+        picks("x")
+        assertFalse(repository.playbackState.value.queueWaits)
+        add("n a")
+        controller.pause()
+        controller.seekTo(1, 12_000L)
+        until("n stands there") { queue == "x *n a paused at 12" }
+        picks("y")
+        assertTrue(repository.playbackState.value.queueWaits)
+        atTheEnd()
+        shows("x *n a paused at 12")
+    }
+
+    @Test
+    fun songsAddedToThePicksJoinTheQueueThatWaits() = listening {
+        picks("x")
+        add("n b")
+        picks("y")
+        atTheEnd()
+        shows("a *b c n paused at 61")
+    }
+
+    @Test
+    fun whatEndlessPutBehindAPickDoesNotWait() = listening({
+        endlessNextHandler = { FfiEndlessResponse(listOf(suggestion("e")), FfiEndlessFeel.BALANCED, false) }
+    }) {
+        forgetTheQueue()
+        picks("x")
+        until("Endless") { queue.startsWith("*x e") }
+        picks("y")
+        assertFalse(repository.playbackState.value.queueWaits)
     }
 
     // --- Anything newer wins, then Endless goes on ---
@@ -351,6 +399,8 @@ class NewPicksPlaybackTest {
         atTheEnd()
         until("x ended") { exo.playbackState == Player.STATE_ENDED }
         assertTrue(queue, queue.startsWith("*x"))
+        picks("z")
+        assertFalse("nor behind the next picks", repository.playbackState.value.queueWaits)
     }
 
     @Test
