@@ -101,12 +101,7 @@ class LinkDeviceViewModelTest {
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
-        // The startup snapshot runs on real Dispatchers.IO, outside the test scheduler.
-        vm.uiState.first { !it.isBooting }
-        // The stored settings arrive once more after the start and would take the session away again.
-        val isOled = !vm.uiState.value.config.oledMode
-        AppPreferencesStore(app).setOledMode(isOled)
-        vm.uiState.first { it.config.oledMode == isOled }
+        models.started(vm)
         vm.updateUiStateForTest {
             it.copy(
                 config = PersistedAppConfig(
