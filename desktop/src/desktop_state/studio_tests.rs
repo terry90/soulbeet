@@ -984,6 +984,42 @@ async fn a_deletion_that_failed_is_checked_again_and_can_be_left_while_it_runs()
 }
 
 #[tokio::test]
+async fn an_album_is_called_deleted_when_nothing_here_lists_it_any_more() {
+    let mut library = album_library();
+    library.replies.insert("/api/curation/drop-album", (504, json!(null)));
+    let mut app = App::new(library).await;
+    app.on_page(|mut studio| studio.pin_target_offline(PinTarget::Album("lp".into()), "LP".into()));
+    let end = Instant::now() + Duration::from_secs(20);
+    while app.saved().await != ["one", "two"] {
+        assert!(Instant::now() < end, "the album is never kept");
+        app.turn().await;
+    }
+    // The scan on the server ends between the sync of a look and its check.
+    let path = "/api/curation/album-guard-preview/lp";
+    let album = app.core.get_album("lp").await.unwrap().unwrap();
+    let player = app.player;
+    app.on_page(|mut studio| studio.ask_album_deletion(&album));
+    app.until("the check", |app| app.deletion().is_some_and(|asked| asked.preview.is_some())).await;
+    app.server.held.send_replace(Some(path));
+    app.on_page(|mut studio| studio.confirm_album_deletion(player));
+    app.until("the first look asks", |app| app.server.was_asked(path) == 2).await;
+    {
+        let mut library = app.server.library();
+        library.album.clear();
+        library.replies.insert(path, (200, json!({
+            "album_id": "lp", "album_name": "LP", "artist": "Band", "total_tracks": 0, "deletable_tracks": 0,
+            "pending_discovery_tracks": 0, "protected_tracks": 0, "hard_blocked_tracks": 0, "tracks": []
+        })));
+    }
+    app.server.held.send_replace(None);
+    let deleted = app.t().library_album_deleted_toast("LP");
+    app.until(&deleted, |app| app.html().contains(&deleted)).await;
+    assert!(app.core.get_album("lp").await.unwrap().is_none());
+    assert_eq!(app.saved().await, Vec::<String>::new());
+    assert!(app.core.list_pinned_targets().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn an_album_that_is_only_hidden_is_never_called_deleted() {
     let mut library = album_library();
     let track = |id: &str| json!({

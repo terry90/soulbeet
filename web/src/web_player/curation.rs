@@ -1011,10 +1011,10 @@ impl WebStudioContext {
                         for sid in &gone {
                             studio.forget_deleted_song(player, sid);
                         }
-                        if album_is_gone {
+                        let songs = preview.tracks.len();
+                        if gone.len() == songs {
                             studio.mark_album_deleted(&album_id);
                         }
-                        let songs = preview.tracks.len();
                         studio.show_toast(album_deletion_words(t, &album_name, gone.len(), songs));
                         return;
                     }

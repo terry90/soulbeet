@@ -73,20 +73,18 @@ impl SoulbeetCore {
             })
             .await?;
         // The server has already done it: what is left here goes with the next sync.
-        if let Err(err) = self.forget_dropped(album_id, protect_only, &done).await {
+        let all = !protect_only && done.protected_tracks == 0 && done.blocked_tracks == 0;
+        if let Err(err) = self.forget_deleted(album_id, &done.deleted_song_ids, all).await {
             tracing::warn!("A deleted album is still listed on this device: {err}");
         }
         Ok(done)
     }
 
-    async fn forget_dropped(
-        &self,
-        album_id: &str,
-        protect_only: bool,
-        done: &AlbumCurationResult,
-    ) -> CoreResult<()> {
-        self.delete_tracks_local(&done.deleted_song_ids).await?;
-        if !protect_only && done.protected_tracks == 0 && done.blocked_tracks == 0 {
+    /// Takes songs that are gone on the server out of the library here. `all` when nothing is left
+    /// of their album.
+    pub async fn forget_deleted(&self, album_id: &str, song_ids: &[String], all: bool) -> CoreResult<()> {
+        self.delete_tracks_local(song_ids).await?;
+        if all {
             self.delete_album_local(album_id).await?;
         }
         Ok(())

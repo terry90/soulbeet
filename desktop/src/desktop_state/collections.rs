@@ -205,7 +205,6 @@ impl DesktopStudio {
             let t = studio.settings_translator();
             let err = match done {
                 Ok(done) => {
-                    albums.write().answer(&album_id, None);
                     for id in &done.protected_song_ids {
                         player
                             .state_signal()
@@ -214,15 +213,18 @@ impl DesktopStudio {
                     }
                     let deleted = done.deleted_song_ids.len();
                     let songs = deleted + done.protected_song_ids.len() + done.blocked_song_ids.len();
-                    studio.show_notice(album_deletion_words(t, &album_name, deleted, songs));
-                    studio.album_songs_deleted(player, core, &done.deleted_song_ids).await;
+                    if studio.album_songs_deleted(player, &core, &done.deleted_song_ids).await {
+                        albums.write().answer(&album_id, None);
+                        studio.show_notice(album_deletion_words(t, &album_name, deleted, songs));
+                    }
                     return;
                 }
                 Err(err) => err,
             };
             tracing::warn!("Album deletion failed: {err}");
             let mut found = Some(preview.clone());
-            let mut gone = Vec::new();
+            let (mut gone, mut over) = (Vec::new(), false);
+            let songs = preview.tracks.len();
             let looks = err.leaves_open_what_happened();
             if looks {
                 albums.write().look(&album_id);
@@ -241,42 +243,50 @@ impl DesktopStudio {
                     if found.is_none() && !album_is_gone {
                         continue;
                     }
-                    let over;
                     (gone, over) = deletion_progress(&preview, found.as_ref());
                     if over {
-                        albums.write().answer(&album_id, None);
-                        let songs = preview.tracks.len();
-                        studio.show_notice(album_deletion_words(t, &album_name, gone.len(), songs));
-                        studio.album_songs_deleted(player, core, &gone).await;
-                        return;
+                        break;
                     }
                 }
             }
-            let still_there = looks && found.is_some();
-            albums.write().answer(&album_id, found);
-            let reason = deletion_error(t, &err);
-            studio.show_notice(deletion_failure_words(t, &album_name, &reason, still_there));
             if !gone.is_empty() {
-                studio.album_songs_deleted(player, core, &gone).await;
+                // The scan on the server can end after the sync before the last look.
+                if let Err(err) = core.forget_deleted(&album_id, &gone, gone.len() == songs).await {
+                    tracing::warn!("A deleted album is still listed on this device: {err}");
+                }
+                if !studio.album_songs_deleted(player, &core, &gone).await {
+                    return;
+                }
             }
+            let still_there = looks && found.is_some();
+            albums.write().answer(&album_id, found.filter(|_| !over));
+            studio.show_notice(if over {
+                album_deletion_words(t, &album_name, gone.len(), songs)
+            } else {
+                deletion_failure_words(t, &album_name, &deletion_error(t, &err), still_there)
+            });
         });
     }
 
     /// Takes deleted songs out of the queue and the lists. Their copies leave room for downloads
-    /// that wait for it.
+    /// that wait for it. Tells whether the listener is still the same one.
     async fn album_songs_deleted(
         &mut self,
         player: PlayerContext,
-        core: Arc<SoulbeetCore>,
+        core: &Arc<SoulbeetCore>,
         song_ids: &[String],
-    ) {
+    ) -> bool {
         for id in song_ids {
             player.remove_track_from_queue(id);
         }
         self.push_mini_snapshot(player);
         self.refresh_cache_and_playlists().await;
+        if !self.is_current_core(core) {
+            return false;
+        }
         self.bump_library();
-        self.refresh_pinned_downloads(core, None);
+        self.refresh_pinned_downloads(core.clone(), None);
+        true
     }
 
     pub fn refresh_mix(&mut self, slug: String) {

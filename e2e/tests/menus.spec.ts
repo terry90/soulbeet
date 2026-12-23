@@ -811,23 +811,30 @@ test('a deletion that runs can be left, and its end leaves the next question alo
   await expect(remove).toBeEnabled();
 });
 
-test('a deletion whose answer is lost is over when the album is gone', async ({ context, page }) => {
-  const dots = await openAlbum(context, page);
-  const [album] = removals;
-  let gone = false;
-  await page.route(album.check, (route) => route.fulfill(gone
-    ? refusal('unknown_handle')
-    : { json: album.answers[0][1] }));
-  await page.route(`**${album.drop}`, (route) => {
-    gone = true;
-    return route.fulfill({ status: 504, body: '' });
+for (const end of ['the server does not know the album', 'the album has no songs']) {
+  test(`a deletion whose answer is lost is over when ${end}`, async ({ context, page }) => {
+    const dots = await openAlbum(context, page);
+    const [album] = removals;
+    const tracks = songs.map(({ id, title }) => ({
+      song_id: id, title, can_delete: true, is_pending_discovery: false, protected_by_other_listener: false,
+    }));
+    let gone = false;
+    await page.route(album.check, (route) => {
+      if (!gone) return route.fulfill({ json: { ...album.answers[0][1], tracks } });
+      return route.fulfill(end === 'the album has no songs' ? { json: { ...noSong, total_tracks: 0, tracks: [] } } : refusal('unknown_handle'));
+    });
+    await page.route(`**${album.drop}`, (route) => {
+      gone = true;
+      return route.fulfill({ status: 504, body: '' });
+    });
+    await dots.click();
+    await page.getByRole('menuitem', { name: album.entry }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete Album' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByText('Deleted: Night Garden')).toBeVisible();
+    await expect(page).not.toHaveURL(/album\/night/);
   });
-  await dots.click();
-  await page.getByRole('menuitem', { name: album.entry }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Delete Album' }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByText('Deleted: Night Garden')).toBeVisible();
-});
+}
 
 test('an album that is still being deleted opens its running window again, and is asked for once', async ({ context, page }) => {
   const dots = await openAlbum(context, page);
