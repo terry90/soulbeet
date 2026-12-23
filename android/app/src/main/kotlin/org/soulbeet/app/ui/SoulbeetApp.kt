@@ -1642,6 +1642,7 @@ private fun Modifier.reachingToTheEdge(): Modifier = layout { measurable, constr
 
 // The 48 dp targets reach above the 44 dp row.
 private val MiniPlayerReach = 4.dp
+private val MiniPlayerOverlap = Modifier.overlapping(top = MiniPlayerReach, bottom = 0.dp)
 
 @Composable
 private fun MiniPlayerButton(
@@ -1654,7 +1655,7 @@ private fun MiniPlayerButton(
     val action = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .overlapping(top = MiniPlayerReach, bottom = 0.dp)
+            .then(MiniPlayerOverlap)
             .size(48.dp)
             .clickable(
                 interactionSource = action,
