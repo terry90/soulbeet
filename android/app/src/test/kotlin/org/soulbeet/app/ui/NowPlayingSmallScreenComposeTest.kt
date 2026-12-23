@@ -409,7 +409,7 @@ class NowPlayingSmallScreenComposeTest {
                     move = null,
                     question = null,
                     artAuthority = "test",
-                    actions = DeviceActions({ _, _ -> }, {}, {}, {}, {}, {}, reconnect = { requests++ }),
+                    actions = DeviceActions({ _, _ -> }, {}, {}, {}, {}, {}, reconnect = { requests++ }, goOnline = {}),
                     onDismiss = {},
                     onDismissNotice = {},
                 )
