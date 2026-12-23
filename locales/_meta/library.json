@@ -2028,7 +2028,7 @@
   },
   "search.back_to_search": {
     "slot": "label",
-    "context": "Name for screen readers of the row that leaves Direct search. The row shows Direct search",
+    "context": "Name for screen readers of the row that leaves Direct search. Begins with the words of search.direct_search, which the row shows",
     "android": "app"
   },
   "search.folder_unknown_short": {

@@ -1281,7 +1281,7 @@
         <item quantity="many">%1$d треков уже загружаются</item>
         <item quantity="other">%1$d треков уже загружаются</item>
     </plurals>
-    <string name="search_back_to_search">Назад к поиску</string>
+    <string name="search_back_to_search">Прямой поиск, назад к поиску</string>
     <string name="search_bar_aria">Поиск музыки</string>
     <string name="search_best_match">Лучшее совпадение</string>
     <string name="search_catalog_connect">Подключите сервер в настройках, чтобы искать в каталоге.</string>

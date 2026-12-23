@@ -455,17 +455,10 @@ pub fn CatalogDetailHead(
 /// Leads back from what was opened on Search. It gets the focus, which also brings the head of a
 /// page into view that was opened from far down a list.
 #[component]
-pub fn SearchBack(
-    #[props(into)] label: String,
-    /// Where it leads, when the label only says what is open.
-    #[props(default, into)]
-    name: Option<String>,
-    on_back: EventHandler<()>,
-) -> Element {
+pub fn SearchBack(#[props(into)] label: String, on_back: EventHandler<()>) -> Element {
     rsx! {
         button {
             r#type: "button",
-            aria_label: name,
             class: "inline-flex items-center gap-[4px] max-w-full h-[44px] -ml-[5px] pr-[8px] rounded-[8px] text-[14px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
             onmounted: move |evt: MountedEvent| async move {
                 let _ = evt.set_focus(true).await;
@@ -616,19 +609,6 @@ mod tests {
         assert!(unknown.contains("Music folder not checked") && unknown.contains("Try Again"));
         let missing = legend(FolderCheck::Missing);
         assert!(missing.contains("No music folder yet") && missing.contains("Open Settings"));
-    }
-
-    #[test]
-    fn the_row_that_leads_back_has_another_name_than_what_it_shows() {
-        let mut dom = VirtualDom::new(|| {
-            rsx! {
-                SearchBack { label: "Direct search", name: "Back to search", on_back: |()| done("back") }
-            }
-        });
-        let back = Buttons::of(&mut dom).named("Back to search");
-        click(&mut dom, back);
-        assert_eq!(DONE.take(), ["back"]);
-        assert!(dioxus_ssr::render(&dom).contains(">Direct search<"));
     }
 
     #[test]

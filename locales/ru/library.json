@@ -1355,7 +1355,7 @@
   "search.direct_empty_title": "Поиск по источникам без записи в каталоге",
   "search.direct_empty_body": "Введите исполнителя, альбом, трек или имя файла выше, выберите Папки / Альбомы или Файлы / Треки и нажмите «Искать источники».",
   "search.back_to_results": "Назад к результатам",
-  "search.back_to_search": "Назад к поиску",
+  "search.back_to_search": "Прямой поиск, назад к поиску",
   "search.back_to_name": "Назад к {name}",
   "search.loading_discography": "Загрузка дискографии {artist}...",
   "search.top_tracks": "Популярные треки",

@@ -1197,7 +1197,7 @@
         <item quantity="one">Titel wird bereits heruntergeladen</item>
         <item quantity="other">%1$d Titel werden bereits heruntergeladen</item>
     </plurals>
-    <string name="search_back_to_search">Zurück zur Suche</string>
+    <string name="search_back_to_search">Direktsuche, zurück zur Suche</string>
     <string name="search_bar_aria">Musik suchen</string>
     <string name="search_best_match">Bester Treffer</string>
     <string name="search_catalog_connect">Verbinde deinen Server in den Einstellungen, um den Katalog zu durchsuchen.</string>

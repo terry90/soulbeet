@@ -294,7 +294,7 @@ test.describe('Direct search', () => {
     expect(asked).toHaveLength(1);
     expect(queued).toEqual([]);
 
-    await page.getByRole('button', { name: 'Back to search', exact: true }).click();
+    await page.getByRole('button', { name: 'Direct search, back to search', exact: true }).click();
     await expect(noticeCard(page)).toContainText('Couldn’t reach the catalog');
     expect(asked).toHaveLength(1);
   });
