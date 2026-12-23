@@ -475,6 +475,51 @@ mod tests {
         assert_eq!(app.shown(), "a *b c 61 paused");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn songs_that_are_gone_by_then_are_left_out() {
+        for removal in [Removal::Drop, Removal::Delete, Removal::Hide] {
+            let mut app = App::listening_to(&["x", "y"]);
+            app.remove("b", removal);
+            app.wait(5_100).await;
+            app.act(|on| on.player.leave_preview());
+            assert_eq!(app.shown(), "a *c 0 paused", "{removal:?}, c starts at its beginning");
+        }
+        // Deleted with its album, or dropped on another device.
+        let mut app = App::listening_to(&["x"]);
+        app.act(|on| on.player.song_is_gone("a"));
+        app.act(|on| on.player.next());
+        assert_eq!(app.shown(), "*b c 61 paused");
+
+        // The server kept it.
+        let mut app = App::listening_to(&["x"]);
+        app.act(|on| on.player.song_is_gone("b"));
+        app.act(|on| on.player.song_is_back("b"));
+        app.act(|on| on.player.next());
+        assert_eq!(app.shown(), "a *b c 61 paused");
+
+        // Nothing is left of it, so Endless goes on.
+        let mut app = App::listening_to(&["x"]);
+        app.act(|on| ["a", "b", "c"].iter().for_each(|id| on.player.song_is_gone(id)));
+        app.act(|on| on.player.next());
+        assert_eq!(app.shown(), "*x 200 paused");
+        assert!(!app.act(|on| on.player.state_signal().peek().endless_waits()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_song_stays_in_the_queue_that_came_back_until_undo_is_over() {
+        let mut app = App::listening_to(&["b"]);
+        app.remove("b", Removal::Drop);
+        assert_eq!(app.shown(), "a *b c 61 paused");
+        app.wait(5_100).await;
+        assert_eq!(app.shown(), "a *c 0 paused");
+
+        let mut app = App::listening_to(&["b"]);
+        app.remove("b", Removal::Drop);
+        app.undo("b");
+        app.wait(6_000).await;
+        assert_eq!(app.shown(), "a *b c 61 paused");
+    }
+
     #[test]
     fn in_a_shuffled_queue_the_next_one_in_the_order_of_play_takes_the_place() {
         for (gone, order, ready) in [
