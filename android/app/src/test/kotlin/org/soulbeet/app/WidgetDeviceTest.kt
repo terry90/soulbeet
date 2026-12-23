@@ -82,9 +82,24 @@ class WidgetDeviceTest {
             assertEquals(line.take(2), checkNotNull(trouble.text("Couldn't load this song")).place().take(2))
             assertNull(trouble.named("Playing on Kitchen"))
             val nothing = there.copy(trackId = "", title = "", artist = "", isPlaying = false)
-            val silent = drawWidget("elsewhere-nothing", nothing, width).line("Nothing playing on Kitchen")
+            val drawn = drawWidget("elsewhere-nothing", nothing, width)
+            val silent = drawn.line("Nothing playing on Kitchen")
             assertTrue("$width ${silent.text}", silent.text.startsWith("Nothing playing on K"))
+            assertNull("nothing can play there", drawn.named(context.getString(R.string.android_player_play_cd)))
+            assertNull(drawn.named(context.getString(R.string.android_player_next_cd)))
         }
+    }
+
+    @Test
+    fun withoutASongThisPhoneGoesOnWithItsQueueAndHasNoNextOne() {
+        val play = context.getString(R.string.android_player_play_cd)
+        val next = context.getString(R.string.android_player_next_cd)
+        val paused = song.copy(deviceName = "", isPlaying = false)
+        val before = drawWidget("here-paused", paused, 250)
+        val ready = drawWidget("here-nothing", paused.copy(trackId = "", title = "", artist = ""), 250)
+        assertNotNull(before.named(next))
+        assertNull(ready.named(next))
+        assertEquals("Play stays in its place", before.named(play)?.place(), checkNotNull(ready.named(play)).place())
     }
 
     @Test

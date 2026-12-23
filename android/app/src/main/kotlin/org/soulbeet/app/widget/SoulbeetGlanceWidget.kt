@@ -217,6 +217,8 @@ internal fun SoulbeetWidgetContent(
                 context.getString(R.string.android_widget_ready_to_play)
             }
             val notice = snapshot.notice
+            // Another device without music has nothing to play. This phone goes on with its last queue.
+            val canPlay = hasTrack || notice != null || snapshot.deviceName.isBlank()
             val displaySubtitle = if (notice != null) {
                 context.getString(notice.label)
             } else if (hasTrack) {
@@ -332,14 +334,16 @@ internal fun SoulbeetWidgetContent(
 
                     Spacer(GlanceModifier.defaultWeight())
 
-                    Box(GlanceModifier.padding(top = 6.dp)) {
-                        WidgetPlayButton(context, snapshot, middleDp, openAction)
+                    if (canPlay) {
+                        Box(GlanceModifier.padding(top = 6.dp)) {
+                            WidgetPlayButton(context, snapshot, middleDp, openAction)
+                        }
                     }
 
                     Spacer(GlanceModifier.width(8.dp))
 
-                    // Next track
-                    Box(GlanceModifier.padding(top = 6.dp)) {
+                    // Next track. Without a song only its place is left.
+                    if (!hasTrack) Spacer(GlanceModifier.width(38.dp)) else Box(GlanceModifier.padding(top = 6.dp)) {
                         Box(
                             modifier = GlanceModifier
                                 .size(38.dp)
