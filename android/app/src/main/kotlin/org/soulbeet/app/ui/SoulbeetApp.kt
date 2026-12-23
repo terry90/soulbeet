@@ -1572,7 +1572,9 @@ internal fun MiniPlayer(
     var playerHeightPx by remember { mutableIntStateOf(0) }
 
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("MiniPlayerCard")) {
-        val showConnect = !state.config.offlineOnly && maxWidth > 300.dp
+        // The name of the song keeps at least 80 dp. The button is in the full player as well.
+        val showConnect = !state.config.offlineOnly && maxWidth >= 335.dp
+        val nameEnds = if (showConnect && maxWidth < 344.dp) 4.dp else 12.dp
         val song = state.playingSong
         // On a narrow phone a message reaches into the places beside it. Their buttons go, nothing moves.
         val connectGivesWay = showConnect && notice != null && maxWidth < 440.dp
@@ -1654,7 +1656,7 @@ internal fun MiniPlayer(
                             target = expand,
                             rowActive = rowActive,
                             verticalInset = trackPadding,
-                            padding = if (compact) PaddingValues(horizontal = 4.dp) else PaddingValues(start = 8.dp, end = 12.dp),
+                            padding = if (compact) PaddingValues(horizontal = 4.dp) else PaddingValues(start = 8.dp, end = nameEnds),
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

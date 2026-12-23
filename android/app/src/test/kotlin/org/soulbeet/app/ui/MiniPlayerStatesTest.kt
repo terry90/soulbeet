@@ -192,7 +192,8 @@ class MiniPlayerStatesTest {
     private fun assertPlacesHold(name: String, first: AppUiState, widthDp: Int) {
         fun show(app: AppUiState) = compose.runOnIdle { state.value = app; width.value = widthDp.dp }.also { compose.waitForIdle() }
         fun box(name: String) = compose.onNodeWithContentDescription(name).getUnclippedBoundsInRoot()
-        fun words() = compose.onNodeWithText(checkNotNull(first.playback.title), useUnmergedTree = true).getUnclippedBoundsInRoot().right
+        fun words() = compose.onNodeWithText(checkNotNull(first.playback.title), useUnmergedTree = true).getUnclippedBoundsInRoot()
+            .also { assertTrue("$name: the name has ${it.right - it.left}", it.right - it.left >= 80.dp) }.right
         fun playing(discovery: Boolean) = first.copy(playback = first.playback.copy(isPendingDiscovery = discovery))
         show(playing(discovery = true))
         val (drop, keep, pause) = listOf(box("Drop"), box("Keep"), box("Pause"))
@@ -207,7 +208,7 @@ class MiniPlayerStatesTest {
     fun theTwoPlacesAreHeldForEverySongAndForNone() {
         val long = song.copy(title = "The Lights Across the Water All Night Long")
         showPanel()
-        for (widthDp in listOf(390, 320)) {
+        for (widthDp in listOf(390, 360, 359, 320)) {
             val online = local.copy(playback = local.playback.copy(title = long.title))
             assertPlacesHold("online at $widthDp", online, widthDp)
             assertPlacesHold("offline only at $widthDp", online.copy(config = online.config.copy(offlineOnly = true)), widthDp)

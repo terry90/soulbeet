@@ -1150,7 +1150,10 @@ pub fn StudioPlayerBar(
                     class: "flex-1 min-w-0 h-[44px] flex items-center gap-[12px] text-left rounded-[8px] hover:bg-beet-surface/60 active:bg-beet-surface transition-colors cursor-pointer",
                     onclick: move |_| now_playing_open.set(true),
 
-                    div { class: "size-[44px] rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle shrink-0 flex items-center justify-center",
+                    div {
+                        class: "size-[44px] rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle shrink-0 flex items-center justify-center",
+                        // Without a song the words need the room of the empty cover.
+                        class: if current.is_none() { "max-[410px]:hidden" },
                         if let Some(ref url) = show_art {
                             {
                                 let failed_url = url.clone();
@@ -1186,7 +1189,8 @@ pub fn StudioPlayerBar(
                             }
                         }
                     } else {
-                        div { class: "min-w-0 flex-1",
+                        // On a narrow phone they reach over the two empty places, but only to be read.
+                        div { class: "min-w-0 flex-1 pointer-events-none max-[359px]:-mr-[96px]",
                             p { class: "text-[14px] font-medium text-beet-text-secondary truncate leading-tight",
                                 "{t.player_ready_to_listen()}"
                             }
@@ -1210,7 +1214,9 @@ pub fn StudioPlayerBar(
                         } else {
                             "relative size-[40px] rounded-full before:absolute before:content-[''] before:-inset-x-[4px] before:-inset-y-[2px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high active:scale-95 transition-colors cursor-pointer"
                         },
-                        // On a narrow phone the message needs this place too.
+                        // On the narrowest phones the name of the song needs this place, and the button is
+                        // in the full player. On other narrow ones a message needs it.
+                        class: "max-[359px]:hidden",
                         class: if notice.is_some() { "max-[410px]:invisible" },
                         onclick: move |_| connect_open.toggle(),
                         if let Some((_, rplatform, _)) = remote_banner_info {
@@ -1225,18 +1231,18 @@ pub fn StudioPlayerBar(
                         }
                     }
 
-                    if let Some(track) = current.clone() {
-                        if song_tools {
-                            DiscoveryDecision {
-                                song: DecisionSong::from(&track),
-                                size: DecisionSize::Finger,
-                                keeps_room: true,
-                                shortcuts: true,
-                                on_decide: move |decision| on_decide.call((track.clone(), decision)),
-                            }
-                        } else {
-                            span { class: "w-[88px]", aria_hidden: "true" }
+                    // Their two places are held for every song and without one, so that nothing
+                    // moves under the finger when the next one comes.
+                    if let Some(track) = current.clone().filter(|_| song_tools) {
+                        DiscoveryDecision {
+                            song: DecisionSong::from(&track),
+                            size: DecisionSize::Finger,
+                            keeps_room: true,
+                            shortcuts: true,
+                            on_decide: move |decision| on_decide.call((track.clone(), decision)),
                         }
+                    } else {
+                        span { class: "w-[88px] shrink-0", aria_hidden: "true" }
                     }
 
                     PlayButton {
