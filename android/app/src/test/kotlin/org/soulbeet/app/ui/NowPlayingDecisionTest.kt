@@ -3,6 +3,8 @@ package org.soulbeet.app.ui
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.SystemClock
+import android.view.View
+import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -144,9 +146,16 @@ class NowPlayingDecisionTest {
 
     private fun save(name: String) {
         val dir = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return
-        val view = WindowInspector.getGlobalWindowViews().last()
-        val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        compose.runOnUiThread { view.draw(Canvas(picture)) }
+        val all = WindowInspector.getGlobalWindowViews()
+        // The page and what floats over it, as a notice.
+        val windows = all.drop(all.indexOfLast { it.height == all.maxOf(View::getHeight) })
+        val picture = Bitmap.createBitmap(windows[0].width, windows[0].height, Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread {
+            for (window in windows) {
+                val at = (window.layoutParams as WindowManager.LayoutParams).takeIf { window != windows[0] }
+                window.draw(Canvas(picture).apply { translate((at?.x ?: 0).toFloat(), (at?.y ?: 0).toFloat()) })
+            }
+        }
         File(dir).mkdirs()
         File(dir, "$name.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
@@ -217,7 +226,11 @@ class NowPlayingDecisionTest {
         val before = places()
         show(::kept)
         compose.onNodeWithContentDescription("Discovery", substring = true).assertDoesNotExist()
-        show { waiting.copy(notice = UiNotice("Couldn't keep “Paper Lanterns”: Please try again.", isError = true)) }
+        // Only the window in front tells a notice.
+        compose.runOnUiThread { WindowInspector.getGlobalWindowViews().last().dispatchWindowFocusChanged(true) }
+        val words = "Couldn’t keep “Paper Lanterns”: Something went wrong. Try again."
+        show { waiting.copy(notice = UiNotice(words, isError = true)) }
+        compose.onNodeWithText(words).assertIsDisplayed()
         passes(700)
         listOf("Drop", "Favorite &\u00a0keep", "Keep").forEachIndexed { at, word -> place(at).assertContentDescriptionEquals(word) }
         compose.onNodeWithContentDescription("Discovery · 9d left. Waiting for Keep or Drop").assertIsDisplayed()
