@@ -525,22 +525,76 @@ for (const [first, title] of [
   });
 }
 
+/** The page of the next load hears of changes. */
+const hearsOfChanges = (page: Page) => new Promise((heard) => page.on('websocket', (socket) => {
+  if (socket.url().includes('/api/downloads/updates')) socket.once('framereceived', heard);
+}));
+
+/** Another tab of the listener saves a setting. */
+async function saveASettingElsewhere(page: Page) {
+  const saved = await page.request.post('/api/settings', { data: { update: { accept_shares: false } } });
+  expect(saved.ok(), `save settings: ${saved.status()}`).toBe(true);
+}
+
 test('the lists of the library come when a music server is connected later', async ({ context, page }) => {
   const stage = await stageAlbum(page);
   await stageLists(page);
   await freshSession(context, page, 'lists-connected-later');
   stage.soulbeet.next = 'knows none';
-  const live = new Promise((heard) => page.on('websocket', (socket) => {
-    if (socket.url().includes('/api/downloads/updates')) socket.once('framereceived', heard);
-  }));
+  const live = hearsOfChanges(page);
   await page.goto('/');
   await expect.poll(() => stage.soulbeet.questions).toBeGreaterThan(0);
   await live;
   stage.soulbeet.next = 'answers';
-  // Another tab of the listener saves a setting.
-  const saved = await page.request.post('/api/settings', { data: { update: { accept_shares: false } } });
-  expect(saved.ok(), `save settings: ${saved.status()}`).toBe(true);
+  await saveASettingElsewhere(page);
   await showsTheLists(page);
+});
+
+test('a song that gave up waits for Play when Soulbeet is heard of again', async ({ context, page }) => {
+  const stage = await stageAlbum(page);
+  await freshSession(context, page, 'playback-gave-up');
+  await playAlbum(page);
+  await expect(button(page, 'Pause')).toBeVisible();
+  const live = hearsOfChanges(page);
+  await reloadWithoutAnAnswer(page, stage);
+  await expect(says(page, 'Server not answering')).toBeVisible();
+  await live;
+  stage.soulbeet.questions = 0;
+
+  await saveASettingElsewhere(page);
+  await expect.poll(() => stage.soulbeet.questions).toBe(1);
+  await expect(button(page, 'Play')).toBeVisible();
+  await expect(says(page, 'Static Harbor')).toBeVisible();
+  // Time enough for a song to start.
+  await page.waitForTimeout(1_500);
+  expect(await isSilent(page), 'nobody pressed anything').toBe(true);
+  await expect(button(page, 'Play')).toBeVisible();
+
+  await button(page, 'Play').click();
+  await expect.poll(() => isSilent(page)).toBe(false);
+  await expect(button(page, 'Pause')).toBeVisible();
+});
+
+test('a song that still waits goes on when Soulbeet is heard of again', async ({ context, page }) => {
+  const stage = await stageAlbum(page);
+  await freshSession(context, page, 'playback-still-waits');
+  await playAlbum(page);
+  await expect(button(page, 'Pause')).toBeVisible();
+  const live = hearsOfChanges(page);
+  stage.soulbeet.next = 'waits';
+  await page.reload();
+  await expect(says(page, FIRST)).toBeVisible();
+  await expect(button(page, 'Pause')).toBeVisible();
+  await live;
+  expect(await isSilent(page)).toBe(true);
+
+  stage.soulbeet.next = 'answers';
+  await saveASettingElsewhere(page);
+  await expect.poll(() => isSilent(page)).toBe(false);
+  await expect(button(page, 'Pause')).toBeVisible();
+  await stage.sayWhere();
+  await expect(button(page, 'Pause')).toBeVisible();
+  expect(await isSilent(page)).toBe(false);
 });
 
 test('a paused song asks Soulbeet again when Play is pressed', async ({ context, page }) => {

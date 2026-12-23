@@ -92,10 +92,11 @@ pub(super) async fn ask_where_the_music_is(
             fail_without_server(studio.bootstrap, player_state);
         }
     });
-    hear_the_answer(auth, studio, player_state, question).await;
+    hear_the_answer(auth, studio, player_state, question, true).await;
 }
 
-/// Asks again because the settings changed, also while a server is known. No song waits for this.
+/// Asks again because the settings changed or Soulbeet was away, also while a server is known. A
+/// song that waits goes on with the answer. One that gave up does not start by itself.
 #[cfg(feature = "web")]
 pub(super) async fn ask_after_a_change(
     auth: Auth,
@@ -103,7 +104,7 @@ pub(super) async fn ask_after_a_change(
     player_state: Signal<PlayerState>,
 ) {
     let question = studio.server_question.write().number();
-    hear_the_answer(auth, studio, player_state, question).await;
+    hear_the_answer(auth, studio, player_state, question, false).await;
 }
 
 async fn hear_the_answer(
@@ -111,6 +112,7 @@ async fn hear_the_answer(
     mut studio: WebStudioContext,
     player_state: Signal<PlayerState>,
     question: u64,
+    may_start: bool,
 ) {
     let session = *studio.session_gen.peek();
     let answer = auth.call(api::get_client_bootstrap()).await.ok();
@@ -126,7 +128,7 @@ async fn hear_the_answer(
                 .write()
                 .takes(question, names_a_server)
             {
-                take_answer(boot, studio.bootstrap, player_state);
+                take_answer(boot, studio.bootstrap, player_state, may_start);
             }
         }
         None if in_time => fail_without_server(studio.bootstrap, player_state),
@@ -134,15 +136,20 @@ async fn hear_the_answer(
     }
 }
 
-/// The song in the bar is the one the listener chose last, also when the answer is late.
+/// The song in the bar is the one the listener chose last, also when the answer is late. One that
+/// gave up starts only if it `may_start`, because this is the answer that it had waited for.
 fn take_answer(
     boot: ClientBootstrap,
     mut bootstrap: Signal<Option<ClientBootstrap>>,
     mut player_state: Signal<PlayerState>,
+    may_start: bool,
 ) {
     let gave_up = player_state.peek().status == PlaybackStatus::Error(PlaybackFailure::Server);
     if gave_up && bootstrap.peek().is_none() {
-        player_state.write().status = PlaybackStatus::Loading;
+        // Without a music server the end of this function says so.
+        let waits = !may_start && boot.navidrome.is_some();
+        player_state.write().status =
+            if waits { PlaybackStatus::Paused } else { PlaybackStatus::Loading };
     }
     if bootstrap.peek().as_ref() != Some(&boot) {
         bootstrap.set(Some(boot));
@@ -446,8 +453,31 @@ mod tests {
             ] {
                 let bootstrap = Signal::new(known.then(|| answer(true)));
                 let player = Signal::new(song(status));
-                take_answer(answer(connected), bootstrap, player);
+                take_answer(answer(connected), bootstrap, player, true);
                 assert_eq!(player.peek().status, left);
+                assert_eq!(*bootstrap.peek(), Some(answer(connected)));
+            }
+        });
+    }
+
+    #[test]
+    fn after_a_change_of_settings_only_a_song_that_still_waits_goes_on() {
+        in_dom(|| {
+            let gave_up = PlaybackStatus::Error(PlaybackFailure::Server);
+            let no_server = PlaybackStatus::Error(PlaybackFailure::NoServer);
+            let retrying = PlaybackStatus::Recovering(Recovery::Retry);
+            for (connected, status, left) in [
+                (true, gave_up.clone(), PlaybackStatus::Paused),
+                (false, gave_up, no_server.clone()),
+                (true, PlaybackStatus::Loading, PlaybackStatus::Loading),
+                (true, retrying.clone(), retrying),
+                (false, PlaybackStatus::Loading, no_server),
+                (true, PlaybackStatus::Paused, PlaybackStatus::Paused),
+            ] {
+                let bootstrap = Signal::new(None);
+                let player = Signal::new(song(status.clone()));
+                take_answer(answer(connected), bootstrap, player, false);
+                assert_eq!(player.peek().status, left, "{status:?}, connected {connected}");
                 assert_eq!(*bootstrap.peek(), Some(answer(connected)));
             }
         });
