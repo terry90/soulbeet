@@ -102,6 +102,7 @@
   "player.devices_pauses_this_phone": "Этот телефон встанет на паузу и будет управлять: {device}.",
   "player.devices_nothing_here": "Здесь ничего не играет",
   "player.devices_nothing": "Ничего не играет",
+  "player.devices_nothing_on": "Ничего не играет на {device}",
   "player.devices_leaves": "Переносится туда с {device}.",
   "player.devices_comes_from": "Переносится сюда с {device}.",
   "player.devices_replaces": "Заменит {song} и очередь.",

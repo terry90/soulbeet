@@ -1075,6 +1075,7 @@
     <string name="player_devices_none_hint">Öffne Soulbeet mit demselben Konto auf einem Handy, Computer oder Fernseher. Das Gerät erscheint dann hier.</string>
     <string name="player_devices_nothing">Es läuft nichts</string>
     <string name="player_devices_nothing_here">Hier läuft nichts</string>
+    <string name="player_devices_nothing_on">Auf %1$s läuft nichts</string>
     <string name="player_devices_offline">Offline-Modus ist an</string>
     <string name="player_devices_offline_hint">Schalte ihn in den Einstellungen aus, um deine Geräte zu sehen.</string>
     <string name="player_devices_own_queue">Eigene Warteschlange</string>

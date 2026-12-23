@@ -96,6 +96,7 @@
   "player.devices_pauses_this_phone": "Dieses Handy pausiert und steuert {device}.",
   "player.devices_nothing_here": "Hier läuft nichts",
   "player.devices_nothing": "Es läuft nichts",
+  "player.devices_nothing_on": "Auf {device} läuft nichts",
   "player.devices_leaves": "Wird von {device} dorthin verschoben.",
   "player.devices_comes_from": "Wird von {device} hierher verschoben.",
   "player.devices_replaces": "Ersetzt {song} und die Warteschlange.",

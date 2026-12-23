@@ -1075,6 +1075,7 @@
     <string name="player_devices_none_hint">Abre Soulbeet en un teléfono, ordenador o TV con la misma cuenta. Aparecerá aquí.</string>
     <string name="player_devices_nothing">No suena nada</string>
     <string name="player_devices_nothing_here">Aquí no suena nada</string>
+    <string name="player_devices_nothing_on">No suena nada en %1$s</string>
     <string name="player_devices_offline">Modo sin conexión activado</string>
     <string name="player_devices_offline_hint">Desactívalo en Ajustes para ver tus dispositivos.</string>
     <string name="player_devices_own_queue">Su propia cola</string>

@@ -96,6 +96,7 @@
   "player.devices_pauses_this_phone": "Este teléfono se pausa y controla {device}.",
   "player.devices_nothing_here": "Aquí no suena nada",
   "player.devices_nothing": "No suena nada",
+  "player.devices_nothing_on": "No suena nada en {device}",
   "player.devices_leaves": "Pasa allí desde {device}.",
   "player.devices_comes_from": "Pasa aquí desde {device}.",
   "player.devices_replaces": "Sustituye {song} y su cola.",
