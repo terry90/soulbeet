@@ -150,9 +150,11 @@ pub fn DiscoverView() -> Element {
 
     let playlists = studio.playlists.read().clone();
     let overlaid_mixes = studio.overlaid_contextual_mixes();
+    // An admin gets the mixes of the other listeners as well, so the own ones come first.
     let seasonal_pl = playlists
         .iter()
-        .find(|p| p.playlist.kind == "seasonal" && p.playlist.song_count > 0)
+        .filter(|p| p.playlist.kind == "seasonal" && p.playlist.song_count > 0)
+        .min_by_key(|p| p.of_another)
         .cloned();
     let preparing_seasonal_mix = if seasonal_pl.is_none() {
         overlaid_mixes
@@ -191,16 +193,16 @@ pub fn DiscoverView() -> Element {
         .collect();
     let waiting =
         !discovery_off && !offline_only && !is_generating && waiting_for_picks(&overlaid_mixes);
-    let mut discovery_playlists = playlists
+    let discovery_playlists = playlists
         .iter()
         .filter(|p| p.playlist.kind == "discovery" && p.playlist.song_count > 0);
-    let weekly_radar_pl = discovery_playlists.next();
+    let weekly_radar_pl = discovery_playlists.clone().min_by_key(|p| p.of_another);
     let mut ready_mixes = overlaid_mixes
         .iter()
         .filter(|m| m.kind == ContextualMixKind::Rolling && m.track_count > 0);
     let first_ready = ready_mixes.next();
     let combined = !visible_tracks.is_empty()
-        && (discovery_playlists.next().is_some() || ready_mixes.next().is_some());
+        && (discovery_playlists.count() > 1 || ready_mixes.next().is_some());
 
     let current_id = player.current_track().map(|t| t.id);
     let is_playing = player.is_playing();

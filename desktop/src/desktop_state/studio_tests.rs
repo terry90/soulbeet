@@ -1208,6 +1208,22 @@ async fn entries_that_wait_for_another_change_say_so() {
     assert_eq!(reasons(&app), 0);
 }
 
+#[tokio::test]
+async fn discover_shows_the_mix_of_the_listener_before_the_one_of_somebody_else() {
+    let mix = |id: &str, name: &str| {
+        (id.to_string(), name.to_string(), "soulbeet:contextual:winter_holiday".to_string(), vec![format!("song-{id}")])
+    };
+    let library = Library {
+        playlists: vec![mix("theirs", "Bob's Christmas"), mix("own", "My Christmas")],
+        of_another: HashSet::from(["theirs"]),
+        ..Default::default()
+    };
+    let mut app = App::with_page(library, || rsx! { crate::views::discover::DiscoverView {} }).await;
+    app.until("the mix", |app| app.html().contains("Christmas")).await;
+    assert!(app.html().contains("My Christmas"), "{}", app.html());
+    assert!(!app.html().contains("Bob's Christmas"), "{}", app.html());
+}
+
 /// What the page of a playlist and its menu offer.
 #[tokio::test]
 async fn a_playlist_of_the_listener_named_like_a_mix_keeps_its_name_and_its_menu() {
