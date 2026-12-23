@@ -8,13 +8,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathMeasure
-import androidx.compose.ui.graphics.PathOperation
-import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.graphics.vector.VectorPath
-import androidx.compose.ui.graphics.vector.toPath
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.glance.appwidget.ExperimentalGlanceRemoteViewsApi
@@ -126,7 +119,7 @@ class WidgetFailureTest {
         val offlineOnly = draw("offline-only", PlaybackNotice.Failed(PlaybackFailure.OFFLINE_ONLY), 250)
         assertNotNull(offlineOnly.named("Go online"))
         assertNull(offlineOnly.text("Retry"))
-        assertNotNull(draw("no-server", PlaybackNotice.Failed(PlaybackFailure.NO_SERVER), 250).named("Open Settings"))
+        assertNotNull(draw("no-server", PlaybackNotice.Failed(PlaybackFailure.NO_SERVER), 250).named("Retry Night Drive"))
         assertNotNull(draw("missing", PlaybackNotice.Failed(PlaybackFailure.MISSING), 250).named("Play"))
     }
 
@@ -140,19 +133,6 @@ class WidgetFailureTest {
     @Test
     fun theWidgetIsDrawnAgainForItsNewSize() {
         assertEquals(SizeMode.Exact, SoulbeetGlanceWidget().sizeMode)
-    }
-
-    @Test
-    fun theGearIsTheOneOfTheApp() {
-        val app = Icons.Outlined.Settings.root.filterIsInstance<VectorPath>().single().pathData.toPath()
-        val xml = context.resources.getXml(R.drawable.ic_widget_settings)
-        while (xml.name != "path") xml.next()
-        val data = xml.getAttributeValue("http://schemas.android.com/apk/res/android", "pathData")
-        val widget = PathParser().parsePathString(data).toPath()
-        val difference = Path.combine(PathOperation.Xor, app, widget)
-        val measured = PathMeasure().apply { setPath(difference, false) }
-        assertEquals(app.getBounds(), widget.getBounds())
-        assertTrue("${measured.length}", measured.length < 0.5f)
     }
 
     @Test

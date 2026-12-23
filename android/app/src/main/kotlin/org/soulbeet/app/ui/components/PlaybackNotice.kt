@@ -1,8 +1,8 @@
 package org.soulbeet.app.ui.components
 
 import android.os.SystemClock
-import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -10,7 +10,6 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -30,12 +29,15 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.R
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.media.FailureAction
+import org.soulbeet.media.PlaybackFailure
 import org.soulbeet.media.PlaybackNotice
 import org.soulbeet.media.R as MediaR
 
@@ -50,8 +52,9 @@ internal val FailureAction.icon: ImageVector
     get() = when (this) {
         FailureAction.RETRY -> Icons.Outlined.Refresh
         FailureAction.GO_ONLINE -> Icons.Outlined.CloudOff
-        FailureAction.OPEN_SETTINGS -> Icons.Outlined.Settings
     }
+
+internal val TextStyle.noticeWords: TextStyle get() = copy(fontWeight = FontWeight.Medium)
 
 /** Keeps the room of a line that a message stands in for. */
 internal fun Modifier.standsBehind(notice: PlaybackNotice?): Modifier =
@@ -59,7 +62,8 @@ internal fun Modifier.standsBehind(notice: PlaybackNotice?): Modifier =
 
 /**
  * The artist [line], or the message in its place. The line underneath keeps its height, so nothing
- * around it moves. A message of two lines reaches into the space below.
+ * around it moves. A message of two lines reaches into the space below. With [keepsLine] there is
+ * no room for the message: the artist stays and the words are only spoken.
  */
 @Composable
 internal fun PlaybackNoticeLine(
@@ -68,24 +72,54 @@ internal fun PlaybackNoticeLine(
     style: TextStyle,
     modifier: Modifier = Modifier,
     maxLines: Int = 1,
-    @StringRes detail: Int? = null,
     announce: Boolean = true,
+    keepsLine: Boolean = false,
     line: @Composable () -> Unit,
 ) {
     if (notice == null) {
         Box(modifier) { line() }
         return
     }
+    val sentence = stringResource(notice.detail)
+    val spoken = if (notice is PlaybackNotice.Failed && song.isNotBlank()) "$song. $sentence" else sentence
+    if (keepsLine) {
+        Box(modifier.semantics { contentDescription = spoken }) { line() }
+        return
+    }
+    // Retry alone cannot tell where a music server is connected.
+    if (maxLines > 1 && notice == PlaybackNotice.Failed(PlaybackFailure.NO_SERVER)) {
+        val measurer = rememberTextMeasurer()
+        BoxWithConstraints(modifier) {
+            val whole = measurer.measure(
+                sentence, style.noticeWords, maxLines = maxLines, constraints = Constraints(maxWidth = constraints.maxWidth),
+            )
+            val words = if (whole.hasVisualOverflow) stringResource(notice.label) else sentence
+            NoticeWords(notice, words, spoken, announce, style, Modifier, maxLines, line)
+        }
+        return
+    }
+    NoticeWords(notice, stringResource(notice.label), spoken, announce, style, modifier, maxLines, line)
+}
+
+@Composable
+private fun NoticeWords(
+    notice: PlaybackNotice,
+    words: String,
+    spoken: String,
+    announce: Boolean,
+    style: TextStyle,
+    modifier: Modifier,
+    maxLines: Int,
+    line: @Composable () -> Unit,
+) {
     val failed = notice is PlaybackNotice.Failed
-    val sentence = stringResource(detail ?: notice.detail)
-    val spoken = if (failed && song.isNotBlank()) "$song. $sentence" else sentence
     Layout(
         modifier = modifier,
         content = {
             Box(Modifier.standsBehind(notice)) { line() }
             Text(
-                text = stringResource(notice.label),
-                style = style.copy(fontWeight = FontWeight.Medium),
+                text = words,
+                style = style.noticeWords,
                 color = LocalSoulbeetColors.current.run { if (failed) crimsonText else textSecondary },
                 maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,
@@ -98,10 +132,10 @@ internal fun PlaybackNoticeLine(
     ) { measurables, constraints ->
         val free = constraints.copy(minWidth = 0, minHeight = 0)
         val behind = measurables[0].measure(free)
-        val words = measurables[1].measure(free)
-        layout(words.width.coerceAtLeast(constraints.minWidth), behind.height) {
+        val message = measurables[1].measure(free)
+        layout(message.width.coerceAtLeast(constraints.minWidth), behind.height) {
             behind.place(0, 0)
-            words.place(0, ((behind.height - words.height) / 2).coerceAtLeast(0))
+            message.place(0, ((behind.height - message.height) / 2).coerceAtLeast(0))
         }
     }
 }

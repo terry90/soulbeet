@@ -445,7 +445,6 @@ private fun WidgetPlayButton(
     val pause = snapshot.isPlaying || notice == PlaybackNotice.Trying
     val (icon, name) = when (failure?.action) {
         FailureAction.GO_ONLINE -> R.drawable.ic_widget_cloud_off to MediaR.string.player_go_online
-        FailureAction.OPEN_SETTINGS -> R.drawable.ic_widget_settings to MediaR.string.search_open_settings
         else -> if (pause) {
             R.drawable.ic_widget_pause to R.string.android_player_pause_cd
         } else {
@@ -457,7 +456,7 @@ private fun WidgetPlayButton(
             when {
                 failure == null -> clickable(actionRunCallback<WidgetPlayPauseAction>())
                 stuck -> this
-                // Going online and opening Settings happen in the app.
+                // Going online happens in the app.
                 else -> clickable(openAction)
             }
         },

@@ -5811,10 +5811,6 @@ class MainViewModel @JvmOverloads constructor(
                     mediaBridge.play()
                 }
             }
-            FailureAction.OPEN_SETTINGS -> {
-                setShowNowPlayingSheet(false)
-                setShowSettingsSheet(true)
-            }
         }
     }
 

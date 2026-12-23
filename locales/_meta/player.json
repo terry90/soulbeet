@@ -312,13 +312,12 @@
   "player.failed_no_server_detail": {
     "slot": "player_message_detail",
     "max_chars": 96,
-    "context": "Full sentence, tooltip and spoken text when no music server is connected or its sign-in ran out",
-    "android": "media"
+    "context": "Full sentence, tooltip and spoken text when no music server is connected or its sign-in ran out"
   },
   "player.failed_no_server_tv": {
     "slot": "player_message_detail",
     "max_chars": 96,
-    "context": "Spoken on TV, which has no settings of its own, when no music server is connected or its sign-in ran out",
+    "context": "Shown in two lines in Now Playing on Android and on TV, where no music server can be connected, and spoken everywhere there",
     "android": "media"
   },
   "player.failed_missing": {

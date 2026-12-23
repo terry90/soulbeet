@@ -39,7 +39,7 @@ The message takes the place of the artist name, and one button takes the place o
 | **You're offline** | This device has no connection. | **Retry** |
 | **Server not answering** | Navidrome, or the proxy in front of it, does not answer. | **Retry** |
 | **Not saved here** | **Offline Only** is on and the song has no saved copy. | **Go online** turns **Offline Only** off and plays the song. |
-| **No server connected** | No account is linked, or its sign-in ran out. | **Open Settings** |
+| **No server connected** | No account is linked, or its sign-in ran out. Android and Android TV cannot connect one. Do it on the website or the desktop app, then try again. | **Open Settings**, on Android **Retry** |
 | **Removed from library** | Navidrome no longer has the song. | None |
 | **Not in your library yet** | The song is still on its way. | None |
 

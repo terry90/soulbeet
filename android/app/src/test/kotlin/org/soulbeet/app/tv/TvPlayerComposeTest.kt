@@ -177,10 +177,9 @@ class TvPlayerComposeTest {
                 playback = song.copy(notice = PlaybackNotice.Failed(PlaybackFailure.NO_SERVER), isPlaying = false),
             )
         }
-        compose.onNodeWithText("No server connected").assertIsDisplayed()
-        compose.onNodeWithContentDescription(
-            "Paper Lanterns. Connect your music server on your phone or computer to play this song.",
-        ).assertIsDisplayed()
+        val where = "Connect your music server on your phone or computer to play this song."
+        compose.onNodeWithText(where).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Paper Lanterns. $where").assertIsDisplayed()
     }
 
     @Test
@@ -260,7 +259,7 @@ class TvPlayerComposeTest {
         for (cause in PlaybackFailure.entries) {
             val notice = PlaybackNotice.Failed(cause)
             compose.runOnIdle { state.value = state.value.copy(playback = song.copy(notice = notice, isPlaying = false)) }
-            val words = RuntimeEnvironment.getApplication().getString(notice.label)
+            val words = RuntimeEnvironment.getApplication().getString(if (cause == PlaybackFailure.NO_SERVER) cause.detail else cause.label)
             assertEquals(words, artist.top, compose.onNodeWithText(words).getBoundsInRoot().top)
             capture(cause.name.lowercase().replace('_', '-'))
         }

@@ -468,13 +468,12 @@ class PlaybackRecoveryViewModelTest {
     }
 
     @Test
-    fun openSettingsMakesRoomForThem() = withPausedSong { vm ->
-        vm.setShowNowPlayingSheet(true)
+    fun aServerThatWasConnectedElsewhereIsFoundWithOnePress() = withPausedSong { vm ->
         vm.fail(PlaybackFailure.NO_SERVER)
-        vm.recoverPlayback(FailureAction.OPEN_SETTINGS)
-        assertTrue(vm.uiState.value.showSettingsSheet)
-        assertFalse(vm.uiState.value.showNowPlayingSheet)
-        assertEquals(0, asked.get())
+        assertEquals(FailureAction.RETRY, PlaybackFailure.NO_SERVER.action)
+        vm.recoverPlayback(FailureAction.RETRY)
+        waitFor("the song") { asked.get() > 0 }
+        assertFalse("nothing in Settings helps", vm.uiState.value.showSettingsSheet)
     }
 
     @Test

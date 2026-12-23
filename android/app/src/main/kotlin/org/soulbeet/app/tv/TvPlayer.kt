@@ -67,9 +67,6 @@ import org.soulbeet.app.ui.components.standsBehind
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.FailureAction
 import org.soulbeet.media.MediaPlaybackUiState
-import org.soulbeet.media.PlaybackFailure
-import org.soulbeet.media.PlaybackNotice
-import org.soulbeet.media.R as MediaR
 
 internal fun AppUiState.tvNextTrack(): FfiTrack? {
     val index = playback.currentIndex
@@ -89,12 +86,6 @@ internal fun AppUiState.tvNextTrack(): FfiTrack? {
     // A replacement queue can arrive before the matching track metadata.
     return queueTracks.getOrNull(slot)?.takeIf { it.id == ids.getOrNull(slot) }
 }
-
-/** The TV has no settings to open, so it asks again. */
-private val MediaPlaybackUiState.tvNotice: PlaybackNotice?
-    get() = notice?.let {
-        if (it == PlaybackNotice.Failed(PlaybackFailure.NO_SERVER)) PlaybackNotice.Failed(PlaybackFailure.LOAD) else it
-    }
 
 @Composable
 internal fun TvPlayer(
@@ -137,8 +128,6 @@ internal fun TvPlayer(
                     PlaybackNoticeLine(
                         notice = pb.notice,
                         song = pb.title,
-                        detail = MediaR.string.player_failed_no_server_tv
-                            .takeIf { pb.notice == PlaybackNotice.Failed(PlaybackFailure.NO_SERVER) },
                         style = artistStyle,
                         modifier = Modifier.padding(top = if (compact) 2.dp else 6.dp),
                         maxLines = if (showAlbum) 2 else 1,
@@ -167,7 +156,7 @@ internal fun TvPlayer(
                 TvTimeRail(pb.positionMs, pb.durationMs)
                 Spacer(Modifier.height(if (compact) 6.dp else 10.dp))
                 TvTransport(
-                    play = playControl(pb.tvNotice, pb.title, pb.tvPlaybackActive),
+                    play = playControl(pb.notice, pb.title, pb.tvPlaybackActive),
                     onPrevious = onPrevious,
                     onToggle = onToggle,
                     onRecover = onRecover,

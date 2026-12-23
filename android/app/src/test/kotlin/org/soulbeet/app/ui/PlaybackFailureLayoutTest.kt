@@ -24,6 +24,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
@@ -32,6 +34,7 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescriptionExactly
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -102,7 +105,6 @@ class PlaybackFailureLayoutTest {
                 val name = when (cause.action) {
                     FailureAction.RETRY -> retry
                     FailureAction.GO_ONLINE -> text(MediaR.string.player_go_online)
-                    FailureAction.OPEN_SETTINGS -> text(MediaR.string.search_open_settings)
                     null -> text(R.string.android_player_play_cd)
                 }
                 put(PlaybackNotice.Failed(cause), name)
@@ -155,8 +157,8 @@ class PlaybackFailureLayoutTest {
 
     private fun play(notice: PlaybackNotice?) {
         val still = notice is PlaybackNotice.Failed
-        // A spinner never lets the clock rest.
-        compose.mainClock.autoAdvance = notice != PlaybackNotice.Retrying
+        // A spinner and the running strip never let the clock rest.
+        compose.mainClock.autoAdvance = notice != PlaybackNotice.Retrying && notice != PlaybackNotice.Trying
         compose.runOnIdle {
             playback.value = song.copy(notice = notice, isPlaying = notice == null, playWhenReady = !still)
         }
@@ -185,6 +187,12 @@ class PlaybackFailureLayoutTest {
     private fun byTag(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true)
 
     private fun message(notice: PlaybackNotice) = byText(text(notice.label))
+
+    /** Now Playing has room to say where a music server is connected. */
+    private fun messageInSheet(notice: PlaybackNotice): SemanticsNodeInteraction {
+        val sentence = byText(text(notice.detail))
+        return if (sentence.isDisplayed()) sentence else message(notice)
+    }
 
     private fun SemanticsNodeInteraction.cut(): Boolean {
         val layouts = mutableListOf<TextLayoutResult>()
@@ -268,7 +276,7 @@ class PlaybackFailureLayoutTest {
         }
         // Never the song behind it.
         compose.runOnIdle {
-            assertEquals(listOf("toggle", "toggle", "RETRY", "RETRY", "RETRY", "GO_ONLINE", "OPEN_SETTINGS"), presses)
+            assertEquals(listOf("toggle", "toggle", "RETRY", "RETRY", "RETRY", "GO_ONLINE", "RETRY"), presses)
         }
     }
 
@@ -349,9 +357,10 @@ class PlaybackFailureLayoutTest {
         for ((notice, control) in notices) {
             play(notice)
             assertEquals("$language $size $notice", before, places(control))
-            val at = message(notice).getBoundsInRoot()
+            val words = messageInSheet(notice)
+            val at = words.getBoundsInRoot()
             assertEquals(artist.top, at.top)
-            assertFalse("$language ${text(notice.label)} is cut", message(notice).cut())
+            assertFalse("$language ${text(notice.label)} is cut", words.cut())
             measure("sheet $language $size x$fontScale $notice message=${at.right - at.left} artist=$artist at=$at")
             capture("sheet-$language-$size$suffix-${name(notice)}")
         }
@@ -360,6 +369,65 @@ class PlaybackFailureLayoutTest {
     }
 
     @Test fun nowPlayingStaysStillInEnglish() = checkSheet("en")
+
+    @Test
+    fun nowPlayingSaysWhereAMusicServerIsConnected() {
+        showSheet()
+        play(PlaybackNotice.Failed(PlaybackFailure.NO_SERVER))
+        byText("Connect your music server on your phone or computer to play this song.").assertIsDisplayed()
+        button(retry).assertIsEnabled()
+    }
+
+    /** Below 390 dp the longest reasons are too long for very large text. They are always spoken. */
+    private fun checkLargeText(language: String, fontScale: Float) {
+        showBar(fontScale)
+        for (size in listOf(320, 360, 390, 411)) {
+            width.value = size.dp
+            play(null)
+            val casts = button(devices).takeIf { size >= 360 }?.getUnclippedBoundsInRoot()
+            fun places(control: String) = listOf(
+                byTag("MiniPlayerArtwork"), byTag("MiniPlayerRail"), byTag("StudioBottomPanel"), button(control),
+            ).map { it.getUnclippedBoundsInRoot() }
+            val before = places(pause)
+            // The words of the title get the room of the heart.
+            fun title() = byTag("MiniPlayerTitle").getUnclippedBoundsInRoot().run { Triple(left, top, bottom) }
+            val titleBefore = title()
+            var castShown: Boolean? = null
+            for ((notice, control) in notices) {
+                play(notice)
+                val case = "$language $size x$fontScale ${text(notice.label)}"
+                assertEquals(case, before, places(control))
+                assertEquals(case, titleBefore, title())
+                capture("bar-$language-$size-x$fontScale-${name(notice)}")
+                val spoken = if (notice is PlaybackNotice.Failed) "${song.title}. ${text(notice.detail)}" else text(notice.detail)
+                compose.onNodeWithContentDescription(spoken, useUnmergedTree = true).assertExists()
+                if (notice == PlaybackNotice.Trying) {
+                    if (casts != null) assertEquals(case, casts, button(devices).getUnclippedBoundsInRoot())
+                    // Whole, or the artist stays.
+                    if (message(notice).isDisplayed()) assertFalse(case, message(notice).cut()) else byText(song.artist).assertIsDisplayed()
+                    continue
+                }
+                val cast = button(devices).isDisplayed()
+                assertEquals("$case: Cast never comes or goes between two reasons", castShown ?: cast, cast)
+                castShown = cast
+                val cut = message(notice).cut()
+                if (cast) assertFalse("$case is cut beside Cast", cut)
+                if (fontScale < 1.5f || size >= 390) assertFalse("$case is cut", cut)
+            }
+        }
+    }
+
+    @Test fun theBarReadsWholeWithLargerText() = checkLargeText("en", 1.3f)
+
+    @Test
+    @Config(qualifiers = "de-w390dp-h844dp-xhdpi")
+    fun theBarReadsWholeWithLargerTextInGerman() = checkLargeText("de", 1.3f)
+
+    @Test
+    @Config(qualifiers = "ru-w390dp-h844dp-xhdpi")
+    fun theBarReadsWholeWithLargerTextInRussian() = checkLargeText("ru", 1.3f)
+
+    @Test fun theBarStaysStillWithVeryLargeText() = checkLargeText("en", 2f)
 
     @Test
     @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
