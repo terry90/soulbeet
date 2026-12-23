@@ -834,7 +834,11 @@ fn WaitsForListener(from: Option<String>, can_try: bool, on_act: Callback<Device
                     span { class: "relative h-0 w-[16px]",
                         span { class: "absolute left-0 bottom-[1px]", IconPlay { size: 16 } }
                     }
-                    span { class: "max-w-full line-clamp-2 [overflow-wrap:anywhere] leading-[18px]", "{stay}" }
+                    span {
+                        class: "max-w-full line-clamp-2 [overflow-wrap:anywhere] leading-[18px]",
+                        class: if from.is_some() { "text-[13px]" },
+                        "{stay}"
+                    }
                 }
             }
             if can_try {

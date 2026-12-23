@@ -184,6 +184,7 @@ pub(super) fn PlayerScrubber(
     let dur_secs = if can_seek { dur.floor() as u32 } else { 0 };
     let display_secs = display_pos.floor() as u32;
 
+    let badge = codec_badge.filter(|badge| !badge.trim().is_empty());
     rsx! {
         div { class: "{container_class}",
             span { class: "{elapsed_class} tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
@@ -328,7 +329,7 @@ pub(super) fn PlayerScrubber(
 
             if let Some(on_badge) = on_badge {
                 div { class: "h-[24px] min-w-[1px]",
-                    if let Some(badge) = codec_badge.filter(|b| !b.trim().is_empty()) {
+                    if let Some(badge) = badge {
                         button {
                             r#type: "button",
                             aria_label: "{badge}. {t.player_track_inspector()}",
@@ -340,12 +341,11 @@ pub(super) fn PlayerScrubber(
                     }
                 }
             } else if !full_width {
-                // Kept while the format is not known, so that the rail keeps its length.
+                // Kept while the format is not known, so that the rail and the buttons above stay where they are.
                 span { class: "hidden @min-[330px]:inline-flex w-[100px] shrink-0",
-                    if let Some(badge) = codec_badge.as_deref().filter(|b| !b.trim().is_empty()) {
-                        span { class: "px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold whitespace-nowrap",
-                            {badge.replace(" · ", " ")}
-                        }
+                    span { class: "px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold whitespace-nowrap",
+                        class: if badge.is_none() { "invisible" },
+                        {badge.as_deref().map_or_else(|| "\u{a0}".to_string(), |badge| badge.replace(" · ", " "))}
                     }
                 }
             }
@@ -2212,6 +2212,18 @@ mod tests {
         let track = PlayerTrack { id: "t1".into(), title: "Own".into(), ..Default::default() };
         let own = render_player_bar(track, true, None);
         assert!(!own.contains("data-music-strip"), "its own music needs no words: {own}");
+    }
+
+    #[test]
+    fn the_buttons_stay_where_they_are_when_the_format_is_not_known() {
+        let badge = r#"px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle"#;
+        let bar = |codec_badge| {
+            let track = PlayerTrack { id: "t1".into(), title: "Own".into(), codec_badge, ..Default::default() };
+            render_player_bar(track, false, None)
+        };
+        let (known, unknown) = (bar(Some("FLAC".into())), bar(None));
+        assert_eq!(known.matches(badge).count(), 1, "{known}");
+        assert_eq!(unknown.matches(badge).count(), 1, "it is higher than the time beside it: {unknown}");
     }
 
     #[test]
