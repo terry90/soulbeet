@@ -12,6 +12,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 struct Library {
     /// Id, name, comment and songs.
     playlists: Vec<(String, String, String, Vec<String>)>,
+    /// Playlists of another listener.
+    of_another: HashSet<&'static str>,
     /// The mix the server lists, by the id of its playlist.
     mixes: Vec<(&'static str, &'static str)>,
     album: Vec<&'static str>,
@@ -81,7 +83,8 @@ impl Library {
             "/rest/getPlaylists" => {
                 let playlists: Vec<Value> = self.playlists.iter()
                     .map(|(id, name, comment, songs)| json!({
-                        "id": id, "name": name, "comment": comment, "songCount": songs.len(), "duration": 60
+                        "id": id, "name": name, "comment": comment, "songCount": songs.len(), "duration": 60,
+                        "owner": if self.of_another.contains(id.as_str()) { "bob" } else { "test" }
                     }))
                     .collect();
                 json!({ "playlists": { "playlist": playlists } })
@@ -970,7 +973,10 @@ async fn a_playlist_of_the_listener_named_like_a_mix_keeps_its_name_and_its_menu
             own("copy", "Drive Mix (Copy)", ""),
             own("words", "Christmas", "Better than Soulbeet Discovery"),
             own("nav", "Late drive", "soulbeet:contextual:drive"),
+            own("theirs", "Party", ""),
+            own("their-mix", "Bob's Drive", "soulbeet:contextual:drive"),
         ],
+        of_another: HashSet::from(["theirs", "their-mix"]),
         mixes: vec![("drive", "nav")],
         ..Default::default()
     };
@@ -979,11 +985,14 @@ async fn a_playlist_of_the_listener_named_like_a_mix_keeps_its_name_and_its_menu
     app.until("the mixes are read", |app| app.studio.contextual_mixes.peek().len() == 1).await;
     let own_entries = [t.library_rename_edit(), t.library_duplicate(), t.library_delete_playlist()];
     let mix_entries = [t.mix_detail_refresh_mix(), t.mix_detail_save_as_playlist()];
+    let owner_entries = [t.library_rename_edit(), t.library_delete_playlist()];
     for (id, name, actions, there, not_there) in [
         ("own", "Drive Mix", t.library_playlist_actions(), &own_entries[..], &mix_entries[..]),
         ("copy", "Drive Mix (Copy)", t.library_playlist_actions(), &own_entries[..], &mix_entries[..]),
         ("words", "Christmas", t.library_playlist_actions(), &own_entries[..], &mix_entries[..]),
         ("nav", "Drive Mix", t.mix_detail_actions_menu_aria(), &mix_entries[..], &own_entries[..]),
+        ("theirs", "Party", t.library_playlist_actions(), &own_entries[1..2], &owner_entries[..]),
+        ("their-mix", "Bob's Drive", t.mix_detail_actions_menu_aria(), &mix_entries[1..], &own_entries[..]),
     ] {
         app.on_page(|mut studio| studio.selected_playlist_id.set(None));
         app.rest().await;
@@ -1001,4 +1010,20 @@ async fn a_playlist_of_the_listener_named_like_a_mix_keeps_its_name_and_its_menu
         }
         assert!(html.contains(&format!(">{name}</h3>")), "{id}: {html}");
     }
+}
+
+#[tokio::test]
+async fn songs_go_only_into_playlists_the_listener_owns() {
+    let mut library = two_playlists();
+    library.playlists.push(playlist("theirs", &["b"]));
+    library.playlists.last_mut().unwrap().1 = "Bob's Party".into();
+    library.of_another.insert("theirs");
+    let mut app = App::with_page(library, || {
+        let songs = PlaylistAddition { title: "Song".into(), artist: "Band".into(), song_ids: vec!["a".into()] };
+        rsx! { crate::AddToPlaylistModal { songs, on_close: |()| {} } }
+    })
+    .await;
+    app.until("the choices", |app| app.html().contains("Other")).await;
+    assert!(app.html().contains("Mine"));
+    assert!(!app.html().contains("Bob's Party"), "{}", app.html());
 }

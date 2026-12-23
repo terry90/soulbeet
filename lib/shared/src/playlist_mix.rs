@@ -22,17 +22,26 @@ pub fn listed_mix<'a>(
     })
 }
 
-/// The id of a listed mix decides. The mark in the comment counts only for a mix that is not
-/// listed: out of season, switched off, or the server gave no answer.
+/// The id of a listed mix decides. On a playlist of the listener the mark in the comment counts
+/// only for a mix that is not listed: out of season, switched off, or the server gave no answer.
+/// The mixes of another listener are never listed, so there the mark always counts.
 pub fn playlist_mix(
     playlist_id: &str,
     comment: Option<&str>,
+    of_another: bool,
     listed: &[ContextualMixSummary],
 ) -> Option<PlaylistMix> {
     if let Some(mix) = listed_mix(playlist_id, listed) {
         return Some(PlaylistMix { kind: mix.kind, slug: mix.slug.clone() });
     }
-    mix_mark(comment?).filter(|mark| !listed.iter().any(|mix| mix.slug == mark.slug))
+    mix_mark(comment?).filter(|mark| of_another || !listed.iter().any(|mix| mix.slug == mark.slug))
+}
+
+/// Whether a playlist is known to belong to another listener. Navidrome shows the public ones to
+/// everybody and all of them to an admin, but only the owner can change them here.
+pub fn is_of_another(owner: Option<&str>, listener: Option<&str>) -> bool {
+    let known = |name: Option<&str>| name.map(|name| name.trim().to_lowercase()).filter(|name| !name.is_empty());
+    matches!((known(owner), known(listener)), (Some(owner), Some(listener)) if owner != listener)
 }
 
 /// Reads the mark of a mix. The mark is the whole comment, so that a listener can write about
@@ -103,7 +112,7 @@ mod tests {
     }
 
     fn found(id: &str, comment: Option<&str>, listed: &[ContextualMixSummary]) -> Option<(ContextualMixKind, String)> {
-        playlist_mix(id, comment, listed).map(|mix| (mix.kind, mix.slug))
+        playlist_mix(id, comment, false, listed).map(|mix| (mix.kind, mix.slug))
     }
 
     #[test]
@@ -173,5 +182,25 @@ mod tests {
             Some((Seasonal, "winter_holiday".to_string()))
         );
         assert_eq!(found("", None, &[mix("drive", Moment, Some(""))]), None);
+    }
+
+    #[test]
+    fn a_marked_playlist_of_another_listener_stays_a_mix() {
+        let listed = [mix("drive", ContextualMixKind::Moment, Some("nav-drive"))];
+        let mark = Some("soulbeet:contextual:drive");
+        for (owner, listener, slug) in [
+            (Some("Bob"), Some("alice"), Some("drive")),
+            (Some(" Alice "), Some("alice"), None),
+            (Some("bob"), None, None),
+            (Some("bob"), Some(""), None),
+            (Some(""), Some("alice"), None),
+            (None, Some("alice"), None),
+        ] {
+            let of_another = is_of_another(owner, listener);
+            assert_eq!(of_another, slug.is_some(), "{owner:?} {listener:?}");
+            let found = playlist_mix("copy", mark, of_another, &listed).map(|mix| mix.slug);
+            assert_eq!(found.as_deref(), slug, "{owner:?} {listener:?}");
+        }
+        assert_eq!(playlist_mix("theirs", Some("For the car"), true, &listed), None);
     }
 }

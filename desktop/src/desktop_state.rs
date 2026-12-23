@@ -41,7 +41,7 @@ use shared::download::{
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
-use shared::playlist_mix::listed_mix;
+use shared::playlist_mix::{is_of_another, listed_mix};
 use shared::recommendation::{
     ContextualMixKind, ContextualMixSummary, CultureSteering, SteerSeasonalPackRequest,
 };
@@ -717,6 +717,19 @@ pub struct DesktopPlaylist {
     pub playlist: LocalPlaylist,
     pub is_pinned: bool,
     pub songs: SavedSongs,
+    /// It belongs to another listener, so it can not be changed here.
+    pub of_another: bool,
+}
+
+impl DesktopPlaylist {
+    pub fn category(&self) -> ui::PlaylistCategory {
+        classify_local_playlist_category(&self.playlist.kind, self.playlist.is_smart)
+    }
+
+    /// Whether the listener can rename it, delete it and put songs into it.
+    pub fn is_editable(&self) -> bool {
+        !self.playlist.is_smart && !self.of_another && !self.category().is_soulbeet_mix()
+    }
 }
 
 /// How many of the songs of a collection are saved on this computer.
@@ -1343,6 +1356,7 @@ pub async fn load_desktop_playlists(core: &SoulbeetCore) -> Vec<DesktopPlaylist>
     .await
     .unwrap_or_default();
 
+    let listener = core.listener().await.unwrap_or_default();
     let drive_mix_pinned = pins.contains(&("drive_mix".to_string(), "drive_mix".to_string()));
     let songs = load_saved_songs(
         core,
@@ -1370,7 +1384,8 @@ pub async fn load_desktop_playlists(core: &SoulbeetCore) -> Vec<DesktopPlaylist>
                 })
                 || (drive_mix_pinned && is_drive_priority);
             let songs = songs.get(&playlist.id).copied().unwrap_or_default();
-            DesktopPlaylist { playlist, is_pinned, songs }
+            let of_another = is_of_another(playlist.owner.as_deref(), listener.as_deref());
+            DesktopPlaylist { playlist, is_pinned, songs, of_another }
         })
         .collect()
 }
@@ -3326,8 +3341,7 @@ impl DesktopStudio {
             .iter()
             .filter_map(|p| {
                 let song_count = u32::try_from(p.playlist.song_count.max(0)).unwrap_or(0);
-                let category =
-                    classify_local_playlist_category(&p.playlist.kind, p.playlist.is_smart);
+                let category = p.category();
                 let matched_mix = listed_mix(&p.playlist.id, &overlaid);
                 let is_preparing = matched_mix.is_some_and(|m| m.is_preparing());
                 let is_actively_preparing = matched_mix.is_some_and(|m| m.is_actively_preparing());

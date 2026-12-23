@@ -7,7 +7,7 @@ use chrono::{DateTime, Datelike, Local, Timelike};
 use futures::StreamExt;
 use reqwest::Client;
 use serde::Deserialize;
-use shared::playlist_mix::{is_smart_comment, listed_mix, playlist_mix};
+use shared::playlist_mix::{is_of_another, is_smart_comment, listed_mix, playlist_mix};
 use shared::recommendation::{ContextualMixKind, ContextualMixSummary};
 use sqlx::{Sqlite, SqlitePool, Transaction};
 use tokio::sync::{Mutex as TokioMutex, RwLock};
@@ -42,6 +42,8 @@ pub const CURSOR_PROMOTE_THRESHOLD: &str = "promote_threshold";
 pub const CURSOR_MIXES_VALID_UNTIL_MS: &str = "mixes_valid_until_unix_ms";
 /// The mixes of the last answer, so that a device without a connection still knows their playlists.
 const CURSOR_LISTED_MIXES_JSON: &str = "listed_mixes_json";
+/// The Navidrome name of the listener whose playlists are stored.
+const CURSOR_LISTENER: &str = "listener";
 pub const CURSOR_SONIC_NEIGHBORS_VERSION: &str = "sonic_neighbors_version";
 pub const CURSOR_SONIC_AVAILABLE: &str = "sonic_available";
 const ALBUM_PAGE_SIZE: usize = 250;
@@ -866,12 +868,21 @@ impl SyncEngine {
         let playlists = subsonic.get_playlists().await?;
         let mut synced_playlist_ids = HashSet::with_capacity(playlists.len());
         let listed_mixes = last_listed_mixes(&self.pool).await?;
+        let listener = self.navidrome.read().await.as_ref().map(|creds| creds.username.clone());
+        if let Some(name) = listener.as_deref() {
+            if last_listener(&self.pool).await?.as_deref() != Some(name) {
+                set_cursor(&self.pool, CURSOR_LISTENER, name).await?;
+                settle_playlists(&self.pool).await?;
+            }
+        }
         for pl in playlists {
             if cancelled.load(Ordering::Relaxed) {
                 return Ok(report);
             }
             synced_playlist_ids.insert(pl.id.clone());
-            let (kind, slug, is_smart) = classify_playlist(&pl.id, pl.comment.as_deref(), &listed_mixes);
+            let of_another = is_of_another(pl.owner.as_deref(), listener.as_deref());
+            let (kind, slug, is_smart) =
+                classify_playlist(&pl.id, pl.comment.as_deref(), of_another, &listed_mixes);
             let existing: Option<(Option<String>, i64, i64)> = sqlx::query_as(
                 "SELECT changed_at, song_count, duration_secs FROM playlists WHERE id = ?",
             )
@@ -3748,9 +3759,10 @@ fn playlist_kind(kind: ContextualMixKind) -> &'static str {
 pub fn classify_playlist(
     id: &str,
     comment: Option<&str>,
+    of_another: bool,
     listed: &[ContextualMixSummary],
 ) -> (String, Option<String>, bool) {
-    if let Some(mix) = playlist_mix(id, comment, listed) {
+    if let Some(mix) = playlist_mix(id, comment, of_another, listed) {
         return (playlist_kind(mix.kind).to_string(), Some(mix.slug), true);
     }
     if comment.is_some_and(is_smart_comment) {
@@ -3764,19 +3776,25 @@ async fn last_listed_mixes(pool: &SqlitePool) -> CoreResult<Vec<ContextualMixSum
     Ok(raw.and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default())
 }
 
+pub(crate) async fn last_listener(pool: &SqlitePool) -> CoreResult<Option<String>> {
+    get_cursor(pool, CURSOR_LISTENER).await
+}
+
 /// Classifies the stored playlists again: when the server lists its mixes, and at the start, since
 /// earlier versions went by the name of a playlist.
 pub(crate) async fn settle_playlists(pool: &SqlitePool) -> CoreResult<()> {
-    type Stored = (String, Option<String>, String, Option<String>, bool);
+    type Stored = (String, Option<String>, Option<String>, String, Option<String>, bool);
 
     let listed = last_listed_mixes(pool).await?;
+    let listener = last_listener(pool).await?;
     let rows: Vec<Stored> = sqlx::query_as(
-        "SELECT id, comment, kind, slug, is_smart FROM playlists WHERE id NOT LIKE 'mix:%'",
+        "SELECT id, comment, owner, kind, slug, is_smart FROM playlists WHERE id NOT LIKE 'mix:%'",
     )
     .fetch_all(pool)
     .await?;
-    for (id, comment, old_kind, old_slug, was_smart) in rows {
-        let (kind, slug, is_smart) = classify_playlist(&id, comment.as_deref(), &listed);
+    for (id, comment, owner, old_kind, old_slug, was_smart) in rows {
+        let of_another = is_of_another(owner.as_deref(), listener.as_deref());
+        let (kind, slug, is_smart) = classify_playlist(&id, comment.as_deref(), of_another, &listed);
         if (&kind, &slug, is_smart) == (&old_kind, &old_slug, was_smart) {
             continue;
         }

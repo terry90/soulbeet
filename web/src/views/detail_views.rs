@@ -11,7 +11,7 @@ use shared::metadata::{AlbumEdition, CatalogAlbumDetail};
 use shared::recommendation::SeedRadioRequest;
 use soulbeet_i18n::{use_i18n, use_locale_signal, Locale, Translator};
 use ui::{
-    format_duration, friendly_error, playlist_mix_sleeve, use_player,
+    format_duration, friendly_error, use_player,
     web_cover_art_url, AlbumEditionsPickerModal, ArtFallbackKind, CollectionActions, ConfirmModal,
     CoverImage, IconChevronLeft, IconCopy, IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader,
     IconPencil, IconPlay, IconRadio, IconSearch, IconShare2, IconTrash2, IconUser, IconX, MenuTone,
@@ -515,13 +515,8 @@ pub fn PlaylistDetailPage(id: String) -> Element {
             } else if let Some(mut pl) = summary.read().clone() {
                 {
                     // The mixes can arrive after the playlist.
-                    pl.category = ui::classify_playlist_category(
-                        &pl.id,
-                        Some(&pl.comment),
-                        pl.is_smart,
-                        &studio.contextual_mixes.read(),
-                    );
-                    let is_static_editable = !pl.is_smart && !pl.category.is_soulbeet_mix();
+                    pl.category = pl.classify(&studio.contextual_mixes.read());
+                    let is_static_editable = pl.is_editable();
                     let can_edit_entries = is_static_editable && !offline_only && !busy_mutation();
                     let total_secs: u32 = if pl.duration > 0 {
                         pl.duration
@@ -538,7 +533,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                         .filter(|sid| !sid.is_empty())
                         .collect();
 
-                    let mix_slug = playlist_mix_sleeve(&pl.id, &pl.comment, &studio.contextual_mixes.read());
+                    let mix_slug = pl.mix_sleeve(&studio.contextual_mixes.read());
                     let pl_cover_url = pl.cover_art_url(400);
                     let src_slug_play = mix_slug.clone();
                     let src_pid_play = pl.id.clone();

@@ -32,7 +32,7 @@ use shared::client::ConnectDevice;
 use soulbeet_i18n::{use_i18n, Translator};
 use tracing_subscriber::EnvFilter;
 use ui::{
-    classify_local_playlist_category, use_player, AlbumDeleteGuardModal, CommandPalette, DrawerTab,
+    use_player, AlbumDeleteGuardModal, CommandPalette, DrawerTab,
     IconDisc3, IconListMusic, IconMusic, IconPlus, IconShare2, ListHint, Modal,
     MultiListenerGuardModal, PaletteCategory, PaletteCommand, PickNoticeCard, ShareButton,
     ShareModalTarget, ShareOutcome, SharePeople, SharePeopleState, SharePerson, ShortcutsModal,
@@ -1185,10 +1185,7 @@ fn AddToPlaylistModal(songs: PlaylistAddition, on_close: EventHandler<()>) -> El
         .playlists
         .read()
         .iter()
-        .filter(|item| {
-            let cat = classify_local_playlist_category(&item.playlist.kind, item.playlist.is_smart);
-            !item.playlist.is_smart && !cat.is_soulbeet_mix()
-        })
+        .filter(|item| item.is_editable())
         .cloned()
         .collect();
 

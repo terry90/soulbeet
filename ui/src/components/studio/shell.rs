@@ -115,10 +115,11 @@ impl PlaylistCategory {
 pub fn classify_playlist_category(
     playlist_id: &str,
     comment: Option<&str>,
+    of_another: bool,
     is_smart: bool,
     contextual_mixes: &[ContextualMixSummary],
 ) -> PlaylistCategory {
-    if let Some(mix) = playlist_mix(playlist_id, comment, contextual_mixes) {
+    if let Some(mix) = playlist_mix(playlist_id, comment, of_another, contextual_mixes) {
         return match mix.kind {
             ContextualMixKind::Seasonal => PlaylistCategory::Seasonal,
             ContextualMixKind::Rolling => PlaylistCategory::Discovery,
@@ -1000,31 +1001,31 @@ mod tests {
         ];
 
         assert_eq!(
-            classify_playlist_category("pl-seasonal", None, false, &mixes),
+            classify_playlist_category("pl-seasonal", None, false, false, &mixes),
             PlaylistCategory::Seasonal
         );
         assert_eq!(
-            classify_playlist_category("pl-rolling", None, false, &mixes),
+            classify_playlist_category("pl-rolling", None, false, false, &mixes),
             PlaylistCategory::Discovery
         );
         assert_eq!(
-            classify_playlist_category("pl-moment", None, false, &mixes),
+            classify_playlist_category("pl-moment", None, false, false, &mixes),
             PlaylistCategory::MomentMix
         );
         assert_eq!(
-            classify_playlist_category("other", Some("soulbeet:contextual:summer"), true, &mixes),
+            classify_playlist_category("other", Some("soulbeet:contextual:summer"), false, true, &mixes),
             PlaylistCategory::Seasonal
         );
         assert_eq!(
-            classify_playlist_category("other", Some("Soulbeet discovery (Conservative)"), true, &mixes),
+            classify_playlist_category("other", Some("Soulbeet discovery (Conservative)"), false, true, &mixes),
             PlaylistCategory::Discovery
         );
         assert_eq!(
-            classify_playlist_category("other", Some("Custom smart rule"), true, &mixes),
+            classify_playlist_category("other", Some("Custom smart rule"), false, true, &mixes),
             PlaylistCategory::Smart
         );
         assert_eq!(
-            classify_playlist_category("other", None, false, &mixes),
+            classify_playlist_category("other", None, false, false, &mixes),
             PlaylistCategory::User
         );
     }

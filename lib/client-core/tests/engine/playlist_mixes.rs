@@ -33,7 +33,8 @@ async fn start(server: Arc<Server>) -> String {
             get(move || async move {
                 let playlists: Vec<Value> = lists.playlists.lock().unwrap().iter()
                     .map(|(id, name, comment)| json!({
-                        "id": id, "name": name, "comment": comment, "owner": "alice",
+                        "id": id, "name": name, "comment": comment,
+                        "owner": if id.starts_with("bob-") { "bob" } else { "alice" },
                         "songCount": 1, "duration": 60, "changed": "2026-12-01T12:00:00Z"
                     }))
                     .collect();
@@ -176,6 +177,38 @@ async fn a_copy_that_carries_the_mark_of_a_listed_mix_is_not_the_mix() {
     assert!(core.sync_contextual_mixes_if_stale(true).await.unwrap());
     assert_eq!(row(&core, "copy").await.kind, "user");
     assert_eq!(row(&core, "nav-drive").await.kind, "user");
+}
+
+#[tokio::test]
+async fn a_marked_playlist_of_another_listener_stays_a_mix() {
+    let mark = Some("soulbeet:contextual:drive");
+    let server = Arc::new(Server {
+        playlists: StdMutex::new(vec![
+            ("copy", "Drive Mix (Copy)", mark),
+            ("nav-drive", "Drive Mix", mark),
+            ("bob-drive", "Drive Mix", mark),
+            ("bob-party", "Party", None),
+        ]),
+        mixes: StdMutex::new(Some(vec![mix("drive", "moment", Some("nav-drive"))])),
+    });
+    let base = start(server).await;
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base), 10_000_000)).await.unwrap();
+    core.sync_now(true).await.unwrap();
+    let as_it_is = async |core: &SoulbeetCore| {
+        assert_mix(core, "nav-drive", "moment", "drive").await;
+        assert_mix(core, "bob-drive", "moment", "drive").await;
+        assert_own(core, "copy", "Drive Mix (Copy)").await;
+        assert_eq!(row(core, "bob-party").await.kind, "user");
+        assert_eq!(core.listener().await.unwrap().as_deref(), Some("alice"));
+    };
+    as_it_is(&core).await;
+    core.sync_now(false).await.unwrap();
+    as_it_is(&core).await;
+    core.pool().close().await;
+    drop(core);
+    let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000)).await.unwrap();
+    as_it_is(&core).await;
 }
 
 #[tokio::test]

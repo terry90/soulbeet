@@ -609,9 +609,10 @@ fn render_sakura_bloom_svg(
 pub fn playlist_mix_sleeve(
     playlist_id: &str,
     comment: &str,
+    of_another: bool,
     mixes: &[ContextualMixSummary],
 ) -> Option<String> {
-    playlist_mix(playlist_id, Some(comment), mixes).map(|mix| normalize_mix_slug(&mix.slug))
+    playlist_mix(playlist_id, Some(comment), of_another, mixes).map(|mix| normalize_mix_slug(&mix.slug))
 }
 
 /// Sanitizes an SVG `<defs>` ID prefix to ASCII alphanumeric characters and hyphens.
@@ -3586,14 +3587,15 @@ mod tests {
         drive.navidrome_playlist_id = Some("nav-drive".into());
         let listed = [drive];
         let sleeve = playlist_mix_sleeve;
-        assert_eq!(sleeve("nav-drive", "", &listed).as_deref(), Some("drive"));
-        assert_eq!(sleeve("copy", "soulbeet:contextual:drive", &listed), None);
-        assert_eq!(sleeve("copy", "Soulbeet Discovery at its best", &listed), None);
+        assert_eq!(sleeve("nav-drive", "", false, &listed).as_deref(), Some("drive"));
+        assert_eq!(sleeve("copy", "soulbeet:contextual:drive", false, &listed), None);
+        assert_eq!(sleeve("theirs", "soulbeet:contextual:drive", true, &listed).as_deref(), Some("drive"));
+        assert_eq!(sleeve("copy", "Soulbeet Discovery at its best", false, &listed), None);
         assert_eq!(
-            sleeve("nav-xmas", "soulbeet:contextual:winter_holiday", &listed).as_deref(),
+            sleeve("nav-xmas", "soulbeet:contextual:winter_holiday", false, &listed).as_deref(),
             Some("winter_holiday")
         );
-        assert_eq!(sleeve("fresh", "Soulbeet discovery (Balanced)", &[]).as_deref(), Some("balanced"));
+        assert_eq!(sleeve("fresh", "Soulbeet discovery (Balanced)", false, &[]).as_deref(), Some("balanced"));
     }
 
     #[test]

@@ -352,6 +352,36 @@ test('a playlist called like a mix keeps its own cover and menu, and only a mix 
   await expect(sleeve).not.toHaveCount(0);
 });
 
+test('a playlist of another listener can be copied, not changed', async ({ context, page }) => {
+  await openLibrary(context, page);
+  const mine = { id: 'p', name: 'Slow Evenings', songCount: 24, owner: 'listener' };
+  const theirs = { id: 't', name: 'Friday Party', songCount: 24, owner: 'housemate' };
+  const theirMix = { ...theirs, id: 'm', name: 'Their Drive', comment: 'soulbeet:contextual:drive' };
+  await page.route('**/rest/getPlaylist*', (route) => {
+    const url = new URL(route.request().url());
+    const one = [mine, theirs, theirMix].find((playlist) => playlist.id === url.searchParams.get('id'));
+    return route.fulfill(ok(one ? { playlist: { ...one, entry: songs } } : { playlists: { playlist: [mine, theirs, theirMix] } }));
+  });
+  const main = page.getByRole('main');
+  await page.goto('/library?tab=playlists');
+  await expect(main.getByText('Friday Party', { exact: true })).toBeVisible();
+  await expect(main.getByText('Their Drive', { exact: true })).toBeVisible();
+  for (const [id, entries] of [
+    ['p', ['Rename / Edit', 'Duplicate', 'Delete Playlist']], ['t', ['Duplicate']], ['m', ['Duplicate']],
+  ] as const) {
+    await page.goto(`/playlist/${id}`);
+    await main.getByRole('button', { name: 'Playlist actions', exact: true }).click();
+    await expect(page.getByRole('menuitem')).toHaveText([...entries]);
+    await page.keyboard.press('Escape');
+  }
+  await main.getByRole('button', { name: 'More actions for Song 1', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Add to Playlist' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('Slow Evenings', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Friday Party', { exact: true })).toHaveCount(0);
+  await expect(dialog.getByText('Their Drive', { exact: true })).toHaveCount(0);
+});
+
 test('the whole album goes to the queue once, and a closed playlist dialog gives focus back', async ({ context, page }) => {
   const dots = await openAlbum(context, page);
   const asked: string[] = [];

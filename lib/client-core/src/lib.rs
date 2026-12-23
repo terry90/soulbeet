@@ -553,6 +553,11 @@ impl SoulbeetCore {
         db::list_tracks_for_playlist(&self.pool, playlist_id).await
     }
 
+    /// The Navidrome name of the listener whose playlists are stored, also while offline.
+    pub async fn listener(&self) -> CoreResult<Option<String>> {
+        sync::last_listener(&self.pool).await
+    }
+
     pub async fn list_playlists(&self) -> CoreResult<Vec<LocalPlaylist>> {
         db::list_playlists(&self.pool).await
     }

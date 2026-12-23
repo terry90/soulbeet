@@ -8,7 +8,7 @@ use shared::navidrome::ProfilePhase;
 use shared::playlist_mix::listed_mix;
 use soulbeet_i18n::{format as i18n_format, use_i18n};
 use ui::{
-    classify_local_playlist_category, format_duration, normalize_mix_slug,
+    format_duration, normalize_mix_slug,
     use_player, ArtFallbackKind, CollectionActions, ConfirmModal, CoverImage, IconChevronLeft,
     IconCopy, IconListPlus, IconPencil, IconPlay, IconRefreshCw, IconShuffle, IconTrash2, IconX,
     MenuTone, Modal, PlayerTrack, PlaylistArtwork, PlaylistCategory, PlaylistImportModal,
@@ -327,13 +327,7 @@ pub fn LibraryView() -> Element {
                             {
                                 let classified: Vec<(&DesktopPlaylist, PlaylistCategory)> = playlists
                                     .iter()
-                                    .map(|item| {
-                                        let cat = classify_local_playlist_category(
-                                            &item.playlist.kind,
-                                            item.playlist.is_smart,
-                                        );
-                                        (item, cat)
-                                    })
+                                    .map(|item| (item, item.category()))
                                     .collect();
                                 let user_items: Vec<(&DesktopPlaylist, PlaylistCategory)> = classified
                                     .iter()
@@ -558,11 +552,8 @@ pub fn LibraryView() -> Element {
                                         .filter(|(id, _)| *id == pl_item.playlist.id);
                                     let is_read = read.is_some();
                                     let pl_tracks = studio.without_leaving(read.map(|(_, tracks)| tracks).unwrap_or_default());
-                                    let category = classify_local_playlist_category(
-                                        &pl_item.playlist.kind,
-                                        pl_item.playlist.is_smart,
-                                    );
-                                    let is_editable = !pl_item.playlist.is_smart && !category.is_soulbeet_mix();
+                                    let category = pl_item.category();
+                                    let is_editable = pl_item.is_editable();
                                     let pl_id = pl_item.playlist.id.clone();
                                     let matched_mix = listed_mix(&pl_id, &overlaid_mixes);
                                     let pl_name = matched_mix

@@ -1000,7 +1000,7 @@ impl WebStudioContext {
         self.playlists
             .read()
             .iter()
-            .filter(|pl| !pl.is_smart && !pl.category.is_soulbeet_mix())
+            .filter(|pl| pl.is_editable())
             .map(|pl| ui::PlaylistTargetOption {
                 id: pl.id.clone(),
                 name: pl.name.clone(),
@@ -1429,10 +1429,7 @@ impl WebStudioContext {
             return;
         }
         let mixes = self.contextual_mixes.peek().clone();
-        let changed = self.playlists.peek().iter().any(|pl| {
-            pl.category
-                != ui::classify_playlist_category(&pl.id, Some(&pl.comment), pl.is_smart, &mixes)
-        });
+        let changed = self.playlists.peek().iter().any(|pl| pl.category != pl.classify(&mixes));
         if !changed {
             return;
         }
@@ -1998,7 +1995,7 @@ pub(super) fn classify_playlists_in_place(
     mixes: &[ContextualMixSummary],
 ) {
     for pl in playlists.iter_mut() {
-        pl.category = ui::classify_playlist_category(&pl.id, Some(&pl.comment), pl.is_smart, mixes);
+        pl.category = pl.classify(mixes);
     }
 }
 

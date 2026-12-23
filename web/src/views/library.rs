@@ -444,19 +444,10 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                         for track in &mut tracks {
                             studio.apply_curation_overrides(track);
                         }
-                        let resolved_slug = {
-                            let pl_opt = studio
-                                .playlists
-                                .peek()
-                                .iter()
-                                .find(|p| p.id == pid)
-                                .cloned();
-                            playlist_mix_sleeve(
-                                &pid,
-                                pl_opt.as_ref().map_or("", |p| p.comment.as_str()),
-                                &studio.contextual_mixes.peek(),
-                            )
-                        };
+                        let mixes = studio.contextual_mixes.peek();
+                        let resolved_slug = (studio.playlists.peek().iter().find(|p| p.id == pid))
+                            .map_or_else(|| playlist_mix_sleeve(&pid, "", false, &mixes), |p| p.mix_sleeve(&mixes));
+                        drop(mixes);
                         player.play_queue(tracks, 0);
                         player.set_playback_source(resolved_slug, Some(pid.clone()));
                     }
@@ -899,9 +890,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                     for pl in user_playlists.iter() {
                                                         {
                                                             let mix_slug =
-                                                                playlist_mix_sleeve(&pl.id, &pl.comment, &overlaid_mixes);
-                                                            let is_static_editable =
-                                                                !pl.is_smart && !pl.category.is_soulbeet_mix();
+                                                                pl.mix_sleeve(&overlaid_mixes);
+                                                            let is_static_editable = pl.is_editable();
                                                             let pl_for_edit = (*pl).clone();
                                                             let pl_for_delete = (pl.id.clone(), pl.name.clone());
                                                             let on_edit = is_static_editable.then(|| {
@@ -972,7 +962,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                             let preparing_queued = matched_mix
                                                                 .is_some_and(|m| m.is_queued());
                                                             let mix_slug =
-                                                                playlist_mix_sleeve(&pl.id, &pl.comment, &overlaid_mixes);
+                                                                pl.mix_sleeve(&overlaid_mixes);
                                                             let pl_is_active = active_playlist_id.as_deref() == Some(pl.id.as_str())
                                                                 || mix_slug.as_deref().is_some_and(|s| {
                                                                     active_mix_slug.as_deref().is_some_and(|a| {
@@ -1029,6 +1019,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                                 owner: String::new(),
                                                                 public: false,
                                                                 is_smart: true,
+                                                                of_another: false,
                                                                 category: synth_category,
                                                             };
                                                             let slug_open = mix.slug.clone();
