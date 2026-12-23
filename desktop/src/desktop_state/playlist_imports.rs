@@ -15,14 +15,18 @@ struct DesktopImports {
     studio: DesktopStudio,
     /// The account the last import went to.
     importer: RefCell<Option<Arc<SoulbeetCore>>>,
+    imported: Box<dyn Fn()>,
 }
 
-pub fn use_import_service() -> ImportService {
+/// `imported` hears of a playlist made even when the page that asked is gone, so it may only touch
+/// what can be gone with care.
+pub fn use_import_service(imported: impl Fn() + 'static) -> ImportService {
     let studio = use_desktop_studio();
     use_hook(|| {
         ImportService::new(DesktopImports {
             studio,
             importer: RefCell::default(),
+            imported: Box::new(imported),
         })
     })
 }
@@ -88,6 +92,7 @@ impl ImportCalls for DesktopImports {
         }
         if end.answer.is_ok() {
             studio.show_new_playlists();
+            (self.imported)();
         }
         if let Some(notice) = ui::import_end_notice(studio.settings_translator(), &end) {
             studio.notices.show(notice);

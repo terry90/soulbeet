@@ -1699,6 +1699,8 @@
   "library.search_failed": "Couldn't search for “{query}”",
   "library.sort_failed": "Couldn't sort your tracks",
   "library.load_tracks_failed": "Couldn't load your tracks",
+  "library.load_albums_failed": "Couldn't load your albums",
+  "library.load_artists_failed": "Couldn't load your artists",
   "library.refresh_failed": "Couldn't refresh. Last updated {time}",
   "library.load_more_failed": "Couldn't load more tracks",
   "library.queue_cut_short": {
@@ -1891,7 +1893,5 @@
   "library.desktop_pl_placeholder": "Late Night Synth",
   "library.desktop_desc_placeholder": "Mood, notes, or curation theme...",
   "library.empty_connected_playlists": "No playlists yet. Import one from Spotify, YouTube Music, Deezer, or ListenBrainz, or create a new one above.",
-  "library.empty_cta_import_playlist": "Import Playlist",
-  "library.empty_cta_search": "Search & Acquire",
   "care.readiness_failed": "Couldn’t check services"
 }

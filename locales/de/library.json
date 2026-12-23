@@ -1699,6 +1699,8 @@
   "library.search_failed": "Suche nach „{query}“ fehlgeschlagen",
   "library.sort_failed": "Titel konnten nicht sortiert werden",
   "library.load_tracks_failed": "Titel konnten nicht geladen werden",
+  "library.load_albums_failed": "Alben konnten nicht geladen werden",
+  "library.load_artists_failed": "Künstler konnten nicht geladen werden",
   "library.refresh_failed": "Nicht aktualisiert. Stand: {time}",
   "library.load_more_failed": "Weitere Titel konnten nicht geladen werden",
   "library.queue_cut_short": {
@@ -1891,7 +1893,5 @@
   "library.desktop_pl_placeholder": "Nacht-Synth",
   "library.desktop_desc_placeholder": "Stimmung, Notizen oder Thema...",
   "library.empty_connected_playlists": "Noch keine Playlists. Importiere eine von Spotify, YouTube Music, Deezer oder ListenBrainz oder erstelle oben eine neue.",
-  "library.empty_cta_import_playlist": "Playlist importieren",
-  "library.empty_cta_search": "Suchen & Laden",
   "care.readiness_failed": "Dienste konnten nicht geprüft werden"
 }

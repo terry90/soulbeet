@@ -19,7 +19,7 @@ use crate::models::{
     CacheStats, ClientBootstrapDto, ClientConfig, ConnectCommandDto, ConnectDeviceDto,
     ConnectQueueItemDto, ConnectRepeatMode, ConnectServerEventDto, DevicePlatform, DrainReport,
     LibraryStats, LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
-    NavidromeCredentials, OfflineTrackEntry, OutboxMutation, OutboxRow, OutboxSummary,
+    NavidromeCredentials, NavidromeLink, OfflineTrackEntry, OutboxMutation, OutboxRow, OutboxSummary,
     PersistedPlaybackSession, PinRecord, PinTarget, PlaybackSnapshotDto, PlaybackSource,
     RemoteAlbumDetail, RemoteArtistDetail, RemoteCatalogAlbum, RemoteCatalogArtist,
     RemoteCatalogResults, RemoteCatalogTrack, SearchResults, SoulbeetAuth, SyncReport,
@@ -862,6 +862,28 @@ pub struct FfiLibraryStats {
     pub playlist_count: u64,
     pub starred_track_count: u64,
     pub pending_discovery_count: u64,
+    /// Whether the whole library was read from the server once. Until then no songs means nothing.
+    pub read_whole: bool,
+    /// `None` until the server has said it.
+    pub navidrome: Option<FfiNavidromeLink>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiNavidromeLink {
+    Linked,
+    NotLinked,
+    /// The server has no Navidrome at all.
+    NotSetUp,
+}
+
+impl From<NavidromeLink> for FfiNavidromeLink {
+    fn from(v: NavidromeLink) -> Self {
+        match v {
+            NavidromeLink::Linked => Self::Linked,
+            NavidromeLink::NotLinked => Self::NotLinked,
+            NavidromeLink::NotSetUp => Self::NotSetUp,
+        }
+    }
 }
 
 impl From<LibraryStats> for FfiLibraryStats {
@@ -873,6 +895,8 @@ impl From<LibraryStats> for FfiLibraryStats {
             playlist_count: v.playlist_count,
             starred_track_count: v.starred_track_count,
             pending_discovery_count: v.pending_discovery_count,
+            read_whole: v.read_whole,
+            navidrome: v.navidrome.map(Into::into),
         }
     }
 }

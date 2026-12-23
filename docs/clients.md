@@ -18,6 +18,14 @@ The web page, the desktop app and Android say why right above the button you pre
 
 If the other ways to sign in could not load, choose **Retry options**. It only asks for them again. You can sign in with your password meanwhile.
 
+## Your first songs
+
+While your library has no songs, Home on the website, desktop and Android shows a guide in place of the shelves. Paste the link of a public playlist and press **Preview tracks**. This only reads the playlist and opens the [review](#reviewing-a-playlist-before-importing-it), so nothing is added before you choose. If something is missing, such as a linked Navidrome account or a music folder, the line under the field says so first.
+
+**Find a song** opens Search. **New import** brings in a folder from disk on the website and in the desktop app. The website also sets up an AI assistant right there, and the desktop app opens the website for that. **Skip for now** folds the guide away on the website until you choose **Show getting started**.
+
+The guide stays away while the library is still loading, cannot be read, or is hidden by Offline Only. Home gives the reason instead. Once you use the guide, it stays: a link or a folder path in its field, or the keyboard focus, keeps it on the page while the library is read and when the first songs arrive. It makes way once you are done with it. If you link your Navidrome account on the website, the desktop and Android apps notice it when you come back to them.
+
 ## Tracks
 
 **Library > Tracks** lists every song. The filter searches while you type, and the line above the songs says how many it found. Until the answer is there, the songs of the search before stay visible but dimmed. **Play All**, **Shuffle** and the songs themselves wait for it, so they never play something you did not ask for. If a search or a refresh fails, the songs stay and the same line offers **Retry**. **Play All** and **Shuffle** take up to 500 songs on the website and 5,000 in the desktop and Android apps. If you start something else while they are still collecting songs, your newer choice keeps playing.

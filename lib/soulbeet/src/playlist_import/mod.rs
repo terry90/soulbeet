@@ -292,6 +292,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_limits_beside_the_link_field_are_the_limits_of_the_import() {
+        for lang in ["en", "de", "es", "fr", "ru"] {
+            let path = format!(
+                "{}/../../locales/{lang}/discover.json",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let texts: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let said: Vec<usize> = texts["home.onboarding.playlist_limits"]
+                .as_str()
+                .unwrap()
+                .split(|c: char| !c.is_ascii_digit())
+                .filter_map(|number| number.parse().ok())
+                .collect();
+            assert_eq!(
+                said,
+                [MAX_PLAYLIST_TRACKS, spotify::SPOTIFY_EMBED_TRACKS],
+                "{lang}"
+            );
+        }
+    }
+
+    #[test]
     fn parses_spotify_urls_and_uris_with_locales_and_query_params() {
         let parsed = parse_playlist_url(
             "https://open.spotify.com/intl-fr/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abcdef12345",

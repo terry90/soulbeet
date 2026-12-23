@@ -741,6 +741,7 @@ pub struct MiniPlayerBridge {
 pub struct SyncUiStatus {
     pub syncing: bool,
     pub last_report: Option<SyncReport>,
+    /// Since this account was opened. Until then the local library may only look empty.
     pub last_sync_unix: Option<i64>,
     pub last_error: Option<String>,
     pub pending_outbox_count: usize,
@@ -755,7 +756,8 @@ pub struct HomeSnapshot {
     pub starred_tracks: Vec<PlayerTrack>,
     pub recent_tracks: Vec<PlayerTrack>,
     pub pending_discovery_count: usize,
-    pub total_track_count: usize,
+    /// `None` when they could not be counted.
+    pub total_track_count: Option<usize>,
     pub cached_track_count: usize,
 }
 
@@ -1335,10 +1337,11 @@ pub async fn load_home_snapshot(core: &SoulbeetCore, offline_only: bool) -> Home
     };
     let _ = client_core::db::hydrate_tracks_discovery_flags(core.pool(), &mut recent_rows).await;
 
-    let total_track_count: i64 = sqlx::query_scalar("SELECT COUNT(1) FROM tracks")
+    let total_track_count: Option<i64> = sqlx::query_scalar("SELECT COUNT(1) FROM tracks")
         .fetch_one(core.pool())
         .await
-        .unwrap_or(0);
+        .inspect_err(|error| tracing::warn!("Could not count the local songs: {error}"))
+        .ok();
     let pending_discovery_sql = format!(
         "SELECT COUNT(1) FROM discovery_tracks WHERE LOWER(status) = 'pending' AND {}",
         client_core::db::NON_SEASONAL_DISCOVERY_SQL
@@ -1359,7 +1362,7 @@ pub async fn load_home_snapshot(core: &SoulbeetCore, offline_only: bool) -> Home
             .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
             .collect(),
         pending_discovery_count: pending_discovery_count.max(0) as usize,
-        total_track_count: total_track_count.max(0) as usize,
+        total_track_count: total_track_count.map(|count| count.max(0) as usize),
         cached_track_count: cached_ids.len(),
     }
 }
@@ -1452,7 +1455,7 @@ async fn load_saved_songs(core: &SoulbeetCore, sql: &str) -> HashMap<String, Sav
 pub async fn load_library_albums(
     core: &SoulbeetCore,
     offline_only: bool,
-) -> Vec<(LocalAlbum, Option<SavedSongs>)> {
+) -> Result<Vec<(LocalAlbum, Option<SavedSongs>)>, String> {
     let pins = load_pinned_targets(core).await;
     let rows = if offline_only {
         sqlx::query_as::<_, LocalAlbum>(
@@ -1467,15 +1470,14 @@ pub async fn load_library_albums(
         )
         .fetch_all(core.pool())
         .await
-        .unwrap_or_default()
     } else {
         sqlx::query_as::<_, LocalAlbum>(
             "SELECT * FROM albums ORDER BY name COLLATE NOCASE ASC LIMIT 200",
         )
         .fetch_all(core.pool())
         .await
-        .unwrap_or_default()
-    };
+    }
+    .map_err(|e| e.to_string())?;
 
     let songs = load_saved_songs(
         core,
@@ -1485,13 +1487,14 @@ pub async fn load_library_albums(
          WHERE p.target_kind = 'album' GROUP BY t.album_id",
     )
     .await;
-    rows.into_iter()
+    Ok(rows
+        .into_iter()
         .map(|alb| {
             let pinned = pins.contains(&("album".to_string(), alb.id.clone()));
             let kept = pinned.then(|| songs.get(&alb.id).copied().unwrap_or_default());
             (alb, kept)
         })
-        .collect()
+        .collect())
 }
 
 /// One page of local library tracks mapped to [`PlayerTrack`] plus the exact total matching count.
@@ -1598,7 +1601,10 @@ pub async fn load_album_detail(
     Some((album, is_pinned, tracks, numbers))
 }
 
-pub async fn load_library_artists(core: &SoulbeetCore, offline_only: bool) -> Vec<LocalArtist> {
+pub async fn load_library_artists(
+    core: &SoulbeetCore,
+    offline_only: bool,
+) -> Result<Vec<LocalArtist>, String> {
     if offline_only {
         sqlx::query_as::<_, LocalArtist>(
             r#"
@@ -1612,15 +1618,14 @@ pub async fn load_library_artists(core: &SoulbeetCore, offline_only: bool) -> Ve
         )
         .fetch_all(core.pool())
         .await
-        .unwrap_or_default()
     } else {
         sqlx::query_as::<_, LocalArtist>(
             "SELECT * FROM artists ORDER BY name COLLATE NOCASE ASC LIMIT 250",
         )
         .fetch_all(core.pool())
         .await
-        .unwrap_or_default()
     }
+    .map_err(|e| e.to_string())
 }
 
 pub async fn load_artist_detail(
@@ -2673,6 +2678,8 @@ pub struct DesktopStudio {
     account_tasks: Signal<AccountTasks>,
     /// This device could not save the sign-in or open its music cache.
     pub local_files_failed: Signal<bool>,
+    /// The playlist link typed in the guide on Home. Kept while other pages are open.
+    pub first_songs_link: Signal<String>,
     pub http_client: Signal<reqwest::Client>,
     pub active_section: Signal<StudioNavSection>,
     pub activity_tab: Signal<ActivityTab>,
@@ -5115,6 +5122,9 @@ impl DesktopStudio {
             }
         } else {
             self.drain_outbox_bg();
+            if self.sync_status.peek().last_sync_unix.is_none() {
+                self.read_library(player);
+            }
             self.retry_endless_settings(player);
             if let Some(core) = core_opt {
                 self.refresh_pinned_downloads(core.clone(), None);
@@ -5452,14 +5462,7 @@ impl DesktopStudio {
                         gen_arc_sync.load(Ordering::SeqCst) == my_gen
                             && !core_sync.is_offline_only()
                     };
-                    let status = studio_sync.sync_status;
-                    if silent_sync::sync_silently(&core_sync, status, current).await {
-                        studio_sync.adopt_history(&core_sync);
-                        studio_sync.sync_locale_from_core(&core_sync, Some(player));
-                        studio_sync.refresh_cache_and_playlists().await;
-                        studio_sync.bump_library();
-                        studio_sync.refresh_pinned_downloads(core_sync, None);
-                    }
+                    studio_sync.sync_in_silence(&core_sync, player, current).await;
                 });
             };
 
@@ -8148,6 +8151,7 @@ impl DesktopStudio {
         self.account_tasks.peek().invalidate();
         self.playlist_mutating.set(false);
         self.sync_status.set(SyncUiStatus::default());
+        self.first_songs_link.set(String::new());
         AccountTasks::run(self.account_tasks, async move {
             match SoulbeetCore::init(client_cfg).await {
                 Ok(core) => {
@@ -8361,6 +8365,7 @@ impl DesktopStudio {
         self.connect_devices.set(Vec::new());
         self.connect_status.set(ui::ConnectHubStatus::Connecting);
         self.sync_status.set(SyncUiStatus::default());
+        self.first_songs_link.set(String::new());
         self.endless_in_flight.set(false);
         self.endless_retry_after.set(None);
         self.endless_empty_key.set(None);
@@ -9822,6 +9827,7 @@ fn use_studio(
     let core = use_signal(|| None::<Arc<SoulbeetCore>>);
     let account_tasks = use_signal(AccountTasks::default);
     let local_files_failed = use_signal(|| false);
+    let first_songs_link = use_signal(String::new);
     let http_client = use_signal(build_desktop_http_client);
     let active_section = use_signal(|| StudioNavSection::Home);
     let requested_library_tab = use_signal(|| None::<DesktopLibraryTab>);
@@ -9940,6 +9946,7 @@ fn use_studio(
         core,
         account_tasks,
         local_files_failed,
+        first_songs_link,
         http_client,
         active_section,
         activity_tab,
@@ -10168,6 +10175,13 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         st.undo.leave();
         st.close_mini_player();
         st.finish_session(player_ctx);
+    });
+
+    dioxus_desktop::use_wry_event_handler(move |event, _| {
+        use dioxus_desktop::tao::event::{Event, WindowEvent};
+        if matches!(event, Event::WindowEvent { event: WindowEvent::Focused(true), .. }) {
+            studio.check_link(player_ctx);
+        }
     });
 
     // AppKit termination via the Dock or logout emits LoopDestroyed without dropping the window.

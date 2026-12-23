@@ -107,7 +107,7 @@ Like a failed download, a song that misses is kept by the pages and apps that we
 
 ## Existing library import
 
-Choose **Import from disk** on Home, or **New import** in Library, under **Activity > Imports** or under **Settings > My Library**. Scan the folder, then check whether the preview describes files in your personal library or copies from an external folder. The server checks the folder path, including any subfolder you enter. If you are not an administrator, choose a subfolder inside an approved import location. It cannot overlap another listener’s library.
+Choose **New import** on Home, in Library, under **Activity > Imports** or under **Settings > My Library**. Scan the folder, then check whether the preview describes files in your personal library or copies from an external folder. The server checks the folder path, including any subfolder you enter. If you are not an administrator, choose a subfolder inside an approved import location. It cannot overlap another listener’s library.
 
 For a personal folder, the default is **Leave files untouched**. An external folder only supports **Tag & Organize** and the preview shows that the files will be copied.
 

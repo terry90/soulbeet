@@ -124,6 +124,11 @@ impl ImportsView {
         let is_going = |card: &&ImportCard| !card.status.is_terminal();
         self.cards.iter().filter(is_going).count()
     }
+
+    /// Whether one brings songs right now.
+    pub fn is_running(&self) -> bool {
+        (self.cards.iter()).any(|card| matches!(card.status, Status::Queued | Status::Running))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

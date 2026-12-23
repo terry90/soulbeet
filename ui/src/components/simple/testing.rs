@@ -159,6 +159,18 @@ pub(crate) fn change(dom: &mut VirtualDom, target: ElementId) {
     fire(dom, "change", data, target);
 }
 
+/// Puts `words` into the field `target`, in place of what stood there.
+pub(crate) fn type_words(dom: &mut VirtualDom, target: ElementId, words: &str) {
+    let data = PlatformEventData::new(Box::new(SerializedFormData::new(words.into(), vec![])));
+    fire(dom, "input", data, target);
+}
+
+/// Takes the keyboard focus out of `target` and runs what that starts.
+pub(crate) fn focus_out(dom: &mut VirtualDom, target: ElementId) {
+    let data = PlatformEventData::new(Box::<SerializedFocusData>::default());
+    fire(dom, "focusout", data, target);
+}
+
 /// Submits `form` with `fields` as `(name, text)` pairs, runs what that
 /// starts, and tells whether the browser's own submit is still on.
 pub(crate) fn submit_form(dom: &mut VirtualDom, form: ElementId, fields: &[(&str, &str)]) -> bool {

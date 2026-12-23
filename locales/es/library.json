@@ -1699,6 +1699,8 @@
   "library.search_failed": "No se pudo buscar «{query}»",
   "library.sort_failed": "No se pudieron ordenar tus canciones",
   "library.load_tracks_failed": "No se pudieron cargar tus canciones",
+  "library.load_albums_failed": "No se pudieron cargar tus álbumes",
+  "library.load_artists_failed": "No se pudieron cargar tus artistas",
   "library.refresh_failed": "No se pudo actualizar. Última vez: {time}",
   "library.load_more_failed": "No se pudieron cargar más canciones",
   "library.queue_cut_short": {
@@ -1891,7 +1893,5 @@
   "library.desktop_pl_placeholder": "Synth nocturno",
   "library.desktop_desc_placeholder": "Ambiente, notas o tema...",
   "library.empty_connected_playlists": "Aún no hay playlists. Importa una desde Spotify, YouTube Music, Deezer o ListenBrainz, o crea una nueva arriba.",
-  "library.empty_cta_import_playlist": "Importar playlist",
-  "library.empty_cta_search": "Buscar y adquirir",
   "care.readiness_failed": "No se pudo comprobar el estado de los servicios"
 }
