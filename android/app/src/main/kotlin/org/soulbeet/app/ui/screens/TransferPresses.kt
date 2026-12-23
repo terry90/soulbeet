@@ -2,21 +2,26 @@ package org.soulbeet.app.ui.screens
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.soulbeet.core.FfiTransferAction
-import org.soulbeet.core.FfiTransferGroup
-import org.soulbeet.core.FfiTransferItem
-import org.soulbeet.core.FfiTransferSection
 
 // Rows go, come and change while a finger is on its way to them. What it hits then is not what it
 // was meant for.
@@ -24,115 +29,94 @@ import org.soulbeet.core.FfiTransferSection
 /** How long what moved cannot be pressed. */
 private const val HOLD_MS = 500L
 
-/** What a press can hit. */
-internal sealed interface Spot {
-    /** With the button beside it. */
-    data class Heading(val section: FfiTransferSection) : Spot
-    data class Row(val groupId: String) : Spot
-    data class Song(val item: String) : Spot
+/** What is scrolled as one. It stands on the lower edge, so what comes at its end moves all above it. */
+internal class PressGround(val scope: CoroutineScope) {
+    var content: LayoutCoordinates? = null
+
+    /** A button that comes from now on was not there before. */
+    var isShown = false
 }
 
-/** How a spot stands in the list. */
-private data class Stand(
-    val spot: Spot,
-    /** The album it is a song of. It is there while that is open. */
-    val album: String? = null,
-    val main: FfiTransferAction? = null,
-    val canStop: Boolean = false,
-    val hasMenu: Boolean = false,
-    /** Whether a line under it says how the last request went. */
-    val hasLine: Boolean = false,
-) {
-    /** What a press on it does, wherever it is. */
-    val does get() = Triple(main, canStop, hasMenu)
-}
+/** Without one, nothing is held. */
+internal val LocalPressGround = staticCompositionLocalOf<PressGround?> { null }
 
-/** The list from the top down. [hasLine] is asked of each card and of each of its songs. */
-private fun stands(
-    groups: List<FfiTransferGroup>,
-    hasLine: (FfiTransferGroup, FfiTransferItem?) -> Boolean,
-): List<Stand> = FfiTransferSection.entries.flatMap { section ->
-    val rows = groups.filter { it.section == section }
-    if (rows.isEmpty()) return@flatMap emptyList()
-    listOf(Stand(Spot.Heading(section))) + rows.flatMap { group ->
-        val row = Stand(
-            spot = Spot.Row(group.groupId),
-            main = group.main,
-            canStop = group.items.any { it.canCancel },
-            hasMenu = group.menu.isNotEmpty(),
-            hasLine = hasLine(group, null),
-        )
-        val songs = if (group.isAlbum) group.items else emptyList()
-        listOf(row) + songs.map {
-            Stand(
-                spot = Spot.Song(it.item),
-                album = group.groupId,
-                canStop = it.canCancel,
-                hasMenu = it.menu.isNotEmpty(),
-                hasLine = hasLine(group, it),
-            )
-        }
-    }
-}
-
-/** What stands elsewhere than before, or does something else where it is. */
-private fun movedSince(before: List<Stand>, now: List<Stand>, open: Set<String>): Set<Spot> {
-    fun shown(stands: List<Stand>) = stands.filter { it.album == null || it.album in open }
-    val had = shown(before)
-    var isBelow = false
-    return buildSet {
-        shown(now).forEachIndexed { nth, stand ->
-            val same = had.getOrNull(nth)?.takeIf { it.spot == stand.spot }
-            // A button can stand on a line of its own.
-            if (same == null || (same.main == null) != (stand.main == null)) isBelow = true
-            if (isBelow || same?.does != stand.does) add(stand.spot)
-            if (same != null && same.hasLine != stand.hasLine) isBelow = true
-        }
-    }
-}
-
-private class Hold(val spots: Set<Spot>)
-
-/**
- * The spots that cannot be pressed for now, since they moved. Progress and the words of a row move
- * nothing.
- */
 @Composable
-internal fun heldSpots(
-    groups: List<FfiTransferGroup>,
-    open: Set<String>,
-    hasLine: (FfiTransferGroup, FfiTransferItem?) -> Boolean,
-): Set<Spot> {
-    val before = remember { arrayOfNulls<List<Stand>>(1) }
-    val holds = remember { mutableStateListOf<Hold>() }
-    val now = stands(groups, hasLine)
-    val moved = before[0]?.let { movedSince(it, now, open) }
-    before[0] = now
-    if (!moved.isNullOrEmpty()) holds += Hold(moved)
-    holds.forEach { hold ->
-        key(hold) {
-            LaunchedEffect(Unit) {
-                delay(HOLD_MS)
-                holds -= hold
-            }
-        }
+internal fun rememberPressGround(): PressGround {
+    val scope = rememberCoroutineScope()
+    val ground = remember { PressGround(scope) }
+    LaunchedEffect(ground) {
+        while (ground.content == null) withFrameNanos {}
+        ground.isShown = true
     }
-    return holds.flatMapTo(mutableSetOf()) { it.spots }
+    return ground
 }
 
-/** While it is [held], a finger works nothing in it. Keys and TalkBack do. */
+private class Stand(val inContent: Offset, val height: Int, val onScreen: Offset)
+
+/** Of one button, for a moment after it came, moved on the screen or began to do something else. */
+internal class Hold(private val ground: PressGround?) {
+    var isOn = false
+        private set
+    private var ending: Job? = null
+    private var stand: Stand? = null
+    private var act: Any? = null
+
+    fun does(what: Any?) {
+        if (act != null && act != what) start()
+        act = what
+    }
+
+    /** A scroll and a pulled sheet move it too, but nothing in the content. */
+    fun placed(at: LayoutCoordinates) {
+        val content = ground?.content ?: return
+        val now = Stand(content.localPositionOf(at, Offset.Zero), content.size.height, at.positionInWindow())
+        val before = stand
+        stand = now
+        val moved = when {
+            before == null -> ground.isShown
+            before.inContent == now.inContent && before.height == now.height -> false
+            else -> before.onScreen != now.onScreen
+        }
+        if (moved) start()
+    }
+
+    private fun start() {
+        val scope = ground?.scope ?: return
+        isOn = true
+        ending?.cancel()
+        ending = scope.launch {
+            delay(HOLD_MS)
+            isOn = false
+        }
+    }
+}
+
+/** [does] is what a press on it does, where that can change. */
 @Composable
-internal fun Modifier.passedOver(held: Boolean): Modifier {
-    val isHeld by rememberUpdatedState(held)
-    return pointerInput(Unit) {
-        awaitPointerEventScope {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (isHeld) event.changes.forEach { if (it.changedToDown() || it.changedToUp()) it.consume() }
+internal fun rememberHold(does: Any? = null, ground: PressGround? = LocalPressGround.current): Hold {
+    val hold = remember(ground) { Hold(ground) }
+    SideEffect { hold.does(does) }
+    return hold
+}
+
+/** A finger works nothing in it while it is on [hold]. Keys and TalkBack do, and a scroll goes on. */
+internal fun Modifier.passedOver(hold: Hold): Modifier = pointerInput(hold) {
+    awaitPointerEventScope {
+        var scrolls = false
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.changes.none { it.previousPressed }) scrolls = false
+            if (event.type == PointerEventType.Move) {
+                scrolls = scrolls || awaitPointerEvent(PointerEventPass.Final).changes.any { it.isConsumed }
+            } else if (hold.isOn && !scrolls) {
+                event.changes.forEach { if (it.changedToDown() || it.changedToUp()) it.consume() }
             }
         }
     }
 }
+
+internal fun Modifier.heldAfterMoves(hold: Hold): Modifier =
+    onGloballyPositioned(hold::placed).passedOver(hold)
 
 /**
  * The entries of an open menu: those it was [opened] with, in their places, each with whether it is

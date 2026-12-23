@@ -13,10 +13,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertHeightIsEqualTo
@@ -29,8 +32,11 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -39,11 +45,15 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -418,6 +428,48 @@ class TransfersSheetTest {
         compose.mainClock.advanceTimeBy(500)
     }
 
+    private fun loading(title: String, percent: Int = 40) = group(
+        title, FfiTransferSection.IN_PROGRESS, item(title, "Senders", FfiTransferState.DOWNLOADING),
+        notes = listOf(FfiTransferNote.Downloading(percent.toUByte())), percent = percent,
+    )
+
+    private fun failed(title: String) = group(
+        title, FfiTransferSection.FAILED, item(title, "Mira Vale", FfiTransferState.FAILED),
+        notes = listOf(FfiTransferNote.Problem(FfiTransferProblem.SOURCE_OFFLINE)), removable = listOf("$title.flac"),
+    )
+
+    /** More than the screen shows. */
+    private fun many(row: (String) -> FfiTransferGroup) = (1..12).map { row("Quiet Antenna $it") }.toTypedArray()
+
+    /** The end of the list stands on the lower edge of the sheet, whatever comes or goes. */
+    private fun toTheEnd() {
+        holdEnds()
+        onSheet().performTouchInput { swipeUp() }
+        holdEnds()
+    }
+
+    private fun ringOf(title: String) = compose.onNodeWithContentDescription("Cancel download: $title")
+
+    private fun onSheet() = compose.onNode(isRoot() and hasAnyDescendant(hasText("Transfers")))
+
+    private fun placeOf(shown: SemanticsNodeInteraction): Offset = shown.fetchSemanticsNode().boundsInRoot.center
+
+    /** What a finger asks for at this place of the screen, whatever stands there. */
+    private fun press(place: Offset): List<String> {
+        asked.clear()
+        onSheet().performTouchInput { click(place) }
+        compose.waitForIdle()
+        return asked.toList()
+    }
+
+    /** Once the list is [now], a finger on its way to [place] works nothing. Later it does [what] stands there. */
+    private fun assertHeldAt(place: Offset, now: AppUiState, what: String) {
+        compose.runOnIdle { state.value = now }
+        assertEquals(emptyList<String>(), press(place))
+        holdEnds()
+        assertEquals(listOf(what), press(place))
+    }
+
     private fun picker(state: MatchPickerUiState) = compose.runOnIdle {
         this.state.value = this.state.value.copy(matchPickerState = state)
     }
@@ -689,6 +741,7 @@ class TransfersSheetTest {
             compose.onAllNodesWithText(words).onLast().performScrollTo().assertIsDisplayed()
         }
 
+        holdEnds()
         // Its button is about the missed song, so only the failed one has a menu of its own.
         compose.onNodeWithContentDescription("More options for Brass Orchard").assertDoesNotExist()
         compose.onNodeWithContentDescription("More options for Ash Window").performScrollTo().performClick()
@@ -721,6 +774,7 @@ class TransfersSheetTest {
         show(album(isChecking = false))
         compose.onNodeWithText("Choose match").assertIsDisplayed()
         compose.onNodeWithText("Copper Season").performClick()
+        holdEnds()
         compose.onNodeWithContentDescription("More options for Kiln Weather").performScrollTo().performClick()
         compose.focusSheet()
         compose.onNodeWithText("Check library again").performClick()
@@ -825,6 +879,135 @@ class TransfersSheetTest {
     }
 
     @Test
+    fun aDownloadThatComesMovesTheRingsAboveItInAShortList() {
+        val (amber, quiet) = loading("Amber") to loading("Quiet Antenna")
+        show(amber, quiet, byTouch = true)
+        val place = placeOf(ringOf("Amber"))
+        assertEquals(listOf("stop [Amber]"), press(place))
+        assertHeldAt(place, listing(amber, quiet, loading("Salt Lamp")), "stop [Quiet Antenna]")
+    }
+
+    @Test
+    fun aListThatFillsTheScreenHoldsOnlyWhatMovedOnIt() {
+        val rows = many(::loading)
+        show(*rows, byTouch = true)
+        val third = placeOf(ringOf("Quiet Antenna 3"))
+        compose.runOnIdle { state.value = listing(*rows, loading("Salt Lamp")) }
+        assertEquals(listOf("stop [Quiet Antenna 3]"), press(third))
+        assertHeldAt(third, listing(loading("Amber"), *rows, loading("Salt Lamp")), "stop [Quiet Antenna 2]")
+
+        // At its end it moves down when it gets shorter.
+        toTheEnd()
+        val last = placeOf(ringOf("Salt Lamp"))
+        assertHeldAt(last, listing(loading("Amber"), *rows), "stop [Quiet Antenna 12]")
+    }
+
+    @Test
+    fun asManyTapsAsOneLikesOnClearHistoryStopNothing() {
+        val done = over("Paper Lanterns", "Static Harbor", FfiTransferState.IN_LIBRARY)
+        show(byTouch = true)
+        for (running in listOf(arrayOf(loading("Amber"), loading("Salt Lamp")), many(::loading))) {
+            compose.runOnIdle { state.value = listing(*running, done) }
+            toTheEnd()
+            val place = placeOf(compose.onNodeWithText("Clear history"))
+            assertEquals(listOf("clear [Paper Lanterns.flac]"), press(place))
+            val above = running[running.size - 2].title
+            assertHeldAt(place, listing(*running), "stop [$above]")
+        }
+    }
+
+    @Test
+    fun asManyTapsAsOneLikesOnRemoveFromListTakeOneRow() {
+        show(byTouch = true)
+        for (rows in listOf(arrayOf(failed("Amber"), failed("Salt Lamp")), many(::failed))) {
+            compose.runOnIdle { state.value = listing(*rows) }
+            toTheEnd()
+            val (above, last) = rows.takeLast(2).map { it.title }
+            val place = placeOf(compose.onNodeWithContentDescription("Remove from list: $last"))
+            assertEquals(listOf("dismiss [$last.flac]"), press(place))
+            assertHeldAt(place, listing(*rows.dropLast(1).toTypedArray()), "dismiss [$above.flac]")
+        }
+    }
+
+    @Test
+    fun matchesThatComeLateAreNotChosenByAFingerOnItsWayToAnotherRow() {
+        val finding = MatchPickerUiState(itemKey = "Cold Frame.flac")
+        val matches = (1..4).map { nth ->
+            FfiMatchCandidate(
+                dataSource = "MusicBrainz", id = "r$nth", artist = "Hollow Pines", title = "Pressing $nth", album = null,
+                year = 2019u, country = "GB", disambig = null, perMille = 874u, differs = emptyList(),
+                lengthSecs = null, tracks = null,
+            )
+        }
+        val found = finding.copy(choices = FfiMatchChoices(FfiMatchKind.ALBUM, matches, missingTags = false))
+        show(byTouch = true)
+        for (rows in listOf(arrayOf(failed("Amber")), many(::failed))) {
+            compose.runOnIdle { state.value = listing(nightGarden, *rows).copy(matchPickerState = finding) }
+            holdEnds()
+            // Every place a button had before they came, and where they are now.
+            val places = compose.onAllNodesWithContentDescription("Remove from list: ", substring = true)
+                .fetchSemanticsNodes().map { it.boundsInRoot }.filter { it.height > 40f }.map { it.center }
+            compose.runOnIdle { state.value = state.value.copy(matchPickerState = found) }
+            val use = compose.onAllNodesWithText("Use").fetchSemanticsNodes().map { it.boundsInRoot }
+            assertTrue("$places $use", places.isNotEmpty() && use.size == matches.size)
+            for (place in places + use.filter { it.height > 40f }.map { it.center }) {
+                assertEquals("$place", emptyList<String>(), press(place))
+            }
+        }
+    }
+
+    @Test
+    fun whatTheListenerScrolledCanBePressedAtOnce() {
+        val rows = many(::loading)
+        show(*rows, byTouch = true)
+        val before = placeOf(ringOf("Quiet Antenna 4"))
+        onSheet().performTouchInput { swipe(center, center - Offset(0f, 300f), durationMillis = 400) }
+        compose.waitForIdle()
+        val place = placeOf(ringOf("Quiet Antenna 4"))
+        assertTrue("$before $place", place.y < before.y - 100f)
+        assertEquals(listOf("stop [Quiet Antenna 4]"), press(place))
+    }
+
+    @Test
+    fun aFlickGoesOnWhileRowsMove() {
+        val rows = many(::loading)
+        show(*rows, byTouch = true)
+        fun flick(): Float {
+            val before = placeOf(ringOf("Quiet Antenna 5")).y
+            onSheet().performTouchInput { swipe(center, center - Offset(0f, 200f), durationMillis = 80) }
+            compose.waitForIdle()
+            return before - placeOf(ringOf("Quiet Antenna 5")).y
+        }
+        val free = flick()
+        assertTrue("$free", free > 250f)
+        ringOf("Quiet Antenna 1").performScrollTo()
+        compose.runOnIdle { state.value = listing(loading("Amber"), *rows) }
+        assertEquals(free, flick(), 20f)
+    }
+
+    @Test
+    @OptIn(ExperimentalTestApi::class)
+    fun aKeyWorksWhatMoved() {
+        val rows = many(::loading)
+        show(*rows)
+        val ring = ringOf("Quiet Antenna 2")
+        ring.requestFocus()
+        compose.runOnIdle { state.value = listing(loading("Amber"), *rows) }
+        ring.assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+        compose.runOnIdle { assertEquals(listOf("stop [Quiet Antenna 2]"), asked) }
+    }
+
+    @Test
+    fun aTurnedPhoneHoldsNothing() {
+        state.value = listing(*many(::loading))
+        openInActivity()
+        for (side in sides) {
+            turnTo(side)
+            assertEquals(listOf("stop [Quiet Antenna 2]"), press(placeOf(ringOf("Quiet Antenna 2").performScrollTo())))
+        }
+    }
+
+    @Test
     fun whatMovedUnderAFingerCannotBePressedForHalfASecond() {
         val stop = "Cancel download: Quiet Antenna"
         val harbor = missing("Harbor Light", "Static Harbor", FfiCheckOffer.RUNNING)
@@ -881,12 +1064,12 @@ class TransfersSheetTest {
         compose.runOnIdle {
             state.value = listing(missing("Harbor Light", "Static Harbor", ended = FfiLookEnd.NOT_THERE), pale)
         }
+        // The sheet stands on the lower edge, so the line moves the button above it.
         val buttons = compose.onAllNodesWithText("Check library again")
-        buttons[1].performScrollTo().performClick()
-        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
-        // The button the line stands under is where it was.
         buttons[0].performClick()
-        compose.runOnIdle { assertEquals(listOf("look [Harbor Light.flac]"), asked) }
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+        buttons[1].performClick()
+        compose.runOnIdle { assertEquals(listOf("look [Pale Signal.flac]"), asked) }
     }
 
     @Test
@@ -1015,6 +1198,7 @@ class TransfersSheetTest {
         compose.onNodeWithContentDescription("Cancel album downloads: Copper Season")
             .assertHeightIsAtLeast(48.dp).performClick()
         compose.onNodeWithText("Copper Season").performClick()
+        holdEnds()
         save("transfers-loading")
         compose.onNodeWithText("44%").assertIsDisplayed()
         compose.onNodeWithContentDescription("Cancel download: Low Furnace").performClick()
@@ -1354,6 +1538,7 @@ class TransfersSheetTest {
         picker(
             finding.copy(choices = FfiMatchChoices(FfiMatchKind.ALBUM, listOf(match), missingTags = false)),
         )
+        holdEnds()
         save("transfers-matches")
         compose.onNodeWithText("Use").performScrollTo().performClick()
         compose.onNodeWithText("Hide matches").performScrollTo().performClick()
@@ -1396,6 +1581,7 @@ class TransfersSheetTest {
         picker(
             MatchPickerUiState("Cold Frame.flac", FfiMatchChoices(FfiMatchKind.ALBUM, matches, missingTags = false)),
         )
+        holdEnds()
         compose.onAllNodesWithText("Use")[0].performScrollTo().performClick()
         val refusal = TransferRefusal(TransferRequest.IMPORT, "That release does not fit.")
         compose.runOnIdle {
@@ -1434,6 +1620,7 @@ class TransfersSheetTest {
                 stoppingTransfers = emptySet(), transferRefusals = songs.associateWith { refusal },
             )
         }
+        holdEnds()
         save("transfers-stop-refused")
         compose.onNodeWithText(refusal.reason).assertIsDisplayed()
         compose.onNodeWithContentDescription(ring).performClick()

@@ -212,10 +212,6 @@ internal fun TransferList(
     val focused = remember { FocusedMiss() }
     val misses = groups.filter { it.section == FfiTransferSection.NEEDS_ATTENTION }
     val left = focused.groupId?.takeIf { id -> misses.none { it.groupId == id } }
-    val held = heldSpots(groups, state.openAlbums) { group, song ->
-        val told = RowTold(group, state.refusals)
-        if (song == null) told.refusal != null || (told.looksHere && told.isLookTold) else told.isToldOf(song)
-    }
     val headingNext = left?.let { id -> (misses.firstOrNull() ?: groups.find { it.groupId == id })?.section }
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val listWidth = maxWidth
@@ -232,7 +228,6 @@ internal fun TransferList(
                             missing = rows.sumOf { it.value.check?.missing?.toInt() ?: 0 },
                             focus = takesFocus(section == headingNext) { focused.groupId = null },
                             onClearHistory = actions.clearHistory,
-                            modifier = Modifier.passedOver(Spot.Heading(section) in held),
                         )
                         // Rows with a button stand by themselves, the others share a card. A shared card is
                         // told apart by its place among them, so it stays when its first row goes.
@@ -262,7 +257,6 @@ internal fun TransferList(
                                                     group = group,
                                                     state = state,
                                                     listWidth = listWidth,
-                                                    held = held,
                                                     actions = actions,
                                                     onAction = { action, song ->
                                                         // A finger gives no focus to what it taps.
@@ -343,7 +337,6 @@ private fun SectionHeading(
     /** Of its words. */
     focus: Modifier,
     onClearHistory: () -> Unit,
-    modifier: Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -365,7 +358,7 @@ private fun SectionHeading(
         FfiTransferSection.COMPLETED -> stringResource(R.string.downloads_clear_history_hint)
         FfiTransferSection.FAILED, FfiTransferSection.IN_PROGRESS -> null
     }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         // What does not fit beside the heading goes under it.
         FlowRow(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -408,6 +401,7 @@ private fun SectionHeading(
                     modifier = Modifier
                         .align(Alignment.CenterVertically)
                         .reachesOver(start = 8.dp, end = 8.dp, vertical = ((48.dp - line) / 2).coerceAtLeast(0.dp))
+                        .heldAfterMoves(rememberHold())
                         .heightIn(min = 48.dp),
                 ) {
                     Text(
@@ -490,7 +484,6 @@ private fun TransferRow(
     group: FfiTransferGroup,
     state: TransferListState,
     listWidth: Dp,
-    held: Set<Spot>,
     actions: TransferListActions,
     /** With the song whose own menu asks for it. */
     onAction: (FfiTransferAction, song: FfiTransferItem?) -> Unit,
@@ -541,8 +534,7 @@ private fun TransferRow(
         }
     }
 
-    val isHeld = Spot.Row(group.groupId) in held
-    Column(modifier.fillMaxWidth().passedOver(isHeld)) {
+    Column(modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = margin, vertical = 14.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -553,6 +545,7 @@ private fun TransferRow(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
                         .weight(1f)
+                        .heldAfterMoves(rememberHold())
                         .then(
                             when {
                                 group.isAlbum -> Modifier.opensSongs(songsOpen) {
@@ -643,7 +636,6 @@ private fun TransferRow(
                     menu = menu,
                     sent = if (isStopping) FfiTransferAction.STOP_DOWNLOADS else null,
                     margin = margin,
-                    isHeld = isHeld,
                 ) { onAction(it, null) }
             }
             if (!isWide && button != null) {
@@ -670,22 +662,23 @@ private fun TransferRow(
                 val firstTold = group.items.find { it.state == FfiTransferState.NEEDS_ATTENTION && told.isToldOf(it) }
                 group.items.forEach { item ->
                     val isMissing = item.state == FfiTransferState.NEEDS_ATTENTION
-                    SongRow(
-                        isHeld = isHeld || Spot.Song(item.item) in held,
-                        item = item,
-                        width = rowWidth,
-                        margin = margin,
-                        isStopping = item.item in state.stopping,
-                        notice = when {
-                            !told.isToldOf(item) -> null
-                            isMissing -> looked
-                            else -> told.refusalOf(item)?.let { RowNotice(it.reason) }
-                        },
-                        // One look was for all that miss.
-                        saysNotice = !isMissing || item == firstTold,
-                        onStop = { onAction(FfiTransferAction.STOP_DOWNLOADS, item) },
-                        onPick = { onAction(it, item) },
-                    )
+                    key(item.item) {
+                        SongRow(
+                            item = item,
+                            width = rowWidth,
+                            margin = margin,
+                            isStopping = item.item in state.stopping,
+                            notice = when {
+                                !told.isToldOf(item) -> null
+                                isMissing -> looked
+                                else -> told.refusalOf(item)?.let { RowNotice(it.reason) }
+                            },
+                            // One look was for all that miss.
+                            saysNotice = !isMissing || item == firstTold,
+                            onStop = { onAction(FfiTransferAction.STOP_DOWNLOADS, item) },
+                            onPick = { onAction(it, item) },
+                        )
+                    }
                 }
             }
         }
@@ -803,6 +796,7 @@ private fun MainButton(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
         // Every row has one, so it says which it is.
         modifier = modifier
+            .heldAfterMoves(rememberHold(does = action))
             .heightIn(min = 48.dp)
             .semantics {
                 contentDescription = "$label: $title"
@@ -945,6 +939,7 @@ private fun StopButton(
         onClick = { if (!isStopping) onClick() },
         modifier = Modifier
             .reachesOver(start = 6.dp, end = 6.dp, vertical = TargetReach)
+            .heldAfterMoves(rememberHold())
             .size(48.dp)
             .semantics { if (isStopping) disabled() },
     ) {
@@ -972,7 +967,6 @@ private class DotsFocus {
 
 @Composable
 private fun SongRow(
-    isHeld: Boolean,
     item: FfiTransferItem,
     width: Dp,
     margin: Dp,
@@ -1001,7 +995,6 @@ private fun SongRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .passedOver(isHeld)
             .heightIn(min = 52.dp)
             .padding(vertical = 4.dp),
     ) {
@@ -1036,7 +1029,6 @@ private fun SongRow(
                 else -> null
             },
             margin = margin,
-            isHeld = isHeld,
             onFocused = { dotsFocus.isHeld = it },
             onPick = onPick,
         )
@@ -1132,7 +1124,6 @@ private fun RowMenu(
     /** What the server was asked for already. */
     sent: FfiTransferAction?,
     margin: Dp,
-    isHeld: Boolean,
     onFocused: (Boolean) -> Unit = {},
     onPick: (FfiTransferAction) -> Unit,
 ) {
@@ -1142,11 +1133,13 @@ private fun RowMenu(
     if (menu.isEmpty() && entries == null) return
     val colors = LocalSoulbeetColors.current
     val touches = remember { MutableInteractionSource() }
+    val hold = rememberHold()
     val expanded = entries != null
     Box(Modifier.reachesOver(start = 12.dp, end = margin, vertical = TargetReach)) {
         Box(
             contentAlignment = Alignment.CenterEnd,
             modifier = Modifier
+                .heldAfterMoves(hold)
                 .size(48.dp)
                 .onFocusChanged { onFocused(it.isFocused) }
                 .clickable(interactionSource = touches, indication = null, role = Role.Button) { opened = menu },
@@ -1182,7 +1175,7 @@ private fun RowMenu(
                     shape = SoulbeetShapes.md,
                     border = BorderStroke(1.dp, colors.borderDefault),
                     shadowElevation = 8.dp,
-                    modifier = Modifier.width(280.dp).passedOver(isHeld),
+                    modifier = Modifier.width(280.dp).passedOver(hold),
                 ) {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(5.dp)) {
                         entries.forEach { (action, isOffered) ->
