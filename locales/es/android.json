@@ -858,7 +858,7 @@
   "android_player_preview_can_count": "Esta vista previa puede contar en tu historial de escucha.",
   "android_player_preview_wont_count": "Esta vista previa no contará en tu historial de escucha.",
   "android_settings_endless_offline": "Sin conexión. Los cambios quedan aquí.",
-  "android_settings_endless_failed": "Sin sincronizar. Se usa este dispositivo.",
+  "android_settings_endless_failed": "Sin sincronizar, solo en este dispositivo.",
   "android_settings_endless_conflict": "Cambiado en otro dispositivo. ¿Qué ajustes quieres?",
   "android_settings_endless_unavailable": "No se cargaron los ajustes.",
   "android_settings_endless_keep_local": "Conservar los míos",

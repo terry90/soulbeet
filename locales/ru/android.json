@@ -902,7 +902,7 @@
   "android_player_preview_can_count": "Это превью может попасть в историю прослушиваний.",
   "android_player_preview_wont_count": "Это превью не попадёт в историю прослушиваний.",
   "android_settings_endless_offline": "Нет сети. Изменения остаются здесь.",
-  "android_settings_endless_failed": "Нет синхронизации. Действует это устройство.",
+  "android_settings_endless_failed": "Не синхронизировано, только на этом устройстве.",
   "android_settings_endless_conflict": "Изменено на другом устройстве. Какие настройки оставить?",
   "android_settings_endless_unavailable": "Настройки не загружены.",
   "android_settings_endless_keep_local": "Оставить мои",

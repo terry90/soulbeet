@@ -9,15 +9,15 @@ use soulbeet_i18n::Translator;
 
 use super::folder_manager::{DETAIL, TITLE};
 use super::panel::{
-    BadgeTone, Loading, SettingBadge, SettingList, SettingsSection, FORM_REMOVE_BUTTON_CLASS,
-    FORM_SECONDARY_BUTTON_CLASS, LABEL_CLASS, PRIMARY_BUTTON_CLASS,
+    BadgeTone, Loading, SettingBadge, SettingList, SettingsSection, FORM_SECONDARY_BUTTON_CLASS,
+    LABEL_CLASS, PRIMARY_BUTTON_CLASS,
 };
 use super::setting_status::{InPlaceOf, SettingStatus};
 use crate::auth::{use_auth, Auth};
 use crate::components::error_display::current_translator;
 use crate::{
-    friendly_error, use_i18n, use_press_place, Autofill, ChangingWords, ConfirmModal, FieldKind,
-    IconChevronRight, IconLoader, IconPlus, IconRefreshCw, IconTrash2, Modal, Notices, TextInput,
+    button_classes, friendly_error, use_i18n, use_press_place, Autofill, ButtonShape, ButtonSize,
+    ButtonVariant, ChangingWords, ConfirmModal, FieldKind, IconChevronRight, IconLoader, IconPlus, IconRefreshCw, IconTrash2, Modal, Notices, TextInput,
 };
 
 const FIELD: &str = "min-h-[44px] bg-beet-sunken text-[13px] focus:bg-beet-surface";
@@ -695,7 +695,7 @@ fn PersonEditor(household: Household, user: UserSummary, own: bool) -> Element {
                             r#type: "button",
                             aria_disabled: held,
                             aria_busy: deletes.then_some("true"),
-                            class: "{FORM_REMOVE_BUTTON_CLASS} self-start @min-[440px]:self-center shrink-0",
+                            class: "{button_classes(ButtonVariant::Danger, ButtonSize::Lg, ButtonShape::Rounded)} self-start @min-[440px]:self-center shrink-0 aria-disabled:opacity-50 aria-disabled:cursor-default",
                             onclick: move |_| if !busy {
                                 household.forget();
                                 household.asks_to_delete.set(true);
@@ -722,7 +722,8 @@ fn DeleteQuestion(household: Household, user: UserSummary) -> Element {
     });
     rsx! {
         ConfirmModal {
-            message: t.settings_users_delete_confirm(&user.username),
+            title: t.settings_users_delete_question(&user.username),
+            message: t.settings_users_delete_confirm(),
             confirm_label: t.settings_common_delete(),
             danger: true,
             on_confirm: move |()| if place.press() {
@@ -938,6 +939,11 @@ mod tests {
         for id in ["user-role", "user-unlink", "reset-user-password", "user-delete"] {
             assert!(html.contains(&format!("id=\"{id}\"")), "{id}: {html}");
         }
+        // The question names who is meant in its title.
+        screen.on(|mut household| household.asks_to_delete.set(true));
+        let asked = screen.html();
+        assert!(asked.contains(">Delete listener-b?</h2>") && !asked.contains(">Delete listener-b? This"), "{asked}");
+        screen.on(|mut household| household.asks_to_delete.set(false));
         // The own account has no password of its own to reset here, and is not to be deleted.
         screen.on(|mut household| household.open.set(Some("a".into())));
         let html = screen.html();

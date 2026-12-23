@@ -858,7 +858,7 @@
   "android_player_preview_can_count": "This preview can count in your listening history.",
   "android_player_preview_wont_count": "This preview won’t count in your listening history.",
   "android_settings_endless_offline": "Offline. Changes stay on this device.",
-  "android_settings_endless_failed": "Not synced. Using this device.",
+  "android_settings_endless_failed": "Not synced, only on this device.",
   "android_settings_endless_conflict": "Changed on another device. Which settings should apply?",
   "android_settings_endless_unavailable": "Couldn’t load queue settings.",
   "android_settings_endless_keep_local": "Keep mine",
