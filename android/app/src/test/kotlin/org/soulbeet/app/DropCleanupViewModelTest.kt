@@ -87,13 +87,10 @@ class DropCleanupViewModelTest {
     @Test
     fun aPickWithoutASongSaysSoInsteadOfIgnoringKeepAndDrop() = runTest(testDispatcher) {
         val (vm, _) = newViewModel()
-        fun pick(songId: String?) = TriageCardItem(
-            FfiDiscoveryTrack(
-                id = "dt-1", songId = songId, artist = "Vela Norte", title = "Silver Hours", album = null, folderPath = null,
-                profileSlug = null, mixSlug = null, status = "pending", createdAt = "2026-12-01T12:00:00Z", expiresAt = null,
-                reasonJson = null, excludeFromCoreTaste = false, updatedAt = 1L,
-            ),
-            track = null, isOfflineCached = false,
+        fun pick(songId: String?) = FfiDiscoveryTrack(
+            id = "dt-1", songId = songId, artist = "Vela Norte", title = "Silver Hours", album = null, folderPath = null,
+            profileSlug = null, mixSlug = null, status = "pending", createdAt = "2026-12-01T12:00:00Z", expiresAt = null,
+            reasonJson = null, excludeFromCoreTaste = false, updatedAt = 1L,
         )
         assertEquals("song-1", vm.songOf(pick("song-1")))
         assertNull(vm.uiState.value.notice)

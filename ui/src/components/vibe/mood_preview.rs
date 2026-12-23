@@ -82,6 +82,15 @@ impl MoodStage {
         matches!(self, Self::Match { .. })
     }
 
+    /// How many songs the words name, the older number while there is no new one.
+    pub const fn count(self) -> u32 {
+        match self {
+            Self::Match { count, .. } => count,
+            Self::Updating { last } | Self::Stale { last, .. } => last,
+            Self::Checking | Self::FirstFailed(_) | Self::NoMatch | Self::EmptyLibrary => 0,
+        }
+    }
+
     /// Whether pressing play on a mood can start anything.
     pub const fn moods_can_start(self) -> bool {
         match self {
@@ -249,8 +258,13 @@ impl MoodMixer {
         self.preview.read().samples().to_vec()
     }
 
-    pub fn starting(&self) -> Option<StartedWith> {
-        self.starting.read().as_ref().map(|(_, with)| *with)
+    /// The filters of a mix on its way, and the button it was started with.
+    pub fn starting(&self) -> Option<(VibeFilter, StartedWith)> {
+        self.starting.read().clone()
+    }
+
+    fn is_starting(&self, filter: &VibeFilter) -> bool {
+        self.starting.peek().as_ref().is_some_and(|(mix, _)| mix == filter)
     }
 
     /// Asks again with the filters as they are now.
@@ -263,19 +277,19 @@ impl MoodMixer {
         self.preview.peek().stage(&self.filter.peek(), trouble).playable()
     }
 
-    /// Starts the mix on screen, unless it is not settled or already starting.
+    /// Starts the mix on screen, unless it is not settled or already starting. It takes over from
+    /// a mood with other filters.
     pub fn start_current(&mut self, player: PlayerContext) -> Option<MoodStart> {
-        if self.starting.peek().is_some() || !self.can_play_current() {
+        let filter = self.filter.peek().clone();
+        if self.is_starting(&filter) || !self.can_play_current() {
             return None;
         }
-        let filter = self.filter.peek().clone();
         self.press_play(player, filter, StartedWith::PlayMix)
     }
 
     /// Selects a named mood and starts it. A second mood takes over from the first.
     pub fn start_mood(&mut self, player: PlayerContext, filter: VibeFilter) -> Option<MoodStart> {
-        let same = self.starting.peek().as_ref().is_some_and(|(mix, _)| *mix == filter);
-        if same || self.source.peek().trouble().is_some() {
+        if self.is_starting(&filter) || self.source.peek().trouble().is_some() {
             return None;
         }
         if *self.filter.peek() != filter {
@@ -871,6 +885,41 @@ mod tests {
             assert!(mixer.starting.peek().is_none());
             assert_eq!(*mixer.filter.peek(), calm);
         });
+    }
+
+    #[tokio::test]
+    async fn play_mix_takes_over_from_a_mood_with_other_filters() {
+        let (calm, warm) = (feels(&[VibeFeel::Chill]), feels(&[VibeFeel::Warm]));
+        let mut dom = bench();
+        settle(&mut dom).await;
+        reply(0, Ok(answer(2_384, 6)));
+        settle(&mut dom).await;
+        let (mut mixer, player) = mixer();
+        let first = dom
+            .in_scope(ScopeId::ROOT, || mixer.start_mood(player, calm.clone()))
+            .unwrap();
+        settle(&mut dom).await;
+        reply(1, Ok(answer(142, 6)));
+        settle(&mut dom).await;
+        assert!(stage().playable());
+        // The same mix is on its way already.
+        assert_eq!(dom.in_scope(ScopeId::ROOT, || mixer.start_current(player)), None);
+
+        change(&dom, warm.clone());
+        settle(&mut dom).await;
+        assert_eq!(
+            dom.in_scope(ScopeId::ROOT, || mixer.starting()),
+            Some((calm, StartedWith::MoodCard))
+        );
+        reply(2, Ok(answer(37, 6)));
+        settle(&mut dom).await;
+        let second = dom.in_scope(ScopeId::ROOT, || mixer.start_current(player));
+        let second = second.expect("Play mix starts what is on the screen");
+        assert_eq!(second.filter, warm);
+        let end = end_of(&mut dom, first, Ok(answer(142, 50)), |_, _| {}).await;
+        assert_eq!(end, MoodStartEnd::Superseded);
+        let end = end_of(&mut dom, second, Ok(answer(37, 37)), |_, _| {}).await;
+        assert!(matches!(end, MoodStartEnd::Play(songs) if songs.len() == 37));
     }
 
     /// What becomes of a mix whose songs arrive after `meanwhile`, with three songs in the queue.

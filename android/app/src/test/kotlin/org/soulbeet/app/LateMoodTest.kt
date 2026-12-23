@@ -113,9 +113,9 @@ class LateMoodTest {
         }
     }
 
-    private fun idleFor(ms: Long, done: () -> Boolean = { false }) = runBlocking {
+    private fun idleFor(ms: Long) = runBlocking {
         val until = System.nanoTime() + ms * 1_000_000
-        while (System.nanoTime() < until && !done()) {
+        while (System.nanoTime() < until) {
             shadowOf(Looper.getMainLooper()).idle()
             delay(1)
         }
@@ -154,8 +154,19 @@ class LateMoodTest {
         service!!.onStartCommand(press, 0, 1)
     }
 
-    /** The queue of the phone and what was sent to other devices, after the songs came. */
-    private fun lateMix(before: (MainViewModel) -> Unit = {}, meanwhile: (MainViewModel) -> Unit): Late = runBlocking {
+    /** The queue of the phone and what was sent to other devices, once the mix plays. */
+    private fun played(before: (MainViewModel) -> Unit = {}, meanwhile: (MainViewModel) -> Unit) =
+        lateMix(plays = true, before, meanwhile)
+
+    /** The same after a mix that has to stay away. */
+    private fun dropped(before: (MainViewModel) -> Unit = {}, meanwhile: (MainViewModel) -> Unit) =
+        lateMix(plays = false, before, meanwhile)
+
+    private fun lateMix(
+        plays: Boolean,
+        before: (MainViewModel) -> Unit,
+        meanwhile: (MainViewModel) -> Unit,
+    ): Late = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val stub = ConnectRemoteControlTest.StubCoreClient((queued + mix + "added").associateWith { sampleTrack(it, it, "Artist") })
         val core = object : CoreClient by stub {
@@ -190,12 +201,19 @@ class LateMoodTest {
                 before(vm)
                 vm.playMood(mood)
                 awaitMain { server.asked.get() }
+                val choice = vm.musicChoice()
                 meanwhile(vm)
-                idleFor(150)
+                // The press has to arrive, and what does not count shows only by the mix.
+                if (plays) idleFor(150) else awaitMain { vm.musicChoice() != choice }
                 server.answer()
                 awaitMain { vm.vibeStudioState.value.startingMood == null }
-                val left = vm.uiState.value.playback.queueTrackIds
-                idleFor(600) { vm.uiState.value.playback.queueTrackIds != left || stub.sentCommands.any { it.second is FfiConnectCommand.LoadQueue } }
+                if (plays) {
+                    awaitMain {
+                        vm.uiState.value.playback.queueTrackIds == mix || stub.sentCommands.any { it.second is FfiConnectCommand.LoadQueue }
+                    }
+                } else {
+                    idleFor(600)
+                }
                 Late(
                     queue = vm.uiState.value.playback.queueTrackIds,
                     sent = stub.sentCommands.map { (device, command) -> "$device ${command::class.simpleName}" },
@@ -213,63 +231,63 @@ class LateMoodTest {
 
     @Test
     fun theMixPlaysWhenTheListenerOnlyWaited() {
-        assertEquals(mix, lateMix {}.queue)
-        assertEquals(mix, lateMix { it.seekTo(50_000L); it.cycleRepeatMode() }.queue)
+        assertEquals(mix, played {}.queue)
+        assertEquals(mix, played { it.seekTo(50_000L); it.cycleRepeatMode() }.queue)
     }
 
     @Test
     fun theMixPlaysWhenTheMusicWentOnOrPausedByItself() {
-        assertEquals("Endless", mix, lateMix { player!!.seekTo(2, C.TIME_UNSET) }.queue)
-        assertEquals("a call", mix, lateMix { player!!.pause() }.queue)
+        assertEquals("Endless", mix, played { player!!.seekTo(2, C.TIME_UNSET) }.queue)
+        assertEquals("a call", mix, played { player!!.pause() }.queue)
     }
 
     @Test
     fun aDropThatIsOverChangesNothingAnymore() {
-        assertEquals(mix, lateMix { it.removeTrackFromQueueAction("gone") }.queue)
-        assertEquals(listOf("a", "b", "c"), lateMix { it.removeTrackFromQueueAction("d") }.queue)
+        assertEquals(mix, played { it.removeTrackFromQueueAction("gone") }.queue)
+        assertEquals(listOf("a", "b", "c"), dropped { it.removeTrackFromQueueAction("d") }.queue)
     }
 
     @Test
     fun aChoiceMadeOutsideTheAppCountsToo() {
-        assertEquals("Next", queued, lateMix { notification!!.seekToNextMediaItem() }.queue)
-        assertEquals("Previous", queued, lateMix { notification!!.seekToPreviousMediaItem() }.queue)
-        assertEquals("notification", queued, lateMix { notification!!.pause() }.queue)
-        assertEquals("widget", queued, lateMix { widget!!.pause() }.queue)
-        assertEquals("headset", queued, lateMix { pressOnHeadset(KeyEvent.KEYCODE_MEDIA_PAUSE) }.queue)
+        assertEquals("Next", queued, dropped { notification!!.seekToNextMediaItem() }.queue)
+        assertEquals("Previous", queued, dropped { notification!!.seekToPreviousMediaItem() }.queue)
+        assertEquals("notification", queued, dropped { notification!!.pause() }.queue)
+        assertEquals("widget", queued, dropped { widget!!.pause() }.queue)
+        assertEquals("headset", queued, dropped { pressOnHeadset(KeyEvent.KEYCODE_MEDIA_PAUSE) }.queue)
     }
 
     @Test
     fun aSongAddedMeanwhileStaysWithItsQueue() {
         val song = sampleTrack("added", "added", "Artist")
-        assertEquals(queued + "added", lateMix { it.enqueueTrackLast(song) }.queue)
-        assertEquals(listOf("a", "b", "added", "c", "d"), lateMix { it.enqueueTrackNext(song) }.queue)
+        assertEquals(queued + "added", dropped { it.enqueueTrackLast(song) }.queue)
+        assertEquals(listOf("a", "b", "added", "c", "d"), dropped { it.enqueueTrackNext(song) }.queue)
     }
 
     @Test
     fun aSongChosenMeanwhileKeepsPlaying() {
-        assertEquals("choose", queued, lateMix { it.playQueueIndex(3) }.queue)
-        assertEquals("Next", queued, lateMix { it.skipNext() }.queue)
-        assertEquals("Previous", queued, lateMix { it.skipPrevious() }.queue)
-        assertEquals("play or pause", queued, lateMix { it.togglePlayPause() }.queue)
+        assertEquals("choose", queued, dropped { it.playQueueIndex(3) }.queue)
+        assertEquals("Next", queued, dropped { it.skipNext() }.queue)
+        assertEquals("Previous", queued, dropped { it.skipPrevious() }.queue)
+        assertEquals("play or pause", queued, dropped { it.togglePlayPause() }.queue)
     }
 
     @Test
     fun aQueueChangedMeanwhileStaysAsItIs() {
-        assertEquals("remove", listOf("a", "b", "c"), lateMix { it.removeQueueItemAt(3) }.queue)
-        assertEquals("move", listOf("a", "b", "d", "c"), lateMix { it.moveQueueItem(3, 2) }.queue)
-        assertEquals("clear", emptyList<String>(), lateMix { it.clearQueue() }.queue)
+        assertEquals("remove", listOf("a", "b", "c"), dropped { it.removeQueueItemAt(3) }.queue)
+        assertEquals("move", listOf("a", "b", "d", "c"), dropped { it.moveQueueItem(3, 2) }.queue)
+        assertEquals("clear", emptyList<String>(), dropped { it.clearQueue() }.queue)
     }
 
     @Test
     fun theMixNeverStartsInAnotherRoomThanItWasPressedFor() {
-        val toKitchen = lateMix { it.selectRemoteDeviceToControl("kitchen") }
+        val toKitchen = dropped { it.selectRemoteDeviceToControl("kitchen") }
         assertEquals(queued, toKitchen.queue)
         assertEquals(emptyList<String>(), toKitchen.sent)
 
-        val toStudy = lateMix(before = { it.selectRemoteDeviceToControl("kitchen") }) { it.selectRemoteDeviceToControl("study") }
+        val toStudy = dropped(before = { it.selectRemoteDeviceToControl("kitchen") }) { it.selectRemoteDeviceToControl("study") }
         assertEquals(emptyList<String>(), toStudy.sent)
 
-        val toPhone = lateMix(before = { it.selectRemoteDeviceToControl("kitchen") }) { it.switchToLocalControl() }
+        val toPhone = dropped(before = { it.selectRemoteDeviceToControl("kitchen") }) { it.switchToLocalControl() }
         assertEquals(queued, toPhone.queue)
         assertEquals(emptyList<String>(), toPhone.sent)
     }
@@ -277,14 +295,14 @@ class LateMoodTest {
     @Test
     fun anotherDeviceKeepsWhatTheListenerDidOnIt() {
         val control: (MainViewModel) -> Unit = { it.selectRemoteDeviceToControl("kitchen") }
-        assertEquals(listOf("kitchen LoadQueue"), lateMix(control) {}.sent)
-        assertEquals(listOf("kitchen Seek", "kitchen LoadQueue"), lateMix(control) { it.seekTo(50_000L) }.sent)
-        assertEquals(listOf("kitchen TogglePlay"), lateMix(control) { it.togglePlayPause() }.sent)
-        assertEquals(listOf("kitchen Next"), lateMix(control) { it.skipNext() }.sent)
-        assertEquals(listOf("kitchen JumpToQueueIndex"), lateMix(control) { it.playQueueIndex(1) }.sent)
+        assertEquals(listOf("kitchen LoadQueue"), played(control) {}.sent)
+        assertEquals(listOf("kitchen Seek", "kitchen LoadQueue"), played(control) { it.seekTo(50_000L) }.sent)
+        assertEquals(listOf("kitchen TogglePlay"), dropped(control) { it.togglePlayPause() }.sent)
+        assertEquals(listOf("kitchen Next"), dropped(control) { it.skipNext() }.sent)
+        assertEquals(listOf("kitchen JumpToQueueIndex"), dropped(control) { it.playQueueIndex(1) }.sent)
         assertEquals(
             listOf("kitchen EnqueueLast"),
-            lateMix(control) { it.enqueueTrackLast(sampleTrack("added", "added", "Artist")) }.sent,
+            dropped(control) { it.enqueueTrackLast(sampleTrack("added", "added", "Artist")) }.sent,
         )
     }
 
@@ -294,9 +312,9 @@ class LateMoodTest {
             it.selectRemoteDeviceToControl("kitchen")
             it.onConnectStateUpdated(reported(device("kitchen"), device("study")))
         }
-        val goesOn = lateMix(control) { it.onConnectStateUpdated(reported(device("kitchen"), device("study", listOf("other")))) }
+        val goesOn = played(control) { it.onConnectStateUpdated(reported(device("kitchen"), device("study", listOf("other")))) }
         assertEquals(listOf("kitchen LoadQueue"), goesOn.sent)
-        val started = lateMix(control) { it.onConnectStateUpdated(reported(device("kitchen", listOf("other")), device("study"))) }
+        val started = dropped(control) { it.onConnectStateUpdated(reported(device("kitchen", listOf("other")), device("study"))) }
         assertEquals(emptyList<String>(), started.sent)
     }
 }

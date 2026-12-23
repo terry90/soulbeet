@@ -189,7 +189,7 @@ fun DiscoverScreen(
     onUpdateMoodFilter: (VibeFilterUi) -> Unit = {},
     onResetMoodFilter: () -> Unit = {},
     onPlayMoodPreviewTrack: (ContextualMixTrackUi) -> Unit = {},
-    onClearTuningLivingMix: () -> Unit = {},
+    onSaveAsNewLivingMix: () -> Unit = {},
     onDismissLivingMixEditor: () -> Unit = {},
     onSaveVibeAsLivingMix: (SaveVibeMixRequestUi) -> Unit = {},
     onUpdateExistingLivingMix: (
@@ -430,7 +430,7 @@ fun DiscoverScreen(
                     onUpdateFilter = onUpdateMoodFilter,
                     onResetFilter = onResetMoodFilter,
                     onPlaySample = onPlayMoodPreviewTrack,
-                    onSaveAsNew = onClearTuningLivingMix,
+                    onSaveAsNew = onSaveAsNewLivingMix,
                     onRowAboveClosed = { height -> listState.dispatchRawDelta(-height.toFloat()) },
                     modifier = Modifier.animateItem(),
                 )

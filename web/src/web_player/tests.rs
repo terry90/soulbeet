@@ -2249,3 +2249,46 @@ fn songs_from_another_device_count_before_they_are_fetched() {
         assert!(!chooses(ConnectCommand::SetEndless { enabled: true }));
     });
 }
+
+#[tokio::test]
+async fn play_now_in_the_details_says_that_a_pick_has_no_song_and_changes_nothing() {
+    use super::play_inspected;
+    use dioxus::prelude::*;
+    use ui::PlayerCommand;
+
+    let mut dom = VirtualDom::new(|| {
+        let notices = ui::use_notices();
+        rsx! { ui::FloatingNotice { notices } }
+    });
+    dom.rebuild_in_place();
+    let mut press = |song: &str| {
+        let sent = dom.in_scope(ScopeId::APP, || {
+            let sent = CopyValue::new(Vec::new());
+            let player = ui::PlayerContext::new(
+                Signal::new(PlayerState::default()),
+                Signal::new(0.0),
+                Signal::new(0.0),
+                Memo::new(|| false),
+                Callback::new(move |command| {
+                    let mut sent = sent;
+                    sent.write().push(command);
+                }),
+            );
+            let pick = PlayerTrack {
+                id: song.to_string(),
+                discovery_track_id: Some("dt-1".to_string()),
+                ..Default::default()
+            };
+            play_inspected(consume_context(), player, pick);
+            let sent = sent.peek().clone();
+            sent
+        });
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        (sent, dioxus::ssr::render(&dom))
+    };
+    let (sent, html) = press("");
+    assert!(sent.is_empty(), "{sent:?}");
+    assert!(html.contains("ready yet."), "{html}");
+    let (sent, _) = press("song-1");
+    assert!(matches!(sent.as_slice(), [PlayerCommand::PlayTrack(track)] if track.id == "song-1"), "{sent:?}");
+}

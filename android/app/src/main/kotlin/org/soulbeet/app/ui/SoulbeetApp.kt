@@ -489,11 +489,11 @@ private fun MainStudioShell(
                     onRefreshDiscover = viewModel::refreshDiscoverNow,
                     onPreviewTriageCard = viewModel::playTriageFrom,
                     onKeepTriageCard = { card ->
-                        val songId = viewModel.songOf(card) ?: return@DiscoverScreen
+                        val songId = viewModel.songOf(card.discovery) ?: return@DiscoverScreen
                         viewModel.keepDiscoveryTrack(songId, card.discovery.id, card.discovery.title)
                     },
                     onDropTriageCard = { card ->
-                        val songId = viewModel.songOf(card) ?: return@DiscoverScreen
+                        val songId = viewModel.songOf(card.discovery) ?: return@DiscoverScreen
                         viewModel.dropDiscoveryTrackWithUndo(
                             trackId = songId,
                             title = card.discovery.title,
@@ -528,7 +528,7 @@ private fun MainStudioShell(
                     onUpdateMoodFilter = viewModel::updateMoodFilter,
                     onResetMoodFilter = viewModel::resetMoodFilter,
                     onPlayMoodPreviewTrack = viewModel::playMoodPreviewTrack,
-                    onClearTuningLivingMix = viewModel::clearTuningLivingMix,
+                    onSaveAsNewLivingMix = viewModel::saveAsNewLivingMix,
                     onDismissLivingMixEditor = viewModel::dismissLivingMixEditor,
                     onSaveVibeAsLivingMix = viewModel::saveVibeAsLivingMix,
                     onUpdateExistingLivingMix = viewModel::updateExistingLivingMix,
@@ -603,11 +603,11 @@ private fun MainStudioShell(
                     onGoToTrackArtist = viewModel::openArtistForTrack,
                     onCreatePlaylist = { name, comment -> viewModel.createPlaylist(name, comment) },
                     onKeepDiscovery = { disc ->
-                        val songId = disc.songId ?: return@LibraryScreen
+                        val songId = viewModel.songOf(disc) ?: return@LibraryScreen
                         viewModel.keepDiscoveryTrack(songId, disc.id, disc.title)
                     },
                     onDropDiscovery = { disc ->
-                        val songId = disc.songId ?: return@LibraryScreen
+                        val songId = viewModel.songOf(disc) ?: return@LibraryScreen
                         viewModel.dropDiscoveryTrackWithUndo(songId, disc.title, disc.artist, disc.id)
                     },
                     onLibraryTrackQueryChange = viewModel::setLibraryTrackQuery,

@@ -4956,7 +4956,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openSaveLivingMixSheet() = vibeStudioController.openSaveMixSheet()
 
-    fun clearTuningLivingMix() = vibeStudioController.clearTuningMix()
+    fun saveAsNewLivingMix() = vibeStudioController.saveAsNewMix()
 
     fun openEditLivingMixSheet(mix: ContextualMixDefinitionUi) = vibeStudioController.openEditMixSheet(mix)
 
@@ -5416,9 +5416,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** The song of a pick. Says so while it has none. */
-    fun songOf(card: TriageCardItem): String? {
-        if (card.discovery.songId == null) showNotice(savedLanguageString(R.string.discover_preview_pending))
-        return card.discovery.songId
+    fun songOf(pick: FfiDiscoveryTrack): String? {
+        if (pick.songId == null) showNotice(savedLanguageString(R.string.discover_preview_pending))
+        return pick.songId
     }
 
     /**

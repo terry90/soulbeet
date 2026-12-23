@@ -172,6 +172,21 @@ pub fn use_studio() -> WebStudioContext {
     use_context::<WebStudioContext>()
 }
 
+fn song_or_notice(notices: ui::Notices, track: &PlayerTrack) -> bool {
+    let ready = !track.id.is_empty();
+    if !ready {
+        notices.show(ui::i18n::active_translator().discover_preview_pending().to_string());
+    }
+    ready
+}
+
+/// Play now in the details of `track`.
+pub fn play_inspected(notices: ui::Notices, player: PlayerContext, track: PlayerTrack) {
+    if song_or_notice(notices, &track) {
+        player.play_track(track);
+    }
+}
+
 /// The HTTP reply supplies the ID needed to consume buffered download events.
 /// Keep it alive across route changes, but cancel it with the player provider.
 pub(super) fn spawn_acquire_request(
@@ -1248,12 +1263,7 @@ impl WebStudioContext {
 
     /// Whether `track` has a song by now. Says so when it has none, and what plays goes on.
     pub fn has_song_to_play(&self, track: &PlayerTrack) -> bool {
-        let ready = !track.id.is_empty();
-        if !ready {
-            let mut studio = *self;
-            studio.show_toast(ui::i18n::active_translator().discover_preview_pending());
-        }
-        ready
+        song_or_notice(self.notices, track)
     }
 
     /// Enqueues the full pending triage list starting at `selected` (or toggles play/pause when
