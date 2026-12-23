@@ -25,7 +25,7 @@ use crate::models::{
     DrainReport, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary, SoulbeetAuth,
 };
 use crate::subsonic::SubsonicClient;
-use crate::sync::{SyncEngine, CURSOR_LAST_FULL_SYNC};
+use crate::sync::{ask_for_full_sync, SyncEngine};
 
 const MAX_OUTBOX_ATTEMPTS: i64 = 20;
 const MAX_RETRY_AFTER_SECS: i64 = 3600;
@@ -115,11 +115,7 @@ pub(crate) async fn readmit_songs_tx(
             .execute(&mut **tx)
             .await?;
     }
-    sqlx::query("DELETE FROM sync_cursor WHERE key = ?")
-        .bind(CURSOR_LAST_FULL_SYNC)
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
+    ask_for_full_sync(tx).await
 }
 
 #[derive(Clone)]

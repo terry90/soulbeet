@@ -173,12 +173,17 @@ async fn a_song_the_server_cannot_delete_comes_back_at_once_and_is_not_tried_aga
             get_track(core.pool(), "s2").await.unwrap().is_some(),
             "{said}"
         );
+        // A list without songs is still known to be empty.
+        assert!(core.has_synced().await.unwrap());
 
         answer(&state, None).await;
         core.retry_dead_letters().await.unwrap();
         no_pause(&core).await;
         core.drain_outbox().await.unwrap();
-        core.sync_now(false).await.unwrap();
+        for full in [true, false] {
+            let report = core.sync_now(false).await.unwrap();
+            assert_eq!(report.full_sync, full, "asked for once");
+        }
         assert!(state.curation_log.lock().await.is_empty(), "{said}");
         assert_eq!(
             core.take_refused_deletions().await.unwrap(),
@@ -198,6 +203,30 @@ async fn a_song_the_server_cannot_delete_comes_back_at_once_and_is_not_tried_aga
             "{said}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_deletion_refused_during_a_full_sync_asks_for_another_one() {
+    let state = Arc::new(StubState::default());
+    let dir = TempDir::new().unwrap();
+    let core = Arc::new(synced(&state, &dir).await);
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    *state.starred2_entered.lock().await = Some(entered.clone());
+    *state.starred2_release.lock().await = Some(release.clone());
+    let syncing = tokio::spawn({
+        let core = core.clone();
+        async move { core.sync_now(true).await }
+    });
+    entered.notified().await;
+    *state.starred2_entered.lock().await = None;
+    *state.starred2_release.lock().await = None;
+    answer(&state, real("not_deleted")).await;
+    drop_song(&core, "s2", true).await;
+    core.drain_outbox().await.unwrap();
+    release.notify_one();
+    syncing.await.unwrap().unwrap();
+    assert!(core.sync_now(false).await.unwrap().full_sync);
+    assert!(!core.sync_now(false).await.unwrap().full_sync);
 }
 
 #[tokio::test]
