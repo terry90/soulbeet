@@ -2837,10 +2837,15 @@ mod tests {
         )
     }
 
-    /// Slot `slot` of job `j1`.
-    fn slot_of_j1(slot: u32) -> JobSlot {
+    /// The job of the running test. The registry of transfers is one for all of them.
+    fn own_job() -> String {
+        std::thread::current().name().unwrap_or("job").to_string()
+    }
+
+    /// Slot `slot` of the test's own job.
+    fn own_slot(slot: u32) -> JobSlot {
         JobSlot {
-            job: "j1".into(),
+            job: own_job(),
             slot,
         }
     }
@@ -2850,7 +2855,7 @@ mod tests {
             source: source.to_string(),
             filename: filename.to_string(),
             transfer_id: id_of(filename),
-            job: slot_of_j1(slot),
+            job: own_slot(slot),
             adopted: false,
             sent: Vec::new(),
             expected_duration_s: None,
@@ -2884,14 +2889,14 @@ mod tests {
         monitor_on(tx, sources, filenames)
     }
 
-    /// A monitor of job `j1`, slot n watching `filenames[n]` from
+    /// A monitor of the test's own job, slot n watching `filenames[n]` from
     /// `sources[n]`, recording to the ledger whose events it returns.
     fn monitor_on(
         tx: broadcast::Sender<DownloadEvent>,
         sources: Vec<&str>,
         filenames: Vec<&str>,
     ) -> (DownloadMonitor, Recorded) {
-        monitor_for_job(tx, "j1", sources, filenames)
+        monitor_for_job(tx, &own_job(), sources, filenames)
     }
 
     /// `monitor_on` with its slots in job `job`.
@@ -3005,7 +3010,7 @@ mod tests {
         )
         .await;
 
-        assert_eq!(rows_for(&mut rx, "two.flac")[0].job, Some(slot_of_j1(1)));
+        assert_eq!(rows_for(&mut rx, "two.flac")[0].job, Some(own_slot(1)));
     }
 
     #[tokio::test]
@@ -3031,11 +3036,11 @@ mod tests {
             vec![
                 (
                     JobState::Failed,
-                    vec![("two.flac".into(), Some(slot_of_j1(1)))]
+                    vec![("two.flac".into(), Some(own_slot(1)))]
                 ),
                 (
                     JobState::Downloading,
-                    vec![("one.flac".into(), Some(slot_of_j1(0)))]
+                    vec![("one.flac".into(), Some(own_slot(0)))]
                 ),
             ]
         );
@@ -3070,7 +3075,7 @@ mod tests {
         assert_eq!(
             attempts,
             vec![(
-                slot_of_j1(0),
+                own_slot(0),
                 Some("dirB/bbb.flac".into()),
                 stub.requests().first().cloned()
             )]
@@ -3104,7 +3109,7 @@ mod tests {
                     let [row] = &rows[..] else {
                         panic!("one row: {rows:?}")
                     };
-                    assert_eq!(row.job, Some(slot_of_j1(0)));
+                    assert_eq!(row.job, Some(own_slot(0)));
                     let state = match &row.state {
                         DownloadState::Failed(_) => "failed".to_string(),
                         other => format!("{other:?}"),
@@ -3116,7 +3121,7 @@ mod tests {
                     candidate: Some(candidate),
                     request,
                 } => {
-                    assert_eq!(slot, slot_of_j1(0));
+                    assert_eq!(slot, own_slot(0));
                     (
                         "attempt",
                         candidate.source,
@@ -3130,7 +3135,7 @@ mod tests {
                     candidate,
                     failure,
                 } => {
-                    assert_eq!(slot, slot_of_j1(0));
+                    assert_eq!(slot, own_slot(0));
                     let code = failure.code.as_str().to_string();
                     ("refused", candidate.source, candidate.id, code, None)
                 }
@@ -3169,15 +3174,15 @@ mod tests {
         );
     }
 
-    /// A ledger writing to a test database holding job j1 with slot 0, and that database.
-    async fn stored_j1() -> (Ledger, sqlx::SqlitePool) {
+    /// A ledger writing to a test database holding the test's own job with slot 0, and that database.
+    async fn stored_job() -> (Ledger, sqlx::SqlitePool) {
         let db = crate::db::test_db::migrated().await;
         let folder_id = crate::core::folder_of(&db, "alice").await;
         let ledger = Ledger::start(db.clone());
         ledger
             .create(
                 crate::ledger::NewJob {
-                    id: "j1".into(),
+                    id: own_job(),
                     user: UserId::new("alice"),
                     folder_id,
                     wanted: shared::download::DownloadQuery::new(vec![]),
@@ -3198,7 +3203,7 @@ mod tests {
     #[tokio::test]
     async fn a_failover_source_reaches_the_backend_only_once_it_is_stored() {
         let (mut m, _rx, _recorded) = failover_monitor();
-        let (ledger, db) = stored_j1().await;
+        let (ledger, db) = stored_job().await;
         m.ledger = ledger;
         let stub = StubBackend::new(vec![ScriptedOutcome::Enqueued]);
         let (reached, release) = stub.hold_downloads();
@@ -3223,8 +3228,9 @@ mod tests {
         drop(busy);
         reached.notified().await;
         let stored: (Option<String>, Option<String>) = sqlx::query_as(
-            "SELECT candidate, request FROM job_attempts WHERE job_id = 'j1' AND slot = 0 AND n = 2",
+            "SELECT candidate, request FROM job_attempts WHERE job_id = ? AND slot = 0 AND n = 2",
         )
+        .bind(own_job())
         .fetch_one(&db)
         .await
         .unwrap();
@@ -3244,7 +3250,7 @@ mod tests {
     #[tokio::test]
     async fn a_failover_source_the_ledger_cannot_store_is_not_sent() {
         let (mut m, _rx, _recorded) = failover_monitor();
-        let (ledger, db) = stored_j1().await;
+        let (ledger, db) = stored_job().await;
         sqlx::query(
             "CREATE TRIGGER refuse_attempts BEFORE INSERT ON job_attempts \
              BEGIN SELECT RAISE(ABORT, 'this test refuses the write'); END",
@@ -3410,7 +3416,7 @@ mod tests {
             recorded.events(),
             vec![
                 JobEvent::Attempt {
-                    slot: slot_of_j1(0),
+                    slot: own_slot(0),
                     candidate: Some(Box::new(item("peer_b", "Wake Up", "dirB/aaa.flac"))),
                     request: Some("r1".into()),
                 },
@@ -3859,7 +3865,7 @@ mod tests {
                 used: 1,
                 max_sources: MAX_SOURCES_PER_TRACK,
                 sent: vec![],
-                job: slot_of_j1(1),
+                job: own_slot(1),
                 expected_duration_s: None,
             }])
             .expect("delivered");
@@ -3951,10 +3957,7 @@ mod tests {
         );
         assert_eq!(
             slots_recorded(&mut recorded),
-            vec![(
-                JobState::Failed,
-                vec![("a.flac".into(), Some(slot_of_j1(0)))]
-            )]
+            vec![(JobState::Failed, vec![("a.flac".into(), Some(own_slot(0)))])]
         );
     }
 
@@ -4031,7 +4034,7 @@ mod tests {
                 .into_iter()
                 .filter(|(_, rows)| rows.iter().any(|(item, _)| item == "one.flac"))
                 .map(|(state, rows)| {
-                    assert_eq!(rows, vec![("one.flac".into(), Some(slot_of_j1(0)))]);
+                    assert_eq!(rows, vec![("one.flac".into(), Some(own_slot(0)))]);
                     state
                 })
                 .collect();
@@ -4456,7 +4459,7 @@ mod tests {
         );
         // The row it left is recorded before its alternates are refused, the
         // slot still downloading, then the slot fails.
-        let left = vec![("dirA/aaa.flac".into(), Some(slot_of_j1(0)))];
+        let left = vec![("dirA/aaa.flac".into(), Some(own_slot(0)))];
         assert_eq!(
             slots_recorded(&mut recorded),
             vec![
@@ -4811,7 +4814,7 @@ mod tests {
             slots_recorded(&mut recorded),
             vec![(
                 JobState::Cancelled,
-                vec![("dirA/aaa.flac".into(), Some(slot_of_j1(0)))]
+                vec![("dirA/aaa.flac".into(), Some(own_slot(0)))]
             )]
         );
         assert!(TransferRegistry::global().may_adopt(&own, &batch("Y").owner));
@@ -4871,7 +4874,7 @@ mod tests {
         };
         let one_cancelled = (
             JobState::Cancelled,
-            vec![("one.flac".to_string(), Some(slot_of_j1(0)))],
+            vec![("one.flac".to_string(), Some(own_slot(0)))],
         );
 
         // Its transfer failed and no other source is left.
@@ -4914,7 +4917,7 @@ mod tests {
                 one_cancelled,
                 (
                     JobState::Failed,
-                    vec![("two.flac".to_string(), Some(slot_of_j1(1)))]
+                    vec![("two.flac".to_string(), Some(own_slot(1)))]
                 ),
             ]
         );
@@ -5611,7 +5614,7 @@ mod tests {
         assert_eq!(handed_off(&mut imports), vec!["01.flac", "02.flac"]);
     }
 
-    /// `file` of slot `slot` of job j1, found in `m`'s batch folder under
+    /// `file` of slot `slot` of the test's own job, found in `m`'s batch folder under
     /// `base` before `m` watched anything, its record gone from slskd.
     fn found_in(
         m: &DownloadMonitor,
@@ -5622,7 +5625,7 @@ mod tests {
         let resolved = ResolvedSlot {
             row: listed("peer_a", file, DownloadState::Completed)
                 .with_batch(m.batch.owner.batch_id.clone(), m.batch.label.clone())
-                .with_job(slot_of_j1(slot)),
+                .with_job(own_slot(slot)),
             path: base.join(&m.batch.destination).join(file),
             destination: Some(m.batch.destination.clone()),
         };
@@ -5695,7 +5698,7 @@ mod tests {
             slots_recorded(&mut recorded),
             vec![(
                 JobState::Failed,
-                vec![("01.flac".to_owned(), Some(slot_of_j1(1)))]
+                vec![("01.flac".to_owned(), Some(own_slot(1)))]
             )]
         );
         let imported: Vec<_> = import_events(&mut imports)
@@ -5708,7 +5711,7 @@ mod tests {
             })
             .map(|row| row.job)
             .collect();
-        assert_eq!(imported, vec![Some(slot_of_j1(0))]);
+        assert_eq!(imported, vec![Some(own_slot(0))]);
     }
 
     #[tokio::test]
@@ -5993,7 +5996,7 @@ mod tests {
             backend.clone(),
             crate::core::acquire::RequestBatch::Running(m.batch.clone(), reservation),
             crate::core::acquire::Acquisition {
-                job: "j1".into(),
+                job: own_job(),
                 items: vec![(1, resumed_item)],
                 alternates: vec![],
                 max_sources: MAX_SOURCES_PER_TRACK,
@@ -6032,8 +6035,8 @@ mod tests {
                     .collect::<Vec<_>>())
                 .collect::<Vec<_>>(),
             vec![vec![
-                ("01.flac".to_string(), Some(slot_of_j1(0))),
-                ("q\\02.flac".to_string(), Some(slot_of_j1(1)))
+                ("01.flac".to_string(), Some(own_slot(0))),
+                ("q\\02.flac".to_string(), Some(own_slot(1)))
             ]],
             "one album job"
         );
@@ -6041,7 +6044,7 @@ mod tests {
         assert!(ledger.iter().any(|e| matches!(
             e,
             JobEvent::Enqueued { job, monitor_batch_id, .. }
-                if job == "j1" && *monitor_batch_id == m.batch.owner.batch_id
+                if *job == own_job() && *monitor_batch_id == m.batch.owner.batch_id
         )));
         assert!(
             !ledger.iter().any(|e| matches!(
@@ -6124,7 +6127,7 @@ mod tests {
             "Could not resolve file path",
         );
         assert!(TransferRegistry::global().may_adopt(&held, &batch("Y").owner));
-        let one = vec![("01.flac".to_string(), Some(slot_of_j1(0)))];
+        let one = vec![("01.flac".to_string(), Some(own_slot(0)))];
         assert_eq!(
             slots_recorded(&mut recorded),
             vec![
@@ -6154,7 +6157,7 @@ mod tests {
         )
         .await;
         m.join_handoffs().await;
-        let one = vec![("one.flac".to_string(), Some(slot_of_j1(0)))];
+        let one = vec![("one.flac".to_string(), Some(own_slot(0)))];
         assert_eq!(
             slots_recorded(&mut recorded),
             vec![
@@ -6265,7 +6268,7 @@ mod tests {
                 used: 1,
                 max_sources: MAX_SOURCES_PER_TRACK,
                 sent: vec![],
-                job: slot_of_j1(1),
+                job: own_slot(1),
                 expected_duration_s: None,
             }])
             .expect("delivered");
@@ -6308,7 +6311,7 @@ mod tests {
                 used: 1,
                 max_sources: MAX_SOURCES_PER_TRACK,
                 sent: vec![],
-                job: slot_of_j1(1),
+                job: own_slot(1),
                 expected_duration_s: None,
             }])
             .expect("delivered");
@@ -6358,7 +6361,7 @@ mod tests {
                 used: 1,
                 max_sources: 2,
                 sent: vec![],
-                job: slot_of_j1(1),
+                job: own_slot(1),
                 expected_duration_s: None,
             }])
             .expect("delivered");
@@ -6442,7 +6445,7 @@ mod tests {
                 used: 1,
                 max_sources: MAX_SOURCES_PER_TRACK,
                 sent: vec![],
-                job: slot_of_j1(1),
+                job: own_slot(1),
                 expected_duration_s: None,
             }])
             .expect("delivered");
@@ -6460,7 +6463,7 @@ mod tests {
             slots_recorded(&mut recorded),
             vec![(
                 JobState::Failed,
-                vec![("02.flac".into(), Some(slot_of_j1(1)))]
+                vec![("02.flac".into(), Some(own_slot(1)))]
             )]
         );
     }
@@ -6485,7 +6488,7 @@ mod tests {
                 used: 1,
                 max_sources: MAX_SOURCES_PER_TRACK,
                 sent: vec![],
-                job: slot_of_j1(1),
+                job: own_slot(1),
                 expected_duration_s: None,
             }])
             .expect("delivered");

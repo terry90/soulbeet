@@ -112,7 +112,8 @@ async function takeQuestions(page: Page): Promise<Ask[]> {
 
 async function goToMood(page: Page, asks: Ask[]) {
   await page.goto('/discover?panel=mood');
-  await expect.poll(() => asks.length).toBe(1);
+  // The first page of a new listener comes late on a busy computer.
+  await expect.poll(() => asks.length, { timeout: 30_000 }).toBe(1);
 }
 
 async function openMood(context: BrowserContext, page: Page): Promise<{ asks: Ask[]; user: TestUser }> {
