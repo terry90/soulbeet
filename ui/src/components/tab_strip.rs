@@ -150,7 +150,7 @@ pub fn TabStrip<T: StripTab>(
     let mut room = use_signal(|| f64::INFINITY);
     let mut needed = use_signal(|| 0.0);
     let buttons: TabButtons = use_signal(HashMap::new);
-    let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
+    let width = crate::own_width;
     // Sizes are rounded to fractions of a pixel.
     let fits = use_memo(move || needed() <= room() + 0.5);
     let ids: Vec<T> = tabs.iter().map(|(tab, _)| *tab).collect();
@@ -219,6 +219,50 @@ fn next_tab(key: &Key, nth: usize, count: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{listeners, resize, IconMusic};
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Songs;
+
+    impl StripTab for Songs {
+        fn id(self) -> &'static str {
+            "songs"
+        }
+        fn label(self, _: Translator) -> &'static str {
+            "Songs"
+        }
+        fn icon(self) -> Element {
+            rsx! { IconMusic { size: 16 } }
+        }
+    }
+
+    #[test]
+    fn a_bar_without_room_for_every_name_closes_its_gaps() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                TabStrip::<Songs> {
+                    page: "library",
+                    aria_label: "Library",
+                    tabs: vec![(Songs, None)],
+                    current: Songs,
+                    on_select: |_| {},
+                }
+            }
+        });
+        let [room, names] = listeners(&mut dom, "resize")[..] else {
+            panic!("the bar and the names")
+        };
+        let closed = |dom: &VirtualDom| {
+            let html = dioxus_ssr::render(dom);
+            !crate::opening_tag(&html, "role=\"tablist\"").contains("gap-[4px]")
+        };
+        // In the order of the page. The desktop app hands each size on to the elements around.
+        for (width, expected) in [(300.0, false), (280.0, true)] {
+            resize(&mut dom, room, width);
+            resize(&mut dom, names, 300.0);
+            assert_eq!(closed(&dom), expected, "{width}");
+        }
+    }
 
     #[test]
     fn a_badge_says_what_waits_before_what_moves() {

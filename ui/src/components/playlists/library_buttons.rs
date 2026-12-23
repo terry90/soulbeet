@@ -30,7 +30,7 @@ pub fn PlaylistLibraryButtons(
     let mut room = use_signal(|| f64::INFINITY);
     let mut widths = use_signal(|| [0.0; 2]);
     let shown = use_memo(move || words(widths()[0], widths()[1], room()));
-    let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
+    let width = crate::own_width;
     let needed = widths()[0] + GAP + widths()[1];
     rsx! {
         div {
@@ -119,8 +119,6 @@ mod tests {
             let [room, new, import] = listeners(&mut dom, "resize")[..] else {
                 panic!("the row and both words")
             };
-            resize(&mut dom, new, 140.0);
-            resize(&mut dom, import, 157.0);
             let t = Translator(locale);
             let named = |html: &str| {
                 [t.playlists_new_title(), t.playlists_import_title()]
@@ -132,7 +130,10 @@ mod tests {
                 (209.0, [true, false]),
                 (208.0, [true, true]),
             ] {
+                // In the order of the page. The desktop app hands each size on to the elements around.
                 resize(&mut dom, room, width);
+                resize(&mut dom, new, 140.0);
+                resize(&mut dom, import, 157.0);
                 let html = dioxus_ssr::render(&dom);
                 assert_eq!(named(&html), circles, "{locale:?} in {width}: {html}");
                 assert!(!html.contains("flex-wrap"), "{html}");

@@ -31,7 +31,7 @@ pub fn SectionPicker<T: StripTab>(
     let mut room = use_signal(|| None::<f64>);
     let mut needed = use_signal(|| 0.0);
     let buttons: TabButtons = use_signal(HashMap::new);
-    let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
+    let width = crate::own_width;
     // Sizes are rounded to fractions of a pixel.
     let fits = use_memo(move || room().is_none_or(|room| needed() <= room + 0.5));
     let (icons, ids) = (sections.clone(), sections.clone());
@@ -189,7 +189,9 @@ mod tests {
         );
         assert!(!wide.contains("combobox"), "{wide}");
 
+        // In the order of the page. The desktop app hands each size on to the elements around.
         resize(&mut dom, room, 190.0);
+        resize(&mut dom, names, 200.0);
         let narrow = dioxus_ssr::render(&dom);
         assert!(
             narrow.contains(r#"role="combobox""#) && !narrow.contains("tablist"),

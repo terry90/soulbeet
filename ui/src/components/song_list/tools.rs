@@ -198,7 +198,7 @@ pub fn SongListTools<R: SongRow>(
     let mut phone = use_signal(|| false);
     let mut widths = use_signal(Widths::default);
     let words = use_memo(move || widths().words(room(), phone()));
-    let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
+    let width = crate::own_width;
 
     let typed = list.typed();
     let songs = list.read();

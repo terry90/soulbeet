@@ -9,6 +9,8 @@ type Answer = 'yes' | 'refused' | 'unreachable' | 'down' | 'missing';
 type Library = {
   linked: boolean;
   count: number;
+  /** Every song is called this and its number. */
+  title: string;
   /** What the next requests for the favorites and for a heart are answered. */
   favorites: () => Promise<Answer> | Answer;
   heart: () => Promise<Answer> | Answer;
@@ -20,8 +22,8 @@ type Library = {
   changed: () => void;
 };
 
-const song = (n: number) => ({
-  id: `song-${n}`, title: `Song ${n}`, artist: 'Hollow Pines', artistId: 'h', album: 'Night Garden', albumId: 'night',
+const song = (n: number, title: string) => ({
+  id: `song-${n}`, title: `${title} ${n}`, artist: 'Hollow Pines', artistId: 'h', album: 'Night Garden', albumId: 'night',
   duration: 200, suffix: 'flac', userRating: n % 5, starred: new Date(1_780_000_000_000 - n * 60_000).toISOString(),
 });
 
@@ -43,6 +45,30 @@ const gone = heartFailed('navidrome_refused', 'not_retryable', 'data not found',
 const unreachable = heartFailed('navidrome_unreachable', 'same_source_later', 'connection refused (os error 111)', null);
 const down = { status: 503, json: { message: 'connection refused (os error 111)', code: 503 } };
 
+/** A minute of nothing, so that a song plays. */
+const silence = (() => {
+  const wav = Buffer.alloc(44 + 60 * 8000, 128);
+  wav.write('RIFF');
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(8000, 28);
+  wav.writeUInt16LE(1, 32);
+  wav.writeUInt16LE(8, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(wav.length - 44, 40);
+  return wav;
+})();
+
+/** Opens `path`, or the same page anew, and waits for the app to start: a busy computer needs longer for that. */
+async function visit(page: Page, path?: string): Promise<void> {
+  await (path ? page.goto(path) : page.reload());
+  await expect(main(page)).toBeVisible({ timeout: 60_000 });
+}
+
 /** Signs in and answers for the music server the way `library` says at that moment. */
 async function signIn(context: BrowserContext, page: Page, start: Partial<Library> = {}): Promise<Library> {
   const sockets: WebSocketRoute[] = [];
@@ -53,7 +79,7 @@ async function signIn(context: BrowserContext, page: Page, start: Partial<Librar
     for (const socket of sockets) socket.send(event);
   };
   const library: Library = {
-    linked: true, count: 3, favorites: () => 'yes', heart: () => 'yes', playlists: 'yes', hearts: [], asked: 0, changed, ...start,
+    linked: true, count: 3, title: 'Song', favorites: () => 'yes', heart: () => 'yes', playlists: 'yes', hearts: [], asked: 0, changed, ...start,
   };
   await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
     socket.connectToServer();
@@ -75,9 +101,10 @@ async function signIn(context: BrowserContext, page: Page, start: Partial<Librar
     const method = new URL(route.request().url()).pathname.split('/').pop()!.replace('.view', '');
     const answer = (data: Record<string, unknown>) =>
       route.fulfill({ json: { 'subsonic-response': { status: 'ok', version: '1.16.1', ...data } } });
+    if (method === 'stream') return route.fulfill({ contentType: 'audio/wav', body: silence });
     if (method === 'getStarred2') {
       library.asked += 1;
-      const songs = Array.from({ length: library.count }, (_, n) => song(n));
+      const songs = Array.from({ length: library.count }, (_, n) => song(n, library.title));
       const verdict = await library.favorites();
       return verdict === 'yes' ? answer({ starred2: { song: songs } }) : route.fulfill(down);
     }
@@ -106,6 +133,14 @@ async function signIn(context: BrowserContext, page: Page, start: Partial<Librar
   await freshSession(context, page, 'favorites');
   return library;
 }
+
+/** A page that crashed still shows its songs, so nothing else would tell. */
+let crashes: string[] = [];
+test.beforeEach(({ page }) => {
+  crashes = [];
+  page.on('console', (line) => { if (line.text().startsWith('panicked at')) crashes.push(line.text()); });
+});
+test.afterEach(() => expect(crashes).toEqual([]));
 
 /** A promise and the function that settles it. */
 function gate<T>(): [Promise<T>, (value: T) => void] {
@@ -168,15 +203,17 @@ async function marked(page: Page, name: string, control = sections(page)): Promi
 
 for (const [width, height] of [[320, 568], [390, 844]] as const) {
   test(`the open section is named and marked in view at ${width} px`, async ({ context, page }) => {
+    // It starts the app a dozen times.
+    test.slow();
     await page.setViewportSize({ width, height });
     await signIn(context, page);
     for (const [n, slug] of slugs.entries()) {
-      await page.goto(`/library?tab=${slug}`);
+      await visit(page, `/library?tab=${slug}`);
       await marked(page, names[n]!);
     }
 
     // From the command search, with another section open.
-    await page.goto('/library?tab=playlists');
+    await visit(page, '/library?tab=playlists');
     await expect(sections(page)).toHaveText(/^Playlists/);
     await page.keyboard.press('Control+k');
     const search = page.getByRole('dialog');
@@ -190,15 +227,15 @@ for (const [width, height] of [[320, 568], [390, 844]] as const) {
     await page.getByRole('option', { name: 'Stats', exact: true }).click();
     await expect(page).toHaveURL(/tab=stats$/);
     await marked(page, 'Stats');
-    await page.reload();
+    await visit(page);
     await marked(page, 'Stats');
 
     // In another language, whose names are longer.
-    await page.goto('/settings');
+    await visit(page, '/settings');
     await page.getByRole('combobox', { name: 'Display language' }).click();
     await page.getByRole('option', { name: /Русский/ }).click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
-    await page.goto('/library?tab=stats');
+    await visit(page, '/library?tab=stats');
     const control = main(page).getByRole('combobox').first();
     const name = (await control.locator('span > span').first().textContent())!;
     expect(name).not.toBe('Stats');
@@ -209,7 +246,7 @@ for (const [width, height] of [[320, 568], [390, 844]] as const) {
     await page.setViewportSize({ width, height });
     const [ready, answer] = gate<Answer>();
     await signIn(context, page, { favorites: () => ready });
-    await page.goto('/library?tab=starred');
+    await visit(page, '/library?tab=starred');
     await expect(main(page).getByRole('status', { name: 'Loading favorites' })).toBeVisible();
     await expect(button(page, 'Play All')).toHaveAttribute('aria-disabled', 'true');
     const line = await button(page, 'Shuffle').boundingBox();
@@ -238,13 +275,14 @@ for (const [language, tag, make, bring] of [
     await page.setViewportSize({ width: 320, height: 568 });
     await signIn(context, page);
     if (tag !== 'en') {
-      await page.goto('/settings');
+      await visit(page, '/settings');
       await page.getByRole('combobox', { name: 'Display language' }).click();
       await page.getByRole('option', { name: new RegExp(language) }).click();
       await expect(page.locator('html')).toHaveAttribute('lang', tag);
     }
-    await page.goto('/library?tab=playlists');
-    const boxes = async () => [(await button(page, make).boundingBox())!, (await button(page, bring).boundingBox())!];
+    await visit(page, '/library?tab=playlists');
+    // The page without playlists offers the import once more, below.
+    const boxes = async () => [(await button(page, make).boundingBox())!, (await button(page, bring).first().boundingBox())!];
     await expect(button(page, make)).toBeVisible();
     const [first, second] = await boxes();
     expect([second!.y, second!.height]).toEqual([first!.y, first!.height]);
@@ -257,7 +295,7 @@ for (const [language, tag, make, bring] of [
 
 test('every section is a tab where all names fit, and the keys go through them', async ({ context, page }) => {
   await signIn(context, page);
-  await page.goto('/library?tab=starred');
+  await visit(page, '/library?tab=starred');
   const tabs = main(page).getByRole('tablist', { name: 'Library sections' }).getByRole('tab');
   await expect(tabs).toHaveCount(names.length);
   await expect(sections(page)).toHaveCount(0);
@@ -276,7 +314,7 @@ test('every section is a tab where all names fit, and the keys go through them',
 
 test('nothing is called missing before the connection and the songs are known', async ({ context, page }) => {
   const library = await signIn(context, page, { linked: false });
-  await page.goto('/library?tab=starred');
+  await visit(page, '/library?tab=starred');
   await expect(main(page)).toContainText('Link Navidrome to see your favorite songs.');
   await expect(button(page, 'Play All')).toHaveAttribute('aria-disabled', 'true');
   await button(page, 'Connect Navidrome').click();
@@ -285,7 +323,7 @@ test('nothing is called missing before the connection and the songs are known', 
   // Playlists that do not answer leave the favorites alone.
   const [first, fail] = gate<Answer>();
   Object.assign(library, { linked: true, count: 0, playlists: 'down', favorites: () => first });
-  await page.goto('/library?tab=starred');
+  await visit(page, '/library?tab=starred');
   await expect(main(page).getByRole('status', { name: 'Loading favorites' })).toBeVisible();
   await expect(main(page)).not.toContainText('Tap the heart on any song');
   fail('down');
@@ -310,7 +348,7 @@ for (const [width, language] of [[320, 'en'], [390, 'en'], [390, 'de'], [1280, '
     await page.setViewportSize({ width, height: 844 });
     const library = await signIn(context, page);
     if (language === 'de') {
-      await page.goto('/settings');
+      await visit(page, '/settings');
       await page.getByRole('combobox', { name: 'Display language' }).click();
       await page.getByRole('option', { name: /Deutsch/ }).click();
       await expect(page.locator('html')).toHaveAttribute('lang', 'de');
@@ -320,7 +358,7 @@ for (const [width, language] of [[320, 'en'], [390, 'en'], [390, 'de'], [1280, '
       : ['Play All', 'Shuffle', 'Retry', 'Couldn’t refresh', '3 songs', 'Favorite songs'];
     const rows = (page: Page) => main(page).getByRole('list', { name: songs, exact: true }).getByRole('listitem');
     const places = async () => [await button(page, play!).boundingBox(), await button(page, mix!).boundingBox()];
-    await page.goto('/library?tab=starred');
+    await visit(page, '/library?tab=starred');
     await expect(rows(page)).toHaveCount(3);
     const before = await places();
     library.favorites = () => 'down';
@@ -360,7 +398,7 @@ for (const [width, language] of [[320, 'en'], [390, 'en'], [390, 'de'], [1280, '
 
 test('all favorites play, in pages of a hundred, newest first', async ({ context, page }) => {
   await signIn(context, page, { count: 121 });
-  await page.goto('/library?tab=starred');
+  await visit(page, '/library?tab=starred');
   await expect(main(page)).toContainText('121 songs');
   await expect(rows(page)).toHaveCount(100);
   await expect(rows(page).first()).toContainText('Song 0');
@@ -373,7 +411,7 @@ test('all favorites play, in pages of a hundred, newest first', async ({ context
 
 test('a heart is taken off at once, asked for once, and an older list does not bring the song back', async ({ context, page }) => {
   const library = await signIn(context, page);
-  await page.goto('/library?tab=starred');
+  await visit(page, '/library?tab=starred');
   await expect(main(page)).toContainText('3 songs');
 
   const [saved, save] = gate<Answer>();
@@ -417,7 +455,7 @@ test('a heart is taken off at once, asked for once, and an older list does not b
 
 test('Undo puts a favorite back where it was, and the server never hears of it', async ({ context, page }) => {
   const library = await signIn(context, page);
-  await page.goto('/library?tab=starred');
+  await visit(page, '/library?tab=starred');
   await heart(page, 1).click();
   await expect(rows(page)).toHaveCount(2);
   // What waits for Undo does not play.
@@ -434,9 +472,25 @@ test('Undo puts a favorite back where it was, and the server never hears of it',
   await expect(rows(page)).toHaveCount(3);
 });
 
+test('the notice of a long title shows two whole lines at 320 px', async ({ context, page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await signIn(context, page, { title: 'The Long Way Home Through Every Town Between the Two Rivers' });
+  await visit(page, '/library?tab=starred');
+  await button(page, /^Remove .* 0 from favorites$/).click();
+  await expect(undo(page)).toBeVisible();
+  const words = page.locator('p[title^="Removed"]');
+  const lines = await words.evaluate((e) => {
+    const range = document.createRange();
+    range.selectNodeContents(e);
+    const box = e.getBoundingClientRect();
+    return new Set(Array.from(range.getClientRects()).filter((line) => line.top < box.bottom - 1).map((line) => Math.round(line.top))).size;
+  });
+  expect(lines).toBe(2);
+});
+
 test('two hearts wait for Undo at the same time, each for itself', async ({ context, page }) => {
   const library = await signIn(context, page);
-  await page.goto('/library?tab=starred');
+  await visit(page, '/library?tab=starred');
   await heart(page, 0).click();
   await heart(page, 2).click();
   await expect(rows(page)).toHaveCount(1);
@@ -450,7 +504,7 @@ test('two hearts wait for Undo at the same time, each for itself', async ({ cont
 for (const [name, path, id] of [['Home', '/', 'home-favorites'], ['Search', '/search', 'search-favorites']] as const) {
   test(`a favorite taken off in ${name} waits for Undo and spares the next one`, async ({ context, page }) => {
     const library = await signIn(context, page);
-    await page.goto(path);
+    await visit(page, path);
     const favorites = page.locator(`#${id}`).getByRole('listitem');
     await expect(favorites).toHaveCount(3);
     await heart(page, 0).dblclick();
@@ -466,10 +520,10 @@ for (const [name, path, id] of [['Home', '/', 'home-favorites'], ['Search', '/se
 
 test('a heart that waits for Undo is sent when the page closes, and signing out sends it too', async ({ context, page }) => {
   const library = await signIn(context, page);
-  await page.goto('/library?tab=starred');
+  await visit(page, '/library?tab=starred');
   await heart(page, 1).click();
   await expect(rows(page)).toHaveCount(2);
-  await page.reload();
+  await visit(page);
   await expect(rows(page)).toHaveCount(2);
   await expect.poll(() => library.hearts.length).toBeGreaterThan(0);
   expect(library.hearts.every((sent) => sent.song_id === 'song-1' && !sent.starred)).toBe(true);
@@ -484,14 +538,14 @@ test('a heart that waits for Undo is sent when the page closes, and signing out 
 for (const [who, why] of [['Soulbeet', 'down'], ['Navidrome', 'unreachable'], ['a proxy in front of it', 'missing']] as const) {
   test(`a heart waits while ${who} cannot be reached, and is sent after the page was opened anew`, async ({ context, page }) => {
     const library = await signIn(context, page, { heart: () => why });
-    await page.goto('/library?tab=starred');
+    await visit(page, '/library?tab=starred');
     await heart(page, 1).click();
     await expect.poll(() => library.hearts.length, undone).toBe(1);
     // Time for the answer to arrive, which must not bring the song back.
     await page.waitForTimeout(600);
     await expect(rows(page)).toHaveCount(2);
     library.heart = () => 'yes';
-    await page.reload();
+    await visit(page);
     await expect(rows(page)).toHaveCount(2);
     await expect.poll(() => library.hearts.length).toBe(2);
     expect(library.hearts[1]).toEqual({ song_id: 'song-1', starred: false });
@@ -516,24 +570,27 @@ test('a Discovery song whose heart was taken off again does not lose a later hea
       }],
     },
   }));
-  await page.goto('/discover?panel=mood');
+  await visit(page, '/discover?panel=mood');
   await page.getByRole('button', { name: 'Play Song 0' }).click();
-  const player = page.getByRole('contentinfo', { name: 'Audio player' });
-  await expect(player).toContainText('Song 0');
+  await expect(page.getByRole('contentinfo', { name: 'Audio player' })).toContainText('Song 0');
+  // The heart of a Discovery song stands in Now Playing on a phone.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Expand Now Playing' }).click();
 
   const [saved, save] = gate<Answer>();
   library.heart = () => saved;
-  const press = (name: RegExp) => player.getByRole('button', { name }).filter({ visible: true }).first().click();
-  await press(/^Add to favorites/);
+  const press = (name: string) => page.getByRole('dialog', { name: 'Now Playing' }).getByRole('button', { name, exact: true }).click();
+  await press('Add to favorites');
   await expect.poll(() => library.hearts.length).toBe(1);
-  await press(/^Remove from favorites/);
+  await press('Remove from favorites');
   save('yes');
   await expect.poll(() => library.hearts).toEqual([{ song_id: 'song-0', starred: true }, { song_id: 'song-0', starred: false }]);
   await expect.poll(() => page.evaluate(() => localStorage.getItem('soulbeet.waiting_hearts.v1'))).toBeNull();
 
   // The song got its heart for good elsewhere.
   library.count = 3;
-  await page.goto('/library?tab=starred');
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await visit(page, '/library?tab=starred');
   await expect(rows(page)).toHaveCount(3);
   await expect(rows(page).first()).toContainText('Song 0');
   await page.waitForTimeout(600);
@@ -544,7 +601,7 @@ test('favorites of one listener never show up for the next one', async ({ contex
   const library = await signIn(context, page);
   const [late, answer] = gate<Answer>();
   library.favorites = () => late;
-  await page.goto('/library?tab=starred');
+  await visit(page, '/library?tab=starred');
   await expect.poll(() => library.asked).toBeGreaterThan(0);
   const next = uniqueUser('next');
   await registerUser(context.request, next);

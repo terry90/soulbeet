@@ -100,7 +100,7 @@ pub fn FavoritesLine(
     let mut room = use_signal(|| f64::INFINITY);
     let mut widths = use_signal(Widths::default);
     let words = use_memo(move || widths().words(room()));
-    let width = |e: &Event<ResizeData>| e.get_border_box_size().map(|size| size.width);
+    let width = crate::own_width;
     let counted = |count| t.library_starred_track_count(count, format_number(t.0, count));
     let reason = t.library_favorites_refresh_failed();
     let text = if refresh_failed {
@@ -130,9 +130,11 @@ pub fn FavoritesLine(
         ),
     ];
     let mut retry_has_focus = use_hook(|| CopyValue::new(false));
+    // An effect runs outside of every component, and only a callback can reach the page from there.
+    let go_to_line = use_callback(|()| focus_line());
     if !refresh_failed && *retry_has_focus.peek() {
         retry_has_focus.set(false);
-        queue_effect(focus_line);
+        queue_effect(move || go_to_line.call(()));
     }
     // The box ends where the words end, for Retry.
     let two_lines = (refresh_failed && words().in_two_lines)
@@ -284,6 +286,7 @@ pub fn use_favorite_rows(list: &'static str, songs: &[PlayerTrack]) -> FavoriteR
     let mut holds = use_hook(|| CopyValue::new(Vec::<Rc<Vec<String>>>::new()));
     let mut pressed = use_hook(|| CopyValue::new(None::<String>));
     let draw_again = use_hook(schedule_update);
+    let go_to = use_callback(move |place| focus_heart(list, place));
 
     let is_same = before.peek().iter().eq(songs.iter().map(|song| &song.id));
     if !is_same {
@@ -303,7 +306,7 @@ pub fn use_favorite_rows(list: &'static str, songs: &[PlayerTrack]) -> FavoriteR
         }
         if let Some(place) = left {
             pressed.set(None);
-            queue_effect(move || focus_heart(list, place));
+            queue_effect(move || go_to.call(place));
         }
     }
     let slid = holds
@@ -515,9 +518,11 @@ pub fn NoFavoritesMessage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::simple::element_with;
     use crate::undo::tests::with_host;
-    use crate::{click, listeners, resize};
+    use crate::{click, give_focus, listeners, resize, settle};
     use dioxus::core::{ElementId, Mutation};
+    use dioxus::document::{Document, Eval, NoOpDocument};
     use soulbeet_i18n::Locale;
     use std::cell::RefCell;
 
@@ -640,10 +645,11 @@ mod tests {
         };
         let widths = [70.0, 60.0, 115.0, 80.0, 100.0, 104.0];
         assert_eq!(words.len(), widths.len());
+        // The app hears the outer size first, and the desktop app hands each one on.
+        resize(&mut dom, *line, room);
         for (part, width) in words.iter().zip(widths) {
             resize(&mut dom, *part, width);
         }
-        resize(&mut dom, *line, room);
         let html = dioxus_ssr::render(&dom);
         (dom, listening("click"), html)
     }
@@ -667,6 +673,45 @@ mod tests {
             );
         }
         assert!(narrow.contains("max-width: 60px"), "{narrow}");
+        let (_, _, wide) = line_in(500.0, true, false);
+        assert!(!wide.contains("aria-label"), "{wide}");
+    }
+
+    /// What was asked of the page.
+    #[derive(Default)]
+    struct Scripts(RefCell<Vec<String>>);
+
+    impl Document for Scripts {
+        fn eval(&self, js: String) -> Eval {
+            self.0.borrow_mut().push(js.clone());
+            NoOpDocument.eval(js)
+        }
+    }
+
+    #[test]
+    fn the_focus_of_retry_goes_to_the_line_that_says_the_number_again() {
+        type Handle = Rc<RefCell<Option<Signal<bool>>>>;
+        let (handle, scripts) = (Handle::default(), Rc::new(Scripts::default()));
+        let mut dom = VirtualDom::new_with_props(
+            |handle: Handle| {
+                let failed = use_signal(|| true);
+                *handle.borrow_mut() = Some(failed);
+                rsx! { Line { count: 7, failed: failed() } }
+            },
+            handle.clone(),
+        )
+        .with_root_context(scripts.clone() as Rc<dyn Document>);
+        let retry = element_with(&mut dom, "title", "Retry");
+        give_focus(&mut dom, retry);
+        assert!(scripts.0.borrow().is_empty());
+        let mut failed = handle.borrow().unwrap();
+        dom.in_scope(ScopeId::APP, || failed.set(false));
+        settle(&mut dom);
+        let asked = scripts.0.take();
+        assert!(
+            asked.len() == 1 && asked[0].contains("[data-list-status]"),
+            "{asked:?}"
+        );
     }
 
     #[test]
@@ -701,7 +746,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_next_row_can_be_pressed_half_a_second_after_it_slid() {
+    async fn the_next_row_has_the_focus_and_can_be_pressed_half_a_second_after_it_slid() {
         #[component]
         fn Songs() -> Element {
             let mut songs = use_signal(|| "abc".to_string());
@@ -712,16 +757,28 @@ mod tests {
                 })
                 .collect();
             let rows = use_favorite_rows("songs", &shown);
+            let off = rows.clone();
             rsx! {
-                button { onclick: move |_| songs.set("ac".into()) }
+                button {
+                    onclick: move |_| {
+                        off.press("b");
+                        songs.set("ac".into());
+                    },
+                }
                 for song in shown {
                     p { class: rows.class(&song.id), "{song.id}" }
                 }
             }
         }
-        let mut dom = VirtualDom::new(Songs);
+        let scripts = Rc::new(Scripts::default());
+        let mut dom = VirtualDom::new(Songs).with_root_context(scripts.clone() as Rc<dyn Document>);
         let leave = listeners(&mut dom, "click")[0];
         click(&mut dom, leave);
+        let asked = scripts.0.take();
+        assert!(
+            asked.len() == 1 && asked[0].contains("#songs") && asked[0].contains("hearts[1]"),
+            "{asked:?}"
+        );
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains(r#"<p class="">a"#), "{html}");
         assert!(html.contains(r#"pointer-events-none">c"#), "{html}");
