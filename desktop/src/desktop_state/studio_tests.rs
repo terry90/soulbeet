@@ -1084,7 +1084,9 @@ async fn a_refused_deletion_returns_and_is_told_once_with_its_reason() {
             core.drain_outbox_last(&AtomicBool::new(false)).await.unwrap();
             let core = core.clone();
             app.on_page(|studio| {
-                spawn(async move { studio.tell_refused_changes(&core).await });
+                spawn(async move {
+                    studio.tell_refused_changes(&core).await;
+                });
             });
         }
         app.until(&said, |app| app.html().contains(&said)).await;
