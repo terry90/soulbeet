@@ -139,8 +139,11 @@ impl DesktopStudio {
         let place = *player.position_signal().peek();
         let now_ms = chrono::Utc::now().timestamp_millis();
         let device = self.last_seen_device.peek().clone().filter(|d| Some(&d.device_id) == controlled.as_ref());
+        let dropped = self.saved_local_player.peek().as_ref().map(|saved| saved.dropped.clone()).unwrap_or_default();
+        let music = device.as_ref().and_then(|device| {
+            ui::last_seen_music(device, place, now_ms, &self.pending_drops.peek(), &dropped)
+        });
         self.leave_control(player);
-        let music = device.as_ref().and_then(|device| ui::last_seen_music(device, place, now_ms));
         let (Some(core), Some(device), Some(music)) = (self.core.peek().clone(), device, music) else {
             let t = self.settings_translator();
             self.notices.show(t.player_connect_back_here().to_string());

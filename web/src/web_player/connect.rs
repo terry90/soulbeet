@@ -2442,7 +2442,15 @@ fn play_here(
     let music = device
         .as_ref()
         .filter(|device| Some(&device.device_id) == connect.controlled_device_id.peek().as_ref())
-        .and_then(|device| ui::last_seen_music(device, *playback.position_secs.peek(), now_epoch_ms()));
+        .and_then(|device| {
+            ui::last_seen_music(
+                device,
+                *playback.position_secs.peek(),
+                now_epoch_ms(),
+                &studio.pending_drops.peek(),
+                &studio.deleted_song_ids.peek(),
+            )
+        });
     leave_control(&studio, playback, connect);
     if !was_away {
         studio.send_connect(ConnectClientMessage::ClaimActive);

@@ -3,7 +3,9 @@
 use dioxus::prelude::*;
 use shared::client::{ConnectDevice, PlaybackSnapshot};
 
-use crate::{song_ids, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState, PlayerTrack};
+use crate::{
+    song_ids, PendingDropQueue, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState, PlayerTrack,
+};
 
 /// Clients try again after 30 seconds at the latest, so a device that comes back is here in time.
 pub const DEVICE_RETURNS_WITHIN_MS: u64 = 60_000;
@@ -343,19 +345,64 @@ pub fn use_taken_music(player: Signal<PlayerState>) -> Signal<Option<TakenMusic>
 }
 
 /// What a device that is away played last, as a transfer would bring it: at the place the player
-/// shows, not at the one it would have reached since.
+/// shows, not at the one it would have reached since. That device may not have heard of a Drop, so
+/// the `dropped` songs and those that wait for Undo stay away.
 pub fn last_seen_music(
     device: &ConnectDevice,
     position_secs: f64,
     now_ms: i64,
+    waiting: &PendingDropQueue,
+    dropped: &[String],
 ) -> Option<PlaybackSnapshot> {
     let mut music = device.snapshot.clone()?;
-    if music.song_id.is_none() && music.queue_song_ids.is_empty() {
-        return None;
-    }
     music.position_ms = (position_secs.max(0.0) * 1000.0) as u64;
     music.updated_at_ms = now_ms;
     music.updated_at_unix = now_ms / 1000;
+    without_dropped(music, |id| {
+        dropped.iter().any(|gone| gone == id)
+            || waiting.leaves(&PlayerTrack { id: id.to_string(), ..Default::default() })
+    })
+}
+
+/// The next song stands there if the current one was dropped. After the last one nothing starts by
+/// itself.
+fn without_dropped(
+    mut music: PlaybackSnapshot,
+    was_dropped: impl Fn(&str) -> bool,
+) -> Option<PlaybackSnapshot> {
+    let current = music.song_id.clone().or_else(|| music.queue_song_ids.get(music.queue_index).cloned());
+    let (place, tracks_at) = (music.queue_index, music.queue_tracks_offset);
+    let endless = std::mem::take(&mut music.queue_endless);
+    for (row, id) in std::mem::take(&mut music.queue_song_ids).into_iter().enumerate() {
+        if was_dropped(&id) {
+            music.queue_index -= usize::from(row < place);
+            music.queue_tracks_offset -= usize::from(music.queue_window_start + row < tracks_at);
+        } else {
+            music.queue_endless.extend(endless.get(row));
+            music.queue_song_ids.push(id);
+        }
+    }
+    music.queue_tracks.retain(|track| !was_dropped(&track.song_id));
+    let current = current?;
+    if !was_dropped(&current) {
+        return Some(music);
+    }
+    let last = music.queue_song_ids.len().checked_sub(1)?;
+    music.is_playing &= music.queue_index <= last;
+    music.queue_index = music.queue_index.min(last);
+    let song_id = music.queue_song_ids[music.queue_index].clone();
+    let next = music.queue_tracks.iter().find(|track| track.song_id == song_id);
+    music.title = next.map(|track| track.title.clone());
+    music.artist = next.map(|track| track.artist.clone());
+    music.album = next.map(|track| track.album.clone());
+    music.cover_art_id = next.and_then(|track| track.cover_art_id.clone());
+    music.duration_ms = next.map_or(0, |track| track.duration_ms);
+    music.suffix = next.and_then(|track| track.suffix.clone());
+    music.content_type = next.and_then(|track| track.content_type.clone());
+    music.position_ms = 0;
+    music.is_pending_discovery = false;
+    (music.starred, music.rating, music.active_play) = (None, None, None);
+    music.song_id = Some(song_id);
     Some(music)
 }
 
@@ -591,12 +638,64 @@ mod tests {
 
     #[test]
     fn the_music_seen_last_comes_from_the_place_that_was_seen() {
-        let music = last_seen_music(&device("tv", false, plays("b")), 42.5, 9_000).unwrap();
+        let nobody = PendingDropQueue::default();
+        let music = last_seen_music(&device("tv", false, plays("b")), 42.5, 9_000, &nobody, &[]).unwrap();
         assert_eq!((music.song_id.as_deref(), music.position_ms, music.updated_at_ms), (Some("b"), 42_500, 9_000));
         assert_eq!(music.interpolated_position_ms(9_000), 42_500);
         for nothing in [None, Some(state(serde_json::json!({})))] {
-            assert_eq!(last_seen_music(&device("tv", false, nothing), 1.0, 1), None);
+            assert_eq!(last_seen_music(&device("tv", false, nothing), 1.0, 1, &nobody, &[]), None);
         }
+    }
+
+    /// The device left before it heard of the Drop.
+    #[test]
+    fn a_dropped_song_does_not_come_back_with_the_music_seen_last() {
+        let songs = ["a", "b", "c", "b", "d"];
+        let tracks: Vec<_> = songs[1..]
+            .iter()
+            .map(|id| serde_json::json!({"song_id": id, "title": format!("Title {id}"), "artist": "X", "duration_ms": 9_000}))
+            .collect();
+        let tv = |at: usize| {
+            let mut told = state(serde_json::json!({
+                "song_id": songs[at], "title": "Now", "is_playing": true, "queue_index": at,
+                "queue_song_ids": songs, "queue_endless": [false, false, true, false, true],
+                "queue_window_start": 20, "queue_tracks": tracks, "queue_tracks_offset": 21,
+                "starred": true, "rating": 4,
+            }));
+            told.suffix = Some("flac".into());
+            device("tv", false, Some(told))
+        };
+        let bring = |at, waiting: &PendingDropQueue, dropped: &[&str]| {
+            let dropped: Vec<String> = dropped.iter().map(|id| id.to_string()).collect();
+            last_seen_music(&tv(at), 42.0, 1, waiting, &dropped)
+        };
+        let nobody = PendingDropQueue::default();
+
+        let kept = bring(2, &nobody, &["z"]).unwrap();
+        assert_eq!((kept.queue_song_ids.len(), kept.queue_index, kept.position_ms), (5, 2, 42_000));
+
+        // Another one: this song goes on where it was.
+        let music = bring(2, &nobody, &["b"]).unwrap();
+        assert_eq!(music.queue_song_ids, ["a", "c", "d"]);
+        assert_eq!(music.queue_endless, [false, true, true]);
+        assert_eq!((music.queue_index, music.queue_tracks_offset, music.queue_tracks.len()), (1, 21, 2));
+        assert_eq!((music.song_id.as_deref(), music.position_ms, music.starred), (Some("c"), 42_000, Some(true)));
+        assert_eq!(bring(2, &nobody, &["a"]).unwrap().queue_tracks_offset, 20);
+
+        // The current one, while it can still be undone.
+        let mut waiting = PendingDropQueue::default();
+        let track = PlayerTrack { id: "c".into(), title: "C".into(), ..Default::default() };
+        waiting.hide(crate::PendingDropItem::from(&track), crate::Removal::Drop);
+        let music = bring(2, &waiting, &["b"]).unwrap();
+        assert_eq!((music.queue_song_ids.as_slice(), music.queue_index), (&["a".to_string(), "d".into()][..], 1));
+        assert_eq!((music.song_id.as_deref(), music.title.as_deref()), (Some("d"), Some("Title d")));
+        assert_eq!((music.position_ms, music.duration_ms, music.is_playing), (0, 9_000, true));
+        assert_eq!((music.starred, music.rating, music.suffix), (None, None, None));
+
+        // The last one, and all of them.
+        let music = bring(4, &nobody, &["d"]).unwrap();
+        assert_eq!((music.song_id.as_deref(), music.queue_index, music.is_playing), (Some("b"), 3, false));
+        assert_eq!(bring(1, &nobody, &["a", "b", "c", "d"]), None);
     }
 
     #[test]

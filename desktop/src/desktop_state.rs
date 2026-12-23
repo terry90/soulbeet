@@ -2084,15 +2084,18 @@ pub struct SavedLocalPlayerState {
     pub duration_secs: f64,
     /// The song that mpv may still hold.
     loaded_song: Option<String>,
+    /// Songs dropped since control began. The controlled device may not have heard of it.
+    dropped: Vec<String>,
 }
 
 impl SavedLocalPlayerState {
     fn new(state: PlayerState, position_secs: f64, duration_secs: f64) -> Self {
         let loaded_song = state.current_track.as_ref().map(|track| track.id.clone());
-        Self { state, position_secs, duration_secs, loaded_song }
+        Self { state, position_secs, duration_secs, loaded_song, dropped: Vec::new() }
     }
 
     fn take_out(&mut self, song_id: &str) {
+        self.dropped.push(song_id.to_string());
         if let Some(command) = self.state.without_dropped(song_id) {
             self.state.apply_local_command(&command, &mut self.position_secs, &mut self.duration_secs);
         }
@@ -12781,6 +12784,7 @@ mod tests {
             saved.take_out(dropped);
             assert_eq!(saved.state.current_track.as_ref().map(|t| t.id.as_str()), Some(shown));
             assert_eq!(saved.needs_another_song(), loads, "{dropped}");
+            assert_eq!(saved.dropped, [dropped], "it stays away from the music brought here");
         }
         let mut state = PlayerState::default();
         state.hydrate_restored_session(vec![song("a")], 0, PlaybackStatus::Paused);
