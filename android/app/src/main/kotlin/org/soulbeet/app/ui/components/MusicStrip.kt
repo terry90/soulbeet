@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -67,7 +68,8 @@ internal fun rememberStripOpener(devicesOpen: Boolean, place: MusicPlace): Strip
 
 /**
  * One line over the player while the music is somewhere else. The whole line opens Devices, and its
- * words stay in one place, whatever they say. [inside] is where its icon and its arrow stand.
+ * words stay in one place, whatever they say. [inside] is where its icon and its arrow stand. Where
+ * the words have no room it is only a [sign] of 48 dp.
  */
 @Composable
 internal fun MusicStrip(
@@ -77,6 +79,7 @@ internal fun MusicStrip(
     onOpen: () -> Unit,
     announce: Boolean,
     modifier: Modifier = Modifier,
+    sign: Boolean = false,
 ) {
     val line = place.alone ?: return
     val colors = LocalSoulbeetColors.current
@@ -97,7 +100,7 @@ internal fun MusicStrip(
     val height = with(LocalDensity.current) { 13.sp.toDp() * (18f / 13) * lines } + 8.dp
     Row(
         modifier
-            .fillMaxWidth()
+            .then(if (sign) Modifier.size(48.dp) else Modifier.fillMaxWidth())
             .clip(SoulbeetShapes.md)
             .background(if (bad) colors.goldSurface else colors.leafSurface)
             .playerFeedback(press, rowActive = false)
@@ -110,10 +113,18 @@ internal fun MusicStrip(
                 opener.usedStrip = true
                 onOpen()
             }
-            .heightIn(min = maxOf(48.dp, height))
-            .padding(horizontal = inside, vertical = 4.dp)
+            .then(
+                if (sign) {
+                    Modifier.semantics {
+                        contentDescription = line
+                        if (announce) liveRegion = LiveRegionMode.Polite
+                    }
+                } else {
+                    Modifier.heightIn(min = maxOf(48.dp, height)).padding(horizontal = inside, vertical = 4.dp)
+                },
+            )
             .testTag("MusicStrip"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (sign) 4.dp else 8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
@@ -121,6 +132,7 @@ internal fun MusicStrip(
             contentDescription = null, tint = ink, modifier = Modifier.size(18.dp),
         )
         if (bars) PlayingBars(ink, still = !(mark is PlaceMark.Device && mark.playing))
+        if (sign) return@Row
         BoxWithConstraints(Modifier.weight(1f)) {
             val room = Constraints(maxWidth = constraints.maxWidth)
             val fitted = remember(line, room, lines, style, measurer) {

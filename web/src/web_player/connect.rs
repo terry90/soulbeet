@@ -1479,6 +1479,7 @@ pub(super) fn dispatch_remote_player_command(
                 state,
                 position_secs,
                 duration_secs,
+                ..
             }) = local_backup.write().as_mut()
             {
                 state.apply_local_command(&cmd, position_secs, duration_secs);
@@ -2199,6 +2200,7 @@ pub(super) fn enter_remote_control_state(
             state: local_st,
             position_secs: local_pos,
             duration_secs: local_dur,
+            gone_before: ui::GoneBefore::now(),
         }));
     }
 
@@ -2252,7 +2254,6 @@ pub(super) fn exit_remote_control_state(
         backup.state.remote_device_name = None;
         backup.state.remote_device_platform = None;
         let mut pending_drops = studio.pending_drops;
-        let dropped = studio.deleted_song_ids.peek();
         backup.state.catch_up(
             &mut backup.position_secs,
             &mut backup.duration_secs,
@@ -2261,7 +2262,7 @@ pub(super) fn exit_remote_control_state(
                 studio.normalize_pending_discovery_track(track);
                 studio.apply_curation_overrides(track);
             },
-            |track| dropped.contains(&track.id),
+            &backup.gone_before.since(),
         );
         player_state.set(backup.state);
         position_secs.set(backup.position_secs);

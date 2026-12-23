@@ -128,6 +128,10 @@ async fn hear_the_answer(
                 .write()
                 .takes(question, names_a_server)
             {
+                // Together with the server, or an open page asks for its album twice.
+                if names_a_server {
+                    studio.end_placeholders();
+                }
                 take_answer(boot, studio.bootstrap, player_state, may_start);
             }
         }
@@ -281,6 +285,7 @@ mod tests {
                     state: song(failed.clone()),
                     position_secs: 12.0,
                     duration_secs: 200.0,
+                    gone_before: Default::default(),
                 }));
                 forget_missing_server(bootstrap, player, backup);
                 assert_eq!(player.peek().status, failed, "still no server");
@@ -309,6 +314,7 @@ mod tests {
                     state: song(failed.clone()),
                     position_secs: 12.0,
                     duration_secs: 200.0,
+                    gone_before: Default::default(),
                 }));
                 let mut bootstrap = Signal::new(None);
                 forget_missing_server(bootstrap, shown, kept);

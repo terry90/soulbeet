@@ -7028,6 +7028,8 @@ class MainViewModel @JvmOverloads constructor(
     /** The song returns to the queue it left, and the next start has nothing to tell about it. */
     private fun bringBackDeleted(songId: String) {
         mediaRepository.removePendingDropTrackId(songId)
+        mediaRepository.songIsBack(songId)
+        droppedSongs.update { it - songId }
         val account = accountOf(_uiState.value.config)
         waitingRemovals.ofAccount(account)
             .filter { it.trackId == songId && it.mode == PendingDropMode.DeleteFromLibrary }
@@ -7477,20 +7479,18 @@ class MainViewModel @JvmOverloads constructor(
         protectedSongIds: Set<String>,
     ) {
         droppedSongs.update { it + deletedSongIds }
-        for (songId in deletedSongIds + protectedSongIds) mediaRepository.songIsGone(songId)
         val currentState = _uiState.value
+        for (songId in deletedSongIds) {
+            mediaRepository.songIsGone(songId)
+            removeTrackFromQueueAction(songId)
+        }
         if (currentState.isRemoteControlling) {
             currentState.removalsThere(deletedSongIds).forEach(remoteCommandSender)
             if (protectedSongIds.isNotEmpty() && currentState.controlledSnapshot?.songId in protectedSongIds) {
                 remoteCommandSender(FfiConnectCommand.Next)
             }
-        } else {
-            for (sid in deletedSongIds) {
-                removeTrackFromQueueAction(sid)
-            }
-            if (protectedSongIds.isNotEmpty() && currentState.playback.currentTrackId in protectedSongIds) {
-                skipNextAction()
-            }
+        } else if (protectedSongIds.isNotEmpty() && currentState.playback.currentTrackId in protectedSongIds) {
+            skipNextAction()
         }
     }
 
@@ -7533,9 +7533,10 @@ class MainViewModel @JvmOverloads constructor(
                 hiddenTriageIds.update { it - keysToRelease }
                 decisions.cameBack()
             }
-            if (enqueued && action.trackId.isNotBlank()) {
+            if (enqueued && action.leavesLists && action.trackId.isNotBlank()) {
                 mediaRepository.songIsGone(action.trackId)
-                // It stands in the queue again when the one behind New picks came back meanwhile.
+                // It stands in the queue here when another device was controlled, or when the one
+                // behind New picks came back meanwhile. A song that is only hidden stays there.
                 withContext(Dispatchers.Main.immediate) { removeTrackFromQueueAction(action.trackId) }
             }
             if (enqueued &&

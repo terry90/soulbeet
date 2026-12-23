@@ -488,8 +488,11 @@ fun NowPlayingSheet(
             val belowStars = aboveStars - sectionGap
 
             val landscape = layoutMode == NowPlayingLayoutMode.SideBySide
+            // On a low screen the line about another device and its volume would push the choices away:
+            // the line is a sign in the head, and the volume scrolls with the rest.
+            val signOnly = !landscape && viewportHeight < 460.dp
             // Leave room to scroll past the seek bar, even when controlling a remote device.
-            val scrollRemoteControls = elsewhere && (landscape || viewportHeight < 420.dp)
+            val scrollRemoteControls = elsewhere && (landscape || signOnly)
             // The strip and the volume take about 115 dp while the music is on another device.
             // Reserve enough height for the cover, track details and both rows of actions.
             val compactHeight = if (elsewhere && !scrollRemoteControls) 655.dp else 540.dp
@@ -508,6 +511,18 @@ fun NowPlayingSheet(
             val detailsUnderCover = landscape && shortPlayer
             val inlineRating = !landscape && maxWidth >= 500.dp && viewportHeight <= 480.dp
             val narrowHeader = landscape && maxWidth < 660.dp
+
+            val strip: @Composable () -> Unit = {
+                MusicStrip(
+                    place = place,
+                    inside = 14.dp,
+                    opener = opener,
+                    onOpen = onOpenConnect,
+                    announce = !state.showConnectSheet,
+                    modifier = if (signOnly) Modifier else Modifier.padding(top = 4.dp),
+                    sign = signOnly,
+                )
+            }
 
             val header: @Composable () -> Unit = {
                 Row(
@@ -557,6 +572,8 @@ fun NowPlayingSheet(
                         }
                     }
 
+                    // Where the sleep timer stands for music that plays here.
+                    if (signOnly) strip()
                     if (!isRemote) {
                         if (sleepTimer.isActive) {
                             val sleepActiveCd = stringResource(
@@ -648,17 +665,6 @@ fun NowPlayingSheet(
                 }
             }
 
-            val strip: @Composable () -> Unit = {
-                MusicStrip(
-                    place = place,
-                    inside = 14.dp,
-                    opener = opener,
-                    onOpen = onOpenConnect,
-                    announce = !state.showConnectSheet,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -675,7 +681,7 @@ fun NowPlayingSheet(
                     )
                 }
                 if (!landscape) header()
-                if (!scrollRemoteControls) strip()
+                if (!landscape && !signOnly) strip()
                 if (!landscape) undoNotice(Modifier.align(Alignment.CenterHorizontally))
 
                 // Keep explanations out of the small square cover and out of the scrolling
@@ -958,7 +964,6 @@ fun NowPlayingSheet(
                     )
                 }
                 val detailsSection: @Composable () -> Unit = {
-                    if (scrollRemoteControls && !landscape) strip()
                     if (!artBesideTitle && !detailsUnderCover) trackInfo()
                     scrubber()
                 }
@@ -1078,8 +1083,8 @@ fun NowPlayingSheet(
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             header()
-                            undoNotice(Modifier.align(Alignment.CenterHorizontally))
                             strip()
+                            undoNotice(Modifier.align(Alignment.CenterHorizontally))
                             infoBanner(Modifier.heightIn(max = viewportHeight * 0.3f))
                             artSlot(Modifier.weight(1f).fillMaxWidth(), NOW_PLAYING_TWO_PANE_MAX_ARTWORK_DP)
                             if (detailsUnderCover) trackInfo()

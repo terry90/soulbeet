@@ -2268,9 +2268,11 @@ mod tests {
             assert_eq!(strip.contains("animation-play-state:paused"), still, "{strip}");
             // A screen reader hears it as well.
             assert!(html.contains(&format!(r#"aria-live="polite">{words}</p>"#)), "{html}");
-            // The full player of a phone says it in the band over the cover.
+            // The full player of a phone says it in the band over the cover. On its side and on a low
+            // screen its sign stands in the head instead, with the same words for a screen reader.
             let sheet = render_on_kitchen(OnKitchen { sheet: true, ..shown });
-            assert_eq!(sheet.matches("data-music-strip").count(), 2, "{sheet}");
+            assert_eq!(sheet.matches("data-music-strip").count(), 3, "{sheet}");
+            assert_eq!(sheet.matches(&format!(r#"aria-label="{words}""#)).count(), 1, "{sheet}");
         }
         let track = PlayerTrack { id: "t1".into(), title: "Own".into(), ..Default::default() };
         let own = render_player_bar(track, true, None);
