@@ -131,7 +131,7 @@ On the web, change the minimum under **Advanced > Ratings from other apps**. At 
 
 **Delete library songs I rate one star** in **Settings > My Library** starts off. The web, desktop and Android apps have the same switch. It works independently of Discovery and ratings from other apps.
 
-While it is on, a rating sync can permanently delete files, including songs you rated one star before you turned it on. A song stays while another listener has it in their favorites or a regular playlist, or rated it above one star. Your own favorites are not protected. Turning it off does not bring files back, and a rating sync that is already running may still finish its deletions. Check **Deletion Checks** in **My Library** on the web for protected songs and permission problems. See [what every deletion checks](mcp.md#what-every-deletion-checks).
+While it is on, a rating sync can permanently delete files, including songs you rated one star before you turned it on. A song stays while another listener has it in their favorites or a regular playlist, or rated it above one star. Your own favorites are not protected. Turning it off does not bring files back. A rating sync that is already running deletes nothing more once it is off, and nothing while Soulbeet cannot read the setting. Check **Deletion Checks** in **My Library** on the web for protected songs and permission problems. See [what every deletion checks](mcp.md#what-every-deletion-checks).
 
 **Stats** in the web app shows whether the rule is on. **Manage** opens the switch and changes nothing.
 

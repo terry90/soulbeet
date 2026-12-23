@@ -7,6 +7,7 @@ use crate::import_queue::ImportQueue;
 use crate::models::deletion_review::{DeletionRecord, DeletionReviewRow};
 use crate::models::discovery_playlist::DiscoveryTrackRow;
 use crate::models::user::User;
+use crate::models::user_settings::UserSettings;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Service, Stage};
 use shared::navidrome::{DeletionReason, DiscoveryTrack};
 use soulbeet::navidrome::models::NativeSong;
@@ -504,6 +505,59 @@ impl Guard<'_> {
         origin: &Origin,
         forget: ForgetVia<'_>,
     ) -> Result<Vec<String>, NotRemoved> {
+        let tx = self.write().await.map_err(NotRemoved::Kept)?;
+        self.carry_out_in(tx, actor, checked, reason, origin, forget)
+            .await
+    }
+
+    /// carry_out for `actor`'s one star alone, which nobody confirmed. Inside the transaction and
+    /// before the row, their setting must still be on and the song still at one star. A setting is
+    /// saved under the same write lock, so nothing is deleted after "off" was answered. Navidrome
+    /// is read within RATING_WAIT, as every other writer waits meanwhile.
+    pub(crate) async fn carry_out_one_star(
+        &self,
+        actor: &UserId,
+        checked: Checked,
+        origin: &Origin,
+        forget: ForgetVia<'_>,
+    ) -> Result<Vec<String>, OneStarKept> {
+        let mut tx = self.write().await.map_err(OneStarKept::Unread)?;
+        let settings = UserSettings::read(&mut *tx, actor.as_str())
+            .await
+            .map_err(|e| OneStarKept::Unread(database_failure(Stage::Delete, e)))?;
+        if !settings.auto_delete_enabled {
+            return Err(OneStarKept::SwitchedOff);
+        }
+        let kept = |f| OneStarKept::NotRemoved(NotRemoved::Kept(f));
+        let now = tokio::time::timeout(RATING_WAIT, self.read_song(actor, &checked.song.id))
+            .await
+            .map_err(|_| kept(rating_unread()))?
+            .map_err(kept)?
+            .ok_or_else(|| kept(song_not_found()))?;
+        if now.rating != 1 {
+            return Err(OneStarKept::RatedOtherwise);
+        }
+        self.carry_out_in(tx, actor, checked, DeletionReason::Disliked, origin, forget)
+            .await
+            .map_err(OneStarKept::NotRemoved)
+    }
+
+    async fn write(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, Failure> {
+        self.db
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| database_failure(Stage::Delete, e))
+    }
+
+    async fn carry_out_in(
+        &self,
+        mut tx: sqlx::Transaction<'static, sqlx::Sqlite>,
+        actor: &UserId,
+        checked: Checked,
+        reason: DeletionReason,
+        origin: &Origin,
+        forget: ForgetVia<'_>,
+    ) -> Result<Vec<String>, NotRemoved> {
         let Checked {
             song,
             path,
@@ -514,11 +568,6 @@ impl Guard<'_> {
 
         let mut record = record_of(actor, *song, &path, reason, origin);
         let unavailable = |e| NotRemoved::Kept(database_failure(Stage::Delete, e));
-        let mut tx = self
-            .db
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(|e| unavailable(e.to_string()))?;
         if let Origin::Mcp { grant_id } = origin {
             let host = quota::deleting_app_in(&mut tx, actor, grant_id)
                 .await
@@ -814,6 +863,21 @@ impl NotRemoved {
     }
 }
 
+/// How long one star may take to be read again while the write lock is held.
+const RATING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Why carry_out_one_star did not remove a file.
+#[derive(Debug)]
+pub(crate) enum OneStarKept {
+    /// The listener turned the deletion off meanwhile.
+    SwitchedOff,
+    /// Nobody can say whether it is still on.
+    Unread(Failure),
+    /// The song has another rating by now.
+    RatedOtherwise,
+    NotRemoved(NotRemoved),
+}
+
 /// What a removal left at the path of its file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Left {
@@ -1104,6 +1168,16 @@ pub(crate) fn changed_since_check() -> Failure {
         Stage::Delete,
         RetryAdvice::SameSourceLater,
         "The file changed after it was checked",
+    )
+}
+
+/// Navidrome took too long to say whether the song still has one star.
+fn rating_unread() -> Failure {
+    Failure::new(
+        FailureCode::NavidromeUnreachable,
+        Stage::Delete,
+        RetryAdvice::SameSourceLater,
+        "Navidrome did not answer in time",
     )
 }
 
@@ -2819,6 +2893,55 @@ mod tests {
                 "disliked".into()
             )]
         );
+    }
+
+    #[tokio::test]
+    async fn one_star_deletes_only_what_the_listener_still_wants_deleted() {
+        type Meanwhile = fn(&FakeNavidrome);
+        let nothing: Meanwhile = |_| {};
+        let on = "INSERT INTO user_settings (user_id, auto_delete_enabled) VALUES ('alice', 1)";
+        let off = "INSERT INTO user_settings (user_id, auto_delete_enabled) \
+                   VALUES ('alice', 0), ('bob', 1)";
+        let unread = "DROP TABLE user_settings";
+        let cases: [(&str, Meanwhile, &str); 6] = [
+            (on, nothing, "deleted"),
+            (off, nothing, "off"),
+            (unread, nothing, "unread"),
+            (on, |n| n.rates("alice", "s1", 4), "rated"),
+            (on, |n| n.unsee("alice", "s1"), "kept"),
+            (on, |n| n.unreadable("alice", || NavidromeLookupError::NotLinked), "kept"),
+        ];
+        for (settings, meanwhile, expected) in cases {
+            let lib = Library::new().await;
+            let stub = StubImporter::new();
+            let checked = checked(&lib).await;
+            let (path, folder) = (checked.path.clone(), checked.folder.clone());
+            // All of it happens after the check.
+            sqlx::query(settings).execute(&lib.db).await.unwrap();
+            meanwhile(&lib.fake);
+            let forget = ForgetVia::Worker {
+                importer: &stub,
+                library: &folder,
+            };
+            let done = lib
+                .guard()
+                .carry_out_one_star(&lib.alice(), checked, &Origin::Auto, forget)
+                .await;
+            let ended = match done {
+                Ok(_) => "deleted",
+                Err(OneStarKept::SwitchedOff) => "off",
+                Err(OneStarKept::Unread(_)) => "unread",
+                Err(OneStarKept::RatedOtherwise) => "rated",
+                Err(OneStarKept::NotRemoved(_)) => "kept",
+            };
+            assert_eq!(ended, expected, "{settings}");
+            assert_eq!(path.exists(), expected != "deleted", "{settings}");
+            let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM deletion_reviews")
+                .fetch_one(&lib.db)
+                .await
+                .unwrap();
+            assert_eq!(rows, i64::from(expected == "deleted"), "{settings}");
+        }
     }
 
     #[tokio::test]
