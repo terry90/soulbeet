@@ -7,8 +7,10 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -93,6 +95,17 @@ class CatalogDownloadsViewModelTest {
             testScheduler.advanceUntilIdle()
             Thread.sleep(5)
         }
+        assertTrue(what, done())
+    }
+
+    /** No time passes: another device plays on, and one that stays away is given up after a while. */
+    private fun TestScope.atOnce(what: String, done: () -> Boolean) {
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        while (!done() && System.nanoTime() < end) {
+            testScheduler.runCurrent()
+            Thread.sleep(5)
+        }
+        testScheduler.runCurrent()
         assertTrue(what, done())
     }
 
@@ -407,6 +420,36 @@ class CatalogDownloadsViewModelTest {
         testScheduler.advanceUntilIdle()
         assertEquals(chosen, vm.musicChoice())
         assertEquals("nothing is sent to it", emptyList<Any>(), core.sentCommands)
+    }
+
+    @Test
+    fun aSongIsCalledPlayingOnlyWhereItReallyPlays() = runTest(main) {
+        val playing = remoteSnapshot(listOf("a"), at = 0, pending = false, playing = true)
+        val desk = FfiConnectDevice("desk-1", "Desk", FfiDevicePlatform.DESKTOP, true, 100L, playing)
+        val there = FfiConnectState(true, listOf(desk), "desk-1", mapOf("desk-1" to playing))
+        for (away in listOf(false, true)) {
+            core.live = there
+            val vm = viewModel()
+            val said = mutableListOf<String>()
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                vm.uiState.collect { state -> state.notice?.message?.let { if (said.lastOrNull() != it) said += it } }
+            }
+            vm.onConnectStateUpdated(there)
+            vm.selectRemoteDeviceToControl("desk-1")
+            vm.pressRemoteTrack(song)
+            atOnce("the answer") { (vm.slot() as? TrackAcquireState.InFlight)?.requestId == "req-1" }
+            if (away) core.live = FfiConnectState(true, emptyList(), null, emptyMap())
+            vm.onConnectStateUpdated(core.live)
+            assertEquals(away, vm.uiState.value.awayDevice != null)
+            said.clear()
+            val sent = core.sentCommands.size
+            vm.onAcquireAndPlayEvent(arrives("s-1"))
+            atOnce("it never came, away: $away") { vm.slot() is TrackAcquireState.InLibrary }
+            val wanted = if (away) listOf("Couldn’t reach Desk. Nothing was changed.") else emptyList()
+            assertEquals("away: $away", wanted, said)
+            assertEquals("away: $away", away, core.sentCommands.size == sent)
+            vm.switchToLocalControl()
+        }
     }
 
     @Test

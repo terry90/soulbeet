@@ -8811,7 +8811,6 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Plays a song unless the listener chose other music or another device since it was [asked] for. */
     /** Whether it plays, which it does not once other music was chosen than when it was [asked] for. */
     private suspend fun playAcquiredSongById(
         songId: String,

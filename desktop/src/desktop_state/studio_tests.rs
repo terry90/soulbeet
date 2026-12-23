@@ -4,6 +4,7 @@ use super::*;
 use dioxus::core::{ElementId, Mutation, NoOpMutations};
 use serde_json::{json, Value};
 use shared::client::DeleteGuardPreview;
+use shared::metadata::{CatalogAlbum, CatalogTrack};
 use std::cell::Cell;
 use std::rc::Rc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -225,10 +226,18 @@ fn Studio() -> Element {
     let studio = use_studio(shared.config.clone(), media_controls, mini_actions, state);
     let (position, duration) = (use_signal(|| 0.0), use_signal(|| 0.0));
     let offline_only = ui::use_offline_only_memo(state);
+    let mut shown = use_hook(|| CopyValue::new(None::<PlayerContext>));
     let command = use_callback(move |command| {
-        state.write().apply_local_command(&command, &mut 0.0, &mut 0.0);
+        let mut studio = studio;
+        match *shown.peek() {
+            Some(player) if studio.controlled_device_id.peek().is_some() => {
+                studio.handle_player_command(player, command);
+            }
+            _ => state.write().apply_local_command(&command, &mut 0.0, &mut 0.0),
+        }
     });
     let player = PlayerContext::new(state, position, duration, offline_only, command);
+    use_hook(|| shown.set(Some(player)));
     use_context_provider(|| studio);
     use_context_provider(|| player);
     let showing = use_signal(|| true);
@@ -1419,26 +1428,37 @@ async fn songs_go_only_into_playlists_the_listener_owns() {
     assert!(!app.html().contains("Bob's Party"), "{}", app.html());
 }
 
-#[tokio::test]
-async fn next_and_delete_while_the_other_device_is_away_change_nothing_and_say_so() {
-    let mut app = App::new(Library::default()).await;
+/// Another device that plays `song`.
+pub(super) fn kitchen_with(song: &str) -> ConnectDevice {
+    serde_json::from_value(json!({
+        "device_id": "kitchen", "name": "Kitchen", "platform": "android", "is_active": true, "last_seen_unix": 0,
+        "snapshot": {
+            "song_id": song, "title": song, "artist": "Band", "is_playing": true, "position_ms": 1000,
+            "duration_ms": 200000, "queue_song_ids": [song, "z"], "queue_index": 0, "volume": 1.0,
+            "updated_at_unix": 0,
+        },
+    }))
+    .unwrap()
+}
+
+/// The controls go to the kitchen. Here "a" and "b" wait.
+fn controls_the_kitchen(app: &mut App) -> Signal<PlayerState> {
     let mut state = app.dom.in_scope(ScopeId::APP, || app.player.state_signal());
     let player = app.player;
     app.on_page(|mut studio| {
         let song = |id: &str| PlayerTrack { id: id.into(), title: id.into(), ..Default::default() };
         state.write().hydrate_restored_session(vec![song("a"), song("b")], 0, PlaybackStatus::Paused);
-        let kitchen: ConnectDevice = serde_json::from_value(json!({
-            "device_id": "kitchen", "name": "Kitchen", "platform": "android", "is_active": true, "last_seen_unix": 0,
-            "snapshot": {
-                "song_id": "y", "title": "Y", "artist": "Band", "is_playing": true, "position_ms": 1000,
-                "duration_ms": 200000, "queue_song_ids": ["y", "z"], "queue_index": 0, "volume": 1.0,
-                "updated_at_unix": 0,
-            },
-        }))
-        .unwrap();
-        studio.enter_remote_control_mode(player, "kitchen".into(), &[kitchen]);
-        state.write().remote_away = true;
+        studio.enter_remote_control_mode(player, "kitchen".into(), &[kitchen_with("y")]);
     });
+    state
+}
+
+#[tokio::test]
+async fn next_and_delete_while_the_other_device_is_away_change_nothing_and_say_so() {
+    let mut app = App::new(Library::default()).await;
+    let mut state = controls_the_kitchen(&mut app);
+    let player = app.player;
+    app.on_page(|_| state.write().remote_away = true);
     let songs = |app: &App| {
         app.dom.in_scope(ScopeId::APP, || {
             let saved = app.studio.saved_local_player.peek();
@@ -1448,7 +1468,15 @@ async fn next_and_delete_while_the_other_device_is_away_change_nothing_and_say_s
     let before = songs(&app);
     let not_reached = app.t().player_connect_not_reached("Kitchen");
     type Press = fn(DesktopStudio, PlayerContext);
-    let presses: [(&str, Press); 2] = [
+    let presses: [(&str, Press); 4] = [
+        ("Four stars", |mut studio, player| {
+            let song = player.state_signal().peek().current_track.clone().unwrap();
+            studio.rate_track(player, song, 4);
+        }),
+        ("One star", |mut studio, player| {
+            let song = player.state_signal().peek().current_track.clone().unwrap();
+            studio.rate_track(player, song, 1);
+        }),
         ("Next", |mut studio, player| studio.handle_player_command(player, PlayerCommand::Next)),
         ("Delete", |mut studio, player| {
             let song = player.state_signal().peek().current_track.clone().unwrap();
@@ -1465,5 +1493,152 @@ async fn next_and_delete_while_the_other_device_is_away_change_nothing_and_say_s
         assert!(songs(&app) == before, "{name}: the song here and the one there stay");
         let asks = app.dom.in_scope(ScopeId::APP, || app.studio.guard_modal_track.peek().is_some());
         assert!(!asks, "{name}: nothing offers to delete the song");
+        let waits = app.dom.in_scope(ScopeId::APP, || app.studio.undo.latest().is_some());
+        assert!(!waits, "{name}: nothing waits for Undo");
     }
+}
+
+fn cold_frame() -> CatalogTrack {
+    serde_json::from_value(json!({
+        "id": "dz-1", "title": "Cold Frame", "artist": "Hollow Pines", "provider": "deezer",
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_song_that_came_is_called_playing_only_where_it_really_plays() {
+    // Without a connection of its own this app reaches nobody, so the song plays here.
+    for (place, song, says) in [
+        ("here", "s9", Some("Playing Cold Frame")),
+        ("in the kitchen", "y", None),
+        ("nowhere, the kitchen is away", "y", Some("Couldn’t reach Kitchen. Nothing was changed.")),
+        ("here, this app is cut off", "s9", Some("Playing Cold Frame")),
+    ] {
+        let mut library = Library::default();
+        let owned = json!({ "kind": "already_owned", "navidrome_song_id": "s9", "codec": null, "is_lossy": false });
+        library.replies.insert("/api/acquire-and-play", (200, json!({ "request_id": "req-1", "status": owned })));
+        let mut app = App::new(library).await;
+        let player = app.player;
+        if place != "here" {
+            let mut state = controls_the_kitchen(&mut app);
+            app.on_page(|mut studio| {
+                let kitchen = kitchen_with("y");
+                let this = ConnectDevice { device_id: studio.config.peek().device_id.clone(), ..kitchen.clone() };
+                let listed = match place {
+                    "in the kitchen" => vec![this, kitchen],
+                    "here, this app is cut off" => vec![],
+                    _ => vec![this],
+                };
+                state.write().remote_away = !listed.iter().any(|device| device.device_id == "kitchen");
+                studio.connect_devices.set(listed);
+            });
+        }
+        app.on_page(|mut studio| studio.acquire_remote(player, cold_frame().into(), true));
+        app.until("it is there", |app| app.studio.acquired_tracks.peek().len() == 1).await;
+        app.turn().await;
+        let html = app.html();
+        let said = html.split_once("beet-notice-label\">").map(|(_, rest)| rest.split('<').next().unwrap());
+        assert_eq!(said, says, "{place}: {html}");
+        let now = app.dom.in_scope(ScopeId::APP, || player.current_track().unwrap().id);
+        assert_eq!(now, song, "{place}");
+    }
+}
+
+/// The server goes on with a download while the app is closed, and its row stands in Transfers.
+#[tokio::test]
+async fn a_song_that_was_asked_for_is_asked_for_once_and_plays_nothing_after_a_restart() {
+    let mut library = Library::default();
+    let started = json!({ "kind": "started", "batch_id": "b-1", "job_id": "j-1", "backend_ids": ["slskd"] });
+    library.replies.insert("/api/acquire-and-play", (200, json!({ "request_id": "req-1", "status": started })));
+    let mut app = App::new(library).await;
+    let player = app.player;
+    app.on_page(|mut studio| studio.acquire_remote(player, cold_frame().into(), true));
+    app.until("the server has it", |app| app.studio.active_acquire_requests.peek().len() == 1).await;
+
+    let mut app = app.start_again().await;
+    let (player, core) = (app.player, app.core.clone());
+    let came: AcquireAndPlayEvent = serde_json::from_value(json!({
+        "request_id": "req-1", "artist": "Hollow Pines", "title": "Cold Frame",
+        "stage": {
+            "stage": "ready", "navidrome_song_id": "s9", "codec": null, "is_lossy": false,
+            "already_owned": false, "backend_id": "slskd",
+        },
+    }))
+    .unwrap();
+    for _ in 0..2 {
+        let (core, came) = (core.clone(), came.clone());
+        app.on_page(|mut studio| {
+            spawn(async move { handle_desktop_acquire_event(&mut studio, player, &core, came).await });
+        });
+    }
+    app.rest().await;
+    assert_eq!(app.server.was_asked("/api/acquire-and-play"), 1);
+    assert!(!app.html().contains("beet-notice"), "{}", app.html());
+    assert!(app.dom.in_scope(ScopeId::APP, || player.current_track().is_none()));
+}
+
+fn search_page() -> Element {
+    let transfers = use_signal(|| false);
+    crate::source_picks::use_source_picks(transfers);
+    ui::use_search_commands_provider();
+    crate::views::search::use_catalog(use_callback(|()| {}));
+    rsx! { crate::views::search::SearchView {} }
+}
+
+#[tokio::test]
+async fn in_offline_only_search_finds_what_is_here_and_nothing_goes_to_the_internet() {
+    let library = Library { playlists: vec![playlist("mine", &["lantern"])], ..Default::default() };
+    let mut app = App::with_page(library, search_page).await;
+    app.keep("mine").await;
+    let player = app.player;
+    let core = app.core.clone();
+    app.on_page(|mut studio| {
+        core.set_offline_only(true);
+        studio.config.write().offline_only = true;
+        player.state_signal().write().offline_only = true;
+    });
+    app.rest().await;
+    let before = app.server.library().asked.clone();
+
+    app.on_page(|mut studio| studio.search_seed_query.set("lantern".into()));
+    app.until("the song on this device", |app| app.html().contains("lantern\"")).await;
+    app.rest().await;
+    assert_eq!(app.server.library().asked, before, "the words stay here");
+
+    let album: CatalogAlbum = serde_json::from_value(json!({
+        "id": "dz-2", "title": "Glass Atlas", "artist": "Hollow Pines", "provider": "deezer",
+    }))
+    .unwrap();
+    let refused = app.t().modal_offline_refused();
+    type Press = Box<dyn Fn(ui::CatalogActions)>;
+    let (a, b, c, d, e) = (album.clone(), album.clone(), album.clone(), album.clone(), album);
+    let presses: [(&str, Press); 9] = [
+        ("a song", Box::new(|on| on.press_song.call(cold_frame()))),
+        ("Download and play", Box::new(|on| on.get_song.call((cold_frame(), true)))),
+        ("Download only", Box::new(|on| on.get_song.call((cold_frame(), false)))),
+        ("an album", Box::new(move |on| on.press_album.call(a.clone()))),
+        ("Download album", Box::new(move |on| on.get_album.call(b.clone()))),
+        ("Download options", Box::new(|on| on.sources.call(cold_frame().to_track().into()))),
+        ("Editions", Box::new(move |on| on.editions.unwrap().call(c.clone()))),
+        ("the page of an album", Box::new(move |on| on.open_album.call(d.clone()))),
+        ("the page of an artist", Box::new(move |on| {
+            on.open_artist.call(("dz-3".into(), e.artist.clone()));
+        })),
+    ];
+    for (name, press) in presses {
+        app.on_page(|studio| {
+            studio.notices.clear();
+            press(consume_context());
+        });
+        app.rest().await;
+        assert!(app.html().contains(&refused), "{name}: {}", app.html());
+        assert_eq!(app.server.library().asked, before, "{name}");
+        let on_its_way = app.dom.in_scope(ScopeId::APP, || !app.studio.acquiring_tracks.peek().is_empty());
+        assert!(!on_its_way, "{name}: nothing is on its way");
+    }
+
+    app.click("Play lantern by Band");
+    app.rest().await;
+    assert_eq!(app.dom.in_scope(ScopeId::APP, || player.current_track().unwrap().id), "lantern");
+    assert_eq!(app.server.library().asked, before, "it plays from this device");
 }
