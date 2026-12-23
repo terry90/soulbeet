@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui
 
+import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -98,7 +99,7 @@ import kotlin.math.abs
 /** SOULBEET_SCREENSHOT_DIR saves every step of an import and the library page it starts from. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
+@Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi", application = Application::class)
 class PlaylistImportSheetTest {
     @get:Rule val compose = createComposeRule()
 

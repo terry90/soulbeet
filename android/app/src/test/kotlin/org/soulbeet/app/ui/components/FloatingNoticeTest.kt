@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.components
 
+import android.app.Application
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Bitmap
@@ -41,7 +42,7 @@ import java.util.Locale
 /** SOULBEET_SCREENSHOT_DIR saves the notice in every language. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
+@Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi", application = Application::class)
 class FloatingNoticeTest {
     @get:Rule val compose = createComposeRule()
 
