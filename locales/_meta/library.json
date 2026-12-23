@@ -1743,5 +1743,20 @@
     "max_chars": 10,
     "context": "Beside an arrow in the button that turns the order",
     "android": "app"
+  },
+  "track_row.play_number_aria": {
+    "android": "app"
+  },
+  "track_row.now_playing_number_aria": {
+    "android": "app"
+  },
+  "track_row.paused_number_aria": {
+    "android": "app"
+  },
+  "track_row.not_cached_number_aria": {
+    "android": "app"
+  },
+  "track_row.not_cached_offline": {
+    "android": "app"
   }
 }

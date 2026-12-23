@@ -5,10 +5,10 @@ use std::rc::Rc;
 use client_core::models::{LocalAlbum, PinTarget};
 use dioxus::prelude::*;
 use ui::{
-    format_duration, use_i18n, use_player, ArtFallbackKind, CollectionActions, CoverImage,
-    DecisionSong, IconDisc3, IconListMusic, IconListPlus, IconPlay, IconShare2, IconTrash2, MenuTone,
-    PlayerContext, PlayerTrack, ShareModalTarget, SongDecision, StudioMenuDivider, StudioMenuItem,
-    TrackRow, TrackRowState,
+    use_album_facts, use_i18n, use_player, AlbumFactLine, AlbumFactLineLoading, AlbumRowsLoading,
+    ArtFallbackKind, CollectionActions, CoverImage, DecisionSong, IconDisc3, IconListMusic,
+    IconListPlus, IconPlay, IconShare2, IconTrash2, MenuTone, PlayerContext, PlayerTrack,
+    ShareModalTarget, SongDecision, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
 };
 
 use crate::album_editions::AlbumEditions;
@@ -117,7 +117,7 @@ impl AlbumMenuState {
     }
 }
 
-const HEADER: &str = "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-[24px] flex flex-col sm:flex-row items-start sm:items-center gap-5";
+const HEADER: &str = "rounded-[16px] bg-beet-surface border border-beet-border-subtle p-[24px] flex flex-col sm:flex-row items-start sm:items-center gap-5";
 const HEADER_COVER: &str = "w-32 h-32 rounded-[10px] overflow-hidden bg-beet-surface-high border border-beet-border-subtle shrink-0 flex items-center justify-center";
 
 /// The album header before its songs are read. Its buttons stand where they stay.
@@ -126,29 +126,32 @@ fn AlbumLoading() -> Element {
     let t = use_i18n();
     let hidden = "w-max rounded-[4px] bg-beet-surface-high text-transparent select-none";
     rsx! {
-        div { role: "status", aria_label: t.search_desktop_loading_album(), class: HEADER,
-            div { class: HEADER_COVER }
-            div { class: "flex-1 min-w-0 space-y-2.5",
-                div { class: "space-y-1", aria_hidden: "true",
-                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider {hidden}",
-                        "{t.library_album_upper()}"
+        div { role: "status", aria_label: t.search_desktop_loading_album(), class: "space-y-[24px]",
+            div { class: HEADER,
+                div { class: HEADER_COVER }
+                div { class: "flex-1 min-w-0 space-y-2.5",
+                    div { class: "space-y-1", aria_hidden: "true",
+                        p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider {hidden}",
+                            "{t.library_album_upper()}"
+                        }
+                        p { class: "text-[22px] font-bold leading-tight {hidden}", "{t.search_desktop_loading_album()}" }
+                        AlbumFactLineLoading {}
                     }
-                    p { class: "text-[22px] font-bold leading-tight {hidden}", "{t.search_desktop_loading_album()}" }
-                    p { class: "text-[13px] {hidden}", "{t.player_track_count(12)}" }
-                }
-                div { class: "pt-[6px]",
-                    CollectionActions {
-                        disabled: true,
-                        on_play: |()| {},
-                        on_shuffle: |()| {},
-                        extra: rsx! {
-                            OfflineCircle { copy: OfflineCopy::None, disabled: true, on_click: |()| {} }
-                        },
-                        menu_label: t.library_album_actions().to_string(),
-                        menu_disabled: true,
+                    div { class: "pt-[6px]",
+                        CollectionActions {
+                            disabled: true,
+                            on_play: |()| {},
+                            on_shuffle: |()| {},
+                            extra: rsx! {
+                                OfflineCircle { copy: OfflineCopy::None, disabled: true, on_click: |()| {} }
+                            },
+                            menu_label: t.library_album_actions().to_string(),
+                            menu_disabled: true,
+                        }
                     }
                 }
             }
+            AlbumRowsLoading {}
         }
     }
 }
@@ -168,6 +171,7 @@ pub fn LocalAlbumDetail(
     let has_server = studio.has_soulbeet_server();
     let current_id = player.current_track().map(|t| t.id);
     let is_playing = player.is_playing();
+    let album_facts = use_album_facts();
 
     let album_detail_res = use_resource(use_reactive(&album_id, move |album_id| {
         let core = studio.core.read().clone();
@@ -225,13 +229,13 @@ pub fn LocalAlbumDetail(
         let to_share = album.clone();
         let to_editions = album.id.clone();
         let to_delete = album.clone();
-        let total_secs: u32 = album_tracks.iter().filter_map(|t| t.duration_secs).sum();
+        let facts = album_facts.of(&album.id, &album.artist_name, &album_tracks);
         let year_label = album.year.filter(|y| *y > 0).map(|y| y.to_string());
         let artist_id_opt = album.artist_id.clone().filter(|s| !s.trim().is_empty());
         let artist_name_open = album.artist_name.clone();
 
         rsx! {
-            div { class: "space-y-5",
+            div { class: "space-y-[24px]",
                 // Album Header Card
                 div { class: HEADER,
                     div { class: HEADER_COVER,
@@ -247,27 +251,18 @@ pub fn LocalAlbumDetail(
                             p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                                 "{t.library_album_upper()}"
                             }
-                            h3 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary leading-tight truncate",
+                            h3 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary leading-tight break-words",
                                 "{album.name}"
                             }
-                            div { class: "flex items-center gap-2 flex-wrap text-[13px] text-beet-text-secondary",
-                                if let Some(arid) = artist_id_opt {
-                                    button {
-                                        r#type: "button",
-                                        class: "font-medium text-beet-text-primary hover:text-beet-leaf-text hover:underline cursor-pointer",
-                                        onclick: move |_| on_open_artist.call((arid.clone(), artist_name_open.clone())),
-                                        "{album.artist_name}"
-                                    }
-                                } else {
-                                    span { class: "font-medium text-beet-text-primary", "{album.artist_name}" }
-                                }
-                                if let Some(yr) = year_label {
-                                    span { "· {yr}" }
-                                }
-                                span { "· {t.player_track_count(album_tracks.len() as u64)}" }
-                                if total_secs > 0 {
-                                    span { "· {format_duration(total_secs)}" }
-                                }
+                            AlbumFactLine {
+                                year: year_label,
+                                songs: album_tracks.len(),
+                                facts: facts.clone(),
+                                on_open_artist: artist_id_opt.map(|id| {
+                                    EventHandler::new(move |()| {
+                                        on_open_artist.call((id.clone(), artist_name_open.clone()));
+                                    })
+                                }),
                             }
                         }
 
@@ -365,7 +360,7 @@ pub fn LocalAlbumDetail(
                         "{t.library_desktop_no_alb_tracks()}"
                     }
                 } else {
-                    div { class: "space-y-1", role: "list",
+                    div { class: "space-y-[4px]", role: "list", aria_label: t.library_album_tracks_aria(),
                         for (idx, track) in album_tracks.iter().enumerate() {
                             {
                                 let queue = album_tracks.clone();
@@ -377,41 +372,34 @@ pub fn LocalAlbumDetail(
                                 let t_share = track.clone();
                                 let t_inspect = track.clone();
                                 let t_pl = track.clone();
-                                let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;
+                                let t_next = track.clone();
+                                let t_queue = track.clone();
+                                let row_current = current_id.as_deref() == Some(track.id.as_str());
+                                let can_play = !offline_only || track.is_offline_cached;
                                 let row_state = TrackRowState::of(track, offline_only);
                                 rsx! {
-                                    div {
+                                    TrackRow {
                                         key: "albt-{idx}-{track.id}",
-                                        class: "flex items-center gap-1",
-                                        div { class: "flex-1 min-w-0",
-                                            TrackRow {
-                                                title: track.title.clone(),
-                                                artist: track.artist.clone(),
-                                                album: track.album.clone(),
-                                                cover_art_url: track.cover_art_url.clone(),
-                                                duration_secs: track.duration_secs,
-                                                codec_badge: track.codec_badge.clone(),
-                                                track_number: Some((idx + 1) as u32),
-                                                is_playing: row_playing,
-                                                state: row_state,
-                                                on_play: move |_| studio.play_collection(player, queue.as_ref().clone(), idx, &queue_name),
-                                                song: DecisionSong::from(track),
-                                                on_decide: move |decision| studio.decide(player, t_decide.clone(), decision),
-                                                on_drop: move |_| studio.decide(player, t_drop.clone(), SongDecision::Remove),
-                                                on_star: move |next| studio.decide(player, t_star.clone(), SongDecision::Favorite(next)),
-                                                on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
-                                                on_share: move |_| studio.open_share_track(&t_share),
-                                                on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
-                                            }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            title: t.track_row_add_to_playlist(),
-                                            aria_label: t.library_desktop_add_track_pl_aria(&track.title),
-                                            class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high shrink-0 cursor-pointer transition-colors",
-                                            onclick: move |_| studio.open_add_to_playlist(t_pl.clone()),
-                                            IconListPlus { size: 14 }
-                                        }
+                                        title: track.title.clone(),
+                                        artist: track.artist.clone(),
+                                        in_album: facts.clone(),
+                                        duration_secs: track.duration_secs,
+                                        codec_badge: track.codec_badge.clone(),
+                                        track_number: Some((idx + 1) as u32),
+                                        is_playing: row_current && is_playing,
+                                        is_current: row_current,
+                                        state: row_state,
+                                        on_play: move |_| studio.play_collection(player, queue.as_ref().clone(), idx, &queue_name),
+                                        on_play_next: can_play.then(|| EventHandler::new(move |()| player.enqueue_next(t_next.clone()))),
+                                        on_add_to_queue: can_play.then(|| EventHandler::new(move |()| player.enqueue_last(t_queue.clone()))),
+                                        on_add_to_playlist: move |_| studio.open_add_to_playlist(t_pl.clone()),
+                                        song: DecisionSong::from(track),
+                                        on_decide: move |decision| studio.decide(player, t_decide.clone(), decision),
+                                        on_drop: move |_| studio.decide(player, t_drop.clone(), SongDecision::Remove),
+                                        on_star: move |next| studio.decide(player, t_star.clone(), SongDecision::Favorite(next)),
+                                        on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
+                                        on_share: move |_| studio.open_share_track(&t_share),
+                                        on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
                                     }
                                 }
                             }

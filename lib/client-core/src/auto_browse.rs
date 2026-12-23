@@ -942,11 +942,22 @@ impl AutoBrowseEngine {
         let offline_set = self
             .offline_track_set_for(tracks.iter().map(|t| t.id.as_str()))
             .await?;
+        let album_artist: Option<String> =
+            sqlx::query_scalar("SELECT artist_name FROM albums WHERE id = ?")
+                .bind(album_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        let album_artist = album_artist.map(|name| name.trim().to_lowercase());
         Ok(tracks
             .into_iter()
             .map(|t| {
                 let is_off = offline_set.contains(&t.id);
-                track_to_node(t, &art_map, is_off)
+                let mut node = track_to_node(t, &art_map, is_off);
+                // The album above the songs names its artist already. The player reads it from the song.
+                node.subtitle = node
+                    .subtitle
+                    .filter(|artist| Some(artist.trim().to_lowercase()) != album_artist);
+                node
             })
             .collect())
     }
@@ -2566,6 +2577,34 @@ mod tests {
             pin_day2_before, pin_day2_after_day1_cached,
             "Day 1 cached tracks must not freeze Day 2 Drive Mix pin rotation"
         );
+    }
+
+    #[tokio::test]
+    async fn a_song_of_an_album_names_its_artist_only_when_it_is_a_guest() {
+        let pool = open_pool(std::path::Path::new(":memory:")).await.unwrap();
+        sqlx::raw_sql(
+            r#"
+            INSERT INTO albums (id, name, artist_name, updated_at)
+                VALUES ('al', 'Night Garden', 'Hollow Pines', 1), ('va', 'Late Radio', 'Various Artists', 1);
+            INSERT INTO tracks (id, title, artist_name, album_id, album_name, track_number, updated_at)
+            VALUES
+                ('t1', 'Moth Lantern', 'Hollow Pines', 'al', 'Night Garden', 1, 1),
+                ('t2', 'Wisteria', 'Ada Wren', 'al', 'Night Garden', 2, 1),
+                ('t3', 'Cold Frame', 'Hollow Pines', 'va', 'Late Radio', 1, 1);
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let engine = AutoBrowseEngine::new(pool);
+
+        let lines = |nodes: Vec<AutoBrowseNode>| -> Vec<Option<String>> {
+            nodes.into_iter().map(|node| node.subtitle).collect()
+        };
+        let album = lines(engine.children("album:al", false).await.unwrap());
+        assert_eq!(album, [None, Some("Ada Wren".to_string())]);
+        let mixed = lines(engine.children("album:va", false).await.unwrap());
+        assert_eq!(mixed, [Some("Hollow Pines".to_string())]);
     }
 
     #[tokio::test]

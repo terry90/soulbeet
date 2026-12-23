@@ -1440,6 +1440,11 @@
     <string name="share_recipients_failed">Impossible de charger les destinataires</string>
     <string name="share_target_label">Importer dans Soulbeet</string>
     <string name="share_title_album">Partager l\'album</string>
+    <string name="track_row_not_cached_number_aria">La piste %1$s, %2$s de %3$s, n\'est pas en cache hors ligne</string>
+    <string name="track_row_not_cached_offline">Non disponible hors ligne</string>
+    <string name="track_row_now_playing_number_aria">En cours de lecture : piste %1$s, %2$s de %3$s</string>
+    <string name="track_row_paused_number_aria">En pause : piste %1$s, %2$s de %3$s</string>
+    <string name="track_row_play_number_aria">Lire la piste %1$s, %2$s de %3$s</string>
     <string name="undo_deleting">Suppression de « %1$s » de la bibliothèque</string>
     <string name="undo_dropped">« %1$s » ignoré</string>
     <string name="undo_hiding">Masquage de « %1$s » de vos mix</string>

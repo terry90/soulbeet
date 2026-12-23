@@ -10,6 +10,7 @@ pub mod i18n;
 pub mod lyrics;
 pub mod menu;
 pub mod now_playing;
+mod palette_key;
 pub mod playback_failure;
 pub mod player_bar;
 mod queue_move;
@@ -22,6 +23,7 @@ pub mod shared_music;
 pub mod shell;
 pub mod shortcuts_modal;
 pub mod undo_queue;
+mod wide_bar;
 
 pub use collection_actions::{CollectionActions, CollectionCircle};
 pub use command_palette::{

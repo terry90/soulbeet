@@ -1572,6 +1572,11 @@
     <string name="share_recipients_failed">Не удалось загрузить получателей</string>
     <string name="share_target_label">Импорт в Soulbeet</string>
     <string name="share_title_album">Поделиться альбомом</string>
+    <string name="track_row_not_cached_number_aria">Трек %1$s: %2$s (%3$s) не сохранен для офлайна</string>
+    <string name="track_row_not_cached_offline">Нет в офлайн-кэше</string>
+    <string name="track_row_now_playing_number_aria">Сейчас играет трек %1$s: %2$s (%3$s)</string>
+    <string name="track_row_paused_number_aria">На паузе трек %1$s: %2$s (%3$s)</string>
+    <string name="track_row_play_number_aria">Включить трек %1$s: %2$s (%3$s)</string>
     <string name="undo_deleting">Удаление «%1$s» из медиатеки</string>
     <string name="undo_dropped">Трек «%1$s» убран</string>
     <string name="undo_hiding">Скрытие «%1$s» из ваших миксов</string>

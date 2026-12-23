@@ -370,7 +370,9 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(targets.len(), 3, "phone, wide and Now Playing have {name}");
+        // An action has two places in the wide bar, and the width shows one of them.
+        let places = if name == "Pause" { 3 } else { 4 };
+        assert_eq!(targets.len(), places, "phone, wide and Now Playing have {name}");
         let mut results: Vec<_> = targets
             .into_iter()
             .map(|target| {
@@ -415,7 +417,7 @@ mod tests {
             match button {
                 Some(name) => {
                     let name = format!("aria-label=\"{name}\"");
-                    assert_eq!(html.matches(&name).count(), 3, "{failure:?}: {html}");
+                    assert_eq!(html.matches(&name).count(), 4, "{failure:?}: {html}");
                 }
                 None => {
                     assert!(!html.contains("Retry"), "{html}");

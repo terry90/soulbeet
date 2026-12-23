@@ -11,9 +11,9 @@ use ui::i18n::{
 };
 use ui::{
     format_duration, format_mix_sleeve_tag_localized, friendly_error, mix_sleeve_theme,
-    render_mix_sleeve_stage, use_i18n, use_player, CollectionActions, DecisionSong, IconListPlus,
-    IconRefreshCw, MixSleeveLayout, PlayerTrack, SongDecision, StudioMenuItem, TrackRow,
-    TrackRowState,
+    render_mix_sleeve_stage, use_i18n, use_player, CollectionActions, DecisionSong, FactLine,
+    IconListPlus, IconRefreshCw, MixSleeveLayout, PlayerTrack, SongDecision, StudioMenuItem,
+    TrackRow, TrackRowState,
 };
 
 use super::detail_views::{use_detail_route, DetailBackPill, DetailKind, DetailPageSkeleton};
@@ -370,6 +370,14 @@ pub fn MixDetailPage(slug: String) -> Element {
                         .filter(|id| !id.trim().is_empty())
                         .collect();
                     let total_secs: u32 = tracks.iter().filter_map(|t| t.duration_secs).sum();
+                    let facts: Vec<String> = [
+                        Some(t.mix_card_tracks_upper(tracks.len() as u64)),
+                        (total_secs > 0).then(|| format_duration(total_secs)),
+                        (summary.owned_pct > 0).then(|| t.mix_card_in_library_pct_upper(summary.owned_pct)),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
                     let track_count = tracks.len();
                     let tracks_for_play = tracks.clone();
                     let tracks_for_shuffle = tracks.clone();
@@ -473,15 +481,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                             }
                                         }
                                     } else {
-                                        span {
-                                            "{t.mix_card_tracks_upper(track_count as u64)}"
-                                        }
-                                    }
-                                    if total_secs > 0 {
-                                        span { "· {format_duration(total_secs)}" }
-                                    }
-                                    if summary.owned_pct > 0 {
-                                        span { "· {t.mix_card_in_library_pct_upper(summary.owned_pct)}" }
+                                        FactLine { facts }
                                     }
                                 }
 
