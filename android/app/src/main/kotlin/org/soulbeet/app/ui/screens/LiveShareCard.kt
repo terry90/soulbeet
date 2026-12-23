@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material3.Icon
@@ -24,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -33,7 +36,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.LiveShares
 import org.soulbeet.app.R
@@ -60,6 +62,9 @@ internal fun LiveShareCard(live: LiveShares, onOpen: () -> Unit, onDismiss: () -
         }
         AnnotatedString(count, strong) to stringResource(R.string.notifications_toast_ready_to_preview)
     }
+    // A narrow screen leaves the words more room with a sign for the button.
+    val narrow = LocalConfiguration.current.screenWidthDp < 360
+    val view = stringResource(R.string.notifications_view)
     Surface(
         onClick = onOpen,
         color = colors.surfaceHigh,
@@ -88,43 +93,52 @@ internal fun LiveShareCard(live: LiveShares, onOpen: () -> Unit, onDismiss: () -
                     modifier = Modifier.size(18.dp),
                 )
             }
+            // The card floats and moves nothing, so it is as high as its words and cuts none.
             Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
                 Text(
                     text = first,
                     style = type.bodySm,
                     color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = second,
                     style = type.bodySm,
                     color = if (live.count == 1) colors.textPrimary else colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .reachesOver(vertical = 6.dp)
+                    // A circle of 32 takes its own width in the row, the target reaches over the gaps.
+                    .reachesOver(start = if (narrow) 6.dp else 0.dp, end = if (narrow) 6.dp else 0.dp, vertical = 6.dp)
                     .height(48.dp)
+                    .widthIn(min = 44.dp)
                     .clickable(role = Role.Button, onClick = onOpen),
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .height(32.dp)
+                        .widthIn(min = 32.dp)
                         .background(colors.accentSolid, SoulbeetShapes.full)
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = if (narrow) 0.dp else 14.dp),
                 ) {
-                    Text(
-                        text = stringResource(R.string.notifications_view),
-                        style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                    if (narrow) {
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = view,
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else {
+                        Text(
+                            text = view,
+                            style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
             IconButton(

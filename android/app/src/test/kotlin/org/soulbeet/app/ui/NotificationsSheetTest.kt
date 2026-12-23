@@ -12,6 +12,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.width
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
@@ -419,8 +426,61 @@ class NotificationsSheetTest {
         compose.waitForIdle()
         compose.onNodeWithText("2 new notifications", useUnmergedTree = true).assertIsDisplayed()
         compose.saveScreen("card-two")
-        assertEquals(before, bounds(hasText("View")))
+        // Longer words make the card higher, the buttons keep their side.
+        assertEquals(before.left to before.right, bounds(hasText("View")).let { it.left to it.right })
     }
+
+    /** One message, several from one sender and several from more, at normal and twice the size. */
+    private fun theCardNeverCutsItsWords() {
+        val long = sharedSong("9", "Moth Lantern", sender = "Lena", artist = "Static Harbor")
+        var live by mutableStateOf(LiveShares(long))
+        var scale by mutableStateOf(1f)
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, scale)) {
+                Page { LiveShareCard(live, { asked += "open" }, { asked += "hide" }) }
+            }
+        }
+        val view = hasContentDescription(text(R.string.notifications_view)) and hasClickAction()
+        val hide = hasContentDescription(text(R.string.android_share_dismiss_banner_cd))
+        for (size in listOf(1f, 2f)) {
+            for (shown in listOf(LiveShares(long), LiveShares(long, 3, true), LiveShares(long, 12, false))) {
+                scale = size
+                live = shown
+                compose.waitForIdle()
+                val case = "${shown.count} of ${if (shown.oneSender) "one" else "more"} at $size"
+                val lines = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .filter { node -> node.config[SemanticsProperties.Text].none { it.text == text(R.string.notifications_view) } }
+                assertEquals("$case: the two lines", 2, lines.size)
+                for (line in lines) {
+                    val laid = mutableListOf<TextLayoutResult>()
+                    line.config[SemanticsActions.GetTextLayoutResult].action!!(laid)
+                    val result = laid.single()
+                    val words = result.layoutInput.text.text
+                    assertTrue(
+                        "$case: \"$words\" is cut",
+                        !result.hasVisualOverflow && (0 until result.lineCount).none { result.isLineEllipsized(it) },
+                    )
+                }
+                for (target in listOf(view, hide)) {
+                    val box = bounds(target)
+                    assertTrue("$case: $box", box.width >= 44.dp && box.height >= 44.dp)
+                    assertTrue("$case: $box leaves the screen", box.left >= 0.dp && box.right <= width)
+                }
+            }
+        }
+        compose.onNode(view).performClick()
+        assertEquals(listOf("open"), asked)
+    }
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun theCardKeepsItsWordsInGerman() = theCardNeverCutsItsWords()
+
+    @Test
+    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun theCardKeepsItsWordsInRussian() = theCardNeverCutsItsWords()
 
     private fun alertSwitch(name: String) {
         var enabled by mutableStateOf(true)
