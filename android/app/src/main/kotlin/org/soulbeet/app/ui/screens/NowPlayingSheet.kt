@@ -139,6 +139,7 @@ import org.soulbeet.app.ui.components.PlaybackDeviceLabel
 import org.soulbeet.app.ui.components.PlaybackNoticeLine
 import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.devicePlatformIcon
+import org.soulbeet.app.ui.components.reachingOut
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SoulbeetSliderThumb
 import org.soulbeet.app.ui.components.SoulbeetSliderTrack
@@ -290,14 +291,6 @@ private fun discoveryLine(daysLeft: Long?): String = when (daysLeft) {
     null -> stringResource(R.string.player_discovery_badge)
     0L -> stringResource(R.string.player_discovery_badge_urgent, stringResource(R.string.player_expires_today))
     else -> stringResource(R.string.player_discovery_badge_urgent, stringResource(R.string.player_days_left_short, daysLeft.toInt()))
-}
-
-/** As wide as there is room and [out] more on both sides. */
-private fun Modifier.reachingOut(out: Dp): Modifier = layout { measurable, constraints ->
-    val extra = out.roundToPx()
-    val width = constraints.maxWidth + 2 * extra
-    val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
-    layout(constraints.maxWidth, placeable.height) { placeable.place(-extra, 0) }
 }
 
 /** Leaves the rest of the line to what follows. */
@@ -494,6 +487,8 @@ fun NowPlayingSheet(
             val sideButtonSize = if (bigTransport) 56.dp else 48.dp
             val sideIconSize = if (bigTransport) 30.dp else 22.dp
             val starButtonSize = if (isCompact) 38.dp else 42.dp
+            // The stars are smaller than their buttons: with that they stand even between the rows.
+            val aboveStars = if (isCompact) 4.dp else 16.dp
 
             val landscape = layoutMode == NowPlayingLayoutMode.SideBySide
             // Leave room to scroll past the seek bar, even when controlling a remote device.
@@ -957,7 +952,10 @@ fun NowPlayingSheet(
                 }
                 val ratingBelow: @Composable () -> Unit = {
                     if (song != null && !inlineRating) {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { rating() }
+                        Box(
+                            Modifier.fillMaxWidth().padding(bottom = if (isCompact) 0.dp else 3.dp),
+                            contentAlignment = Alignment.Center,
+                        ) { rating() }
                     }
                 }
 
@@ -1107,7 +1105,7 @@ fun NowPlayingSheet(
                                 verticalArrangement = Arrangement.spacedBy(sectionGap),
                             ) {
                                 detailsSection()
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(aboveStars)) {
                                     curation()
                                     ratingBelow()
                                 }
@@ -1161,7 +1159,7 @@ fun NowPlayingSheet(
                                 Column(verticalArrangement = Arrangement.spacedBy(sectionGap)) { detailsSection() }
                             },
                             actions = {
-                                Box(Modifier.padding(top = sectionGap, bottom = if (inlineRating) 0.dp else 4.dp)) { curation() }
+                                Box(Modifier.padding(top = sectionGap, bottom = if (inlineRating) 0.dp else aboveStars)) { curation() }
                             },
                             below = {
                                 Column(verticalArrangement = Arrangement.spacedBy(sectionGap)) {
@@ -1238,10 +1236,10 @@ internal fun NowPlayingUtilityStrip(
     val density = LocalDensity.current
     // Measure the translated actions before giving the remaining space to the device.
     // A long device name can truncate, but a large font must never squeeze out a button.
-    val requiredWidth = with(density) {
+    fun requiredWidth(iconToWord: Dp) = with(density) {
         fun buttonWidth(label: String, extra: Dp = 0.dp): Dp {
             val text = measurer.measure(label, buttonLabelStyle, softWrap = false).size.width.toDp()
-            return maxOf(58.dp, 8.dp + 16.dp + 3.dp + text + extra)
+            return maxOf(58.dp, 8.dp + 16.dp + iconToWord + text + extra)
         }
         val countWidth = if (count == null) 0.dp else {
             2.dp + measurer.measure(count, countBadgeStyle, softWrap = false).size.width.toDp()
@@ -1249,7 +1247,8 @@ internal fun NowPlayingUtilityStrip(
         buttonWidth(devices) + buttonWidth(lyrics) + buttonWidth(queue, countWidth)
     }
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val iconsOnly = requiredWidth > maxWidth
+        val iconToWord = if (requiredWidth(8.dp) <= maxWidth) 8.dp else 3.dp
+        val iconsOnly = requiredWidth(iconToWord) > maxWidth
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1279,7 +1278,7 @@ internal fun NowPlayingUtilityStrip(
                         modifier = modifier.heightIn(min = 48.dp),
                     ) {
                         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(3.dp))
+                        Spacer(Modifier.width(iconToWord))
                         Text(
                             text = label,
                             style = buttonLabelStyle,
