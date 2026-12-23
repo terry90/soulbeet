@@ -8,11 +8,15 @@ import java.time.Duration
 import java.util.Collections
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -123,10 +127,10 @@ class FavoritesTest {
         Dispatchers.resetMain()
     }
 
-    private suspend fun viewModel(): MainViewModel {
+    private suspend fun viewModel(io: CoroutineDispatcher = dispatcher): MainViewModel {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java]
-        vm.ioDispatcher = dispatcher
+        vm.ioDispatcher = io
         vm.coreClientProvider = { core }
         vm.uiState.first { !it.isBooting }
         vm.refreshLibrarySnapshot()
@@ -347,14 +351,16 @@ class FavoritesTest {
         assertTrue(vm.uiState.value.notice?.isError == true)
     }
 
+    /** In real time, because an open Undo is handed over on a real thread. */
     @Test
-    fun signingOutSendsTheHeartsThatWaitForUndo() = runTest(dispatcher) {
-        val vm = viewModel()
+    fun signingOutSendsTheHeartsThatWaitForUndo() = runBlocking {
+        Dispatchers.setMain(coroutineContext[ContinuationInterceptor] as CoroutineDispatcher)
+        val vm = viewModel(Dispatchers.IO)
+        core.save = { delay(300) }
         vm.takeOffFavorites(songs[1])
-        runCurrent()
         vm.disconnectSession()
         vm.disconnectSessionJob?.join()
-        assertEquals("b waits", core.sent.first())
+        assertEquals("nothing is sent before the press is saved", "b waits", core.sent.first())
         assertEquals(setOf("b off", "last drain"), core.sent.drop(1).toSet())
         assertEquals(3, core.sent.size)
     }
