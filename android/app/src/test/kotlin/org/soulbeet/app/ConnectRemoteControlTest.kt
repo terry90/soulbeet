@@ -495,28 +495,24 @@ class ConnectRemoteControlTest {
             ),
         )
 
-        // Clears back to local if the controlled device disconnects
+        // A break of either connection ends no control. The phone waits for the device.
         val withoutDesktop = connectedState.copy(devices = listOf(phone), activeDeviceId = null)
-        assertNull(
-            resolveRemoteControlTarget(
-                connectState = withoutDesktop,
-                selfDeviceId = "phone-1",
-                currentControlledId = "desk-1",
-                localPlayback = MediaPlaybackUiState(),
-                dismissedDeviceId = null,
-            ),
-        )
-
-        // Clears back to local when WebSocket disconnects
-        assertNull(
-            resolveRemoteControlTarget(
-                connectState = connectedState.copy(connected = false),
-                selfDeviceId = "phone-1",
-                currentControlledId = "desk-1",
-                localPlayback = MediaPlaybackUiState(),
-                dismissedDeviceId = null,
-            ),
-        )
+        val breaks = listOf(null, connectedState.copy(connected = false), withoutDesktop, connectedState.copy(devices = emptyList()))
+        for (state in breaks) {
+            for (automatic in listOf(true, false)) {
+                assertEquals(
+                    "desk-1",
+                    resolveRemoteControlTarget(
+                        connectState = state,
+                        selfDeviceId = "phone-1",
+                        currentControlledId = "desk-1",
+                        localPlayback = MediaPlaybackUiState(),
+                        dismissedDeviceId = null,
+                        automaticRemote = automatic,
+                    ),
+                )
+            }
+        }
     }
 
     @Test
@@ -657,7 +653,7 @@ class ConnectRemoteControlTest {
         )
         try {
             controller.enqueueConnectCommand(FfiConnectCommand.EnqueueLast(List(500) { "remote-$it" }))
-            controller.enqueueConnectCommand(FfiConnectCommand.EnqueueNext(listOf("b")))
+            controller.enqueueConnectCommand(FfiConnectCommand.EnqueueNext(listOf("b"), null))
             advanceUntilIdle()
             val firstBatch = core.syncedSongIds.toList()
             assertTrue(firstBatch.isNotEmpty())
@@ -668,7 +664,7 @@ class ConnectRemoteControlTest {
             assertTrue(bridge.enqueueCalls.isEmpty())
 
             releaseSync.complete(Unit)
-            controller.enqueueConnectCommand(FfiConnectCommand.EnqueueNext(listOf("a", "a")))
+            controller.enqueueConnectCommand(FfiConnectCommand.EnqueueNext(listOf("a", "a"), null))
             controller.enqueueConnectCommand(FfiConnectCommand.EnqueueLast(listOf("b")))
             advanceUntilIdle()
             assertEquals(firstBatch, core.syncedSongIds)
@@ -1496,6 +1492,11 @@ class ConnectRemoteControlTest {
         val enqueueCalls = mutableListOf<List<String>>()
         val replaceUpcomingCalls = mutableListOf<List<String>>()
         val endlessCalls = mutableListOf<Boolean>()
+        val removals = mutableListOf<Pair<Int, String?>>()
+        val upcomingRemovals = mutableListOf<String>()
+        /** The songs whose places are still known. */
+        var places = emptySet<String>()
+        val returned = mutableListOf<Pair<String, Int>>()
 
         override fun play() { playCount++ }
         override fun pause() { pauseCount++ }
@@ -1507,7 +1508,10 @@ class ConnectRemoteControlTest {
         override fun setRepeatMode(repeatMode: Int) = Unit
         override fun setEndlessEnabled(enabled: Boolean) { endlessCalls.add(enabled) }
         override fun playQueueIndex(index: Int) = Unit
-        override fun removeQueueItemAt(index: Int) = Unit
+        override fun removeQueueItemAt(index: Int, songId: String?) { removals.add(index to songId) }
+        override fun bringBack(songId: String, copies: Int): Boolean =
+            (songId in places).also { if (it) returned.add(songId to copies) }
+        override fun removeUpcomingTrackFromQueue(trackId: String) { upcomingRemovals.add(trackId) }
         override fun enqueueNext(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) {
             enqueueCalls.add(tracks.map { it.id })
         }
@@ -1590,7 +1594,9 @@ class ConnectRemoteControlTest {
         override fun clearTransferListener() = Unit
         override suspend fun connectClaimActive() = Unit
         override suspend fun connectRenameDevice(name: String) = Unit
+        var onSendCommand: suspend (FfiConnectCommand) -> Unit = {}
         override suspend fun connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) {
+            onSendCommand(command)
             sentCommands.add(targetDeviceId to command)
         }
         override suspend fun connectState(): FfiConnectState = FfiConnectState(

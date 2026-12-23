@@ -127,7 +127,11 @@ internal interface ConnectPlaybackBridge {
     fun setRepeatMode(repeatMode: Int)
     fun setEndlessEnabled(enabled: Boolean)
     fun playQueueIndex(index: Int)
-    fun removeQueueItemAt(index: Int)
+    fun removeQueueItemAt(index: Int, songId: String?)
+
+    /** Puts the last [copies] of a removed song back where they were. False when their places are gone. */
+    fun bringBack(songId: String, copies: Int): Boolean
+    fun removeUpcomingTrackFromQueue(trackId: String)
     fun enqueueNext(
         tracks: List<FfiTrack>,
         offlineIds: Set<String> = emptySet(),
@@ -178,7 +182,9 @@ private class MediaControllerConnectBridge(
     override fun setRepeatMode(repeatMode: Int) = delegate.setRepeatMode(repeatMode)
     override fun setEndlessEnabled(enabled: Boolean) = delegate.setEndlessEnabled(enabled)
     override fun playQueueIndex(index: Int) = delegate.playQueueIndex(index)
-    override fun removeQueueItemAt(index: Int) = delegate.removeQueueItemAt(index)
+    override fun removeQueueItemAt(index: Int, songId: String?) = delegate.removeQueueItemAt(index, songId)
+    override fun bringBack(songId: String, copies: Int) = delegate.bringBack(songId, copies)
+    override fun removeUpcomingTrackFromQueue(trackId: String) = delegate.removeUpcomingTrackFromQueue(trackId)
     override fun enqueueNext(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) =
         delegate.enqueueNext(tracks = tracks, offlineIds = offlineIds, sourceLabel = sourceLabel)
     override fun enqueueLast(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) =
@@ -527,6 +533,18 @@ class SoulbeetConnectController internal constructor(
         }
     }
 
+    /** Without a screen nobody else tells the player here what was decided about its songs. */
+    private fun applyHeadlessCuration(patch: FfiCurationPatch) {
+        val songId = patch.songId.trim()
+        if (songId.isEmpty() || _events.subscriptionCount.value > 0) return
+        appScope.launch(mainDispatcher) {
+            mediaRepository.applyCuration(patch)
+            if (patch.dropped == true && songId in mediaRepository.playbackState.value.queueTrackIds) {
+                playbackBridge.removeUpcomingTrackFromQueue(songId)
+            }
+        }
+    }
+
     private fun observeLocalPlaybackForConnect() {
         // Observe MediaPlaybackUiState changes (track, play/pause, queue, index) and run periodic 5s ticker while playing.
         appScope.launch {
@@ -536,6 +554,7 @@ class SoulbeetConnectController internal constructor(
             var prevQueueMetas: List<QueueTrackMeta> = emptyList()
             var prevIndex = -1
             var prevEndless = mediaRepository.playbackState.value.endlessEnabled
+            var prevCuration: Any? = null
 
             mediaRepository.playbackState.collectLatest { pb ->
                 val trackChanged = pb.currentTrackId != prevTrackId
@@ -543,6 +562,8 @@ class SoulbeetConnectController internal constructor(
                 val queueChanged = pb.queueTrackIds != prevQueueIds ||
                     pb.queueTrackMetas != prevQueueMetas || pb.currentIndex != prevIndex
                 val endlessChanged = pb.endlessEnabled != prevEndless
+                val curation = Triple(pb.isPendingDiscovery, pb.isStarred, pb.userRating)
+                val curationChanged = curation != prevCuration
 
                 prevTrackId = pb.currentTrackId
                 prevPlaying = pb.isPlaying
@@ -550,6 +571,7 @@ class SoulbeetConnectController internal constructor(
                 prevQueueMetas = pb.queueTrackMetas
                 prevIndex = pb.currentIndex
                 prevEndless = pb.endlessEnabled
+                prevCuration = curation
 
                 if (pb.isPlaying) {
                     startPeriodicSnapshotPublisher()
@@ -558,7 +580,7 @@ class SoulbeetConnectController internal constructor(
                     stopPeriodicSnapshotPublisher()
                 }
 
-                if (trackChanged || playChanged || queueChanged || endlessChanged) {
+                if (trackChanged || playChanged || queueChanged || endlessChanged || curationChanged) {
                     scheduleSnapshotPublish()
                 }
             }
@@ -718,6 +740,7 @@ class SoulbeetConnectController internal constructor(
                     if (!attached.get()) return
                     _pendingDomainRefreshEpoch.update { it + 1L }
                     if (domain == "settings") refreshHeadlessHistory()
+                    curationPatch?.let(::applyHeadlessCuration)
                     if (domain == "notifications") {
                         notifyNotificationsChanged()
                         reconcileNotificationsFromDomainChange()
@@ -1179,11 +1202,16 @@ class SoulbeetConnectController internal constructor(
                     scheduleSnapshotPublish()
                 }
                 is FfiConnectCommand.RemoveFromQueue -> {
-                    playbackBridge.removeQueueItemAt(cmd.index.toInt().coerceAtLeast(0))
+                    playbackBridge.removeQueueItemAt(cmd.index.toInt().coerceAtLeast(0), cmd.songId)
                     scheduleSnapshotPublish()
                 }
                 is FfiConnectCommand.EnqueueNext -> {
-                    editRemoteQueue(cmd.songIds, generation, playbackBridge::enqueueNext)
+                    val copies = cmd.takenOut?.toInt() ?: 0
+                    val rest = withContext(mainDispatcher) {
+                        cmd.songIds.filterNot { copies > 0 && playbackBridge.bringBack(it, copies) }
+                    }
+                    if (rest.size < cmd.songIds.size) scheduleSnapshotPublish()
+                    editRemoteQueue(rest, generation, playbackBridge::enqueueNext)
                 }
                 is FfiConnectCommand.EnqueueLast -> {
                     editRemoteQueue(cmd.songIds, generation, playbackBridge::enqueueLast)
@@ -1663,6 +1691,8 @@ internal fun buildPlaybackSnapshotFromState(
         queueWindowStart = idWindow.offset.toUInt(),
         volume = volume.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1.0f,
         isPendingDiscovery = pb.isPendingDiscovery,
+        starred = pb.isStarred.takeIf { !pb.currentTrackId.isNullOrBlank() },
+        rating = pb.userRating.coerceIn(0, 5).toUByte().takeIf { !pb.currentTrackId.isNullOrBlank() },
         activePlay = pb.activePlay?.takeIf { it.songId == pb.currentTrackId },
         updatedAtUnix = nowMs / 1_000L,
         updatedAtMs = nowMs,

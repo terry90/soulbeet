@@ -1129,6 +1129,9 @@
         <item quantity="many">Убрано %1$d треков</item>
         <item quantity="other">Убрано %1$d трека</item>
     </plurals>
+    <string name="player_connect_lost">Связь с %1$s потеряна. Управление снова здесь.</string>
+    <string name="player_connect_not_reached">%1$s не отвечает. Ничего не изменено.</string>
+    <string name="player_connect_reconnecting">%1$s: переподключение…</string>
     <string name="player_days_left_short">%1$d дн.</string>
     <string name="player_disc_badge">ОБЗОР</string>
     <string name="player_discovery_badge">Обзор</string>
@@ -1577,6 +1580,7 @@
     <string name="track_row_now_playing_number_aria">Сейчас играет трек %1$s: %2$s (%3$s)</string>
     <string name="track_row_paused_number_aria">На паузе трек %1$s: %2$s (%3$s)</string>
     <string name="track_row_play_number_aria">Включить трек %1$s: %2$s (%3$s)</string>
+    <string name="undo_back_in_discover">Трек «%1$s» снова в Обзоре</string>
     <string name="undo_deleting">Удаление «%1$s» из медиатеки</string>
     <string name="undo_dropped">Трек «%1$s» убран</string>
     <string name="undo_hiding">Скрытие «%1$s» из ваших миксов</string>

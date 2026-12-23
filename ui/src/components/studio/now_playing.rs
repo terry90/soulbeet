@@ -15,7 +15,9 @@ use crate::{
 use super::cover_image::{ArtFallbackKind, CoverImage};
 use super::playback_failure::{PlayButton, PlaybackNoticeLine};
 use super::player_bar::{repeat_aria_label, ConnectEqBars, DevicePlatformIcon, PlayerScrubber};
-use super::{DecisionSize, DiscoveryDecision, DrawerTab, StudioMenuButton, StudioMenuItem};
+use super::{
+    is_off, DecisionSize, DiscoveryDecision, DrawerTab, StudioMenuButton, StudioMenuItem,
+};
 
 /// "Discovery · 9d left", as far as the time is known.
 fn discovery_line(t: Translator, days_remaining: Option<u32>) -> String {
@@ -90,6 +92,8 @@ pub(super) fn NowPlayingSheet(
     };
     let has_lyrics = lyrics.is_some();
     let shows_lyrics = has_lyrics && lyrics_open() && has_track;
+    let away = state.remote_away;
+    let off = current.as_ref().is_some_and(|track| is_off(player, track));
 
     rsx! {
         div {
@@ -136,7 +140,7 @@ pub(super) fn NowPlayingSheet(
             }
 
             if let Some((name, platform, playing)) = remote.clone() {
-                PlaysThere { name, platform, playing, on_claim_active_device, on_control_device }
+                PlaysThere { name, platform, playing, away, on_claim_active_device, on_control_device }
             }
 
             div { class: "relative z-10 shrink-0",
@@ -204,6 +208,7 @@ pub(super) fn NowPlayingSheet(
                                 DiscoveryDecision {
                                     song,
                                     size: DecisionSize::Page,
+                                    off,
                                     on_decide: {
                                         let track = track.clone();
                                         move |decision| on_decide.call((track.clone(), decision))
@@ -214,6 +219,7 @@ pub(super) fn NowPlayingSheet(
                                 StarStrip {
                                     rating: track.rating,
                                     size: StarStripSize::Finger,
+                                    disabled: off,
                                     aria_label: t.player_rate_track_generic().to_string(),
                                     on_rate: move |rating| on_rate.call((track.clone(), rating)),
                                 }
@@ -252,7 +258,7 @@ pub(super) fn NowPlayingSheet(
                         button {
                             r#type: "button",
                             aria_label: "{t.player_next_track()}",
-                            disabled: !has_track,
+                            disabled: !has_track || away,
                             class: STEP_BUTTON,
                             onclick: move |_| player.next(),
                             IconSkipForward { size: 24 }
@@ -503,6 +509,7 @@ fn PlaysThere(
     name: String,
     platform: DevicePlatform,
     playing: bool,
+    away: bool,
     on_claim_active_device: Option<EventHandler<()>>,
     on_control_device: Option<EventHandler<Option<String>>>,
 ) -> Element {
@@ -512,11 +519,13 @@ fn PlaysThere(
             class: "mx-[20px] mt-[4px] px-[12px] py-[6px] rounded-[10px] bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text flex flex-wrap items-center justify-between gap-x-[8px] gap-y-[4px] text-[12px] shrink-0",
             div { class: "flex items-center gap-[6px] min-w-0 flex-1",
                 DevicePlatformIcon { platform, size: 14, class: "text-beet-leaf-text shrink-0" }
-                if playing {
+                if playing && !away {
                     ConnectEqBars {}
                 }
                 span { class: "font-medium min-w-0 truncate",
-                    if playing {
+                    if away {
+                        "{t.player_connect_reconnecting(&name)}"
+                    } else if playing {
                         "{t.player_listening_on(&name)}"
                     } else {
                         "{t.player_controlling(&name)}"

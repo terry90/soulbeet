@@ -18,7 +18,7 @@ use client_core::db::{
     upsert_playlist, upsert_track,
 };
 use client_core::ffi::{
-    default_cache_policy, CoreEventListener, FfiAcquireAndPlayEvent, FfiAcquireAndPlayStage,
+    connect_row_to_remove, default_cache_policy, CoreEventListener, FfiAcquireAndPlayEvent, FfiAcquireAndPlayStage,
     FfiAudioQualityProfile, FfiAutoBrowseGroupKind, FfiAutoDownloadEvent, FfiAutoNodeKind,
     FfiCachePolicy, FfiCacheStats, FfiClientConfig, FfiConnectCommand, FfiConnectEvent,
     FfiConnectRepeatMode, FfiConnectState, FfiCurationPatch, FfiDevicePlatform, FfiDomainRevisions,
@@ -851,6 +851,8 @@ async fn event_listener_callbacks_fire_and_reentrancy_never_deadlocks() {
             queue_window_start: 0,
             volume: 0.9,
             is_pending_discovery: false,
+            starred: None,
+            rating: None,
             updated_at_unix: 1_700_000_010,
             updated_at_ms: 1_700_000_010_000,
             shuffle: false,
@@ -1028,6 +1030,8 @@ async fn validation_rejects_invalid_rating_and_non_finite_volume_and_resets_dead
                 queue_window_start: 0,
                 volume: bad_vol,
                 is_pending_discovery: false,
+                starred: None,
+                rating: None,
                 updated_at_unix: 0,
                 updated_at_ms: 0,
                 shuffle: false,
@@ -1751,6 +1755,8 @@ fn ffi_connect_endless_snapshot_and_command_roundtrip() {
         queue_window_start: 0,
         volume: 0.8,
         is_pending_discovery: false,
+        starred: Some(true),
+        rating: Some(4),
         updated_at_unix: 1_700_000_000,
         updated_at_ms: 1_700_000_000_000,
         shuffle: false,
@@ -1767,11 +1773,38 @@ fn ffi_connect_endless_snapshot_and_command_roundtrip() {
     let back_snap: FfiPlaybackSnapshot = dto_snap.into();
     assert_eq!(back_snap, ffi_snap);
 
+    for song_id in [None, Some("song-e1".to_string())] {
+        let ffi_cmd = FfiConnectCommand::RemoveFromQueue { index: 3, song_id: song_id.clone() };
+        let dto_cmd: ConnectCommandDto = ffi_cmd.clone().try_into().unwrap();
+        assert_eq!(dto_cmd, ConnectCommandDto::RemoveFromQueue { index: 3, song_id });
+        assert_eq!(FfiConnectCommand::from(dto_cmd), ffi_cmd);
+    }
+
+    for copies in [None, Some(2)] {
+        let song_ids = vec!["song-e1".to_string()];
+        let ffi_cmd = FfiConnectCommand::EnqueueNext { song_ids: song_ids.clone(), taken_out: copies };
+        let dto_cmd: ConnectCommandDto = ffi_cmd.clone().try_into().unwrap();
+        let taken_out = copies.map(|copies| copies as usize);
+        assert_eq!(dto_cmd, ConnectCommandDto::EnqueueNext { song_ids, taken_out });
+        assert_eq!(FfiConnectCommand::from(dto_cmd), ffi_cmd);
+    }
+
     let ffi_cmd = FfiConnectCommand::SetEndless { enabled: true };
     let dto_cmd: ConnectCommandDto = ffi_cmd.clone().try_into().unwrap();
     assert_eq!(dto_cmd, ConnectCommandDto::SetEndless { enabled: true });
     let back_cmd: FfiConnectCommand = dto_cmd.into();
     assert_eq!(back_cmd, ffi_cmd);
+}
+
+#[test]
+fn a_named_song_is_found_in_the_queue_of_this_device_or_nothing_is_removed() {
+    let queue = || ["a", "b", "c", "b"].map(String::from).to_vec();
+    let row = |index, song: Option<&str>| connect_row_to_remove(queue(), index, song.map(String::from));
+    assert_eq!(row(1, Some("b")), Some(1));
+    assert_eq!(row(2, Some("a")), Some(0), "the song moved");
+    assert_eq!(row(2, Some("gone")), None);
+    assert_eq!(row(2, None), Some(2), "an older controller names no song");
+    assert_eq!(row(9, None), None);
 }
 
 #[tokio::test]

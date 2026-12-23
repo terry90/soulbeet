@@ -108,6 +108,7 @@ import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
 import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.moodTrouble
+import org.soulbeet.app.isDecisionOff
 import org.soulbeet.app.playingSong
 import org.soulbeet.app.ui.components.DecisionSize
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
@@ -1586,6 +1587,7 @@ internal fun MiniPlayer(
                 PlaybackDeviceLabel(
                     device = controlledDevice,
                     playing = pb.isPlaying,
+                    away = state.awayDevice != null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(interactionSource = devices, indication = null, role = Role.Button, onClick = onOpenConnect)
@@ -1727,6 +1729,7 @@ internal fun MiniPlayer(
                         song = song,
                         size = DecisionSize.CIRCLES,
                         modifier = Modifier.leavesItsPlaceEmpty(notice.hidesSongTools),
+                        off = state.isDecisionOff(song),
                         keepsRoom = showConnect,
                         reachesUp = 4.dp,
                         quietHeart = MiniPlayerSecondary,

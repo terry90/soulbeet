@@ -1,9 +1,11 @@
 package org.soulbeet.app
 
 import android.app.Application
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import java.time.Duration
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -74,6 +76,9 @@ class SongDecisionsTest {
         val cuts = FakeQueueCuts()
         val playback get() = vm.uiState.value.playback
         val notice get() = vm.uiState.value.notice
+
+        /** A Drop that still waits would be sent from a real thread while the next test starts. */
+        fun close() = vm.viewModelScope.cancel()
     }
 
     private fun TestScope.playing(song: DecisionSong): Screen {
@@ -126,14 +131,11 @@ class SongDecisionsTest {
         advanceUntilIdle()
         passes(NEXT_SONG_LOCK_MS)
         screen.vm.decisions.decide(pick.copy(trackId = "", discoveryTrackId = "pick-c"), SongDecision.DROP)
-        advanceUntilIdle()
-        assertEquals(
-            listOf<FfiOutboxMutation>(
-                FfiOutboxMutation.Keep("", "pick-a", null),
-                FfiOutboxMutation.Drop("", "pick-c", confirmDelete = false),
-            ),
-            screen.core.enqueuedMutations,
-        )
+        val keep = FfiOutboxMutation.Keep("", "pick-a", null)
+        assertEquals(listOf<FfiOutboxMutation>(keep), screen.core.enqueuedMutations)
+        val drop = FfiOutboxMutation.Drop("", "pick-c", confirmDelete = false)
+        assertEquals(listOf<FfiOutboxMutation>(drop), screen.vm.uiState.value.removals.single().toMutations())
+        screen.close()
     }
 
     @Test
@@ -183,6 +185,40 @@ class SongDecisionsTest {
         screen.vm.decisions.decide(pick, SongDecision.DROP)
         assertNotNull("its time to undo goes on", screen.vm.uiState.value.undoNotice)
         assertEquals(listOf("song-a"), screen.vm.uiState.value.removals.map { it.trackId })
+        screen.close()
+    }
+
+    @Test
+    fun keepingASongHoldsTheNextOneToo() = runTest(testDispatcher) {
+        for (first in listOf(SongDecision.KEEP, SongDecision.FAVORITE_AND_KEEP)) {
+            val screen = playing(pick)
+            screen.vm.decisions.decide(pick, first)
+            screen.vm.decisions.decide(pick, SongDecision.FAVORITE)
+            passes(NEXT_SONG_LOCK_MS - 1)
+            screen.vm.decisions.decide(next, SongDecision.DROP)
+            runCurrent()
+            assertEquals(emptyList<String>(), screen.vm.uiState.value.removals.map { it.trackId })
+            assertTrue("a double tap keeps the heart", screen.core.enqueuedMutations.none { it is FfiOutboxMutation.Unstar })
+
+            passes(1)
+            screen.vm.decisions.decide(next, SongDecision.DROP)
+            assertEquals(listOf("song-b"), screen.vm.uiState.value.removals.map { it.trackId })
+            screen.close()
+            passes(NEXT_SONG_LOCK_MS)
+        }
+    }
+
+    @Test
+    fun theHeartOfALibrarySongHoldsNothing() = runTest(testDispatcher) {
+        val own = pick.copy(discoveryTrackId = null, isDiscovery = false)
+        val screen = playing(own)
+        screen.vm.decisions.decide(own, SongDecision.FAVORITE)
+        screen.vm.decisions.decide(next.copy(isDiscovery = false, isStarred = true), SongDecision.FAVORITE)
+        runCurrent()
+        assertEquals(
+            listOf(FfiOutboxMutation.Star("song-a", null), FfiOutboxMutation.Unstar("song-b", null)),
+            screen.core.enqueuedMutations,
+        )
     }
 
     @Test

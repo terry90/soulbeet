@@ -227,8 +227,7 @@ impl Decisions {
     /// It was kept here or is being kept, so it no longer waits for a decision.
     pub fn leaves_picks(self, ids: &[String]) -> bool {
         let running = self.running(ids);
-        self.was_kept(ids)
-            || matches!(running, Some(SongDecision::Keep | SongDecision::FavoriteAndKeep))
+        self.was_kept(ids) || running.is_some_and(keeps)
     }
 
     /// What is being decided about the song. Reading it subscribes the component.
@@ -264,6 +263,27 @@ impl Decisions {
         if decided {
             self.lock();
         }
+    }
+
+    /// A key is no pointer that a new song slides under: the next press counts at once.
+    pub fn by_key(mut self) {
+        self.locked_until.set(0);
+    }
+
+    /// A list or another device may still say that a song waits which was kept here.
+    pub fn settle(self, track: &mut PlayerTrack) {
+        let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
+        if track.is_discovery && self.is_kept(&ids) {
+            track.is_discovery = false;
+            track.discovery_track_id = None;
+            track.days_remaining = None;
+        }
+    }
+
+    /// Like [`Self::leaves_picks`] without subscribing.
+    fn is_kept(self, ids: &[String]) -> bool {
+        self.kept.peek().iter().any(|id| ids.contains(id))
+            || self.decision_of(ids, &self.running.peek()).is_some_and(keeps)
     }
 
     fn lock(mut self) {
@@ -315,6 +335,10 @@ impl Decisions {
     }
 }
 
+fn keeps(decision: SongDecision) -> bool {
+    matches!(decision, SongDecision::Keep | SongDecision::FavoriteAndKeep)
+}
+
 fn form(room: Option<f64>, beside: Option<f64>, below: Option<f64>) -> WordForm {
     match (room, beside, below) {
         (Some(room), Some(beside), Some(below)) => WordForm::choose(room, beside, below),
@@ -327,15 +351,15 @@ mod tests {
     use super::*;
     use crate::components::simple::testing;
 
-    /// Runs `check` beside a component that provides the store, as a panic while it is drawn is
-    /// caught.
+    /// Runs `check` with a store. Not while a component is drawn: a failed assertion would be
+    /// caught there and the test would pass.
     fn with_decisions(check: fn(Decisions)) {
         let mut dom = VirtualDom::new(|| {
             use_decisions_provider();
             rsx! {}
         });
         dom.rebuild_in_place();
-        dom.in_scope(ScopeId::APP, || check(consume_context()));
+        dom.in_scope(ScopeId::APP, || check(consume_context::<Decisions>()));
     }
 
     fn ids(id: &str) -> Vec<String> {
@@ -409,6 +433,54 @@ mod tests {
             decisions.locked_until.clone().set(0);
             decisions.place_changed(&song("a"), &song("b"));
             assert!(decisions.is_locked(), "the kept song gave its place away late");
+        });
+    }
+
+    #[test]
+    fn a_key_is_not_held_back_and_still_decides_a_song_once() {
+        with_decisions(|decisions| {
+            assert!(decisions.begin(&ids("a"), SongDecision::Drop));
+            decisions.by_key();
+            assert!(decisions.begin(&ids("b"), SongDecision::Keep));
+            decisions.by_key();
+            assert!(!decisions.begin(&ids("b"), SongDecision::FavoriteAndKeep), "being kept");
+            assert!(!decisions.is_locked(), "nothing was decided");
+        });
+        with_decisions(|decisions| {
+            decisions.by_key();
+            assert!(decisions.begin(&ids("a"), SongDecision::Drop));
+            assert!(decisions.is_locked(), "a click right after the key may miss its song");
+        });
+    }
+
+    #[test]
+    fn a_kept_song_stays_kept_whatever_an_old_state_says() {
+        with_decisions(|decisions| {
+            let waiting = |id: &str| PlayerTrack {
+                id: id.into(),
+                is_discovery: true,
+                discovery_track_id: Some(format!("disc-{id}")),
+                days_remaining: Some(3),
+                ..Default::default()
+            };
+            assert!(decisions.begin(&ids("disc-a"), SongDecision::Keep));
+            for answered in [false, true] {
+                if answered {
+                    decisions.end_kept(&ids("disc-a"));
+                }
+                let mut track = waiting("a");
+                decisions.settle(&mut track);
+                assert!(!track.is_discovery && track.days_remaining.is_none());
+                assert_eq!(track.discovery_track_id, None);
+            }
+            let mut other = waiting("b");
+            decisions.settle(&mut other);
+            assert_eq!(other, waiting("b"));
+
+            decisions.end_refused(&ids("disc-a"));
+            let mut track = waiting("a");
+            decisions.settle(&mut track);
+            assert!(track.is_discovery, "refused, so it waits again");
         });
     }
 

@@ -187,6 +187,7 @@ pub(super) fn SongMenu(
     track: PlayerTrack,
     open: Signal<bool>,
     given_up: GivenUp,
+    off: bool,
     on_decide: EventHandler<SongDecision>,
     on_share: Option<EventHandler<PlayerTrack>>,
     on_add_to_playlist: Option<EventHandler<PlayerTrack>>,
@@ -211,6 +212,7 @@ pub(super) fn SongMenu(
                 StudioMenuItem {
                     icon: rsx! { IconHeart { size: 16 } },
                     label: t.player_favorite_and_keep(),
+                    disabled: off,
                     on_pick: move |()| on_decide.call(SongDecision::FavoriteAndKeep),
                 }
             }
@@ -350,14 +352,15 @@ mod tests {
         }
     }
 
-    fn menu(track: PlayerTrack, given_up: GivenUp) -> String {
+    fn menu(track: PlayerTrack, given_up: GivenUp, off: bool) -> String {
         let mut dom = VirtualDom::new_with_props(
-            |(track, given_up): (PlayerTrack, GivenUp)| {
+            |(track, given_up, off): (PlayerTrack, GivenUp, bool)| {
                 rsx! {
                     SongMenu {
                         track,
                         open: use_signal(|| true),
                         given_up,
+                        off,
                         on_decide: |_| {},
                         on_share: |_| {},
                         on_add_to_playlist: |_| {},
@@ -365,7 +368,7 @@ mod tests {
                     }
                 }
             },
-            (track, given_up),
+            (track, given_up, off),
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
@@ -377,17 +380,20 @@ mod tests {
         let new = PlayerTrack { is_discovery: true, ..own.clone() };
         let entries = |html: &str| html.matches("role=\"menuitem\"").count();
 
-        let html = menu(own.clone(), GivenUp::Nothing);
+        let html = menu(own.clone(), GivenUp::Nothing, false);
         assert_eq!(entries(&html), 4, "{html}");
         assert!(html.contains("Delete from Library"), "{html}");
-        let html = menu(new.clone(), GivenUp::Nothing);
+        let html = menu(new.clone(), GivenUp::Nothing, false);
         assert_eq!(entries(&html), 1, "{html}");
         assert!(!html.contains("Delete from Library"), "{html}");
         // The third button has no room in the bar any more.
-        let html = menu(new, GivenUp::ThirdChoice);
-        assert_eq!(entries(&html), 2, "{html}");
-        assert!(html.contains("Favorite &#38;\u{a0}keep"), "{html}");
-        let html = menu(own, GivenUp::Inspector);
+        for off in [false, true] {
+            let html = menu(new.clone(), GivenUp::ThirdChoice, off);
+            assert_eq!(entries(&html), 2, "{html}");
+            assert!(html.contains("Favorite &#38;\u{a0}keep"), "{html}");
+            assert_eq!(html.matches("disabled=true").count(), usize::from(off), "{html}");
+        }
+        let html = menu(own, GivenUp::Inspector, false);
         assert!(html.contains("Track Inspector"), "{html}");
     }
 

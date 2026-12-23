@@ -1073,6 +1073,9 @@
         <item quantity="one">Removed %1$d song</item>
         <item quantity="other">Removed %1$d songs</item>
     </plurals>
+    <string name="player_connect_lost">%1$s disconnected. You’re back on this device.</string>
+    <string name="player_connect_not_reached">Couldn’t reach %1$s. Nothing was changed.</string>
+    <string name="player_connect_reconnecting">Reconnecting to %1$s…</string>
     <string name="player_days_left_short">%1$dd left</string>
     <string name="player_disc_badge">DISC</string>
     <string name="player_discovery_badge">Discovery</string>
@@ -1445,6 +1448,7 @@
     <string name="track_row_now_playing_number_aria">Now playing track %1$s, %2$s by %3$s</string>
     <string name="track_row_paused_number_aria">Paused, track %1$s, %2$s by %3$s</string>
     <string name="track_row_play_number_aria">Play track %1$s, %2$s by %3$s</string>
+    <string name="undo_back_in_discover">“%1$s” is back in Discover</string>
     <string name="undo_deleting">Deleting “%1$s” from Library</string>
     <string name="undo_dropped">Dropped “%1$s”</string>
     <string name="undo_hiding">Hiding “%1$s” from your mixes</string>

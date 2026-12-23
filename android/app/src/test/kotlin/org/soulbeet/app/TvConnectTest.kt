@@ -7,6 +7,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -26,7 +27,9 @@ import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectEvent
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -69,7 +72,9 @@ class TvConnectTest {
     private var claims = 0
     private var dials = 0
     private var disconnects = 0
+    private val published = mutableListOf<FfiPlaybackSnapshot>()
     private val core = object : CoreClient by stub {
+        override suspend fun connectUpdateState(snapshot: FfiPlaybackSnapshot) { published += snapshot }
         override suspend fun connectState() = live
         override suspend fun connectClaimActive() { claims++ }
         override suspend fun connectWs(heartbeatIntervalSecs: ULong) { dials++ }
@@ -293,5 +298,95 @@ class TvConnectTest {
         controller.launchConnectWsDial(core, config)
         runCurrent()
         assertEquals(2, dials)
+    }
+
+    @Test
+    fun aRemovalReachesThePlayerWithTheSongItMeansAndAnOlderDeviceNamesNone() = withTv {
+        val listener = requireNotNull(stub.capturedEventListener)
+        for (song in listOf("song", null)) {
+            listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.RemoveFromQueue(3u, song)))
+        }
+        runCurrent()
+        assertEquals(listOf(3 to "song", 3 to null), bridge.removals)
+    }
+
+    @Test
+    fun aSongThatComesBackReturnsToItsPlaceAndPlaysNextWhenThatIsGone() = withTv {
+        val listener = requireNotNull(stub.capturedEventListener)
+        bridge.places = setOf("song")
+        listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.EnqueueNext(listOf("song"), takenOut = 2u)))
+        runCurrent()
+        assertEquals(listOf("song" to 2), bridge.returned)
+        assertEquals(emptyList<List<String>>(), bridge.enqueueCalls)
+
+        for ((places, copies) in listOf(emptySet<String>() to 2u, setOf("song") to null)) {
+            bridge.places = places
+            listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.EnqueueNext(listOf("song"), copies)))
+            runCurrent()
+        }
+        assertEquals(1, bridge.returned.size)
+        assertEquals(listOf(listOf("song"), listOf("song")), bridge.enqueueCalls)
+    }
+
+    private fun plays(songId: String, queue: List<String>, playing: Boolean) {
+        repository.updateActiveTrack(
+            trackId = songId, title = songId, artist = "Artist", album = "Album", coverArtId = null,
+            durationMs = 100_000, queueTrackIds = queue, currentIndex = queue.indexOf(songId),
+            isPendingDiscovery = true, isStarred = false, userRating = 0, isOfflineCached = false, sourceLabel = null,
+        )
+        repository.updatePlaybackStatus(playing, false, 0, 100_000, playWhenReady = playing)
+    }
+
+    /** What the player told the others after [patch] arrived. No screen of the app is open. */
+    private fun TestScope.toldAfter(patch: FfiCurationPatch): FfiPlaybackSnapshot {
+        advanceTimeBy(1_000)
+        runCurrent()
+        published.clear()
+        requireNotNull(stub.capturedTransferListener).onDomainChanged("discovery", 2uL, patch, null)
+        advanceTimeBy(1_000)
+        runCurrent()
+        return published.first()
+    }
+
+    @Test
+    fun aTvWithoutAScreenFollowsADecisionThatWasMadeOnThePhone() = withTv {
+        requireNotNull(stub.capturedEventListener).onConnectStateChanged(online)
+        for (playing in listOf(true, false)) {
+            plays("kept", listOf("kept", "next"), playing)
+            assertFalse(toldAfter(FfiCurationPatch("kept", null, null, null, kept = true)).isPendingDiscovery)
+
+            plays("loved", listOf("loved", "next"), playing)
+            val loved = toldAfter(FfiCurationPatch("loved", true, 4u, null, kept = true))
+            assertFalse(loved.isPendingDiscovery)
+            assertTrue(repository.playbackState.value.isStarred)
+            assertEquals(4, repository.playbackState.value.userRating)
+        }
+        assertEquals(emptyList<String>(), bridge.upcomingRemovals)
+    }
+
+    @Test
+    fun aTvWithoutAScreenPlaysADroppedSongToItsEndButNotAgain() = withTv {
+        requireNotNull(stub.capturedEventListener).onConnectStateChanged(online)
+        plays("dropped", listOf("dropped", "next", "dropped"), playing = true)
+        toldAfter(FfiCurationPatch("dropped", null, null, dropped = true, kept = null))
+        assertEquals(listOf("dropped"), bridge.upcomingRemovals)
+        assertEquals("the song that plays is not stopped", 0, bridge.pauseCount)
+        assertEquals("dropped", repository.playbackState.value.currentTrackId)
+
+        requireNotNull(stub.capturedTransferListener)
+            .onDomainChanged("discovery", 3uL, FfiCurationPatch("elsewhere", null, null, dropped = true, kept = null), null)
+        runCurrent()
+        assertEquals("a song that is not here wakes no player", listOf("dropped"), bridge.upcomingRemovals)
+    }
+
+    @Test
+    fun withAScreenTheScreenDoesIt() = withTv { controller ->
+        backgroundScope.launch { controller.events.collect {} }
+        runCurrent()
+        plays("dropped", listOf("dropped", "dropped"), playing = false)
+        requireNotNull(stub.capturedTransferListener)
+            .onDomainChanged("discovery", 2uL, FfiCurationPatch("dropped", null, null, dropped = true, kept = null), null)
+        runCurrent()
+        assertEquals(emptyList<String>(), bridge.upcomingRemovals)
     }
 }

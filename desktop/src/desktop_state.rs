@@ -70,6 +70,7 @@ mod collections;
 mod decisions;
 mod history;
 pub(crate) mod lyrics;
+mod other_device;
 mod playlist_imports;
 mod recovery;
 mod silent_sync;
@@ -77,6 +78,7 @@ mod silent_sync;
 pub use collections::{Collections, OfflineCopy, PlaylistAddition};
 use collections::OfflineWork;
 use history::ScrobbleTracker;
+use other_device::ToldCuration;
 pub use playlist_imports::use_import_service;
 
 /// Authentication scheme persisted for Soulbeet server calls.
@@ -661,6 +663,10 @@ fn picks_can_play(picks: &[PlayerTrack], pressed: Option<usize>) -> bool {
 pub struct MiniPlayerSnapshot {
     pub preview_can_count: Option<bool>,
     pub current_track: Option<PlayerTrack>,
+    /// Nothing can be decided: the song is leaving, or its device cannot be reached.
+    pub off: bool,
+    /// The controlled device cannot be reached.
+    pub away: bool,
     pub status: PlaybackStatus,
     pub notice: Option<ui::PlaybackNotice>,
     pub position_secs: f64,
@@ -1648,6 +1654,8 @@ fn core_snapshot_to_shared(s: &PlaybackSnapshotDto) -> PlaybackSnapshot {
         queue_window_start: s.queue_window_start,
         volume: s.volume,
         is_pending_discovery: s.is_pending_discovery,
+        starred: s.starred,
+        rating: s.rating,
         active_play: s.active_play.clone(),
         updated_at_unix: s.updated_at_unix,
         updated_at_ms: s.updated_at_ms,
@@ -1691,6 +1699,8 @@ fn shared_snapshot_to_core(s: &PlaybackSnapshot) -> PlaybackSnapshotDto {
         queue_window_start: s.queue_window_start,
         volume: s.volume,
         is_pending_discovery: s.is_pending_discovery,
+        starred: s.starred,
+        rating: s.rating,
         active_play: s.active_play.clone(),
         updated_at_unix: s.updated_at_unix,
         updated_at_ms: s.updated_at_ms,
@@ -1804,6 +1814,8 @@ pub fn build_connect_snapshot_from_state(
         },
         active_play: None,
         is_pending_discovery: st.current_track.as_ref().is_some_and(|t| t.is_discovery),
+        starred: st.current_track.as_ref().map(|t| t.starred),
+        rating: st.current_track.as_ref().map(|t| t.rating),
         updated_at_unix: now_ms / 1000,
         updated_at_ms: now_ms,
         shuffle: st.shuffle,
@@ -2120,6 +2132,8 @@ pub fn connect_devices_visibly_equal(a: &[ConnectDevice], b: &[ConnectDevice]) -
                             && sx.queue_window_start == sy.queue_window_start
                             && sx.volume.to_bits() == sy.volume.to_bits()
                             && sx.is_pending_discovery == sy.is_pending_discovery
+                            && sx.starred == sy.starred
+                            && sx.rating == sy.rating
                             && sx.active_play == sy.active_play
                             && sx.shuffle == sy.shuffle
                             && sx.repeat_mode == sy.repeat_mode
@@ -2541,6 +2555,7 @@ pub struct DesktopStudio {
     pub controlled_device_id: Signal<Option<String>>,
     pub saved_local_player: Signal<Option<SavedLocalPlayerState>>,
     pub remote_queue_offset: Signal<usize>,
+    told_curation: Signal<ToldCuration>,
     pub auto_control_dismissed_for: Signal<Option<String>>,
     pub last_seen_active_device_id: Signal<Option<String>>,
     pub guard_modal_track: Signal<Option<PlayerTrack>>,
@@ -3430,6 +3445,12 @@ impl DesktopStudio {
             } else {
                 None
             },
+            off: st.remote_away
+                || st
+                    .current_track
+                    .as_ref()
+                    .is_some_and(|track| self.pending_drops.peek().waits(&track.into())),
+            away: st.remote_away,
             current_track: st.current_track.clone(),
             status: st.status.clone(),
             notice: st.playback_notice(),
@@ -3696,6 +3717,17 @@ impl DesktopStudio {
             .unwrap_or_else(|| "remote device".to_string());
         let now_ms = Utc::now().timestamp_millis();
 
+        if let PlayerCommand::RemoveTrackFromQueue(ref id) = cmd {
+            if player.state_signal().peek().copies_of(id).is_empty() {
+                return;
+            }
+        }
+        if cmd.goes_to_device() && !self.reaches_device(&target_id) {
+            let t = self.settings_translator();
+            self.notices.show(t.player_connect_not_reached(&remote_name));
+            return;
+        }
+
         match cmd {
             PlayerCommand::PlayTrack(track) => {
                 if track.id.trim().is_empty() {
@@ -3958,6 +3990,7 @@ impl DesktopStudio {
                     target_id,
                     ConnectCommandDto::EnqueueNext {
                         song_ids: vec![track.id],
+                        taken_out: None,
                     },
                 );
             }
@@ -3983,7 +4016,7 @@ impl DesktopStudio {
                 }
                 self.send_remote_connect_command(
                     target_id,
-                    ConnectCommandDto::EnqueueNext { song_ids },
+                    ConnectCommandDto::EnqueueNext { song_ids, taken_out: None },
                 );
             }
             PlayerCommand::EnqueueLastBatch(tracks) => {
@@ -4000,36 +4033,12 @@ impl DesktopStudio {
                     ConnectCommandDto::EnqueueLast { song_ids },
                 );
             }
-            PlayerCommand::RemoveFromQueue(idx) => {
-                let remote_index = self.remote_index_for_row(&target_id, idx);
-                self.send_remote_connect_command(
-                    target_id,
-                    ConnectCommandDto::RemoveFromQueue {
-                        index: remote_index,
-                    },
-                );
+            PlayerCommand::RemoveFromQueue(row) => {
+                self.remove_remote_rows(player, target_id, vec![row]);
             }
             PlayerCommand::RemoveTrackFromQueue(track_id) => {
-                if track_id.trim().is_empty() {
-                    return;
-                }
-                let indices: Vec<usize> = player
-                    .state_signal()
-                    .peek()
-                    .queue
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, t)| (t.id == track_id).then_some(i))
-                    .collect();
-                for idx in indices.into_iter().rev() {
-                    let remote_index = self.remote_index_for_row(&target_id, idx);
-                    self.send_remote_connect_command(
-                        target_id.clone(),
-                        ConnectCommandDto::RemoveFromQueue {
-                            index: remote_index,
-                        },
-                    );
-                }
+                let rows = player.state_signal().peek().copies_of(&track_id);
+                self.remove_remote_rows(player, target_id, rows);
             }
             PlayerCommand::RemoveUpcomingTrackFromQueue(_) => {}
             PlayerCommand::MoveQueueItem { .. } => {
@@ -4058,9 +4067,19 @@ impl DesktopStudio {
             | PlayerCommand::RefreshEndless
             | PlayerCommand::PromoteToManual(_)
             | PlayerCommand::ClearUpNext
-            | PlayerCommand::RestoreToQueue(_)
             | PlayerCommand::ReleaseEndless
             | PlayerCommand::SetEndlessLoading(_) => {}
+            // It left the queue of this computer before another device was controlled.
+            cmd @ PlayerCommand::RestoreToQueue(_) => {
+                if let Some(SavedLocalPlayerState {
+                    state,
+                    position_secs,
+                    duration_secs,
+                }) = self.saved_local_player.write().as_mut()
+                {
+                    state.apply_local_command(&cmd, position_secs, duration_secs);
+                }
+            }
         }
     }
 
@@ -4984,10 +5003,12 @@ impl DesktopStudio {
             const DISCONNECT_UNAVAILABLE_AFTER: Duration = Duration::from_secs(5);
             let mut disconnected_since: Option<tokio::time::Instant> = None;
             let mut was_connected = false;
+            let mut device_break = ui::DeviceBreak::default();
 
             let apply_state = |studio: &mut DesktopStudio,
                                    player: PlayerContext,
                                    snap: &client_core::connect::ConnectState,
+                                   device_break: &mut ui::DeviceBreak,
                                    disconnected_since: &mut Option<tokio::time::Instant>,
                                    was_connected: &mut bool| {
                 let became_connected = snap.connected && !*was_connected;
@@ -5047,12 +5068,10 @@ impl DesktopStudio {
                 let current_controlled = studio.controlled_device_id.peek().clone();
                 if let Some(ctrl_id) = current_controlled {
                     if let Some(ctrl_dev) = next_devices.iter().find(|d| d.device_id == ctrl_id) {
+                        device_break.reset();
                         studio.mirror_remote_device_into_player(player, ctrl_dev);
-                    } else if !snap.connected || next_devices.is_empty() || !next_devices.iter().any(|d| d.device_id == ctrl_id) {
-                        studio.exit_remote_control_mode(player, true);
-                        if snap.connected {
-                            studio.show_notice("Controlled device disconnected");
-                        }
+                    } else {
+                        studio.wait_for_controlled_device(player, snap.connected, device_break);
                     }
                 } else {
                     let local_is_active = player.state_signal().peek().status.is_active();
@@ -5085,6 +5104,7 @@ impl DesktopStudio {
                 &mut studio,
                 player,
                 &initial_state,
+                &mut device_break,
                 &mut disconnected_since,
                 &mut was_connected,
             );
@@ -5113,6 +5133,7 @@ impl DesktopStudio {
                             &mut studio,
                             player,
                             &snap,
+                            &mut device_break,
                             &mut disconnected_since,
                             &mut was_connected,
                         );
@@ -5144,6 +5165,9 @@ impl DesktopStudio {
                             && *studio.connect_status.peek() != ui::ConnectHubStatus::Unavailable
                         {
                             studio.connect_status.set(ui::ConnectHubStatus::Unavailable);
+                        }
+                        if player.state_signal().peek().remote_away {
+                            studio.wait_for_controlled_device(player, was_connected, &mut device_break);
                         }
                     }
                 }
@@ -5832,6 +5856,9 @@ impl DesktopStudio {
     }
 
     pub fn rate_track(&mut self, player: PlayerContext, track: PlayerTrack, rating: u8) {
+        if self.says_device_is_away(player, &track) {
+            return;
+        }
         let clamped = rating.min(5);
         let prev_rating = track.rating;
         let song_id = track.id.clone();
@@ -5925,13 +5952,26 @@ impl DesktopStudio {
         let item = PendingDropItem::from(&track);
         let (sent, left) = (item.clone(), item.clone());
         let last_core = core.clone();
-        self.removals(player).offer(
+        let removals = self.removals(player);
+        if let Some(device) = removals.plays_on(&item).filter(|d| !self.reaches_device(&d.id)) {
+            let t = self.settings_translator();
+            self.notices.show(t.player_connect_not_reached(&device.name));
+            return;
+        }
+        let home = core.clone();
+        removals.offer(
             &item,
             removal,
             self.settings_translator(),
-            move || {
-                let t = studio.settings_translator();
-                studio.notices.show(t.undo_restored(&track.title));
+            move |in_queue, there| {
+                studio.push_mini_snapshot(player);
+                match there {
+                    Some(device) => studio.bring_back(home, track, device, removal),
+                    None => {
+                        let t = studio.settings_translator();
+                        studio.notices.show(removal.undone(t, &track.title, in_queue));
+                    }
+                }
             },
             move |_| studio.send_removal(player, core, sent, removal),
             move || {
@@ -5944,6 +5984,7 @@ impl DesktopStudio {
                 });
             },
         );
+        self.push_mini_snapshot(player);
     }
 
     fn removals(self, player: PlayerContext) -> SongRemovals {
@@ -5994,6 +6035,7 @@ impl DesktopStudio {
                     .show(removal.failure(t, &item.title, &err.to_string()));
             }
         }
+        self.push_mini_snapshot(player);
     }
 
     /// Carries out what the delete guard found for the song. Songs other listeners keep are only
@@ -7373,7 +7415,7 @@ impl DesktopStudio {
 
     pub fn send_remote_connect_command(&self, target_device_id: String, cmd: ConnectCommandDto) {
         let queued = match &cmd {
-            ConnectCommandDto::EnqueueNext { song_ids } => Some(self.notices.pending_queue(true, song_ids.len())),
+            ConnectCommandDto::EnqueueNext { song_ids, .. } => Some(self.notices.pending_queue(true, song_ids.len())),
             ConnectCommandDto::EnqueueLast { song_ids } => Some(self.notices.pending_queue(false, song_ids.len())),
             _ => None,
         };
@@ -7477,6 +7519,7 @@ impl DesktopStudio {
                 w.remote_device_id = None;
                 w.remote_device_name = None;
                 w.remote_device_platform = None;
+                w.remote_away = false;
             }
         } else {
             let mut st_sig = player.state_signal();
@@ -7484,6 +7527,7 @@ impl DesktopStudio {
             w.remote_device_id = None;
             w.remote_device_name = None;
             w.remote_device_platform = None;
+            w.remote_away = false;
         }
         self.push_mini_snapshot(player);
     }
@@ -7535,7 +7579,19 @@ impl DesktopStudio {
         ui::note_device_report(device);
         let now_ms = Utc::now().timestamp_millis();
         if let Some(ref snap) = device.snapshot {
-            let (queue, queue_index, current_track, offset) = build_mirrored_remote_queue(snap);
+            let (mut queue, queue_index, mut current_track, offset) =
+                build_mirrored_remote_queue(snap);
+            let told = ToldCuration::from(snap);
+            let unknown = told.fill(
+                &self.told_curation.peek(),
+                &player.state_signal().peek(),
+                queue.iter_mut().chain(&mut current_track),
+            );
+            self.told_curation.set(told);
+            self.look_up_curation(player, unknown);
+            for track in queue.iter_mut().chain(&mut current_track) {
+                self.decisions.settle(track);
+            }
             self.remote_queue_offset.set(offset);
             let pos_secs = snap.interpolated_position_ms(now_ms) as f64 / 1000.0;
             let dur_secs = if snap.duration_ms > 0 {
@@ -7577,6 +7633,7 @@ impl DesktopStudio {
                 w.remote_device_id = Some(device.device_id.clone());
                 w.remote_device_name = Some(device.name.clone());
                 w.remote_device_platform = Some(device.platform);
+                w.remote_away = false;
             }
             player.set_progress(pos_secs, dur_secs);
         } else {
@@ -7594,6 +7651,7 @@ impl DesktopStudio {
                 w.remote_device_id = Some(device.device_id.clone());
                 w.remote_device_name = Some(device.name.clone());
                 w.remote_device_platform = Some(device.platform);
+                w.remote_away = false;
             }
             player.set_progress(0.0, 0.0);
         }
@@ -7998,6 +8056,7 @@ impl DesktopStudio {
             w.remote_device_id = None;
             w.remote_device_name = None;
             w.remote_device_platform = None;
+            w.remote_away = false;
             w.active_device_name = None;
         }
         self.apply_local_player_command(player, PlayerCommand::ClearQueue);
@@ -8494,6 +8553,9 @@ fn apply_desktop_remote_curation_patch(
     if song_id.is_empty() {
         return;
     }
+    if patch.kept == Some(true) {
+        studio.decisions.end_kept(&[song_id.to_string()]);
+    }
     let cleared_discovery = patch.kept == Some(true) || patch.dropped == Some(true);
     let rating = patch.rating.map(|r| r.min(5));
 
@@ -8536,30 +8598,13 @@ fn apply_desktop_remote_curation_patch(
                     PlayerCommand::RemoveUpcomingTrackFromQueue(song_id.to_string()),
                 );
             }
-        } else {
-            if let Some(ref mut saved) = *studio.saved_local_player.write() {
-                saved.state.remove_upcoming_track_from_queue(
-                    song_id,
-                    &mut saved.position_secs,
-                    &mut saved.duration_secs,
-                );
-            }
-            let has_non_current = {
-                let state_sig = player.state_signal();
-                let st = state_sig.peek();
-                st.queue
-                    .iter()
-                    .enumerate()
-                    .any(|(i, t)| Some(i) != st.queue_index && matches_id(t))
-            };
-            if has_non_current {
-                let mut pos = *player.position_signal().peek();
-                let mut dur = *player.duration_signal().peek();
-                player
-                    .state_signal()
-                    .write()
-                    .remove_upcoming_track_from_queue(song_id, &mut pos, &mut dur);
-            }
+        } else if let Some(ref mut saved) = *studio.saved_local_player.write() {
+            // The mirrored rows wait for the device itself: their places count in its queue.
+            saved.state.remove_upcoming_track_from_queue(
+                song_id,
+                &mut saved.position_secs,
+                &mut saved.duration_secs,
+            );
         }
 
         let core_del = Arc::clone(core);
@@ -9174,9 +9219,10 @@ fn apply_connect_command(
     // `tokio::select!` loop with a generation guard and mid-await Remote Control Mode check.
     // Crucially, `saved_local_player` and `remote_device_id` are NOT dropped until hydration
     // succeeds with non-empty tracks and passes the staleness/remote-mode guard.
+    let cmd = studio.bring_back_here(player, cmd);
     let enqueue_next = matches!(&cmd, ConnectCommandDto::EnqueueNext { .. });
     match cmd {
-        ConnectCommandDto::EnqueueNext { song_ids }
+        ConnectCommandDto::EnqueueNext { song_ids, .. }
         | ConnectCommandDto::EnqueueLast { song_ids } => {
             if song_ids.is_empty() {
                 return;
@@ -9501,8 +9547,11 @@ fn apply_connect_command(
                         );
                     }
                 }
-                ConnectCommandDto::RemoveFromQueue { index } => {
-                    studio.apply_local_player_command(player, PlayerCommand::RemoveFromQueue(index));
+                ConnectCommandDto::RemoveFromQueue { index, song_id } => {
+                    let row = player.state_signal().peek().row_to_remove(index, song_id.as_deref());
+                    if let Some(row) = row {
+                        studio.remove_here(player, row);
+                    }
                 }
                 ConnectCommandDto::SetEndless { enabled } => {
                     studio.apply_local_player_command(player, PlayerCommand::SetEndless(enabled));
@@ -9595,7 +9644,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let playlists = use_signal(Vec::<DesktopPlaylist>::new);
     let contextual_mixes = use_signal(Vec::<ContextualMixSummary>::new);
     let discovery_progress = use_signal(|| None::<DiscoveryProgress>);
-    let pending_drops = use_signal(PendingDropQueue::default);
+    let pending_drops = ui::use_pending_drops();
     let undo = ui::use_undo_host();
     let decisions = ui::use_decisions_provider();
     let discovery_generating = use_signal(|| false);
@@ -9613,6 +9662,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let controlled_device_id = use_signal(|| None::<String>);
     let saved_local_player = use_signal(|| None::<SavedLocalPlayerState>);
     let remote_queue_offset = use_signal(|| 0usize);
+    let told_curation = use_signal(ToldCuration::default);
     let auto_control_dismissed_for = use_signal(|| None::<String>);
     let last_seen_active_device_id = use_signal(|| None::<String>);
     let guard_modal_track = use_signal(|| None::<PlayerTrack>);
@@ -9796,6 +9846,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         controlled_device_id,
         saved_local_player,
         remote_queue_offset,
+        told_curation,
         auto_control_dismissed_for,
         last_seen_active_device_id,
         guard_modal_track,
@@ -10837,6 +10888,8 @@ pub(crate) mod tests {
                 queue_window_start: 0,
                 volume: 0.85,
                 is_pending_discovery: false,
+                starred: None,
+                rating: None,
                 active_play: None,
                 updated_at_unix: 1_000,
                 updated_at_ms: 1_000_000,
@@ -11062,6 +11115,8 @@ pub(crate) mod tests {
                 queue_window_start: 0,
                 volume: 1.0,
                 is_pending_discovery: false,
+                starred: None,
+                rating: None,
                 active_play: None,
                 updated_at_unix: 100,
                 updated_at_ms: 100_000,
@@ -11177,6 +11232,8 @@ pub(crate) mod tests {
             queue_window_start: 0,
             volume: 0.9,
             is_pending_discovery: true,
+            starred: None,
+            rating: None,
             active_play: None,
             updated_at_unix: 1_700_000_000,
             updated_at_ms: 0,
@@ -12629,7 +12686,7 @@ pub(crate) mod tests {
                 ConnectCommandDto::JumpToQueueIndex { index: 2 },
                 ConnectCommandDto::Next,
                 ConnectCommandDto::EnqueueLast { song_ids },
-                ConnectCommandDto::RemoveFromQueue { index: 1 },
+                ConnectCommandDto::RemoveFromQueue { index: 1, song_id: None },
             ] {
                 assert!(chosen(&|| note_connect_choice(player, &cmd)), "{cmd:?}");
             }

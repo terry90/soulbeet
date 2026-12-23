@@ -1073,6 +1073,9 @@
         <item quantity="one">%1$d titre retiré</item>
         <item quantity="other">%1$d titres retirés</item>
     </plurals>
+    <string name="player_connect_lost">%1$s s’est déconnecté. Retour à cet appareil.</string>
+    <string name="player_connect_not_reached">Impossible de joindre %1$s. Rien n’a changé.</string>
+    <string name="player_connect_reconnecting">Reconnexion à %1$s…</string>
     <string name="player_days_left_short">%1$d j rest.</string>
     <string name="player_disc_badge">DÉC</string>
     <string name="player_discovery_badge">Découverte</string>
@@ -1445,6 +1448,7 @@
     <string name="track_row_now_playing_number_aria">En cours de lecture : piste %1$s, %2$s de %3$s</string>
     <string name="track_row_paused_number_aria">En pause : piste %1$s, %2$s de %3$s</string>
     <string name="track_row_play_number_aria">Lire la piste %1$s, %2$s de %3$s</string>
+    <string name="undo_back_in_discover">« %1$s » est de retour dans Découvrir</string>
     <string name="undo_deleting">Suppression de « %1$s » de la bibliothèque</string>
     <string name="undo_dropped">« %1$s » ignoré</string>
     <string name="undo_hiding">Masquage de « %1$s » de vos mix</string>

@@ -23,7 +23,7 @@ use super::playback_failure::{
     PlayButton, PlaybackActionPill, PlaybackFailureAnnouncer, PlaybackNoticeLine,
 };
 use super::wide_bar::{action_width, BarRuler, DrawerButtons, GivenUp, SongMenu, CHOICES, COLUMNS};
-use super::{DecisionSize, DiscoveryDecision, DrawerTab};
+use super::{is_off, DecisionSize, DiscoveryDecision, DrawerTab};
 
 pub(super) fn repeat_aria_label(mode: RepeatMode, t: Translator) -> &'static str {
     match mode {
@@ -1038,6 +1038,8 @@ pub fn StudioPlayerBar(
     };
 
     let is_remote_mode = remote_banner_info.is_some();
+    let away = state.remote_away;
+    let off = current.as_ref().is_some_and(|track| is_off(player, track));
     let notice = state.playback_notice().filter(|_| !is_remote_mode);
     let song_tools = !notice.is_some_and(PlaybackNotice::hides_song_tools);
     let action_beside_song = notice.is_some_and(PlaybackNotice::has_action);
@@ -1121,11 +1123,13 @@ pub fn StudioPlayerBar(
                             size: 14,
                             class: "text-beet-leaf-text shrink-0".to_string(),
                         }
-                        if rplaying {
+                        if rplaying && !away {
                             ConnectEqBars {}
                         }
                         span { class: "font-medium min-w-0 truncate",
-                            if rplaying {
+                            if away {
+                                "{t.player_connect_reconnecting(rname)}"
+                            } else if rplaying {
                                 "{t.player_listening_on(rname)}"
                             } else {
                                 "{t.player_controlling(rname)}"
@@ -1265,6 +1269,7 @@ pub fn StudioPlayerBar(
                                 size: DecisionSize::Finger,
                                 keeps_room: true,
                                 shortcuts: true,
+                                off,
                                 on_decide: move |decision| on_decide.call((track.clone(), decision)),
                             }
                         } else {
@@ -1502,6 +1507,7 @@ pub fn StudioPlayerBar(
                                         song: DecisionSong::from(&track),
                                         size: DecisionSize::Pointer { heart: given_up() < GivenUp::ThirdChoice },
                                         shortcuts: true,
+                                        off,
                                         on_decide: decide,
                                     }
                                     div {
@@ -1555,6 +1561,7 @@ pub fn StudioPlayerBar(
                                                 StarStrip {
                                                     rating: track.rating,
                                                     size: StarStripSize::Compact,
+                                                    disabled: off,
                                                     allow_clear: true,
                                                     aria_label: t.player_rate_track(&track.title),
                                                     on_rate: move |r| {
@@ -1569,6 +1576,7 @@ pub fn StudioPlayerBar(
                                         track: track.clone(),
                                         open: song_menu_open,
                                         given_up: given_up(),
+                                        off,
                                         on_decide: decide,
                                         on_share,
                                         on_add_to_playlist,
@@ -1640,7 +1648,7 @@ pub fn StudioPlayerBar(
                         r#type: "button",
                         aria_label: "{t.player_next_track()}",
                         title: "{t.player_next_shortcut()}",
-                        disabled: !has_track,
+                        disabled: !has_track || away,
                         class: "min-w-[36px] min-h-[36px] md:min-w-[32px] md:min-h-[32px] w-9 h-9 md:w-8 md:h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                         onclick: move |_| player.next(),
                         IconSkipForward { size: 16 }
@@ -1985,6 +1993,100 @@ mod tests {
         dioxus_ssr::render(&dom)
     }
 
+    /// The bar and the full player while a TV plays a song that waits in Discovery.
+    fn render_controlled(away: bool, dropped: &'static str) -> String {
+        let mut dom = VirtualDom::new_with_props(
+            |(away, dropped): (bool, &'static str)| {
+                let state = use_signal(|| {
+                    let mut s = crate::PlayerState::default();
+                    s.current_track = Some(PlayerTrack {
+                        id: "song".into(),
+                        is_discovery: true,
+                        ..Default::default()
+                    });
+                    s.remote_device_id = Some("tv".into());
+                    s.remote_device_name = Some("Living room".into());
+                    s.remote_away = away;
+                    s
+                });
+                let (pos, dur) = (use_signal(|| 0.0), use_signal(|| 0.0));
+                let offline = crate::use_offline_only_memo(state);
+                crate::use_undo_host();
+                let mut waiting = crate::use_pending_drops();
+                use_hook(|| {
+                    let item = crate::PendingDropItem {
+                        song_id: dropped.into(),
+                        discovery_track_id: None,
+                        title: String::new(),
+                    };
+                    waiting.write().hide(item, crate::Removal::Drop)
+                });
+                use_context_provider(|| {
+                    crate::PlayerContext::new(state, pos, dur, offline, Callback::new(|_| {}))
+                });
+                rsx! {
+                    StudioPlayerBar {
+                        active_drawer_tab: None,
+                        on_toggle_drawer: |_| {},
+                        on_decide: |_| {},
+                        on_rate: |_| {},
+                        initial_mobile_sheet_open: true,
+                    }
+                }
+            },
+            (away, dropped),
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    /// Another device shows the song it plays until it has carried out the Drop.
+    #[test]
+    fn a_dropped_song_takes_no_second_decision_while_the_player_still_shows_it() {
+        for (dropped, off) in [("another", false), ("song", true)] {
+            let html = render_controlled(false, dropped);
+            let places: Vec<&str> = html.split("data-decision=").skip(1).collect();
+            assert!(places.len() >= 2, "the bar and the full player");
+            for place in places {
+                let button = place.split_once("<button").unwrap().1.split_once('>').unwrap().0;
+                assert_eq!(button.contains("aria-disabled=\"true\""), off, "{button}");
+            }
+        }
+    }
+
+    #[test]
+    fn while_the_controlled_device_is_away_every_button_stays_in_its_place_and_is_off() {
+        let tags = |html: &str| {
+            let mut tags: Vec<String> = html
+                .split("<button")
+                .skip(1)
+                .map(|rest| rest.split_once('>').unwrap().0.to_string())
+                .collect();
+            tags.sort();
+            tags
+        };
+        let is_off = |tag: &str| tag.contains("aria-disabled=\"true\"") || tag.contains("disabled=true");
+        let label = |tag: &str| tag.split("aria-label=\"").nth(1).and_then(|r| r.split('"').next()).map(str::to_string);
+        let (here, away) = (render_controlled(false, "-"), render_controlled(true, "-"));
+
+        let labels = |html: &str| tags(html).iter().filter_map(|tag| label(tag)).collect::<Vec<_>>().len();
+        assert_eq!(tags(&here).len(), tags(&away).len(), "no button comes or goes");
+        assert_eq!(labels(&here), labels(&away));
+
+        assert!(!here.contains("Reconnecting to"));
+        assert!(away.contains("Reconnecting to Living room…"));
+        for word in ["Drop", "Keep", "Next track", "Rate 3"] {
+            let named = |html: &str| -> Vec<String> {
+                tags(html).into_iter().filter(|tag| label(tag).is_some_and(|l| l.contains(word))).collect()
+            };
+            let (before, now) = (named(&here), named(&away));
+            assert!(!now.is_empty(), "{word} is shown");
+            assert_eq!(before.len(), now.len(), "{word}");
+            assert!(before.iter().all(|tag| !is_off(tag)), "{word}: {before:?}");
+            assert!(now.iter().all(|tag| is_off(tag)), "{word}: {now:?}");
+        }
+    }
+
     #[test]
     fn preview_hint_explains_the_active_play_in_the_wide_bar_and_the_full_player() {
         let can = "This preview can count in your listening history.";
@@ -2182,6 +2284,8 @@ mod tests {
                                 queue_window_start: 0,
                                 volume: 0.9,
                                 is_pending_discovery: false,
+                                starred: None,
+                                rating: None,
                                 updated_at_unix: 100,
                                 updated_at_ms: 100_000,
                                 shuffle: false,

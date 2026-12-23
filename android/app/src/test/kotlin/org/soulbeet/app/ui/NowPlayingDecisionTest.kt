@@ -10,6 +10,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -37,12 +39,17 @@ import org.soulbeet.app.LocalSongDecisions
 import org.soulbeet.app.R
 import org.soulbeet.app.SongDecision
 import org.soulbeet.app.SongDecisions
+import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.data.UndoMessage
 import org.soulbeet.app.data.UndoNotice
 import org.soulbeet.app.playingSong
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.NowPlayingSheet
 import org.soulbeet.app.ui.screens.QueueActions
+import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectRepeatMode
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.media.MediaPlaybackUiState
 
@@ -193,6 +200,39 @@ class NowPlayingDecisionTest {
         save("now-own")
         listOf("Remove", "Favorite", "Radio").forEachIndexed { at, word -> place(at).assertContentDescriptionEquals(word) }
         assertEquals(before, places())
+    }
+
+    @Test
+    fun theButtonsWaitInTheirPlacesUntilTheOtherDeviceIsBack() {
+        val shown = buildPlaybackSnapshotFromState(
+            waiting.playback, 81_000L, emptyList(), 0.7f, false, false, FfiConnectRepeatMode.OFF,
+        )
+        val tv = FfiConnectDevice("tv", "Living room", FfiDevicePlatform.ANDROID, true, 100L, shown)
+        val there = waiting.copy(
+            connectState = FfiConnectState(true, listOf(tv), tv.deviceId, mapOf(tv.deviceId to shown)),
+            controlledDeviceId = tv.deviceId,
+        )
+        show(there)
+        save("now-remote")
+        val before = places()
+        (0..2).forEach { place(it).performClick() }
+        compose.runOnIdle { assertEquals(listOf("DROP song-a", "FAVORITE_AND_KEEP song-a", "KEEP song-a"), asked) }
+
+        show { it.copy(connectState = FfiConnectState(false, emptyList(), null, emptyMap()), awayDevice = tv) }
+        save("now-remote-away")
+        assertEquals(before, places())
+        compose.onNodeWithContentDescription("Reconnecting to Living room…").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Rate 3 stars").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Next track").assertIsNotEnabled()
+        (0..2).forEach { place(it).performClick() }
+        compose.runOnIdle { assertEquals("a button that is off does nothing", 3, asked.size) }
+
+        show { there.copy(droppedThere = "song-a") }
+        save("now-remote-dropped")
+        assertEquals(before, places())
+        compose.onNodeWithContentDescription("Next track").assertIsEnabled()
+        (0..2).forEach { place(it).performClick() }
+        compose.runOnIdle { assertEquals(3, asked.size) }
     }
 
     @Test

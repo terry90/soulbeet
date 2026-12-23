@@ -1073,6 +1073,9 @@
         <item quantity="one">%1$d Titel entfernt</item>
         <item quantity="other">%1$d Titel entfernt</item>
     </plurals>
+    <string name="player_connect_lost">%1$s ist getrennt. Du steuerst wieder dieses Gerät.</string>
+    <string name="player_connect_not_reached">%1$s ist nicht erreichbar. Nichts geändert.</string>
+    <string name="player_connect_reconnecting">%1$s wird wieder verbunden…</string>
     <string name="player_days_left_short">Noch %1$d T.</string>
     <string name="player_disc_badge">ENTD</string>
     <string name="player_discovery_badge">Entdeckung</string>
@@ -1445,6 +1448,7 @@
     <string name="track_row_now_playing_number_aria">Läuft gerade: Titel %1$s, %2$s von %3$s</string>
     <string name="track_row_paused_number_aria">Pausiert: Titel %1$s, %2$s von %3$s</string>
     <string name="track_row_play_number_aria">Titel %1$s abspielen: %2$s von %3$s</string>
+    <string name="undo_back_in_discover">„%1$s“ ist wieder unter Entdecken</string>
     <string name="undo_deleting">„%1$s“ wird aus der Mediathek gelöscht</string>
     <string name="undo_dropped">„%1$s“ verworfen</string>
     <string name="undo_hiding">„%1$s“ wird aus deinen Mixen ausgeblendet</string>

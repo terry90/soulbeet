@@ -42,6 +42,8 @@ fn connect_device_visible_equality_ignores_keepalive_timestamps() {
             queue_window_start: 0,
             volume: 1.0,
             is_pending_discovery: false,
+            starred: None,
+            rating: None,
             active_play: None,
             updated_at_unix: 100,
             updated_at_ms: 100_000,
@@ -1268,6 +1270,8 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
         queue_window_start: 0,
         volume: 1.0,
         is_pending_discovery: false,
+        starred: None,
+        rating: None,
         active_play: None,
         updated_at_unix: 1_700_000_000,
         updated_at_ms: 1_700_000_000_000,
@@ -1432,14 +1436,17 @@ fn remote_queue_edits_during_transfer_follow_the_original_occurrence() {
     let transfer = PendingConnectTransfer::hydrating(1, snapshot);
     for cmd in [
         ConnectCommand::JumpToQueueIndex { index: 103 },
-        ConnectCommand::RemoveFromQueue { index: 101 },
+        ConnectCommand::RemoveFromQueue { index: 101, song_id: None },
         ConnectCommand::JumpToQueueIndex { index: 103 },
-        ConnectCommand::RemoveFromQueue { index: 100 }, // unavailable
-        ConnectCommand::RemoveFromQueue { index: 101 }, // already removed
+        ConnectCommand::RemoveFromQueue { index: 100, song_id: None }, // unavailable
+        ConnectCommand::RemoveFromQueue { index: 101, song_id: None }, // already removed
         ConnectCommand::JumpToQueueIndex { index: 99 }, // outside the transferred window
     ] {
         assert!(PendingConnectTransfer::defer_remote_index(
-            &mut edits, 1, &cmd
+            &mut edits,
+            1,
+            transfer.hydrating_snapshot(1).unwrap(),
+            &cmd
         ));
     }
     state.hydrate_restored_session(tracks[1..].to_vec(), 1, PlaybackStatus::Playing);
@@ -1610,6 +1617,8 @@ fn snapshots_visibly_equal_detects_queue_window_offset_changes() {
         queue_window_start: 100,
         volume: 1.0,
         is_pending_discovery: false,
+        starred: None,
+        rating: None,
         active_play: None,
         updated_at_unix: 1_700_000_000,
         updated_at_ms: 1_700_000_000_000,
@@ -1842,12 +1851,12 @@ fn transfer_slots_survive_injected_active_track_and_translate_following_edits() 
     let mut edits = ui::ConnectQueueEdits::default();
     edits.begin_load(1);
     for cmd in [
-        ConnectCommand::RemoveFromQueue { index: 12 }, // "c" after injection point
+        ConnectCommand::RemoveFromQueue { index: 12, song_id: None }, // "c" after injection point
         ConnectCommand::JumpToQueueIndex { index: 13 }, // "d" after injection point
         ConnectCommand::JumpToQueueIndex { index: 10 }, // "a" before injection point
     ] {
         assert!(PendingConnectTransfer::defer_remote_index(
-            &mut edits, 1, &cmd
+            &mut edits, 1, &snapshot, &cmd
         ));
     }
 
@@ -2012,6 +2021,7 @@ fn transfer_hydration_preserves_receipt_order_across_uncached_enqueue_and_deferr
     assert!(PendingConnectTransfer::defer_remote_index(
         &mut edits,
         7,
+        &snapshot,
         &ConnectCommand::JumpToQueueIndex { index: 52 }, // Receipt 2: jump to "c"
     ));
     assert!(PendingConnectTransfer::defer_local(
@@ -2248,4 +2258,126 @@ fn songs_from_another_device_count_before_they_are_fetched() {
         assert!(!chooses(ConnectCommand::SetVolume { volume: 0.4 }));
         assert!(!chooses(ConnectCommand::SetEndless { enabled: true }));
     });
+}
+
+fn songs(ids: &str) -> Vec<PlayerTrack> {
+    ids.split_whitespace()
+        .map(|id| PlayerTrack { id: id.into(), title: id.into(), ..Default::default() })
+        .collect()
+}
+
+/// The queue of another device that plays its first song.
+fn playing_there(ids: &str) -> PlaybackSnapshot {
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(songs(ids), 0, PlaybackStatus::Playing);
+    build_connect_snapshot_from_parts(&state, 0.0, 180.0, 0)
+}
+
+fn device_with(snapshot: PlaybackSnapshot) -> ConnectDevice {
+    ConnectDevice {
+        device_id: "tv".into(),
+        name: "TV".into(),
+        platform: shared::client::DevicePlatform::Android,
+        is_active: true,
+        last_seen_unix: 0,
+        snapshot: Some(snapshot),
+    }
+}
+
+#[test]
+fn a_remove_command_names_the_song_and_takes_the_last_copy_first() {
+    use shared::client::ConnectCommand;
+    use ui::PlayerCommand;
+
+    let mut snapshot = playing_there("a b c b");
+    snapshot.queue_window_start = 100;
+    snapshot.queue_tracks_offset = 100;
+    let (mirrored, _, _, offset) = build_mirrored_player_state(&device_with(snapshot.clone()), None, 0);
+    let remove = |index: usize, id: &str| ConnectCommand::RemoveFromQueue {
+        index,
+        song_id: Some(id.into()),
+    };
+    for (command, sent) in [
+        (PlayerCommand::RemoveFromQueue(2), vec![remove(102, "c")]),
+        (PlayerCommand::RemoveTrackFromQueue("b".into()), vec![remove(103, "b"), remove(101, "b")]),
+        (PlayerCommand::RemoveTrackFromQueue("gone".into()), Vec::new()),
+    ] {
+        assert_eq!(remote_removals(&mirrored, Some(&snapshot), offset, &command), sent);
+    }
+}
+
+#[test]
+fn a_named_remove_command_during_a_transfer_finds_the_song_or_does_nothing() {
+    use shared::client::ConnectCommand;
+    use ui::PlayerCommand;
+
+    let mut snapshot = playing_there("a b c d");
+    snapshot.queue_window_start = 100;
+    for (index, song, removed) in [
+        (101, "b", Some(101)),
+        (101, "c", Some(102)),
+        (3, "c", Some(102)),
+        (101, "gone", None),
+    ] {
+        let mut edits = ui::ConnectQueueEdits::default();
+        edits.begin_load(1);
+        let command = ConnectCommand::RemoveFromQueue { index, song_id: Some(song.into()) };
+        assert!(PendingConnectTransfer::defer_remote_index(&mut edits, 1, &snapshot, &command));
+        let waiting: Vec<_> = removed.map(PlayerCommand::RemoveFromQueue).into_iter().collect();
+        assert_eq!(edits.finish_load(1, 1), waiting, "{song} at {index}");
+    }
+}
+
+#[test]
+fn the_real_favorite_and_rating_of_a_song_on_another_device_are_shown() {
+    let mut favorites = songs("a c");
+    for favorite in &mut favorites {
+        favorite.starred = true;
+        favorite.rating = 4;
+    }
+    let shown = |snapshot: PlaybackSnapshot| {
+        let told = snapshot.clone();
+        let (mut mirrored, _, _, _) = build_mirrored_player_state(&device_with(snapshot), None, 0);
+        fill_favorites(&mut mirrored, Some(&told), &favorites);
+        let current = mirrored.current_track.clone().unwrap();
+        assert_eq!((mirrored.queue[0].starred, mirrored.queue[0].rating), (current.starred, current.rating));
+        let marks: Vec<_> = mirrored.queue.iter().map(|t| (t.starred, t.rating)).collect();
+        marks
+    };
+
+    let mut newer = playing_there("a b c");
+    (newer.starred, newer.rating) = (Some(true), Some(4));
+    assert_eq!(shown(newer.clone()), [(true, 4), (false, 0), (true, 4)]);
+
+    // The heart was just taken away there, and the list of favorites here is a little behind.
+    (newer.starred, newer.rating) = (Some(false), Some(2));
+    assert_eq!(shown(newer), [(false, 2), (false, 0), (true, 4)]);
+
+    let mut older = playing_there("a b c");
+    (older.starred, older.rating) = (None, None);
+    assert_eq!(shown(older.clone()), [(true, 4), (false, 0), (true, 4)]);
+
+    // Before the queue was sent with it, a device only told about its current song.
+    older.queue_tracks.clear();
+    (older.starred, older.rating) = (Some(true), Some(9));
+    assert_eq!(shown(older)[0], (true, 5));
+}
+
+#[test]
+fn this_player_tells_other_devices_about_the_heart_and_the_stars() {
+    let mut song = songs("a").remove(0);
+    (song.starred, song.rating) = (true, 4);
+    let mut state = PlayerState::default();
+    state.hydrate_restored_session(vec![song], 0, PlaybackStatus::Paused);
+    let told = build_connect_snapshot_from_parts(&state, 0.0, 0.0, 0);
+    assert_eq!((told.starred, told.rating), (Some(true), Some(4)));
+
+    let device = device_with(told);
+    let mut heart_gone = device.clone();
+    heart_gone.snapshot.as_mut().unwrap().starred = Some(false);
+    let mut stars_changed = device.clone();
+    stars_changed.snapshot.as_mut().unwrap().rating = Some(1);
+    for changed in [heart_gone, stars_changed] {
+        assert!(!connect_devices_visibly_equal(std::slice::from_ref(&device), &[changed]));
+    }
 }

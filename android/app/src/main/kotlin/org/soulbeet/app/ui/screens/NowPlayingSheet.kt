@@ -124,6 +124,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.hasTransferableContent
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.LyricsSync
+import org.soulbeet.app.isDecisionOff
 import org.soulbeet.app.playingSong
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -138,6 +139,7 @@ import org.soulbeet.app.ui.components.PlayControlIcon
 import org.soulbeet.app.ui.components.PlaybackDeviceLabel
 import org.soulbeet.app.ui.components.PlaybackNoticeLine
 import org.soulbeet.app.ui.components.PlaybackSeekBar
+import org.soulbeet.app.ui.components.SWITCHED_OFF_ALPHA
 import org.soulbeet.app.ui.components.devicePlatformIcon
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.SoulbeetSliderThumb
@@ -368,6 +370,7 @@ fun NowPlayingSheet(
     val pb = state.effectivePlayback
     val previewHint = stringResource(pb.previewHintResource())
     val controlledDevice = state.controlledDevice
+    val away = state.awayDevice != null
     val isRemote = state.isRemoteControlling
     val effectiveShuffle = state.effectiveShuffleEnabled
     val effectiveRepeat = state.effectiveRepeatMode
@@ -666,7 +669,7 @@ fun NowPlayingSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            PlaybackDeviceLabel(controlledDevice, pb.isPlaying, Modifier.weight(1f))
+                            PlaybackDeviceLabel(controlledDevice, pb.isPlaying, away, Modifier.weight(1f))
                             Surface(
                                 onClick = onClaimActiveDevice,
                                 color = colors.leafSolid,
@@ -937,10 +940,16 @@ fun NowPlayingSheet(
                 }
                 val song = state.playingSong
                 val rating: @Composable () -> Unit = {
-                    StarStrip(rating = pb.userRating, onRate = onRate, buttonSize = starButtonSize)
+                    StarStrip(
+                        rating = pb.userRating,
+                        onRate = onRate,
+                        buttonSize = starButtonSize,
+                        enabled = song == null || !state.isDecisionOff(song),
+                    )
                 }
                 val curation: @Composable () -> Unit = curation@{
                     if (song == null) return@curation
+                    val off = state.isDecisionOff(song)
                     if (inlineRating) {
                         // A short, wide square can fit both groups without cutting a row in half.
                         Row(
@@ -948,11 +957,11 @@ fun NowPlayingSheet(
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            DiscoveryCurationRow(song, DecisionSize.WORDS, Modifier.weight(1f))
+                            DiscoveryCurationRow(song, DecisionSize.WORDS, Modifier.weight(1f), off)
                             rating()
                         }
                     } else {
-                        DiscoveryCurationRow(song, DecisionSize.WORDS, Modifier.fillMaxWidth())
+                        DiscoveryCurationRow(song, DecisionSize.WORDS, Modifier.fillMaxWidth(), off)
                     }
                 }
                 val ratingBelow: @Composable () -> Unit = {
@@ -1029,12 +1038,12 @@ fun NowPlayingSheet(
                                 )
                             }
                         }
-                        IconButton(onClick = onSkipNext, modifier = Modifier.size(skipButtonSize)) {
+                        IconButton(onClick = onSkipNext, enabled = !away, modifier = Modifier.size(skipButtonSize)) {
                             Icon(
                                 imageVector = Icons.Filled.SkipNext,
                                 contentDescription = stringResource(R.string.android_player_next_cd),
                                 tint = colors.textPrimary,
-                                modifier = Modifier.size(skipIconSize),
+                                modifier = Modifier.size(skipIconSize).alpha(if (away) SWITCHED_OFF_ALPHA else 1f),
                             )
                         }
                         IconButton(onClick = onCycleRepeat, modifier = Modifier.size(sideButtonSize)) {
@@ -1706,6 +1715,7 @@ fun ConnectDevicesSheet(
     val isConnected = !state.config.offlineOnly && connect?.connected == true
     val selfId = state.config.deviceId
     val controlledDevice = state.controlledDevice
+    val away = state.awayDevice != null
     val hasLocalQueue = state.playback.currentTrackId != null || state.playback.queueTrackIds.isNotEmpty()
     val hasRemoteQueue = state.isRemoteControlling && state.controlledSnapshot?.hasTransferableContent() == true
     val canTransfer = hasLocalQueue || hasRemoteQueue
@@ -1873,7 +1883,10 @@ fun ConnectDevicesSheet(
                                                 modifier = Modifier.size(18.dp),
                                             )
                                             Text(
-                                                text = stringResource(R.string.android_player_controlling, controlledDevice.name),
+                                                text = stringResource(
+                                                    if (away) R.string.player_connect_reconnecting else R.string.android_player_controlling,
+                                                    controlledDevice.name,
+                                                ),
                                                 style = type.bodySm,
                                                 color = colors.leafText,
                                                 maxLines = 1,

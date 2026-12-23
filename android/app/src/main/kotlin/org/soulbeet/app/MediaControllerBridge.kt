@@ -37,8 +37,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.soulbeet.app.data.QueueCuts
+import org.soulbeet.app.data.TakenByOthers
 import org.soulbeet.core.FfiConnectQueueItem
 import org.soulbeet.core.FfiTrack
+import org.soulbeet.core.connectRowToRemove
 import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.AutoCustomActions
@@ -980,42 +982,32 @@ class MediaControllerBridge(
         }
     }
 
+    /** Minus one when the named song is gone. */
+    private fun rowToRemove(active: Player, row: Int, songId: String?): Int {
+        if (songId == null) return row
+        val queue = List(active.mediaItemCount) { AutoBrowseTree.resolveTrackId(active.getMediaItemAt(it)) }
+        return connectRowToRemove(queue, row.toUInt(), songId)?.toInt() ?: -1
+    }
+
+    private val takenByOthers = TakenByOthers()
+
     /**
-     * Removes a single item from the active Media3 queue by its queue index.
-     * When removing the currently playing item, advances cleanly to the next item if one exists.
+     * Another device takes a row out and may ask for it back. It sees an older queue, so the song it
+     * names is looked up in the queue of now.
      */
-    fun removeQueueItemAt(index: Int) {
-        chooseMusic { active ->
-            if (index !in 0 until active.mediaItemCount) return@chooseMusic
-            val curIdx = active.currentMediaItemIndex
-            if (index == curIdx) {
-                clearPendingSeek(updateRepo = true)
-                val nextIdx = active.nextMediaItemIndex
-                val wasPlaying = active.playWhenReady || active.isPlaying
-                if (active.mediaItemCount > 1 && nextIdx != C.INDEX_UNSET && nextIdx != curIdx) {
-                    active.seekTo(nextIdx, C.TIME_UNSET)
-                    active.removeMediaItem(curIdx)
-                    if (wasPlaying) {
-                        if (active.playbackState == Player.STATE_IDLE) {
-                            active.prepare()
-                        }
-                        active.play()
-                    }
-                } else if (active.mediaItemCount > 1) {
-                    active.pause()
-                    active.removeMediaItem(curIdx)
-                } else {
-                    active.pause()
-                    active.removeMediaItem(curIdx)
-                    SoulbeetMediaRepository.shared.clearActiveTrack()
-                }
-                _playbackPositionMs.value = 0L
-            } else {
-                active.removeMediaItem(index)
-            }
-            syncQueueFlows(active)
-            _snapshotTriggerFlow.tryEmit(Unit)
+    fun removeQueueItemAt(row: Int, songId: String?) {
+        withControllerOrQueue { active ->
+            val index = rowToRemove(active, row, songId)
+            if (index !in 0 until active.mediaItemCount) return@withControllerOrQueue
+            val id = AutoBrowseTree.resolveTrackId(active.getMediaItemAt(index))
+            cutEntry(takenByOthers.add(id, forget = ::forget), index, id)
         }
+    }
+
+    fun bringBack(songId: String, copies: Int): Boolean {
+        val keys = takenByOthers.take(songId, copies).filter { it in openCuts.value }
+        keys.forEach(::restore)
+        return keys.isNotEmpty()
     }
 
     /**

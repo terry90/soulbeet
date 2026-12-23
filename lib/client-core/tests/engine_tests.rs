@@ -53,6 +53,7 @@ struct StubState {
     fail_star_409_retryable: AtomicBool,
     fail_rate_once: AtomicBool,
     fail_drop_409_permanent: AtomicBool,
+    drop_asks_first: AtomicBool,
     curation_log: Mutex<Vec<String>>,
     new_album_enabled: AtomicBool,
     bootstrap_hits: AtomicUsize,
@@ -671,6 +672,19 @@ async fn handle_curation_drop(
             Json(json!({ "message": "missing Dioxus req wrapper" })),
         );
     };
+    if st.drop_asks_first.load(Ordering::SeqCst) {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "song_id": req["song_id"],
+                "action": "confirmation_required",
+                "promoted_discovery": false,
+                "deleted_from_disk": false,
+                "archival_upgrade_queued": false,
+                "message": "Confirm removing 'Song' from disk"
+            })),
+        );
+    }
     if st.fail_drop_409_permanent.load(Ordering::SeqCst) {
         return (
             StatusCode::CONFLICT,
@@ -2071,6 +2085,40 @@ async fn failed_rating_schedules_only_the_head_of_the_song_queue_until_it_succee
 }
 
 #[tokio::test]
+async fn a_drop_of_a_song_that_was_kept_meanwhile_leaves_it_in_the_library() {
+    let state = Arc::new(StubState::default());
+    state.new_album_enabled.store(true, Ordering::SeqCst);
+    state.drop_asks_first.store(true, Ordering::SeqCst);
+    let base_url = start_stub_server(state.clone()).await;
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    core.sync_now(true).await.unwrap();
+
+    core.enqueue_mutation(OutboxMutation::Drop {
+        song_id: "s3".to_string(),
+        discovery_track_id: Some("d3".to_string()),
+        confirm_delete: false,
+    })
+    .await
+    .unwrap();
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_none());
+
+    core.drain_outbox().await.unwrap();
+    let hidden: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM dropped_song_tombstones WHERE song_id = 's3')
+              + (SELECT COUNT(*) FROM discovery_tracks WHERE song_id = 's3' AND status = 'removed')",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(hidden, 0);
+    core.sync_now(false).await.unwrap();
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_some());
+}
+
+#[tokio::test]
 async fn outbox_enforces_409_retryable_fifo_backoff_dead_letters_permanent_and_survives_corrupt_json()
 {
     let state = Arc::new(StubState::default());
@@ -2892,6 +2940,8 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
         queue_window_start: 0,
         volume: 0.85,
         is_pending_discovery: false,
+        starred: None,
+        rating: None,
         updated_at_unix: now_unix(),
         updated_at_ms: now_unix() * 1000,
         shuffle: false,

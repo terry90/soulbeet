@@ -427,6 +427,11 @@ pub struct PlaybackSnapshot {
     pub volume: f32,
     #[serde(default)]
     pub is_pending_discovery: bool,
+    /// The favorite and the rating of the current song. Older senders leave them out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starred: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<u8>,
     #[serde(
         default,
         deserialize_with = "ActiveDiscoveryPlay::deserialize_optional",
@@ -645,12 +650,19 @@ pub enum ConnectCommand {
     },
     EnqueueNext {
         song_ids: Vec<String>,
+        /// How many copies of each song this device was just told to remove. They return to their
+        /// places. An older sender leaves it out, an older receiver plays the songs next.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        taken_out: Option<usize>,
     },
     EnqueueLast {
         song_ids: Vec<String>,
     },
     RemoveFromQueue {
         index: usize,
+        /// The song in that row. An older sender leaves it out, an older receiver ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        song_id: Option<String>,
     },
     SetEndless {
         enabled: bool,
@@ -658,6 +670,21 @@ pub enum ConnectCommand {
     ReplaceUpcoming {
         song_ids: Vec<String>,
     },
+}
+
+/// The row a `RemoveFromQueue` means in the queue as it is now: `index` if the named song stands
+/// there, else the nearest copy of it, else none. Without a name only `index` counts.
+pub fn queue_row_to_remove(
+    queue: &[impl AsRef<str>],
+    index: usize,
+    song_id: Option<&str>,
+) -> Option<usize> {
+    match song_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) => (0..queue.len())
+            .filter(|&row| queue[row].as_ref() == id)
+            .min_by_key(|row| row.abs_diff(index)),
+        None => (index < queue.len()).then_some(index),
+    }
 }
 
 /// Messages sent from a client device over `WS /api/ws/connect`.
@@ -739,6 +766,8 @@ mod tests {
             queue_window_start: 0,
             volume: 0.8,
             is_pending_discovery: false,
+            starred: None,
+            rating: None,
             active_play: None,
             updated_at_unix: 1_700_000_000,
             updated_at_ms: 1_700_000_000_500,
@@ -888,6 +917,21 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_with_and_without_the_favorite_of_its_song_can_be_read() {
+        let old = serde_json::to_value(base_snapshot(true)).unwrap();
+        assert!(old.get("starred").is_none() && old.get("rating").is_none(), "nothing new is sent");
+        let read: PlaybackSnapshot = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!((read.starred, read.rating), (None, None));
+
+        let mut told = old;
+        told["starred"] = false.into();
+        told["rating"] = 4.into();
+        let read: PlaybackSnapshot = serde_json::from_value(told.clone()).unwrap();
+        assert_eq!((read.starred, read.rating), (Some(false), Some(4)));
+        assert_eq!(serde_json::to_value(read).unwrap(), told);
+    }
+
+    #[test]
     fn interpolated_position_advances_when_playing_and_clamps_to_duration() {
         let snap = base_snapshot(true);
         assert_eq!(snap.effective_updated_at_ms(), 1_700_000_000_500);
@@ -985,6 +1029,68 @@ mod tests {
     }
 
     #[test]
+    fn a_remove_command_hits_the_song_it_names() {
+        for (queue, index, song, row) in [
+            ("a b c", 1, Some("b"), Some(1)),
+            ("b c", 1, Some("b"), Some(0)),
+            ("x a b c", 1, Some("b"), Some(2)),
+            ("a c", 1, Some("b"), None),
+            ("b a b c b", 1, Some("b"), Some(0)),
+            ("b a a b b", 5, Some("b"), Some(4)),
+            ("a b", 5, Some("a"), Some(0)),
+            ("a b", 1, None, Some(1)),
+            ("a b", 1, Some(" "), Some(1)),
+            ("a b", 2, None, None),
+            ("", 0, Some("a"), None),
+        ] {
+            let ids: Vec<&str> = queue.split_whitespace().collect();
+            assert_eq!(queue_row_to_remove(&ids, index, song), row, "{song:?} at {index} of {queue}");
+        }
+    }
+
+    #[test]
+    fn a_remove_command_from_an_old_and_to_an_old_version_still_works() {
+        let named = r#"{"type":"remove_from_queue","index":3,"song_id":"a"}"#;
+        let plain = r#"{"type":"remove_from_queue","index":3}"#;
+        for json in [named, plain] {
+            let command: ConnectCommand = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&command).unwrap(), json);
+        }
+
+        /// The command as clients before the name read it.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum Old {
+            RemoveFromQueue { index: usize },
+        }
+        for json in [named, plain] {
+            assert_eq!(serde_json::from_str::<Old>(json).unwrap(), Old::RemoveFromQueue { index: 3 });
+        }
+    }
+
+    #[test]
+    fn a_song_that_returns_is_played_next_by_an_older_device() {
+        let returns = r#"{"type":"enqueue_next","song_ids":["a"],"taken_out":2}"#;
+        let plain = r#"{"type":"enqueue_next","song_ids":["a"]}"#;
+        for (json, copies) in [(returns, Some(2)), (plain, None)] {
+            let command: ConnectCommand = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&command).unwrap(), json);
+            assert_eq!(command, ConnectCommand::EnqueueNext { song_ids: vec!["a".into()], taken_out: copies });
+        }
+
+        /// The command as clients before the places read it.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum Old {
+            EnqueueNext { song_ids: Vec<String> },
+        }
+        for json in [returns, plain] {
+            let old = Old::EnqueueNext { song_ids: vec!["a".into()] };
+            assert_eq!(serde_json::from_str::<Old>(json).unwrap(), old);
+        }
+    }
+
+    #[test]
     fn connect_2_commands_and_messages_roundtrip_serde() {
         let cmds = vec![
             ConnectCommand::SetMute { muted: true },
@@ -995,11 +1101,12 @@ mod tests {
             ConnectCommand::JumpToQueueIndex { index: 3 },
             ConnectCommand::EnqueueNext {
                 song_ids: vec!["a".into(), "b".into()],
+                taken_out: None,
             },
             ConnectCommand::EnqueueLast {
                 song_ids: vec!["c".into()],
             },
-            ConnectCommand::RemoveFromQueue { index: 1 },
+            ConnectCommand::RemoveFromQueue { index: 1, song_id: None },
             ConnectCommand::SetEndless { enabled: true },
             ConnectCommand::ReplaceUpcoming {
                 song_ids: vec!["d".into(), "e".into()],

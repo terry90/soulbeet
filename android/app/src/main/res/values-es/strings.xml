@@ -1073,6 +1073,9 @@
         <item quantity="one">Se quitó %1$d canción</item>
         <item quantity="other">Se quitaron %1$d canciones</item>
     </plurals>
+    <string name="player_connect_lost">%1$s se desconectó. Vuelves a este dispositivo.</string>
+    <string name="player_connect_not_reached">%1$s no responde. No se cambió nada.</string>
+    <string name="player_connect_reconnecting">Reconectando con %1$s…</string>
     <string name="player_days_left_short">%1$d d rest.</string>
     <string name="player_disc_badge">DESC</string>
     <string name="player_discovery_badge">Descubrimiento</string>
@@ -1445,6 +1448,7 @@
     <string name="track_row_now_playing_number_aria">Reproduciendo la pista %1$s, %2$s de %3$s</string>
     <string name="track_row_paused_number_aria">En pausa: pista %1$s, %2$s de %3$s</string>
     <string name="track_row_play_number_aria">Reproducir la pista %1$s, %2$s de %3$s</string>
+    <string name="undo_back_in_discover">«%1$s» vuelve a estar en Descubrir</string>
     <string name="undo_deleting">Eliminando «%1$s» de la biblioteca</string>
     <string name="undo_dropped">Se descartó «%1$s»</string>
     <string name="undo_hiding">Ocultando «%1$s» de tus mix</string>

@@ -1622,6 +1622,11 @@ pub struct FfiPlaybackSnapshot {
     pub endless: bool,
     #[uniffi(default = None)]
     pub active_play: Option<FfiActiveDiscoveryPlay>,
+    /// The favorite and the rating of the current song, if the device tells them.
+    #[uniffi(default = None)]
+    pub starred: Option<bool>,
+    #[uniffi(default = None)]
+    pub rating: Option<u8>,
 }
 
 fn validate_volume(volume: f32) -> Result<f32, FfiError> {
@@ -1653,6 +1658,8 @@ impl TryFrom<FfiPlaybackSnapshot> for PlaybackSnapshotDto {
             queue_window_start: v.queue_window_start as usize,
             volume,
             is_pending_discovery: v.is_pending_discovery,
+            starred: v.starred,
+            rating: v.rating,
             updated_at_unix: v.updated_at_unix,
             updated_at_ms: v.updated_at_ms,
             shuffle: v.shuffle,
@@ -1685,6 +1692,8 @@ impl From<PlaybackSnapshotDto> for FfiPlaybackSnapshot {
             queue_window_start: u32::try_from(v.queue_window_start).unwrap_or(u32::MAX),
             volume: v.volume,
             is_pending_discovery: v.is_pending_discovery,
+            starred: v.starred,
+            rating: v.rating,
             updated_at_unix: v.updated_at_unix,
             updated_at_ms: v.updated_at_ms,
             shuffle: v.shuffle,
@@ -1782,12 +1791,15 @@ pub enum FfiConnectCommand {
     },
     EnqueueNext {
         song_ids: Vec<String>,
+        /// How many copies of each song return to their places. Null for songs that are new there.
+        taken_out: Option<u32>,
     },
     EnqueueLast {
         song_ids: Vec<String>,
     },
     RemoveFromQueue {
         index: u32,
+        song_id: Option<String>,
     },
     SetEndless {
         enabled: bool,
@@ -1835,10 +1847,14 @@ impl TryFrom<FfiConnectCommand> for ConnectCommandDto {
             FfiConnectCommand::JumpToQueueIndex { index } => Ok(Self::JumpToQueueIndex {
                 index: index as usize,
             }),
-            FfiConnectCommand::EnqueueNext { song_ids } => Ok(Self::EnqueueNext { song_ids }),
+            FfiConnectCommand::EnqueueNext { song_ids, taken_out } => Ok(Self::EnqueueNext {
+                song_ids,
+                taken_out: taken_out.map(|copies| copies as usize),
+            }),
             FfiConnectCommand::EnqueueLast { song_ids } => Ok(Self::EnqueueLast { song_ids }),
-            FfiConnectCommand::RemoveFromQueue { index } => Ok(Self::RemoveFromQueue {
+            FfiConnectCommand::RemoveFromQueue { index, song_id } => Ok(Self::RemoveFromQueue {
                 index: index as usize,
+                song_id,
             }),
             FfiConnectCommand::SetEndless { enabled } => Ok(Self::SetEndless { enabled }),
             FfiConnectCommand::ReplaceUpcoming { song_ids } => Ok(Self::ReplaceUpcoming { song_ids }),
@@ -1880,10 +1896,14 @@ impl From<ConnectCommandDto> for FfiConnectCommand {
             ConnectCommandDto::JumpToQueueIndex { index } => Self::JumpToQueueIndex {
                 index: u32::try_from(index).unwrap_or(u32::MAX),
             },
-            ConnectCommandDto::EnqueueNext { song_ids } => Self::EnqueueNext { song_ids },
+            ConnectCommandDto::EnqueueNext { song_ids, taken_out } => Self::EnqueueNext {
+                song_ids,
+                taken_out: taken_out.map(|copies| u32::try_from(copies).unwrap_or(u32::MAX)),
+            },
             ConnectCommandDto::EnqueueLast { song_ids } => Self::EnqueueLast { song_ids },
-            ConnectCommandDto::RemoveFromQueue { index } => Self::RemoveFromQueue {
+            ConnectCommandDto::RemoveFromQueue { index, song_id } => Self::RemoveFromQueue {
                 index: u32::try_from(index).unwrap_or(u32::MAX),
+                song_id,
             },
             ConnectCommandDto::SetEndless { enabled } => Self::SetEndless { enabled },
             ConnectCommandDto::ReplaceUpcoming { song_ids } => Self::ReplaceUpcoming { song_ids },
@@ -3460,6 +3480,17 @@ pub fn is_public_http_address(address: String) -> bool {
 #[uniffi::export]
 pub fn is_loopback_address(address: String) -> bool {
     shared::handoff::is_loopback_address(&address)
+}
+
+/// The row a `RemoveFromQueue` means in the queue as it is now. None when the named song is gone.
+#[uniffi::export]
+pub fn connect_row_to_remove(
+    queue: Vec<String>,
+    index: u32,
+    song_id: Option<String>,
+) -> Option<u32> {
+    shared::client::queue_row_to_remove(&queue, index as usize, song_id.as_deref())
+        .and_then(|row| u32::try_from(row).ok())
 }
 
 // ============================================================================

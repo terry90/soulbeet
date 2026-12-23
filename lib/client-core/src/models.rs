@@ -881,6 +881,11 @@ pub struct PlaybackSnapshotDto {
     pub volume: f32,
     #[serde(default)]
     pub is_pending_discovery: bool,
+    /// The favorite and the rating of the current song. Older senders leave them out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starred: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<u8>,
     #[serde(
         default,
         deserialize_with = "ActiveDiscoveryPlay::deserialize_optional",
@@ -994,12 +999,19 @@ pub enum ConnectCommandDto {
     },
     EnqueueNext {
         song_ids: Vec<String>,
+        /// How many copies of each song this device was just told to remove. They return to their
+        /// places. An older sender leaves it out, an older receiver plays the songs next.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        taken_out: Option<usize>,
     },
     EnqueueLast {
         song_ids: Vec<String>,
     },
     RemoveFromQueue {
         index: usize,
+        /// The song in that row. An older sender leaves it out, an older receiver ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        song_id: Option<String>,
     },
     SetEndless {
         enabled: bool,
@@ -1142,6 +1154,21 @@ mod tests {
     }
 
     #[test]
+    fn a_remove_command_keeps_the_name_of_its_song_on_the_way_to_the_apps() {
+        for json in [
+            r#"{"type":"remove_from_queue","index":3,"song_id":"a"}"#,
+            r#"{"type":"remove_from_queue","index":3}"#,
+        ] {
+            let command: ConnectCommandDto = serde_json::from_str(json).unwrap();
+            let app = crate::ffi::FfiConnectCommand::from(command.clone());
+            let back = ConnectCommandDto::try_from(app).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), json);
+            let shared: shared::client::ConnectCommand = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&shared).unwrap(), serde_json::to_string(&command).unwrap());
+        }
+    }
+
+    #[test]
     fn connect_2_dtos_wire_compatible_with_shared() {
         let dto_snap = PlaybackSnapshotDto {
             song_id: Some("s1".into()),
@@ -1158,6 +1185,8 @@ mod tests {
             queue_window_start: 100,
             volume: 0.75,
             is_pending_discovery: false,
+            starred: Some(true),
+            rating: Some(4),
             active_play: Some(ActiveDiscoveryPlay {
                 play_id: "play-1".into(),
                 song_id: "s1".into(),
@@ -1215,6 +1244,8 @@ mod tests {
                     && snapshot.queue_tracks_offset == 100
                     && snapshot.true_queue_index() == 100
                     && snapshot.active_queue_track_row() == Some(0)
+                    && snapshot.starred == Some(true)
+                    && snapshot.rating == Some(4)
         ));
 
         let rename_wire = serde_json::to_string(&ConnectClientMessageDto::RenameDevice {
@@ -1239,11 +1270,12 @@ mod tests {
             ConnectCommandDto::JumpToQueueIndex { index: 2 },
             ConnectCommandDto::EnqueueNext {
                 song_ids: vec!["a".into()],
+                taken_out: Some(2),
             },
             ConnectCommandDto::EnqueueLast {
                 song_ids: vec!["b".into()],
             },
-            ConnectCommandDto::RemoveFromQueue { index: 1 },
+            ConnectCommandDto::RemoveFromQueue { index: 1, song_id: None },
             ConnectCommandDto::SetEndless { enabled: true },
             ConnectCommandDto::ReplaceUpcoming {
                 song_ids: vec!["c".into(), "d".into()],

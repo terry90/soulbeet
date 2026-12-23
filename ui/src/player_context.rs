@@ -311,6 +311,8 @@ pub struct PlayerState {
     pub remote_device_id: Option<String>,
     pub remote_device_name: Option<String>,
     pub remote_device_platform: Option<shared::client::DevicePlatform>,
+    /// The controlled device cannot be reached. Its last known song stays on the screen.
+    pub remote_away: bool,
     /// True when browser autoplay policy blocked auto-resume after reload until user interaction.
     pub autoplay_blocked: bool,
     /// Curated mix slug that originated the current queue, if any.
@@ -359,6 +361,7 @@ impl Default for PlayerState {
             remote_device_id: None,
             remote_device_name: None,
             remote_device_platform: None,
+            remote_away: false,
             autoplay_blocked: false,
             source_mix_slug: None,
             source_playlist_id: None,

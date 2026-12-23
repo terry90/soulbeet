@@ -1670,6 +1670,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     if (isRemote) {
                         sleepTimerController?.cancel()
                     }
+                    publishControllerCustomLayouts(
+                        currentTrackContext,
+                        repository.playbackState.value.librarySecondaryAction,
+                    )
                 }
         }
 
@@ -3462,6 +3466,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         secondaryAction: LibrarySecondaryAction,
         forceRefresh: Boolean = false,
     ) {
+        // The listener sees the song of another device then, and this one is paused.
+        val shown = trackContext.takeUnless { repository.playbackState.value.isRemoteControlling }
         // A catalog refresh can supply a discovery row ID without changing a single button.
         // Keep the existing binding in that case, including any action already in flight.
         val allowRadio = !offlinePlayback(player)
@@ -3470,12 +3476,12 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             trackButtons.secondary == secondaryAction &&
             trackButtons.allowRadio == allowRadio &&
             trackButtons.localeTag == localeTag &&
-            trackButtons.context?.sameControls(trackContext) == true
+            trackButtons.context?.sameControls(shown) == true
         ) return
         trackButtons.retire()
         val localizedCtx = LocalizedContext.wrap(this, localeTag)
         trackButtons = TrackActionBindings(
-            context = trackContext,
+            context = shown,
             secondary = secondaryAction,
             generation = trackContextGeneration,
             allowRadio = allowRadio,

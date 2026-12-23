@@ -1,7 +1,6 @@
 //! Soulbeet Connect multi-device remote control, state mirroring, playback transfer,
 //! queue hydration, and `/api/ws/connect` WebSocket client.
 
-#[cfg(any(feature = "web", test))]
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "web")]
 use std::rc::Rc;
@@ -13,6 +12,8 @@ use shared::client::{
     ConnectClientMessage, ConnectCommand, ConnectDevice, ConnectQueueItem, ConnectRepeatMode,
     PlaybackSnapshot,
 };
+#[cfg(any(feature = "web", test))]
+use shared::client::queue_row_to_remove;
 #[cfg(feature = "web")]
 use shared::client::{ConnectServerEvent, NavidromeSessionInfo};
 use shared::endless::QueueItemOrigin;
@@ -429,6 +430,12 @@ pub fn build_mirrored_player_state(
         if snap.is_pending_discovery {
             cur.is_discovery = true;
         }
+        if let Some(starred) = snap.starred {
+            cur.starred = starred;
+        }
+        if let Some(rating) = snap.rating {
+            cur.rating = rating.min(5);
+        }
         if snap.duration_ms > 0 {
             cur.duration_secs = Some((snap.duration_ms / 1000) as u32);
         }
@@ -468,6 +475,8 @@ pub fn build_mirrored_player_state(
                 .or_else(|| Some(sid.to_string())),
             duration_secs: (snap.duration_ms > 0).then_some((snap.duration_ms / 1000) as u32),
             is_discovery: snap.is_pending_discovery,
+            starred: snap.starred.unwrap_or_default(),
+            rating: snap.rating.unwrap_or_default().min(5),
             origin: ui::connect_queue_origin(&snap.queue_endless, snap.queue_index),
             suffix: snap.suffix.clone(),
             content_type: snap.content_type.clone(),
@@ -553,6 +562,8 @@ pub fn build_connect_snapshot_from_parts(
         queue_window_start,
         volume: sanitize_volume(s.volume),
         is_pending_discovery: s.current_track.as_ref().is_some_and(|t| t.is_discovery),
+        starred: s.current_track.as_ref().map(|t| t.starred),
+        rating: s.current_track.as_ref().map(|t| t.rating),
         active_play: None,
         updated_at_unix: now_ms / 1000,
         updated_at_ms: now_ms,
@@ -676,15 +687,28 @@ impl PendingConnectTransfer {
         }
     }
 
+    /// `snapshot` is the queue on its way here, which the position belongs to.
     #[cfg(any(feature = "web", test))]
     pub(super) fn defer_remote_index(
         edits: &mut ui::ConnectQueueEdits,
         generation: u64,
+        snapshot: &PlaybackSnapshot,
         command: &ConnectCommand,
     ) -> bool {
         let cmd = match command {
             ConnectCommand::JumpToQueueIndex { index } => PlayerCommand::SelectQueueIndex(*index),
-            ConnectCommand::RemoveFromQueue { index } => PlayerCommand::RemoveFromQueue(*index),
+            ConnectCommand::RemoveFromQueue { index, song_id: None } => {
+                PlayerCommand::RemoveFromQueue(*index)
+            }
+            ConnectCommand::RemoveFromQueue { index, song_id } => {
+                let start = snapshot.queue_window_start;
+                let queue = &snapshot.queue_song_ids;
+                let row = index.saturating_sub(start);
+                match queue_row_to_remove(queue, row, song_id.as_deref()) {
+                    Some(row) => PlayerCommand::RemoveFromQueue(start + row),
+                    None => return true,
+                }
+            }
             _ => return false,
         };
         edits.defer_command(generation, cmd)
@@ -1043,6 +1067,15 @@ pub(super) fn dispatch_remote_player_command(
         .clone()
         .unwrap_or_else(|| "remote device".to_string());
     let win_offset = *remote_queue_window_offset.peek();
+    if let PlayerCommand::RemoveTrackFromQueue(ref id) = cmd {
+        if player_state.peek().copies_of(id).is_empty() {
+            return;
+        }
+    }
+    if cmd.goes_to_device() && !studio.reaches_device(&target_id) {
+        studio.show_toast(ui::current_translator().player_connect_not_reached(&target_name));
+        return;
+    }
     match cmd {
         PlayerCommand::TogglePlayPause => {
             let next_playing = !player_state.peek().status.is_playing();
@@ -1176,51 +1209,20 @@ pub(super) fn dispatch_remote_player_command(
                 },
             });
         }
-        PlayerCommand::RemoveFromQueue(idx) => {
-            let remote_index = {
+        cmd @ (PlayerCommand::RemoveFromQueue(_) | PlayerCommand::RemoveTrackFromQueue(_)) => {
+            let commands = {
                 let devices = studio.connect_devices.peek();
                 let snap = devices
                     .iter()
                     .find(|d| d.device_id == target_id)
                     .and_then(|d| d.snapshot.as_ref());
-                resolve_remote_queue_index(snap, win_offset, idx)
+                remote_removals(&player_state.peek(), snap, win_offset, &cmd)
             };
-            studio.send_connect(ConnectClientMessage::SendCommand {
-                target_device_id: target_id,
-                command: ConnectCommand::RemoveFromQueue {
-                    index: remote_index,
-                },
-            });
-        }
-        PlayerCommand::RemoveTrackFromQueue(song_id) => {
-            if !song_id.trim().is_empty() {
-                let matching_indices: Vec<usize> = player_state
-                    .peek()
-                    .queue
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, t)| (t.id == song_id).then_some(i))
-                    .collect();
-                let remote_indices: Vec<usize> = {
-                    let devices = studio.connect_devices.peek();
-                    let snap = devices
-                        .iter()
-                        .find(|d| d.device_id == target_id)
-                        .and_then(|d| d.snapshot.as_ref());
-                    matching_indices
-                        .into_iter()
-                        .rev()
-                        .map(|idx| resolve_remote_queue_index(snap, win_offset, idx))
-                        .collect()
-                };
-                for remote_index in remote_indices {
-                    studio.send_connect(ConnectClientMessage::SendCommand {
-                        target_device_id: target_id.clone(),
-                        command: ConnectCommand::RemoveFromQueue {
-                            index: remote_index,
-                        },
-                    });
-                }
+            for command in commands {
+                studio.send_connect(ConnectClientMessage::SendCommand {
+                    target_device_id: target_id.clone(),
+                    command,
+                });
             }
         }
         PlayerCommand::RemoveUpcomingTrackFromQueue(_) => {}
@@ -1230,6 +1232,7 @@ pub(super) fn dispatch_remote_player_command(
                     target_device_id: target_id,
                     command: ConnectCommand::EnqueueNext {
                         song_ids: vec![track.id],
+                        taken_out: None,
                     },
                 });
             }
@@ -1253,7 +1256,7 @@ pub(super) fn dispatch_remote_player_command(
             if !song_ids.is_empty() {
                 studio.send_connect(ConnectClientMessage::SendCommand {
                     target_device_id: target_id,
-                    command: ConnectCommand::EnqueueNext { song_ids },
+                    command: ConnectCommand::EnqueueNext { song_ids, taken_out: None },
                 });
             }
         }
@@ -1456,12 +1459,43 @@ pub(super) fn dispatch_remote_player_command(
         | PlayerCommand::RefreshEndless
         | PlayerCommand::PromoteToManual(_)
         | PlayerCommand::ClearUpNext
-        | PlayerCommand::RestoreToQueue(_)
         | PlayerCommand::ReleaseEndless
         | PlayerCommand::SetEndlessLoading(_) => {}
+        // It left the queue of this browser before another device was controlled.
+        cmd @ PlayerCommand::RestoreToQueue(_) => {
+            if let Some(LocalPlaybackBackup {
+                state,
+                position_secs,
+                duration_secs,
+            }) = local_backup.write().as_mut()
+            {
+                state.apply_local_command(&cmd, position_secs, duration_secs);
+            }
+        }
     }
 }
 
+/// What removes a row or every copy of a song on the device that plays. The last copy goes first,
+/// so that no position moves under the next command.
+pub(super) fn remote_removals(
+    mirrored: &PlayerState,
+    snapshot: Option<&PlaybackSnapshot>,
+    window_offset: usize,
+    command: &PlayerCommand,
+) -> Vec<ConnectCommand> {
+    let rows = match command {
+        PlayerCommand::RemoveFromQueue(row) => vec![*row],
+        PlayerCommand::RemoveTrackFromQueue(id) => mirrored.copies_of(id),
+        _ => Vec::new(),
+    };
+    rows.into_iter()
+        .rev()
+        .map(|row| ConnectCommand::RemoveFromQueue {
+            index: resolve_remote_queue_index(snapshot, window_offset, row),
+            song_id: mirrored.song_in_row(row),
+        })
+        .collect()
+}
 
 /// Connect UI action handler (`ControlDevice`, `ClaimActive`, `TransferTo`) with direct
 /// access to `WebAudioEngine` and local playback backup signals.
@@ -1861,6 +1895,7 @@ pub(super) fn use_connect_ws(
             use futures::StreamExt;
             let device_id = studio.local_device_id.peek().clone();
             let mut retry_count = 0u32;
+            let mut device_break = ui::DeviceBreak::default();
 
             loop {
                 // Always register with the latest persisted/renamed device name on connect/reconnect.
@@ -1927,6 +1962,27 @@ pub(super) fn use_connect_ws(
                                         }
                                     }
                                     _ = position_sync.select_next_some() => {
+                                        if !player_state.peek().remote_away {
+                                            device_break.reset();
+                                        } else if device_break.missing(ui::monotonic_ms()) {
+                                            let device = player_state.peek().remote_device_name.clone().unwrap_or_default();
+                                            // Another device is the active one by now. Play has to start here all the same.
+                                            suppressed_auto_remote_id.set(resolve_claim_active_suppression(
+                                                &studio.connect_devices.peek(),
+                                                &studio.local_device_id.peek(),
+                                                None,
+                                            ));
+                                            exit_remote_control_state(
+                                                &studio,
+                                                &mut controlled_device_id,
+                                                &mut remote_queue_window_offset,
+                                                &mut local_backup,
+                                                &mut player_state,
+                                                &mut position_secs,
+                                                &mut duration_secs,
+                                            );
+                                            studio.show_toast(ui::current_translator().player_connect_lost(&device));
+                                        }
                                         if controlled_device_id.peek().is_none()
                                             && player_ctx.is_playing()
                                         {
@@ -2004,17 +2060,10 @@ pub(super) fn use_connect_ws(
                                                                     &mut duration_secs,
                                                                     &mut remote_queue_window_offset,
                                                                 );
+                                                                device_break.reset();
                                                             } else {
-                                                                exit_remote_control_state(
-                                                                    &studio,
-                                                                    &mut controlled_device_id,
-                                                                    &mut remote_queue_window_offset,
-                                                                    &mut local_backup,
-                                                                    &mut player_state,
-                                                                    &mut position_secs,
-                                                                    &mut duration_secs,
-                                                                );
-                                                                studio.show_toast("Remote device disconnected");
+                                                                device_break.missing(ui::monotonic_ms());
+                                                                wait_for_controlled_device(controlled_device_id, player_state);
                                                             }
                                                         }
 
@@ -2154,17 +2203,8 @@ pub(super) fn use_connect_ws(
                         if !studio.connect_devices.peek().is_empty() {
                             studio.connect_devices.set(Vec::new());
                         }
-                        if controlled_device_id.peek().is_some() {
-                            exit_remote_control_state(
-                                &studio,
-                                &mut controlled_device_id,
-                                &mut remote_queue_window_offset,
-                                &mut local_backup,
-                                &mut player_state,
-                                &mut position_secs,
-                                &mut duration_secs,
-                            );
-                        }
+                        device_break.reset();
+                        wait_for_controlled_device(controlled_device_id, player_state);
                         if player_ctx.state_signal().peek().active_device_name.is_some() {
                             player_ctx.state_signal().write().active_device_name = None;
                         }
@@ -2175,17 +2215,8 @@ pub(super) fn use_connect_ws(
                         if !studio.connect_devices.peek().is_empty() {
                             studio.connect_devices.set(Vec::new());
                         }
-                        if controlled_device_id.peek().is_some() {
-                            exit_remote_control_state(
-                                &studio,
-                                &mut controlled_device_id,
-                                &mut remote_queue_window_offset,
-                                &mut local_backup,
-                                &mut player_state,
-                                &mut position_secs,
-                                &mut duration_secs,
-                            );
-                        }
+                        device_break.reset();
+                        wait_for_controlled_device(controlled_device_id, player_state);
                         if player_ctx.state_signal().peek().active_device_name.is_some() {
                             player_ctx.state_signal().write().active_device_name = None;
                         }
@@ -2226,6 +2257,28 @@ pub(super) fn collect_playable_song_ids(tracks: &[PlayerTrack], start_index: usi
     (ids, resolved_start)
 }
 
+/// The device only tells about its current song, and an older one not even that. The rest comes
+/// from the favorites of this listener.
+pub(super) fn fill_favorites(
+    mirrored: &mut PlayerState,
+    told: Option<&PlaybackSnapshot>,
+    favorites: &[PlayerTrack],
+) {
+    let told = told.filter(|snap| snap.starred.is_some()).and_then(|snap| snap.song_id.as_deref());
+    let rows: HashSet<String> = mirrored.queue.iter().map(|t| t.id.clone()).collect();
+    let known: HashMap<&str, u8> = favorites
+        .iter()
+        .filter(|t| told != Some(t.id.as_str()) && rows.contains(&t.id))
+        .map(|t| (t.id.as_str(), t.rating))
+        .collect();
+    for track in mirrored.queue.iter_mut().chain(mirrored.current_track.as_mut()) {
+        if let Some(rating) = known.get(track.id.as_str()) {
+            track.starred = true;
+            track.rating = *rating;
+        }
+    }
+}
+
 /// Mirrors a remote `ConnectDevice` into the reactive UI `PlayerState`, `position_secs`,
 /// `duration_secs`, and `remote_queue_window_offset` signals.
 fn mirror_remote_device_into_ui(
@@ -2246,6 +2299,7 @@ fn mirror_remote_device_into_ui(
     mirrored.offline_only = offline_only;
     mirrored.replay_gain_mode = rg_mode;
     mirrored.replay_gain_preamp_db = rg_preamp;
+    fill_favorites(&mut mirrored, dev.snapshot.as_ref(), &studio.starred_tracks.peek());
     if let Some(ref mut cur) = mirrored.current_track {
         studio.normalize_pending_discovery_track(cur);
         studio.apply_curation_overrides(cur);
@@ -2378,6 +2432,18 @@ fn exit_remote_control_state(
         st.remote_device_id = None;
         st.remote_device_name = None;
         st.remote_device_platform = None;
+        st.remote_away = false;
+    }
+}
+
+/// Control stays with the chosen device while it is away. Nothing can be decided until it is back.
+#[cfg(feature = "web")]
+fn wait_for_controlled_device(
+    controlled_device_id: Signal<Option<String>>,
+    mut player_state: Signal<PlayerState>,
+) {
+    if controlled_device_id.peek().is_some() && !player_state.peek().remote_away {
+        player_state.write().remote_away = true;
     }
 }
 
@@ -2427,6 +2493,8 @@ pub(super) fn snapshots_visibly_equal(a: Option<&PlaybackSnapshot>, b: Option<&P
                 && x.queue_window_start == y.queue_window_start
                 && x.volume.to_bits() == y.volume.to_bits()
                 && x.is_pending_discovery == y.is_pending_discovery
+                && x.starred == y.starred
+                && x.rating == y.rating
                 && x.active_play == y.active_play
                 && x.shuffle == y.shuffle
                 && x.repeat_mode == y.repeat_mode
@@ -2789,20 +2857,30 @@ fn apply_remote_connect_command(
     // The local queue may still consist of just the playing track. Clamping a remote
     // index against it would jump to (or remove) that track instead of the selected row.
     let current_gen = *studio.transfer_gen.peek();
-    if studio
+    let deferred = studio
         .pending_connect_transfer
         .peek()
         .as_ref()
-        .is_some_and(|transfer| transfer.is_hydrating(current_gen))
-        && PendingConnectTransfer::defer_remote_index(
-            &mut studio.connect_queue_edits.write(),
-            current_gen,
-            &command,
-        )
-    {
+        .and_then(|transfer| transfer.hydrating_snapshot(current_gen))
+        .is_some_and(|snapshot| {
+            PendingConnectTransfer::defer_remote_index(
+                &mut studio.connect_queue_edits.write(),
+                current_gen,
+                snapshot,
+                &command,
+            )
+        });
+    if deferred {
         return;
     }
 
+    let command = match command {
+        ConnectCommand::EnqueueNext { song_ids, taken_out: Some(copies) } => {
+            let song_ids = player.bring_back(studio.connect_queue_edits, song_ids, copies);
+            ConnectCommand::EnqueueNext { song_ids, taken_out: None }
+        }
+        command => command,
+    };
     let enqueue_next = matches!(&command, ConnectCommand::EnqueueNext { .. });
     match command {
         ConnectCommand::Play => {
@@ -2842,9 +2920,10 @@ fn apply_remote_connect_command(
                 player.select_queue_index(clamped);
             }
         }
-        ConnectCommand::RemoveFromQueue { index } => {
-            if index < player.queue_len() {
-                player.remove_from_queue(index);
+        ConnectCommand::RemoveFromQueue { index, song_id } => {
+            let row = player.state_signal().peek().row_to_remove(index, song_id.as_deref());
+            if let Some(row) = row {
+                player.remove_for_other(studio.connect_queue_edits, row);
             }
         }
         ConnectCommand::SetEndless { enabled } => {
@@ -2888,7 +2967,7 @@ fn apply_remote_connect_command(
                 });
             }
         }
-        ConnectCommand::EnqueueNext { song_ids } | ConnectCommand::EnqueueLast { song_ids } => {
+        ConnectCommand::EnqueueNext { song_ids, .. } | ConnectCommand::EnqueueLast { song_ids } => {
             if song_ids.is_empty() {
                 return;
             }

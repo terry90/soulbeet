@@ -90,6 +90,9 @@ private const val KEPT_MS = 2_000L
 /** A quick answer shows no spinner. */
 private const val SAVING_SHOWS_MS = 300L
 
+/** A button that cannot be used now and keeps its place. */
+internal const val SWITCHED_OFF_ALPHA = 0.42f
+
 private val Gap = 8.dp
 private val PillHeight = 36.dp
 private val PillSide = 8.dp
@@ -146,6 +149,7 @@ private class ShownSong {
  * for a Discovery song, and in the same three places Remove, Favorite and Radio for a song of the
  * library.
  *
+ * @param off nothing can be decided now. The buttons stay in their places.
  * @param keepsRoom holds the width of a Discovery song also for a song of the library, so that Drop
  *   never comes to the place of the button beside it.
  * @param reachesUp what the circles' targets take from the space above instead of the row's own height.
@@ -155,6 +159,7 @@ fun DiscoveryCurationRow(
     song: DecisionSong,
     size: DecisionSize,
     modifier: Modifier = Modifier,
+    off: Boolean = false,
     keepsRoom: Boolean = false,
     reachesUp: Dp = 0.dp,
     /** The heart that is off, where the player bar takes the colour of the cover. */
@@ -219,7 +224,7 @@ fun DiscoveryCurationRow(
         val otherSong = beganOn != null && !beganOn.isSameAs(song)
         // Radio comes where Kept stood.
         val secondTap = decision == SongDecision.RADIO && !ownPress
-        if (saving != null || otherSong || secondTap || decisions.isLocked) return
+        if (off || saving != null || otherSong || secondTap || decisions.isLocked) return
         val quiet = face == Face.FAVORITE || face == Face.FAVORITED || face == Face.RADIO
         haptics.performHapticFeedback(
             if (quiet) HapticFeedbackType.TextHandleMove else HapticFeedbackType.LongPress,
@@ -239,8 +244,8 @@ fun DiscoveryCurationRow(
         if (face != null) {
             Place(
                 face = face,
-                off = saving != null || face == Face.KEPT,
-                faded = spins && turning != at,
+                off = off || saving != null || face == Face.KEPT,
+                faded = off || spins && turning != at,
                 spins = spins && turning == at,
                 bare = size == DecisionSize.CIRCLES && !waiting,
                 quietHeart = quietHeart,
@@ -405,7 +410,7 @@ private fun Place(
                 contentAlignment = Alignment.Center,
                 propagateMinConstraints = true,
                 modifier = target
-                    .alpha(if (faded) 0.42f else 1f)
+                    .alpha(if (faded) SWITCHED_OFF_ALPHA else 1f)
                     .clickable(interactionSource = touch, indication = null, role = Role.Button, onClick = onPress)
                     .semantics(mergeDescendants = true) {
                         contentDescription = word
