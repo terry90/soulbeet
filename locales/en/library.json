@@ -1206,7 +1206,7 @@
   "search.direct_empty_body": "Type an artist, album, track, or filename above, choose Folders / Albums or Files / Tracks, and press Search sources.",
   "search.search_sources_for": "Search sources for “{query}”",
   "search.back_to_results": "Back to results",
-  "search.back_to_search": "Back to search",
+  "search.back_to_search": "Direct search, back to search",
   "search.back_to_name": "Back to {name}",
   "search.loading_discography": "Loading {artist} discography...",
   "search.top_tracks": "Top Tracks",

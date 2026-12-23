@@ -457,7 +457,7 @@ pub fn CatalogDetailHead(
 #[component]
 pub fn SearchBack(
     #[props(into)] label: String,
-    /// Where it leads, when the label only says what is open.
+    /// The label and where it leads, when the label only says what is open.
     #[props(default, into)]
     name: Option<String>,
     on_back: EventHandler<()>,
@@ -619,13 +619,13 @@ mod tests {
     }
 
     #[test]
-    fn the_row_that_leads_back_has_another_name_than_what_it_shows() {
+    fn the_row_that_leads_back_says_so_after_what_it_shows() {
         let mut dom = VirtualDom::new(|| {
             rsx! {
-                SearchBack { label: "Direct search", name: "Back to search", on_back: |()| done("back") }
+                SearchBack { label: "Direct search", name: "Direct search, back to search", on_back: |()| done("back") }
             }
         });
-        let back = Buttons::of(&mut dom).named("Back to search");
+        let back = Buttons::of(&mut dom).named("Direct search, back to search");
         click(&mut dom, back);
         assert_eq!(DONE.take(), ["back"]);
         assert!(dioxus_ssr::render(&dom).contains(">Direct search<"));

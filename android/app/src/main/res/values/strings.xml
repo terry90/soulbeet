@@ -1197,7 +1197,7 @@
         <item quantity="one">Track is already downloading</item>
         <item quantity="other">%1$d tracks are already downloading</item>
     </plurals>
-    <string name="search_back_to_search">Back to search</string>
+    <string name="search_back_to_search">Direct search, back to search</string>
     <string name="search_bar_aria">Search music</string>
     <string name="search_best_match">Best match</string>
     <string name="search_catalog_heading">Catalog</string>
