@@ -110,11 +110,10 @@ test('lyrics stand in the place of the cover and everything below stays', async 
   await openDiscover(context, page);
   const sheet = await openPlayer(page);
   const before = await standing(sheet);
-  const below = await standingBelow(sheet);
   await sheet.getByRole('button', { name: 'Lyrics', exact: true }).click();
   await expect(sheet.getByText('Line 2 of the song')).toBeVisible();
   await expect(cover(sheet)).toHaveCount(0);
-  expect(await standingBelow(sheet)).toEqual(below);
+  expect({ cover: before.cover, ...(await standingBelow(sheet)) }).toEqual(before);
   // The words end above the line of the Discovery song and scroll.
   const words = await sheet.locator('.overflow-y-auto').filter({ hasText: 'Line 2 of the song' }).boundingBox();
   const line = await sheet.getByRole('img', { name: /left/ }).boundingBox();

@@ -309,6 +309,24 @@ test.describe('with a finger on a phone', () => {
       await expect(inBar(page, 'Greenhouse Radio')).toBeVisible();
     });
   }
+
+  test('after a Drop the buttons above the songs take no tap for a moment', async ({ context, page }) => {
+    await openAlbum(context, page, [coldFrame, staged('wisteria', 'Wisteria'), ...own]);
+    const main = page.getByRole('main');
+    const [play, dots] = [main.getByRole('button', { name: 'Play', exact: true }), main.getByRole('button', { name: 'Album actions', exact: true })];
+    const [onPlay, onDots] = [await box(play), await box(dots)];
+    await rows(page).nth(1).getByRole('button', { name: 'Drop', exact: true }).tap();
+    await page.touchscreen.tap(onPlay.x + 20, onPlay.y + 20);
+    await page.touchscreen.tap(onDots.x + 20, onDots.y + 20);
+    await expect(rows(page).filter({ hasText: 'Wisteria' })).toHaveCount(0);
+    await page.waitForTimeout(1_200);
+    await expect(page.getByRole('menuitem')).toHaveCount(0);
+    await expect(rows(page).nth(0)).not.toHaveAttribute('aria-current', 'true');
+    await page.touchscreen.tap(onPlay.x + 20, onPlay.y + 20);
+    await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'true');
+    await page.touchscreen.tap(onDots.x + 20, onDots.y + 20);
+    await expect(page.getByRole('menuitem', { name: 'Add to Queue' })).toBeVisible();
+  });
 });
 
 for (const width of [1280, 390, 320]) {
