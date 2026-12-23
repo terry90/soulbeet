@@ -1061,7 +1061,7 @@
     <string name="errors_code_import_target_unwritable">Целевая папка медиатеки недоступна для записи.</string>
     <string name="errors_code_invalid_input">Некорректные данные.</string>
     <string name="errors_code_navidrome_auth_failed">Navidrome отклонил сохранённые учётные данные.</string>
-    <string name="errors_code_navidrome_circuit_open">Подключение к Navidrome временно приостановлено после повторных ошибок.</string>
+    <string name="errors_code_navidrome_circuit_open">Navidrome временно на паузе из-за сбоев связи.</string>
     <string name="errors_code_navidrome_not_linked">Сначала подключите аккаунт Navidrome.</string>
     <string name="errors_code_navidrome_refused">Navidrome отклонил запрос.</string>
     <string name="errors_code_navidrome_unreachable">Не удалось подключиться к Navidrome.</string>

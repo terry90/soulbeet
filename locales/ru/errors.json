@@ -56,7 +56,7 @@
   "errors.code.navidrome_unreachable": "Не удалось подключиться к Navidrome.",
   "errors.code.navidrome_auth_failed": "Navidrome отклонил сохранённые учётные данные.",
   "errors.code.navidrome_not_linked": "Сначала подключите аккаунт Navidrome.",
-  "errors.code.navidrome_circuit_open": "Подключение к Navidrome временно приостановлено после повторных ошибок.",
+  "errors.code.navidrome_circuit_open": "Navidrome временно на паузе из-за сбоев связи.",
   "errors.code.navidrome_refused": "Navidrome отклонил запрос.",
   "errors.code.backend_not_configured": "Источник загрузок не настроен.",
   "errors.code.backend_unreachable": "Не удалось подключиться к источнику загрузок.",

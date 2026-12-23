@@ -266,29 +266,29 @@ internal fun SaveQueueDialog(dialog: SaveQueueUi, onSave: (name: String) -> Unit
                     .semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
-        FlowRow(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = DialogMargin - ButtonInset, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = DialogMargin - ButtonInset, vertical = 8.dp)) {
             TextButton(onClick = close) {
                 Text(stringResource(R.string.modal_cancel), color = colors.textSecondary)
             }
-            TextButton(
-                onClick = save,
-                enabled = ready || dialog.saving,
-                colors = ButtonDefaults.textButtonColors(
-                    contentColor = colors.leafText,
-                    disabledContentColor = colors.textDisabled,
-                ),
-            ) {
-                val saving = stringResource(R.string.modal_saving)
-                val words = listOf(stringResource(R.string.settings_save), stringResource(R.string.modal_retry))
-                ChangingWords(
-                    words = words,
-                    showing = if (dialog.saving) saving else words[if (dialog.error == null) 0 else 1],
-                    working = saving,
-                    contentAlignment = Alignment.CenterEnd,
-                )
+            // It ends on the right, also when it needs a line of its own.
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                TextButton(
+                    onClick = save,
+                    enabled = ready || dialog.saving,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = colors.leafText,
+                        disabledContentColor = colors.textDisabled,
+                    ),
+                ) {
+                    val saving = stringResource(R.string.modal_saving)
+                    val words = listOf(stringResource(R.string.settings_save), stringResource(R.string.modal_retry))
+                    ChangingWords(
+                        words = words,
+                        showing = if (dialog.saving) saving else words[if (dialog.error == null) 0 else 1],
+                        working = saving,
+                        contentAlignment = Alignment.CenterEnd,
+                    )
+                }
             }
         }
     }

@@ -555,14 +555,68 @@ class QueueSheetTest {
         save("queue-edit-ru-320")
     }
 
-    @Test
-    fun largeLettersPutTheButtonsBelowTheCount() {
+    private fun assertOneWholeLine(word: Int) {
+        val lines = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(text(word), useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(lines) }
+        val shown = lines.single()
+        assertEquals(text(word), 1, shown.lineCount)
+        assertTrue(text(word), shown.getLineRight(0) <= shown.size.width + 0.5f)
+    }
+
+    /** The buttons keep their words, the count goes below Edit and Done. */
+    private fun assertLargeLettersFit(language: String) {
         RuntimeEnvironment.setFontScale(2f)
         show()
+        fun word(id: Int) = compose.onNodeWithText(text(id), useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
         val edit = compose.onNodeWithText(text(R.string.modal_edit)).assertIsDisplayed().getUnclippedBoundsInRoot()
-        assertTrue("$edit", edit.right <= width - 16.dp)
-        save("queue-large")
+        assertOneWholeLine(R.string.modal_edit)
+        assertEdge("Edit ends", width - 16.dp, edit.right)
+        save("queue-large-$language")
+        compose.onNodeWithText(text(R.string.modal_edit)).performClick()
+        val done = compose.onNodeWithText(text(R.string.modal_done)).getUnclippedBoundsInRoot()
+        assertOneWholeLine(R.string.modal_done)
+        assertEdge("Done ends", width - 16.dp, done.right)
+        val clear = word(R.string.player_clear_up_next)
+        assertOneWholeLine(R.string.player_clear_up_next)
+        assertTrue("$clear before or below $done", clear.right <= done.left || clear.top >= done.bottom)
+        val count = RuntimeEnvironment.getApplication().resources.getQuantityString(R.plurals.player_song_count, 6, 6)
+        val counted = compose.onNode(hasText(count) or hasContentDescription(count)).assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("$counted below $done", counted.top >= done.bottom)
+        if (clear.top >= done.bottom) {
+            assertEdge("Clear ends", width - 16.dp, clear.right)
+            assertTrue("$counted before $clear", counted.right <= clear.left)
+        }
+        save("queue-edit-large-$language")
+
+        // What saves the queue ends where the field ends, on whatever line it is.
+        compose.runOnIdle { state = state.copy(saveQueue = SaveQueueUi(listOf("1", "2"))) }
+        fun end() = compose.onNodeWithContentDescription(text(R.string.playlists_name_label)).getUnclippedBoundsInRoot().right
+        assertEdge("Save ends", end(), word(R.string.settings_save).right)
+        compose.runOnIdle { state = state.copy(saveQueue = SaveQueueUi(listOf("1", "2"), error = R.string.errors_server_unreachable)) }
+        assertEdge("Retry ends", end(), word(R.string.modal_retry).right)
+        save("queue-save-large-$language")
     }
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun largeLettersFitInEnglish() = assertLargeLettersFit("en")
+
+    @Test
+    @Config(qualifiers = "fr-w320dp-h640dp-xhdpi")
+    fun largeLettersFitInFrench() = assertLargeLettersFit("fr")
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun largeLettersFitInGerman() = assertLargeLettersFit("de")
+
+    @Test
+    @Config(qualifiers = "es-w320dp-h640dp-xhdpi")
+    fun largeLettersFitInSpanish() = assertLargeLettersFit("es")
+
+    @Test
+    @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
+    fun largeLettersFitInRussian() = assertLargeLettersFit("ru")
 
     private fun save(name: String) {
         val dir = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return

@@ -71,8 +71,11 @@ internal class ToolbarFit(private val room: Dp, count: Dp, number: Dp, save: Dp,
     val gapToDone: Dp =
         if (clearInWords <= room || (!namesSongs && clearAfterNumber <= room)) ToolGap else ToolGap - CLOSER
 
-    /** With very large letters the buttons go below the number of songs. */
+    /** With very large letters the number of songs goes below the buttons, which stay where they are. */
     fun wraps(editing: Boolean): Boolean = (if (editing) clearAfterNumber - CLOSER else saveAsIcon) > room
+
+    /** Otherwise Clear up next goes below with the number. */
+    val clearsBesideDone: Boolean = clear + ToolGap + edit <= room
 
     private companion object {
         val CLOSER = 4.dp
@@ -141,13 +144,17 @@ internal fun QueueToolbar(
                 }
             }
         }
+        val clearButton = @Composable { place: Modifier ->
+            ToolbarButton(clear, wordStyle, colors.crimsonText, place, enabled = canClear, onClick = onClear)
+        }
+        val isClearBelow = editing && !fit.clearsBesideDone
         val buttons = @Composable {
-            if (editing) {
-                ToolbarButton(clear, wordStyle, colors.crimsonText, enabled = canClear, onClick = onClear)
-            } else if (fit.namesSave) {
-                ToolbarButton(save, wordStyle, colors.textSecondary, withSaveIcon = true, onClick = onSave)
-            } else {
-                SaveIconButton(save, onSave)
+            when {
+                isClearBelow -> Unit
+                editing -> clearButton(Modifier)
+                fit.namesSave ->
+                    ToolbarButton(save, wordStyle, colors.textSecondary, withSaveIcon = true, onClick = onSave)
+                else -> SaveIconButton(save, onSave)
             }
             Spacer(Modifier.width(if (editing) fit.gapToDone else ToolGap))
             EditButton(edit, done, editing, editStyle, editFocus, onEdit)
@@ -159,12 +166,25 @@ internal fun QueueToolbar(
                 counted(Modifier.weight(1f))
             }
             fit.wraps(editing) -> Column {
-                counted(Modifier)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
-                ) { buttons() }
+                ) {
+                    buttons()
+                }
+                if (isClearBelow) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        counted(Modifier)
+                        clearButton(Modifier.weight(1f, fill = false).padding(start = ToolGap))
+                    }
+                } else {
+                    counted(Modifier)
+                }
             }
             else -> Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 counted(Modifier.weight(1f))
@@ -183,12 +203,13 @@ private fun ToolbarButton(
     text: String,
     style: TextStyle,
     color: Color,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
     withSaveIcon: Boolean = false,
     onClick: () -> Unit,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .reachesOver(start = 8.dp, end = 8.dp, vertical = 0.dp)
             .clip(SoulbeetShapes.sm)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
@@ -254,8 +275,8 @@ private fun EditButton(
                 modifier = Modifier.heightIn(min = 40.dp).padding(horizontal = EditPadding),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(edit, if (editing) unseen else Modifier, style = style, color = colors.textPrimary)
-                Text(done, if (editing) Modifier else unseen, style = style, color = colors.leafText)
+                Text(edit, if (editing) unseen else Modifier, style = style, color = colors.textPrimary, softWrap = false)
+                Text(done, if (editing) Modifier else unseen, style = style, color = colors.leafText, softWrap = false)
             }
         }
     }
