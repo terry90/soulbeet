@@ -570,19 +570,17 @@ private fun PlaceRow(
                 surface = surface,
             )
             Spacer(Modifier.width(12.dp))
-            if (typing) {
-                RenameField(renaming, Modifier.weight(1f))
-            } else {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    canSay.filter { it.line != place.line || it.detail != place.detail }.forEach { PlaceWords(it, bars = true, hidden = true) }
-                    PlaceWords(
-                        PlaceSaid(place.line, place.detail, canRename),
-                        bars = mark != PlaceMark.Quiet,
-                        tone = if (mark == PlaceMark.Quiet) colors.textPrimary else tone,
-                        playing = mark is PlaceMark.Device && mark.playing,
-                        modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-                    )
-                }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                canSay.filter { it.line != place.line || it.detail != place.detail }.forEach { PlaceWords(it, bars = true, hidden = true) }
+                PlaceWords(
+                    PlaceSaid(place.line, place.detail, canRename),
+                    bars = mark != PlaceMark.Quiet,
+                    tone = if (mark == PlaceMark.Quiet) colors.textPrimary else tone,
+                    playing = mark is PlaceMark.Device && mark.playing,
+                    hidden = typing,
+                    modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                )
+                if (typing) RenameField(renaming)
             }
         }
         if (canRename && !typing) {
@@ -655,7 +653,7 @@ private class Renaming(
     val leave: () -> Unit,
 )
 
-/** Takes the place of the words. */
+/** Lies over the words, which keep their room. */
 @Composable
 private fun RenameField(renaming: Renaming, modifier: Modifier = Modifier) {
     val colors = LocalSoulbeetColors.current

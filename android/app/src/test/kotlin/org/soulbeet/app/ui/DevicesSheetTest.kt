@@ -443,6 +443,10 @@ class DevicesSheetTest {
     fun nothingMovesWhileTheMusicDoes() = checkNothingMoves("plain", 1f)
 
     @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun nothingMovesOnANarrowPhoneInGerman() = checkNothingMoves("small-de", 1f)
+
+    @Test
     @Config(sdk = [34], qualifiers = "en-w320dp-h640dp-xhdpi")
     fun nothingMovesOnANarrowPhoneWithLargeText() = checkNothingMoves("narrow-en", 2f)
 
@@ -463,6 +467,12 @@ class DevicesSheetTest {
         val before = places()
         val label = heading(R.string.player_devices_move_to).getUnclippedBoundsInRoot()
         compose.saveScreen("devices-$case-here")
+        compose.onNodeWithContentDescription(string(R.string.player_connect_rename_aria)).press()
+        compose.onNode(hasSetTextAction()).assertIsDisplayed()
+        compose.saveScreen("devices-$case-rename")
+        assertEquals("while it gets another name", before, places())
+        compose.onNodeWithContentDescription(string(R.string.player_connect_cancel_rename_aria)).press()
+        assertEquals(before, places())
         val paused = here.copy(playback = here.playback.copy(isPlaying = false))
         val steps = listOf<Pair<String, () -> Unit>>(
             "moving" to { state.value = paused; move.value = move() },
