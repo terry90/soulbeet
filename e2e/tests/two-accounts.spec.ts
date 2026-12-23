@@ -57,6 +57,32 @@ test('a deletion that waits stays with whoever pressed it', async ({ context, pa
   await expect(page.getByText(/Song 2/)).toHaveCount(0);
 });
 
+test('a song that was being hidden gets no star from whoever signs in meanwhile', async ({ context, page }) => {
+  const library = await openLibrary(context, page);
+  library.shared = true;
+  const alice = await idOf(context);
+  let answer = () => {};
+  const answered = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route(/\/api\/curation\/star/, async (route) => {
+    await answered;
+    return route.fallback();
+  });
+  await page.goto('/album/night');
+  const asked = page.waitForRequest(/\/api\/curation\/star/);
+  await deleteSong(page, 'Song 2', 'Hide from my mixes');
+  await asked;
+  const bob = uniqueUser('bob');
+  await signInBeside(context, bob);
+  await comesToFront(page);
+  await expect(page.getByText(bob.username).first()).toBeVisible();
+
+  answer();
+  await expect.poll(() => library.calls.map(({ what }) => what)).toEqual(['star']);
+  await page.waitForTimeout(1_000);
+  expect(library.calls.map(({ what }) => what), 'the one star would be from the other one').toEqual(['star']);
+  expect((await notes(page)).map(({ user_id, item }) => [user_id, item.song_id])).toEqual([[alice, 's2']]);
+});
+
 test('a page whose connection comes back asks whose browser it is', async ({ context, page }) => {
   const updates = await answerUpdates(page);
   updates.list([]);

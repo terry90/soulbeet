@@ -712,6 +712,16 @@ impl WebStudioContext {
         let user_id = auth.peek_user_id().unwrap_or_default();
         let (star, rate) = hide_requests(&item);
         let unstarred = auth.call(api::curation_star(star)).await;
+        let now = auth.peek_user_id();
+        if now.as_ref() != Some(&user_id) {
+            // The one star would come from whoever signed in since.
+            waiting_removals::remember(&user_id, &item, Removal::Hide);
+            if let (None, Err(e)) = (now, unstarred) {
+                self.bring_back_here(player, &item, Removal::Hide, cut);
+                self.show_toast(Removal::Hide.failure(t, &item.title, &failure_reason(&e, t)));
+            }
+            return;
+        }
         let rated = auth.call(api::curation_rate(rate)).await;
         let sent = unstarred.and(rated);
         if !sent.as_ref().is_err_and(may_still_arrive) {
