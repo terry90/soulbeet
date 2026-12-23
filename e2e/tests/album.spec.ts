@@ -9,7 +9,7 @@ type Song = Record<string, unknown> & { id: string; title: string; artist: strin
 const ok = (data: Record<string, unknown>) => ({
   json: { 'subsonic-response': { status: 'ok', version: '1.16.1', ...data } },
 });
-const album = { id: 'night', name: 'Night Garden', artist: 'Hollow Pines', artistId: 'h', year: 2016 };
+const album = { id: 'night', name: 'Night Garden', artist: 'Hollow Pines', artistId: 'h', year: 2016 as number | undefined };
 const song = (id: string, title: string, more: Record<string, unknown> = {}): Song => ({
   id, title, artist: 'Hollow Pines', artistId: 'h', album: album.name, albumId: album.id, duration: 60,
   suffix: 'wav', bitDepth: 16, samplingRate: 44100, path: `Hollow Pines/Night Garden/${id}.wav`, ...more,
@@ -153,11 +153,10 @@ test('an album says once what its songs share, and a row only what is different'
 
 test('guests, other formats and a missing year stand where they belong', async ({ context, page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  const { year: _, ...noYear } = album;
   await openAlbum(context, page, [
     coldFrame, song('radio', 'Greenhouse Radio', { artist: 'Ada Wren', suffix: 'mp3', bitRate: 320, bitDepth: 0 }),
     song('moth', 'Moth Lantern', { suffix: undefined, contentType: undefined, bitDepth: undefined, samplingRate: undefined }),
-  ], noYear as typeof album);
+  ], { ...album, year: undefined });
   await expect(rows(page).nth(0)).toContainText('WAV 16/44.1');
   await expect(rows(page).nth(1)).toContainText('Ada Wren');
   await expect(rows(page).nth(1)).toContainText('MP3 320');
@@ -410,6 +409,84 @@ test('an album of two discs counts its songs through', async ({ context, page })
   await expect(rows(page).nth(1).getByRole('button', { name: 'Play track 2, Greenhouse Radio by Hollow Pines' })).toBeVisible();
 });
 
+test.describe('the volume on an upright tablet', () => {
+  /** How well the slider can be seen: something around it may be transparent. */
+  const seen = (page: Page) => bar(page).locator('input[type=range]').last().evaluate((slider) => {
+    let shown = 1;
+    for (let up: Element | null = slider.parentElement; up && up.tagName !== 'FOOTER'; up = up.parentElement) shown *= Number(getComputedStyle(up).opacity);
+    return shown;
+  });
+
+  test.describe('with a finger', () => {
+    test.use({ viewport: { width: 820, height: 1100 }, hasTouch: true });
+
+    test('the first tap opens the slider and changes nothing', async ({ context, page }) => {
+      await openAlbum(context, page, nightGarden);
+      await rows(page).nth(0).getByRole('button', { name: /^Play track 1/ }).tap();
+      await expect(inBar(page, 'Cold Frame')).toBeVisible();
+      const mute = bar(page).getByRole('button', { name: 'Mute', exact: true });
+      const slider = bar(page).getByRole('slider', { name: 'Volume' });
+      const speaker = await box(mute);
+      const tapSpeaker = () => page.touchscreen.tap(speaker.x + 16, speaker.y + 16);
+      const loud = await slider.inputValue();
+      expect(await seen(page)).toBe(0);
+
+      await tapSpeaker();
+      await expect.poll(() => seen(page)).toBe(1);
+      expect(await slider.inputValue()).toBe(loud);
+      await expect(bar(page).getByRole('button', { name: 'Unmute' })).toHaveCount(0);
+      // Mute stands beside the rail.
+      const [rail, beside] = [await box(slider), await box(mute.last())];
+      expect(Math.abs(rail.y + rail.height / 2 - beside.y - beside.height / 2)).toBeLessThan(1);
+      await mute.last().tap();
+      await expect(bar(page).getByRole('button', { name: 'Unmute' }).last()).toBeVisible();
+      await bar(page).getByRole('button', { name: 'Unmute' }).last().tap();
+      expect(await seen(page)).toBe(1);
+      await page.touchscreen.tap(rail.x + 8, rail.y + rail.height / 2);
+      await expect.poll(async () => Number(await slider.inputValue())).toBeLessThan(0.2);
+
+      // A tap outside closes it, and reaches nothing there.
+      await page.touchscreen.tap(400, 300);
+      await expect.poll(() => seen(page)).toBe(0);
+      await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'true');
+      await tapSpeaker();
+      await expect.poll(() => seen(page)).toBe(1);
+      await page.waitForTimeout(1_500);
+      await page.keyboard.press('Escape');
+      await expect.poll(() => seen(page)).toBe(0);
+
+      await tapSpeaker();
+      await page.waitForTimeout(1_700);
+      expect(await seen(page), 'opened again it has three seconds of its own').toBe(1);
+      await page.touchscreen.tap(rail.x + 30, rail.y + rail.height / 2);
+      await page.waitForTimeout(1_700);
+      expect(await seen(page), 'a press starts the three seconds again').toBe(1);
+      await expect.poll(() => seen(page), { timeout: 3_000 }).toBe(0);
+      await expect(mute).toHaveCount(1);
+    });
+  });
+
+  test('with a mouse a press on the speaker mutes and leaves nothing open', async ({ context, page }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await openAlbum(context, page, nightGarden);
+    const mute = bar(page).getByRole('button', { name: 'Mute', exact: true });
+    await mute.hover();
+    await expect.poll(() => seen(page)).toBe(1);
+    await mute.click();
+    await expect(bar(page).getByRole('button', { name: 'Unmute' })).toBeVisible();
+    await page.mouse.move(300, 300);
+    await expect.poll(() => seen(page)).toBe(0);
+    // The keyboard still finds it.
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect.poll(() => seen(page)).toBe(1);
+    await page.keyboard.press('Escape');
+    await expect.poll(() => seen(page)).toBe(0);
+    await page.keyboard.press('Tab');
+    await expect.poll(() => seen(page)).toBe(1);
+  });
+});
+
 test('keeping a song moves nothing in its row and in the player', async ({ context, page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openAlbum(context, page, [coldFrame, song('moth', 'Moth Lantern', { path: 'Discovery/Balanced/moth.wav' })]);
@@ -445,6 +522,52 @@ test('keeping a song moves nothing in its row and in the player', async ({ conte
   await expect(row).toBeVisible();
 });
 
+for (const width of [1280, 1536, 1920]) {
+  test(`at ${width} px nothing that lets a song go comes to the place of another button over three songs`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.route('**/api/discovery/pending', (route) => route.fulfill({
+      json: [waiting('moth', 'Moth Lantern'), waiting('ivy', 'Ivy')],
+    }));
+    await page.route('**/api/curation/keep', (route) => route.fulfill({
+      json: { song_id: 'moth', action: 'kept', promoted_discovery: true, deleted_from_disk: false, archival_upgrade_queued: false, message: '' },
+    }));
+    await openAlbum(context, page, [song('moth', 'Moth Lantern'), song('ivy', 'Ivy'), coldFrame]);
+    const controls = () => bar(page).getByRole('button').evaluateAll((all) => all.filter((one) =>
+      one.checkVisibility({ visibilityProperty: true, opacityProperty: true })).map((one) => {
+      const { left, right, top, bottom } = one.getBoundingClientRect();
+      return {
+        name: (one.getAttribute('aria-label') ?? '').replace(/ (Moth Lantern|Ivy)/, ''),
+        left: Math.round(left), right: Math.round(right), top: Math.round(top), bottom: Math.round(bottom),
+      };
+    }));
+    const letsGo = /^(Drop|Remove|Delete)/;
+    await rows(page).nth(0).getByRole('button', { name: /^Play track 1/ }).click();
+    await expect(bar(page).getByRole('button', { name: 'Keep', exact: true })).toBeVisible();
+    const pick = await controls();
+    const keep = await box(bar(page).getByRole('button', { name: 'Keep', exact: true }));
+    // The second press comes when the lock is over.
+    await page.mouse.click(keep.x + 16, keep.y + 16);
+    await expect(bar(page).getByRole('button', { name: 'Kept', exact: true })).toBeVisible();
+    await page.waitForTimeout(800);
+    expect(await reached(page, keep.x + 16, keep.y + 16)).toBe('Kept');
+    await page.mouse.click(keep.x + 16, keep.y + 16);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const kept = await controls();
+    await bar(page).getByRole('button', { name: 'Next track' }).click();
+    await expect(inBar(page, 'Ivy')).toBeVisible();
+    await expect(bar(page).getByRole('button', { name: 'Drop', exact: true })).toBeVisible();
+    const next = await controls();
+    expect(next).toEqual(pick);
+    for (const { before, after } of [{ before: pick, after: kept }, { before: kept, after: next }]) {
+      for (const one of after.filter(({ name }) => letsGo.test(name))) {
+        const under = before.filter((other) => other.name !== one.name && other.left < one.right
+          && one.left < other.right && other.top < one.bottom && one.top < other.bottom);
+        expect(under, one.name).toEqual([]);
+      }
+    }
+  });
+}
+
 test('the menu of the player closes when its song ends', async ({ context, page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openAlbum(context, page, nightGarden);
@@ -460,51 +583,133 @@ test('the menu of the player closes when its song ends', async ({ context, page 
   await expect(page.getByRole('menu')).toHaveCount(0);
 });
 
+/** Every control of the bar and its place from the left and from below, and what is wrong with it. */
+const measureBar = (page: Page) => bar(page).evaluate((root) => {
+  const edge = root.getBoundingClientRect();
+  const isSeen = (one: Element) => one.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  // The slider itself is clear, over a rail that is drawn.
+  const stands = (one: Element) => isSeen(one.parentElement!) && one.checkVisibility({ visibilityProperty: true });
+  const seen = Array.from(root.querySelectorAll('button, input')).filter(stands).map((one) => ({
+    name: one.getAttribute('aria-label') ?? one.textContent!.trim(), at: one.getBoundingClientRect(),
+  })).filter(({ at }) => at.width > 0 && at.height > 0);
+  const over = seen.flatMap((a, i) => seen.slice(i + 1).filter((b) =>
+    Math.min(a.at.right, b.at.right) - Math.max(a.at.left, b.at.left) > 0.6
+    && Math.min(a.at.bottom, b.at.bottom) - Math.max(a.at.top, b.at.top) > 0.6).map((b) => `${a.name} on ${b.name}`));
+  // Text may end in dots only where a tooltip has the whole of it.
+  const cut: string[] = [];
+  for (const one of Array.from(root.querySelectorAll('*'))) {
+    const words = Array.from(one.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && node.textContent!.trim());
+    if (!words || !isSeen(one) || one.closest('.sr-only')) continue;
+    const range = document.createRange();
+    range.selectNodeContents(one);
+    const text = range.getBoundingClientRect();
+    for (let up: Element | null = one; up && up !== root; up = up.parentElement) {
+      const [style, room] = [getComputedStyle(up), up.getBoundingClientRect()];
+      if (style.overflowY !== 'visible' && (text.top >= room.bottom - 0.6 || text.bottom <= room.top + 0.6)) break;
+      if (style.overflowX === 'visible' || (text.right <= room.right + 0.6 && text.left >= room.left - 0.6)) continue;
+      if (style.textOverflow !== 'ellipsis' || !one.closest('[title]')) cut.push(one.textContent!.trim());
+      break;
+    }
+  }
+  const drop = seen.find(({ name }) => name === 'Drop')?.at.left;
+  const marks = Array.from(root.querySelectorAll('[role=img]'), (one) => one.getBoundingClientRect().right).filter((right) => right > 0);
+  const ends = (what: string) => Array.from(root.querySelectorAll(what)).filter(stands).map((one) => one.getBoundingClientRect().right);
+  // The buttons beside the song belong to it, and Retry takes the place of Play.
+  const ofTheSong = /^(Drop|Favorite|Unfavorite|Keep|Kept|Rate|Rated|More actions|Play$|Pause$|Retry|View|Track artwork|Night Garden|(The )?Hollow Pines)/;
+  return {
+    faults: [
+      ...over, ...cut.map((text) => `cut: ${text}`), ...seen.filter(({ name }) => !name).map(() => 'nameless'),
+      // The target of the last icon reaches past the margin.
+      ...seen.filter(({ at }) => at.left < edge.left + 19 || at.right > edge.right - 11).map(({ name }) => `outside: ${name}`),
+    ],
+    end: Math.round(edge.right - Math.max(...ends('svg'), ...ends('input'))),
+    toDrop: drop === undefined ? undefined : drop - Math.max(...marks),
+    play: seen.filter(({ name }) => /^(Play|Pause)$/.test(name)).map(({ at }) => at.left + at.width / 2 - edge.left),
+    places: Object.fromEntries(seen.filter(({ name }) => name && !ofTheSong.test(name)).map(({ name, at }) =>
+      [name, [at.left - edge.left, edge.bottom - at.top, at.width, at.height].map((side) => Math.round(side * 10) / 10).join(' ')])),
+  };
+});
+
 for (const width of [768, 860, 921, 1023, 1100, 1280, 1600]) {
   test(`nothing in the player is cut, covered or moved at ${width} px`, async ({ context, page }) => {
     await page.setViewportSize({ width, height: 800 });
-    await openAlbum(context, page, [
+    const songs = [
       song('long', 'The Greenhouse at the End of the Long Northbound Line (Remastered Anniversary Edition)', {
         artist: 'The Hollow Pines Chamber Orchestra and Friends',
       }),
-      song('short', 'Ivy', { path: 'Discovery/Balanced/short.wav' }), coldFrame,
-    ]);
-    const measure = () => bar(page).evaluate((root) => {
-      const edge = root.getBoundingClientRect();
-      const seen = Array.from(root.querySelectorAll('button')).map((one) => ({
-        name: one.getAttribute('aria-label') ?? one.textContent!.trim(), tip: one.title, at: one.getBoundingClientRect(),
-      })).filter(({ at }) => at.width > 0 && at.height > 0);
-      const over = seen.flatMap((a, i) => seen.slice(i + 1).filter((b) =>
-        Math.min(a.at.right, b.at.right) - Math.max(a.at.left, b.at.left) > 0.6
-        && Math.min(a.at.bottom, b.at.bottom) - Math.max(a.at.top, b.at.top) > 0.6).map((b) => `${a.name} on ${b.name}`));
-      const drop = seen.find(({ name }) => name === 'Drop')?.at.left;
-      const marks = Array.from(root.querySelectorAll('[role=img]'), (one) => one.getBoundingClientRect().right).filter((right) => right > 0);
-      return {
-        over,
-        toDrop: drop === undefined ? undefined : drop - Math.max(...marks),
-        outside: seen.filter(({ at }) => at.left < edge.left + 19 || at.right > edge.right - 19).map(({ name }) => name),
-        nameless: seen.filter(({ name }) => !name).length,
-        play: seen.filter(({ name }) => /^(Play|Pause)$/.test(name)).map(({ at }) => at.left + at.width / 2 - edge.left),
-        places: Object.fromEntries(seen.map(({ name, at }) => [name, Math.round(at.left)])),
-      };
-    });
+      song('short', 'Ivy', { path: 'Discovery/Balanced/short.wav' }), coldFrame, song('broken', 'Kiln Weather'),
+      song('plain', 'Moth Lantern', { suffix: undefined, bitDepth: undefined, samplingRate: undefined }),
+    ];
+    await openAlbum(context, page, songs);
+    await page.route(/\/rest\/stream.*[?&]id=broken/, (route) => route.fulfill({ status: 503, body: '' }));
+    const states: Record<string, Awaited<ReturnType<typeof measureBar>>> = { idle: await measureBar(page) };
     const start = async (nth: number, title: string) => {
       await rows(page).nth(nth).getByRole('button', { name: new RegExp(`track ${nth + 1}, `) }).click();
       await expect(inBar(page, title)).toBeVisible();
-      return measure();
+      return measureBar(page);
     };
-    const [own, discovery, last] = [await start(0, 'The Greenhouse'), await start(1, 'Ivy'), await start(2, 'Cold Frame')];
-    for (const at of [own, discovery, last]) {
-      expect(at.over).toEqual([]);
-      expect(at.outside).toEqual([]);
-      expect(at.nameless).toBe(0);
+    states.failed = await start(3, 'Kiln Weather');
+    await expect(bar(page).getByRole('button', { name: /^Retry/ }).filter({ visible: true }).first()).toBeVisible();
+    states.failed = await measureBar(page);
+    states.plain = await start(4, 'Moth Lantern');
+    states.discovery = await start(1, 'Ivy');
+    states.last = await start(2, 'Cold Frame');
+    const own = states.own = await start(0, 'The Greenhouse');
+
+    // A second window controls this one.
+    const other = await context.newPage();
+    await other.setViewportSize({ width, height: 800 });
+    await answerLibrary(other, songs);
+    await other.goto(`/album/${album.id}`);
+    await expect(bar(other).getByRole('status').filter({ hasText: /Listening on|Controlling/ })).toBeVisible({ timeout: 30_000 });
+    await expect(inBar(other, 'The Greenhouse')).toBeVisible();
+    states.remote = await measureBar(other);
+
+    expect(Object.keys(own.places)).toEqual(expect.arrayContaining([
+      'Toggle Queue', 'Toggle Lyrics', 'Toggle shuffle', 'Previous track', 'Next track', 'Mute', ...(width < 860 ? [] : ['Volume']),
+    ]));
+    for (const [state, at] of Object.entries(states)) {
+      expect(at.faults, state).toEqual([]);
+      expect(at.end, state).toBe(20);
+      // A controlled player has no slider for this one's place in the song.
+      const shared = Object.keys(own.places).filter((name) => name in at.places);
+      expect(shared.length, state).toBeGreaterThanOrEqual(8);
+      for (const name of shared) expect(at.places[name], `${name}, ${state}`).toBe(own.places[name]);
+      if (at.play.length) expect(at.play, state).toEqual(own.play);
     }
-    expect(discovery.toDrop).toBeGreaterThanOrEqual(8);
-    expect(discovery.play).toEqual(own.play);
-    expect(last.play).toEqual(own.play);
-    // The rating stands under the name of its value, so only the rest is compared.
-    for (const name of ['Toggle Queue', 'Toggle Lyrics', 'Previous track', 'Next track']) {
-      expect([discovery.places[name], last.places[name]], name).toEqual([own.places[name], own.places[name]]);
-    }
+    expect(states.discovery.toDrop).toBeGreaterThanOrEqual(8);
+  });
+}
+
+test('beside the mark of a Discovery song the player names its artist from 768 px on', async ({ context, page }) => {
+  await page.setViewportSize({ width: 768, height: 900 });
+  await openAlbum(context, page, [song('ivy', 'Ivy', { path: 'Discovery/Balanced/ivy.flac' })]);
+  await rows(page).nth(0).getByRole('button', { name: /^Play track 1/ }).click();
+  await expect(bar(page).getByRole('button', { name: 'Drop', exact: true })).toBeVisible();
+  for (const width of [768, 800, 834, 860]) {
+    await page.setViewportSize({ width, height: 900 });
+    const artist = inBar(page, 'Hollow Pines');
+    await expect(artist).toBeVisible();
+    expect(await artist.evaluate((one) => one.scrollWidth - one.clientWidth), `${width}`).toBe(0);
+    expect((await measureBar(page)).toDrop, `${width}`).toBeGreaterThanOrEqual(8);
+  }
+});
+
+test('in a window of 700 px the buttons at the end of the player have one size', async ({ context, page }) => {
+  await page.setViewportSize({ width: 700, height: 900 });
+  await openAlbum(context, page, nightGarden);
+  const sizes = await Promise.all([/^Toggle Queue/, /^Toggle Lyrics/, /device/i].map((name) =>
+    box(bar(page).getByRole('button', { name }).filter({ visible: true }).first())));
+  expect(sizes.map(({ width, height }) => [width, height])).toEqual([[32, 32], [32, 32], [32, 32]]);
+});
+
+for (const [width, size] of [[1023, 125], [768, 150], [768, 200]] as const) {
+  test(`the player holds the text size of ${size} percent at ${width} px`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openAlbum(context, page, nightGarden);
+    await page.addStyleTag({ content: `html { font-size: ${size * 0.16}px !important }` });
+    await rows(page).nth(0).getByRole('button', { name: /^Play track 1/ }).click();
+    await expect(inBar(page, 'Cold Frame')).toBeVisible();
+    expect((await measureBar(page)).faults).toEqual([]);
   });
 }

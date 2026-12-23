@@ -9,11 +9,11 @@ use shared::client::{ConnectDevice, DevicePlatform};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    format_duration, use_player, DecisionSong, FailureAction, IconCar, IconCheck, IconDiscover,
-    IconInfo, IconLaptop, IconMonitor, IconMusic, IconPencil, IconPictureInPicture2, IconPlay,
-    IconRepeat, IconRepeatOne, IconShuffle, IconSkipBack, IconSkipForward, IconSmartphone, IconStar,
-    IconVolume1, IconVolume2, IconVolumeX, IconX, PlaybackNotice, PlayerTrack, RepeatMode,
-    SongDecision, StarStrip, StarStripSize,
+    format_duration, sleep_ms, use_player, DecisionSong, FailureAction, IconCar, IconCheck,
+    IconDiscover, IconInfo, IconLaptop, IconMonitor, IconMusic, IconPencil, IconPictureInPicture2,
+    IconPlay, IconRepeat, IconRepeatOne, IconShuffle, IconSkipBack, IconSkipForward,
+    IconSmartphone, IconStar, IconVolume1, IconVolume2, IconVolumeX, IconX, PlaybackNotice,
+    PlayerTrack, PlayingBars, RepeatMode, SongDecision, StarStrip, StarStripSize,
 };
 
 use super::discovery_decision::DecisionRuler;
@@ -136,7 +136,8 @@ pub(super) fn PlayerScrubber(
     } else if full_width {
         "flex items-center gap-2.5 w-full"
     } else {
-        "flex items-center gap-2.5 w-full max-w-xl"
+        // As high as its highest part, so that nothing above it moves when the format goes.
+        "flex items-center gap-2.5 w-full h-[24px] max-w-xl"
     };
 
     let rail_height_class = match (full_width, is_dragging) {
@@ -167,7 +168,7 @@ pub(super) fn PlayerScrubber(
     let (elapsed_class, left_class) = if stacked {
         ("flex-1 text-left", "order-last flex-1 text-right")
     } else {
-        ("w-10 text-right", "w-10 text-left")
+        ("w-[40px] text-right", "w-[40px] text-left")
     };
 
     let tooltip_pct = if is_dragging {
@@ -351,7 +352,14 @@ pub(super) fn PlayerScrubber(
 /// Custom-rail studio volume slider matching `PlayerScrubber`'s visual language:
 /// hover-expand rail, active glow fill, playhead knob, floating `%` tooltip, and focus-within ring.
 #[component]
-fn PlayerVolumeSlider(volume: f32, muted: bool, on_change: EventHandler<f32>) -> Element {
+fn PlayerVolumeSlider(
+    volume: f32,
+    muted: bool,
+    /// Opened with a finger, which needs a longer and higher target.
+    #[props(default)]
+    for_finger: bool,
+    on_change: EventHandler<f32>,
+) -> Element {
     let t = use_i18n();
     let mut track_el = use_signal(|| None::<Rc<MountedData>>);
     let mut track_rect = use_signal(|| (0.0f64, 0.0f64));
@@ -395,7 +403,8 @@ fn PlayerVolumeSlider(volume: f32, muted: bool, on_change: EventHandler<f32>) ->
 
     rsx! {
         div {
-            class: "relative w-20 h-5 flex items-center group",
+            class: "relative flex items-center group",
+            class: if for_finger { "w-[120px] h-[40px]" } else { "w-[80px] h-[20px]" },
             onmounted: move |evt| {
                 let data = evt.data();
                 track_el.set(Some(data.clone()));
@@ -509,6 +518,111 @@ fn PlayerVolumeSlider(volume: f32, muted: bool, on_change: EventHandler<f32>) ->
     }
 }
 
+/// How long the slider stays open after the last press of a finger.
+const VOLUME_OPEN_MS: u32 = 3_000;
+
+/// The speaker and its slider. In a narrow bar the slider hangs over the speaker: it is there for a
+/// mouse over them and for the keyboard, and the first tap of a finger opens it.
+#[component]
+fn VolumeControl(volume: f32, muted: bool, hangs: bool, ends_bar: bool) -> Element {
+    let t = use_i18n();
+    let player = use_player();
+    let mut open = use_signal(|| false);
+    // Escape hides the slider although the focus, which shows it, is still here.
+    let mut dismissed = use_signal(|| false);
+    let mut by_finger = use_hook(|| CopyValue::new(false));
+    let mut presses = use_hook(|| CopyValue::new(0u32));
+    let shown = hangs && open();
+
+    // Closes unless another press begins.
+    let mut wait = move || {
+        *presses.write() += 1;
+        let press = *presses.peek();
+        spawn(async move {
+            sleep_ms(VOLUME_OPEN_MS).await;
+            if *presses.peek() == press {
+                open.set(false);
+            }
+        });
+    };
+    let mute = |on_press: EventHandler<()>, size: &'static str| {
+        rsx! {
+            button {
+                r#type: "button",
+                aria_label: if muted { t.player_unmute() } else { t.player_mute() },
+                title: "{t.player_mute_shortcut()}",
+                class: "{size} shrink-0 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors",
+                onpointerdown: move |evt| by_finger.set(evt.data().pointer_type() == "touch"),
+                onclick: move |_| on_press.call(()),
+                if muted || volume <= 0.001 {
+                    IconVolumeX { size: 16 }
+                } else if volume < 0.5 {
+                    IconVolume1 { size: 16 }
+                } else {
+                    IconVolume2 { size: 16 }
+                }
+            }
+        }
+    };
+
+    rsx! {
+        div {
+            class: "group/volume relative hidden md:flex items-center gap-[4px] pl-[4px] border-l border-beet-border-subtle",
+            // The icon ends on the margin of the page, its button reaches past it.
+            class: if hangs && ends_bar { "-mr-[8px]" },
+            onkeydown: move |evt: KeyboardEvent| {
+                if evt.key() == Key::Escape && hangs {
+                    if *open.peek() {
+                        evt.stop_propagation();
+                        open.set(false);
+                    }
+                    dismissed.set(true);
+                }
+            },
+            onfocusout: move |_| dismissed.set(false),
+            {mute(
+                EventHandler::new(move |()| {
+                    if hangs && by_finger.take() {
+                        open.set(true);
+                        wait();
+                    } else {
+                        player.toggle_mute();
+                    }
+                }),
+                "w-[32px] h-[32px]",
+            )}
+            if shown {
+                div { class: "fixed inset-0 z-40", onclick: move |_| open.set(false) }
+            }
+            div {
+                class: if shown {
+                    "{VOLUME_CARD} pl-[4px] py-[4px]"
+                } else if hangs {
+                    "{VOLUME_CARD} pl-[14px] py-[8px] opacity-0 pointer-events-none group-hover/volume:opacity-100 group-hover/volume:pointer-events-auto transition-opacity"
+                },
+                class: if hangs && !dismissed() {
+                    "group-has-[:focus-visible]/volume:opacity-100 group-has-[:focus-visible]/volume:pointer-events-auto"
+                },
+                class: if hangs && ends_bar { "right-[8px]" } else { "right-0" },
+                onpointerdown: move |_| *presses.write() += 1,
+                onpointerup: move |_| wait(),
+                onpointercancel: move |_| wait(),
+                if shown {
+                    {mute(EventHandler::new(move |()| player.toggle_mute()), "w-[40px] h-[40px]")}
+                }
+                PlayerVolumeSlider {
+                    volume,
+                    muted,
+                    for_finger: shown,
+                    on_change: move |v| player.set_volume(v),
+                }
+            }
+        }
+    }
+}
+
+const VOLUME_CARD: &str = "absolute z-50 bottom-full mb-[8px] pr-[14px] flex items-center gap-[4px] rounded-[10px] bg-beet-surface-high border border-beet-border-strong shadow-xl before:absolute before:inset-x-0 before:top-full before:h-[8px]";
+
 /// Isolated 2px top progress line for the mobile mini-player bar so high-frequency playback
 /// position ticks never re-render the rest of the player bar.
 #[component]
@@ -564,21 +678,7 @@ pub(super) fn DevicePlatformIcon(
 /// Subtle 3-bar equalizer pulse shown when a Connect device is actively playing.
 #[component]
 pub(super) fn ConnectEqBars() -> Element {
-    rsx! {
-        span {
-            class: "inline-flex items-end gap-[2px] h-3 shrink-0",
-            aria_hidden: "true",
-            span { class: "w-[2px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar" }
-            span {
-                class: "w-[2px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
-                style: "animation-delay: 180ms;",
-            }
-            span {
-                class: "w-[2px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
-                style: "animation-delay: 360ms;",
-            }
-        }
-    }
+    rsx! { PlayingBars { bar: "w-[2px]", class: "gap-[2px] h-3" } }
 }
 
 /// Shared Connect device switcher body used inside both the desktop popover and the mobile sheet.
@@ -971,7 +1071,7 @@ pub fn StudioPlayerBar(
     let own_lyrics_open = use_signal(|| false);
     let mut rating_popover_open = use_signal(|| false);
     let mut song_menu_open = use_signal(|| false);
-    let palette_key = use_palette_key().unwrap_or(PaletteKey::Unknown);
+    let palette_key = use_palette_key();
     let mut bar_width = use_signal(|| f64::INFINITY);
     let mut words_width = use_signal(|| 0.0);
     let mut choices_width = use_signal(|| CHOICES);
@@ -1114,7 +1214,7 @@ pub fn StudioPlayerBar(
                 div {
                     role: "status",
                     aria_live: "polite",
-                    class: "w-full bg-beet-leaf-surface border-b border-beet-leaf-solid/30 text-beet-leaf-text pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:pl-[calc(1.25rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.25rem+env(safe-area-inset-right,0px))] py-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 text-[12px]",
+                    class: "w-full bg-beet-leaf-surface border-b border-beet-leaf-solid/30 text-beet-leaf-text pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:pl-[calc(20px+env(safe-area-inset-left,0px))] sm:pr-[calc(20px+env(safe-area-inset-right,0px))] py-1 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 text-[12px]",
                     div { class: "flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1",
                         DevicePlatformIcon {
                             platform: rplatform,
@@ -1155,7 +1255,7 @@ pub fn StudioPlayerBar(
 
             // Main Player Bar Container
             div {
-                class: "relative pl-[calc(14px+env(safe-area-inset-left,0px))] pr-[calc(14px+env(safe-area-inset-right,0px))] sm:pl-[calc(1.25rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.25rem+env(safe-area-inset-right,0px))] py-[10px] sm:pt-2 sm:pb-2.5 md:py-0 md:h-[84px] lg:h-[calc(84px+env(safe-area-inset-bottom,0px))] lg:pb-[env(safe-area-inset-bottom,0px)] flex flex-col gap-1.5 md:items-center {COLUMNS} {given_up().song_class()}",
+                class: "relative pl-[calc(14px+env(safe-area-inset-left,0px))] pr-[calc(14px+env(safe-area-inset-right,0px))] sm:pl-[calc(20px+env(safe-area-inset-left,0px))] sm:pr-[calc(20px+env(safe-area-inset-right,0px))] py-[10px] sm:pt-2 sm:pb-2.5 md:py-0 md:h-[84px] lg:h-[calc(84px+env(safe-area-inset-bottom,0px))] lg:pb-[env(safe-area-inset-bottom,0px)] flex flex-col gap-1.5 md:items-center {COLUMNS} {given_up().song_class()}",
                 onresize: move |e: Event<ResizeData>| {
                     e.stop_propagation();
                     if let Ok(size) = e.get_content_box_size() {
@@ -1448,8 +1548,8 @@ pub fn StudioPlayerBar(
                                                 rsx! {
                                                     span {
                                                         role: "img",
-                                                        title: "{preview_hint}",
-                                                        aria_label: "{preview_hint}",
+                                                        title: "{disc_label}. {preview_hint}",
+                                                        aria_label: "{disc_label}. {preview_hint}",
                                                         class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0 leading-none",
                                                         IconDiscover { size: 10 }
                                                         span { class: "hidden @min-[300px]:inline whitespace-nowrap", "{disc_label}" }
@@ -1587,8 +1687,11 @@ pub fn StudioPlayerBar(
                         p { class: "text-[14px] font-medium text-beet-text-secondary truncate",
                             "{t.player_ready_to_listen()}"
                         }
-                        p { class: "text-[12px] text-beet-text-tertiary truncate",
-                            "{palette_key.idle_hint(t)}"
+                        p {
+                            class: "text-[12px] text-beet-text-tertiary truncate",
+                            // The sentence names a key, and it changes once the system is known.
+                            class: if palette_key.is_none() { "invisible" },
+                            {palette_key.unwrap_or(PaletteKey::Unknown).idle_hint(t)}
                         }
                     }
                 }
@@ -1603,9 +1706,9 @@ pub fn StudioPlayerBar(
                         aria_label: "{t.player_toggle_shuffle()}",
                         title: "{t.player_shuffle()}",
                         class: if state.shuffle {
-                            "hidden md:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-leaf-text bg-beet-leaf-surface hover:bg-beet-surface-high hover:brightness-110 cursor-pointer transition-[color,background-color,filter]"
+                            "hidden md:inline-flex w-[32px] h-[32px] rounded-[8px] items-center justify-center text-beet-leaf-text bg-beet-leaf-surface hover:bg-beet-surface-high hover:brightness-110 cursor-pointer transition-[color,background-color,filter]"
                         } else {
-                            "hidden md:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
+                            "hidden md:inline-flex w-[32px] h-[32px] rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
                         },
                         onclick: move |_| player.toggle_shuffle(),
                         IconShuffle { size: 15 }
@@ -1616,7 +1719,7 @@ pub fn StudioPlayerBar(
                         aria_label: "{t.player_previous_track()}",
                         title: "{t.player_previous_shortcut()}",
                         disabled: !has_track,
-                        class: "min-w-[36px] min-h-[36px] md:min-w-[32px] md:min-h-[32px] w-9 h-9 md:w-8 md:h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                        class: "w-[36px] h-[36px] md:w-[32px] md:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                         onclick: move |_| player.previous(),
                         IconSkipBack { size: 16 }
                     }
@@ -1631,9 +1734,9 @@ pub fn StudioPlayerBar(
                         tooltip: t.player_play_pause_shortcut(),
                         disabled: !has_track && state.queue.is_empty(),
                         class: if action_beside_song {
-                            "min-w-[40px] min-h-[40px] w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 cursor-pointer transition-[filter,transform] lg:invisible"
+                            "w-[40px] h-[40px] rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 cursor-pointer transition-[filter,transform] lg:invisible"
                         } else {
-                            "min-w-[40px] min-h-[40px] w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]"
+                            "w-[40px] h-[40px] rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]"
                         },
                         onmounted: move |evt: MountedEvent| wide_play.set(Some(evt.data())),
                         on_toggle: move |_| player.toggle_play_pause(),
@@ -1645,7 +1748,7 @@ pub fn StudioPlayerBar(
                         aria_label: "{t.player_next_track()}",
                         title: "{t.player_next_shortcut()}",
                         disabled: !has_track,
-                        class: "min-w-[36px] min-h-[36px] md:min-w-[32px] md:min-h-[32px] w-9 h-9 md:w-8 md:h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                        class: "w-[36px] h-[36px] md:w-[32px] md:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                         onclick: move |_| player.next(),
                         IconSkipForward { size: 16 }
                     }
@@ -1655,9 +1758,9 @@ pub fn StudioPlayerBar(
                         aria_label: "{repeat_aria_label(state.repeat, t)}",
                         title: "{repeat_aria_label(state.repeat, t)}",
                         class: if state.repeat != RepeatMode::Off {
-                            "hidden md:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-leaf-text bg-beet-leaf-surface hover:bg-beet-surface-high hover:brightness-110 cursor-pointer transition-[color,background-color,filter]"
+                            "hidden md:inline-flex w-[32px] h-[32px] rounded-[8px] items-center justify-center text-beet-leaf-text bg-beet-leaf-surface hover:bg-beet-surface-high hover:brightness-110 cursor-pointer transition-[color,background-color,filter]"
                         } else {
-                            "hidden md:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
+                            "hidden md:inline-flex w-[32px] h-[32px] rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
                         },
                         onclick: move |_| player.cycle_repeat(),
                         if state.repeat == RepeatMode::One {
@@ -1701,11 +1804,11 @@ pub fn StudioPlayerBar(
                             t.player_connect_devices_title()
                         },
                         class: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
-                            "relative w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-gold hover:bg-beet-surface-high cursor-pointer transition-colors"
+                            "relative w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-gold hover:bg-beet-surface-high cursor-pointer transition-colors"
                         } else if is_remote_mode || connect_open() || other_device_count > 0 {
-                            "relative w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-leaf-text hover:bg-beet-surface-high cursor-pointer transition-colors"
+                            "relative w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-leaf-text hover:bg-beet-surface-high cursor-pointer transition-colors"
                         } else {
-                            "relative w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
+                            "relative w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
                         },
                         onclick: move |_| connect_open.toggle(),
                         onkeydown: move |evt: KeyboardEvent| {
@@ -1758,45 +1861,25 @@ pub fn StudioPlayerBar(
                     }
                 }
 
-                // Volume Control (reachable from md+ 768px)
-                div { class: "group/volume relative hidden md:flex items-center gap-[4px] pl-[4px] border-l border-beet-border-subtle",
-                    button {
-                        r#type: "button",
-                        aria_label: if state.muted { t.player_unmute() } else { t.player_mute() },
-                        title: "{t.player_mute_shortcut()}",
-                        class: "w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors",
-                        onclick: move |_| player.toggle_mute(),
-                        if state.muted || state.volume <= 0.001 {
-                            IconVolumeX { size: 16 }
-                        } else if state.volume < 0.5 {
-                            IconVolume1 { size: 16 }
-                        } else {
-                            IconVolume2 { size: 16 }
-                        }
-                    }
-                    div {
-                        class: if given_up() == GivenUp::Slider {
-                            "absolute z-50 bottom-full right-0 mb-[8px] px-[14px] py-[8px] rounded-[10px] bg-beet-surface-high border border-beet-border-strong shadow-xl opacity-0 pointer-events-none before:absolute before:inset-x-0 before:top-full before:h-[8px] group-hover/volume:opacity-100 group-hover/volume:pointer-events-auto group-focus-within/volume:opacity-100 group-focus-within/volume:pointer-events-auto transition-opacity"
-                        },
-                        PlayerVolumeSlider {
-                            volume: state.volume,
-                            muted: state.muted,
-                            on_change: move |v| player.set_volume(v),
-                        }
-                    }
+                VolumeControl {
+                    volume: state.volume,
+                    muted: state.muted,
+                    hangs: given_up() == GivenUp::Slider,
+                    ends_bar: !has_mini_player,
                 }
 
                 // Desktop Pop-Out Floating Mini-Player Toggle
                 if let Some(mini_cb) = on_toggle_mini_player {
+                    // Its icon ends on the margin of the page.
                     button {
                         r#type: "button",
                         aria_pressed: if mini_player_open { "true" } else { "false" },
                         aria_label: if mini_player_open { t.player_close_mini_player_aria() } else { t.player_open_mini_player_aria() },
                         title: if mini_player_open { t.player_close_mini_player() } else { t.player_pop_out_mini_player() },
                         class: if mini_player_open {
-                            "w-8 h-8 rounded-[8px] inline-flex items-center justify-center bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text cursor-pointer transition-colors"
+                            "w-[32px] h-[32px] -mr-[8px] rounded-[8px] inline-flex items-center justify-center bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text cursor-pointer transition-colors"
                         } else {
-                            "w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
+                            "w-[32px] h-[32px] -mr-[8px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
                         },
                         onclick: move |_| mini_cb.call(()),
                         IconPictureInPicture2 { size: 16 }
@@ -1940,23 +2023,30 @@ mod tests {
     }
 
     fn render_player_bar(
-        track: PlayerTrack,
+        track: impl Into<Option<PlayerTrack>>,
         sheet_open: bool,
         preview_can_count: Option<bool>,
     ) -> String {
         #[derive(Props, PartialEq, Clone)]
         struct Harness {
-            track: PlayerTrack,
+            track: Option<PlayerTrack>,
             sheet_open: bool,
             preview_can_count: Option<bool>,
         }
         let mut dom = VirtualDom::new_with_props(
             |h: Harness| {
-                let duration = h.track.duration_secs.map(f64::from).unwrap_or_default();
+                let duration = h
+                    .track
+                    .as_ref()
+                    .and_then(|track| track.duration_secs)
+                    .map(f64::from)
+                    .unwrap_or_default();
                 let state = use_signal(move || {
                     let mut s = crate::PlayerState::default();
-                    s.current_track = Some(h.track.clone());
-                    s.status = crate::PlaybackStatus::Playing;
+                    if h.track.is_some() {
+                        s.status = crate::PlaybackStatus::Playing;
+                    }
+                    s.current_track = h.track.clone();
                     s
                 });
                 let pos = use_signal(|| 64.0f64);
@@ -1980,7 +2070,7 @@ mod tests {
                 }
             },
             Harness {
-                track,
+                track: track.into(),
                 sheet_open,
                 preview_can_count,
             },
@@ -2007,9 +2097,38 @@ mod tests {
                 ..Default::default()
             };
             let html = render_player_bar(track, true, can_count);
-            assert_eq!(html.matches(&format!(r#"title="{hint}""#)).count(), 3);
+            assert_eq!(html.matches(&format!(r#"title="{hint}""#)).count(), 2);
             assert_eq!(html.matches(&format!("{hint}\"")).count(), 6, "{html}");
         }
+    }
+
+    #[test]
+    fn the_mark_of_a_discovery_song_says_first_when_it_leaves() {
+        let track = PlayerTrack {
+            id: "preview".into(),
+            is_discovery: true,
+            days_remaining: Some(2),
+            ..Default::default()
+        };
+        let html = render_player_bar(track, false, Some(false));
+        let said = "Discovery · 2d left. This preview won’t count in your listening history.";
+        for place in ["title", "aria-label"] {
+            assert!(
+                html.contains(&format!("{place}=\"{said}\"")),
+                "{place}: {html}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_empty_player_shows_no_sentence_about_keys_before_it_knows_the_system() {
+        let html = render_player_bar(None, false, None);
+        let before = html
+            .split_once("Command Palette")
+            .expect("its room is there")
+            .0;
+        let line = &before[before.rfind("<p").unwrap()..];
+        assert!(line.contains("invisible"), "{line}");
     }
 
     #[test]

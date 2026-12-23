@@ -6384,8 +6384,8 @@
     .sm\:pr-\[calc\(1\.5rem\+env\(safe-area-inset-right\,0px\)\)\] {
       padding-right: calc(1.5rem + env(safe-area-inset-right,0px));
     }
-    .sm\:pr-\[calc\(1\.25rem\+env\(safe-area-inset-right\,0px\)\)\] {
-      padding-right: calc(1.25rem + env(safe-area-inset-right,0px));
+    .sm\:pr-\[calc\(20px\+env\(safe-area-inset-right\,0px\)\)\] {
+      padding-right: calc(20px + env(safe-area-inset-right,0px));
     }
     .sm\:pb-2\.5 {
       padding-bottom: calc(var(--spacing) * 2.5);
@@ -6393,8 +6393,8 @@
     .sm\:pl-\[calc\(1\.5rem\+env\(safe-area-inset-left\,0px\)\)\] {
       padding-left: calc(1.5rem + env(safe-area-inset-left,0px));
     }
-    .sm\:pl-\[calc\(1\.25rem\+env\(safe-area-inset-left\,0px\)\)\] {
-      padding-left: calc(1.25rem + env(safe-area-inset-left,0px));
+    .sm\:pl-\[calc\(20px\+env\(safe-area-inset-left\,0px\)\)\] {
+      padding-left: calc(20px + env(safe-area-inset-left,0px));
     }
     .sm\:text-right {
       text-align: right;
