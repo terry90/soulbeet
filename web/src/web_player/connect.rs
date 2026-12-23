@@ -1922,9 +1922,24 @@ pub(super) fn use_connect_ws(
                                     }
                                     _ = position_sync.select_next_some() => {
                                         let waits_for = controlled_device_id.peek().clone();
-                                        if waits_for.is_some_and(|id| {
-                                            player_state.peek().remote_away
-                                                && device_break.is_over(&studio.connect_devices.peek(), &id, ui::monotonic_ms())
+                                        let waits_for = waits_for.filter(|_| player_state.peek().remote_away);
+                                        let now_ms = ui::monotonic_ms();
+                                        let back = waits_for.as_ref().and_then(|id| {
+                                            device_break.heard(&studio.connect_devices.peek(), id, true, now_ms).cloned()
+                                        });
+                                        if let Some(device) = back {
+                                            let active_name = player_state.peek().active_device_name.clone();
+                                            mirror_remote_device_into_ui(
+                                                &studio,
+                                                &device,
+                                                active_name,
+                                                &mut player_state,
+                                                &mut position_secs,
+                                                &mut duration_secs,
+                                                &mut remote_queue_window_offset,
+                                            );
+                                        } else if waits_for.is_some_and(|id| {
+                                            device_break.is_over(&studio.connect_devices.peek(), &id, now_ms)
                                         }) {
                                             let device = player_state.peek().remote_device_name.clone().unwrap_or_default();
                                             leave_control(&studio, playback, connect);
@@ -1995,7 +2010,8 @@ pub(super) fn use_connect_ws(
                                                         let current_controlled = controlled_device_id.peek().clone();
                                                         if let Some(cid) = current_controlled {
                                                             let away = player_state.peek().remote_away;
-                                                            if let Some(controlled_dev) = ui::heard_device(&devices, &cid, away) {
+                                                            let now_ms = ui::monotonic_ms();
+                                                            if let Some(controlled_dev) = device_break.heard(&devices, &cid, away, now_ms) {
                                                                 mirror_remote_device_into_ui(
                                                                     &studio,
                                                                     controlled_dev,
@@ -2005,9 +2021,8 @@ pub(super) fn use_connect_ws(
                                                                     &mut duration_secs,
                                                                     &mut remote_queue_window_offset,
                                                                 );
-                                                                device_break.reset();
                                                             } else {
-                                                                device_break.is_over(&devices, &cid, ui::monotonic_ms());
+                                                                device_break.is_over(&devices, &cid, now_ms);
                                                                 wait_for_controlled_device(controlled_device_id, player_state);
                                                             }
                                                         }
@@ -2122,6 +2137,7 @@ pub(super) fn use_connect_ws(
                                                             && ui::TakenMusic::holds_pause_of(
                                                                 &mut taken_music.write(),
                                                                 &from_device_id,
+                                                                ui::monotonic_ms(),
                                                             )
                                                         {
                                                             continue;
@@ -2463,8 +2479,12 @@ fn stop_taken_music(
     if taken_music.peek().is_none() {
         return;
     }
-    let here = playback.player_state.peek().current_track.as_ref().map(|track| track.id.clone());
-    let after = ui::TakenMusic::hear(&mut taken_music.write(), &studio.connect_devices.peek(), here.as_deref());
+    let after = ui::TakenMusic::hear(
+        &mut taken_music.write(),
+        &studio.connect_devices.peek(),
+        &playback.player_state.peek(),
+        ui::monotonic_ms(),
+    );
     match after {
         Some(ui::AfterReturn::PauseThere(target_device_id)) => {
             studio.send_connect(ConnectClientMessage::SendCommand {

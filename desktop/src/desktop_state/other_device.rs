@@ -165,8 +165,12 @@ impl DesktopStudio {
         if self.taken_music.peek().is_none() {
             return;
         }
-        let here = player.state_signal().peek().current_track.as_ref().map(|track| track.id.clone());
-        let after = TakenMusic::hear(&mut self.taken_music.write(), &self.connect_devices.peek(), here.as_deref());
+        let after = TakenMusic::hear(
+            &mut self.taken_music.write(),
+            &self.connect_devices.peek(),
+            &player.state_signal().peek(),
+            ui::monotonic_ms(),
+        );
         match after {
             Some(AfterReturn::PauseThere(device_id)) => {
                 self.send_remote_connect_command(device_id, ConnectCommandDto::Pause);
@@ -186,7 +190,13 @@ impl DesktopStudio {
         device_break: &mut DeviceBreak,
     ) {
         let mut state = player.state_signal();
-        if device_break.is_over(&self.connect_devices.peek(), device_id, ui::monotonic_ms()) {
+        let (away, now_ms) = (state.peek().remote_away, ui::monotonic_ms());
+        let back = device_break.heard(&self.connect_devices.peek(), device_id, away, now_ms).cloned();
+        if let Some(device) = back {
+            self.mirror_remote_device_into_player(player, &device);
+            return;
+        }
+        if device_break.is_over(&self.connect_devices.peek(), device_id, now_ms) {
             let device = state.peek().remote_device_name.clone().unwrap_or_default();
             device_break.reset();
             self.leave_control(player);

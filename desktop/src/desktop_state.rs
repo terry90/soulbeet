@@ -5041,8 +5041,8 @@ impl DesktopStudio {
                 let current_controlled = studio.controlled_device_id.peek().clone();
                 if let Some(ctrl_id) = current_controlled {
                     let away = player.state_signal().peek().remote_away;
-                    if let Some(device) = ui::heard_device(&next_devices, &ctrl_id, away) {
-                        device_break.reset();
+                    let now_ms = ui::monotonic_ms();
+                    if let Some(device) = device_break.heard(&next_devices, &ctrl_id, away, now_ms) {
                         studio.mirror_remote_device_into_player(player, device);
                     } else {
                         studio.wait_for_controlled_device(player, &ctrl_id, device_break);
@@ -5119,6 +5119,7 @@ impl DesktopStudio {
                                     && ui::TakenMusic::holds_pause_of(
                                         &mut studio.taken_music.write(),
                                         &from_device_id,
+                                        ui::monotonic_ms(),
                                     )
                                 {
                                     continue;
@@ -9617,7 +9618,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let told_curation = use_signal(ToldCuration::default);
     let left_devices = use_signal(ui::LeftDevices::default);
     let last_seen_device = use_signal(|| None::<ConnectDevice>);
-    let taken_music = use_signal(|| None::<ui::TakenMusic>);
+    let taken_music = ui::use_taken_music(player_state);
     let guard_modal_track = use_signal(|| None::<PlayerTrack>);
     let guard_preview = use_signal(|| None::<DeleteGuardPreview>);
     let guard_loading = use_signal(|| false);

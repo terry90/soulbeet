@@ -157,7 +157,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let connect_ui_action = use_signal(|| None::<Callback<ConnectUiAction>>);
     let mut left_devices = use_signal(ui::LeftDevices::default);
     let mut last_seen_device = use_signal(|| None::<ConnectDevice>);
-    let mut taken_music = use_signal(|| None::<ui::TakenMusic>);
+    let mut taken_music = ui::use_taken_music(player_state);
     let remote_queue_window_offset = use_signal(|| 0usize);
     let mut local_backup = use_signal(|| None::<LocalPlaybackBackup>);
     let remote_vol_debounce_gen = use_signal(|| 0u64);

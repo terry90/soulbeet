@@ -1,29 +1,58 @@
 //! What this app does while it controls another device and that device is gone for a moment.
 
-use dioxus::prelude::ReadableExt;
+use dioxus::prelude::*;
 use shared::client::{ConnectDevice, PlaybackSnapshot};
 
-use crate::{song_ids, PlayerCommand, PlayerContext, PlayerState, PlayerTrack};
+use crate::{song_ids, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState, PlayerTrack};
 
 /// Clients try again after 30 seconds at the latest, so a device that comes back is here in time.
 pub const DEVICE_RETURNS_WITHIN_MS: u64 = 60_000;
+
+/// An app with nothing in its player may not say so. After this time it counts as heard.
+pub const SILENT_DEVICE_COUNTS_AFTER_MS: u64 = 10_000;
+
+/// A device that is back loads its song before it plays it. What it starts later is new.
+pub const PLAYS_ON_WITHIN_MS: u64 = 15_000;
 
 /// Waits for the controlled device. Time without a connection of our own does not count.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DeviceBreak {
     missing_since: Option<u64>,
+    silent_since: Option<u64>,
 }
 
 impl DeviceBreak {
     /// This app itself has lost its connection.
     pub fn reset(&mut self) {
-        self.missing_since = None;
+        *self = Self::default();
+    }
+
+    /// The device, as soon as it can be controlled again.
+    pub fn heard<'a>(
+        &mut self,
+        devices: &'a [ConnectDevice],
+        device_id: &str,
+        away: bool,
+        now_ms: u64,
+    ) -> Option<&'a ConnectDevice> {
+        let Some(device) = devices.iter().find(|d| d.device_id == device_id) else {
+            self.silent_since = None;
+            return None;
+        };
+        if away && device.snapshot.is_none() {
+            let since = *self.silent_since.get_or_insert(now_ms);
+            if now_ms.saturating_sub(since) < SILENT_DEVICE_COUNTS_AFTER_MS {
+                return None;
+            }
+        }
+        self.reset();
+        Some(device)
     }
 
     /// True when waiting is over: we are connected and the device has not come back in time.
     pub fn is_over(&mut self, devices: &[ConnectDevice], device_id: &str, now_ms: u64) -> bool {
         if devices.is_empty() || devices.iter().any(|d| d.device_id == device_id) {
-            self.reset();
+            self.missing_since = None;
             return false;
         }
         let since = *self.missing_since.get_or_insert(now_ms);
@@ -41,21 +70,13 @@ pub enum Reach {
     Nobody,
 }
 
-/// The device, unless it is away. That lasts until it is back and has said what it plays.
-pub fn heard_device<'a>(
-    devices: &'a [ConnectDevice],
-    device_id: &str,
-    away: bool,
-) -> Option<&'a ConnectDevice> {
-    devices.iter().find(|d| d.device_id == device_id && (!away || d.snapshot.is_some()))
-}
-
 impl Reach {
+    /// `away` lasts until [`DeviceBreak::heard`] finds the device again.
     pub fn of(devices: &[ConnectDevice], device_id: &str, away: bool) -> Self {
         if devices.is_empty() {
             // With a connection this app itself is in the list.
             Self::Nobody
-        } else if heard_device(devices, device_id, away).is_some() {
+        } else if devices.iter().any(|d| d.device_id == device_id && (!away || d.snapshot.is_some())) {
             Self::Device
         } else {
             Self::DeviceGone
@@ -195,12 +216,15 @@ impl LeftDevices {
 }
 
 /// Music that was brought here from a device that was away. If it comes back and still plays it,
-/// it has to stop, and not this app.
+/// it has to stop, and not this app, as long as this app plays that music itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TakenMusic {
     device_id: String,
     song_ids: Vec<String>,
     pause: ServerPause,
+    played_here: bool,
+    /// The device is back and does not play yet.
+    silent_since: Option<u64>,
 }
 
 /// The server asks this app to pause for a device that says it plays. The request and the state of
@@ -226,49 +250,96 @@ impl TakenMusic {
             device_id: device_id.to_string(),
             song_ids: queue.chain(&snapshot.song_id).cloned().collect(),
             pause: ServerPause::NotYet,
+            played_here: false,
+            silent_since: None,
         }
     }
 
+    /// Forgets the music when the listener pauses it here or controls another device.
+    pub fn follow(taken: &mut Option<Self>, here: &PlayerState) {
+        let Some(music) = taken.as_mut() else { return };
+        music.played_here |= here.status.is_active();
+        let paused = matches!(here.status, PlaybackStatus::Paused | PlaybackStatus::Idle);
+        if here.remote_device_id.is_some() || (music.played_here && paused) {
+            *taken = None;
+        }
+    }
+
+    fn is_late(&self, now_ms: u64) -> bool {
+        self.silent_since.is_some_and(|since| now_ms.saturating_sub(since) >= PLAYS_ON_WITHIN_MS)
+    }
+
     /// True for a Pause this app must not follow, at least not before [`Self::hear`].
-    pub fn holds_pause_of(taken: &mut Option<Self>, device_id: &str) -> bool {
+    pub fn holds_pause_of(taken: &mut Option<Self>, device_id: &str, now_ms: u64) -> bool {
         let Some(music) = taken.as_mut().filter(|music| music.device_id == device_id) else {
             return false;
         };
-        if music.pause == ServerPause::Refused {
+        let late = music.is_late(now_ms);
+        if late || music.pause == ServerPause::Refused {
             *taken = None;
         } else {
             music.pause = ServerPause::Held;
         }
-        true
+        !late
     }
 
-    /// The list as the server tells it now, and the song of this app.
+    /// The list as the server tells it now, and the player of this app.
     pub fn hear(
         taken: &mut Option<Self>,
         devices: &[ConnectDevice],
-        here: Option<&str>,
+        here: &PlayerState,
+        now_ms: u64,
     ) -> Option<AfterReturn> {
         let music = taken.as_mut()?;
         let device = devices.iter().find(|d| d.device_id == music.device_id)?;
         let there = device.snapshot.as_ref()?;
-        let is_taken = |song: Option<&str>| song.is_some_and(|song| music.song_ids.iter().any(|id| id == song));
-        let both = there.is_playing && is_taken(there.song_id.as_deref()) && is_taken(here);
+        let is_taken = |song: &str| music.song_ids.iter().any(|id| id == song);
+        let active_here = here.remote_device_id.is_none() && here.status.is_active();
+        let plays_here = active_here && here.current_track.as_ref().is_some_and(|track| is_taken(&track.id));
+        let back_with_it = if there.is_playing {
+            there.song_id.as_deref().is_some_and(is_taken)
+        } else {
+            music.pause != ServerPause::Refused && there.song_id.as_deref().is_none_or(is_taken)
+        };
+        if !plays_here || !back_with_it || music.is_late(now_ms) {
+            let held = music.pause == ServerPause::Held;
+            *taken = None;
+            return (held && active_here && there.is_playing).then_some(AfterReturn::PauseHere);
+        }
+        if !there.is_playing {
+            music.silent_since.get_or_insert(now_ms);
+            return None;
+        }
+        music.silent_since = None;
+        let pause_there = AfterReturn::PauseThere(music.device_id.clone());
         match music.pause {
-            ServerPause::Refused if both => None,
-            ServerPause::NotYet if both => {
+            ServerPause::Refused => None,
+            ServerPause::NotYet => {
                 music.pause = ServerPause::Refused;
-                Some(AfterReturn::PauseThere(music.device_id.clone()))
+                Some(pause_there)
             }
-            pause => {
-                let device_id = taken.take()?.device_id;
-                match pause {
-                    ServerPause::Held if both => Some(AfterReturn::PauseThere(device_id)),
-                    ServerPause::Held => Some(AfterReturn::PauseHere),
-                    _ => None,
-                }
+            ServerPause::Held => {
+                *taken = None;
+                Some(pause_there)
             }
         }
     }
+}
+
+/// The music that was brought here, for as long as it is looked after.
+pub fn use_taken_music(player: Signal<PlayerState>) -> Signal<Option<TakenMusic>> {
+    let mut taken = use_signal(|| None::<TakenMusic>);
+    use_effect(move || {
+        let mut now = taken.read().clone();
+        if now.is_none() {
+            return;
+        }
+        TakenMusic::follow(&mut now, &player.read());
+        if *taken.peek() != now {
+            taken.set(now);
+        }
+    });
+    taken
 }
 
 /// What a device that is away played last, as a transfer would bring it: at the place the player
@@ -415,40 +486,107 @@ mod tests {
         assert!(!left.has("kitchen"));
     }
 
+    /// The player of this app.
+    fn here(song: &str, status: PlaybackStatus) -> PlayerState {
+        let mut state = PlayerState::default();
+        state.hydrate_restored_session(vec![PlayerTrack { id: song.into(), ..Default::default() }], 0, status);
+        state
+    }
+
+    fn controlling(mut state: PlayerState) -> PlayerState {
+        state.remote_device_id = Some("kitchen".into());
+        state
+    }
+
+    fn room(tv: Option<PlaybackSnapshot>) -> [ConnectDevice; 2] {
+        [device("here", false, plays("b")), device("tv", true, tv)]
+    }
+
+    fn loads(song: &str) -> Option<PlaybackSnapshot> {
+        Some(PlaybackSnapshot { is_playing: false, ..plays(song).unwrap() })
+    }
+
     #[test]
     fn a_device_that_comes_back_with_the_music_taken_from_it_is_stopped_once() {
-        let room = |snapshot| [device("here", false, plays("b")), device("tv", true, snapshot)];
-        let paused = PlaybackSnapshot { is_playing: false, ..plays("b").unwrap() };
+        use PlaybackStatus::{Loading, Paused, Playing};
+        let failed = PlaybackStatus::Error(crate::PlaybackFailure::NoServer);
         let there = || Some(AfterReturn::PauseThere("tv".into()));
-        // What plays there, what stands here, and what follows if the Pause of the server was held.
+        let pause_here = || Some(AfterReturn::PauseHere);
+        let controls = controlling(here("b", Playing));
+        // What plays there, what this app does, and what follows, also if the Pause of the server
+        // was held.
         for (tv, here, told, with_pause) in [
-            (plays("b"), "b", there(), there()),
-            (plays("a"), "b", there(), there()),
-            (plays("z"), "b", None, Some(AfterReturn::PauseHere)),
-            (plays("b"), "z", None, Some(AfterReturn::PauseHere)),
-            (Some(paused.clone()), "b", None, Some(AfterReturn::PauseHere)),
+            (plays("b"), here("b", Playing), there(), there()),
+            (plays("a"), here("b", Loading), there(), there()),
+            (plays("z"), here("b", Playing), None, pause_here()),
+            (plays("b"), here("z", Playing), None, pause_here()),
+            (plays("b"), here("b", Paused), None, None),
+            (plays("b"), here("b", failed), None, None),
+            (plays("b"), controls, None, None),
         ] {
             for pause_first in [true, false] {
                 let mut music = Some(TakenMusic::from_device("tv", &plays("b").unwrap()));
-                assert_eq!(TakenMusic::hear(&mut music, &[device("here", true, None)], Some(here)), None);
-                assert_eq!(TakenMusic::hear(&mut music, &room(None), Some(here)), None, "it has not said anything yet");
-                assert!(!TakenMusic::holds_pause_of(&mut music, "kitchen"));
+                assert_eq!(TakenMusic::hear(&mut music, &[device("here", true, None)], &here, 1), None);
+                assert_eq!(TakenMusic::hear(&mut music, &room(None), &here, 1), None, "it has not said anything yet");
+                assert!(!TakenMusic::holds_pause_of(&mut music, "kitchen", 1));
                 if pause_first {
-                    assert!(TakenMusic::holds_pause_of(&mut music, "tv"));
+                    assert!(TakenMusic::holds_pause_of(&mut music, "tv", 1));
                 }
                 let expected = if pause_first { &with_pause } else { &told };
-                assert_eq!(TakenMusic::hear(&mut music, &room(tv.clone()), Some(here)), *expected);
-                assert_eq!(TakenMusic::hear(&mut music, &room(tv.clone()), Some(here)), None, "only once");
+                assert_eq!(TakenMusic::hear(&mut music, &room(tv.clone()), &here, 1), *expected, "{tv:?} {here:?}");
+                assert_eq!(TakenMusic::hear(&mut music, &room(tv.clone()), &here, 1), None, "only once");
                 let late = !pause_first && told.is_some();
-                assert_eq!(TakenMusic::holds_pause_of(&mut music, "tv"), late, "the one for that return");
-                assert!(!TakenMusic::holds_pause_of(&mut music, "tv"));
+                assert_eq!(TakenMusic::holds_pause_of(&mut music, "tv", 1), late, "the one for that return");
+                assert!(!TakenMusic::holds_pause_of(&mut music, "tv", 1));
             }
         }
         // It has stopped: what it plays from now on is new.
         let mut music = Some(TakenMusic::from_device("tv", &plays("b").unwrap()));
-        assert_eq!(TakenMusic::hear(&mut music, &room(plays("b")), Some("b")), there());
-        assert_eq!(TakenMusic::hear(&mut music, &room(Some(paused)), Some("b")), None);
-        assert!(!TakenMusic::holds_pause_of(&mut music, "tv"));
+        assert_eq!(TakenMusic::hear(&mut music, &room(plays("b")), &here("b", Playing), 1), there());
+        assert_eq!(TakenMusic::hear(&mut music, &room(loads("b")), &here("b", Playing), 1), None);
+        assert!(!TakenMusic::holds_pause_of(&mut music, "tv", 1));
+    }
+
+    #[test]
+    fn a_device_that_is_back_has_a_moment_to_load_its_song() {
+        let playing = here("b", PlaybackStatus::Playing);
+        let nothing_yet = Some(state(serde_json::json!({})));
+        for first in [loads("b"), nothing_yet] {
+            for (after, stopped) in [(PLAYS_ON_WITHIN_MS - 1, true), (PLAYS_ON_WITHIN_MS, false)] {
+                for pause_first in [true, false] {
+                    let mut music = Some(TakenMusic::from_device("tv", &plays("b").unwrap()));
+                    let mut hear = |tv, now_ms| TakenMusic::hear(&mut music, &room(tv), &playing, now_ms);
+                    assert_eq!(hear(first.clone(), 100), None);
+                    assert_eq!(hear(first.clone(), 5_000), None);
+                    let held = pause_first && TakenMusic::holds_pause_of(&mut music, "tv", 100 + after);
+                    assert_eq!(held, pause_first && stopped);
+                    let told = TakenMusic::hear(&mut music, &room(plays("b")), &playing, 100 + after);
+                    assert_eq!(told, stopped.then(|| AfterReturn::PauseThere("tv".into())), "{after}");
+                }
+            }
+        }
+        // Somebody chose another song there.
+        let mut music = Some(TakenMusic::from_device("tv", &plays("b").unwrap()));
+        TakenMusic::hear(&mut music, &room(loads("z")), &playing, 1);
+        assert_eq!(music, None);
+    }
+
+    #[test]
+    fn the_taken_music_is_forgotten_when_it_is_paused_here_or_another_device_is_controlled() {
+        use PlaybackStatus::{Loading, Paused, Playing};
+        let failed = PlaybackStatus::Error(crate::PlaybackFailure::NoServer);
+        let controls = controlling(here("z", Paused));
+        for (seen, stays) in [
+            (vec![here("own", Paused), here("b", Loading), here("b", Playing)], true),
+            (vec![here("b", Playing), here("b", Paused), here("b", Playing)], false),
+            (vec![here("b", Playing), here("b", failed), here("a", Loading)], true),
+            (vec![here("b", Playing), controls, here("b", Playing)], false),
+            (vec![here("b", Playing), PlayerState::default()], false),
+        ] {
+            let mut music = Some(TakenMusic::from_device("tv", &plays("b").unwrap()));
+            seen.iter().for_each(|player| TakenMusic::follow(&mut music, player));
+            assert_eq!(music.is_some(), stays, "{seen:?}");
+        }
     }
 
     #[test]
@@ -489,5 +627,28 @@ mod tests {
         let mut spoken = back;
         spoken[1].snapshot = Some(state(serde_json::json!({"song_id": "a"})));
         assert_eq!(Reach::of(&spoken, "tv", true), Reach::Device);
+    }
+
+    /// An album is sent to a device with nothing in its player, after a break.
+    #[test]
+    fn a_device_with_an_empty_player_is_controlled_again_although_it_says_nothing() {
+        let gone = [device("me", true, None)];
+        let silent = [device("me", true, None), device("tv", false, None)];
+        let mut away = DeviceBreak::default();
+        assert!(away.heard(&silent, "tv", false, 0).is_some(), "it was never away");
+        assert!(away.heard(&gone, "tv", true, 1_000).is_none());
+        assert!(away.heard(&silent, "tv", true, 5_000).is_none());
+        assert!(away.heard(&gone, "tv", true, 6_000).is_none(), "gone again: its time starts new");
+        assert!(away.heard(&silent, "tv", true, 7_000).is_none());
+        assert!(!away.is_over(&silent, "tv", 9_000));
+        let counts = 7_000 + SILENT_DEVICE_COUNTS_AFTER_MS;
+        assert!(away.heard(&silent, "tv", true, counts - 1).is_none());
+        assert!(away.heard(&silent, "tv", true, counts).is_some());
+        let album = PlayerCommand::PlayCollection { tracks: vec![PlayerTrack::default()], shuffle: false };
+        let reach = Reach::of(&silent, "tv", false);
+        assert_eq!(album.clone().pressed(reach, &PlayerState::default()), RemotePress::Send(album));
+
+        let empty = [device("tv", false, Some(state(serde_json::json!({}))))];
+        assert!(DeviceBreak::default().heard(&empty, "tv", true, 0).is_some(), "it says that it is empty");
     }
 }
