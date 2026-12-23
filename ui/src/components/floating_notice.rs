@@ -316,6 +316,17 @@ mod tests {
         assert_eq!(html.matches("beet-notice-check").count(), 1);
     }
 
+    #[tokio::test]
+    async fn news_nobody_waits_for_never_replaces_a_message() {
+        let html = shown_after(|notices| {
+            notices.mention("Synced".into());
+            assert_eq!(notices.slot.peek().1, Some(Message::Status("Synced".into())));
+            notices.show("Not deleted".into());
+            notices.mention("Synced".into());
+        });
+        assert!(html.contains("Not deleted"));
+    }
+
     #[test]
     fn only_the_front_dialog_owns_the_live_region() {
         let mut dom = VirtualDom::new(|| {

@@ -301,6 +301,16 @@ class QueueSheetTest {
     }
 
     @Test
+    fun aSongThatReturnsOutOfSightLeavesTheKeyboardAtDone() {
+        val songs = listOf("Opener", "Moth Lantern", "Cold Frame") + (1..40).map { "Song $it" }
+        showForKeyboard(queueState(songs, playing = 1))
+        minus("Cold Frame").performClick()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Song 40"))
+        compose.onNodeWithText(text(R.string.modal_undo)).performClick()
+        compose.onNodeWithText(text(R.string.modal_done)).assertIsFocused()
+    }
+
+    @Test
     fun aFingerLeavesTheFocusWhereItIs() {
         showForKeyboard(mode = InputMode.Touch)
         minus("Cold Frame").performClick()

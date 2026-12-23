@@ -215,7 +215,7 @@ private fun canLoad(state: AppUiState) = !state.isRemoteControlling && state.isL
 
 /** Where the keyboard goes when a row it was on is gone, or when Undo brings rows back. */
 private class QueueFocus {
-    /** [find] gets the queue as it is afterwards. Without a row Edit or Done takes the focus. */
+    /** [find] gets the queue as it is afterwards. Without a row in sight Edit or Done takes the focus. */
     private class Waiting(val order: List<String>, val onRemove: Boolean, val find: (QueueSections) -> String?)
 
     private var waiting: Waiting? = null
@@ -248,7 +248,8 @@ private class QueueFocus {
         onRemove = before.onRemove
         key = before.find(sections)
         withFrameNanos {}
-        (if (key == null) edit else requester).requestFocusIfPresent()
+        // The row may be one the list has scrolled past.
+        if (key == null || !requester.requestFocusIfPresent()) edit.requestFocusIfPresent()
     }
 
     fun onRow(row: QueueRow) = if (key == row.key && !onRemove) Modifier.focusRequester(requester) else Modifier
