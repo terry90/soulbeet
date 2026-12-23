@@ -2,9 +2,9 @@
 
 use serde::Serialize;
 
-/// Posts to a server function whose only argument is called `req`. False if the browser did not
-/// take the request. True does not say that it arrived.
-pub(crate) fn send(path: &str, req: &impl Serialize) -> bool {
+/// Posts to a server function whose only argument is called `req`, for the account `user_id` and no
+/// other. False if the browser did not take the request. True does not say that it arrived.
+pub(crate) fn send(path: &str, user_id: &str, req: &impl Serialize) -> bool {
     #[cfg(feature = "web")]
     {
         let Ok(body) = serde_json::to_string(&serde_json::json!({ "req": req })) else {
@@ -20,12 +20,12 @@ pub(crate) fn send(path: &str, req: &impl Serialize) -> bool {
         };
         window
             .navigator()
-            .send_beacon_with_opt_blob(path, Some(&blob))
+            .send_beacon_with_opt_blob(&format!("{path}?account={user_id}"), Some(&blob))
             .unwrap_or(false)
     }
     #[cfg(not(feature = "web"))]
     {
-        let _ = (path, req);
+        let _ = (path, user_id, req);
         false
     }
 }

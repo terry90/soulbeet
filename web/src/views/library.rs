@@ -490,12 +490,25 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                 let req_id = artists_req_id.peek().wrapping_add(1);
                 artists_req_id.set(req_id);
                 spawn(async move {
-                    if let Ok(list) = fetch_artists(&info).await {
-                        if *artists_req_id.peek() == req_id && *artists_list.peek() != list {
-                            artists_list.set(list);
+                    let res = fetch_artists(&info).await;
+                    if *artists_req_id.peek() != req_id {
+                        return;
+                    }
+                    match res {
+                        Ok(list) => {
+                            if *artists_list.peek() != list {
+                                artists_list.set(list);
+                            }
                             artists_error.set(None);
                         }
+                        // It took the place of the load that the page shows.
+                        Err(e) if *artists_loading.peek() => {
+                            loaded_artists_key.set(None);
+                            artists_error.set(Some(e));
+                        }
+                        Err(_) => {}
                     }
+                    artists_loading.set(false);
                 });
             }
             LibraryTab::Albums => {
@@ -504,8 +517,9 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                 }
                 albums_synced_rev.set(rev);
                 let sort = *album_sort.peek();
-                let current_len = albums_list.peek().len();
-                let target_len = (current_len as u32).max(ALBUM_LIST_PAGE_SIZE);
+                let more = if *albums_loading_more.peek() { ALBUM_LIST_PAGE_SIZE } else { 0 };
+                let current_len = albums_list.peek().len() as u32;
+                let target_len = (current_len + more).max(ALBUM_LIST_PAGE_SIZE);
                 let req_id = albums_req_id.peek().wrapping_add(1);
                 albums_req_id.set(req_id);
                 spawn(async move {
@@ -517,12 +531,25 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                         let chunk = target_len
                             .saturating_sub(offset)
                             .clamp(1, MAX_ALBUMS_PAGE);
-                        let Ok(page) = fetch_album_list(&info, sort, chunk, offset).await else {
-                            return;
-                        };
+                        let res = fetch_album_list(&info, sort, chunk, offset).await;
                         if *albums_req_id.peek() != req_id {
                             return;
                         }
+                        let page = match res {
+                            Ok(page) => page,
+                            Err(e) => {
+                                // It took the place of the load that the page shows.
+                                if *albums_loading_more.peek() {
+                                    studio.show_toast(t.library_err_load_more_albums(&e));
+                                } else if *albums_loading.peek() {
+                                    loaded_albums_key.set(None);
+                                    albums_error.set(Some(e));
+                                }
+                                albums_loading.set(false);
+                                albums_loading_more.set(false);
+                                return;
+                            }
+                        };
                         let raw_len = page.len();
                         let (next_offset, page_has_more) =
                             merge_album_page(&mut next, page, offset, chunk);
@@ -532,9 +559,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                             break;
                         }
                     }
-                    if *albums_req_id.peek() != req_id {
-                        return;
-                    }
+                    albums_loading.set(false);
+                    albums_loading_more.set(false);
                     if *albums_list.peek() != next {
                         albums_list.set(next);
                     }

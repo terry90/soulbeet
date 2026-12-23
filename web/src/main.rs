@@ -608,6 +608,16 @@ fn AuthGuard() -> Element {
     let current = use_route::<Route>();
     let redirect_pending = auth_guard_redirect_pending(auth.is_logged_in(), &current);
 
+    // The open page belongs to whoever was here before, for example their playlist.
+    let mut listener = use_hook(|| CopyValue::new(auth.peek_user_id()));
+    use_effect(move || {
+        let now = auth.user_id();
+        let before = listener.replace(now.clone());
+        if before.is_some() && now.is_some() && before != now {
+            nav.replace(Route::HomePage {});
+        }
+    });
+
     use_effect(use_reactive(&current, move |route| {
         match (auth.is_logged_in(), &route) {
             (false, r) if is_login_route(r) => {}

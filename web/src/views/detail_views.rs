@@ -8,13 +8,15 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use shared::download::DownloadQuery;
-use shared::metadata::{AlbumEdition, CatalogAlbumDetail};
+use shared::metadata::{AlbumEdition, CatalogAlbum, CatalogAlbumDetail};
 use shared::recommendation::SeedRadioRequest;
+use shared::standing::OnItsWay;
 use soulbeet_i18n::{use_i18n, use_locale_signal, Locale, Translator};
 use ui::{
-    format_duration, friendly_error, number_column, use_album_facts, use_collection_presses, use_player,
-    web_cover_art_url,
-    AlbumEditionsPickerModal, AlbumFactLine, AlbumFactLineLoading, AlbumRowsLoading,
+    format_duration, friendly_error, number_column, use_album_asks, use_album_facts,
+    use_collection_presses, use_player, web_cover_art_url, CatalogSlot, ChangingWords,
+    AlbumEditionsPickerModal, AlbumFactLine, AlbumFactLineLoading, AlbumRowsLoading, IconActivity, IconCheck,
+    IconRefreshCw, IconSlidersHorizontal,
     ArtFallbackKind, CollectionActions, ConfirmModal, CoverImage, DecisionSong, IconChevronLeft,
     IconCopy, IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader,
     IconPencil, IconPlay, IconRadio, IconSearch, IconShare2, IconTrash2, IconUser, IconX, MenuTone,
@@ -27,7 +29,9 @@ use crate::navidrome_web::{
     fetch_album_detail, fetch_album_tracks, fetch_artist_detail, fetch_playlist_detail,
     SubsonicAlbumSummary, SubsonicArtistSummary, SubsonicPlaylistSummary,
 };
+use crate::source_picks::SourcePicks;
 use crate::views::album_card_menu::AlbumCardMenu;
+use crate::views::SearchRouteQuery;
 use crate::web_player::use_studio;
 use crate::Route;
 
@@ -784,6 +788,70 @@ pub fn PlaylistDetailPage(id: String) -> Element {
     }
 }
 
+/// Asks for an edition like Search asks for an album: once, and not while the list of transfers is
+/// old or nothing may be asked for.
+#[component]
+fn EditionDownload(album: CatalogAlbum) -> Element {
+    let t = use_i18n();
+    let nav = use_navigator();
+    let player = use_player();
+    let mut studio = use_studio();
+    let albums = use_album_asks();
+    let picks = use_context::<SourcePicks>();
+    let on_its_way = use_memo(move || OnItsWay::of(studio.downloads.read().values()));
+    let words = |slot: &CatalogSlot| match slot {
+        CatalogSlot::Get => t.library_download_edition(),
+        CatalogSlot::Getting { .. } => t.search_desktop_downloading(),
+        CatalogSlot::Choose => t.search_pick_a_source(),
+        CatalogSlot::Failed => t.modal_retry(),
+        CatalogSlot::InTransfers { .. } => t.search_view_transfer(),
+        CatalogSlot::Ready => t.downloads_state_in_library(),
+    };
+    let slot = albums.edition_state(&album, &on_its_way.read()).slot;
+    let waits = matches!(slot, CatalogSlot::Getting { .. } | CatalogSlot::Ready);
+    let press = {
+        let slot = slot.clone();
+        move |_| match (&slot, albums.found(&album.id)) {
+            (CatalogSlot::Getting { .. } | CatalogSlot::Ready, _) => {}
+            (CatalogSlot::InTransfers { .. }, _) => studio.open_downloads_drawer(),
+            (CatalogSlot::Choose, Some((search_id, found))) => {
+                let query = DownloadQuery::new(vec![]).album(album.to_album());
+                picks.album.open_found(&search_id, found, query);
+                let query = SearchRouteQuery::default();
+                picks.remember_search(query.clone());
+                nav.push(Route::SearchPage { query });
+            }
+            _ if studio.holds_request(player) => {}
+            _ => albums.get(album.clone()),
+        }
+    };
+    rsx! {
+        button {
+            r#type: "button",
+            aria_disabled: waits,
+            class: "inline-flex items-center justify-center min-h-[36px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 aria-disabled:opacity-50 transition-[filter] cursor-pointer aria-disabled:cursor-default",
+            onclick: press,
+            ChangingWords {
+                words: [CatalogSlot::Get, CatalogSlot::Choose, CatalogSlot::Failed, CatalogSlot::InTransfers { needs_attention: false }, CatalogSlot::Ready]
+                    .iter()
+                    .map(|slot| words(slot).to_string())
+                    .collect::<Vec<_>>(),
+                showing: words(&slot),
+                working: words(&CatalogSlot::Getting { percent: None }).to_string(),
+                // Always one, so that every word has the same room.
+                icon: match &slot {
+                    CatalogSlot::Choose => rsx! { IconSlidersHorizontal { size: 16 } },
+                    CatalogSlot::Failed => rsx! { IconRefreshCw { size: 16 } },
+                    CatalogSlot::InTransfers { .. } => rsx! { IconActivity { size: 16 } },
+                    CatalogSlot::Ready => rsx! { IconCheck { size: 16 } },
+                    _ => rsx! { IconDownload { size: 16 } },
+                },
+                icon_gap: "mr-[6px]",
+            }
+        }
+    }
+}
+
 /// Dedicated Album Detail route (`/album/:id`).
 #[component]
 pub fn AlbumDetailPage(id: String) -> Element {
@@ -817,7 +885,6 @@ pub fn AlbumDetailPage(id: String) -> Element {
     let mut edition_detail_loading = use_signal(|| false);
     let mut edition_detail_error = use_signal(|| None::<String>);
     let mut edition_detail_req_id = use_signal(|| 0u64);
-    let mut edition_downloading = use_signal(|| false);
 
     use_effect(move || {
         let (aid, route_changed) = route.start_load();
@@ -837,7 +904,6 @@ pub fn AlbumDetailPage(id: String) -> Element {
             edition_detail.set(None);
             edition_detail_loading.set(false);
             edition_detail_error.set(None);
-            edition_downloading.set(false);
             let next_ed = editions_req_id.peek().wrapping_add(1);
             editions_req_id.set(next_ed);
             let next_ed_det = edition_detail_req_id.peek().wrapping_add(1);
@@ -1160,53 +1226,8 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                         }
                                     }
                                     div { class: "flex items-center gap-2 shrink-0",
-                                        if let Some(det) = edition_detail.read().clone() {
-                                            {
-                                                let det_dl = det.clone();
-                                                let busy = edition_downloading();
-                                                rsx! {
-                                                    button {
-                                                        r#type: "button",
-                                                        disabled: busy,
-                                                        class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 disabled:opacity-50 transition-[filter] cursor-pointer",
-                                                        onclick: move |_| {
-                                                            if *edition_downloading.peek() {
-                                                                return;
-                                                            }
-                                                            edition_downloading.set(true);
-                                                            let album_model = det_dl.album.to_album();
-                                                            let track_models: Vec<_> = det_dl
-                                                                .tracks
-                                                                .iter()
-                                                                .map(|track| track.to_track())
-                                                                .collect();
-                                                            let title_toast = album_model.title.clone();
-                                                            spawn(async move {
-                                                                let query = DownloadQuery::new(track_models).album(album_model);
-                                                                match auth.call(api::auto_download(api::AutoDownloadRequest { query })).await {
-                                                                    Ok(api::AutoDownloadResult::Accepted { .. }) => {
-                                                                        studio.show_toast(t.search_queued_item_download(&title_toast));
-                                                                        studio.open_downloads_drawer();
-                                                                    }
-                                                                    Ok(api::AutoDownloadResult::Error(f)) => {
-                                                                        studio.show_toast(t.library_download_failed(&f.message));
-                                                                    }
-                                                                    Err(err) => {
-                                                                        studio.show_toast(t.library_download_failed(friendly_error(&err)));
-                                                                    }
-                                                                }
-                                                                edition_downloading.set(false);
-                                                            });
-                                                        },
-                                                        if busy {
-                                                            IconLoader { size: 13 }
-                                                        } else {
-                                                            IconDownload { size: 13 }
-                                                        }
-                                                        span { "{t.library_download_edition()}" }
-                                                    }
-                                                }
-                                            }
+                                        if let Some(detail) = edition_detail.read().clone() {
+                                            EditionDownload { key: "{detail.album.id}", album: detail.album }
                                         }
                                         button {
                                             r#type: "button",

@@ -153,6 +153,7 @@ pub async fn change_password(
     current_password: String,
     password: String,
 ) -> Result<(), ServerFnError> {
+    super::guard::check_named_account(&auth.0.user_id, &headers, &uri)?;
     let session = SessionCookie::for_request(&headers, &uri)?;
     let user = models::user::User::find_by_id(&auth.0.user_id)
         .await

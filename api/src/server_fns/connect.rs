@@ -53,13 +53,15 @@ struct RegisteredDevice {
 /// `DeviceList`, `PlaybackUpdated`, and targeted `Command` events, and removes the device
 /// cleanly on disconnect.
 #[allow(clippy::too_many_arguments)]
-#[get("/api/ws/connect?device_id&name&platform", auth: AuthSession, cookies: Cookies, headers: HeaderMap, uri: Uri)]
+#[get("/api/ws/connect?device_id&name&platform&account", auth: AuthSession, cookies: Cookies, headers: HeaderMap, uri: Uri)]
 pub async fn connect_ws(
     device_id: Option<String>,
     name: Option<String>,
     platform: Option<String>,
+    account: Option<String>,
     options: WebSocketOptions,
 ) -> Result<Websocket<ConnectClientMessage, ConnectServerEvent>, ServerFnError> {
+    super::check_account(&auth.0.user_id, account.as_deref())?;
     let user = auth.0.id();
 
     let public_url = crate::config::CONFIG

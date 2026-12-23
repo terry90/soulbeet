@@ -92,6 +92,16 @@ fn may_still_arrive(error: &ServerFnError) -> bool {
     }
 }
 
+/// Whether a deletion can have happened although it got no answer. A server that asks to slow down
+/// did nothing.
+fn may_be_deleted(error: &ServerFnError) -> bool {
+    match error {
+        ServerFnError::ServerError { code: 429, .. } => false,
+        ServerFnError::Deserialization(_) => true,
+        _ => may_still_arrive(error),
+    }
+}
+
 /// Whether the server still has a song that was to be deleted. None if it cannot tell now.
 async fn server_still_has(auth: Auth, song_id: &str) -> Option<bool> {
     match &auth.call(api::curation_guard_preview(song_id.to_string())).await {
@@ -284,8 +294,8 @@ impl WebStudioContext {
                     },
                     move || {
                         // Another account may have taken over, and its songs are not meant.
-                        if auth.peek_user_id() == leaving_user {
-                            crate::beacon::send("/api/curation/rate", &request);
+                        if let Some(user) = leaving_user.filter(|user| auth.peek_user_id().as_ref() == Some(user)) {
+                            crate::beacon::send("/api/curation/rate", &user, &request);
                         }
                     },
                 );
@@ -550,8 +560,12 @@ impl WebStudioContext {
             },
             move |cut| async move {
                 match removal {
-                    Removal::Drop | Removal::Delete => {
-                        studio.send_drop(auth, player, sent, removal, cut, t).await;
+                    Removal::Drop => studio.send_drop(auth, player, sent, removal, cut, t).await,
+                    Removal::Delete => {
+                        studio.send_drop(auth, player, sent.clone(), removal, cut, t).await;
+                        if studio.pending_drops.peek().waits(&sent) {
+                            studio.in_provider(studio.find_out(auth, player, sent));
+                        }
                     }
                     Removal::Hide => studio.send_hide(auth, player, sent, cut, t).await,
                 }
@@ -560,12 +574,12 @@ impl WebStudioContext {
                 let taken = match removal {
                     _ if !may_send => false,
                     Removal::Drop | Removal::Delete => {
-                        crate::beacon::send("/api/curation/drop", &drop_request(&left, removal))
+                        crate::beacon::send("/api/curation/drop", &leaving, &drop_request(&left, removal))
                     }
                     Removal::Hide => {
                         let (star, rate) = hide_requests(&left);
-                        crate::beacon::send("/api/curation/star", &star)
-                            & crate::beacon::send("/api/curation/rate", &rate)
+                        crate::beacon::send("/api/curation/star", &leaving, &star)
+                            & crate::beacon::send("/api/curation/rate", &leaving, &rate)
                     }
                 };
                 if !taken {
@@ -626,6 +640,13 @@ impl WebStudioContext {
             self.show_toast(t.undo_drop_waiting(&item.title));
             return;
         }
+        if removal == Removal::Delete && sent.as_ref().is_err_and(may_be_deleted) {
+            waiting_removals::remember(&user_id, &item, removal);
+            if let Some(cut) = cut {
+                self.pending_drops.write().keep_place(&item.song_id, cut);
+            }
+            return;
+        }
         if !unheard {
             waiting_removals::forget(&user_id, &item);
         }
@@ -636,12 +657,11 @@ impl WebStudioContext {
                 let reason = t.errors_code_import_already_in_library();
                 self.show_toast(removal.failure(t, &item.title, reason));
             }
+            Ok(result) if result.action == CurationAction::DeletedFromLibrary => {
+                self.say_deleted(&item, t);
+            }
             Ok(result) => {
                 match result.action {
-                    CurationAction::DeletedFromLibrary => {
-                        self.starred_tracks.write().retain(|t| t.id != item.song_id);
-                        self.show_toast(t.library_album_deleted_toast(&item.title));
-                    }
                     CurationAction::ProtectedAndUnstarred => {
                         item.ids().for_each(|id| player.song_is_back(id));
                         self.unhide_song(&item, removal);
@@ -663,12 +683,27 @@ impl WebStudioContext {
                 self.pending_drops.write().show(&item);
             }
             Err(e) => {
-                if auth.session_ended() {
-                    // The page leaves for the login, and its message with it.
-                    waiting_removals::remember(&user_id, &item, removal);
-                }
                 self.bring_back_here(player, &item, removal, cut);
                 self.show_toast(removal.failure(t, &item.title, &failure_reason(&e, t)));
+            }
+        }
+    }
+
+    fn say_deleted(&mut self, item: &PendingDropItem, t: Translator) {
+        self.starred_tracks.write().retain(|t| t.id != item.song_id);
+        self.show_toast(t.library_album_deleted_toast(&item.title));
+        self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
+        self.pending_drops.write().show(item);
+    }
+
+    /// Asks about a deletion without an answer until the server tells what became of it.
+    async fn find_out(self, auth: Auth, player: PlayerContext, item: PendingDropItem) {
+        let pauses = ui::deletion_looks(true).iter().copied();
+        for pause in pauses.chain(std::iter::repeat(30_000)) {
+            ui::sleep_ms(pause).await;
+            self.settle_waiting_removals(auth, player).await;
+            if !self.pending_drops.peek().waits(&item) {
+                return;
             }
         }
     }
@@ -716,10 +751,12 @@ impl WebStudioContext {
     }
 
     /// The page goes away. What is still open leaves with it, and a deletion without an answer is
-    /// written down so that the next start can say if it got lost.
-    pub(super) fn leave_removals(self, user_id: &str) {
+    /// written down so that the next start can say if it got lost. When somebody else signed in,
+    /// the server has refused all of it, so every note stays with `user_id`.
+    pub(super) fn leave_removals(self, auth: Auth, user_id: &str) {
+        let is_replaced = auth.peek_user_id().is_some_and(|now| now != user_id);
         for (item, removal) in self.pending_drops.peek().waiting() {
-            if removal == Removal::Delete {
+            if removal == Removal::Delete || is_replaced {
                 waiting_removals::remember(user_id, item, removal);
             }
         }
@@ -789,11 +826,26 @@ impl WebStudioContext {
         let Some(user_id) = auth.peek_user_id() else {
             return;
         };
-        let (found, wait) = waiting_removals::of_listener(&user_id);
+        let (mut found, wait) = waiting_removals::of_listener(&user_id);
         if found.is_empty() {
             return;
         }
         let t = current_translator();
+        // What this page sent itself waits for nobody, so a deletion that did arrive is told now.
+        let sent_here = |(item, removal): &(PendingDropItem, Removal)| {
+            *removal == Removal::Delete
+                && self.pending_drops.peek().waits(item)
+                && !self.undo.is_open(&item.undo_key())
+        };
+        let asked: Vec<_> = found.iter().filter(|removal| sent_here(removal)).cloned().collect();
+        for (item, removal) in asked {
+            if server_still_has(auth, &item.song_id).await == Some(false) {
+                if waiting_removals::forget(&user_id, &item) {
+                    self.say_deleted(&item, t);
+                }
+                found.retain(|other| *other != (item.clone(), removal));
+            }
+        }
         let undo = self.undo;
         let is_open = |item: &PendingDropItem| undo.is_open(&item.undo_key());
         for (item, removal) in &found {
@@ -830,10 +882,13 @@ impl WebStudioContext {
             // Another tab may have asked as well. The one that takes the note away says it.
             let is_mine = waiting_removals::forget(&user_id, &item);
             if there {
-                self.unhide_song(&item, removal);
+                let place = self.pending_drops.write().show(&item);
+                self.bring_back_here(player, &item, removal, place);
                 if is_mine {
                     lost.push((item, removal));
                 }
+            } else if is_mine && self.pending_drops.peek().waits(&item) {
+                self.say_deleted(&item, t);
             } else {
                 self.pending_drops.write().show(&item);
             }
@@ -876,6 +931,45 @@ impl WebStudioContext {
         player.song_is_gone(song_id);
         player.remove_track_from_queue(song_id);
         self.notify_mix_drop_committed(song_id, None);
+    }
+
+    /// Shows the song again everywhere. Navidrome gives a file that comes back its old ID.
+    pub(super) fn song_returned(&mut self, song_id: &str) {
+        if self.deleted_song_ids.peek().iter().any(|id| id == song_id) {
+            self.deleted_song_ids.write().retain(|id| id != song_id);
+        }
+    }
+
+    /// The Library has changed. What was deleted here can be in it again, from wherever it came.
+    pub(super) async fn find_returned(mut self, auth: Auth) {
+        let change = *self.library_rev.peek();
+        let songs = self.deleted_song_ids.peek().clone();
+        for song_id in songs.iter().rev() {
+            if self.pending_drops.peek().is_hidden(song_id) {
+                continue;
+            }
+            let there = server_still_has(auth, song_id).await;
+            if *self.library_rev.peek() != change {
+                return;
+            }
+            // It can have been deleted again meanwhile.
+            if there == Some(true) && !self.pending_drops.peek().is_hidden(song_id) {
+                self.song_returned(song_id);
+            }
+        }
+        let albums = self.deleted_album_ids.peek().clone();
+        for album_id in albums.iter().rev() {
+            let found = auth.call(api::curation_album_guard_preview(album_id.clone())).await;
+            if *self.library_rev.peek() != change {
+                return;
+            }
+            let there = found.is_ok_and(|album| {
+                album.deletable_tracks + album.pending_discovery_tracks + album.protected_tracks > 0
+            });
+            if there {
+                self.deleted_album_ids.write().retain(|id| id != album_id);
+            }
+        }
     }
 
     pub fn mark_song_deleted(&mut self, song_id: &str) {

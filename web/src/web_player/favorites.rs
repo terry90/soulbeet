@@ -110,7 +110,7 @@ pub(super) fn use_favorites(auth: Auth, studio: WebStudioContext, player: Player
 
 impl WebStudioContext {
     /// Lives as long as the player, also when the row or the page it started on is gone.
-    fn in_provider(&self, task: impl Future<Output = ()> + 'static) {
+    pub(super) fn in_provider(&self, task: impl Future<Output = ()> + 'static) {
         dioxus::core::Runtime::current().in_scope(self.hearts.origin_scope(), || spawn(task));
     }
 
@@ -274,6 +274,7 @@ impl WebStudioContext {
         self.store_heart(auth, &track);
         let title = track.title.clone();
         let (sent, left, left_track) = (key.clone(), key.clone(), track.clone());
+        let user = auth.peek_user_id().unwrap_or_default();
         ui::offer_heart_back(
             self.undo,
             &key,
@@ -289,13 +290,16 @@ impl WebStudioContext {
                 }
             },
             move || {
-                // It is also written down, for a page that opens before this arrives.
-                let request = (studio.hearts.write().release(&left)).map(star_request);
-                studio.store_heart(auth, &left_track);
-                if let Some(request) =
-                    request.filter(|_| !player.state_signal().peek().offline_only)
-                {
-                    crate::beacon::send("/api/curation/star", &request);
+                // Its note is already with whoever pressed, and belongs to nobody else.
+                if auth.peek_user_id().as_ref() == Some(&user) {
+                    // It is also written down, for a page that opens before this arrives.
+                    let request = (studio.hearts.write().release(&left)).map(star_request);
+                    studio.store_heart(auth, &left_track);
+                    if let Some(request) =
+                        request.filter(|_| !player.state_signal().peek().offline_only)
+                    {
+                        crate::beacon::send("/api/curation/star", &user, &request);
+                    }
                 }
                 async {}
             },

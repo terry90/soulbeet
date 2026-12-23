@@ -1,4 +1,5 @@
 use api::auth::AuthResponse;
+use dioxus::fullstack::RequestError;
 use dioxus::prelude::*;
 
 use crate::forget_transfers;
@@ -38,6 +39,22 @@ fn write_logged_out_flag(logged_out: bool) {
     }
 }
 
+/// Every request names the account this page stands for, so that the server refuses one that would
+/// land with whoever signed in since in another tab.
+fn name_account_in_requests(user_id: Option<&str>) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use dioxus::fullstack::{set_request_headers, HeaderMap, HeaderValue};
+        let named = user_id.and_then(|id| HeaderValue::from_str(id).ok());
+        let header = |value| (dioxus::fullstack::http::HeaderName::from_static(api::ACCOUNT_HEADER), value);
+        set_request_headers(HeaderMap::from_iter(named.map(header)));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = user_id;
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Auth {
     state: Signal<Option<AuthResponse>>,
@@ -68,6 +85,7 @@ impl Auth {
     fn replace_session(&mut self, response: Option<AuthResponse>) {
         self.generation.with_mut(|g| *g = g.wrapping_add(1));
         let user = response.as_ref().map(|user| user.user_id.clone());
+        name_account_in_requests(user.as_deref());
         self.state.set(response);
         // Whoever comes back to a session that ended goes on where they were.
         if user.is_some() && *self.last_user.peek() != user {
@@ -122,7 +140,7 @@ impl Auth {
     /// too and the error is returned for display.
     pub async fn logout(&mut self) -> Result<(), ServerFnError> {
         let session = self.peek_session_generation();
-        let result = api::logout().await;
+        let result = self.call(api::logout()).await;
         if self.peek_session_generation() != session {
             return result;
         }
@@ -168,14 +186,51 @@ impl Auth {
         false
     }
 
-    /// Wraps a server function call to automatically handle authentication errors.
+    /// Asks whose browser this is, and becomes the page of that account. False when nobody told.
+    pub async fn follow_browser(mut self) -> bool {
+        let session = self.peek_session_generation();
+        let answer = api::get_current_user().await;
+        if self.peek_session_generation() == session {
+            self.belongs_to(&answer);
+        }
+        answer.is_ok()
+    }
+
+    fn belongs_to(&mut self, answer: &Result<Option<AuthResponse>, ServerFnError>) {
+        match answer {
+            Ok(Some(user)) => {
+                if self.peek_user_id().is_some_and(|here| here != user.user_id) {
+                    self.login(user.clone());
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.handle_error(error);
+            }
+        }
+    }
+
+    /// Wraps a server function call to automatically handle authentication errors. When the browser
+    /// belongs to another account by now, whoever asked never hears of it: the page starts afresh,
+    /// and no second step of theirs may go out in the name of the other account.
     pub async fn call<T>(
         mut self,
         fut: impl std::future::Future<Output = Result<T, ServerFnError>>,
     ) -> Result<T, ServerFnError> {
+        let user = self.peek_user_id();
         let session = self.peek_session_generation();
         match fut.await {
             Ok(val) => Ok(val),
+            Err(e) if api::is_account_changed(&e) => {
+                if self.peek_session_generation() == session {
+                    self.follow_browser().await;
+                }
+                if self.peek_user_id().is_some_and(|now| Some(now) != user) {
+                    std::future::pending::<()>().await;
+                }
+                // Nobody answered this account, so nothing it asked for is settled.
+                Err(RequestError::Request(e.to_string()).into())
+            }
             Err(e) => {
                 if self.peek_session_generation() == session {
                     self.handle_error(&e);
@@ -268,16 +323,75 @@ mod tests {
         });
     }
 
-    #[test]
-    fn what_was_typed_for_a_download_stays_with_the_account_that_typed_it() {
-        let user = |id: &str| AuthResponse {
+    fn user(id: &str) -> AuthResponse {
+        AuthResponse {
             username: id.to_string(),
             user_id: id.to_string(),
             navidrome_status: Default::default(),
             role: Default::default(),
             rename_allowed: false,
             password_change_required: false,
+        }
+    }
+
+    #[test]
+    fn a_page_becomes_that_of_whoever_signed_in_since() {
+        let dom = VirtualDom::new(|| rsx! {});
+        let seen = dom.in_scope(ScopeId::ROOT, || {
+            let mut auth = Auth::new(Signal::new(None));
+            let mut asked = |answer| {
+                auth.belongs_to(&answer);
+                (auth.peek_user_id(), auth.peek_session_generation())
+            };
+            // Signing in is not a matter of asking.
+            let nobody = asked(Ok(Some(user("ann"))));
+            auth.login(user("ann"));
+            let mut asked = |answer| {
+                auth.belongs_to(&answer);
+                (auth.peek_user_id(), auth.peek_session_generation())
+            };
+            let same = asked(Ok(Some(user("ann"))));
+            let unheard = asked(Err(ServerFnError::new("off")));
+            let other = asked(Ok(Some(user("ben"))));
+            [nobody, same, unheard, other]
+        });
+        let [nobody, same, unheard, other] = seen;
+        assert_eq!(nobody.0, None);
+        assert_eq!(same.0.as_deref(), Some("ann"));
+        assert_eq!(unheard, same);
+        assert_eq!(other.0.as_deref(), Some("ben"));
+        assert_ne!(other.1, same.1);
+    }
+
+    #[test]
+    fn nobody_hears_of_a_request_that_was_refused_for_another_account() {
+        let changed = || ServerFnError::ServerError {
+            message: "HTTP 403: The signed-in account has changed.".into(),
+            code: 403,
+            details: None,
         };
+        let dom = VirtualDom::new(|| rsx! {});
+        let (moved_on, gone) = dom.in_scope(ScopeId::ROOT, || {
+            let mut auth = Auth::new(Signal::new(None));
+            auth.login(user("ann"));
+            let answer_after = |mut meanwhile: Box<dyn FnMut()>| {
+                let asked = auth.call(async move {
+                    meanwhile();
+                    Err::<(), _>(changed())
+                });
+                futures::FutureExt::now_or_never(asked)
+            };
+            let mut next = auth;
+            let moved_on = answer_after(Box::new(move || next.login(user("ben"))));
+            let gone = answer_after(Box::new(move || next.replace_session(None)));
+            (moved_on, gone)
+        });
+        assert!(moved_on.is_none());
+        assert!(matches!(gone, Some(Err(ServerFnError::Request(_)))));
+    }
+
+    #[test]
+    fn what_was_typed_for_a_download_stays_with_the_account_that_typed_it() {
         let typed = || crate::edit_match_draft("a.flac", |draft| draft.link.clone());
         let dom = VirtualDom::new(|| rsx! {});
         dom.in_scope(ScopeId::ROOT, || {

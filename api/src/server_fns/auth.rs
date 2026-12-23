@@ -1034,8 +1034,14 @@ pub(crate) async fn sign_out_with_headers_in(
     Ok(())
 }
 
-#[post("/api/auth/logout", cookies: Cookies, headers: HeaderMap)]
+#[post("/api/auth/logout", cookies: Cookies, headers: HeaderMap, uri: Uri)]
 pub async fn logout() -> Result<(), ServerFnError> {
+    let token = super::guard::extract_session_token(Some(&cookies), &headers);
+    let signed_in = token
+        .and_then(|token| crate::auth::verify_token(crate::secret_key::current(), &token).ok());
+    if let Some(claims) = signed_in {
+        super::guard::check_named_account(&claims.sub, &headers, &uri)?;
+    }
     sign_out_with_headers_in(
         &cookies,
         &headers,

@@ -242,14 +242,16 @@ async fn frames_for(
 /// passes `events=true` opts into reactive sync frames (`Hello`, `DomainChanged`,
 /// `DiscoveryProgress`).
 #[allow(clippy::too_many_arguments)]
-#[get("/api/downloads/updates?build_frame&snapshot&events&notifications", auth: AuthSession, cookies: Cookies, headers: HeaderMap, uri: Uri)]
+#[get("/api/downloads/updates?build_frame&snapshot&events&notifications&account", auth: AuthSession, cookies: Cookies, headers: HeaderMap, uri: Uri)]
 pub async fn download_updates_ws(
     build_frame: Option<bool>,
     snapshot: Option<bool>,
     events: Option<bool>,
     notifications: Option<bool>,
+    account: Option<String>,
     options: WebSocketOptions,
 ) -> Result<Websocket<(), DownloadEvent>, ServerFnError> {
+    super::check_account(&auth.0.user_id, account.as_deref())?;
     let user = auth.0.id();
 
     let public_url = crate::config::CONFIG
