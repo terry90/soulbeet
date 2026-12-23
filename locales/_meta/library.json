@@ -225,12 +225,7 @@
     ]
   },
   "playlists.url_placeholder": {
-    "protected_terms": [
-      "Spotify",
-      "YouTube Music",
-      "Deezer",
-      "ListenBrainz"
-    ],
+    "protected_terms": ["Spotify", "YouTube Music", "Deezer", "ListenBrainz"],
     "android": "app"
   },
   "playlists.public_desc": {
@@ -632,9 +627,7 @@
     ]
   },
   "care.retag_mb_hint": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "dashboard.empty_body": {
     "protected_terms": [
@@ -828,9 +821,7 @@
   },
   "downloads.refused_link": {
     "context": "After an import with a link to an artist, or to a release where a recording is needed",
-    "protected_terms": [
-      "MusicBrainz"
-    ],
+    "protected_terms": ["MusicBrainz"],
     "android": "app"
   },
   "downloads.refused_input": {
@@ -963,9 +954,7 @@
     "android": "app"
   },
   "downloads.discard_unsupported": {
-    "protected_terms": [
-      "Soulbeet"
-    ],
+    "protected_terms": ["Soulbeet"],
     "android": "app"
   },
   "downloads.discard_unconfirmed": {
@@ -984,9 +973,7 @@
   },
   "downloads.picker_musicbrainz": {
     "slot": "filter_tab",
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "downloads.picker_edit_tags": {
     "slot": "filter_tab",
@@ -997,24 +984,16 @@
     "context": "Localized names of the fields that differ from the downloaded file"
   },
   "downloads.picker_mb_recording": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "downloads.picker_mb_release": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "downloads.picker_album_stamp_tags": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "downloads.picker_track_stamp_tags": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "search.open_settings": {
     "slot": "button",
@@ -1175,12 +1154,6 @@
     "context": "Link that opens the tab All",
     "android": "app"
   },
-  "search.direct_search": {
-    "slot": "button",
-    "max_chars": 24,
-    "context": "Asks the download services without the catalog",
-    "android": "app"
-  },
   "search.sources_btn": {
     "slot": "button",
     "context": "Starts the search on the page Direct search. Only an icon on a narrow phone",
@@ -1219,7 +1192,7 @@
   },
   "search.dc_rate_note": {
     "slot": "status",
-    "context": "Below the services when Direct Connect is ticked",
+    "context": "Below the services when Direct Connect is among them",
     "android": "app"
   },
   "search.direct_empty_title": {
@@ -1260,14 +1233,29 @@
     "context": "Under it, with the name of the album or artist",
     "android": "app"
   },
-  "search.musicbrainz": {
-    "slot": "button",
-    "max_chars": 32,
-    "context": "Searches the larger catalog of MusicBrainz",
-    "android": "app",
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+  "search.gap_tracks": {
+    "context": "Line below the catalog matches under the tab All when songs could not be asked for",
+    "android": "app"
+  },
+  "search.gap_albums": {
+    "context": "The same line for other kinds",
+    "android": "app"
+  },
+  "search.gap_artists": {
+    "context": "The same line for other kinds",
+    "android": "app"
+  },
+  "search.gap_tracks_albums": {
+    "context": "The same line for other kinds",
+    "android": "app"
+  },
+  "search.gap_tracks_artists": {
+    "context": "The same line for other kinds",
+    "android": "app"
+  },
+  "search.gap_albums_artists": {
+    "context": "The same line for other kinds",
+    "android": "app"
   },
   "search.choose_a_source": {
     "context": "Link: opens Direct search with what was typed",
@@ -1291,6 +1279,10 @@
   },
   "search.no_source_on_detail": {
     "context": "Under it",
+    "android": "app"
+  },
+  "search.no_source_on_admin": {
+    "context": "The same for a listener who is an admin. The settings are one press away",
     "android": "app"
   },
   "search.no_source_fits": {
@@ -1462,9 +1454,7 @@
     "android": "app"
   },
   "search.no_editions_body": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "activity.subtitle": {
     "protected_terms": [
@@ -1488,14 +1478,10 @@
     "max_chars": 16
   },
   "activity.reason_no_mb_match": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "activity.reason_invalid_mb": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+    "protected_terms": ["MusicBrainz"]
   },
   "activity.no_playlist_imports": {
     "protected_terms": [
@@ -2043,6 +2029,13 @@
     "context": "In the line of the artist, below 150 px in 13 px text. Retry may follow it",
     "android": "app"
   },
+  "search.musicbrainz": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Searches the larger catalog of MusicBrainz",
+    "android": "app",
+    "protected_terms": ["MusicBrainz"]
+  },
   "search.view_transfer": {
     "slot": "button",
     "max_chars": 32,
@@ -2065,6 +2058,12 @@
     "slot": "heading",
     "max_chars": 28,
     "context": "Over the results the listener has",
+    "android": "app"
+  },
+  "search.direct_search": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Asks the download services without the catalog",
     "android": "app"
   },
   "search.desktop_downloading": {

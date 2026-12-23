@@ -1317,11 +1317,11 @@
         <item quantity="many">%2$s/%1$d треков</item>
         <item quantity="other">%2$s/%1$d треков</item>
     </plurals>
-    <string name="search_dc_rate_note">Поиск Direct Connect выполняется по одному запросу (~20-30 с)</string>
+    <string name="search_dc_rate_note">Поиск Direct Connect выполняется по одному запросу (~20‑30 с)</string>
     <string name="search_desktop_downloading">Загрузка…</string>
     <string name="search_desktop_return_default">Вернуться к обычному каталогу</string>
-    <string name="search_direct_empty_body">Введите исполнителя, альбом, трек или имя файла выше, выберите Папки / Альбомы или Файлы / Треки и нажмите «Искать источники».</string>
-    <string name="search_direct_empty_title">Поиск по источникам без записи в каталоге</string>
+    <string name="search_direct_empty_body">Введите выше исполнителя, альбом, трек или имя файла и выберите, что искать.</string>
+    <string name="search_direct_empty_title">Прямой поиск по вашим источникам</string>
     <string name="search_direct_failed">Источники недоступны</string>
     <string name="search_direct_input_aria">Прямой поиск по исполнителю, альбому, треку или файлу</string>
     <string name="search_direct_retry">Повторите сейчас или позже.</string>
@@ -1353,6 +1353,12 @@
         <item quantity="other">Для %1$d треков</item>
     </plurals>
     <string name="search_free_slot">Свободный слот</string>
+    <string name="search_gap_albums">Не удалось загрузить альбомы.</string>
+    <string name="search_gap_albums_artists">Не удалось загрузить альбомы и исполнителей.</string>
+    <string name="search_gap_artists">Не удалось загрузить исполнителей.</string>
+    <string name="search_gap_tracks">Не удалось загрузить треки.</string>
+    <string name="search_gap_tracks_albums">Не удалось загрузить треки и альбомы.</string>
+    <string name="search_gap_tracks_artists">Не удалось загрузить треки и исполнителей.</string>
     <string name="search_held_connecting">Подключение к вашей медиатеке ещё идёт. Повторите попытку чуть позже.</string>
     <string name="search_held_no_connection">Нет связи с сервером. Скачать можно будет, когда она восстановится.</string>
     <string name="search_held_offline">Включён режим «Только офлайн». Выключите его, чтобы скачивать.</string>
@@ -1375,6 +1381,7 @@
     <string name="search_no_results_found">Ничего не найдено</string>
     <string name="search_no_source_fits">Ни один источник не умеет так искать</string>
     <string name="search_no_source_on">Ни один источник не включён</string>
+    <string name="search_no_source_on_admin">Включите его в настройках.</string>
     <string name="search_no_source_on_detail">Администратор может включить его в настройках сервера.</string>
     <string name="search_other_artists_named">Другие исполнители с именем %1$s</string>
     <plurals name="search_others_queued">

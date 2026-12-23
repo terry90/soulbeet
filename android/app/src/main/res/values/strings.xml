@@ -1229,11 +1229,11 @@
         <item quantity="one">%2$s/%1$d track</item>
         <item quantity="other">%2$s/%1$d tracks</item>
     </plurals>
-    <string name="search_dc_rate_note">Direct Connect searches run one at a time (~20-30s)</string>
+    <string name="search_dc_rate_note">Direct Connect searches run one at a time (~20‑30s)</string>
     <string name="search_desktop_downloading">Downloading…</string>
     <string name="search_desktop_return_default">Return to default catalog</string>
-    <string name="search_direct_empty_body">Type an artist, album, track, or filename above, choose Folders / Albums or Files / Tracks, and press Search sources.</string>
-    <string name="search_direct_empty_title">Search enabled sources without a catalog entry</string>
+    <string name="search_direct_empty_body">Type an artist, album, song or file name above, then choose what to look for.</string>
+    <string name="search_direct_empty_title">Search your sources directly</string>
     <string name="search_direct_failed">Couldn’t reach the sources</string>
     <string name="search_direct_input_aria">Search sources directly by artist, album, track, or filename</string>
     <string name="search_direct_retry">Try again, or come back later.</string>
@@ -1263,6 +1263,12 @@
         <item quantity="other">For %1$d songs</item>
     </plurals>
     <string name="search_free_slot">Free slot</string>
+    <string name="search_gap_albums">Albums couldn’t be loaded.</string>
+    <string name="search_gap_albums_artists">Albums and artists couldn’t be loaded.</string>
+    <string name="search_gap_artists">Artists couldn’t be loaded.</string>
+    <string name="search_gap_tracks">Tracks couldn’t be loaded.</string>
+    <string name="search_gap_tracks_albums">Tracks and albums couldn’t be loaded.</string>
+    <string name="search_gap_tracks_artists">Tracks and artists couldn’t be loaded.</string>
     <string name="search_held_connecting">Still connecting to your library. Try again in a moment.</string>
     <string name="search_held_no_connection">No connection to the server. You can download when it is back.</string>
     <string name="search_held_offline">Offline Only is on. Turn it off to download.</string>
@@ -1283,6 +1289,7 @@
     <string name="search_no_results_found">No results found</string>
     <string name="search_no_source_fits">No source can do this search</string>
     <string name="search_no_source_on">No source is switched on</string>
+    <string name="search_no_source_on_admin">Switch one on in the settings.</string>
     <string name="search_no_source_on_detail">An admin can switch one on in the server’s settings.</string>
     <string name="search_other_artists_named">Other artists named %1$s</string>
     <plurals name="search_others_queued">

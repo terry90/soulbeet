@@ -1229,11 +1229,11 @@
         <item quantity="one">%2$s/%1$d titre</item>
         <item quantity="other">%2$s/%1$d titres</item>
     </plurals>
-    <string name="search_dc_rate_note">Les recherches Direct Connect s\'exécutent une par une (~20-30 s)</string>
+    <string name="search_dc_rate_note">Les recherches Direct Connect s\'exécutent une par une (~20‑30 s)</string>
     <string name="search_desktop_downloading">Téléchargement…</string>
     <string name="search_desktop_return_default">Revenir au catalogue par défaut</string>
-    <string name="search_direct_empty_body">Saisissez un artiste, album, titre ou fichier ci-dessus, choisissez Dossiers / Albums ou Fichiers / Titres puis lancez la recherche.</string>
-    <string name="search_direct_empty_title">Rechercher dans les sources sans passer par le catalogue</string>
+    <string name="search_direct_empty_body">Saisissez ci-dessus un artiste, un album, un titre ou un fichier, puis choisissez quoi chercher.</string>
+    <string name="search_direct_empty_title">Cherchez directement dans vos sources</string>
     <string name="search_direct_failed">Impossible de joindre les sources</string>
     <string name="search_direct_input_aria">Rechercher dans les sources par artiste, album, titre ou fichier</string>
     <string name="search_direct_retry">Réessayez maintenant ou plus tard.</string>
@@ -1263,6 +1263,12 @@
         <item quantity="other">Pour %1$d titres</item>
     </plurals>
     <string name="search_free_slot">Slot libre</string>
+    <string name="search_gap_albums">Impossible de charger les albums.</string>
+    <string name="search_gap_albums_artists">Impossible de charger les albums et les artistes.</string>
+    <string name="search_gap_artists">Impossible de charger les artistes.</string>
+    <string name="search_gap_tracks">Impossible de charger les titres.</string>
+    <string name="search_gap_tracks_albums">Impossible de charger les titres et les albums.</string>
+    <string name="search_gap_tracks_artists">Impossible de charger les titres et les artistes.</string>
     <string name="search_held_connecting">Connexion à votre bibliothèque en cours. Réessayez dans un instant.</string>
     <string name="search_held_no_connection">Pas de connexion au serveur. Vous pourrez télécharger dès son retour.</string>
     <string name="search_held_offline">Le mode Hors ligne uniquement est activé. Désactivez-le pour télécharger.</string>
@@ -1283,6 +1289,7 @@
     <string name="search_no_results_found">Aucun résultat trouvé</string>
     <string name="search_no_source_fits">Aucune source ne peut faire cette recherche</string>
     <string name="search_no_source_on">Aucune source n’est activée</string>
+    <string name="search_no_source_on_admin">Activez-en une dans les paramètres.</string>
     <string name="search_no_source_on_detail">Un admin peut en activer une dans les paramètres du serveur.</string>
     <string name="search_other_artists_named">Autres artistes nommés %1$s</string>
     <plurals name="search_others_queued">

@@ -1215,7 +1215,7 @@
     <string name="search_catalog_not_there">Nicht im Katalog</string>
     <string name="search_catalog_not_there_detail">„%1$s“ gibt es im Katalog nicht mehr.</string>
     <string name="search_catalog_other_tab">Es gibt andere Treffer für „%1$s“.</string>
-    <string name="search_catalog_owned">Schon in deiner Bibliothek</string>
+    <string name="search_catalog_owned">Schon in deiner Mediathek</string>
     <string name="search_catalog_owned_detail">Der Katalog hat nichts Weiteres für „%1$s“.</string>
     <string name="search_catalog_retry">Versuche „%1$s“ erneut.</string>
     <string name="search_catalog_retry_or_other">Versuche „%1$s“ erneut oder durchsuche eine andere Quelle.</string>
@@ -1229,11 +1229,11 @@
         <item quantity="one">%2$s/%1$d Titel</item>
         <item quantity="other">%2$s/%1$d Titel</item>
     </plurals>
-    <string name="search_dc_rate_note">Direct-Connect-Suchen laufen einzeln nacheinander (~20-30 s)</string>
+    <string name="search_dc_rate_note">Direct-Connect-Suchen laufen einzeln nacheinander (~20‑30 s)</string>
     <string name="search_desktop_downloading">Lädt herunter…</string>
     <string name="search_desktop_return_default">Zum Standardkatalog zurückkehren</string>
-    <string name="search_direct_empty_body">Gib oben Künstler, Album, Titel oder Dateinamen ein, wähle Ordner / Alben oder Dateien / Titel und klicke auf Quellen suchen.</string>
-    <string name="search_direct_empty_title">Aktive Quellen ohne Katalogeintrag durchsuchen</string>
+    <string name="search_direct_empty_body">Gib oben einen Künstler, ein Album, einen Titel oder Dateinamen ein und wähle dann, was du suchst.</string>
+    <string name="search_direct_empty_title">Deine Quellen direkt durchsuchen</string>
     <string name="search_direct_failed">Quellen nicht erreichbar</string>
     <string name="search_direct_input_aria">Quellen direkt nach Künstler, Album, Titel oder Dateiname durchsuchen</string>
     <string name="search_direct_retry">Versuche es erneut oder später noch einmal.</string>
@@ -1263,6 +1263,12 @@
         <item quantity="other">Für %1$d Titel</item>
     </plurals>
     <string name="search_free_slot">Freier Slot</string>
+    <string name="search_gap_albums">Alben konnten nicht geladen werden.</string>
+    <string name="search_gap_albums_artists">Alben und Künstler konnten nicht geladen werden.</string>
+    <string name="search_gap_artists">Künstler konnten nicht geladen werden.</string>
+    <string name="search_gap_tracks">Titel konnten nicht geladen werden.</string>
+    <string name="search_gap_tracks_albums">Titel und Alben konnten nicht geladen werden.</string>
+    <string name="search_gap_tracks_artists">Titel und Künstler konnten nicht geladen werden.</string>
     <string name="search_held_connecting">Die Verbindung zu deiner Bibliothek wird noch aufgebaut. Versuche es gleich noch einmal.</string>
     <string name="search_held_no_connection">Keine Verbindung zum Server. Du kannst herunterladen, sobald sie wieder da ist.</string>
     <string name="search_held_offline">Nur Offline ist an. Schalte es aus, um herunterzuladen.</string>
@@ -1283,6 +1289,7 @@
     <string name="search_no_results_found">Keine Ergebnisse gefunden</string>
     <string name="search_no_source_fits">Keine Quelle kann so suchen</string>
     <string name="search_no_source_on">Keine Quelle ist eingeschaltet</string>
+    <string name="search_no_source_on_admin">Schalte eine in den Einstellungen ein.</string>
     <string name="search_no_source_on_detail">Ein Admin kann eine in den Einstellungen des Servers einschalten.</string>
     <string name="search_other_artists_named">Weitere Künstler namens %1$s</string>
     <plurals name="search_others_queued">

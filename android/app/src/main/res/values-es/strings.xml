@@ -1229,11 +1229,11 @@
         <item quantity="one">%2$s/%1$d canción</item>
         <item quantity="other">%2$s/%1$d canciones</item>
     </plurals>
-    <string name="search_dc_rate_note">Las búsquedas Direct Connect se ejecutan de una en una (~20-30 s)</string>
+    <string name="search_dc_rate_note">Las búsquedas Direct Connect se ejecutan de una en una (~20‑30 s)</string>
     <string name="search_desktop_downloading">Descargando…</string>
     <string name="search_desktop_return_default">Volver al catálogo predeterminado</string>
-    <string name="search_direct_empty_body">Escribe un artista, álbum, canción o archivo arriba, elige Carpetas / Álbumes o Archivos / Canciones y pulsa Buscar fuentes.</string>
-    <string name="search_direct_empty_title">Buscar en fuentes activas sin entrada de catálogo</string>
+    <string name="search_direct_empty_body">Escribe arriba un artista, álbum, canción o archivo y elige qué quieres buscar.</string>
+    <string name="search_direct_empty_title">Busca directamente en tus fuentes</string>
     <string name="search_direct_failed">No se pudo acceder a las fuentes</string>
     <string name="search_direct_input_aria">Buscar fuentes directamente por artista, álbum, canción o archivo</string>
     <string name="search_direct_retry">Vuelve a intentarlo ahora o más tarde.</string>
@@ -1263,6 +1263,12 @@
         <item quantity="other">Para %1$d canciones</item>
     </plurals>
     <string name="search_free_slot">Ranura libre</string>
+    <string name="search_gap_albums">No se pudieron cargar los álbumes.</string>
+    <string name="search_gap_albums_artists">No se pudieron cargar los álbumes ni los artistas.</string>
+    <string name="search_gap_artists">No se pudieron cargar los artistas.</string>
+    <string name="search_gap_tracks">No se pudieron cargar las canciones.</string>
+    <string name="search_gap_tracks_albums">No se pudieron cargar las canciones ni los álbumes.</string>
+    <string name="search_gap_tracks_artists">No se pudieron cargar las canciones ni los artistas.</string>
     <string name="search_held_connecting">Todavía se está conectando a tu biblioteca. Inténtalo de nuevo en un momento.</string>
     <string name="search_held_no_connection">Sin conexión con el servidor. Podrás descargar cuando vuelva.</string>
     <string name="search_held_offline">El modo Solo sin conexión está activado. Desactívalo para descargar.</string>
@@ -1283,6 +1289,7 @@
     <string name="search_no_results_found">No se encontraron resultados</string>
     <string name="search_no_source_fits">Ninguna fuente puede hacer esta búsqueda</string>
     <string name="search_no_source_on">No hay ninguna fuente activada</string>
+    <string name="search_no_source_on_admin">Activa una en los ajustes.</string>
     <string name="search_no_source_on_detail">Un admin puede activar una en los ajustes del servidor.</string>
     <string name="search_other_artists_named">Otros artistas llamados %1$s</string>
     <plurals name="search_others_queued">
