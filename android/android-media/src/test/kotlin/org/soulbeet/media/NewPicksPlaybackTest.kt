@@ -555,7 +555,7 @@ class NewPicksPlaybackTest {
 
     private companion object {
         const val DURATION_MS = 36_000_000L
-        val SONGS = listOf("a", "b", "c", "x", "y", "z", "n", "r", "e")
+        val SONGS = listOf("a", "b", "c", "x", "y", "z", "n", "r", "e", "gone")
 
         /** Ten hours of silence without a byte on the disk, so that no song ends before a test wants it. */
         fun song(): File = File.createTempFile("song", ".wav").apply {

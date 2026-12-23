@@ -241,11 +241,14 @@ class SoulbeetMediaRepository {
         _pendingDropTrackIds.update { it - clean }
     }
 
-    /** The song was dropped and Undo is over, or it was deleted or hidden. */
+    /** The song was dropped and Undo is over, or it was deleted. One that is only hidden stays. */
     fun songIsGone(trackId: String) {
         val clean = trackId.trim()
         if (clean.isNotEmpty()) _goneSongIds.update { it + clean }
     }
+
+    /** The server did not take it. */
+    fun songIsBack(trackId: String) = _goneSongIds.update { it - trackId.trim() }
 
     internal fun forgetGoneSongs() {
         _goneSongIds.value = emptySet()

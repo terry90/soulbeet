@@ -871,7 +871,7 @@ mod tests {
                 "Connect your music library",
                 "connect",
             ),
-            (NoFavorites::Offline, "Offline Only", "online"),
+            (NoFavorites::Offline, "Offline only", "online"),
             (
                 NoFavorites::Failed { busy: false },
                 "load favorites",

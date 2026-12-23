@@ -204,6 +204,7 @@ pub(super) struct LocalPlaybackBackup {
     pub state: PlayerState,
     pub position_secs: f64,
     pub duration_secs: f64,
+    pub gone_before: ui::GoneBefore,
 }
 
 /// Reactive per-session star/rating/discovery overrides synced across visible track rows.

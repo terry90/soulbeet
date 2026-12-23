@@ -265,7 +265,11 @@ test('a late Play All never replaces a song started after it on another device',
     const collecting = await next();
     expect(collecting.query).toMatchObject({ offset: 0, limit: 200 });
     await expect(button(page, 'Play All')).toHaveAttribute('aria-busy', 'true');
-    await page.getByRole('main').getByText('Song 3', { exact: true }).click();
+    const row = page.getByRole('main').getByText('Song 3', { exact: true });
+    await expect(row).toBeVisible();
+    // A press right after the other device appeared does not count.
+    await page.waitForTimeout(600);
+    await row.click();
     await expect(player(there)).toContainText('Song 3');
     await expect(button(page, 'Play All')).not.toHaveAttribute('aria-busy', 'true');
     await late(page, () => collecting.answer(many(0, 200), 300));

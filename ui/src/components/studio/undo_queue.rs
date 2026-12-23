@@ -270,7 +270,7 @@ impl<L: Fn() -> String + Copy + 'static> SongRemovals<L> {
                 undone(in_queue, there);
             })
             .on_commit(move || {
-                let work = is_same().then(|| commit(self.leave_for_good(&dropped).or(left)));
+                let work = is_same().then(|| commit(self.leave_for_good(&dropped, removal).or(left)));
                 async move {
                     match work {
                         Some(work) => work.await,
@@ -288,8 +288,12 @@ impl<L: Fn() -> String + Copy + 'static> SongRemovals<L> {
         true
     }
 
-    /// Undo is over. The song also leaves a queue that came back meanwhile from behind New picks.
-    fn leave_for_good(self, item: &PendingDropItem) -> Option<QueueCut> {
+    /// Undo is over. The song also leaves a queue that came back meanwhile from behind New picks,
+    /// unless it is only hidden.
+    fn leave_for_good(self, item: &PendingDropItem, removal: Removal) -> Option<QueueCut> {
+        if removal == Removal::Hide {
+            return None;
+        }
         item.ids().for_each(|id| self.player.song_is_gone(id));
         let state = self.player.state_signal();
         let id = {

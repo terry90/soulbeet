@@ -241,7 +241,7 @@ class MiniPlayerStatesTest {
         // A device under control that plays nothing, and then its first song.
         compose.runOnIdle { taps.clear(); width.value = 390.dp; state.value = remote(FfiDevicePlatform.DESKTOP, "Studio PC", MediaPlaybackUiState()) }
         compose.waitForIdle()
-        fun devices() = compose.onNodeWithContentDescription("Connect devices").getUnclippedBoundsInRoot()
+        fun devices() = compose.onNodeWithContentDescription("Devices").getUnclippedBoundsInRoot()
         val devices = devices()
         for (words in listOf("Nothing playing", "Pick a track")) {
             val laid = mutableListOf<TextLayoutResult>()

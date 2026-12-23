@@ -1170,8 +1170,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn no_click_takes_a_song_off_the_list_that_still_needs_someone() {
+    #[tokio::test]
+    async fn no_click_takes_a_song_off_the_list_that_still_needs_someone() {
         // A failure goes by itself, history as a whole. The album waits, so all of it stays.
         assert_eq!(
             taken_by_two_clicks(every_ending()),

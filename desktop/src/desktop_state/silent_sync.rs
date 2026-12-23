@@ -39,7 +39,8 @@ pub(super) async fn sync_silently(
     tell: impl Future<Output = ()>,
 ) {
     ask_about_account(core, config, account, &current).await;
-    if core.sync_now(false).await.is_err() || !current() {
+    let sync = Box::pin(core.sync_now(false));
+    if sync.await.is_err() || !current() {
         return;
     }
     if status.peek().last_error.is_some() {

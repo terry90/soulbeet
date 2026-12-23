@@ -174,7 +174,7 @@ class OfflineHeaderTest {
         compose.onNodeWithText("Connecting...").assertIsDisplayed()
         shown = OfflineShown.ONLINE
         compose.waitForIdle()
-        compose.onNodeWithContentDescription("Connect devices").performClick()
+        compose.onNodeWithContentDescription("Devices").performClick()
         assertEquals("a late tap must not open Connect", listOf("go online"), pressed)
     }
 

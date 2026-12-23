@@ -14,7 +14,7 @@ use crate::{IconCloudOff, IconLoader, ListMessage, FOCUS_RING};
 pub const SECTION_TITLE: &str = "section-title";
 
 const WORDS: &str = "text-[13px] font-semibold text-beet-gold";
-const PILL: &str = "h-[32px] rounded-full border px-[11px] text-[13px] font-semibold whitespace-nowrap";
+const PILL: &str = "h-[32px] rounded-full border px-[11px] text-[13px] leading-[16px] font-semibold whitespace-nowrap";
 
 /// What the pages show of the mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -39,13 +39,16 @@ pub(crate) fn OfflineBox(shown: OfflineShown, on_go_online: Option<EventHandler<
                 class: "flex h-[44px] items-center rounded-[10px] border border-beet-gold/45 bg-beet-gold-surface pr-[5px] pl-[11px]",
                 title: says(t, shown),
                 IconCloudOff { size: 17, class: "text-beet-gold" }
-                // A word that is wider than its room falls to a second line, which is cut off.
-                div { class: "flex h-[32px] min-w-0 flex-1 flex-wrap overflow-hidden pr-[8px] pl-[10px]",
+                // A word that is wider than its room falls to a second line, which is cut off. The
+                // wheel stands for the dots, as Connecting fits only without them.
+                div {
+                    class: "flex h-[32px] min-w-0 flex-1 flex-wrap overflow-hidden pl-[10px]",
+                    class: if shown == OfflineShown::GoingOnline { "pr-[4px]" } else { "pr-[8px]" },
                     span { class: "h-full w-0" }
                     p {
                         role: "status",
                         class: "flex h-full min-w-min flex-1 items-center leading-[16px] {WORDS}",
-                        {says(t, shown)}
+                        {says(t, shown).trim_end_matches(['.', '…'])}
                     }
                 }
                 GoOnline { going: shown == OfflineShown::GoingOnline, on_go_online }
@@ -231,7 +234,9 @@ mod tests {
             assert_eq!(heard.get(), presses, "{shown:?}");
         }
         let going = html(OfflineShown::GoingOnline);
-        assert_eq!(going.matches(">Connecting...</p>").count(), 2, "{going}");
+        assert!(going.contains(">Connecting</p>"), "without dots in the side bar: {going}");
+        assert!(going.contains(">Connecting...</p>"), "{going}");
+        assert_eq!(going.matches("px-[11px] text-[13px] leading-[16px]").count(), 3, "{going}");
         assert_eq!(going.matches(r#"aria-disabled="true""#).count(), 2, "{going}");
         // Unseen, the words keep the size of the pill.
         assert_eq!(going.matches(r#"class="invisible">Go online"#).count(), 2, "{going}");

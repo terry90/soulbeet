@@ -180,7 +180,8 @@ impl MoveHost for App {
         let was_away = self.player.state_signal().peek().remote_away;
         let music = if was_away {
             let device = studio.last_seen_device.peek().clone();
-            let dropped = studio.saved_local_player.peek().as_ref().map(|saved| saved.dropped.clone());
+            // The device may not have heard of it.
+            let dropped = studio.saved_local_player.peek().as_ref().map(|saved| saved.gone_before.since());
             device.filter(|device| device.device_id == from_device_id).and_then(|device| {
                 ui::last_seen_music(
                     &device,

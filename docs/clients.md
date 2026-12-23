@@ -47,7 +47,7 @@ Navidrome and other Subsonic apps call the same list **Starred**: a song you sta
 
 Open **Library > Favorites** to see your newest favorites first. **Play All** starts at the top and turns off shuffle. **Shuffle** picks a random starting song. Both use the full list of playable songs, even when only the first page is visible. Rating a song keeps it in place.
 
-If the list cannot be refreshed, your songs stay and the line above them offers **Retry**. In Offline only you see and play the favorites that are saved on the device.
+If the list cannot be refreshed, your songs stay and the line above them offers **Retry**. While Offline only is on, you see and play the favorites that are saved on the device.
 
 Desktop Home shows your ten latest favorites. Choose a song or a playback action there to load the full queue, or open Favorites to browse the rest.
 
@@ -66,7 +66,7 @@ The message takes the place of the artist name, and one button takes the place o
 | **Removed from library** | Navidrome no longer has the song. | None |
 | **Not in your library yet** | The song is still on its way. | None |
 
-**Retry** starts the same song once, at the position where it stopped. Pause works while the song is on its way. Another song, a pause, signing out or a switch to another player ends an attempt that is waiting. Once a music server is connected, Soulbeet is back after a restart or **Offline Only** is off, the song waits for Play again. A song that was paused stays paused, whatever fails. The queue does not move on by itself, except on Android: when a song cannot be reached, the app continues with the next saved song and names the one it left out. While you control another player, this device keeps its own failures to itself.
+**Retry** starts the same song once, at the position where it stopped. Pause works while the song is on its way. Another song, a pause, signing out or a switch to another player ends an attempt that is waiting. Once a music server is connected, Soulbeet is back after a restart or **Offline only** is off, the song waits for Play again. A song that was paused stays paused, whatever fails. The queue does not move on by itself, except on Android: when a song cannot be reached, the app continues with the next saved song and names the one it left out. While you control another player, this device keeps its own failures to itself.
 
 The lock screen, the media keys panel and, on Android, the notification and Android Auto show the message in the artist line, and their Play button tries again. The Android Home Screen widget shows **Retry** beside Next.
 
@@ -216,7 +216,7 @@ While you control another device, on every client:
 - If the connection breaks, the player shows **Reconnecting to** with the name of the device, and the buttons for that song wait. Control ends when the device stays away for a minute, and a message says so. From then on **Play** starts the music on the device you are using, even if another one is active.
 - You do not have to wait. **Stop controlling**, in the menu of this device in **Devices**, returns to your own queue at once, and this device does not go back by itself. A tap on this device goes on here with the music the other device played last. If that device returns and still plays the same music, it is paused once. While the device you are using has no connection of its own, a song you choose plays here at once.
 - If a **Drop** cannot reach the device, nothing is dropped and a message says so.
-- What you decided there counts for the queue that waits here too: a dropped song has left it, and a kept one takes no second decision.
+- What you decided there counts for the queue that waits here too: a dropped or deleted song has left it, a song you only hid stays, and a kept one takes no second decision.
 
 ### When the catalog does not answer
 

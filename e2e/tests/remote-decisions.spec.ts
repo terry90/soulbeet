@@ -587,7 +587,7 @@ test('an answer that comes after a break of the connection still brings the cont
 
 test('a song that was sent here does not start by itself when the connection is back after a long break', async ({ baseURL, browser, context, page }) => {
   await page.clock.install();
-  const { kitchen, room } = await openTwoWindows(browser, context, page, baseURL!);
+  const { kitchen, room, there } = await openTwoWindows(browser, context, page, baseURL!);
   try {
     // The song is still loading here when the connection is cut.
     let asked = false;
@@ -598,18 +598,17 @@ test('a song that was sent here does not start by itself when the connection is 
       await slow;
       await route.fallback();
     });
-    await openDevices(page);
-    await page.waitForTimeout(600);
-    await row(page, 'This browser').click();
+    // Sent from the other window: music that was asked for here is not held.
+    await openDevices(there);
+    await row(there, 'Another browser').click();
     await expect.poll(() => asked).toBe(true);
     await room.cut();
+    await openDevices(page);
     await expect(row(page, 'Another browser')).toHaveCount(0);
-    await page.clock.runFor(11_000);
+    // The time passes as it does while a computer sleeps, so no try to connect falls into the break.
+    await page.clock.setSystemTime(await page.evaluate(() => Date.now() + 11_000));
     room.mend();
-    await expect(async () => {
-      await page.clock.runFor(5_000);
-      await expect(row(page, 'Another browser')).toBeVisible({ timeout: 200 });
-    }).toPass({ intervals: [0], timeout: 30_000 });
+    await expect(row(page, 'Another browser')).toBeVisible({ timeout: 30_000 });
 
     arrive();
     await page.waitForTimeout(2_000);

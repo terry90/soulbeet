@@ -480,6 +480,33 @@ mod tests {
         assert_eq!((place, tab.status()), (104.0, PlaybackStatus::Paused));
     }
 
+    #[test]
+    fn a_song_deleted_on_another_device_has_left_the_queue_here_unless_the_server_kept_it() {
+        for (kept, left) in [(false, ("s1 s1", 1)), (true, ("s1 s2 s1", 2))] {
+            for behind_a_pick in [false, true] {
+                let mut tab = Website::new(room());
+                tab.plays(PlaybackStatus::Paused);
+                tab.run(|host| {
+                    let player = host.player;
+                    if behind_a_pick {
+                        let pick = PlayerTrack { id: "p1".into(), ..Default::default() };
+                        player.preview(|| player.play_queue(vec![pick], 0));
+                    }
+                    host.control("kitchen");
+                    player.song_is_gone("s2");
+                    if kept {
+                        player.song_is_back("s2");
+                    }
+                    host.let_go();
+                    if behind_a_pick {
+                        assert!(player.leave_preview());
+                    }
+                });
+                assert_eq!(tab.queue(), (left.0.into(), Some(left.1)), "behind a pick: {behind_a_pick}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn an_older_device_confirms_with_the_song_it_plays() {
         let mut tab = Website::new(room());
