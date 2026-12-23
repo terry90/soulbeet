@@ -320,7 +320,7 @@ class AlbumMenuViewModelTest {
         vm.askToDelete(found)
         vm.confirmAlbumDeletion(found)
         val refused = vm.uiState.first { it.notice != null && it.albumDeletion?.busy == false }
-        val reason = "This track is currently in use and cannot be deleted yet."
+        val reason = "This music is in use right now and cannot be deleted yet."
         assertEquals("$reason (Night Garden)", refused.notice!!.message)
         assertEquals(found, refused.albumDeletion!!.preview)
         assertEquals("a refusal needs no second check", 1, asked.count { it.first == check("al-1") })

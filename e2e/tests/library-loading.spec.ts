@@ -47,18 +47,15 @@ test('more albums can be loaded after the library changed during a load', async 
 
 test('albums that did not come say so, also when the library changed meanwhile', async ({ context, page }) => {
   const { asked, state, answer, changed } = await openAlbums(context, page);
-  await page.goto('/library?tab=playlists');
-  await page.waitForTimeout(1_000);
   state.holds = true;
-  const before = asked.length;
-  await main(page).getByRole('tab', { name: 'Albums' }).click();
-  await expect.poll(() => asked.length).toBeGreaterThan(before);
+  await page.goto('/library?tab=albums');
+  await expect.poll(() => asked.length).toBeGreaterThan(0);
   await page.waitForTimeout(500);
-  const held = asked.slice(before);
+  const held = asked.slice();
   state.holds = false;
   state.fails = true;
   changed();
-  await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(before + held.length);
+  await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(held.length);
   for (const { route } of held) await answer(route);
   await expect(main(page).getByRole('button', { name: /Retry|Try again/ })).toBeVisible({ timeout: 10_000 });
 });

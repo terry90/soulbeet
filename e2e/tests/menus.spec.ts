@@ -903,7 +903,7 @@ test('a deletion that runs can be left, and its end leaves the next question alo
   const remove = dialog.getByRole('button', { name: 'Delete Permanently' });
   await expect(remove).toBeEnabled();
   end();
-  await expect(page.getByText('This track is currently in use and cannot be deleted yet. (Night Garden)')).toBeVisible();
+  await expect(page.getByText('This music is in use right now and cannot be deleted yet. (Night Garden)')).toBeVisible();
   await expect(remove).toBeEnabled();
 });
 

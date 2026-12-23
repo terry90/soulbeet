@@ -230,7 +230,8 @@ for (const width of [1280, 390]) {
     const more = await next();
     await scrollTo(page, 2500);
     await more.answer([], 100);
-    await expect(line(page)).toBeFocused();
+    // The line above the list is far away, so the keyboard goes on at the last song.
+    await expect(page.getByRole('main').getByRole('listitem').last().getByRole('button').first()).toBeFocused();
     await expect(page.getByRole('main').getByRole('button', { name: /^Load/ })).toHaveCount(0);
     expect(await scrolled(page)).toBe(2500);
   });
