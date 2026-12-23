@@ -75,7 +75,7 @@ async function openCare(context: BrowserContext, page: Page) {
 
 /** Where Cancel and Replace of the open window are. Replace has its place before it is seen. */
 const buttons = (page: Page) =>
-  page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).evaluate((cancel) =>
+  page.getByRole('dialog').locator('#care-replace-cancel').evaluate((cancel) =>
     Array.from(cancel.parentElement!.children, (button) => {
       const { left, top, right, bottom } = button.getBoundingClientRect();
       return { left, top, right, bottom };
@@ -115,7 +115,7 @@ async function reviewFiles(page: Page) {
   return page.getByRole('dialog');
 }
 
-for (const [width, height] of [[390, 844], [844, 390], [1440, 900]] as const) {
+for (const [width, height] of [[390, 844], [844, 390], [1024, 600], [1440, 900]] as const) {
   test.describe(`replace window at ${width} x ${height}`, () => {
     test.use({ viewport: { width, height } });
 
@@ -195,9 +195,10 @@ for (const [width, height] of [[390, 844], [844, 390], [1440, 900]] as const) {
       const again = dialog.getByRole('button', { name: 'Check again', exact: true });
       await expect(again).toBeInViewport({ ratio: 1 });
       expect(await scrollers(page)).toBeLessThanOrEqual(1);
-      replies['replace/review'] = { json: review };
+      expect(await buttons(page)).toEqual(places);
+      replies['replace/review'] = { json: { ...review, total: 0, files: [] } };
       await again.click();
-      await expect(dialog.getByRole('checkbox').last()).toBeEnabled();
+      await expect(dialog.getByText(/^There are no files to replace here yet/)).toBeVisible();
       expect(await buttons(page)).toEqual(places);
     });
   });

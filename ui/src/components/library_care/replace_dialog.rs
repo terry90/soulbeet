@@ -19,9 +19,9 @@ use crate::{
 
 const CANCEL_ID: &str = "care-replace-cancel";
 const CONTENT_ID: &str = "care-replace-content";
-const SCROLLS: &str =
-    "h-full overflow-y-auto studio-scrollbar [@media(max-height:560px)]:overflow-visible";
-/// Brings the parts of a `ListMessage` together on a low window, so that its button is in sight.
+const SCROLLS: &str = "h-full overflow-y-auto studio-scrollbar low-window:overflow-visible";
+/// Brings the parts of a `ListMessage` together where the window is too low for its usual spacing, so
+/// that its button is in sight.
 const CLOSER: &str = "[@media(max-height:560px)]:[&>div]:py-0 [@media(max-height:560px)]:[&>div>div>:first-child]:size-[32px] [@media(max-height:560px)]:[&>div>div>[role]]:mt-[4px] [@media(max-height:560px)]:[&>div>div>button]:mt-[8px]";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -195,7 +195,7 @@ pub(super) fn ReplaceDialog(
         Modal {
             on_close: close,
             // On a low window it has one height, whatever it shows.
-            max_width_class: Some("max-w-lg [@media(max-height:560px)]:h-[85dvh]".to_string()),
+            max_width_class: Some("max-w-lg low-window:h-[85dvh]".to_string()),
             header: rsx! {
                 h2 { class: "text-base font-semibold text-beet-text-primary font-display leading-snug [overflow-wrap:anywhere]",
                     "{t.care_replace_title()}"
@@ -240,10 +240,10 @@ pub(super) fn ReplaceDialog(
             // low one it has no room of its own: the whole content scrolls, the sentence with the list.
             div {
                 id: CONTENT_ID,
-                class: "relative grid grid-rows-[auto_clamp(112px,85dvh_-_370px,38dvh)] gap-y-[12px] text-[14px] leading-[20px] text-beet-text-secondary [@media(max-height:560px)]:min-h-full [@media(max-height:560px)]:grid-rows-[auto_1fr]",
+                class: "relative grid grid-rows-[auto_clamp(112px,85dvh_-_370px,38dvh)] gap-y-[12px] text-[14px] leading-[20px] text-beet-text-secondary low-window:min-h-full low-window:grid-rows-[auto_1fr]",
                 p {
                     class: "col-start-1 row-start-1",
-                    class: if listed.is_none() { "[@media(max-height:560px)]:sr-only" },
+                    class: if listed.is_none() { "low-window:sr-only" },
                     class: if changed() { "text-beet-gold" },
                     aria_live: "polite",
                     ChangingWords {
@@ -256,7 +256,7 @@ pub(super) fn ReplaceDialog(
                     class: "col-start-1 min-h-0 overflow-hidden rounded-[10px] bg-beet-surface border border-beet-border-subtle",
                     // Where there is nothing to choose it takes the place of the sentence too.
                     class: if hint.is_empty() { "row-start-1 row-end-3" } else { "row-start-2" },
-                    class: if listed.is_none() { "[@media(max-height:560px)]:row-start-1 [@media(max-height:560px)]:row-end-3" },
+                    class: if listed.is_none() { "low-window:row-start-1 low-window:row-end-3" },
                     if let Some(review) = listed {
                         // Its own element, so that a new list starts at its top.
                         div { class: SCROLLS,
