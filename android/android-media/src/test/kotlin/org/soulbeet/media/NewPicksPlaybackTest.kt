@@ -190,6 +190,17 @@ class NewPicksPlaybackTest {
     }
 
     @Test
+    fun theSleepTimerAtTheEndOfTheLastPickBringsTheQueueBackPaused() = listening {
+        picks("x")
+        send(AutoCustomActions.COMMAND_SET_SLEEP_TIMER) {
+            putBoolean(AutoCustomActions.EXTRA_SLEEP_END_OF_TRACK, true)
+        }
+        atTheEnd()
+        shows("a *b c paused at 61")
+        assertFalse("the timer is over", repository.playbackState.value.sleepTimer.isActive)
+    }
+
+    @Test
     fun nextOnTheLastPickIsOfferedAndBringsTheQueueBack() {
         val presses = listOf<Pair<String, Listener.() -> Unit>>(
             "the phone" to { controller.seekToNextMediaItem() },

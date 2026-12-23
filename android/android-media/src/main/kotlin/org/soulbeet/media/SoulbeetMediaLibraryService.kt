@@ -2818,7 +2818,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             if (endedDueToSleepTimer) {
                 sleepTimerController?.onPlaybackEnded()
             }
-            if (playbackState == Player.STATE_ENDED && currentPlayer.playWhenReady && endPicks(currentPlayer)) return
+            // Also when the sleep timer paused it at this end.
+            if (playbackState == Player.STATE_ENDED && endPicks(currentPlayer)) return
             if (playbackState == Player.STATE_ENDED &&
                 currentPlayer.playWhenReady &&
                 !endedDueToSleepTimer &&
