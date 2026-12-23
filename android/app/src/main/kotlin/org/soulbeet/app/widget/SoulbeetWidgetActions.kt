@@ -95,7 +95,8 @@ class WidgetPlayPauseAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters,
     ) {
-        if (pressedThere(context, glanceId) { togglePlayPause() }) return
+        val plays = parameters[WidgetSong.PLAYING]
+        if (pressedThere(context, glanceId) { playPause(!(plays ?: (playback.isPlaying && !away))) }) return
         val handled = withWidgetMediaController(context) { controller ->
             if (controller.isPlaying || controller.playWhenReady) {
                 controller.pause()
@@ -168,6 +169,7 @@ class WidgetNextAction : ActionCallback {
 /** The song the pressed button belonged to. Another one may play by now. */
 object WidgetSong {
     val TRACK_ID = ActionParameters.Key<String>("track_id")
+    val PLAYING = ActionParameters.Key<Boolean>("playing")
     val PENDING = ActionParameters.Key<Boolean>("pending")
     val STARRED = ActionParameters.Key<Boolean>("starred")
 }

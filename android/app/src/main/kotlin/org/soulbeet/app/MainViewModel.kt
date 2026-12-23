@@ -1338,7 +1338,7 @@ class MainViewModel @JvmOverloads constructor(
     private var activeTrackDetailsJob: Job? = null
     private val activeTrackDetailsGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var remotePositionTickerJob: Job? = null
-    private var missingDeviceJob: Job? = null
+    private val deviceReach = DeviceReach(viewModelScope, ::controlledDeviceIsLost)
     private var remoteSnapshotReceivedWallMs: Long? = null
     private var lastRemoteSnapshotKey: String? = null
     private var optimisticRemoteSeek: Pair<Long, Long>? = null
@@ -1591,7 +1591,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             connectController.controlled.words.filterNotNull().collect { words ->
                 connectController.controlled.wordsShown()
-                showNotice(words, isError = true)
+                showNotice(words.message, words.isError)
             }
         }
 
@@ -9597,7 +9597,7 @@ class MainViewModel @JvmOverloads constructor(
     private fun playerOf(device: Elsewhere, playback: MediaPlaybackUiState, volume: Float) = ControlledPlayer(
         deviceId = device.id,
         playback = playback.copy(sourceLabel = device.name),
-        togglePlayPause = { togglePlayPause() },
+        playPause = { on -> sendRemoteCommand(ElsewhereAct.Play(on).command()) },
         next = { skipNext() },
         decide = { song, decision -> decisions.decide(song, decision) },
         platform = device.platform,
@@ -9823,7 +9823,7 @@ class MainViewModel @JvmOverloads constructor(
         }
 
         val prevControlledSnap = _uiState.value.controlledSnapshot
-        val away = _uiState.value.lastSeen(nextControlled).takeUnless { state.shows(nextControlled) }
+        val away = if (deviceReach.isAway(state, nextControlled)) _uiState.value.lastSeen(nextControlled) else null
         val nextSnap = if (away != null) {
             away.snapshot
         } else {
@@ -9891,32 +9891,21 @@ class MainViewModel @JvmOverloads constructor(
             )
         }
         updateRemotePositionTicker()
-        waitForMissingDevice(missing = away != null && state?.connected == true)
     }
 
-    /** Ends control when the device stays away. Time without a connection of this phone does not count. */
-    private fun waitForMissingDevice(missing: Boolean) {
-        if (!missing) {
-            missingDeviceJob?.cancel()
-            missingDeviceJob = null
-        } else if (missingDeviceJob == null) {
-            missingDeviceJob = viewModelScope.launch {
-                delay(DEVICE_RETURNS_WITHIN_MS)
-                missingDeviceJob = null
-                val lost = _uiState.value.awayDevice ?: return@launch
-                // Another device is the active one by now. Play has to start here all the same.
-                userDismissedRemoteAutoForDeviceId = _uiState.value.connectState?.activeDeviceId
-                setControlledDeviceInternal(null, clearDismissed = false)
-                showNotice(savedLanguageString(R.string.player_connect_lost, lost.name))
-            }
-        }
+    private fun controlledDeviceIsLost() {
+        val lost = _uiState.value.awayDevice ?: return
+        // Another device is the active one by now. Play has to start here all the same.
+        userDismissedRemoteAutoForDeviceId = _uiState.value.connectState?.activeDeviceId
+        setControlledDeviceInternal(null, clearDismissed = false)
+        showNotice(savedLanguageString(R.string.player_connect_lost, lost.name))
     }
 
     private fun setControlledDeviceInternal(deviceId: String?, clearDismissed: Boolean) {
         automaticRemote = false
         followedBefore.value = null
         connectController.moves.forget()
-        waitForMissingDevice(missing = false)
+        deviceReach.forget()
         if (clearDismissed) {
             userDismissedRemoteAutoForDeviceId = null
         }

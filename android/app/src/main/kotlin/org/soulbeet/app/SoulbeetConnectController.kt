@@ -299,6 +299,7 @@ class SoulbeetConnectController internal constructor(
         core = coreAwaitProvider,
         room = ::room,
         isConnected = { _connectState.value?.connected == true },
+        scope = appScope,
     )
 
     internal val tvConnect = appContext?.takeIf { it.isTelevision }?.let(::TvConnect)
@@ -415,8 +416,10 @@ class SoulbeetConnectController internal constructor(
 
     /** Widget and notification go on with the device that has the music, also after the app was closed. */
     fun goOnWithoutScreen() {
-        controlled.goOnWithoutScreen()
+        controlled.goOnWithoutScreen(_connectState.value)
         followWithoutScreen()
+        // A new process has no connection yet and would never learn what plays there.
+        if (controlled.followed != null) appScope.launch { room { true } }
     }
 
     private fun followWithoutScreen() {

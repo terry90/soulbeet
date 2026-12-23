@@ -12,7 +12,8 @@ internal class ControlledPlayer(
     val deviceId: String,
     /** Its `sourceLabel` is the name of the device. */
     val playback: MediaPlaybackUiState,
-    val togglePlayPause: suspend () -> Unit,
+    /** As the button said, not the other way round: true for Play. */
+    val playPause: suspend (on: Boolean) -> Unit,
     val next: suspend () -> Unit,
     val decide: suspend (DecisionSong, SongDecision) -> Unit,
     val platform: FfiDevicePlatform = FfiDevicePlatform.WEB,

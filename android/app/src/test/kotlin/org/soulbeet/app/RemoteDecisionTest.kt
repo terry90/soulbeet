@@ -623,7 +623,7 @@ class RemoteDecisionTest {
         pressWidget(WidgetNextAction())
         pressWidget(WidgetPlayPauseAction())
         runCurrent()
-        assertEquals(listOf(FfiConnectCommand.Next, FfiConnectCommand.TogglePlay), sent.map { it.second })
+        assertEquals(listOf(FfiConnectCommand.Next, FfiConnectCommand.Pause), sent.map { it.second })
 
         vm.switchToLocalControl()
         runCurrent()

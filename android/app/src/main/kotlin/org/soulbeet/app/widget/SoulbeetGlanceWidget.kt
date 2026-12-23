@@ -576,7 +576,8 @@ private fun WidgetPlayButton(
     Box(
         modifier = button.width(38.dp).run {
             when {
-                failure == null -> clickable(actionRunCallback<WidgetPlayPauseAction>())
+                failure == null ->
+                    clickable(actionRunCallback<WidgetPlayPauseAction>(actionParametersOf(WidgetSong.PLAYING to pause)))
                 stuck -> this
                 // Going online and opening Settings happen in the app.
                 else -> clickable(openAction)
