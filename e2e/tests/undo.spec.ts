@@ -223,12 +223,30 @@ test('a deletion that is open when the session ends is not sent, and told after 
   await expect.poll(sent, 'the heart waited for the sign-in, the deletion did not').toEqual(['star', 'star']);
 });
 
+test('room at the end of the page is kept free only while something can be undone', async ({ context, page }) => {
+  await openLibrary(context, page);
+  await page.goto('/album/night');
+  const room = () => page.evaluate(() =>
+    Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--beet-notices-h')));
+  await expect(row(page, 'Song 2')).toHaveCount(1);
+  await expect.poll(room).toBe(0);
+  await deleteSong(page, 'Song 2');
+  const card = undo(page).locator('xpath=..');
+  await expect(card).toBeVisible();
+  // 8 px to a message above it, and 8 px to what stands above both.
+  await expect.poll(async () => Math.round(await room() - (await card.boundingBox())!.height)).toBe(16);
+  await undo(page).click();
+  await expect.poll(room).toBe(0);
+});
+
 test('Ctrl+Z takes back what the notice names, but not while typing', async ({ context, page }) => {
   const { calls } = await openLibrary(context, page);
   await page.goto('/album/night');
   await deleteSong(page, 'Song 2');
   await page.keyboard.press('Control+z');
   await expect(row(page, 'Song 2')).toHaveCount(1);
+  // The rows moved. Right after that a press counts for nothing.
+  await page.waitForTimeout(700);
   await deleteSong(page, 'Song 3');
   await visit(page, /Search/);
   const field = main(page).getByRole('searchbox').or(main(page).getByRole('textbox')).first();
