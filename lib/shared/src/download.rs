@@ -1294,7 +1294,10 @@ pub enum AcquireAndPlayStage {
         threshold: f64,
     },
     /// Pipeline terminated with an error.
-    Failed { failure: Failure },
+    Failed {
+        #[serde(deserialize_with = "crate::failure::why_not_downloaded")]
+        failure: Failure,
+    },
 }
 
 /// WebSocket event pushed on the user's download channel during Acquire & Play.
@@ -1475,7 +1478,11 @@ pub enum AutoDownloadEvent {
         reason: ManualReason,
     },
     /// Auto-download pipeline failed
-    Failed { batch_id: String, failure: Failure },
+    Failed {
+        batch_id: String,
+        #[serde(deserialize_with = "crate::failure::why_not_downloaded")]
+        failure: Failure,
+    },
 }
 
 /// Why an auto download left the pick to the user.

@@ -29,15 +29,24 @@ pub(crate) fn one_that_is_known<'de, D: Deserializer<'de>>(
 
 /// Reads why Navidrome does not list a song, for a reason of a later server in its own words.
 pub(crate) fn why_not_listed<'de, D: Deserializer<'de>>(from: D) -> Result<Failure, D::Error> {
+    known_or(from, FailureCode::IndexNotFoundAfterScan, Stage::Index)
+}
+
+/// Reads why a song was not downloaded, for a reason of a later server in its own words.
+pub(crate) fn why_not_downloaded<'de, D: Deserializer<'de>>(from: D) -> Result<Failure, D::Error> {
+    known_or(from, FailureCode::TransferAborted, Stage::Transfer)
+}
+
+/// A reason this version does not know is `code` at `stage`, with what the server says of it.
+fn known_or<'de, D: Deserializer<'de>>(
+    from: D,
+    code: FailureCode,
+    stage: Stage,
+) -> Result<Failure, D::Error> {
     let told = serde_json::Value::deserialize(from)?;
     Ok(Failure::deserialize(&told).unwrap_or_else(|_| {
         let message = told["message"].as_str().unwrap_or_default();
-        Failure::new(
-            FailureCode::IndexNotFoundAfterScan,
-            Stage::Index,
-            RetryAdvice::SameSourceLater,
-            message,
-        )
+        Failure::new(code, stage, RetryAdvice::SameSourceLater, message)
     }))
 }
 
@@ -994,6 +1003,38 @@ mod tests {
             crate::transfers::problem(&row),
             crate::transfers::TransferProblem::NotListed
         );
+    }
+
+    #[test]
+    fn a_reason_of_a_later_server_ends_the_song_that_was_asked_for() {
+        use crate::download::{AcquireAndPlayStage, AutoDownloadEvent, DownloadEvent};
+        use crate::transfers::TransferProblem;
+
+        let reason = serde_json::json!({
+            "code": "from_a_later_server", "stage": "from_a_later_server",
+            "message": "The shelf is full", "retry": "per_item",
+        });
+        let events = [
+            serde_json::json!({ "AcquireAndPlay": {
+                "request_id": "r1", "artist": "Mira Vale", "title": "Low Water",
+                "stage": { "stage": "failed", "failure": reason },
+            }}),
+            serde_json::json!({ "AutoDownload": {
+                "Failed": { "batch_id": "b1", "failure": reason },
+            }}),
+        ];
+        for event in events {
+            let read = match serde_json::from_value(event).unwrap() {
+                DownloadEvent::AcquireAndPlay(event) => match event.stage {
+                    AcquireAndPlayStage::Failed { failure } => failure,
+                    stage => panic!("{stage:?}"),
+                },
+                DownloadEvent::AutoDownload(AutoDownloadEvent::Failed { failure, .. }) => failure,
+                event => panic!("{event:?}"),
+            };
+            assert_eq!(read.message, "The shelf is full");
+            assert_eq!(TransferProblem::of(&read), TransferProblem::DownloadFailed);
+        }
     }
 
     #[test]

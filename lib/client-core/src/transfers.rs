@@ -2115,6 +2115,17 @@ mod tests {
                     ))
                     .await;
 
+                let later = json!({ "AcquireAndPlay": {
+                    "request_id": "req-3", "artist": "Mira Vale", "title": "Low Water",
+                    "stage": { "stage": "failed", "failure": {
+                        "code": "a_code_of_a_later_server", "stage": "transfer",
+                        "message": "The shelf is full", "retry": "other_source",
+                    }},
+                }});
+                let _ = socket
+                    .send(AxumWsMsg::Text(later.to_string().into()))
+                    .await;
+
                 tokio::time::sleep(Duration::from_millis(300)).await;
             })
         }
@@ -2137,7 +2148,7 @@ mod tests {
 
         let mut received = Vec::new();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-        while tokio::time::Instant::now() < deadline && received.len() < 5 {
+        while tokio::time::Instant::now() < deadline && received.len() < 6 {
             match tokio::time::timeout(Duration::from_millis(500), events.recv()).await {
                 Ok(Ok(ev)) => {
                     assert!(
@@ -2153,7 +2164,7 @@ mod tests {
             }
         }
 
-        assert_eq!(received.len(), 5);
+        assert_eq!(received.len(), 6);
         assert!(matches!(
             &received[0],
             TransferEvent::AcquireAndPlay(AcquireAndPlayEvent {
@@ -2190,6 +2201,15 @@ mod tests {
             &received[4],
             TransferEvent::AutoDownload(AutoDownloadEvent::Failed { batch_id, failure })
                 if batch_id == "batch-8" && failure.message == "No sources answered"
+        ));
+        // A reason this version does not know ends the song all the same.
+        assert!(matches!(
+            &received[5],
+            TransferEvent::AcquireAndPlay(AcquireAndPlayEvent {
+                request_id,
+                stage: AcquireAndPlayStage::Failed { failure },
+                ..
+            }) if request_id == "req-3" && failure.message == "The shelf is full"
         ));
 
         // Verify snapshot watch channel still received the live progress row.
