@@ -5,6 +5,9 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -183,21 +186,28 @@ class SignOutTest {
     @Test
     fun aQueueThatIsStillLookedUpNeverPlaysAfterThePress() = runTest(dispatcher) {
         val found = CompletableDeferred<Unit>()
-        val lookedUp = CopyOnWriteArrayList<List<String>>()
+        val remote = CompletableDeferred<Job>()
+        val local = CompletableDeferred<Job>()
         val stub = core { ids ->
-            lookedUp += ids
+            // Connect runs on the application IO scope, the listener on the test dispatcher.
+            when (ids) {
+                listOf("a") -> remote.complete(currentCoroutineContext().job)
+                listOf("b") -> local.complete(currentCoroutineContext().job)
+            }
             found.await()
         }
         val vm = start(stub)
         val told = hold(LOGOUT)
         checkNotNull(stub.capturedEventListener).onConnectEvent(sends("a"))
-        waitFor("the look-up for another device") { listOf("a") in lookedUp }
+        val remoteLookup = remote.await()
         vm.playSongFromStats("b")
-        waitFor("the look-up of the listener") { listOf("b") in lookedUp }
+        val localLookup = local.await()
+        assertTrue(remoteLookup.isActive && localLookup.isActive)
         vm.disconnectSession()
         waitFor("the request") { LOGOUT in asked }
         found.complete(Unit)
-        settles()
+        remoteLookup.join()
+        localLookup.join()
         told.countDown()
         ends(vm)
         assertEquals(0, starts)
