@@ -15,5 +15,7 @@ class SlidSongsTest {
         assertEquals("a new song on top is no row that slid", "", moved("nabcd"))
         assertEquals("", moved("abcd"))
         assertEquals("", moved(""))
+        assertEquals("one that goes further down leaves its place, too", "c", moved("acdb"))
+        assertEquals("d", moved("abdnc"))
     }
 }

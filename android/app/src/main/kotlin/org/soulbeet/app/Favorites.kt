@@ -5,6 +5,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.soulbeet.core.DeletionRefusal
+import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.HeartRefusal
 import org.soulbeet.core.RefusedDeletion
 import org.soulbeet.core.RefusedHeart
@@ -76,6 +77,11 @@ internal class HeartPresses {
         waiting.remove(press)
     }
 
+    /** Pressed and saved in another place, such as the notification. */
+    fun addSaved(songId: String, show: (AppUiState) -> AppUiState) {
+        saved.add(Press(songId, show))
+    }
+
     /** Runs [then] once every press until now is saved. */
     suspend fun afterThem(then: suspend () -> Unit) = order.withLock { then() }
 
@@ -84,6 +90,10 @@ internal class HeartPresses {
 
     fun over(state: AppUiState): AppUiState = (saved + waiting).fold(state) { shown, press -> press.show(shown) }
 }
+
+/** The songs of Quick Play on Home: what the listener loves, and what is saved on this device. */
+internal fun quickPlay(favorites: List<FfiTrack>, saved: List<FfiTrack>): List<FfiTrack> =
+    (favorites.take(8) + saved.take(8)).distinctBy { it.id }.take(12)
 
 /** One notice for all [hearts] that went back at the same time. */
 internal fun heartsBackText(context: Context, hearts: List<RefusedHeart>): String? {
@@ -124,12 +134,18 @@ internal fun undeletedText(context: Context, songs: List<RefusedDeletion>): Stri
     return context.getString(R.string.undo_delete_failed, first.title, reason)
 }
 
-/** A heart keeps a song of Discovery. */
-internal fun showHeart(state: AppUiState, songId: String, starred: Boolean): AppUiState = patchTrackAcrossUiState(
+/** A heart keeps a song of Discovery. [song] is for when no list has it. */
+internal fun showHeart(
+    state: AppUiState,
+    songId: String,
+    starred: Boolean,
+    song: FfiTrack? = null,
+): AppUiState = patchTrackAcrossUiState(
     state = state,
     songId = songId,
     starred = starred,
     rating = null,
     kept = if (starred) true else null,
     dropped = false,
+    song = song,
 )

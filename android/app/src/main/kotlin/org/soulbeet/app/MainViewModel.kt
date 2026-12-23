@@ -1520,6 +1520,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (nextOrigin != prevState.playbackOrigin) {
                     _uiState.update { it.copy(playbackOrigin = nextOrigin) }
                 }
+                if (!trackChanged && pb.isStarred && !prev.isStarred) pb.currentTrackId?.let(::endUndoOfHeartSetAgain)
 
                 if (trackChanged || queueChanged) {
                     loadActiveTrackDetails(
@@ -6574,22 +6575,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pressHeart(trackId, nextStarred) { saveHeart(trackId, nextStarred, discoveryTrackId) }
     }
 
+    /** The heart of a song in Quick Play. A song that leaves the list with it can come back. */
+    fun toggleQuickPlayHeart(track: FfiTrack) {
+        val leaves = track.starred &&
+            showHeart(_uiState.value, track.id, starred = false).recentTracks.none { it.id == track.id }
+        if (leaves) takeOffFavorites(track) else toggleStarTrack(track.id, track.starred)
+    }
+
     /** Takes a song out of the list of favorites. The server hears of it when Undo is over. */
     fun takeOffFavorites(track: FfiTrack) {
         val before = _uiState.value
+        val back: (AppUiState) -> AppUiState = { restoreStarToggle(it, before, track.id, wasStarred = true) }
         undoHost.offer(
             UndoOffer(
                 key = heartKey(track.id),
                 message = UndoMessage.Text(R.string.undo_unfavorited, track.title),
                 group = UNDO_HEARTS,
+                onUndoneElsewhere = {
+                    heartPresses.addSaved(track.id, back)
+                    _uiState.update(back)
+                },
                 onUndo = {
-                    val back: (AppUiState) -> AppUiState = { restoreStarToggle(it, before, track.id, wasStarred = true) }
                     pressHeart(track.id, starred = true, show = back) { saveHeart(track.id, starred = true, null) }
                 },
                 onCommit = { sendHeart(track.id) },
             ),
         )
         pressHeart(track.id, starred = false) { takeHeartOff(track.id) }
+    }
+
+    /** The player shows a heart again. It was set in the notification, the widget or the car if the store has it. */
+    private fun endUndoOfHeartSetAgain(trackId: String) {
+        viewModelScope.launch {
+            val core = coreClientProvider() ?: return@launch
+            var isBack = false
+            heartPresses.afterThem {
+                isBack = withContext(ioDispatcher) { runCatching { core.getTrack(trackId)?.starred == true }.getOrDefault(false) }
+            }
+            if (isBack && !heartPresses.waitsFor(trackId)) undoHost.undoneElsewhere(heartKey(trackId))
+        }
     }
 
     private fun heartKey(trackId: String) = "heart:$trackId"
@@ -10241,8 +10265,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val core = coreClientProvider()
             val isNewerHere = withContext(ioDispatcher) { runCatching { core?.isHeartAhead(songId) }.getOrNull() }
+            // Favorites shows it at once, also when no other list has the song.
+            val song = if (starred) withContext(ioDispatcher) { runCatching { core?.getTrack(songId) }.getOrNull() } else null
             if (isNewerHere == true || heartPresses.waitsFor(songId)) return@launch
-            _uiState.update { showHeart(it, songId, starred) }
+            _uiState.update { showHeart(it, songId, starred, song) }
             showHeartInPlayer(songId, starred)
         }
     }
@@ -10423,9 +10449,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val quickItems = runCatching { core.resumeTiles() }.getOrDefault(emptyList())
                 .homeItems(_uiState.value.config.offlineOnly, offlineIds)
 
-            val recent = (starred.orEmpty().take(8) + offlineTrackObjs.take(8))
-                .distinctBy { it.id }
-                .take(12)
+            val recent = quickPlay(starred.orEmpty(), offlineTrackObjs)
 
             val trackSnap = _uiState.value
             val rereadTracks = if (refreshTracks) libraryTracks.reread(core) else null
@@ -10786,7 +10810,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 latestState.playback.toTrackActionContext()?.let { ctx ->
                     SoulbeetMediaRepository.shared.updateTrackContext(
                         ctx.copy(
-                            isStarred = freshCurrentTrack.starred,
+                            // With what was pressed since the read began.
+                            isStarred = (latestState.currentTrackDetails ?: freshCurrentTrack).starred,
                             userRating = freshCurrentTrack.userRating.toInt(),
                             isPendingDiscovery = freshCurrentDiscovery != null,
                             discoveryTrackId = freshCurrentDiscovery?.id,
@@ -12151,8 +12176,10 @@ internal fun restoreStarToggle(
         state, songId, starred = wasStarred, rating = null, kept = null, dropped = false,
         restoreDiscovery = previous.findStarSource(songId)?.isDiscovery,
     )
+    val favorites = state.starredTracks.restoreItem(previous.starredTracks, songId) { it.id }
     return patched.copy(
-        starredTracks = state.starredTracks.restoreItem(previous.starredTracks, songId) { it.id },
+        starredTracks = favorites,
+        recentTracks = if (wasStarred) quickPlay(favorites, patched.offlineTracks) else patched.recentTracks,
         triageDeck = state.triageDeck.restoreItem(previous.triageDeck, songId) { it.discovery.songId },
         currentDiscoveryInfo = if (state.currentTrackDetails?.id == songId) {
             previous.currentDiscoveryInfo?.takeIf { it.songId == songId }
@@ -12591,6 +12618,7 @@ internal fun patchTrackAcrossUiState(
     kept: Boolean?,
     dropped: Boolean,
     restoreDiscovery: Boolean? = null,
+    song: FfiTrack? = null,
 ): AppUiState {
     if (songId.isBlank()) return state
     val ratingLong = rating?.coerceIn(0, 5)?.toLong()
@@ -12637,7 +12665,7 @@ internal fun patchTrackAcrossUiState(
         dropped || starred == false -> state.starredTracks.filterNot { it.id == songId }
         // Rating patches can repeat the existing star flag.
         starred == true && state.starredTracks.none { it.id == songId } -> {
-            val sourceTrack = state.findStarSource(songId)
+            val sourceTrack = state.findStarSource(songId) ?: song
             if (sourceTrack != null) {
                 listOf(patchSingleTrack(sourceTrack)) + state.starredTracks
             } else {
@@ -12647,8 +12675,12 @@ internal fun patchTrackAcrossUiState(
         starred == true || ratingLong != null -> patchTrackList(state.starredTracks)
         else -> state.starredTracks
     }
-    val updatedRecentTracks = patchTrackList(state.recentTracks)
     val updatedOfflineTracks = patchTrackList(state.offlineTracks)
+    val updatedRecentTracks = if (starred == false && state.starredTracks.any { it.id == songId }) {
+        quickPlay(updatedStarredTracks, updatedOfflineTracks)
+    } else {
+        patchTrackList(state.recentTracks)
+    }
     val updatedOfflineIds = if (dropped) state.offlineTrackIds - songId else state.offlineTrackIds
     val updatedTriageDeck = if (clearDiscovery) {
         state.triageDeck.filterNot { it.discovery.songId == songId }

@@ -26,8 +26,8 @@ data class UndoNotice(
 )
 
 /**
- * One action and what happens to it: either [onUndo] or [onCommit] runs, once, or neither when it
- * is withdrawn.
+ * One action and what happens to it: [onUndo], [onUndoneElsewhere] or [onCommit] runs, once, or
+ * none of them when it is withdrawn.
  */
 class UndoOffer(
     val key: String,
@@ -36,6 +36,7 @@ class UndoOffer(
     val group: String? = null,
     /** Commits the others of its group at once. */
     val alone: Boolean = false,
+    val onUndoneElsewhere: () -> Unit = {},
     val onUndo: () -> Unit,
     val onCommit: suspend () -> Unit,
 )
@@ -84,6 +85,9 @@ class UndoHost(
         entry.offer.onUndo()
         return true
     }
+
+    /** The listener took it back in another place, such as the notification. */
+    fun undoneElsewhere(key: String) = take { it.key == key }.forEach { it.onUndoneElsewhere() }
 
     /** Forgets an action without undoing or committing it. */
     fun withdraw(key: String) {

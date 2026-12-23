@@ -1736,6 +1736,22 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 }
         }
 
+        // A heart that changed in the app shows in the notification and the car too, and the next
+        // press there turns over the right one.
+        serviceScope.launch {
+            repository.playbackState
+                .map { it.currentTrackId to it.isStarred }
+                .distinctUntilChanged()
+                .collect { (trackId, starred) ->
+                    val context = currentTrackContext?.takeIf { it.trackId == trackId && it.isStarred != starred }
+                        ?: return@collect
+                    val updated = context.copy(isStarred = starred, isPendingDiscovery = !starred && context.isPendingDiscovery)
+                    currentTrackContext = updated
+                    refreshActiveMetadata(updated)
+                    publishControllerCustomLayouts(updated, repository.playbackState.value.librarySecondaryAction)
+                }
+        }
+
         // Apply ReplayGain mode/preamp changes live with smooth 15ms PCM ramping.
         serviceScope.launch {
             repository.playbackState

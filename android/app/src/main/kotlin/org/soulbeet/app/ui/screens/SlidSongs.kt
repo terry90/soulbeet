@@ -18,13 +18,20 @@ import org.soulbeet.core.FfiTrack
 /** How long the row that slid under the finger cannot be pressed. */
 private const val SLID_MS = 500L
 
-/** The rows that now stand where others were, in the order of the list. */
+/** The rows that now stand where one left, or went further down, in the order of the list. */
 internal fun slid(before: List<String>, now: List<String>): List<String> {
-    val there = now.toHashSet()
+    val places = now.withIndex().associate { (place, row) -> row to place }
+    val left = hashSetOf<String>()
+    var next = now.size
+    for (row in before.asReversed()) {
+        val place = places[row]
+        if (place == null || place > next) left += row
+        if (place != null) next = place
+    }
     var free = 0
     return before.filter { row ->
-        if (row !in there) free++
-        (row in there && free > 0).also { if (it) free-- }
+        if (row in left) free++
+        (row !in left && free > 0).also { if (it) free-- }
     }
 }
 

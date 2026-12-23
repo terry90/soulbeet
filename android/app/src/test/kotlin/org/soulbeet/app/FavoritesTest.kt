@@ -42,6 +42,7 @@ import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiDrainReport
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiPlaylist
@@ -51,6 +52,7 @@ import org.soulbeet.core.RefusedDeletion
 import org.soulbeet.core.RefusedHeart
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
+import org.soulbeet.media.SoulbeetMediaRepository
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -69,10 +71,17 @@ class FavoritesTest {
         val commands = LinkedBlockingQueue<FfiConnectCommand.LoadQueue>()
         var reads = 0
         val ahead = mutableSetOf<String>()
+        val off = mutableSetOf<String>()
+        var saved = listOf<String>()
 
+        override suspend fun listOfflineTracks() = saved.map {
+            FfiDownloadOutcome(it, "content://saved/$it", "flac", null, 1uL, true, null, 0L, 0L)
+        }
+        override suspend fun getTrack(trackId: String) = songs.find { it.id == trackId }?.copy(starred = trackId !in off)
         override suspend fun listStarredTracks() = starred().also { reads++ }
         override suspend fun takeHeartOffWithUndo(songId: String) {
             save()
+            off += songId
             sent += "$songId waits"
         }
         override suspend fun sendHeart(songId: String) {
@@ -107,6 +116,7 @@ class FavoritesTest {
     fun tearDown() {
         store.clear()
         SoulbeetCoreProvider.clear()
+        SoulbeetMediaRepository.shared.reset()
         Dispatchers.resetMain()
     }
 
@@ -141,6 +151,7 @@ class FavoritesTest {
     }
 
     private val MainViewModel.hearts get() = uiState.value.starredTracks.map { it.id }
+    private val MainViewModel.quickPlay get() = uiState.value.recentTracks.map { it.id }
 
     @Test
     fun aListThatWasReadBeforeThePressDoesNotBringTheSongBack() = runTest(dispatcher) {
@@ -212,6 +223,83 @@ class FavoritesTest {
         // It meets the one that waits, so neither goes out.
         val back = core.stub.enqueuedMutations.single() as FfiOutboxMutation.Star
         assertEquals("b", back.songId)
+    }
+
+    @Test
+    fun aHeartThatTakesASongOutOfQuickPlayCanBeUndone() = runTest(dispatcher) {
+        val many = ('a'..'j').map { sampleTrack("$it", "Song $it", "Artist").copy(starred = true) }
+        core.starred = { many }
+        core.saved = listOf("b")
+        val vm = viewModel()
+        assertEquals(('a'..'h').map { "$it" }, vm.quickPlay)
+        vm.toggleQuickPlayHeart(many[0])
+        assertEquals("at once, and the next favorite comes in", ('b'..'i').map { "$it" }, vm.quickPlay)
+        pass(4_000)
+        val offer = checkNotNull(vm.uiState.value.undoNotice)
+        assertEquals(UndoMessage.Text(R.string.undo_unfavorited, "Song a"), offer.message)
+        vm.undo(offer.key)
+        advanceUntilIdle()
+        assertEquals(('a'..'h').map { "$it" }, vm.quickPlay)
+        assertEquals("the server never hears of it", listOf("a waits"), core.sent)
+
+        vm.toggleQuickPlayHeart(many[2])
+        pass(5_000)
+        assertSent("after five seconds", "a waits", "c waits", "c off")
+    }
+
+    @Test
+    fun aSongThatIsSavedStaysInQuickPlayWithoutItsHeart() = runTest(dispatcher) {
+        core.saved = listOf("b")
+        val vm = viewModel()
+        assertEquals(listOf("a", "b", "c"), vm.quickPlay)
+        vm.toggleQuickPlayHeart(songs[1])
+        runCurrent()
+        assertEquals("among the saved ones", listOf("a", "c", "b"), vm.quickPlay)
+        assertNull(vm.uiState.value.undoNotice)
+        vm.toggleQuickPlayHeart(vm.uiState.value.recentTracks.last())
+        runCurrent()
+        assertNull(vm.uiState.value.undoNotice)
+        assertEquals(listOf("Unstar", "Star"), core.stub.enqueuedMutations.map { it::class.simpleName })
+    }
+
+    @Test
+    fun aHeartSetAgainInTheNotificationEndsTheUndo() = runTest(dispatcher) {
+        val vm = viewModel()
+        val player = SoulbeetMediaRepository.shared
+        player.updateActiveTrack(
+            trackId = "b", title = "Song b", artist = "Artist", album = "", coverArtId = null, durationMs = 200_000L,
+            queueTrackIds = listOf("b"), currentIndex = 0, isPendingDiscovery = false, isStarred = true,
+            userRating = 0, isOfflineCached = false, sourceLabel = null,
+        )
+        runCurrent()
+        fun shows(starred: Boolean) {
+            val song = checkNotNull(player.playbackState.value.toTrackActionContext())
+            player.updateTrackContext(song.copy(isStarred = starred))
+            runCurrent()
+        }
+        vm.takeOffFavorites(songs[1])
+        runCurrent()
+        assertFalse(player.playbackState.value.isStarred)
+        shows(true)
+        assertEquals("only shown, and not set", listOf("a", "c"), vm.hearts)
+        assertEquals("b", vm.uiState.value.undoNotice?.key?.substringAfter(':'))
+        shows(false)
+
+        val read = CompletableDeferred<Unit>()
+        core.starred = { read.await(); songs - songs[1] }
+        launch { vm.refreshLibrarySnapshot() }
+        runCurrent()
+        core.off -= "b"
+        shows(true)
+        assertNull(vm.uiState.value.undoNotice)
+        assertEquals(listOf("a", "b", "c"), vm.hearts)
+        assertEquals(listOf("a", "b", "c"), vm.quickPlay)
+        read.complete(Unit)
+        runCurrent()
+        assertEquals("the read began before", listOf("a", "b", "c"), vm.hearts)
+        pass(6_000)
+        assertEquals("nothing goes out from here", listOf("b waits"), core.sent)
+        assertTrue(core.stub.enqueuedMutations.isEmpty())
     }
 
     @Test

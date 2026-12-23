@@ -103,6 +103,7 @@ fun HomeScreen(
     val sections = remember(state.contextualMixes) {
         partitionDiscoverMixes(state.contextualMixes)
     }
+    val slid = slidSongs(state.recentTracks)
 
     val listPadding = bottomContentPadding.tabListPadding()
     LibraryRefreshBox(
@@ -464,7 +465,8 @@ fun HomeScreen(
                         onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
                         onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
                         modifier = Modifier.animateItem()
-                            .songRow(gap = 24.dp, last = index == state.recentTracks.lastIndex),
+                            .songRow(gap = 24.dp, last = index == state.recentTracks.lastIndex)
+                            .passedOver(track.id in slid),
                     )
                 }
             }
