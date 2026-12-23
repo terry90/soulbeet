@@ -119,7 +119,7 @@ fun HomeScreen(
 
     val listPadding = bottomContentPadding.tabListPadding()
     val hold = remember { GuideHold() }
-    val start = homeStart(state, hasShelves, hold)
+    val start = homeStart(state, hasShelves, hold, firstSongs.stands)
     // The grey bars say already that songs are on their way.
     var pulled by remember { mutableStateOf(false) }
     LaunchedEffect(state.isSyncing) { if (!state.isSyncing) pulled = false }

@@ -681,6 +681,8 @@ data class AppUiState(
     val librarySyncFailed: Boolean = false,
     /** The playlist link typed into the guide on Home. */
     val firstSongsLink: String = "",
+    /** The guide was on Home when that was last drawn, so what is in it may keep it above the music. */
+    val firstSongsStood: Boolean = false,
     /** Null while the server did not say. */
     val hasMusicFolder: Boolean? = null,
     val config: PersistedAppConfig = PersistedAppConfig(),
@@ -2012,7 +2014,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             stopDiscoveryProgressPolling()
             lastHandledTerminalProgressKey = null
             _uiState.update {
-                it.copy(isCompletingInitialSync = true, libraryStats = null, firstSongsLink = "", hasMusicFolder = null)
+                it.copy(isCompletingInitialSync = true, libraryStats = null, firstSongsLink = "", firstSongsStood = false, hasMusicFolder = null)
             }
             var sessionSaved = false
             try {
@@ -2374,7 +2376,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: AppTab) {
         if (tab == AppTab.HOME) refreshResume()
-        _uiState.update { it.copy(selectedTab = tab) }
+        // The guide on Home stands anew there after another tab.
+        _uiState.update { it.copy(selectedTab = tab, firstSongsStood = it.firstSongsStood && it.selectedTab == tab) }
         val snap = _uiState.value
         if (tab == AppTab.DISCOVER &&
             (snap.contextualMixes.isEmpty() || snap.cultureProfile == null) &&
@@ -7524,6 +7527,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 remoteAlbumDetail = null,
                 remoteArtistDetail = null,
                 selectedTab = AppTab.SEARCH,
+                firstSongsStood = false,
                 searchFilter = SearchFilter.ARTISTS,
             )
         }

@@ -342,6 +342,7 @@ private fun rememberFirstSongsActions(viewModel: MainViewModel): FirstSongsActio
             goOnline = viewModel::goOnlineForSongs,
             openLibrary = { viewModel.selectTab(AppTab.LIBRARY) },
             check = viewModel.firstSongs::check,
+            stands = viewModel.firstSongs::stands,
         )
     }
 }
@@ -353,7 +354,7 @@ private fun MainStudioShell(
     viewModel: MainViewModel,
 ) {
     val context = LocalContext.current
-    KeepsTypedLink(state, viewModel.firstSongs::changeLink)
+    KeepsTypedLink(state, viewModel.firstSongs::changeLink, viewModel.firstSongs::stands)
     val hasMiniPlayer = state.effectivePlayback.currentTrackId != null || state.isRemoteControlling
     val sourcePick by viewModel.sourcePicks.shown.collectAsStateWithLifecycle()
     val pickNotice by viewModel.sourcePicks.notice.collectAsStateWithLifecycle()

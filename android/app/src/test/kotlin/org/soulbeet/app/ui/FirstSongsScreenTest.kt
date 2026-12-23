@@ -113,6 +113,7 @@ class FirstSongsScreenTest {
 
     private val state = mutableStateOf(none)
     private val keyboard = mutableStateOf(0.dp)
+    private val stood = mutableStateOf(false)
     private val asked = mutableListOf<String>()
     private val actions = FirstSongsActions(
         changeLink = { state.value = state.value.copy(firstSongsLink = it) },
@@ -124,6 +125,7 @@ class FirstSongsScreenTest {
         goOnline = { asked += "online" },
         openLibrary = { asked += "library" },
         check = { asked += "check" },
+        stands = { stood.value = it },
     )
     private val restoring = StateRestorationTester(compose)
 
@@ -136,7 +138,8 @@ class FirstSongsScreenTest {
 
     @Composable
     private fun Page(player: Boolean = true, tab: AppTab = AppTab.HOME) {
-        val now = if (player) state.value.copy(playback = playing) else state.value
+        val told = state.value.copy(firstSongsStood = stood.value)
+        val now = if (player) told.copy(playback = playing) else told
         SoulbeetTheme {
             StudioScaffold(
                 topBar = {
@@ -472,7 +475,7 @@ class FirstSongsScreenTest {
         var typed = none.copy(firstSongsLink = link)
         val now = mutableStateOf(typed)
         restoring.setContent {
-            KeepsTypedLink(now.value) { now.value = now.value.copy(firstSongsLink = it) }
+            KeepsTypedLink(now.value, { now.value = now.value.copy(firstSongsLink = it) }, {})
             // The new process starts with nothing typed.
             DisposableEffect(Unit) { onDispose { now.value = typed } }
         }
@@ -622,4 +625,30 @@ class FirstSongsScreenTest {
     @Test
     @Config(qualifiers = "en-w800dp-h1280dp-xhdpi")
     fun nothingIsCutOnATablet() = everyStateFits("tablet")
+
+    @Test
+    fun aPastedLinkBringsTheGuideBackAfterAndroidEndedTheAppAboveMusicAndWhileReading() {
+        var next = none
+        restoring.setContent {
+            KeepsTypedLink(state.value.copy(firstSongsStood = stood.value), actions.changeLink, actions.stands)
+            Page(player = false)
+            // The new process starts with nothing typed and nothing drawn.
+            DisposableEffect(Unit) {
+                onDispose {
+                    state.value = next
+                    stood.value = false
+                }
+            }
+        }
+        for ((what, after) in listOf("above the music" to home(3uL), "while the library is read" to unread.copy(isSyncing = true))) {
+            show(none.copy(firstSongsLink = link))
+            show(after.copy(firstSongsLink = link))
+            previewButton.assertExists(what)
+            next = after
+            restoring.emulateSavedInstanceStateRestore()
+            compose.waitForIdle()
+            previewButton.assertExists(what)
+            field.assert(hasText(link))
+        }
+    }
 }

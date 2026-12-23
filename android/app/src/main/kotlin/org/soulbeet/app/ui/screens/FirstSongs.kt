@@ -136,6 +136,8 @@ class FirstSongsActions(
     val openLibrary: () -> Unit,
     /** The guide came back in front of the listener. */
     val check: () -> Unit,
+    /** Whether the guide is on Home, as it was last drawn. */
+    val stands: (Boolean) -> Unit,
 )
 
 /** How long the guide counts as in use after the last touch. */
@@ -204,9 +206,9 @@ internal enum class HomeStart { WAITING, GUIDE, NOTHING_PLAYED }
 private const val PATIENCE_MS = 500L
 
 @Composable
-internal fun homeStart(state: AppUiState, hasShelves: Boolean, hold: GuideHold): HomeStart? {
+internal fun homeStart(state: AppUiState, hasShelves: Boolean, hold: GuideHold, onStands: (Boolean) -> Unit): HomeStart? {
     val songs = state.librarySongs
-    var stood by rememberSaveable { mutableStateOf(false) }
+    val stood = state.firstSongsStood
     // The guide has not been on the page since there was music.
     var hadMusic by remember { mutableStateOf(false) }
     hold.Expire()
@@ -236,7 +238,7 @@ internal fun homeStart(state: AppUiState, hasShelves: Boolean, hold: GuideHold):
         else -> HomeStart.WAITING
     }
     SideEffect {
-        stood = stands
+        if (stands != stood) onStands(stands)
         if (songs == LibrarySongs.SOME) hadMusic = true else if (start == HomeStart.GUIDE) hadMusic = false
     }
     return start
@@ -247,23 +249,27 @@ private const val LONGEST_KEPT_LINK = 2_000
 
 /**
  * Android may end the app while the listener is in the browser. The typed link is there again
- * afterwards, for the account it was typed in.
+ * afterwards, for the account it was typed in, and so is the guide if it stood.
  */
 @Composable
-internal fun KeepsTypedLink(state: AppUiState, changeLink: (String) -> Unit) {
+internal fun KeepsTypedLink(state: AppUiState, changeLink: (String) -> Unit, stands: (Boolean) -> Unit) {
     var kept by rememberSaveable { mutableStateOf("") }
     var keptFor by rememberSaveable { mutableStateOf("") }
+    var keptStood by rememberSaveable { mutableStateOf(false) }
     var restored by remember { mutableStateOf(false) }
     val account = "${state.config.serverUrl} ${state.config.username}"
     val typed = state.firstSongsLink
-    LaunchedEffect(account, typed) {
+    val stood = state.firstSongsStood
+    LaunchedEffect(account, typed, stood) {
         val isBack = !restored && typed.isEmpty() && kept.isNotEmpty() && keptFor == account
         restored = true
         if (isBack) {
             changeLink(kept)
+            if (keptStood) stands(true)
         } else {
             kept = typed.takeIf { it.length <= LONGEST_KEPT_LINK }.orEmpty()
             keptFor = account
+            keptStood = stood
         }
     }
 }

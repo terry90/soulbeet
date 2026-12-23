@@ -63,6 +63,8 @@ internal class FirstSongsController(
 
     fun changeLink(link: String) = state.update { it.copy(firstSongsLink = link) }
 
+    fun stands(guide: Boolean) = state.update { it.copy(firstSongsStood = guide) }
+
     fun preview() {
         if (sharing.state.value.isOpen) return
         val asked = state.value
