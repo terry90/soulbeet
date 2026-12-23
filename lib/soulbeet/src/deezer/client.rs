@@ -114,9 +114,10 @@ fn interactive_pace(pace: Pace) -> Pace {
 }
 
 /// Deezer's keyless public API, reduced to the calls discovery and catalog search need.
+#[derive(Clone)]
 pub struct DeezerClient {
-    http: PoliteClient,
-    interactive_http: PoliteClient,
+    http: Arc<PoliteClient>,
+    interactive_http: Arc<PoliteClient>,
     base_url: String,
     pace: Pace,
     cache: Arc<dyn KnowledgeCache>,
@@ -133,8 +134,8 @@ impl DeezerClient {
             PoliteClient::new(base_url, "Deezer", interactive_pace(pace))?
                 .with_quota_check(is_quota_error);
         Ok(Self {
-            http,
-            interactive_http,
+            http: Arc::new(http),
+            interactive_http: Arc::new(interactive_http),
             base_url: base_url.trim_end_matches('/').to_string(),
             pace,
             cache,
@@ -152,8 +153,8 @@ impl DeezerClient {
             PoliteClient::without_redirects(base_url, "Deezer", interactive_pace(pace))?
                 .with_quota_check(is_quota_error);
         Ok(Self {
-            http,
-            interactive_http,
+            http: Arc::new(http),
+            interactive_http: Arc::new(interactive_http),
             base_url: base_url.trim_end_matches('/').to_string(),
             pace,
             cache,
@@ -508,10 +509,11 @@ impl DeezerClient {
     }
 
     /// Deezer finds albums without their dates, so those of the first artists come from their
-    /// discographies. An album goes without its year rather than holding up the search.
+    /// discographies. One that takes longer than a moment goes on for the next search, and until
+    /// then its albums go without their year.
     async fn date_found_albums(&self, albums: &mut [CatalogAlbum]) {
         const ARTISTS: usize = 2;
-        const WAIT: Duration = Duration::from_millis(1500);
+        const WAIT: Duration = Duration::from_millis(300);
         let mut artists: Vec<String> = Vec::new();
         for id in albums.iter().filter_map(|album| album.artist_id.as_ref()) {
             if !artists.contains(id) {
@@ -520,10 +522,15 @@ impl DeezerClient {
         }
         let asked = artists.into_iter().take(ARTISTS).filter_map(|artist| {
             let id = artist.strip_prefix("deezer:artist:")?.parse().ok()?;
+            let client = self.clone();
+            let albums = tokio::spawn(async move {
+                let http = &client.interactive_http;
+                client.artist_albums_with(http, id, ALBUMS_LIMIT).await
+            });
             Some(async move {
-                let albums = self.artist_albums_with(&self.interactive_http, id, ALBUMS_LIMIT);
                 let found = tokio::time::timeout(WAIT, albums).await;
-                (artist, found.ok().and_then(Result::ok).unwrap_or_default())
+                let found = found.ok().and_then(Result::ok).and_then(Result::ok);
+                (artist, found.unwrap_or_default())
             })
         });
         for (artist, discography) in futures::future::join_all(asked).await {
@@ -1443,14 +1450,17 @@ mod tests {
                 "data": [
                     {"id": 1, "title": "Harbor", "artist": {"id": 7, "name": "Static Harbor"}},
                     {"id": 2, "title": "Harbor Lights (Deluxe)", "artist": {"id": 7, "name": "Static Harbor"}},
-                    {"id": 3, "title": "Harbor", "artist": {"id": 8, "name": "Mira Vale"}}
+                    {"id": 3, "title": "Harbor", "artist": {"id": 8, "name": "Mira Vale"}},
+                    {"id": 4, "title": "Quiet Harbor", "artist": {"id": 7, "name": "Static Harbor"}}
                 ]
             }"#),
             t if t.starts_with("/search/") => ok(r#"{"data": []}"#),
             "/artist/7/albums?limit=100" => ok(r#"{
                 "data": [
                     {"id": 1, "title": "Harbor", "release_date": "2019-05-10"},
-                    {"id": 9, "title": "Harbor Lights", "release_date": "2021-02-01"}
+                    {"id": 9, "title": "Harbor Lights", "release_date": "2021-02-01"},
+                    {"id": 10, "title": "Quiet Harbor (Remastered)", "release_date": "2022-04-08"},
+                    {"id": 11, "title": "Quiet Harbor", "release_date": "2009-04-08"}
                 ]
             }"#),
             "/artist/8/albums?limit=100" => Reply { status: 404, body: String::new() },
@@ -1468,9 +1478,52 @@ mod tests {
                 ("deezer:album:1", Some("2019-05-10")),
                 ("deezer:album:2", Some("2021-02-01")),
                 ("deezer:album:3", None),
-            ]
+                ("deezer:album:4", None),
+            ],
+            "nobody knows which of the two years a third edition has"
         );
         assert_eq!(seen.lock().unwrap().len(), 5, "one discography for each artist");
+    }
+
+    #[tokio::test]
+    async fn a_slow_discography_holds_nothing_back_and_dates_the_next_search() {
+        use crate::test_http::serve_fn;
+        use std::sync::mpsc;
+        use std::sync::Mutex;
+
+        let (answer, wait) = mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let (base, seen) = serve_fn(move |req| match req.target.as_str() {
+            t if t.starts_with("/search/album?") => ok(r#"{
+                "data": [{"id": 1, "title": "Harbor", "artist": {"id": 7, "name": "Static Harbor"}}]
+            }"#),
+            t if t.starts_with("/search/") => ok(r#"{"data": []}"#),
+            _ => {
+                let _ = wait.lock().unwrap().recv();
+                ok(r#"{"data": [{"id": 1, "title": "Harbor", "release_date": "2019-05-10"}]}"#)
+            }
+        });
+        let dz = client(&base);
+        let search = || async { dz.search_unified("harbor", 10).await.unwrap().albums };
+        let found = tokio::time::timeout(Duration::from_millis(1000), search()).await;
+        let found = found.expect("the search waits for the years");
+        assert_eq!(found[0].release_date, None);
+
+        answer.send(()).unwrap();
+        for _ in 0..100 {
+            if seen.lock().unwrap().iter().any(|req| req.target.starts_with("/artist/7")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut found = search().await;
+        for _ in 0..10 {
+            if found[0].release_date.is_some() {
+                break;
+            }
+            found = search().await;
+        }
+        assert_eq!(found[0].release_date.as_deref(), Some("2019-05-10"));
     }
 
     #[tokio::test]
