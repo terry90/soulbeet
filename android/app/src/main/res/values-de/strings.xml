@@ -1087,7 +1087,7 @@
     <string name="player_devices_paused_this_phone">Auf diesem Handy pausiert</string>
     <string name="player_devices_pauses_this_phone">Dieses Handy pausiert und steuert %1$s.</string>
     <string name="player_devices_play_on">Auf %1$s abspielen</string>
-    <string name="player_devices_playing_this_phone">Läuft auf diesem Handy</string>
+    <string name="player_devices_playing_this_phone">Wiedergabe auf diesem Handy</string>
     <string name="player_devices_rename_this_phone">Dieses Handy umbenennen</string>
     <string name="player_devices_renamed">Dieses Gerät heißt jetzt %1$s.</string>
     <string name="player_devices_replaces">Ersetzt %1$s und die Warteschlange.</string>
