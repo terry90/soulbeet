@@ -333,16 +333,20 @@ mod tests {
     /// With a queue behind the picks a press on the one that plays ends the preview.
     #[test]
     fn the_button_of_the_pick_that_plays_says_what_a_press_does() {
-        for (behind, name) in [(false, "Pause Song a"), (true, "Stop preview")] {
+        for (behind, added, name) in [
+            (false, false, "Pause Song a"),
+            (true, false, "Stop preview"),
+            (true, true, "Pause Song a"),
+        ] {
             let mut dom = VirtualDom::new_with_props(
-                |behind: bool| {
+                |(behind, added): (bool, bool)| {
                     rsx! {
                         LocaleProvider { initial_locale: Locale::En, initial_preference: Some(Locale::En),
-                            LocalPlayerProvider { Playing { behind } }
+                            LocalPlayerProvider { Playing { behind, added } }
                         }
                     }
                 },
-                behind,
+                (behind, added),
             );
             dom.rebuild_in_place();
             testing::settle(&mut dom);
@@ -352,7 +356,7 @@ mod tests {
     }
 
     #[component]
-    fn Playing(behind: bool) -> Element {
+    fn Playing(behind: bool, added: bool) -> Element {
         let player = use_player();
         let song = |id: &str| PlayerTrack {
             id: id.into(),
@@ -364,6 +368,9 @@ mod tests {
                 player.play_queue(vec![song("b")], 0);
             }
             player.preview(|| player.play_queue(vec![song("a")], 0));
+            if added {
+                player.enqueue_last(song("n"));
+            }
             player.state_signal().write().status = crate::PlaybackStatus::Playing;
         });
         rsx! {

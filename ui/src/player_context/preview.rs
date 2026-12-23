@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use dioxus::prelude::*;
 
-use super::{PlayerCommand, PlayerContext, PlayerState, PlayerTrack};
+use super::{PlayerCommand, PlayerContext, PlayerState, PlayerTrack, QueueItemOrigin};
 
 /// Songs that left for good since the queue was put aside. Not part of [`Preview`], because the
 /// state of this device is parked as a copy while another one is controlled.
@@ -41,6 +41,24 @@ impl Preview {
 
     fn holds(&self, tracks: &[PlayerTrack]) -> bool {
         self.tracks.len() == tracks.len() && self.tracks.iter().zip(tracks).all(|(a, b)| a.id == b.id)
+    }
+
+    /// Songs that were put between the picks play after it.
+    fn follow_with<'a>(&mut self, added: impl Iterator<Item = &'a PlayerTrack>) {
+        for track in added {
+            if self.tracks.iter().all(|t| t.id != track.id) {
+                if !self.shuffle_order.is_empty() {
+                    self.shuffle_order.push(self.tracks.len());
+                }
+                self.tracks.push(track.clone());
+            }
+        }
+    }
+
+    /// The listener cleared the queue. Behind these picks nothing waits any more.
+    pub(super) fn clear(&mut self) {
+        let (picks, epoch) = (std::mem::take(&mut self.picks), self.epoch);
+        *self = Self { picks, epoch, ..Default::default() };
     }
 
     /// If the song it stood on is gone, the next one in the order of play starts from its beginning.
@@ -80,10 +98,17 @@ impl PlayerState {
     }
 
     /// The queue that waits behind New picks if they start now. A second pick has the same queue
-    /// behind it as the first.
+    /// behind it as the first, or none if nothing but picks plays.
     fn behind_picks(&self, position_secs: f64) -> Preview {
         if let Some(preview) = self.running_preview() {
-            return preview.clone();
+            let mut behind = preview.clone();
+            if behind.is_waiting() {
+                behind.follow_with(self.queue.iter().filter(|t| !preview.picks.contains(&t.id)));
+                return behind;
+            }
+            if self.has_only_picks(preview) {
+                return behind;
+            }
         }
         let Some(index) = self.queue_index.filter(|index| *index < self.queue.len()) else {
             return Preview::default();
@@ -124,11 +149,17 @@ impl PlayerState {
         })
     }
 
+    /// What Endless put behind the picks is not a choice of the listener.
+    fn has_only_picks(&self, preview: &Preview) -> bool {
+        let is_pick = |t: &PlayerTrack| preview.picks.contains(&t.id);
+        self.current_track.as_ref().is_none_or(is_pick)
+            && self.queue.iter().all(|t| is_pick(t) || t.origin == QueueItemOrigin::Endless)
+    }
+
     /// Whether leaving the picks loses nothing that was put into the queue since.
     pub fn plays_only_picks(&self) -> bool {
-        self.running_preview().is_some_and(|preview| {
-            preview.is_waiting() && self.queue.iter().all(|t| preview.picks.contains(&t.id))
-        })
+        self.running_preview()
+            .is_some_and(|preview| preview.is_waiting() && self.has_only_picks(preview))
     }
 
     fn queue_behind(&self) -> Option<PlayerCommand> {
@@ -252,7 +283,7 @@ mod tests {
     impl Player {
         /// Plays `b` of a, b and c at 61 seconds.
         fn new() -> Self {
-            let mut player = Self { state: PlayerState::default(), position: 0.0, duration: 0.0 };
+            let mut player = Self::empty();
             player.run(PlayerCommand::PlayQueue { tracks: tracks(&["a", "b", "c"]), start_index: 1 });
             player.position = 61.0;
             player
@@ -278,6 +309,10 @@ mod tests {
 
         fn queue(&self) -> String {
             self.state.queue.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(" ")
+        }
+
+        fn empty() -> Self {
+            Self { state: PlayerState::default(), position: 0.0, duration: 0.0 }
         }
 
         fn shows_the_old_queue(&self) {
@@ -595,6 +630,12 @@ mod tests {
         app.act(|on| on.player.next());
         assert_eq!(app.shown(), "*x 200 paused");
         assert!(!app.act(|on| on.player.state_signal().peek().endless_waits()));
+
+        // The next picks have nothing behind them either, the ones before them least of all.
+        app.act(|on| on.player.preview(|| on.player.play_queue(tracks(&["z"]), 0)));
+        assert!(!waits(&mut app));
+        app.act(|on| on.player.next());
+        assert_eq!(app.shown(), "*z 200 paused");
     }
 
     #[tokio::test(start_paused = true)]
@@ -609,12 +650,61 @@ mod tests {
 
     #[test]
     fn a_preview_without_a_queue_behind_it_only_ends() {
-        let mut player = Player { state: PlayerState::default(), position: 0.0, duration: 0.0 };
+        let mut player = Player::empty();
         player.preview(&["x"], 0);
         assert!(!player.state.endless_waits() && !player.state.plays_only_picks());
         player.preview(&["x", "y"], 1);
         player.run(PlayerCommand::TrackEnded);
         assert!(!player.state.preview_is_over() && player.state.queue_behind().is_none());
+    }
+
+    #[test]
+    fn a_second_pick_puts_aside_what_was_added_to_an_empty_queue() {
+        let mut player = Player::empty();
+        player.preview(&["x"], 0);
+        player.run(PlayerCommand::EnqueueLastBatch(tracks(&["n", "m"])));
+        player.run(PlayerCommand::Next);
+        player.position = 12.0;
+        player.preview(&["y"], 0);
+        assert!(player.state.queue_waits());
+        player.come_back();
+        assert_eq!((player.queue().as_str(), player.state.queue_index), ("x n m", Some(1)));
+        assert_eq!(player.position, 12.0);
+    }
+
+    #[test]
+    fn what_endless_put_behind_a_pick_waits_only_if_it_was_played() {
+        for played in [false, true] {
+            let mut player = Player::empty();
+            player.preview(&["x"], 0);
+            let origin = QueueItemOrigin::Endless;
+            player.state.queue.push(PlayerTrack { origin, ..track("e") });
+            if played {
+                player.run(PlayerCommand::Next);
+            }
+            player.preview(&["y"], 0);
+            assert_eq!(player.state.queue_waits(), played);
+        }
+    }
+
+    #[test]
+    fn songs_added_to_the_picks_join_the_queue_that_waits() {
+        for shuffled in [false, true] {
+            let mut player = Player::new();
+            if shuffled {
+                player.run(PlayerCommand::ToggleShuffle);
+            }
+            let order = player.state.shuffle_order.clone();
+            player.preview(&["x"], 0);
+            player.run(PlayerCommand::EnqueueLastBatch(tracks(&["n", "b"])));
+            player.preview(&["y"], 0);
+            player.come_back();
+            assert_eq!(player.queue(), "a b c n", "b stands there already");
+            assert_eq!((player.state.queue_index, player.position), (Some(1), 61.0));
+            if shuffled {
+                assert_eq!(player.state.shuffle_order, [order, vec![3]].concat());
+            }
+        }
     }
 
     #[test]

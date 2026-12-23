@@ -1412,7 +1412,9 @@ impl PlayerState {
             }
             PlayerCommand::ClearUpNext => {
                 self.clear_up_next();
-                self.preview = None;
+                if let Some(preview) = self.preview.as_mut() {
+                    preview.clear();
+                }
             }
             PlayerCommand::RestoreToQueue(cut) => {
                 self.restore_cut(cut, position_secs, duration_secs);
