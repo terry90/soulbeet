@@ -332,6 +332,41 @@ async fn of_two_libraries_of_an_account_the_one_that_would_be_missed_is_opened()
 }
 
 #[tokio::test]
+async fn of_two_libraries_that_would_be_missed_each_address_opens_its_own() {
+    let state = Arc::new(StubState::default());
+    start_stub_server(state.clone()).await;
+    let dir = TempDir::new().unwrap();
+    library_of_beta_5(&dir).await;
+    // A heart waits at home. Then a song was kept on the device at the domain, before the server
+    // said that both are the same account.
+    sign_in(&state, &dir, AT_HOME).await;
+    let at_domain = sign_in(&state, &dir, AT_DOMAIN).await;
+    sqlx::raw_sql(
+        "INSERT INTO offline_pins (target_kind, target_id, pinned_at) VALUES ('track', 's9', 1);
+         UPDATE sync_cursor SET updated_at = updated_at + 100;",
+    )
+    .execute(at_domain.pool())
+    .await
+    .unwrap();
+    drop(at_domain);
+
+    let elsewhere = "http://198.51.100.7:9765 anna";
+    for _round in 0..2 {
+        for (account, waiting) in [(AT_DOMAIN, 0), (AT_HOME, 1), (AT_DOMAIN, 0), (elsewhere, 1)] {
+            let (anna, _) = open(&state, &dir, account, Some(KEY_OF_ANNA), None).await;
+            assert_eq!(anna.pending_outbox().await.unwrap().len(), waiting, "{account}");
+            let pins: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM offline_pins")
+                .fetch_one(anna.pool())
+                .await
+                .unwrap();
+            assert_eq!(pins, 1 - waiting as i64, "{account}");
+        }
+    }
+    let (ben, _) = open(&state, &dir, BEN_AT_HOME, Some(KEY_OF_BEN), None).await;
+    assert!(!is_whole(&ben).await);
+}
+
+#[tokio::test]
 async fn a_play_waits_until_the_library_is_known_at_another_address() {
     let state = Arc::new(StubState::default());
     let nothing_new = Router::new().route("/api/discovery/pending", get(|| async { Json(json!([])) }));

@@ -93,8 +93,10 @@ struct Library {
     folder: Option<String>,
     owner: Option<String>,
     on_server: Option<String>,
-    /// Changes wait in it, or songs were downloaded into it.
-    is_needed: bool,
+    /// Changes wait in it for the server.
+    has_changes: bool,
+    /// The listener keeps songs in it on this device.
+    has_pins: bool,
     used_at: i64,
 }
 
@@ -116,9 +118,13 @@ async fn look(db_path: &Path, folder: Option<String>) -> CoreResult<Library> {
             .bind(ON_SERVER)
             .fetch_optional(&mut db)
             .await?,
-        is_needed: sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM mutation_outbox WHERE dead_letter = 0)
-                 OR EXISTS (SELECT 1 FROM offline_pins)
+        has_changes: sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM mutation_outbox WHERE dead_letter = 0)",
+        )
+        .fetch_one(&mut db)
+        .await?,
+        has_pins: sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM offline_pins)
                  OR EXISTS (SELECT 1 FROM offline_downloads WHERE pinned = 1)",
         )
         .fetch_one(&mut db)
@@ -158,7 +164,9 @@ async fn by_address(config: &ClientConfig, key: &str) -> CoreResult<Option<Strin
 }
 
 /// The library of the account that the server calls `on_server`, whatever address it had when it
-/// was used last. Of several the one that would be missed, else the last one used.
+/// was used last. Of several the one that would be missed, and of several of these the one of this
+/// address, so that each can be opened somewhere, then one with changes that wait. Else the last one
+/// used.
 async fn by_server(
     config: &ClientConfig,
     key: &str,
@@ -181,7 +189,10 @@ async fn by_server(
             Some(name) => name == on_server,
             None => is_of_address(of),
         })
-        .max_by_key(|of| (of.is_needed, of.used_at));
+        .max_by_key(|of| {
+            let is_needed = of.has_changes || of.has_pins;
+            (is_needed, is_needed && is_of_address(of), of.has_changes, of.used_at)
+        });
     if let Some(own) = own {
         return Ok(own.folder.clone());
     }
