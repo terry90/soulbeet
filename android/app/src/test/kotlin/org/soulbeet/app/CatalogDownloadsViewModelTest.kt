@@ -60,7 +60,7 @@ class CatalogDownloadsViewModelTest {
     private suspend fun viewModel(): MainViewModel {
         val answered = SoulbeetApiClient(OkHttpClient.Builder().addInterceptor(::answer).build())
         val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>(), answered))
-        vm.hasStarted()
+        models.started(vm)
         vm.coreClientProvider = { core }
         vm.ioDispatcher = main
         vm.updateUiStateForTest {

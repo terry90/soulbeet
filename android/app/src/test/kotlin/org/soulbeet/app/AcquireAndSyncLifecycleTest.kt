@@ -620,7 +620,7 @@ class AcquireAndSyncLifecycleTest {
         }
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
-        vm.hasStarted()
+        models.started(vm)
         val track = sampleOnlineTrack()
         val album = sampleOnlineAlbum()
         val songOnItsWay = TrackAcquireState.InFlight(jobId = "job-1", title = track.title, artist = track.artist, plays = null)
@@ -770,7 +770,7 @@ class AcquireAndSyncLifecycleTest {
         assertEquals(shown, vm.uiState.value.catalogStates.of(track))
         assertNull(vm.uiState.value.notice)
         // The connection of the transfers may never have been there.
-        vm.hasStarted()
+        models.started(vm)
         vm.signIn()
         vm.updateUiStateForTest { it.copy(transferSnapshot = null) }
         vm.getRemoteTrack(track, play = true)
@@ -789,7 +789,7 @@ class AcquireAndSyncLifecycleTest {
         }
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
-        vm.hasStarted()
+        models.started(vm)
         val shared = ResolvedShareUrlUi.Track(
             platform = "deezer", sourceUrl = "https://deezer.example/track/7", artist = "Fen", title = "Tin Roof",
         )
@@ -898,7 +898,7 @@ class AcquireAndSyncLifecycleTest {
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
-        vm.hasStarted()
+        models.started(vm)
         // Every test reads the same preferences, so offline mode is not saved.
         vm.setOfflineOnlyPrefAction = {}
         vm.signIn()

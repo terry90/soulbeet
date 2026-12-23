@@ -1760,7 +1760,7 @@
     <string name="settings_link_device_generate_new">Создать новый код</string>
     <string name="settings_link_device_generating">Создаём код...</string>
     <string name="settings_link_device_http_warning">Адрес сервера использует незашифрованное HTTP-соединение. Привязывайте устройства только в доверенной домашней сети или включите HTTPS для удалённого доступа.</string>
-    <string name="settings_link_device_link_another">Привязать ещё устройство</string>
+    <string name="settings_link_device_link_another">Привязать ещё одно</string>
     <string name="settings_link_device_linked_desc">На устройстве выполнен вход как &lt;strong&gt;%1$s&lt;/strong&gt;. Этот код больше не сработает.</string>
     <string name="settings_link_device_linked_title">Устройство привязано</string>
     <string name="settings_link_device_loopback">Этот адрес работает только на компьютере, где запущен Soulbeet. Другим устройствам он недоступен.</string>

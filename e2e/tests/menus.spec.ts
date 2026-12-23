@@ -532,6 +532,20 @@ for (const [width, locale, size] of [[320, 'de', 100], [320, 'ru', 100], [390, '
   });
 }
 
+/** Whether the row under the title has room for the word of Shuffle. */
+const hasRoomForShuffle = (page: Page) =>
+  page.getByRole('main').locator('section').first().evaluate((card) => {
+    const width = (part: Element | Range) => part.getBoundingClientRect().width;
+    const shuffle = Array.from(card.querySelectorAll('button')).filter((button) => button.getBoundingClientRect().height >= 40)[1]!;
+    const word = document.createRange();
+    word.selectNodeContents(shuffle.querySelector('span')!);
+    const [line, side, icon, gap] = [1, 15, 16, 8];
+    const row = shuffle.parentElement!;
+    const others = Array.from(row.children).filter((part) => part !== shuffle && width(part) > 0);
+    const whole = 2 * (line + side) + icon + gap + width(word);
+    return others.reduce((sum, part) => sum + width(part) + gap, whole) <= width(row) + 0.5;
+  });
+
 /** The buttons under the title, from left to right. */
 const buttonRow = (page: Page) =>
   page.getByRole('main').locator('section').first().locator('button:visible').evaluateAll((all) =>
@@ -540,7 +554,8 @@ const buttonRow = (page: Page) =>
       .filter((button) => button.height >= 40) as (DOMRect & { name: string })[]);
 
 for (const [width, locale, height, words] of [
-  [320, 'en', 44, 2], [320, 'de', 44, 1], [320, 'ru', 44, 1], [360, 'de', 44, 2], [390, 'ru', 44, 2], [1280, 'de', 40, 2],
+  // The page brings its own letters. The Russian ones are those of the computer, so there it depends on them.
+  [320, 'en', 44, 2], [320, 'de', 44, 1], [320, 'ru', 44, null], [360, 'de', 44, 2], [390, 'ru', 44, null], [1280, 'de', 40, 2],
 ] as const) {
   test.describe(`${width} px in ${locale}`, () => {
     test.use({ locale, viewport: { width, height: 844 } });
@@ -561,7 +576,9 @@ for (const [width, locale, height, words] of [
       expect(row.at(-1)!.width).toBe(height);
       // Play keeps its word. Shuffle gives its word up first.
       expect(row[0]!.width).toBeGreaterThan(height + 20);
-      expect(row[1]!.width > height ? 2 : 1).toBe(words);
+      const fits = await hasRoomForShuffle(page);
+      if (words !== null) expect(fits ? 2 : 1).toBe(words);
+      expect(row[1]!.width > height).toBe(fits);
     });
   });
 }
