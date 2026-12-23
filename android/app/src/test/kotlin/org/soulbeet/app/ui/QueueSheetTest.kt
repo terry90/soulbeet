@@ -1,5 +1,7 @@
 package org.soulbeet.app.ui
 
+import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.SystemClock
@@ -7,12 +9,17 @@ import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -40,12 +47,15 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import java.io.File
 import java.time.Duration
+import java.util.Locale
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -93,6 +103,20 @@ class QueueSheetTest {
         state = queueState(titles, titles.indexOf("Moth Lantern"), setOf("Driftwood") - moved)
     }
 
+    private val actions = QueueActions(
+        onPlay = { asked += "play $it" },
+        onRemove = { asked += "remove $it" },
+        onMove = ::move,
+        onPromote = { asked += "promote $it" },
+        onClearUpNext = { asked += "clear" },
+        onUndo = { asked += "undo $it" },
+        onOpenSave = { asked += "save" },
+        onSave = { asked += "save as $it" },
+        onSetEndless = { asked += "endless $it" },
+        onSetEndlessFeel = { asked += it },
+        onRefreshEndless = { asked += "refresh" },
+    )
+
     private fun show(initial: AppUiState = whole) {
         state = initial
         compose.setContent {
@@ -100,19 +124,7 @@ class QueueSheetTest {
                 QueueSheet(
                     state = state,
                     artAuthority = "test.art",
-                    actions = QueueActions(
-                        onPlay = { asked += "play $it" },
-                        onRemove = { asked += "remove $it" },
-                        onMove = ::move,
-                        onPromote = { asked += "promote $it" },
-                        onClearUpNext = { asked += "clear" },
-                        onUndo = { asked += "undo $it" },
-                        onOpenSave = { asked += "save" },
-                        onSave = { asked += "save as $it" },
-                        onSetEndless = { asked += "endless $it" },
-                        onSetEndlessFeel = { asked += it },
-                        onRefreshEndless = { asked += "refresh" },
-                    ),
+                    actions = actions,
                     onDismissNotice = {},
                     onDismiss = {},
                 )
@@ -638,6 +650,45 @@ class QueueSheetTest {
     @Test
     @Config(qualifiers = "ru-w320dp-h640dp-xhdpi")
     fun largeLettersFitInRussian() = assertLargeLettersFit("ru")
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h640dp-xhdpi")
+    fun theSongsStayWhereTheyAreBetweenEditAndDone() {
+        var look by mutableStateOf("en" to 1f)
+        lateinit var context: Context
+        compose.setContent {
+            val base = LocalContext.current
+            context = remember(look) {
+                val (language, letters) = look
+                base.createConfigurationContext(
+                    Configuration(base.resources.configuration).apply {
+                        setLocale(Locale(language))
+                        fontScale = letters
+                    },
+                )
+            }
+            CompositionLocalProvider(
+                LocalContext provides context,
+                LocalConfiguration provides context.resources.configuration,
+                LocalDensity provides Density(context),
+            ) {
+                key(look) { SoulbeetTheme { QueueContent(whole, "test.art", actions) } }
+            }
+        }
+        val moved = mutableListOf<String>()
+        for (language in listOf("en", "fr", "de", "es", "ru")) {
+            for (letters in listOf(1f, 1.3f, 1.5f, 1.8f, 2f)) {
+                compose.runOnIdle { look = language to letters }
+                compose.waitForIdle()
+                val before = titleTop("Moth Lantern")
+                compose.onNodeWithText(context.getString(R.string.modal_edit)).performClick()
+                compose.onNodeWithText(context.getString(R.string.modal_done)).assertIsDisplayed()
+                val shift = titleTop("Moth Lantern") - before
+                if (abs(shift.value) > 0.1f) moved += "$language $letters by $shift"
+            }
+        }
+        assertEquals(emptyList<String>(), moved)
+    }
 
     private fun save(name: String) {
         val dir = System.getenv("SOULBEET_SCREENSHOT_DIR") ?: return

@@ -115,9 +115,10 @@ class QueueOrderTest {
         assertTrue(fit(242).namesSongs)
         // First the gap before Done, then the word after the number.
         assertTrue(fit(239).run { namesSongs && gapToDone == 8.dp })
-        assertTrue(fit(230).run { !namesSongs && gapToDone == 12.dp && !wraps(editing = true) })
-        assertTrue(fit(196).run { gapToDone == 8.dp && !wraps(editing = true) })
-        assertTrue(fit(180).wraps(editing = true))
-        assertFalse(fit(180).wraps(editing = false))
+        assertTrue(fit(230).run { !namesSongs && gapToDone == 12.dp && !wraps })
+        assertTrue(fit(196).run { gapToDone == 8.dp && !wraps })
+        assertTrue(fit(180).wraps)
+        // Saving as an icon needs more room than a short Clear up next.
+        assertTrue(fit(170, clear = 40).wraps)
     }
 }

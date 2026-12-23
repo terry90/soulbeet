@@ -71,8 +71,11 @@ internal class ToolbarFit(private val room: Dp, count: Dp, number: Dp, save: Dp,
     val gapToDone: Dp =
         if (clearInWords <= room || (!namesSongs && clearAfterNumber <= room)) ToolGap else ToolGap - CLOSER
 
-    /** With very large letters the number of songs goes below the buttons, which stay where they are. */
-    fun wraps(editing: Boolean): Boolean = (if (editing) clearAfterNumber - CLOSER else saveAsIcon) > room
+    /**
+     * With very large letters the number of songs goes below the buttons, which stay where they are.
+     * It does so for Edit and Done alike, or the songs would move between them.
+     */
+    val wraps: Boolean = maxOf(clearAfterNumber - CLOSER, saveAsIcon) > room
 
     /** Otherwise Clear up next goes below with the number. */
     val clearsBesideDone: Boolean = clear + ToolGap + edit <= room
@@ -123,9 +126,8 @@ internal fun QueueToolbar(
             )
         }
 
-        val counted = @Composable { place: Modifier ->
+        val counted = @Composable { place: Modifier, short: Boolean ->
             Column(place) {
-                val short = editing && !fit.namesSongs
                 Text(
                     text = if (short) "$count" else songs,
                     style = countStyle,
@@ -145,9 +147,10 @@ internal fun QueueToolbar(
             }
         }
         val clearButton = @Composable { place: Modifier ->
-            ToolbarButton(clear, wordStyle, colors.crimsonText, place, enabled = canClear, onClick = onClear)
+            ToolbarButton(clear, wordStyle, colors.crimsonText, place, enabled = canClear && editing, onClick = onClear)
         }
         val isClearBelow = editing && !fit.clearsBesideDone
+        val isShort = editing && !fit.namesSongs
         val buttons = @Composable {
             when {
                 isClearBelow -> Unit
@@ -163,9 +166,9 @@ internal fun QueueToolbar(
         when {
             // Another device keeps its queue to itself: nothing here can edit or save it.
             device != null -> Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                counted(Modifier.weight(1f))
+                counted(Modifier.weight(1f), false)
             }
-            fit.wraps(editing) -> Column {
+            fit.wraps -> Column {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -173,21 +176,25 @@ internal fun QueueToolbar(
                 ) {
                     buttons()
                 }
-                if (isClearBelow) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        counted(Modifier)
-                        clearButton(Modifier.weight(1f, fill = false).padding(start = ToolGap))
-                    }
+                if (fit.clearsBesideDone) {
+                    counted(Modifier, false)
                 } else {
-                    counted(Modifier)
+                    // As high as it is while editing, and what stands there then is not seen.
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().then(if (editing) Modifier else Unseen),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            counted(Modifier, true)
+                            clearButton(Modifier.weight(1f, fill = false).padding(start = ToolGap))
+                        }
+                        if (!editing) counted(Modifier, false)
+                    }
                 }
             }
             else -> Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                counted(Modifier.weight(1f))
+                counted(Modifier.weight(1f), isShort)
                 buttons()
             }
         }
@@ -195,6 +202,7 @@ internal fun QueueToolbar(
 }
 
 private const val SAMPLE_COUNT = 128
+private val Unseen = Modifier.alpha(0f).clearAndSetSemantics {}
 private val EditPadding = 12.dp
 
 /** Words without a box. What can be tapped reaches 8 dp over them. */
@@ -257,7 +265,6 @@ private fun EditButton(
     onClick: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
-    val unseen = Modifier.alpha(0f).clearAndSetSemantics {}
     Box(
         modifier = Modifier
             .heightIn(min = 48.dp)
@@ -275,8 +282,8 @@ private fun EditButton(
                 modifier = Modifier.heightIn(min = 40.dp).padding(horizontal = EditPadding),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(edit, if (editing) unseen else Modifier, style = style, color = colors.textPrimary, softWrap = false)
-                Text(done, if (editing) Modifier else unseen, style = style, color = colors.leafText, softWrap = false)
+                Text(edit, if (editing) Unseen else Modifier, style = style, color = colors.textPrimary, softWrap = false)
+                Text(done, if (editing) Modifier else Unseen, style = style, color = colors.leafText, softWrap = false)
             }
         }
     }
