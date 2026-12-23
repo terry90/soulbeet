@@ -16,10 +16,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -42,6 +44,24 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.playerFeedback
 import org.soulbeet.app.ui.screens.PlayingBars
 
+/** The button of the same player that opens Devices too, for when the strip is gone. */
+internal class StripOpener {
+    val button = FocusRequester()
+    var usedStrip = false
+}
+
+/** Opened from the strip, Devices can close when the music is home. The strip that had the focus is gone by then. */
+@Composable
+internal fun rememberStripOpener(devicesOpen: Boolean, place: MusicPlace): StripOpener {
+    val opener = remember { StripOpener() }
+    LaunchedEffect(devicesOpen) {
+        if (devicesOpen || !opener.usedStrip) return@LaunchedEffect
+        opener.usedStrip = false
+        if (place.alone == null) opener.button.requestFocusIfPresent()
+    }
+    return opener
+}
+
 /**
  * One line over the player while the music is somewhere else. The whole line opens Devices, and its
  * words stay in one place, whatever they say. [inside] is where its icon and its arrow stand.
@@ -50,6 +70,7 @@ import org.soulbeet.app.ui.screens.PlayingBars
 internal fun MusicStrip(
     place: MusicPlace,
     inside: Dp,
+    opener: StripOpener,
     onOpen: () -> Unit,
     announce: Boolean,
     modifier: Modifier = Modifier,
@@ -75,8 +96,10 @@ internal fun MusicStrip(
                 indication = null,
                 onClickLabel = stringResource(R.string.player_devices_title),
                 role = Role.Button,
-                onClick = onOpen,
-            )
+            ) {
+                opener.usedStrip = true
+                onOpen()
+            }
             .heightIn(min = maxOf(48.dp, height))
             .padding(horizontal = inside, vertical = 4.dp)
             .testTag("MusicStrip"),

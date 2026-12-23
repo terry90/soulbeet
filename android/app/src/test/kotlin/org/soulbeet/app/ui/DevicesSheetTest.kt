@@ -3,12 +3,16 @@ package org.soulbeet.app.ui
 import androidx.activity.ComponentDialog
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -22,9 +26,11 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
 import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -374,6 +380,7 @@ class DevicesSheetTest {
 
     @Test
     fun thePhoneGetsAnotherNameInItsOwnLine() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         open()
         compose.onNodeWithContentDescription("Rename this device").press()
         val field = compose.onNode(hasSetTextAction())
@@ -383,6 +390,7 @@ class DevicesSheetTest {
         field.performTextReplacement(" Garden phone ")
         compose.onNodeWithContentDescription("Save device name").press()
         field.assertDoesNotExist()
+        compose.onNodeWithContentDescription("Rename this device").assertIsFocused()
         compose.onNodeWithContentDescription("Rename this device").press()
         compose.onNodeWithContentDescription("Cancel rename").press()
         compose.onNodeWithContentDescription("Rename this device").press()
@@ -392,6 +400,28 @@ class DevicesSheetTest {
         back()
         assertEquals(1, closed)
         compose.runOnIdle { assertEquals(listOf("name Garden phone"), asked) }
+    }
+
+    @Test
+    fun aPressOnADeviceEndsTheRenaming() {
+        open()
+        compose.onNodeWithContentDescription("Rename this device").press()
+        row("Kitchen").press()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf("move k null"), asked) }
+    }
+
+    @Test
+    fun theRowSaysWhetherItsQuestionIsOpen() {
+        open()
+        fun does(action: SemanticsPropertyKey<*>) = SemanticsMatcher.keyIsDefined(action)
+        row("Living room").assert(does(SemanticsActions.Expand)).assert(!does(SemanticsActions.Collapse))
+        row("Kitchen").assert(!does(SemanticsActions.Expand)).assert(!does(SemanticsActions.Collapse))
+        row("Living room").performSemanticsAction(SemanticsActions.Expand)
+        turn { question.value = MoveQuestion(MoveEnd("l", "Living room"), nightBus) }
+        row("Living room").assert(does(SemanticsActions.Collapse)).assert(!does(SemanticsActions.Expand))
+        row("Living room").performSemanticsAction(SemanticsActions.Collapse)
+        compose.runOnIdle { assertEquals(listOf("move l null", "close question"), asked) }
     }
 
     @Test

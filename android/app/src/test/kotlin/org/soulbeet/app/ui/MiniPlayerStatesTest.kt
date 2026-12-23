@@ -234,9 +234,29 @@ class MiniPlayerStatesTest {
         compose.onNodeWithTag("MiniPlayerRail", useUnmergedTree = true).assertDoesNotExist()
         render("remote-phone-idle", remote(FfiDevicePlatform.ANDROID, "Phone", MediaPlaybackUiState()), "Play")
         compose.runOnIdle { input.requestInputMode(InputMode.Keyboard) }
-        compose.onNodeWithText("Paused on Phone")
+        compose.onNodeWithText("Nothing playing on Phone")
             .performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
         capture("focus-remote")
+    }
+
+    @Test
+    @OptIn(ExperimentalComposeUiApi::class)
+    fun theFocusGoesToTheButtonOfDevicesWhenTheMusicCameHome() {
+        showPanel()
+        state.value = remote(FfiDevicePlatform.DESKTOP, "Studio PC", song)
+        compose.waitForIdle()
+        compose.runOnIdle { input.requestInputMode(InputMode.Keyboard) }
+        val strip = compose.onNodeWithText("Playing on Studio PC")
+        strip.performSemanticsAction(SemanticsActions.RequestFocus).performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(listOf("devices"), taps) }
+        state.value = state.value.copy(showConnectSheet = true)
+        compose.waitForIdle()
+        state.value = local.copy(showConnectSheet = true)
+        compose.waitForIdle()
+        strip.assertDoesNotExist()
+        state.value = local
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Devices").assertIsFocused()
     }
 
     @Test

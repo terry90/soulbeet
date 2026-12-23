@@ -56,6 +56,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -75,7 +76,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -311,12 +314,23 @@ internal fun DevicesContent(
     val goesTo = move?.takeIf { it.isMoving }?.let { it.to?.deviceId ?: config.deviceId }
     // Kept here, the card and the list have other places when the phone is turned.
     var draft by rememberSaveable { mutableStateOf<String?>(null) }
+    val pencil = remember { FocusRequester() }
+    var toPencil by remember { mutableStateOf(false) }
+    LaunchedEffect(toPencil) {
+        if (!toPencil) return@LaunchedEffect
+        // It stands there again only with the next picture.
+        withFrameNanos {}
+        pencil.requestFocusIfPresent()
+        toPencil = false
+    }
     val renaming = Renaming(
         draft = draft,
+        pencil = pencil,
         open = { draft = config.deviceName },
         type = { draft = it.take(128) },
-        save = { draft?.trim()?.let(actions.rename); draft = null },
-        cancel = { draft = null },
+        save = { draft?.trim()?.let(actions.rename); draft = null; toPencil = true },
+        cancel = { draft = null; toPencil = true },
+        leave = { draft = null },
     )
 
     val window = LocalConfiguration.current
@@ -571,7 +585,10 @@ private fun PlaceRow(
             }
         }
         if (canRename && !typing) {
-            IconButton(onClick = renaming.open, modifier = Modifier.align(Alignment.CenterEnd).size(48.dp)) {
+            IconButton(
+                onClick = renaming.open,
+                modifier = Modifier.align(Alignment.CenterEnd).focusRequester(renaming.pencil).size(48.dp),
+            ) {
                 Icon(
                     Icons.Outlined.Edit,
                     contentDescription = stringResource(R.string.player_connect_rename_aria),
@@ -627,10 +644,14 @@ private fun DeviceTile(icon: ImageVector, tint: Color, surface: Color) {
 /** The name of this phone while it is typed. [draft] is null while nobody does. */
 private class Renaming(
     val draft: String?,
+    /** Where the renaming starts, and where the focus goes when it ends. */
+    val pencil: FocusRequester,
     val open: () -> Unit,
     val type: (String) -> Unit,
     val save: () -> Unit,
     val cancel: () -> Unit,
+    /** The listener has pressed something else. */
+    val leave: () -> Unit,
 )
 
 /** Takes the place of the words. */
@@ -828,6 +849,10 @@ private fun DeviceRowView(
         else -> stateLine(row, ownName, words.song)
     }
     val intoView = remember { BringIntoViewRequester() }
+    val act = {
+        renaming.leave()
+        if (open) actions.closeQuestion() else actions.moveTo(row.id, null)
+    }
     LaunchedEffect(open) { if (open) press.whileMoving(intoView::bringIntoView) }
     Column(
         Modifier
@@ -858,9 +883,10 @@ private fun DeviceRowView(
                 Modifier
                     .fillMaxWidth()
                     .clip(SoulbeetShapes.md)
-                    .pressable(press, enabled = open || (row.there && !disabled)) {
-                        if (open) actions.closeQuestion() else actions.moveTo(row.id, null)
+                    .semantics {
+                        if (open) collapse { act(); true } else if (asks && !disabled) expand { act(); true }
                     }
+                    .pressable(press, enabled = open || (row.there && !disabled), act)
                     .alpha(if (!row.there || (disabled && !arrives)) 0.45f else 1f)
                     .heightIn(min = rowHeight)
                     .padding(start = Inner, end = 36.dp, top = 4.dp, bottom = 4.dp),
@@ -890,7 +916,7 @@ private fun DeviceRowView(
                         tint = colors.textSecondary,
                         modifier = Modifier.padding(end = 10.dp).size(20.dp).alpha(if (disabled) 0.45f else 1f),
                     )
-                    row.there && (hasMusic || row.own) -> RowMenu(row, name, words, !disabled, renaming.open, actions)
+                    row.there && (hasMusic || row.own) -> RowMenu(row, name, words, !disabled, renaming, actions)
                 }
             }
         }
@@ -904,7 +930,7 @@ private fun RowMenu(
     name: String,
     words: QuestionWords,
     enabled: Boolean,
-    onRenameOpen: () -> Unit,
+    renaming: Renaming,
     actions: DeviceActions,
 ) {
     DotsMenu(
@@ -912,14 +938,16 @@ private fun RowMenu(
         title = name,
         enabled = enabled,
         dotsToEnd = Inner,
-        modifier = Modifier.alpha(if (enabled) 1f else 0.45f),
+        modifier = Modifier
+            .alpha(if (enabled) 1f else 0.45f)
+            .then(if (row.own) Modifier.focusRequester(renaming.pencil) else Modifier),
     ) {
         if (row.own) {
             words.elsewhere?.let {
                 val stop = stringResource(R.string.player_devices_stop_controlling, shortName(it.name))
                 MenuEntry(Icons.Outlined.Close, stop, onClick = { actions.control(null) })
             }
-            MenuEntry(Icons.Outlined.Edit, stringResource(R.string.player_devices_rename_this_phone), onClick = onRenameOpen)
+            MenuEntry(Icons.Outlined.Edit, stringResource(R.string.player_devices_rename_this_phone), onClick = renaming.open)
         } else {
             val only = stringResource(R.string.player_devices_control_only)
             MenuEntry(Icons.Outlined.Tune, only, onClick = { actions.control(row.id) })
