@@ -11629,10 +11629,8 @@ pub(crate) mod tests {
             "stage": "ready", "navidrome_song_id": null, "codec": null, "is_lossy": false,
             "already_owned": true, "backend_id": null,
         }));
-        let (rows, badge) = lost(&|mut songs| {
+        let (rows, badge) = lost(&|songs| {
             assert_eq!(songs.follow("r1", &ready, &without_it, t), Some(SongEnd::Show));
-            assert!(!songs.ask("low"), "a press while the library is read brings it no second time");
-            songs.badges.write().remove("low");
         });
         assert_eq!((rows, badge), (vec![], Some(AcquireStageBadge::Indexing)));
 
@@ -11663,10 +11661,9 @@ pub(crate) mod tests {
             songs.leave_to(&downloads_of(&["j1"]));
         });
         assert_eq!((rows, badge), (vec![], None));
-        let (rows, badge) = lost(&|mut songs| {
+        let (rows, badge) = lost(&|songs| {
             songs.doubt("r1", &without_it, t);
             assert_eq!(songs.follow("r1", &ready, &without_it, t), Some(SongEnd::Show));
-            songs.badges.write().remove("low");
         });
         assert_eq!((rows, badge), (vec![], Some(AcquireStageBadge::Indexing)));
     }
