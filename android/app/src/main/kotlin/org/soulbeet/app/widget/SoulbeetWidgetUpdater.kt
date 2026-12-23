@@ -157,7 +157,9 @@ object SoulbeetWidgetUpdater {
                 notice = null,
             )
         }
-        return incoming
+        // A new process looks the cover up later.
+        val sameCover = incoming.trackId == existing.trackId && incoming.coverArtId == existing.coverArtId
+        return if (sameCover && incoming.coverArtPath.isBlank()) incoming.copy(coverArtPath = existing.coverArtPath) else incoming
     }
 
     fun startObserving(

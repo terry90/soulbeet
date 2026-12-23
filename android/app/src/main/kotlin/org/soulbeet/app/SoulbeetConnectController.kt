@@ -27,10 +27,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.data.ShareNotificationStateStore
@@ -284,6 +288,15 @@ class SoulbeetConnectController internal constructor(
     private val audioManager: AudioManager? =
         appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
+    /** The device this phone controls, also for a process without a screen. */
+    internal val controlled = ControlledDevice(
+        context = appContext,
+        repository = mediaRepository,
+        core = coreAwaitProvider,
+        room = ::room,
+        isConnected = { _connectState.value?.connected == true },
+    )
+
     internal val tvConnect = appContext?.takeIf { it.isTelevision }?.let(::TvConnect)
 
     private val _connectState = MutableStateFlow<FfiConnectState?>(null)
@@ -377,7 +390,16 @@ class SoulbeetConnectController internal constructor(
     init {
         registerVolumeObserver()
         observeLocalPlaybackForConnect()
+        observeControlledDevice()
         if (tvConnect != null) observeTvPresence()
+    }
+
+    private fun observeControlledDevice() {
+        appScope.launch { _connectState.collect(controlled::heard) }
+        appScope.launch {
+            mediaRepository.playbackState.map { it.isPlaying || it.playWhenReady }.distinctUntilChanged()
+                .collect { plays -> if (plays) controlled.playsHere() }
+        }
     }
 
     private fun tvIdle() = tvConnect != null && !isAppInForegroundProvider() &&
@@ -538,6 +560,7 @@ class SoulbeetConnectController internal constructor(
         val songId = patch.songId.trim()
         if (songId.isEmpty() || _events.subscriptionCount.value > 0) return
         appScope.launch(mainDispatcher) {
+            controlled.heard(patch)
             mediaRepository.applyCuration(patch)
             if (patch.dropped == true && songId in mediaRepository.playbackState.value.queueTrackIds) {
                 playbackBridge.removeUpcomingTrackFromQueue(songId)
@@ -1045,6 +1068,17 @@ class SoulbeetConnectController internal constructor(
         }
     }
 
+    /** The devices once one is as asked for. Dials when this process has no connection. Null when that takes too long. */
+    private suspend fun room(ready: (FfiConnectState) -> Boolean): FfiConnectState? = withTimeoutOrNull(ROOM_MS) {
+        if (_connectState.value?.connected != true) {
+            val core = coreAwaitProvider() ?: return@withTimeoutOrNull null
+            val cfg = configProvider?.invoke() ?: return@withTimeoutOrNull null
+            if (core.isOfflineOnly() || cfg.offlineOnly) return@withTimeoutOrNull null
+            launchConnectWsDial(core, cfg)
+        }
+        _connectState.filterNotNull().first { it.connected && ready(it) }
+    }
+
     fun isConnectDialActive(): Boolean = connectWsJob.get()?.isActive == true
     fun isTransfersDialActive(): Boolean = connectTransfersWsJob.get()?.isActive == true
 
@@ -1492,6 +1526,7 @@ class SoulbeetConnectController internal constructor(
         private const val PERIODIC_SNAPSHOT_INTERVAL_MS = 5_000L
         private const val VOLUME_DEBOUNCE_MS = 200L
         private const val SNAPSHOT_COALESCE_MS = 120L
+        private const val ROOM_MS = 4_000L
         const val MAX_QUEUE_SONG_IDS = 500
         const val MAX_QUEUE_TRACKS = 100
     }

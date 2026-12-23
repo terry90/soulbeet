@@ -5,6 +5,7 @@ import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
 import androidx.glance.appwidget.action.ActionCallback
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import java.time.Duration
@@ -38,7 +39,6 @@ import org.soulbeet.app.widget.WidgetPlaybackSnapshot
 import org.soulbeet.app.widget.WidgetSong
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
-import org.soulbeet.core.FfiConnectQueueItem
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
@@ -49,6 +49,7 @@ import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SongDecisionLock.Companion.NEXT_SONG_LOCK_MS
+import org.soulbeet.media.SoulbeetMediaRepository
 
 /** Drop, Keep, the favorite, the stars and Undo while this phone controls a TV. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -77,30 +78,7 @@ class RemoteDecisionTest {
     }
 
     private fun snapshot(queue: List<String>, at: Int = 0, pending: Boolean = true, playing: Boolean = true) =
-        FfiPlaybackSnapshot(
-            songId = queue.getOrNull(at),
-            title = queue.getOrNull(at),
-            artist = "Artist",
-            album = "Album",
-            coverArtId = null,
-            isPlaying = playing,
-            positionMs = 10_000uL,
-            durationMs = 180_000uL,
-            queueSongIds = queue,
-            queueEndless = emptyList(),
-            queueIndex = at.toUInt(),
-            queueWindowStart = 0u,
-            volume = 0.8f,
-            isPendingDiscovery = pending,
-            updatedAtUnix = 1_000L,
-            updatedAtMs = 1_000_000L,
-            shuffle = false,
-            repeatMode = FfiConnectRepeatMode.OFF,
-            muted = false,
-            queueTracks = queue.map { FfiConnectQueueItem(it, it, "Artist", "Album", null, 180_000uL) },
-            queueTracksOffset = 0u,
-            endless = false,
-        )
+        remoteSnapshot(queue, at, pending, playing)
 
     private fun device(id: String, name: String, shown: FfiPlaybackSnapshot?) =
         FfiConnectDevice(id, name, FfiDevicePlatform.ANDROID, id == "tv", 1_000L, shown)
@@ -631,6 +609,21 @@ class RemoteDecisionTest {
         passes(NEXT_SONG_LOCK_MS)
         assertTrue("nothing goes to a device that is away", sent.isEmpty())
         assertEquals(1, core.enqueuedMutations.size)
+    }
+
+    @Test
+    fun theWidgetGoesOnWithTheTvWhenTheAppIsClosed() = controlling {
+        controlTv(snapshot(listOf("a", "b")))
+        runCurrent()
+        ViewModelStore().apply { put("screen", vm) }.clear()
+        runCurrent()
+        assertEquals("a", ControlledPlayer.current.value?.playback?.currentTrackId)
+        assertTrue(SoulbeetMediaRepository.shared.playbackState.value.isRemoteControlling)
+
+        vm = MainViewModel(app)
+        runCurrent()
+        assertNull("the new screen says what it controls", ControlledPlayer.current.value)
+        assertFalse(SoulbeetMediaRepository.shared.playbackState.value.isRemoteControlling)
     }
 
     @Test

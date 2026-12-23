@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -815,7 +816,7 @@ data class AppUiState(
             if (awayDevice != null) return awayDevice.snapshot
             val id = controlledDeviceId ?: return null
             val st = connectState?.takeIf { it.connected } ?: return null
-            return st.snapshots[id] ?: st.devices.firstOrNull { it.deviceId == id }?.snapshot
+            return st.snapshotOf(id)
         }
     val isRemoteControlling: Boolean
         get() = controlledDevice != null
@@ -1539,13 +1540,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // The widget shows and controls the same device as the player of the app.
         viewModelScope.launch {
-            _uiState.map { if (it.isRemoteControlling) it.effectivePlayback.copy(positionMs = 0L) else null }
+            _uiState.map { shown -> shown.controlledDevice?.let { it.deviceId to shown.effectivePlayback.copy(positionMs = 0L) } }
                 .distinctUntilChanged()
                 .collect { there ->
-                    ControlledPlayer.show(
-                        there?.let { ControlledPlayer(it, ::togglePlayPause, ::skipNext, decisions::decide) },
+                    connectController.controlled.showOnScreen(
+                        there?.let { (deviceId, playback) ->
+                            ControlledPlayer(deviceId, playback, { togglePlayPause() }, { skipNext() }, { song, decision -> decisions.decide(song, decision) })
+                        },
                     )
                 }
+        }
+        viewModelScope.launch {
+            connectController.controlled.words.filterNotNull().collect { words ->
+                connectController.controlled.wordsShown()
+                showNotice(words, isError = true)
+            }
         }
 
         // Mirror local playback position when not in Remote Control Mode.
@@ -1886,8 +1895,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sourcePicks.clear()
         undoHost.flush()
         linkDeviceController.close()
-        SoulbeetMediaRepository.shared.setRemoteControlling(false)
-        ControlledPlayer.show(null)
+        connectController.controlled.goOnWithoutScreen()
         if (mediaBridge.onMusicChosen === musicChosen) mediaBridge.onMusicChosen = null
         // Keep SoulbeetApplication's Connect listener & MediaControllerBridge alive in the background!
         // Only tear down when MainViewModel created standalone instances (e.g. unit tests).
@@ -9741,9 +9749,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val nextSnap = if (away != null) {
             away.snapshot
         } else {
-            nextControlled?.let { id ->
-                state?.snapshots?.get(id) ?: state?.devices?.firstOrNull { it.deviceId == id }?.snapshot
-            }
+            nextControlled?.let { state?.snapshotOf(it) }
         }
         val snapKey = nextSnap?.let {
             "${nextControlled}:${it.songId}:${it.isPlaying}:${it.positionMs}:${it.updatedAtMs}:${it.updatedAtUnix}:${it.endless}"

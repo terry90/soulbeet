@@ -133,20 +133,20 @@ class SoulbeetGlanceWidgetReceiver : GlanceAppWidgetReceiver() {
     }
 }
 
+/** Opens the player, or the app when nothing plays. */
+internal fun openPlayerIntent(context: Context, hasSong: Boolean) = Intent(context, MainActivity::class.java).apply {
+    action = Intent.ACTION_VIEW
+    data = Uri.parse(if (hasSong) "soulbeet://now-playing" else "soulbeet://")
+    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+}
+
 @Composable
 internal fun SoulbeetWidgetContent(
     context: Context,
     snapshot: WidgetPlaybackSnapshot,
     widthDp: Int,
 ) {
-    val openAppIntent = Intent(context, MainActivity::class.java).apply {
-        action = Intent.ACTION_VIEW
-        data = Uri.parse(
-            if (snapshot.trackId.isNotBlank()) "soulbeet://now-playing" else "soulbeet://",
-        )
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-    }
-    val openAction = actionStartActivity(openAppIntent)
+    val openAction = actionStartActivity(openPlayerIntent(context, hasSong = snapshot.trackId.isNotBlank()))
     val signedOut = !snapshot.isSignedIn && snapshot.trackId.isBlank()
 
     Box(
