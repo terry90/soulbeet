@@ -1505,7 +1505,7 @@
     <string name="undo_dropped">Dropped “%1$s”</string>
     <string name="undo_hiding">Hiding “%1$s” from your mixes</string>
     <string name="undo_restored">Restored “%1$s”</string>
-    <string name="undo_unfavorited">Removed “%1$s” from favorites</string>
+    <string name="undo_unfavorited">Removed from Favorites: %1$s</string>
     <string name="vibe_energy_and_up">%1$s and up</string>
     <string name="vibe_energy_any">Any energy</string>
     <string name="vibe_energy_electric">Electric</string>

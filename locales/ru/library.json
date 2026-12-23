@@ -31,7 +31,7 @@
   "undo.dropped": "Трек «{title}» убран",
   "undo.deleting": "Удаление «{title}» из медиатеки",
   "undo.hiding": "Скрытие «{title}» из ваших миксов",
-  "undo.unfavorited": "Трек «{title}» убран из избранного",
+  "undo.unfavorited": "Убрано из избранного: {title}",
   "undo.restored": "Трек «{title}» возвращён",
   "undo.drop_failed": "Не удалось убрать «{title}»: {error}",
   "undo.delete_failed": "Не удалось удалить «{title}»: {error}",

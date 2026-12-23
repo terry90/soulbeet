@@ -31,7 +31,7 @@
   "undo.dropped": "„{title}“ verworfen",
   "undo.deleting": "„{title}“ wird aus der Mediathek gelöscht",
   "undo.hiding": "„{title}“ wird aus deinen Mixen ausgeblendet",
-  "undo.unfavorited": "„{title}“ aus Favoriten entfernt",
+  "undo.unfavorited": "Aus Favoriten entfernt: {title}",
   "undo.restored": "„{title}“ wiederhergestellt",
   "undo.drop_failed": "„{title}“ konnte nicht verworfen werden: {error}",
   "undo.delete_failed": "„{title}“ konnte nicht gelöscht werden: {error}",

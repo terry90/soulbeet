@@ -31,7 +31,7 @@
   "undo.dropped": "« {title} » ignoré",
   "undo.deleting": "Suppression de « {title} » de la bibliothèque",
   "undo.hiding": "Masquage de « {title} » de vos mix",
-  "undo.unfavorited": "« {title} » retiré des favoris",
+  "undo.unfavorited": "Retiré des favoris : {title}",
   "undo.restored": "« {title} » rétabli",
   "undo.drop_failed": "Impossible d’ignorer « {title} » : {error}",
   "undo.delete_failed": "Impossible de supprimer « {title} » : {error}",

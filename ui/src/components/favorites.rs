@@ -320,13 +320,16 @@ pub fn use_favorite_rows(list: &'static str, songs: &[PlayerTrack]) -> FavoriteR
     }
 }
 
-/// To the heart that took the place, or to the line above a list that is empty now.
+/// To the heart that took the place, or to the line above a list that is empty now. Songs that
+/// cannot play offline have a row and no heart, so the rows are counted.
 fn focus_heart(list: &str, place: usize) {
     document::eval(&format!(
         r##"requestAnimationFrame(() => {{
             if (document.activeElement !== document.body) return;
-            const hearts = document.querySelectorAll("#{list} [aria-pressed]");
-            (hearts[{place}] ?? hearts[hearts.length - 1] ?? document.querySelector("[data-list-status]"))
+            const rows = Array.from(document.querySelectorAll('#{list} [role="listitem"]'));
+            const next = [...rows.slice({place}), ...rows.slice(0, {place}).reverse()];
+            const hearts = next.map((row) => row.querySelector("[aria-pressed]"));
+            (hearts.find(Boolean) ?? document.querySelector("[data-list-status]"))
                 ?.focus({{ preventScroll: true }});
         }});"##
     ));
@@ -776,7 +779,7 @@ mod tests {
         click(&mut dom, leave);
         let asked = scripts.0.take();
         assert!(
-            asked.len() == 1 && asked[0].contains("#songs") && asked[0].contains("hearts[1]"),
+            asked.len() == 1 && asked[0].contains("#songs") && asked[0].contains("rows.slice(1)"),
             "{asked:?}"
         );
         let html = dioxus_ssr::render(&dom);
@@ -823,12 +826,7 @@ mod tests {
         });
         assert_eq!(
             log,
-            [
-                "Removed “Dead Air” from favorites",
-                "undone",
-                "sent",
-                "left"
-            ]
+            ["Removed from Favorites: Dead Air", "undone", "sent", "left"]
         );
     }
 

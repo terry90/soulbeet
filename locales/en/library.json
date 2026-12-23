@@ -31,7 +31,7 @@
   "undo.dropped": "Dropped “{title}”",
   "undo.deleting": "Deleting “{title}” from Library",
   "undo.hiding": "Hiding “{title}” from your mixes",
-  "undo.unfavorited": "Removed “{title}” from favorites",
+  "undo.unfavorited": "Removed from Favorites: {title}",
   "undo.restored": "Restored “{title}”",
   "undo.drop_failed": "Couldn’t drop “{title}”: {error}",
   "undo.delete_failed": "Couldn’t delete “{title}”: {error}",

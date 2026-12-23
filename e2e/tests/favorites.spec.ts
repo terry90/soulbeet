@@ -15,6 +15,8 @@ type Library = {
   favorites: () => Promise<Answer> | Answer;
   heart: () => Promise<Answer> | Answer;
   playlists: Answer;
+  /** The page learns after this who is signed in. */
+  account: () => Promise<void> | void;
   /** Every heart the server was asked for. */
   hearts: { song_id: string; starred: boolean }[];
   asked: number;
@@ -69,8 +71,14 @@ async function visit(page: Page, path?: string): Promise<void> {
   await expect(main(page)).toBeVisible({ timeout: 60_000 });
 }
 
-/** Signs in and answers for the music server the way `library` says at that moment. */
+/** Signs in and answers for the music server the way the library it gives says at that moment. */
 async function signIn(context: BrowserContext, page: Page, start: Partial<Library> = {}): Promise<Library> {
+  const library = await answerFor(page, start);
+  await freshSession(context, page, 'favorites');
+  return library;
+}
+
+async function answerFor(page: Page, start: Partial<Library> = {}): Promise<Library> {
   const sockets: WebSocketRoute[] = [];
   let rev = 1_000;
   const changed = () => {
@@ -79,7 +87,8 @@ async function signIn(context: BrowserContext, page: Page, start: Partial<Librar
     for (const socket of sockets) socket.send(event);
   };
   const library: Library = {
-    linked: true, count: 3, title: 'Song', favorites: () => 'yes', heart: () => 'yes', playlists: 'yes', hearts: [], asked: 0, changed, ...start,
+    linked: true, count: 3, title: 'Song', favorites: () => 'yes', heart: () => 'yes', playlists: 'yes', account: () => undefined, hearts: [], asked: 0,
+    changed, ...start,
   };
   await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
     socket.connectToServer();
@@ -88,6 +97,7 @@ async function signIn(context: BrowserContext, page: Page, start: Partial<Librar
   await page.route('**/api/client/bootstrap', async (route) => {
     const response = await route.fetch();
     if (!response.ok()) return route.fulfill({ response });
+    await library.account();
     const boot = (await response.json()) as { user?: { username?: string } };
     const navidrome = library.linked
       ? {
@@ -130,7 +140,6 @@ async function signIn(context: BrowserContext, page: Page, start: Partial<Librar
       },
     });
   });
-  await freshSession(context, page, 'favorites');
   return library;
 }
 
@@ -421,7 +430,7 @@ test('a heart is taken off at once, asked for once, and an older list does not b
   await expect(rows(page)).toHaveCount(2);
   await expect(main(page)).toContainText('2 songs');
   await expect(heart(page, 1)).toBeVisible();
-  await expect(page.getByText('Removed “Song 0” from favorites')).toBeVisible();
+  await expect(page.getByText('Removed from Favorites: Song 0')).toBeVisible();
   expect(library.hearts).toEqual([]);
   await expect.poll(() => library.hearts, undone).toEqual([{ song_id: 'song-0', starred: false }]);
   await expect(undo(page)).toHaveCount(0);
@@ -486,6 +495,54 @@ test('the notice of a long title shows two whole lines at 320 px', async ({ cont
     return new Set(Array.from(range.getClientRects()).filter((line) => line.top < box.bottom - 1).map((line) => Math.round(line.top))).size;
   });
   expect(lines).toBe(2);
+});
+
+test('with the keyboard the focus goes to the next heart, past a song that has none', async ({ context, page }) => {
+  await signIn(context, page, { count: 6 });
+  await visit(page, '/library?tab=starred');
+  // As in Offline Only, where songs that are not saved have no heart.
+  for (const n of [0, 1, 3]) await heart(page, n).evaluate((e) => e.removeAttribute('aria-pressed'));
+  await heart(page, 2).focus();
+  await page.keyboard.press('Enter');
+  await expect(rows(page)).toHaveCount(5);
+  await expect(heart(page, 4)).toBeFocused();
+  await heart(page, 5).focus();
+  await page.keyboard.press('Enter');
+  await expect(rows(page)).toHaveCount(4);
+  await expect(heart(page, 4), 'the last row left').toBeFocused();
+});
+
+test('another tab leaves a heart alone as long as Undo can take it back', async ({ context, page }) => {
+  const library = await signIn(context, page);
+  await visit(page, '/library?tab=starred');
+  await expect(rows(page)).toHaveCount(3);
+  const [asked, answer] = gate<void>();
+  const other = await context.newPage();
+  const there = await answerFor(other, { account: () => asked });
+  await visit(other, '/library?tab=starred');
+
+  await page.bringToFront();
+  await heart(page, 1).click();
+  await expect(rows(page)).toHaveCount(2);
+  const waiting = await page.evaluate(() => localStorage.getItem('soulbeet.waiting_hearts.v1')!);
+  answer();
+  await expect(rows(other)).toHaveCount(3);
+  await undo(page).click();
+  await expect(rows(page)).toHaveCount(3);
+  await page.waitForTimeout(8_000);
+  expect([...library.hearts, ...there.hearts]).toEqual([]);
+  await expect(rows(other)).toHaveCount(3);
+
+  // The tab that has Undo ends without a word. Nobody else would send the heart.
+  await page.close();
+  await other.evaluate((stored) => {
+    const hearts = JSON.parse(stored) as { held_until_ms?: number }[];
+    for (const one of hearts) one.held_until_ms = Date.now() + 2_000;
+    localStorage.setItem('soulbeet.waiting_hearts.v1', JSON.stringify(hearts));
+  }, waiting);
+  await visit(other);
+  await expect.poll(() => there.hearts, { timeout: 15_000 }).toEqual([{ song_id: 'song-1', starred: false }]);
+  await expect(rows(other)).toHaveCount(2);
 });
 
 test('two hearts wait for Undo at the same time, each for itself', async ({ context, page }) => {

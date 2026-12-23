@@ -1649,7 +1649,7 @@
     <string name="undo_dropped">Трек «%1$s» убран</string>
     <string name="undo_hiding">Скрытие «%1$s» из ваших миксов</string>
     <string name="undo_restored">Трек «%1$s» возвращён</string>
-    <string name="undo_unfavorited">Трек «%1$s» убран из избранного</string>
+    <string name="undo_unfavorited">Убрано из избранного: %1$s</string>
     <string name="vibe_energy_and_up">%1$s и выше</string>
     <string name="vibe_energy_any">Любая энергия</string>
     <string name="vibe_energy_electric">Драйв</string>

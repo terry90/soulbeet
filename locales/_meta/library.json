@@ -127,7 +127,7 @@
   "undo.unfavorited": {
     "slot": "android_toast",
     "max_chars": 64,
-    "context": "Notice with Undo after the heart of a song was taken off in a list of favorites",
+    "context": "Notice with Undo after the heart of a song was taken off in a list of favorites. The title stands last, a small screen cuts the end",
     "android": "app"
   },
   "undo.restored": {
