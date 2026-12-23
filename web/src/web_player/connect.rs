@@ -22,7 +22,7 @@ use shared::replaygain::sanitize_preamp_db;
 use ui::ConnectHubStatus;
 use ui::{
     web_cover_art_url, Auth, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState,
-    PlayerTrack, RepeatMode,
+    PlayerTrack, RepeatMode, Untold,
 };
 
 #[cfg(feature = "web")]
@@ -212,6 +212,7 @@ pub fn connect_queue_item_to_player_track(
         is_discovery: is_pending_discovery,
         suffix: item.suffix.clone(),
         content_type: item.content_type.clone(),
+        untold: Untold { heart: true, stars: true },
         ..Default::default()
     }
 }
@@ -411,11 +412,9 @@ pub fn build_mirrored_player_state(
         if snap.is_pending_discovery {
             cur.is_discovery = true;
         }
-        if let Some(starred) = snap.starred {
-            cur.starred = starred;
-        }
-        if let Some(rating) = snap.rating {
-            cur.rating = rating.min(5);
+        cur.set_marks(snap.starred, snap.rating);
+        for copy in queue.iter_mut().filter(|copy| copy.id == cur.id) {
+            copy.set_marks(snap.starred, snap.rating);
         }
         if snap.duration_ms > 0 {
             cur.duration_secs = Some((snap.duration_ms / 1000) as u32);
@@ -435,7 +434,7 @@ pub fn build_mirrored_player_state(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(sid);
-        let pt = PlayerTrack {
+        let mut pt = PlayerTrack {
             id: sid.to_string(),
             title: snap
                 .title
@@ -456,13 +455,13 @@ pub fn build_mirrored_player_state(
                 .or_else(|| Some(sid.to_string())),
             duration_secs: (snap.duration_ms > 0).then_some((snap.duration_ms / 1000) as u32),
             is_discovery: snap.is_pending_discovery,
-            starred: snap.starred.unwrap_or_default(),
-            rating: snap.rating.unwrap_or_default().min(5),
             origin: ui::connect_queue_origin(&snap.queue_endless, snap.queue_index),
             suffix: snap.suffix.clone(),
             content_type: snap.content_type.clone(),
+            untold: Untold { heart: true, stars: true },
             ..Default::default()
         };
+        pt.set_marks(snap.starred, snap.rating);
         queue.push(pt.clone());
         queue_index = Some(0);
         Some(pt)
@@ -543,8 +542,8 @@ pub fn build_connect_snapshot_from_parts(
         queue_window_start,
         volume: sanitize_volume(s.volume),
         is_pending_discovery: s.current_track.as_ref().is_some_and(|t| t.is_discovery),
-        starred: s.current_track.as_ref().map(|t| t.starred),
-        rating: s.current_track.as_ref().map(|t| t.rating),
+        starred: s.current_track.as_ref().and_then(PlayerTrack::told_heart),
+        rating: s.current_track.as_ref().and_then(PlayerTrack::told_stars),
         active_play: None,
         updated_at_unix: now_ms / 1000,
         updated_at_ms: now_ms,
@@ -1742,6 +1741,33 @@ pub(super) fn use_connect_state_push_effects(
         studio.send_connect(local_update(&studio, snap));
     });
 
+    // A song came from another device without its heart or its stars: the library knows them.
+    #[cfg(feature = "web")]
+    {
+        let mut asked = use_signal(String::new);
+        let mut connect_queue_rev = connect_queue_rev;
+        use_effect(move || {
+            let Some(song) = player_ctx.current_track().filter(|t| t.untold != Untold::default()) else {
+                return;
+            };
+            let Some(nav) = studio.navidrome_info() else {
+                return;
+            };
+            if player_state.peek().remote_device_id.is_some() || *asked.peek() == song.id {
+                return;
+            }
+            asked.set(song.id.clone());
+            spawn(async move {
+                let found = crate::navidrome_web::fetch_song(&nav, &song.id).await;
+                if let Ok(Some(found)) = found {
+                    player_state.write_unchecked().tell_untold(&found);
+                    let next = connect_queue_rev.peek().wrapping_add(1);
+                    connect_queue_rev.set(next);
+                }
+            });
+        });
+    }
+
     // Gently debounce local volume slider changes before pushing `UpdateState` to Connect.
     let mut last_published_vol_bits = use_signal(|| player_state.peek().volume.to_bits());
     use_effect(move || {
@@ -2190,22 +2216,17 @@ pub(super) fn collect_playable_song_ids(tracks: &[PlayerTrack], start_index: usi
 
 /// The device only tells about its current song, and an older one not even that. The rest comes
 /// from the favorites of this listener.
-pub(super) fn fill_favorites(
-    mirrored: &mut PlayerState,
-    told: Option<&PlaybackSnapshot>,
+pub(super) fn fill_favorites<'a>(
+    tracks: impl IntoIterator<Item = &'a mut PlayerTrack>,
     favorites: &[PlayerTrack],
 ) {
-    let told = told.filter(|snap| snap.starred.is_some()).and_then(|snap| snap.song_id.as_deref());
-    let rows: HashSet<String> = mirrored.queue.iter().map(|t| t.id.clone()).collect();
-    let known: HashMap<&str, u8> = favorites
-        .iter()
-        .filter(|t| told != Some(t.id.as_str()) && rows.contains(&t.id))
-        .map(|t| (t.id.as_str(), t.rating))
-        .collect();
-    for track in mirrored.queue.iter_mut().chain(mirrored.current_track.as_mut()) {
-        if let Some(rating) = known.get(track.id.as_str()) {
-            track.starred = true;
-            track.rating = *rating;
+    let mut untold: HashMap<String, Vec<&mut PlayerTrack>> = HashMap::new();
+    for track in tracks.into_iter().filter(|track| track.untold != Untold::default()) {
+        untold.entry(track.id.clone()).or_default().push(track);
+    }
+    for favorite in favorites {
+        for track in untold.remove(&favorite.id).into_iter().flatten() {
+            track.fill_marks(Some(true), favorite.told_stars());
         }
     }
 }
@@ -2230,7 +2251,10 @@ fn mirror_remote_device_into_ui(
     mirrored.offline_only = offline_only;
     mirrored.replay_gain_mode = rg_mode;
     mirrored.replay_gain_preamp_db = rg_preamp;
-    fill_favorites(&mut mirrored, dev.snapshot.as_ref(), &studio.starred_tracks.peek());
+    fill_favorites(
+        mirrored.queue.iter_mut().chain(&mut mirrored.current_track),
+        &studio.starred_tracks.peek(),
+    );
     if let Some(ref mut cur) = mirrored.current_track {
         studio.normalize_pending_discovery_track(cur);
         studio.apply_curation_overrides(cur);
@@ -2579,11 +2603,17 @@ fn build_connect_metadata_cache(
         }
     }
     for t in player.state_signal().peek().queue.iter() {
-        if !t.id.is_empty() && !cache.contains_key(&t.id) {
-            cache.insert(t.id.clone(), t.clone());
+        match cache.get_mut(&t.id) {
+            Some(known) => known.fill_marks(t.told_heart(), t.told_stars()),
+            None if t.id.is_empty() => {}
+            None => {
+                cache.insert(t.id.clone(), t.clone());
+            }
         }
     }
-    for t in studio.starred_tracks.peek().iter() {
+    let favorites = studio.starred_tracks.peek();
+    fill_favorites(cache.values_mut(), &favorites);
+    for t in favorites.iter() {
         if !t.id.is_empty() && !cache.contains_key(&t.id) {
             cache.insert(t.id.clone(), t.clone());
         }
@@ -3042,6 +3072,10 @@ fn take_command(
             let requested_index = snapshot.queue_index;
             let should_play = snapshot.is_playing;
             let mut cache = build_connect_metadata_cache(&studio, player, &snapshot.queue_tracks);
+            if let Some(moved) = snapshot.song_id.as_ref().and_then(|id| cache.get_mut(id)) {
+                moved.set_marks(snapshot.starred, snapshot.rating);
+                studio.apply_curation_overrides(moved);
+            }
 
             // Fast synchronous path: every song in `queue_ids` is already in `snapshot.queue_tracks` / cache
             // and the active song (if specified) is present in `queue_ids`.
@@ -3088,7 +3122,7 @@ fn take_command(
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .unwrap_or(&song_id);
-                    PlayerTrack {
+                    let mut moved = PlayerTrack {
                         id: song_id.clone(),
                         title: snapshot
                             .title
@@ -3105,8 +3139,11 @@ fn take_command(
                         is_discovery: snapshot.is_pending_discovery,
                         suffix: snapshot.suffix.clone(),
                         content_type: snapshot.content_type.clone(),
+                        untold: Untold { heart: true, stars: true },
                         ..Default::default()
-                    }
+                    };
+                    moved.set_marks(snapshot.starred, snapshot.rating);
+                    moved
                 });
                 if pt.suffix.is_none() {
                     pt.suffix = snapshot.suffix.clone();

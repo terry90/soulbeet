@@ -398,6 +398,7 @@ mod wire {
                 reason_label: None,
                 replay_gain,
                 origin: shared::endless::QueueItemOrigin::Manual,
+                untold: Default::default(),
             }
         }
     }

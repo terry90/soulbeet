@@ -8,7 +8,7 @@ use dioxus::prelude::*;
 use shared::client::PlaybackSnapshot;
 use ui::{
     AfterReturn, DeviceBreak, OtherDevice, PlayerCommand, PlayerContext, PlayerState, PlayerTrack, Reach,
-    RemotePress, Removal, TakenMusic,
+    RemotePress, Removal, TakenMusic, Untold,
 };
 
 use super::{apply_connect_command, shared_snapshot_to_core, DesktopStudio};
@@ -45,18 +45,17 @@ impl ToldCuration {
         for track in tracks {
             let seen = known.queue.iter().chain(&known.current_track).find(|t| t.id == track.id);
             if let Some(seen) = seen {
-                track.starred = seen.starred;
-                track.rating = seen.rating;
+                (track.starred, track.rating, track.untold) = (seen.starred, seen.rating, seen.untold);
             }
             let told = track.id == self.song_id;
             if let Some(starred) = self.starred.filter(|_| told) {
                 if seen.is_none() || !same_song || before.starred != self.starred {
-                    track.starred = starred;
+                    track.set_marks(Some(starred), None);
                 }
             }
             if let Some(rating) = self.rating.filter(|_| told) {
                 if seen.is_none() || !same_song || before.rating != self.rating {
-                    track.rating = rating;
+                    track.set_marks(None, Some(rating));
                 }
             }
             if seen.is_none() && !(told && self.starred.is_some()) && !unknown.contains(&track.id) {
@@ -247,26 +246,35 @@ impl DesktopStudio {
         self.push_mini_snapshot(player);
     }
 
-    /// Favorites and ratings of songs the device does not tell about, from the library here.
+    /// Favorites and ratings of songs another device does not tell about, from the library here.
     pub(super) fn look_up_curation(self, player: PlayerContext, song_ids: Vec<String>) {
         let Some(core) = self.core.peek().clone().filter(|_| !song_ids.is_empty()) else {
             return;
         };
         spawn(async move {
             let songs = core.get_tracks_by_ids(&song_ids).await.unwrap_or_default();
-            if self.is_current_core(&core) && player.state_signal().peek().remote_device_id.is_some() {
-                let mut state = player.state_signal();
-                let mut state = state.write();
-                for song in songs {
-                    state.apply_curation_update(
-                        &song.id,
-                        Some(song.starred),
-                        Some(song.user_rating.clamp(0, 5) as u8),
-                        false,
-                    );
-                }
+            if songs.is_empty() || !self.is_current_core(&core) {
+                return;
+            }
+            let (cached, picks) = Default::default();
+            for song in songs {
+                let known = super::local_track_to_player_track(&song, &cached, &picks);
+                player.state_signal().write().tell_untold(&known);
+            }
+            if self.controlled_device_id.peek().is_none() {
+                self.publish_local_connect_snapshot(player);
             }
         });
+    }
+
+    /// The library is newer, and may know songs now that came from another device.
+    pub(super) fn look_up_untold(self, player: PlayerContext) {
+        let state = player.state_signal();
+        let untold = state.peek().queue.iter()
+            .filter(|track| track.untold != Untold::default())
+            .map(|track| track.id.clone())
+            .collect();
+        self.look_up_curation(player, untold);
     }
 
     /// Another device takes a row out of the queue here and may ask for it back.

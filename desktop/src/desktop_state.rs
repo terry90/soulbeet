@@ -49,7 +49,7 @@ use ui::{
     percent_encode_param, withdraw_removals, AcquireStageBadge, Decisions, DrawerTab, GuardModalMode,
     PendingDropItem, PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand,
     PlayerContext, PlayerState, PlayerTrack, Removal, RepeatMode, ShareModalTarget,
-    SidebarPlaylistItem, SignInFailure, SongDecision, SongRemovals, StudioNavSection,
+    SidebarPlaylistItem, SignInFailure, SongDecision, SongRemovals, StudioNavSection, Untold,
 };
 use uuid::Uuid;
 
@@ -848,6 +848,7 @@ pub fn local_track_to_player_track(
         }
         .sanitized(),
         origin: QueueItemOrigin::Manual,
+        untold: Default::default(),
     }
 }
 
@@ -900,6 +901,7 @@ pub fn discovery_to_player_track(
             .sanitized()
         }),
         origin: QueueItemOrigin::Manual,
+        untold: Default::default(),
     }
 }
 
@@ -955,6 +957,7 @@ pub fn endless_track_to_player_track(
             .replay_gain
             .and_then(shared::replaygain::ReplayGainInfo::sanitized),
         origin,
+        untold: Default::default(),
     }
 }
 
@@ -1806,8 +1809,8 @@ pub fn build_connect_snapshot_from_state(
         },
         active_play: None,
         is_pending_discovery: st.current_track.as_ref().is_some_and(|t| t.is_discovery),
-        starred: st.current_track.as_ref().map(|t| t.starred),
-        rating: st.current_track.as_ref().map(|t| t.rating),
+        starred: st.current_track.as_ref().and_then(PlayerTrack::told_heart),
+        rating: st.current_track.as_ref().and_then(PlayerTrack::told_stars),
         updated_at_unix: now_ms / 1000,
         updated_at_ms: now_ms,
         shuffle: st.shuffle,
@@ -1946,6 +1949,7 @@ fn connect_queue_item_to_player_track(
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned),
         origin: QueueItemOrigin::Manual,
+        untold: Untold { heart: true, stars: true },
         ..Default::default()
     }
 }
@@ -8748,6 +8752,7 @@ async fn fetch_remote_subsonic_song(
             .replay_gain
             .and_then(shared::replaygain::ReplayGainInfo::sanitized),
         origin: QueueItemOrigin::Manual,
+        untold: Default::default(),
     })
 }
 
@@ -8822,6 +8827,47 @@ fn prioritize_remote_missing_song_ids(
     result
 }
 
+/// The songs as the other device tells about them, for those the library here does not have.
+fn songs_of_snapshot(snap: &PlaybackSnapshotDto) -> HashMap<String, PlayerTrack> {
+    let mut songs = HashMap::new();
+    for item in &snap.queue_tracks {
+        if !item.song_id.trim().is_empty() {
+            let is_cur = snap.song_id.as_deref() == Some(item.song_id.as_str());
+            songs.insert(
+                item.song_id.clone(),
+                connect_queue_item_to_player_track(
+                    &item.song_id,
+                    &item.title,
+                    &item.artist,
+                    &item.album,
+                    item.cover_art_id.as_deref(),
+                    item.duration_ms,
+                    is_cur && snap.is_pending_discovery,
+                    item.suffix.as_deref(),
+                    item.content_type.as_deref(),
+                ),
+            );
+        }
+    }
+    if let Some(sid) = snap.song_id.as_ref().filter(|sid| !sid.trim().is_empty()) {
+        let moved = songs.entry(sid.clone()).or_insert_with(|| {
+            connect_queue_item_to_player_track(
+                sid,
+                snap.title.as_deref().unwrap_or(""),
+                snap.artist.as_deref().unwrap_or(""),
+                snap.album.as_deref().unwrap_or(""),
+                snap.cover_art_id.as_deref(),
+                snap.duration_ms,
+                snap.is_pending_discovery,
+                snap.suffix.as_deref(),
+                snap.content_type.as_deref(),
+            )
+        });
+        moved.set_marks(snap.starred, snap.rating);
+    }
+    songs
+}
+
 /// Hydrates `song_ids` into `PlayerTrack`s from local SQLite first, then falls back to
 /// `snapshot.queue_tracks` / snapshot track fields and finally OpenSubsonic `getSong` so
 /// freshly acquired tracks from Web or Android never silently disappear when transferred or queued.
@@ -8847,46 +8893,7 @@ async fn hydrate_connect_tracks(
     let local_by_id: HashMap<String, LocalTrack> =
         rows.into_iter().map(|t| (t.id.clone(), t)).collect();
 
-    let mut snap_by_id: HashMap<String, PlayerTrack> = HashMap::new();
-    if let Some(snap) = snapshot {
-        for item in &snap.queue_tracks {
-            if !item.song_id.trim().is_empty() {
-                let is_cur = snap.song_id.as_deref() == Some(item.song_id.as_str());
-                snap_by_id.insert(
-                    item.song_id.clone(),
-                    connect_queue_item_to_player_track(
-                        &item.song_id,
-                        &item.title,
-                        &item.artist,
-                        &item.album,
-                        item.cover_art_id.as_deref(),
-                        item.duration_ms,
-                        is_cur && snap.is_pending_discovery,
-                        item.suffix.as_deref(),
-                        item.content_type.as_deref(),
-                    ),
-                );
-            }
-        }
-        if let Some(ref sid) = snap.song_id {
-            if !sid.trim().is_empty() && !snap_by_id.contains_key(sid) {
-                snap_by_id.insert(
-                    sid.clone(),
-                    connect_queue_item_to_player_track(
-                        sid,
-                        snap.title.as_deref().unwrap_or(""),
-                        snap.artist.as_deref().unwrap_or(""),
-                        snap.album.as_deref().unwrap_or(""),
-                        snap.cover_art_id.as_deref(),
-                        snap.duration_ms,
-                        snap.is_pending_discovery,
-                        snap.suffix.as_deref(),
-                        snap.content_type.as_deref(),
-                    ),
-                );
-            }
-        }
-    }
+    let snap_by_id = snapshot.map(songs_of_snapshot).unwrap_or_default();
 
     let remote_missing_ids = prioritize_remote_missing_song_ids(
         song_ids,
@@ -9873,6 +9880,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     use_effect(move || {
         let _ = (studio.library_revision)();
         studio.resolve_play_origin(player_ctx);
+        studio.look_up_untold(player_ctx);
     });
 
     use_effect(move || {
@@ -11129,6 +11137,33 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_song_brings_its_heart_and_stars_and_the_rest_is_not_told_as_a_no() {
+        let song = |id: &str| PlayerTrack { id: id.into(), title: id.into(), ..Default::default() };
+        let mut there = PlayerState::default();
+        let mut favorite = song("a");
+        (favorite.starred, favorite.rating) = (true, 5);
+        there.hydrate_restored_session(vec![favorite, song("b")], 0, PlaybackStatus::Playing);
+        let mut moved = build_connect_snapshot_from_state(&there, 0.0, 180.0, 0);
+
+        let marks = |moved: &PlaybackSnapshotDto| {
+            let songs = songs_of_snapshot(moved);
+            ["a", "b"].map(|id| {
+                let mut here = PlayerState::default();
+                here.hydrate_restored_session(vec![songs[id].clone()], 0, PlaybackStatus::Paused);
+                let told = build_connect_snapshot_from_state(&here, 0.0, 0.0, 0);
+                (told.starred, told.rating)
+            })
+        };
+        assert_eq!(marks(&moved), [(Some(true), Some(5)), (None, None)]);
+
+        moved.queue_tracks.clear();
+        assert_eq!(songs_of_snapshot(&moved)["a"].told_stars(), Some(5));
+
+        (moved.starred, moved.rating) = (None, None);
+        assert_eq!(songs_of_snapshot(&moved)["a"].told_heart(), None);
+    }
+
+    #[test]
     fn build_mirrored_remote_queue_handles_legacy_snapshot_without_queue_tracks() {
         let snap = PlaybackSnapshot {
             song_id: Some("s-legacy".into()),
@@ -11334,6 +11369,7 @@ mod tests {
             reason_label: None,
             replay_gain: None,
             origin: QueueItemOrigin::Manual,
+            untold: Default::default(),
         };
         assert!(can_share_track(&owned));
 

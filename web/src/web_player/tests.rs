@@ -2301,9 +2301,8 @@ fn the_real_favorite_and_rating_of_a_song_on_another_device_are_shown() {
         favorite.rating = 4;
     }
     let shown = |snapshot: PlaybackSnapshot| {
-        let told = snapshot.clone();
         let (mut mirrored, _, _, _) = build_mirrored_player_state(&device_with(snapshot), None, 0);
-        fill_favorites(&mut mirrored, Some(&told), &favorites);
+        fill_favorites(mirrored.queue.iter_mut().chain(&mut mirrored.current_track), &favorites);
         let current = mirrored.current_track.clone().unwrap();
         assert_eq!((mirrored.queue[0].starred, mirrored.queue[0].rating), (current.starred, current.rating));
         let marks: Vec<_> = mirrored.queue.iter().map(|t| (t.starred, t.rating)).collect();
@@ -2326,6 +2325,30 @@ fn the_real_favorite_and_rating_of_a_song_on_another_device_are_shown() {
     older.queue_tracks.clear();
     (older.starred, older.rating) = (Some(true), Some(9));
     assert_eq!(shown(older)[0], (true, 5));
+}
+
+#[test]
+fn a_song_from_another_device_is_not_told_as_a_no_until_its_heart_and_stars_are_known() {
+    let item = playing_there("a").queue_tracks.remove(0);
+    let mut state = PlayerState::default();
+    let song = connect_queue_item_to_player_track(&item, false);
+    state.hydrate_restored_session(vec![song], 0, PlaybackStatus::Playing);
+    let told = |state: &PlayerState| {
+        let snapshot = build_connect_snapshot_from_parts(state, 0.0, 0.0, 0);
+        (snapshot.starred, snapshot.rating)
+    };
+    assert_eq!(told(&state), (None, None));
+
+    state.apply_curation_update("a", Some(false), None, false);
+    assert_eq!(told(&state), (Some(false), None), "only what was decided here");
+
+    let mut known = songs("a").remove(0);
+    (known.starred, known.rating) = (true, 3);
+    state.tell_untold(&known);
+    assert_eq!(told(&state), (Some(false), Some(3)));
+
+    let kept = PersistedPlayerTrack::from(&connect_queue_item_to_player_track(&item, false));
+    assert_eq!(kept.into_player_track().told_heart(), None, "also after a reload");
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use crate::{FailureAction, PlaybackFailure, PlaybackNotice, Recovery};
 use dioxus::prelude::*;
+use serde::{Deserialize, Serialize};
 use shared::endless::{EndlessFeel, QueueItemOrigin};
 use shared::replaygain::{sanitize_preamp_db, ReplayGainInfo, ReplayGainMode};
 
@@ -69,6 +70,13 @@ impl RepeatMode {
     }
 }
 
+/// What another device did not tell about its song. Nobody may hear "no" about it from here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Untold {
+    pub heart: bool,
+    pub stars: bool,
+}
+
 /// Unified UI representation for an owned, staged discovery, or acquiring track.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlayerTrack {
@@ -92,6 +100,34 @@ pub struct PlayerTrack {
     pub reason_label: Option<String>,
     pub replay_gain: Option<ReplayGainInfo>,
     pub origin: QueueItemOrigin,
+    pub untold: Untold,
+}
+
+impl PlayerTrack {
+    pub fn set_marks(&mut self, starred: Option<bool>, rating: Option<u8>) {
+        if let Some(starred) = starred {
+            self.starred = starred;
+            self.untold.heart = false;
+        }
+        if let Some(rating) = rating {
+            self.rating = rating.min(5);
+            self.untold.stars = false;
+        }
+    }
+
+    /// Only what nobody has told yet.
+    pub fn fill_marks(&mut self, starred: Option<bool>, rating: Option<u8>) {
+        let Untold { heart, stars } = self.untold;
+        self.set_marks(starred.filter(|_| heart), rating.filter(|_| stars));
+    }
+
+    pub fn told_heart(&self) -> Option<bool> {
+        (!self.untold.heart).then_some(self.starred)
+    }
+
+    pub fn told_stars(&self) -> Option<u8> {
+        (!self.untold.stars).then_some(self.rating)
+    }
 }
 
 /// A song can occur more than once, with a different origin in each queue slot.
@@ -2002,12 +2038,7 @@ impl PlayerState {
             if !matches {
                 return;
             }
-            if let Some(s) = starred {
-                t.starred = s;
-            }
-            if let Some(r) = rating {
-                t.rating = r.min(5);
-            }
+            t.set_marks(starred, rating);
             if promoted_discovery {
                 t.is_discovery = false;
                 t.days_remaining = None;
@@ -2018,6 +2049,15 @@ impl PlayerState {
         }
         for item in &mut self.queue {
             update_one(item);
+        }
+    }
+
+    /// The library knows what another device did not tell about a song.
+    pub fn tell_untold(&mut self, known: &PlayerTrack) {
+        for track in self.queue.iter_mut().chain(&mut self.current_track) {
+            if track.id == known.id {
+                track.fill_marks(known.told_heart(), known.told_stars());
+            }
         }
     }
 
