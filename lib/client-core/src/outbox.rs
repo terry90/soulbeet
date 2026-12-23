@@ -1201,12 +1201,18 @@ impl MutationOutbox {
                     }),
                 )
                 .await
-                .map_err(|err| match err {
+                .or_else(|err| match err {
+                    // The answer to an earlier try was lost, or somebody else was first.
+                    DispatchError::Permanent(err)
+                        if *confirm_delete && HeartRefusal::of(&err) == HeartRefusal::Gone =>
+                    {
+                        Ok(())
+                    }
                     // Nobody waits for a deletion that goes through some day.
                     DispatchError::Later { err, .. } if *confirm_delete && deletions::failed(&err) => {
-                        DispatchError::Permanent(err)
+                        Err(DispatchError::Permanent(err))
                     }
-                    err => err,
+                    err => Err(err),
                 })
             }
         }

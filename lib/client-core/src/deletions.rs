@@ -14,8 +14,6 @@ use crate::outbox::{readmit_songs_tx, refusal_of};
 pub enum DeletionRefusal {
     /// The server could not remove the file.
     NotRemoved,
-    /// The server does not have the song any more.
-    Gone,
     /// The server did not accept the change.
     Refused,
     /// The server failed so often that it was given up.
@@ -70,9 +68,8 @@ pub(crate) async fn give_up(
 ) -> CoreResult<bool> {
     let reason = match reason {
         _ if failed(err) => "not_removed",
-        HeartRefusal::Gone => "gone",
-        HeartRefusal::Refused => "refused",
         HeartRefusal::Unsent => "unsent",
+        _ => "refused",
     };
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let given_up = sqlx::query(&format!(
@@ -113,7 +110,8 @@ pub(crate) async fn take_refused(pool: &SqlitePool) -> CoreResult<Vec<RefusedDel
             title: title.to_string(),
             reason: match payload["refused"].as_str() {
                 Some("not_removed") => DeletionRefusal::NotRemoved,
-                Some("gone") => DeletionRefusal::Gone,
+                // Noted before this counted as done.
+                Some("gone") => continue,
                 Some("unsent") => DeletionRefusal::Unsent,
                 _ => DeletionRefusal::Refused,
             },

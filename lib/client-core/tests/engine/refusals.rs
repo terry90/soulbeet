@@ -94,7 +94,7 @@ async fn a_final_refusal_is_told_at_once_also_with_a_waiting_time() {
 
 #[tokio::test]
 async fn a_confirmed_deletion_is_never_sent_at_a_later_start() {
-    for said in ["later", "final"] {
+    for said in ["later", "not_deleted"] {
         let state = Arc::new(StubState::default());
         state.new_album_enabled.store(true, Ordering::SeqCst);
         let dir = TempDir::new().unwrap();
@@ -156,53 +156,75 @@ async fn with_single_songs(state: &Arc<StubState>, dir: &TempDir) -> SoulbeetCor
 
 #[tokio::test]
 async fn a_song_the_server_cannot_delete_comes_back_at_once_and_is_not_tried_again() {
-    for (said, reason) in [
-        ("not_deleted", DeletionRefusal::NotRemoved),
-        ("final", DeletionRefusal::Gone),
-    ] {
-        let state = Arc::new(StubState::default());
-        let dir = TempDir::new().unwrap();
-        let core = with_single_songs(&state, &dir).await;
-        let title = get_track(core.pool(), "s2").await.unwrap().unwrap().title;
-        answer(&state, real(said)).await;
-        drop_song(&core, "s2", true).await;
-        assert!(get_track(core.pool(), "s2").await.unwrap().is_none());
-        let report = core.drain_outbox().await.unwrap();
-        assert_eq!((report.failed, report.remaining), (1, 0), "{said}");
-        assert!(
-            get_track(core.pool(), "s2").await.unwrap().is_some(),
-            "{said}"
-        );
-        // A list without songs is still known to be empty.
-        assert!(core.has_synced().await.unwrap());
+    let state = Arc::new(StubState::default());
+    let dir = TempDir::new().unwrap();
+    let core = with_single_songs(&state, &dir).await;
+    let title = get_track(core.pool(), "s2").await.unwrap().unwrap().title;
+    answer(&state, real("not_deleted")).await;
+    drop_song(&core, "s2", true).await;
+    assert!(get_track(core.pool(), "s2").await.unwrap().is_none());
+    let report = core.drain_outbox().await.unwrap();
+    assert_eq!((report.failed, report.remaining), (1, 0));
+    assert!(get_track(core.pool(), "s2").await.unwrap().is_some());
+    // A list without songs is still known to be empty.
+    assert!(core.has_synced().await.unwrap());
 
-        answer(&state, None).await;
-        core.retry_dead_letters().await.unwrap();
-        no_pause(&core).await;
-        core.drain_outbox().await.unwrap();
-        for full in [true, false] {
-            let report = core.sync_now(false).await.unwrap();
-            assert_eq!(report.full_sync, full, "asked for once");
-        }
-        assert!(state.curation_log.lock().await.is_empty(), "{said}");
-        assert_eq!(
-            core.take_refused_deletions().await.unwrap(),
-            [RefusedDeletion {
-                song_id: "s2".into(),
-                title,
-                reason,
-            }]
-        );
-        assert!(core.take_refused_deletions().await.unwrap().is_empty());
-        assert!(
-            kept(&core).await.is_empty(),
-            "{said}: told is no failure any more"
-        );
-        assert!(
-            get_track(core.pool(), "s2").await.unwrap().is_some(),
-            "{said}"
-        );
+    answer(&state, None).await;
+    core.retry_dead_letters().await.unwrap();
+    no_pause(&core).await;
+    core.drain_outbox().await.unwrap();
+    for full in [true, false] {
+        let report = core.sync_now(false).await.unwrap();
+        assert_eq!(report.full_sync, full, "asked for once");
     }
+    assert!(state.curation_log.lock().await.is_empty());
+    assert_eq!(
+        core.take_refused_deletions().await.unwrap(),
+        [RefusedDeletion {
+            song_id: "s2".into(),
+            title,
+            reason: DeletionRefusal::NotRemoved,
+        }]
+    );
+    assert!(core.take_refused_deletions().await.unwrap().is_empty());
+    assert!(
+        kept(&core).await.is_empty(),
+        "told is no failure any more"
+    );
+    assert!(get_track(core.pool(), "s2").await.unwrap().is_some());
+}
+
+/// The answer was lost, and the next try comes when the server does not remember it any more.
+#[tokio::test]
+async fn a_deletion_the_server_carried_out_before_is_done_without_a_word() {
+    let state = Arc::new(StubState::default());
+    let dir = TempDir::new().unwrap();
+    let core = with_single_songs(&state, &dir).await;
+    answer(&state, Some((503, String::new()))).await;
+    drop_song(&core, "s2", true).await;
+    assert_eq!(core.drain_outbox().await.unwrap().remaining, 1);
+    answer(&state, real("final")).await;
+    no_pause(&core).await;
+    let report = core.drain_outbox().await.unwrap();
+    assert_eq!((report.replayed, report.failed, report.remaining), (1, 0, 0));
+    assert!(core.take_refused_deletions().await.unwrap().is_empty());
+    assert!(kept(&core).await.is_empty());
+    assert!(get_track(core.pool(), "s2").await.unwrap().is_none());
+    assert!(!core.sync_now(false).await.unwrap().full_sync);
+    assert!(get_track(core.pool(), "s2").await.unwrap().is_none());
+
+    // As an earlier version left it in the store.
+    let told = r#"{"kind":"drop","song_id":"s1","confirm_delete":true,"title":"One","refused":"gone"}"#;
+    sqlx::query(
+        "INSERT INTO mutation_outbox (idempotency_key, kind, song_id, payload_json, created_at, dead_letter)
+         VALUES ('m1', 'drop', 's1', ?, 1, 1)",
+    )
+    .bind(told)
+    .execute(core.pool())
+    .await
+    .unwrap();
+    assert!(core.take_refused_deletions().await.unwrap().is_empty());
+    assert!(kept(&core).await.is_empty());
 }
 
 #[tokio::test]

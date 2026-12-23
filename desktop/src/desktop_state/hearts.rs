@@ -133,8 +133,6 @@ fn undeleted_text(t: Translator, songs: &[RefusedDeletion]) -> Option<String> {
     let reason = match first.reason {
         _ if !is_common => t.player_heart_reason_refused(),
         DeletionRefusal::NotRemoved => t.errors_code_delete_failed(),
-        DeletionRefusal::Gone if songs.len() > 1 => t.player_hearts_reason_gone(),
-        DeletionRefusal::Gone => t.player_heart_reason_gone(),
         DeletionRefusal::Refused => t.player_heart_reason_refused(),
         DeletionRefusal::Unsent => t.player_heart_reason_unsent(),
     };

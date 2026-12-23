@@ -122,10 +122,8 @@ internal fun undeletedText(context: Context, songs: List<RefusedDeletion>): Stri
         when {
             songs.any { it.reason != first.reason } -> R.string.player_heart_reason_refused
             first.reason == DeletionRefusal.NOT_REMOVED -> R.string.errors_code_delete_failed
-            first.reason == DeletionRefusal.REFUSED -> R.string.player_heart_reason_refused
             first.reason == DeletionRefusal.UNSENT -> R.string.player_heart_reason_unsent
-            songs.size > 1 -> R.string.player_hearts_reason_gone
-            else -> R.string.player_heart_reason_gone
+            else -> R.string.player_heart_reason_refused
         },
     )
     if (songs.size > 1) {
