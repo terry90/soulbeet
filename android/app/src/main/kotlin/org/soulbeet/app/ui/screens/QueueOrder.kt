@@ -93,6 +93,7 @@ internal class QueueRests(private val clockMs: () -> Long) {
     private var count = 0
     private var minusRestsUntilMs = 0L
     private var switchRestsUntilMs = 0L
+    private var listRestsUntilMs = 0L
 
     /** Whether a press on a minus counts. After it Up next is shorter, and the switch of Endless comes under the finger. */
     fun takesMinus(): Boolean {
@@ -101,6 +102,13 @@ internal class QueueRests(private val clockMs: () -> Long) {
     }
 
     fun takesSwitch(): Boolean = clockMs() >= switchRestsUntilMs
+
+    /** A dialog has closed under the finger, and the list it lay over would get the second press. */
+    fun afterDialog() {
+        listRestsUntilMs = clockMs() + UndoHost.PLACE_REST_MS
+    }
+
+    fun takesPress(): Boolean = clockMs() >= listRestsUntilMs
 
     /** Another song plays although none has left the queue: every minus now stands where another one was. */
     fun follow(playingAt: Int, count: Int) {

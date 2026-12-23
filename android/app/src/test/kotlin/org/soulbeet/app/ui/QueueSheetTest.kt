@@ -380,6 +380,27 @@ class QueueSheetTest {
     }
 
     @Test
+    fun whatTheDialogLayOverTakesNoPressRightAfterItHasClosed() {
+        show()
+        compose.onNodeWithText(text(R.string.modal_edit)).performClick()
+        fun close(title: String, word: Int) {
+            compose.onNodeWithContentDescription(text(R.string.player_move_song, title)).performClick()
+            compose.onNodeWithText(text(word)).performClick()
+            val asked = asked.toList()
+            compose.onNodeWithText("Wisteria").performClick()
+            minus("Cold Frame").performClick()
+            compose.onNodeWithContentDescription(text(R.string.player_endless_toggle_aria)).performClick()
+            assertEquals(asked, this.asked)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(500))
+        }
+        close("Greenhouse Radio", R.string.player_remove_from_queue)
+        close("Driftwood", R.string.player_add_to_up_next)
+        assertEquals(listOf("remove 4", "promote 5"), asked)
+        compose.onNodeWithText("Wisteria").performClick()
+        assertEquals("play 3", asked.last())
+    }
+
+    @Test
     fun aScreenReaderHearsWhichSongPlays() {
         show()
         compose.onNode(hasStateDescription(text(R.string.player_now_playing))).assert(hasText("Moth Lantern"))

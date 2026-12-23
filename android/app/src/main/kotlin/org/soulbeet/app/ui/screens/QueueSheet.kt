@@ -5,6 +5,8 @@ import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -46,6 +48,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -170,7 +174,7 @@ internal fun QueueContent(
         if (entries.isEmpty()) {
             EmptyQueue(device, isLoading = canLoad(state), modifier = Modifier.align(Alignment.Center))
         } else {
-            Column {
+            Column(Modifier.takesPresses(rests::takesPress)) {
                 QueueToolbar(
                     count = entries.size,
                     device = device,
@@ -210,6 +214,14 @@ internal fun QueueContent(
             },
             modifier = Modifier.align(Alignment.BottomCenter).fitsInto(undoRoom).padding(Margin),
         )
+    }
+}
+
+/** While [ready] says no, a press reaches nothing in here. */
+private fun Modifier.takesPresses(ready: () -> Boolean): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        val press = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        if (!ready()) press.consume()
     }
 }
 
@@ -487,11 +499,13 @@ private fun QueueList(
             },
             onPromote = {
                 asked = null
+                rests.afterDialog()
                 if (byKeyboard) focus.afterPromotion(sections, movingRow)
                 actions.onPromote(movingRow.entry.index)
             },
             onRemove = {
                 asked = null
+                rests.afterDialog()
                 onRemove(movingRow)
             },
             onClose = {

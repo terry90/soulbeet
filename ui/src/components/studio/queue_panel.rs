@@ -5,8 +5,8 @@ use shared::endless::EndlessFeel;
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    monotonic_ms, tab_after_key, use_player, use_queue_undo, use_undo, IconChevronDown, IconListMusic,
-    IconListPlus, IconLoader, IconRefreshCw, IconShuffle, ListMessage, PlayerState,
+    monotonic_ms, sleep_ms, tab_after_key, use_player, use_queue_undo, use_undo, IconChevronDown,
+    IconListMusic, IconListPlus, IconLoader, IconRefreshCw, IconShuffle, ListMessage, PlayerState,
     QueueDisplayEntry, QueueDisplaySections, RepeatMode, Toggle, UNDO_REST_MS,
 };
 
@@ -208,6 +208,15 @@ pub(super) fn QueuePanel(
         }
         focus_next_row(part, at);
     };
+    // The dialog has closed under the pointer. What it lay over takes no second press.
+    let mut uncovered = use_signal(|| false);
+    let mut rest_below = move || {
+        uncovered.set(true);
+        spawn(async move {
+            sleep_ms(UNDO_REST_MS).await;
+            uncovered.set(false);
+        });
+    };
     // Up next gets shorter, and the switch of Endless comes under a second press.
     let mut switch_rests_until_ms = use_hook(|| CopyValue::new(0_u64));
     let mut press_minus = move |part: Part, at: usize, queue_index: usize| {
@@ -383,6 +392,7 @@ pub(super) fn QueuePanel(
                         let song = song.clone();
                         move |queue_index| {
                             moving.set(None);
+                            rest_below();
                             player.promote_to_manual(queue_index);
                             focus_moved_row(&song);
                         }
@@ -390,6 +400,7 @@ pub(super) fn QueuePanel(
                     on_remove: move |queue_index| {
                         let part = Part::at(&player.state_signal().peek().display_sections(), song.at);
                         moving.set(None);
+                        rest_below();
                         remove(part, song.at, queue_index);
                     },
                     on_close: move |_| {
@@ -399,6 +410,9 @@ pub(super) fn QueuePanel(
                     },
                 }
             }
+        }
+        if uncovered() {
+            div { aria_hidden: "true", "data-queue-rest": "true", class: "fixed inset-0 z-50" }
         }
     }
 }
@@ -908,6 +922,29 @@ mod tests {
         tokio::time::advance(std::time::Duration::from_millis(500)).await;
         click(&mut dom, switch);
         assert!(!is_on(&dom));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_the_dialog_lay_over_takes_no_press_right_after_it_has_closed() {
+        for (title, from_the_end) in [("Wisteria", 0), ("Drift", 0), ("Drift", 1)] {
+            let mut dom = open(state());
+            let handle = element_with(&mut dom, "aria-label", &format!("Move {title}"));
+            let mut presses = click_and_find(&mut dom, handle, "click");
+            presses.truncate(presses.len() - from_the_end);
+            assert!(!dioxus_ssr::render(&dom).contains("data-queue-rest"));
+            click(&mut dom, *presses.last().unwrap());
+            let html = dioxus_ssr::render(&dom);
+            assert!(!html.contains("<dialog") && html.contains("data-queue-rest"), "{html}");
+            let half_a_second = std::time::Duration::from_millis(501);
+            let _ = tokio::time::timeout(half_a_second, async {
+                loop {
+                    dom.wait_for_work().await;
+                    dom.render_immediate(&mut dioxus::core::NoOpMutations);
+                }
+            })
+            .await;
+            assert!(!dioxus_ssr::render(&dom).contains("data-queue-rest"));
+        }
     }
 
     #[test]

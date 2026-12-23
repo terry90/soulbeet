@@ -202,6 +202,28 @@ test.describe('in French with large letters', () => {
   });
 });
 
+test('what the Move dialog lay over takes no press right after it has closed', async ({ context, page }) => {
+  await openLibrary(context, page);
+  await playAlbum(page);
+  // The dialog lies over the rows of the queue here.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await queue(page).getByRole('button', { name: 'Edit', exact: true }).click();
+  await queue(page).getByRole('button', { name: 'Move Song 7', exact: true }).click();
+  const remove = page.getByRole('dialog').getByRole('button', { name: 'Remove from queue' });
+  const [x, y, width, height] = await place(remove);
+  await remove.dblclick();
+  await expect(remove).toHaveCount(0);
+  const rests = () => page.evaluate(
+    ([left, top]) => !!document.elementFromPoint(left!, top!)?.closest('[data-queue-rest]'),
+    [x! + width! / 2, y! + height! / 2],
+  );
+  const resting = await rests();
+  await page.waitForTimeout(600);
+  expect(await titles(page)).toEqual(songs(1, 2, 3, 4, 5, 6, 8));
+  await expect(queue(page).getByRole('list', { name: 'Now playing' })).toContainText('Song 1');
+  expect([resting, await rests()]).toEqual([true, false]);
+});
+
 test('the place of Undo takes no press for a moment', async ({ context, page }) => {
   await openLibrary(context, page);
   await playAlbum(page);
