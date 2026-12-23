@@ -172,7 +172,7 @@ for (const [width, height] of [[390, 844], [844, 390], [1024, 600], [1440, 900]]
       await dialog.getByText(`Night Garden ${FILES - 1}`, { exact: true }).click();
       await dialog.getByRole('button', { name: 'Replace lyrics for 1 song', exact: true }).click();
       await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(0);
-      await expect(dialog.getByText('Select All', { exact: true })).toBeInViewport();
+      await expect(dialog.getByText('Select all', { exact: true })).toBeInViewport();
 
       await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
       await expect(dialog).toHaveCount(0);
