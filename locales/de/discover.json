@@ -688,7 +688,7 @@
   "home.onboarding.disk_external_placeholder": "/music/my-rips",
   "home.onboarding.disk_external_hint": "Musik außerhalb deiner Mediathek wird kopiert. Bei Ordnern in der Mediathek kannst du nach dem Scan prüfen, was mit den Originalen geschieht.",
   "home.onboarding.disk_external_mode": "Kopiert externe Musik in Ordner nach Künstler und Album.",
-  "home.onboarding.disk_empty_external_hint": "Gib zuerst einen Ordnerpfad auf deinem Server an, bevor du scannst.",
+  "home.onboarding.disk_empty_external_hint": "Gib zuerst einen Ordnerpfad ein.",
   "home.onboarding.disk_mode_aria": "Importverhalten",
   "home.onboarding.disk_default_badge": "Standard",
   "home.onboarding.disk_mode_organize_title": "Taggen & Organisieren",
@@ -736,6 +736,6 @@
   "home.onboarding.mcp_connected_apps_btn": "Verbundene Apps",
   "home.onboarding.mcp_copy_prompt": "Prompt kopieren",
   "home.onboarding.mcp_prompt_copied": "Prompt kopiert",
-  "home.onboarding.mcp_copy_failed": "Automatisches Kopieren fehlgeschlagen. Markiere den Text und kopiere ihn manuell.",
+  "home.onboarding.mcp_copy_failed": "Text markieren und kopieren.",
   "home.onboarding.warming_view_activity": "Aktivität anzeigen"
 }

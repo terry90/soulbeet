@@ -881,8 +881,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                 "{empty_playlists_message_localized(t, has_navidrome, offline_only)}"
                                             }
                                             if has_navidrome && !offline_only {
+                                                // Import Playlist stands above.
                                                 WaysToStart {
-                                                    on_import_playlist: move |_| import_modal_open.set(true),
                                                     on_import_disk: move |_| library_import_modal_open.set(true),
                                                 }
                                             }
@@ -1686,10 +1686,11 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     }
 }
 
-/// The ways to get songs, below a list that has none.
+/// The ways to get songs, below a list that has none. A page with its own button for playlists
+/// leaves that way out.
 #[component]
 pub(super) fn WaysToStart(
-    on_import_playlist: EventHandler<()>,
+    #[props(default)] on_import_playlist: Option<EventHandler<()>>,
     on_import_disk: EventHandler<()>,
 ) -> Element {
     let nav = use_navigator();

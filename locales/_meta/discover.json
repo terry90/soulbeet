@@ -354,7 +354,7 @@
   },
   "home.onboarding.disk_empty_external_hint": {
     "slot": "status",
-    "context": "Inline validation hint when scanning with an empty external folder path"
+    "context": "Inline hint when scanning with an empty folder path, one line on the smallest phone"
   },
   "home.onboarding.mcp_lead": {
     "slot": "body",
@@ -409,7 +409,7 @@
   },
   "home.onboarding.mcp_copy_failed": {
     "slot": "status",
-    "context": "Inline fallback message when clipboard copy fails"
+    "context": "After the browser refused to copy, one short line in a narrow card"
   },
   "home.onboarding.mcp_prompt_midnight": {
     "slot": "body",

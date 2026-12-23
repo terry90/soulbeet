@@ -688,7 +688,7 @@
   "home.onboarding.disk_external_placeholder": "/music/my-rips",
   "home.onboarding.disk_external_hint": "La música externa se copia a tu biblioteca. Si la carpeta está dentro de tu biblioteca, podrás revisar qué hacer con los originales tras el análisis.",
   "home.onboarding.disk_external_mode": "Copia música externa en carpetas por artista y álbum.",
-  "home.onboarding.disk_empty_external_hint": "Introduce la ruta de una carpeta en tu servidor antes de escanear.",
+  "home.onboarding.disk_empty_external_hint": "Escribe primero la ruta de la carpeta.",
   "home.onboarding.disk_mode_aria": "Modo de importación",
   "home.onboarding.disk_default_badge": "Predeterminado",
   "home.onboarding.disk_mode_organize_title": "Etiquetar y organizar",
@@ -736,6 +736,6 @@
   "home.onboarding.mcp_connected_apps_btn": "Apps conectadas",
   "home.onboarding.mcp_copy_prompt": "Copiar prompt",
   "home.onboarding.mcp_prompt_copied": "Prompt copiado",
-  "home.onboarding.mcp_copy_failed": "No se pudo copiar automáticamente. Selecciona el texto y cópialo manualmente.",
+  "home.onboarding.mcp_copy_failed": "Selecciona el texto y cópialo.",
   "home.onboarding.warming_view_activity": "Ver actividad"
 }

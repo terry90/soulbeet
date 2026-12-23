@@ -4,8 +4,9 @@ use std::{any::Any, rc::Rc};
 
 use dioxus::core::{AttributeValue, ElementId, Mutation};
 use dioxus::html::{
-    geometry::PixelsSize, Code, Location, PlatformEventData, SerializedFormData,
-    SerializedFormObject, SerializedKeyboardData, SerializedMouseData, SerializedResizeData,
+    geometry::PixelsSize, Code, Location, PlatformEventData, SerializedFocusData,
+    SerializedFormData, SerializedFormObject, SerializedKeyboardData, SerializedMouseData,
+    SerializedResizeData,
 };
 use dioxus::prelude::*;
 use futures::FutureExt;
@@ -103,6 +104,18 @@ pub(crate) fn settle_and_find(dom: &mut VirtualDom, name: &str) -> Vec<ElementId
 pub(crate) fn change(dom: &mut VirtualDom, target: ElementId) {
     let data = PlatformEventData::new(Box::new(SerializedFormData::new(String::new(), vec![])));
     fire(dom, "change", data, target);
+}
+
+/// Puts `words` into the field `target`, in place of what stood there.
+pub(crate) fn type_words(dom: &mut VirtualDom, target: ElementId, words: &str) {
+    let data = PlatformEventData::new(Box::new(SerializedFormData::new(words.into(), vec![])));
+    fire(dom, "input", data, target);
+}
+
+/// Moves the focus into `target`, or out of it.
+pub(crate) fn focus(dom: &mut VirtualDom, target: ElementId, into: bool) {
+    let data = PlatformEventData::new(Box::new(SerializedFocusData {}));
+    fire(dom, if into { "focusin" } else { "focusout" }, data, target);
 }
 
 /// Submits `form` with `fields` as `(name, text)` pairs, runs what that

@@ -688,7 +688,7 @@
   "home.onboarding.disk_external_placeholder": "/music/my-rips",
   "home.onboarding.disk_external_hint": "Les titres hors de votre bibliothèque sont copiés. Pour un dossier de la bibliothèque, vérifiez le traitement des originaux après l’analyse.",
   "home.onboarding.disk_external_mode": "Copie les titres externes dans des dossiers par artiste et album.",
-  "home.onboarding.disk_empty_external_hint": "Saisissez le chemin d'un dossier sur votre serveur avant de lancer l'analyse.",
+  "home.onboarding.disk_empty_external_hint": "Saisissez d'abord le chemin du dossier.",
   "home.onboarding.disk_mode_aria": "Mode d'importation",
   "home.onboarding.disk_default_badge": "Par défaut",
   "home.onboarding.disk_mode_organize_title": "Taguer et organiser",
@@ -736,6 +736,6 @@
   "home.onboarding.mcp_connected_apps_btn": "Apps connectées",
   "home.onboarding.mcp_copy_prompt": "Copier l'invite",
   "home.onboarding.mcp_prompt_copied": "Invite copiée",
-  "home.onboarding.mcp_copy_failed": "Copie automatique impossible. Sélectionnez le texte et copiez-le manuellement.",
+  "home.onboarding.mcp_copy_failed": "Sélectionnez et copiez le texte.",
   "home.onboarding.warming_view_activity": "Voir l'activité"
 }

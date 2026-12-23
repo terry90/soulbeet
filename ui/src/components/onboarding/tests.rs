@@ -3,7 +3,10 @@ use std::{cell::RefCell, rc::Rc};
 use dioxus::core::{DynamicNode, ElementId, TemplateAttribute, TemplateNode};
 
 use super::*;
-use crate::components::simple::{click, element_with, listeners, opening_tag, settle, submit_form};
+use crate::components::simple::{
+    click, element_with, focus, listeners, opening_tag, press_escape, settle,
+    submit_form, type_words,
+};
 
 /// What the guide is given. `heard` collects what it asks for.
 #[derive(Clone, Default)]
@@ -37,7 +40,7 @@ impl Given {
 
 fn guide(given: Given) -> Element {
     let link = use_signal(|| given.link.to_string());
-    let hold = GuideHold::use_new(link);
+    let hold = GuideHold::use_new(link, || given.folded);
     let website = given.place == GuidePlace::Website;
     let heard = given.heard.clone();
     let say = use_callback(move |what: String| heard.borrow_mut().push(what));
@@ -50,7 +53,6 @@ fn guide(given: Given) -> Element {
             is_admin: given.is_admin,
             folder: given.folder.clone(),
             first_way: given.first_way,
-            folded: given.folded,
             arriving: given.arriving,
             on_preview: move |link| say.call(format!("preview {link}")),
             on_find: move |()| say.call("find".into()),
@@ -82,7 +84,7 @@ fn shown(html: &str) -> String {
             hidden.push(parent || here);
         }
         if !hidden.last().copied().unwrap_or(false) && !words.trim().is_empty() {
-            text.push_str(words.trim());
+            text.push_str(&words.split_whitespace().collect::<Vec<_>>().join(" "));
             text.push('\n');
         }
     }
@@ -91,14 +93,21 @@ fn shown(html: &str) -> String {
 
 /// Everything that can be clicked in a freshly built `dom`, in the order of the page.
 fn buttons(dom: &mut VirtualDom) -> Vec<ElementId> {
-    fn walk(dom: &VirtualDom, node: &VNode, parts: &[TemplateNode], found: &mut Vec<ElementId>) {
+    dom.rebuild_in_place();
+    listening(dom, "onclick")
+}
+
+/// The elements of `dom` as it is now that listen for `event`, in the order of the page.
+fn listening(dom: &VirtualDom, event: &str) -> Vec<ElementId> {
+    type Found<'a> = (&'a str, Vec<ElementId>);
+    fn walk(dom: &VirtualDom, node: &VNode, parts: &[TemplateNode], found: &mut Found) {
         for part in parts {
             match part {
                 TemplateNode::Element { attrs, children, .. } => {
                     for attr in *attrs {
                         let TemplateAttribute::Dynamic { id } = attr else { continue };
-                        if node.dynamic_attrs[*id].iter().any(|attr| attr.name == "onclick") {
-                            found.extend(node.mounted_dynamic_attribute(*id, dom));
+                        if node.dynamic_attrs[*id].iter().any(|attr| attr.name == found.0) {
+                            found.1.extend(node.mounted_dynamic_attribute(*id, dom));
                         }
                     }
                     walk(dom, node, children, found);
@@ -119,11 +128,10 @@ fn buttons(dom: &mut VirtualDom) -> Vec<ElementId> {
             }
         }
     }
-    dom.rebuild_in_place();
     let page = dom.base_scope().root_node();
-    let mut found = Vec::new();
+    let mut found = (event, Vec::new());
     walk(dom, page, page.template.roots, &mut found);
-    found
+    found.1
 }
 
 const LINK: &str = "https://open.spotify.com/playlist/abc";
@@ -240,9 +248,12 @@ fn the_title_row_says_what_goes_on_and_keeps_every_word_in_its_place() {
         let html = dioxus_ssr::render(&dom);
         let text = shown(&html);
         assert!(text.starts_with(&format!("{title}\n{action}\n")), "{text}");
-        for word in ["Your first songs", "Skip for now", "Show getting started", "View Activity"] {
+        for word in ["Your first songs", "Skip\nfor now", "Show getting\nstarted", "View\nActivity"] {
             assert!(html.contains(word), "{word} holds its room: {html}");
         }
+        let rows = if folded { 1 } else { 3 };
+        assert_eq!(html.matches("<li").count(), rows, "a hidden row leaves a line: {html}");
+        assert_eq!(html.contains("grid-cols-[minmax"), !folded, "one column: {html}");
         assert_eq!(text.contains("Import a playlist"), !folded, "{text}");
         assert!(text.contains("Find a song"), "{text}");
         click(&mut dom, button);
@@ -338,7 +349,7 @@ fn a_folder_import_starts_with_untouched_files_and_one_tab_stop() {
     click(&mut dom, targets[1]);
     click(&mut dom, targets[2]);
     let html = dioxus_ssr::render(&dom);
-    assert!(shown(&html).contains("Enter a folder path on your server before scanning."), "{html}");
+    assert!(shown(&html).contains("Enter a folder path first."), "{html}");
     assert!(opening_tag(&html, "id=\"first-songs-folder-path\"").contains("aria-invalid=\"true\""), "{html}");
     assert_eq!(given.heard().len(), 1);
 }
@@ -393,6 +404,22 @@ fn a_library_nobody_has_read_is_never_called_empty() {
 }
 
 #[test]
+fn the_button_beside_the_link_has_room_for_all_it_can_say() {
+    let mut pages = vec![Given::default().html()];
+    for unread in [None, Some(Unread::Failed), Some(Unread::OfflineOnly)] {
+        let (mut dom, _) = waiting(unread, false);
+        dom.rebuild_in_place();
+        pages.push(dioxus_ssr::render(&dom));
+    }
+    for html in &pages {
+        for word in ["Preview tracks</span>", "Retry</span>", "Go online</span>"] {
+            assert!(html.contains(word), "{word} in {html}");
+        }
+    }
+    assert!(pages[0].contains("Preview tracks<svg"), "the arrow stays with its word: {}", pages[0]);
+}
+
+#[test]
 fn a_failed_read_says_why_and_can_be_tried_again() {
     for (unread, reason, action) in [
         (Unread::Failed, "Your songs could not be loaded. Check the connection and try again.", "Retry"),
@@ -419,7 +446,7 @@ fn an_empty_library_list_offers_the_same_ways_in_the_same_order() {
             |disk_leaves: bool| {
                 rsx! {
                     LibraryEmptyActions {
-                        on_import_playlist: |_| {},
+                        on_import_playlist: EventHandler::new(|()| {}),
                         on_import_disk: |_| {},
                         disk_leaves,
                         on_find: |_| {},
@@ -447,91 +474,235 @@ fn a_link_is_trimmed_and_blank_is_none() {
     assert_eq!(normalize_playlist_url(&format!("  {LINK} ")), Some(LINK.into()));
 }
 
-#[test]
-fn a_guide_with_something_typed_in_it_keeps_its_place_until_it_is_done() {
-    #[component]
-    fn Page() -> Element {
-        let mut link = use_signal(|| LINK.to_string());
-        let hold = GuideHold::use_new(link);
-        rsx! {
-            p { if hold.holds() { "held" } else { "free" } }
-            button { onclick: move |_| hold.release() }
-            button { onclick: move |_| hold.typing() }
-            button { onclick: move |_| link.set("  ".into()) }
-        }
-    }
-    let mut dom = VirtualDom::new(Page);
-    let [done, typing, cleared] = buttons(&mut dom)[..] else { panic!() };
-    settle(&mut dom);
-    let says = |dom: &VirtualDom| dioxus_ssr::render(dom).contains("held");
-    assert!(says(&dom), "the link came from an earlier visit");
-    click(&mut dom, done);
-    assert!(!says(&dom));
-    click(&mut dom, typing);
-    assert!(says(&dom));
-    click(&mut dom, cleared);
-    settle(&mut dom);
-    assert!(!says(&dom));
+/// Home while the library changes under the guide.
+#[derive(Clone, Copy)]
+struct Library {
+    has_songs: Signal<Option<bool>>,
+    arriving: Signal<bool>,
+    offline_only: Signal<bool>,
+    link: Signal<String>,
+    hold: GuideHold,
 }
 
-#[test]
-fn a_guide_that_leaves_under_the_pointer_is_not_in_use_for_ever() {
-    #[component]
-    fn Touched(hold: GuideHold) -> Element {
-        use_future(move || async move { hold.touch() });
-        rsx! {}
-    }
-    #[component]
-    fn Page() -> Element {
-        let hold = GuideHold::use_new(use_signal(String::new));
-        let mut there = use_signal(|| true);
-        use_future(move || async move {
-            crate::sleep_ms(500).await;
-            there.set(false);
-        });
-        rsx! {
-            p { if hold.holds() { "held" } else { "free" } }
-            if there() { Touched { hold } }
-        }
-    }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .start_paused(true)
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let mut dom = VirtualDom::new(Page);
+struct Home {
+    dom: VirtualDom,
+    library: Library,
+    guide: ElementId,
+}
+
+impl Home {
+    fn new(link: &'static str, first_way: StartingWay) -> Self {
+        type Place = Rc<RefCell<Option<Library>>>;
+        let place = Place::default();
+        let mut dom = VirtualDom::new_with_props(
+            |(link, first_way, place): (&'static str, StartingWay, Place)| {
+                let link = use_signal(|| link.to_string());
+                let hold = GuideHold::use_new(link, || false);
+                let has_songs = use_signal(|| Some(false));
+                let arriving = use_signal(|| false);
+                let offline_only = use_signal(|| false);
+                place.replace(Some(Library { has_songs, arriving, offline_only, link, hold }));
+                let stands = hold.stands(has_songs());
+                rsx! {
+                    if offline_only() {
+                        "downloads"
+                    } else if stands && hold.settles(arriving()) {
+                        GuideSettling { hold, "bars" }
+                    } else if stands {
+                        FirstSongs {
+                            link,
+                            hold,
+                            first_way,
+                            folder: GuideFolder::Set("/music/jamie".into()),
+                            on_preview: |_| {},
+                            on_find: |_| {},
+                            on_activity: |_| {},
+                            on_settings: |_| {},
+                        }
+                    } else {
+                        "shelves"
+                    }
+                }
+            },
+            (link, first_way, place.clone()),
+        );
         dom.rebuild_in_place();
-        for (ms, says) in [(400, "held"), (4_000, "free")] {
-            let end = tokio::time::Instant::now() + std::time::Duration::from_millis(ms);
-            while tokio::time::timeout_at(end, dom.wait_for_work()).await.is_ok() {
-                dom.render_immediate(&mut dioxus::core::NoOpMutations);
-            }
-            let html = dioxus_ssr::render(&dom);
-            assert!(html.contains(says), "after {ms} ms: {html}");
+        settle(&mut dom);
+        let guide = listening(&dom, "onfocusin")[0];
+        let library = place.borrow().unwrap();
+        Self { dom, library, guide }
+    }
+
+    fn tell(&mut self, change: impl FnOnce(Library)) {
+        let library = self.library;
+        self.dom.in_scope(ScopeId::APP, || change(library));
+        settle(&mut self.dom);
+    }
+
+    fn says(&mut self, has_songs: Option<bool>) -> &'static str {
+        self.tell(|mut library| library.has_songs.set(has_songs));
+        self.shows()
+    }
+
+    fn shows(&self) -> &'static str {
+        let html = dioxus_ssr::render(&self.dom);
+        ["bars", "shelves", "downloads", "guide"]
+            .into_iter()
+            .find(|part| html.contains(if *part == "guide" { "id=\"first-songs\"" } else { part }))
+            .unwrap()
+    }
+
+    async fn wait(&mut self, ms: u64) {
+        let end = tokio::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while tokio::time::timeout_at(end, self.dom.wait_for_work()).await.is_ok() {
+            self.dom.render_immediate(&mut dioxus::core::NoOpMutations);
         }
-    });
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_guide_nobody_uses_makes_way_for_whatever_comes() {
+    for has_songs in [Some(true), None] {
+        let mut home = Home::new("", StartingWay::Playlist);
+        assert_eq!(home.shows(), "guide");
+        assert_eq!(home.says(has_songs), "shelves");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_link_or_a_path_in_its_field_keeps_the_guide_whatever_the_library_does() {
+    let mut home = Home::new(LINK, StartingWay::Playlist);
+    for has_songs in [None, Some(true), None, Some(false), Some(true)] {
+        assert_eq!(home.says(has_songs), "guide", "{has_songs:?}");
+        home.wait(10_000).await;
+        assert_eq!(home.shows(), "guide", "{has_songs:?}");
+    }
+    home.tell(|mut library| library.link.set("  ".into()));
+    assert_eq!(home.shows(), "shelves");
+
+    let mut home = Home::new("", StartingWay::Disk);
+    // Without Skip the button for another folder is the first one.
+    let another = listening(&home.dom, "onclick")[0];
+    click(&mut home.dom, another);
+    let field = listening(&home.dom, "oninput")[1];
+    type_words(&mut home.dom, field, "/srv/music");
+    home.wait(10_000).await;
+    assert_eq!(home.says(Some(true)), "guide");
+    type_words(&mut home.dom, field, "");
+    home.wait(1_000).await;
+    assert_eq!(home.shows(), "guide", "a key was pressed just now");
+    home.wait(1_000).await;
+    assert_eq!(home.shows(), "shelves", "nothing is left in the field");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_touch_or_the_focus_in_the_guide_keeps_it_too() {
+    let mut home = Home::new("", StartingWay::Playlist);
+    let guide = home.guide;
+    press_escape(&mut home.dom, guide);
+    home.wait(1_000).await;
+    press_escape(&mut home.dom, guide);
+    assert_eq!(home.says(None), "guide");
+    home.wait(1_000).await;
+    assert_eq!(home.shows(), "guide", "touched a second ago");
+    home.wait(1_000).await;
+    assert_eq!(home.shows(), "shelves");
+
+    let mut home = Home::new("", StartingWay::Playlist);
+    let guide = home.guide;
+    focus(&mut home.dom, guide, true);
+    assert_eq!(home.says(Some(true)), "guide");
+    home.wait(60_000).await;
+    assert_eq!(home.shows(), "guide", "a listener rests on a button");
+    focus(&mut home.dom, guide, false);
+    assert_eq!(home.shows(), "guide", "on the way to the next button");
+    home.wait(2_000).await;
+    assert_eq!(home.shows(), "shelves");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_skipped_guide_stays_for_the_focus_and_not_for_a_link_nobody_sees() {
+    let mut home = Home::new(LINK, StartingWay::Playlist);
+    home.tell(|library| library.hold.fold(true));
+    let guide = home.guide;
+    focus(&mut home.dom, guide, true);
+    assert_eq!(home.says(Some(true)), "guide");
+    focus(&mut home.dom, guide, false);
+    home.wait(2_000).await;
+    assert_eq!(home.shows(), "shelves");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_guide_sent_away_from_above_the_music_goes_with_all_that_is_in_it() {
+    let mut home = Home::new(LINK, StartingWay::Playlist);
+    let guide = home.guide;
+    focus(&mut home.dom, guide, true);
+    assert_eq!(home.says(Some(true)), "guide");
+    home.tell(|library| library.hold.leave());
+    assert_eq!(home.shows(), "shelves");
+    home.wait(5_000).await;
+    assert_eq!(home.shows(), "shelves");
+}
+
+#[tokio::test(start_paused = true)]
+async fn grey_bars_take_the_place_of_music_for_three_seconds_at_most() {
+    let mut home = Home::new("", StartingWay::Playlist);
+    assert_eq!(home.says(Some(true)), "shelves");
+    home.tell(|mut library| library.arriving.set(true));
+    assert_eq!(home.says(Some(false)), "bars");
+    home.wait(2_500).await;
+    assert_eq!(home.shows(), "bars");
+    home.wait(1_000).await;
+    assert_eq!(home.shows(), "guide", "the import still runs");
+
+    assert_eq!(home.says(Some(true)), "shelves");
+    assert_eq!(home.says(Some(false)), "bars");
+    assert_eq!(home.says(Some(true)), "shelves", "the songs are back");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_guide_that_was_shown_since_the_music_went_never_becomes_grey_bars() {
+    let mut home = Home::new("", StartingWay::Playlist);
+    assert_eq!(home.says(Some(true)), "shelves");
+    assert_eq!(home.says(Some(false)), "guide");
+    home.tell(|mut library| library.arriving.set(true));
+    assert_eq!(home.shows(), "guide");
+
+    let mut home = Home::new(LINK, StartingWay::Playlist);
+    assert_eq!(home.says(Some(true)), "guide", "above the music");
+    home.tell(|mut library| library.arriving.set(true));
+    assert_eq!(home.says(Some(false)), "guide");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_focus_a_closed_window_gives_back_does_not_keep_the_guide() {
+    let mut home = Home::new(LINK, StartingWay::Playlist);
+    let guide = home.guide;
+    focus(&mut home.dom, guide, true);
+    home.tell(|library| library.hold.imported("https://example.com/another"));
+    assert_eq!(*home.library.link.peek(), LINK, "that link is still to be sent");
+    home.tell(|library| library.hold.imported(LINK));
+    assert_eq!(*home.library.link.peek(), "");
+    focus(&mut home.dom, guide, true);
+    assert_eq!(home.says(Some(true)), "shelves");
+}
+
+#[tokio::test(start_paused = true)]
+async fn offline_only_takes_the_focus_out_of_the_guide_and_leaves_the_link() {
+    for (link, after) in [("", "shelves"), (LINK, "guide")] {
+        let mut home = Home::new(link, StartingWay::Playlist);
+        let guide = home.guide;
+        focus(&mut home.dom, guide, true);
+        home.tell(|mut library| library.offline_only.set(true));
+        assert_eq!(home.says(Some(true)), "downloads");
+        home.tell(|mut library| library.offline_only.set(false));
+        assert_eq!(home.shows(), after);
+    }
 }
 
 #[test]
-fn a_late_answer_takes_only_its_own_link_and_needs_no_page() {
-    type Place = Rc<RefCell<Option<Signal<String>>>>;
-    let place = Place::default();
-    let mut dom = VirtualDom::new_with_props(
-        |place: Place| {
-            place.replace(Some(use_signal(|| format!(" {LINK} "))));
-            rsx! {}
-        },
-        place.clone(),
-    );
-    dom.rebuild_in_place();
-    let link = place.borrow().unwrap();
-    dom.in_scope(ScopeId::ROOT, || {
-        forget_link(link, "https://example.com/another");
-        assert_eq!(link.peek().trim(), LINK);
-        forget_link(link, LINK);
-        assert_eq!(*link.peek(), "");
-    });
+fn a_late_answer_needs_no_page() {
+    let Home { dom, library, .. } = Home::new(LINK, StartingWay::Playlist);
     drop(dom);
-    forget_link(link, LINK);
+    library.hold.imported(LINK);
 }

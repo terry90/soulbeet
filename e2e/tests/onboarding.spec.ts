@@ -1,11 +1,13 @@
 // The guide on Home (/) while the library has no songs: one card and one row for each other
 // way, the playlist link and its hand-over to the import, the folder import with its default
-// and its external path, the assistant with its address and prompt, songs on their way, the
-// empty Library, Skip and Show again, and small screens.
+// and its external path, the assistant with its address and prompt, songs on their way, when the
+// guide makes way, the empty Library, Skip and Show again, and small screens.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, test, type Locator, type Page, type WebSocketRoute } from '@playwright/test';
 import { freshSession, loginViaApi, registerUser, uniqueUser } from '../helpers/app.js';
-import { navidromeEnabled } from '../helpers/env.js';
+import { e2eRoot, navidromeEnabled } from '../helpers/env.js';
 
 const GUIDE = 'Your first songs';
 const MCP_METADATA = '**/.well-known/oauth-protected-resource/mcp';
@@ -27,6 +29,52 @@ async function openWay(page: Page, way: string): Promise<Locator> {
   if (await row.isVisible()) await row.click();
   await expect(card(page, way)).toBeVisible();
   return guide;
+}
+
+/** Takes the live updates of the page over and gives back how to send it one. */
+async function stageUpdates(page: Page): Promise<(event: object) => void> {
+  const sockets: WebSocketRoute[] = [];
+  await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
+    sockets.push(socket);
+    socket.send(Buffer.from(JSON.stringify({ Snapshot: [] })));
+  });
+  return (event) => {
+    for (const socket of sockets) socket.send(Buffer.from(JSON.stringify(event)));
+  };
+}
+
+/** What the server sends when an import starts, here or in another window. */
+const folderImport = (() => {
+  const now = '2026-12-01T10:00:00Z';
+  const batch = {
+    id: 'batch-1', user_id: 'u', target_folder_id: 'music', target_path: '/music/library',
+    source_path: '/music/library', mode: 'register_as_is', status: 'running', total_units: 2,
+    total_files: 18, completed_units: 0, imported_units: 0, needs_decision_units: 0,
+    skipped_units: 0, failed_units: 0, already_indexed_files: 0, origin: 'ui', error: null,
+    created_at: now, updated_at: now, finished_at: null,
+  };
+  return { LibraryImport: { batch, latest_item: null } };
+})();
+
+/** The newest albums as `albums()` gives them at each request; `null` is a failed one. */
+async function stageNewest(page: Page, albums: () => string[] | null) {
+  await page.route('**/rest/getAlbumList2*', (route) => {
+    if (new URL(route.request().url()).searchParams.get('type') !== 'newest') return route.fallback();
+    const names = albums();
+    if (!names) return route.fulfill({ status: 503 });
+    const album = names.map((name, id) => ({ id: `new-${id}`, name, artist: 'New Artist', songCount: 6 }));
+    return route.fulfill({
+      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', albumList2: { album } } },
+    });
+  });
+}
+
+let revision = 0;
+/** Tells the page that the library changed and waits until it has asked for the newest albums. */
+async function changeLibrary(page: Page, tell: (event: object) => void) {
+  const asked = page.waitForResponse((response) => response.url().includes('type=newest'));
+  tell({ DomainChanged: { domain: 'library', rev: ++revision } });
+  await asked;
 }
 
 async function stageConnectedLibrary(page: Page, unplayed?: string) {
@@ -316,7 +364,7 @@ test('leaves personal files untouched and only forces a copy for a confirmed ext
   // Blank external folder should show inline validation instead of silently scanning personal folder.
   await scanBtn.click();
   await expect(
-    panel.getByText('Enter a folder path on your server before scanning.'),
+    panel.getByText('Enter a folder path first.', { exact: true }),
   ).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
@@ -519,13 +567,7 @@ test('a running folder import changes only the title of the guide and opens Acti
   await page.route('**/api/library-import/active*', (route) =>
     route.fulfill({ json: { library_batch_id: running ? 'batch-1' : null, playlist_job_ids: [] } }),
   );
-  const sockets: WebSocketRoute[] = [];
-  const tell = (socket: WebSocketRoute, event: object) =>
-    socket.send(Buffer.from(JSON.stringify(event)));
-  await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
-    sockets.push(socket);
-    tell(socket, { Snapshot: [] });
-  });
+  const tell = await stageUpdates(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await freshSession(context, page, 'onboarding-arriving');
   await openWay(page, PLAYLIST);
@@ -535,16 +577,7 @@ test('a running folder import changes only the title of the guide and opens Acti
   const place = await preview.boundingBox();
 
   running = true;
-  // What the server sends when an import starts, here or in another window.
-  const now = '2026-12-01T10:00:00Z';
-  const batch = {
-    id: 'batch-1', user_id: 'u', target_folder_id: 'music', target_path: '/music/library',
-    source_path: '/music/library', mode: 'register_as_is', status: 'running', total_units: 2,
-    total_files: 18, completed_units: 0, imported_units: 0, needs_decision_units: 0,
-    skipped_units: 0, failed_units: 0, already_indexed_files: 0, origin: 'ui', error: null,
-    created_at: now, updated_at: now, finished_at: null,
-  };
-  for (const socket of sockets) tell(socket, { LibraryImport: { batch, latest_item: null } });
+  tell(folderImport);
   await expect(page.getByRole('heading', { name: 'Your folder is being added' })).toBeVisible();
   expect(await preview.boundingBox()).toEqual(place);
   await expect(draft).toHaveValue('https://open.spotify.com/playlist/draft');
@@ -554,6 +587,132 @@ test('a running folder import changes only the title of the guide and opens Acti
   await page.getByRole('link', { name: 'Home', exact: true }).click();
   await openWay(page, PLAYLIST);
   await expect(draft).toHaveValue('https://open.spotify.com/playlist/draft');
+});
+
+test('a typed link stays while the library fails, fills and empties around it', async ({
+  context,
+  page,
+}) => {
+  await stageConnectedLibrary(page);
+  let albums: string[] | null = [];
+  await stageNewest(page, () => albums);
+  let running = false;
+  await page.route('**/api/library-import/active*', (route) =>
+    route.fulfill({ json: { library_batch_id: running ? 'batch-1' : null, playlist_job_ids: [] } }),
+  );
+  const tell = await stageUpdates(page);
+  await page.addInitScript(() => {
+    const seen = window as unknown as { folderMissing?: boolean };
+    new MutationObserver(() => {
+      // The room for the sentence is on the page all the time, hidden.
+      if (document.body?.innerText.includes('No music folder yet')) seen.folderMissing = true;
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+  });
+  await freshSession(context, page, 'onboarding-held');
+  await openWay(page, PLAYLIST);
+  const draft = page.getByRole('textbox', { name: 'Public playlist link' });
+  const link = 'https://open.spotify.com/playlist/draft';
+  await draft.fill(link);
+  const stays = async () => {
+    // Longer than a touch counts, and longer than grey bars may stand.
+    await page.waitForTimeout(3_500);
+    await expect(draft).toBeVisible();
+    await expect(draft).toHaveValue(link);
+  };
+  await page.getByRole('heading', { name: GUIDE }).click();
+
+  albums = null;
+  await changeLibrary(page, tell);
+  await stays();
+  albums = [];
+  await changeLibrary(page, tell);
+  await stays();
+  expect(
+    await page.evaluate(() => (window as unknown as { folderMissing?: boolean }).folderMissing),
+  ).toBeFalsy();
+
+  albums = ['Late Arrival'];
+  await changeLibrary(page, tell);
+  const shelf = page.getByRole('link', { name: 'Late Arrival' });
+  await expect(shelf).toBeVisible();
+  await stays();
+
+  running = true;
+  tell(folderImport);
+  albums = [];
+  await changeLibrary(page, tell);
+  await expect(shelf).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Your folder is being added' })).toBeVisible();
+  await stays();
+});
+
+test('music that goes away while an import runs leaves grey bars for a moment only', async ({
+  context,
+  page,
+}) => {
+  await stageConnectedLibrary(page);
+  let albums = ['Unplayed Record'];
+  await stageNewest(page, () => albums);
+  await page.route('**/api/library-import/active*', (route) =>
+    route.fulfill({ json: { library_batch_id: 'batch-1', playlist_job_ids: [] } }),
+  );
+  const tell = await stageUpdates(page);
+  await freshSession(context, page, 'onboarding-settling');
+  const shelf = page.getByRole('link', { name: 'Unplayed Record' });
+  await expect(shelf).toBeVisible();
+  albums = [];
+  await changeLibrary(page, tell);
+  await expect(shelf).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Your folder is being added' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'View Activity', exact: true })).toBeVisible();
+});
+
+test('the guide stays under the focus and gives it to the shelves when it is sent away', async ({
+  context,
+  page,
+}) => {
+  await stageConnectedLibrary(page);
+  let albums: string[] = [];
+  await stageNewest(page, () => albums);
+  const tell = await stageUpdates(page);
+  await freshSession(context, page, 'onboarding-focus');
+  const guide = await openWay(page, PLAYLIST);
+  const row = guide.getByRole('button', { name: ASSISTANT, exact: true });
+  await row.focus();
+  // Long after the last touch.
+  await page.waitForTimeout(2_500);
+  albums = ['Late Arrival'];
+  await changeLibrary(page, tell);
+  await expect(page.getByRole('link', { name: 'Late Arrival' })).toBeVisible();
+  await page.waitForTimeout(2_500);
+  await expect(row).toBeFocused();
+
+  await guide.getByRole('button', { name: 'Skip for now', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(row).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Recently added' })).toBeFocused();
+});
+
+test('a folder path keeps the guide only while it stands in its field', async ({ context, page }) => {
+  await stageConnectedLibrary(page);
+  let albums: string[] = [];
+  await stageNewest(page, () => albums);
+  const tell = await stageUpdates(page);
+  await freshSession(context, page, 'onboarding-path');
+  const panel = await openWay(page, DISK);
+  await panel.getByRole('button', { name: 'Use another folder', exact: true }).click();
+  const path = panel.getByRole('textbox', { name: 'Source folder path on disk' });
+  await path.fill('/music/my-rips');
+  albums = ['Late Arrival'];
+  await changeLibrary(page, tell);
+  await expect(page.getByRole('link', { name: 'Late Arrival' })).toBeVisible();
+  await page.getByRole('heading', { name: DISK }).click();
+  await page.waitForTimeout(2_500);
+  await expect(path).toHaveValue('/music/my-rips');
+  await path.fill('');
+  await path.blur();
+  await expect(path).toBeHidden();
+  await expect(page.getByRole('link', { name: 'Late Arrival' })).toBeVisible();
 });
 
 test('the guide waits for an answer about the library and never flashes before one with music', async ({
@@ -638,6 +797,9 @@ test('an unplayed album appears on Home and empty Playlists keeps disk imports i
     });
   });
   const importDisk = page.getByRole('tabpanel').getByRole('button', { name: DISK });
+  // The field above imports a playlist already.
+  await expect(importDisk).toBeVisible();
+  await expect(page.getByRole('tabpanel').getByRole('button', { name: PLAYLIST, exact: true })).toHaveCount(0);
   await importDisk.click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText(/0 already indexed/)).toBeVisible();
@@ -685,6 +847,7 @@ test('Home notices the first scanned album when the tab becomes visible again', 
   // The guide makes way once the listener is done with it.
   await expect(draft).toHaveValue('https://open.spotify.com/playlist/draft');
   await draft.fill('');
+  await draft.blur();
   await expect(page.getByRole('heading', { name: GUIDE })).toBeHidden();
 });
 
@@ -717,7 +880,6 @@ test('renders LibraryEmptyActions when Navidrome is connected with an empty libr
       'No playlists yet. Import one from Spotify, YouTube Music, Deezer, or ListenBrainz, or create a new one above.',
     ),
   ).toBeVisible();
-  await expect(panel.getByRole('button', { name: PLAYLIST, exact: true })).toBeVisible();
   await expect(panel.getByRole('button', { name: DISK, exact: true })).toBeVisible();
   await expect(panel.getByRole('link', { name: 'Find a song', exact: true })).toBeVisible();
 
@@ -739,7 +901,12 @@ test('Skip for now stays after a reload and Show again brings the guide back', a
   await expect(more).toBeHidden();
   const back = page.getByRole('button', { name: 'Show getting started', exact: true });
   await expect(back).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Find a song', exact: true })).toBeVisible();
+  const find = page.getByRole('link', { name: 'Find a song', exact: true });
+  await expect(find).toBeVisible();
+  // One column with one row, that ends where the title row ends.
+  const [title, row] = [await back.boundingBox(), await find.boundingBox()];
+  expect(row!.x + row!.width).toBe(title!.x + title!.width);
+  await expect(find.locator('xpath=ancestor::ul/li')).toHaveCount(1);
 
   await page.reload();
   await expect(back).toBeVisible();
@@ -865,3 +1032,67 @@ test('Jump Back In follows the saved song after an album reorder and remembers a
     return saved.song_id === 'return' && saved.index === 1 ? saved.position_ms : 0;
   }).toBeGreaterThan(12_500);
 });
+
+for (const locale of ['en', 'de', 'es', 'fr', 'ru']) {
+  test.describe(locale, () => {
+    test.use({ locale, viewport: { width: 320, height: 640 } });
+
+    test('on a small phone buttons are full width and a message moves nothing', async ({ context, page }) => {
+      const words = JSON.parse(
+        readFileSync(join(e2eRoot, '..', 'locales', locale, 'discover.json'), 'utf8'),
+      ) as Record<string, string>;
+      const word = (key: string) => words[`home.onboarding.${key}`]!;
+      await stageHostedAssistant(page);
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'clipboard', { value: undefined });
+        document.execCommand = () => false;
+      });
+      await freshSession(context, page, `onboarding-room-${locale}`);
+      const guide = page.locator('section').filter({ has: page.getByRole('heading', { name: word('more_ways') }) });
+      const press = (key: string) => guide.getByRole('button', { name: word(key), exact: true });
+      const title = guide.getByRole('heading', { level: 1 });
+      await expect(title).toBeVisible();
+      /** How far below the title `part` stands, whatever a click scrolled. */
+      const below = async (part: Locator) =>
+        Math.round((await part.boundingBox())!.y - (await title.boundingBox())!.y);
+      // Two lines, but one where the words fit.
+      expect((await title.boundingBox())!.height).toBe(locale === 'en' ? 28 : 56);
+
+      /** `buttons` stand below each other over the whole width, the first one on top. */
+      const column = async (buttons: Locator[]) => {
+        const boxes = await Promise.all(buttons.map(async (button) => (await button.boundingBox())!));
+        for (const [nth, box] of boxes.entries()) {
+          expect(box.x).toBe(boxes[0]!.x);
+          expect(box.width).toBe(boxes[0]!.width);
+          expect(box.width).toBeGreaterThan(220);
+          if (nth) expect(box.y).toBe(boxes[nth - 1]!.y + boxes[nth - 1]!.height + 8);
+        }
+      };
+
+      if (await press('tab_disk_title').isVisible()) await press('tab_disk_title').click();
+      await press('disk_other_folder').click();
+      await column([press('disk_scan_btn'), press('disk_use_personal_folder')]);
+      const path = guide.getByRole('textbox', { name: word('disk_external_aria') });
+      const field = await below(path);
+      await press('disk_scan_btn').click();
+      const missing = guide.getByRole('alert').filter({ hasText: word('disk_empty_external_hint') });
+      await expect(missing).toBeVisible();
+      expect((await missing.boundingBox())!.height).toBe(18);
+      expect(await below(path)).toBe(field);
+
+      await press('tab_mcp_title').click();
+      await column([press('mcp_copy_prompt'), press('mcp_connected_apps_btn')]);
+      const step = guide.getByRole('heading', { name: word('mcp_step2_title') });
+      const more = guide.getByRole('heading', { name: word('more_ways') });
+      const places = [await below(step), await below(more)];
+      // Without the line that only a screen reader gets.
+      const failed = guide.locator('p:not([role])').filter({ hasText: word('mcp_copy_failed') });
+      for (const [nth, copy] of ['mcp_copy_url', 'mcp_copy_prompt'].entries()) {
+        await press(copy).click();
+        await expect(failed).toHaveCount(nth + 1);
+        expect((await failed.nth(nth).boundingBox())!.height).toBe(18);
+        expect([await below(step), await below(more)]).toEqual(places);
+      }
+    });
+  });
+}

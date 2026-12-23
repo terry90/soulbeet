@@ -253,9 +253,6 @@
   .pointer-events-none {
     pointer-events: none;
   }
-  .\!visible {
-    visibility: visible !important;
-  }
   .collapse {
     visibility: collapse;
   }
@@ -1803,9 +1800,6 @@
   }
   .flex-\[1_1_12rem\] {
     flex: 1 1 12rem;
-  }
-  .flex-\[1_1_16rem\] {
-    flex: 1 1 16rem;
   }
   .flex-\[1_1_20rem\] {
     flex: 1 1 20rem;
@@ -4103,6 +4097,9 @@
   }
   .whitespace-nowrap {
     white-space: nowrap;
+  }
+  .whitespace-pre-line {
+    white-space: pre-line;
   }
   .whitespace-pre-wrap {
     white-space: pre-wrap;
@@ -6554,9 +6551,6 @@
     }
   }
   @container (width >= 440px) {
-    .\@min-\[440px\]\:w-\[152px\] {
-      width: 152px;
-    }
     .\@min-\[440px\]\:flex-1 {
       flex: 1;
     }
@@ -6576,8 +6570,26 @@
     .\@min-\[600px\]\:max-w-none {
       max-width: none;
     }
+    .\@min-\[600px\]\:flex-\[1_1_12rem\] {
+      flex: 1 1 12rem;
+    }
+    .\@min-\[600px\]\:flex-\[1_1_16rem\] {
+      flex: 1 1 16rem;
+    }
     .\@min-\[600px\]\:grid-cols-3 {
       grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .\@min-\[600px\]\:flex-row {
+      flex-direction: row;
+    }
+    .\@min-\[600px\]\:flex-wrap {
+      flex-wrap: wrap;
+    }
+    .\@min-\[600px\]\:items-center {
+      align-items: center;
+    }
+    .\@min-\[600px\]\:justify-between {
+      justify-content: space-between;
     }
     .\@min-\[600px\]\:p-\[24px\] {
       padding: 24px;
@@ -6595,6 +6607,14 @@
     .\@min-\[600px\]\:leading-\[30px\] {
       --tw-leading: 30px;
       line-height: 30px;
+    }
+    .\@min-\[600px\]\:whitespace-nowrap {
+      white-space: nowrap;
+    }
+  }
+  @container (width >= 720px) {
+    .\@min-\[720px\]\:grid-cols-3 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
   }
   @container (width >= 800px) {

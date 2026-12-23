@@ -217,14 +217,7 @@ pub fn HomeView() -> Element {
                         class: "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none text-[12px] font-medium cursor-pointer transition-colors",
                         onclick: move |_| studio.sync_now(false),
                         IconRefreshCw { size: 14 }
-                        if songs == Songs::Some {
-                            span { if sync_st.syncing { "{t.discover_syncing()}" } else { "{t.home_desktop_sync_now()}" } }
-                        } else {
-                            ChangingWords {
-                                words: vec![t.home_desktop_sync_now().into(), t.discover_syncing().into()],
-                                showing: if sync_st.syncing { t.discover_syncing() } else { t.home_desktop_sync_now() },
-                            }
-                        }
+                        SyncWords { songs, syncing: sync_st.syncing }
                     }
                 }
             }
@@ -492,5 +485,40 @@ pub fn HomeView() -> Element {
                 }
             }
         }
+    }
+}
+
+/// The words of the sync button. Home with music draws the bare word from its first moment on, and
+/// only the guide keeps room for both, because its button changes while the listener looks at it.
+#[component]
+fn SyncWords(songs: Songs, syncing: bool) -> Element {
+    let t = use_i18n();
+    let word = if syncing { t.discover_syncing() } else { t.home_desktop_sync_now() };
+    rsx! {
+        if matches!(songs, Songs::Some | Songs::Unasked) {
+            span { "{word}" }
+        } else {
+            ChangingWords {
+                words: vec![t.home_desktop_sync_now().into(), t.discover_syncing().into()],
+                showing: word,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(songs: Songs) -> String {
+        let mut dom = VirtualDom::new_with_props(SyncWords, SyncWordsProps { songs, syncing: false });
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn the_sync_button_has_its_width_before_the_songs_are_known() {
+        assert_eq!(words(Songs::Unasked), words(Songs::Some));
+        assert!(words(Songs::None).contains("Syncing"), "{}", words(Songs::None));
     }
 }

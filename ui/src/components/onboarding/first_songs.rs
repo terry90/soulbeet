@@ -1,9 +1,10 @@
 //! "Your first songs": a title row that holds every state in the same places, one card, and the
 //! other ways in one row each.
 
+use super::hold::{GUIDE, GUIDE_TITLE};
 use super::*;
-use assistant::{AssistantDraft, AssistantPanel};
-use disk::{DiskDraft, DiskPanel};
+use assistant::AssistantPanel;
+use disk::DiskPanel;
 use playlist_link::PlaylistLinkForm;
 
 use crate::{
@@ -69,9 +70,6 @@ pub fn FirstSongs(
     /// What the card starts with.
     #[props(default)]
     first_way: StartingWay,
-    /// Skipped: only the title row and Search stay.
-    #[props(default)]
-    folded: bool,
     #[props(default)] arriving: Option<Arriving>,
     on_preview: EventHandler<String>,
     on_find: EventHandler<()>,
@@ -89,10 +87,8 @@ pub fn FirstSongs(
     #[props(default)] taste_href: Option<String>,
 ) -> Element {
     let t = use_i18n();
-    let mut chosen = use_signal(|| None::<StartingWay>);
+    let mut chosen = hold.chosen;
     let way = chosen().unwrap_or(first_way);
-    let disk = DiskDraft::use_new();
-    let assistant = AssistantDraft::use_new();
     let show = use_callback(move |way: StartingWay| {
         chosen.set(Some(way));
         focus_element_by_id(WAY_HEADING);
@@ -125,39 +121,49 @@ pub fn FirstSongs(
         GuidePlace::Website => 1,
         GuidePlace::DesktopApp => 3,
     };
+    // Skipped: only the title row and Search stay.
+    let folded = hold.is_folded();
+    use_drop(move || hold.hidden());
 
     rsx! {
         section {
+            id: GUIDE,
             class: "@container min-w-0",
-            aria_labelledby: "first-songs-title",
-            oninput: move |_| hold.typing(),
+            aria_labelledby: GUIDE_TITLE,
+            oninput: move |_| hold.act(),
+            onpointerdown: move |_| hold.act(),
+            onkeydown: move |_| hold.act(),
             onpointermove: move |_| hold.touch(),
-            onpointerdown: move |_| hold.touch(),
-            onkeydown: move |_| hold.touch(),
+            onfocusin: move |_| hold.focus_in(),
+            onfocusout: move |_| hold.focus_out(),
             TitleRow { level, folded, arriving, on_activity, on_fold }
-            div { class: "mt-[16px] grid grid-cols-1 items-start gap-[24px] @min-[800px]:grid-cols-[minmax(0,1fr)_280px] @min-[800px]:gap-[32px] @min-[960px]:grid-cols-[minmax(0,1fr)_320px]",
-                div { hidden: folded, class: CARD,
-                    Heading {
-                        level: level + 1,
-                        id: WAY_HEADING,
-                        tabindex: "-1",
-                        class: WAY_HEADING_TEXT,
-                        "{name(way)}"
-                    }
-                    match way {
-                        StartingWay::Playlist => rsx! {
-                            PlaylistLinkForm { link, navidrome_state, is_admin, no_folder: folder == GuideFolder::Missing, on_preview, on_settings }
-                        },
-                        StartingWay::Disk => rsx! {
-                            DiskPanel { draft: disk, folder: folder.clone(), on_disk, on_settings }
-                        },
-                        StartingWay::Assistant => rsx! {
-                            AssistantPanel { draft: assistant, navidrome_state, is_admin, on_settings }
-                        },
+            div {
+                class: "mt-[16px] grid grid-cols-1 items-start gap-[24px]",
+                class: if !folded { "@min-[800px]:grid-cols-[minmax(0,1fr)_280px] @min-[800px]:gap-[32px] @min-[960px]:grid-cols-[minmax(0,1fr)_320px]" },
+                if !folded {
+                    div { class: CARD,
+                        Heading {
+                            level: level + 1,
+                            id: WAY_HEADING,
+                            tabindex: "-1",
+                            class: WAY_HEADING_TEXT,
+                            "{name(way)}"
+                        }
+                        match way {
+                            StartingWay::Playlist => rsx! {
+                                PlaylistLinkForm { link, navidrome_state, is_admin, no_folder: folder == GuideFolder::Missing, on_preview, on_settings }
+                            },
+                            StartingWay::Disk => rsx! {
+                                DiskPanel { draft: hold.disk, folder: folder.clone(), on_disk, on_settings }
+                            },
+                            StartingWay::Assistant => rsx! {
+                                AssistantPanel { draft: hold.assistant, navidrome_state, is_admin, on_settings }
+                            },
+                        }
                     }
                 }
                 div { class: "min-w-0",
-                    div { hidden: folded,
+                    if !folded {
                         Heading {
                             level: level + 1,
                             class: "flex min-h-[44px] items-center border-b border-beet-border-subtle text-[16px] leading-[24px] font-semibold",
@@ -165,7 +171,9 @@ pub fn FirstSongs(
                         }
                     }
                     ul { class: "divide-y divide-beet-border-subtle",
-                        li { hidden: folded, {row(StartingWay::Disk)} }
+                        if !folded {
+                            li { {row(StartingWay::Disk)} }
+                        }
                         li {
                             WayRow {
                                 icon: rsx! { IconSearch { size: 20 } },
@@ -174,10 +182,12 @@ pub fn FirstSongs(
                                 onclick: on_find,
                             }
                         }
-                        li { hidden: folded, {row(StartingWay::Assistant)} }
+                        if !folded {
+                            li { {row(StartingWay::Assistant)} }
+                        }
                     }
-                    if let Some(on_taste) = on_taste {
-                        div { hidden: folded, class: "mt-[8px]",
+                    if let Some(on_taste) = on_taste.filter(|_| !folded) {
+                        div { class: "mt-[8px]",
                             Destination {
                                 href: taste_href,
                                 class: "inline-flex min-h-[44px] items-center rounded-[4px] text-left text-[13px] leading-[18px] font-medium text-beet-text-tertiary transition-colors hover:text-beet-text-primary cursor-pointer {FOCUS_RING}",
@@ -218,17 +228,13 @@ fn TitleRow(
         (None, true) => t.home_onboarding_show_again(),
     };
     let words = match on_fold {
-        Some(_) => vec![
-            t.home_onboarding_skip().to_string(),
-            t.home_onboarding_show_again().to_string(),
-            activity.to_string(),
-        ],
-        None => vec![activity.to_string()],
+        Some(_) => vec![t.home_onboarding_skip(), t.home_onboarding_show_again(), activity],
+        None => vec![activity],
     };
     let is_arriving = progress.is_some();
     let status = progress.clone().unwrap_or_default();
     rsx! {
-        div { class: "flex min-h-[44px] min-w-0 items-center justify-between gap-[12px]",
+        div { class: "flex min-h-[44px] min-w-0 items-center justify-between gap-[8px]",
             div { class: "flex min-w-0 items-center gap-[12px]",
                 span { class: "grid size-[24px] shrink-0 place-items-center text-beet-leaf-text",
                     if is_arriving {
@@ -237,7 +243,7 @@ fn TitleRow(
                         StudioVinylMark { size: 24 }
                     }
                 }
-                Heading { level, id: "first-songs-title", class: "grid min-w-0 items-center",
+                Heading { level, id: GUIDE_TITLE, class: "grid min-w-0 items-center",
                     span {
                         class: "col-start-1 row-start-1 min-w-0 break-words font-bold tracking-[-0.025em] {size}",
                         class: if is_arriving { "invisible" },
@@ -254,7 +260,7 @@ fn TitleRow(
             if is_arriving || on_fold.is_some() {
                 button {
                     r#type: "button",
-                    class: "min-h-[44px] max-w-[96px] shrink-0 rounded-[4px] text-right text-[13px] leading-[18px] font-medium text-beet-text-secondary transition-colors hover:text-beet-text-primary cursor-pointer @min-[600px]:max-w-none {FOCUS_RING}",
+                    class: "min-h-[44px] max-w-[96px] shrink-0 whitespace-pre-line rounded-[4px] text-right text-[13px] leading-[18px] font-medium text-beet-text-secondary transition-colors hover:text-beet-text-primary cursor-pointer @min-[600px]:max-w-none @min-[600px]:whitespace-nowrap {FOCUS_RING}",
                     onclick: move |_| {
                         if is_arriving {
                             on_activity.call(());
@@ -262,11 +268,26 @@ fn TitleRow(
                             on_fold.call(!folded);
                         }
                     },
-                    ChangingWords { words, showing: action, align: "items-center justify-items-end" }
+                    ChangingWords {
+                        words: words.into_iter().map(in_two_lines).collect::<Vec<_>>(),
+                        showing: in_two_lines(action),
+                        align: "items-center justify-items-end",
+                    }
                 }
             }
             p { role: "status", class: "sr-only", "{status}" }
         }
+    }
+}
+
+/// Broken where the longer line is the shortest, so that on a phone the button takes no more room
+/// from the title than its words need.
+fn in_two_lines(words: &str) -> String {
+    let longer = |at: usize| words[..at].chars().count().max(words[at + 1..].chars().count());
+    let gaps = words.match_indices(' ').map(|(at, _)| at);
+    match gaps.min_by_key(|at| longer(*at)) {
+        Some(at) => format!("{}\n{}", &words[..at], &words[at + 1..]),
+        None => words.to_string(),
     }
 }
 

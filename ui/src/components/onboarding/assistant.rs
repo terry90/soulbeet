@@ -1,7 +1,7 @@
 //! Asking an AI assistant for the first songs.
 
 use super::*;
-use crate::{use_i18n, ChangingWords, IconCheck, IconCopy, IconShieldCheck, Translator};
+use crate::{use_i18n, ChangingWords, IconCheck, IconCopy, IconShieldCheck};
 use mcp::McpSetup;
 
 /// Supported MCP client instruction presets.
@@ -270,7 +270,7 @@ pub(super) fn AssistantPanel(
                     IconShieldCheck { size: 16, class: "mt-[1px] text-beet-leaf-text" }
                     p { class: "min-w-0 break-words", "{t.home_onboarding_mcp_safety_note()}" }
                 }
-                div { class: "flex min-w-0 flex-wrap items-center gap-[8px]",
+                div { class: BUTTONS,
                     button {
                         r#type: "button",
                         class: "{PILL} {SECONDARY}",
@@ -300,16 +300,15 @@ pub(super) fn AssistantPanel(
     }
 }
 
-/// Holds the room of its words from the start, so that a failed copy pushes nothing.
+/// A line that is there from the start, so that a failed copy pushes nothing.
 #[component]
 pub(super) fn CopyFailed(failed: bool) -> Element {
     let t = use_i18n();
     rsx! {
-        p {
-            class: "min-w-0 text-[13px] leading-[18px] text-beet-gold break-words",
-            class: if !failed { "invisible" },
-            aria_hidden: (!failed).then_some("true"),
-            "{t.home_onboarding_mcp_copy_failed()}"
+        p { class: "min-h-[18px] min-w-0 text-[13px] leading-[18px] text-beet-gold break-words",
+            if failed {
+                "{t.home_onboarding_mcp_copy_failed()}"
+            }
         }
     }
 }

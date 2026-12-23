@@ -1,7 +1,7 @@
 //! The form that takes a public playlist link and only looks at it.
 
 use super::*;
-use crate::{use_i18n, FieldKind, FieldLook, IconChevronRight, TextInput, Translator};
+use crate::{use_i18n, ChangingWords, FieldKind, FieldLook, IconChevronRight, TextInput};
 
 const FIELD: &str = "first-songs-link";
 const NOTES: &str = "first-songs-notes";
@@ -113,8 +113,15 @@ pub(super) fn PlaylistLinkForm(
                     },
                 }
                 button { r#type: "submit", class: "{PILL} {PRIMARY} shrink-0",
-                    "{t.home_onboarding_playlist_preview_btn()}"
-                    IconChevronRight { size: 16 }
+                    span { class: "grid min-w-0 place-items-center",
+                        span { class: "col-start-1 row-start-1 inline-flex min-w-0 items-center gap-[8px]",
+                            "{t.home_onboarding_playlist_preview_btn()}"
+                            IconChevronRight { size: 16 }
+                        }
+                        span { class: "invisible col-start-1 row-start-1 min-w-0", aria_hidden: "true",
+                            ChangingWords { words: button_words(t), showing: "", icon: rsx! {} }
+                        }
+                    }
                 }
             }
             div {

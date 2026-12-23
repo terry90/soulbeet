@@ -1,15 +1,15 @@
 //! What Home says about the songs of the library: the guide when there are none, and grey bars or
 //! the reason while nobody knows.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use dioxus::prelude::*;
 use ui::{
-    forget_link, use_i18n, use_player, Arriving, FirstSongs, FirstSongsWaiting, GuideFolder,
-    GuideHold, GuidePlace, GuideSettings, IconMusic, LibraryEmptyActions, ListMessage,
+    use_i18n, use_player, Arriving, FirstSongs, FirstSongsWaiting, GuideFolder, GuideHold,
+    GuidePlace, GuideSettings, GuideSettling, IconMusic, LibraryEmptyActions, ListMessage,
     NavidromeOnboardingState, PlaylistImportModal, StartingWay, StudioNavSection, Translator,
-    Unread,
+    Unread, GUIDE_PLACE,
 };
 
 use crate::desktop_state::{
@@ -67,6 +67,15 @@ impl Songs {
         }
     }
 
+    /// `None` while nobody knows.
+    fn has_songs(self) -> Option<bool> {
+        match self {
+            Self::None => Some(false),
+            Self::Some => Some(true),
+            Self::Unasked | Self::Reading | Self::Unread(_) => None,
+        }
+    }
+
     pub(super) fn is_known(self) -> bool {
         matches!(self, Self::None | Self::Some)
     }
@@ -117,19 +126,19 @@ pub(super) fn FirstSongsPlace(songs: Songs, navidrome: NavidromeOnboardingState)
     let mut studio = use_desktop_studio();
     let player = use_player();
     let link = studio.first_songs_link;
-    let hold = GuideHold::use_new(link);
-    let guide_seen = use_hook(|| Rc::new(Cell::new(false)));
-    let music_seen = use_hook(|| Rc::new(Cell::new(false)));
+    let hold = GuideHold::use_new(link, || false);
     let mut tried = use_signal(|| None::<Unread>);
     let mut previewing = use_signal(|| None::<String>);
     let previewed = use_hook(|| Rc::new(RefCell::new(String::new())));
     let import_service = {
         let previewed = previewed.clone();
-        use_import_service(move || forget_link(link, &previewed.borrow()))
+        use_import_service(move || hold.imported(&previewed.borrow()))
     };
 
-    let mut folder = use_resource(use_reactive(&(songs == Songs::None), move |empty| {
-        let core = studio.core.read().clone().filter(|_| empty);
+    // Nothing in the guide works in Offline Only. It comes back with what was typed in it.
+    let guide = hold.stands(songs.has_songs()) && !player.offline_only();
+    let mut folder = use_resource(use_reactive(&guide, move |guide| {
+        let core = studio.core.read().clone().filter(|_| guide);
         let _ = (studio.library_revision)();
         async move {
             match core?.playlist_import_client().has_folder().await {
@@ -151,8 +160,6 @@ pub(super) fn FirstSongsPlace(songs: Songs, navidrome: NavidromeOnboardingState)
         }
     });
 
-    guide_seen.set(guide_seen.get() || songs == Songs::None);
-    music_seen.set(music_seen.get() || songs == Songs::Some);
     let songs_arriving = studio.transfers_snapshot.read().active_count as usize;
     let arriving = (songs_arriving > 0).then_some(Arriving {
         songs: songs_arriving,
@@ -160,56 +167,59 @@ pub(super) fn FirstSongsPlace(songs: Songs, navidrome: NavidromeOnboardingState)
     });
     let trying = studio.sync_status.read().syncing && tried().is_some();
 
+    let settling = guide && hold.settles(arriving.is_some());
     let waiting = match songs {
+        _ if guide => None,
         Songs::Reading => Some((tried().filter(|_| trying), trying)),
         Songs::Unread(reason) => Some((Some(reason), trying)),
-        // It would come back while an import runs, right after there was music.
-        Songs::None if music_seen.get() && arriving.is_some() => Some((None, false)),
         _ => None,
     };
-    let guide = songs == Songs::None || (songs == Songs::Some && guide_seen.get() && hold.holds());
 
     rsx! {
-        if let Some((unread, trying)) = waiting {
-            FirstSongsWaiting {
-                unread,
-                trying,
-                on_retry: move |()| {
-                    if unread == Some(Unread::OfflineOnly) {
-                        player.set_offline_only(false);
-                    } else {
-                        studio.sync_now(false);
-                    }
-                    tried.set(unread);
-                },
-            }
-        } else if guide && studio.server.read().base_url.is_none() {
-            // Signed in to Navidrome alone, where nothing can be added.
-            ListMessage {
-                icon: rsx! { IconMusic { size: 28 } },
-                title: t.library_desktop_no_tracks_mirrored(),
-                line: t.library_desktop_no_tracks_mirrored_hint(),
-            }
-        } else if guide {
-            FirstSongs {
-                place: GuidePlace::DesktopApp,
-                link,
-                hold,
-                navidrome_state: navidrome,
-                is_admin: studio.bootstrap.read().as_ref().is_some_and(|boot| boot.is_admin),
-                folder: match folder() {
-                    Some(Some(false)) => GuideFolder::Missing,
-                    _ => GuideFolder::Unknown,
-                },
-                arriving,
-                on_preview: move |link: String| {
-                    previewed.replace(link.clone());
-                    previewing.set(Some(link));
-                },
-                on_find: move |()| studio.active_section.set(StudioNavSection::Search),
-                on_activity: move |()| studio.open_activity(ActivityTab::Transfers),
-                on_settings: move |page| open_website_settings(studio, t, page),
-                on_website: EventHandler::new(move |way| open_website_settings(studio, t, website_page(way))),
+        div { id: GUIDE_PLACE, hidden: !guide && waiting.is_none(),
+            if settling {
+                GuideSettling { hold, FirstSongsWaiting { on_retry: |()| {} } }
+            } else if let Some((unread, trying)) = waiting {
+                FirstSongsWaiting {
+                    unread,
+                    trying,
+                    on_retry: move |()| {
+                        if unread == Some(Unread::OfflineOnly) {
+                            player.set_offline_only(false);
+                        } else {
+                            studio.sync_now(false);
+                        }
+                        tried.set(unread);
+                    },
+                }
+            } else if guide && studio.server.read().base_url.is_none() {
+                // Signed in to Navidrome alone, where nothing can be added.
+                ListMessage {
+                    icon: rsx! { IconMusic { size: 28 } },
+                    title: t.library_desktop_no_tracks_mirrored(),
+                    line: t.library_desktop_no_tracks_mirrored_hint(),
+                }
+            } else if guide {
+                FirstSongs {
+                    place: GuidePlace::DesktopApp,
+                    link,
+                    hold,
+                    navidrome_state: navidrome,
+                    is_admin: studio.bootstrap.read().as_ref().is_some_and(|boot| boot.is_admin),
+                    folder: match folder() {
+                        Some(Some(false)) => GuideFolder::Missing,
+                        _ => GuideFolder::Unknown,
+                    },
+                    arriving,
+                    on_preview: move |link: String| {
+                        previewed.replace(link.clone());
+                        previewing.set(Some(link));
+                    },
+                    on_find: move |()| studio.active_section.set(StudioNavSection::Search),
+                    on_activity: move |()| studio.open_activity(ActivityTab::Transfers),
+                    on_settings: move |page| open_website_settings(studio, t, page),
+                    on_website: EventHandler::new(move |way| open_website_settings(studio, t, website_page(way))),
+                }
             }
         }
         if let Some(url) = previewing() {
@@ -234,9 +244,12 @@ pub(super) fn can_start(studio: DesktopStudio, offline_only: bool) -> bool {
         && studio.sync_status.read().last_sync_unix.is_some()
 }
 
-/// The ways to get songs, below a list that has none.
+/// The ways to get songs, below a list that has none. A page with its own button for playlists
+/// leaves that way out.
 #[component]
-pub(super) fn WaysToStart(on_import_playlist: EventHandler<()>) -> Element {
+pub(super) fn WaysToStart(
+    #[props(default)] on_import_playlist: Option<EventHandler<()>>,
+) -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
     let offline_only = use_player().offline_only();

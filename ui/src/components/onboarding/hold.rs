@@ -1,58 +1,158 @@
-//! Keeps the guide where it is while the listener is busy in it.
+//! One rule for when the guide may leave, for the website and the desktop app. The Android app
+//! has the same one in its `GuideHold`.
 
+use super::{assistant::AssistantDraft, disk::DiskDraft, StartingWay};
 use dioxus::prelude::*;
 
 /// How long the guide counts as in use after the last touch, key or movement in it.
 const IN_USE_MS: u32 = 1_500;
+/// How long an import may take to bring the songs back before the guide has the place again.
+const SETTLE_MS: u32 = 3_000;
 
-/// Whether songs that arrive may take the guide away. Not while something typed is in it, and not
-/// under a finger or pointer that is about to press.
+/// The element the guide stands in. It is on the page without the guide too, because what takes
+/// the place of the guide is found behind it.
+pub const GUIDE_PLACE: &str = "first-songs-place";
+pub(super) const GUIDE: &str = "first-songs";
+pub(super) const GUIDE_TITLE: &str = "first-songs-title";
+
+/// What became of the music the page has seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Music {
+    There,
+    /// The guide has not been on the page since.
+    JustGone,
+    Forgotten,
+}
+
+/// Whether the guide is in use is asked of what is in it now: the focus, a touch a moment ago, a
+/// link or the path of a folder in its field. Then it stays, whatever the library does.
 #[derive(Clone, Copy, PartialEq)]
 pub struct GuideHold {
-    typed: Signal<bool>,
-    in_use: Signal<bool>,
+    link: Signal<String>,
+    pub(super) chosen: Signal<Option<StartingWay>>,
+    pub(super) disk: DiskDraft,
+    pub(super) assistant: AssistantDraft,
+    folded: Signal<bool>,
+    focused: Signal<bool>,
+    touched: Signal<bool>,
     uses: Signal<u64>,
+    /// The songs were asked for. A focus that a closed window gives back is no use of the guide.
+    done: Signal<bool>,
+    stands: CopyValue<bool>,
+    music: CopyValue<Music>,
+    /// Draws the page again after a change that only `stands` and `music` know.
+    turn: Signal<u64>,
 }
 
 impl GuideHold {
-    /// `link` is the one the guide shows.
-    pub fn use_new(link: Signal<String>) -> Self {
-        let mut typed = use_signal(|| !link.peek().trim().is_empty());
-        use_effect(move || {
-            if link.read().trim().is_empty() && *typed.peek() {
-                typed.set(false);
-            }
-        });
+    /// `link` is the one the guide shows. `folded` tells whether the listener skipped the guide
+    /// before.
+    pub fn use_new(link: Signal<String>, folded: impl FnOnce() -> bool) -> Self {
         Self {
-            typed,
-            in_use: use_signal(|| false),
+            link,
+            chosen: use_signal(|| None),
+            disk: DiskDraft::use_new(),
+            assistant: AssistantDraft::use_new(),
+            folded: use_signal(folded),
+            focused: use_signal(|| false),
+            touched: use_signal(|| false),
             uses: use_signal(|| 0),
+            done: use_signal(|| false),
+            stands: use_hook(|| CopyValue::new(false)),
+            music: use_hook(|| CopyValue::new(Music::Forgotten)),
+            turn: use_signal(|| 0),
         }
     }
 
-    pub fn holds(self) -> bool {
-        (self.typed)() || (self.in_use)()
-    }
-
-    /// The listener is done with the guide.
-    pub fn release(mut self) {
-        self.typed.set(false);
-        self.in_use.set(false);
-    }
-
-    pub(super) fn typing(mut self) {
-        if !*self.typed.peek() {
-            self.typed.set(true);
+    /// Whether the guide has the place below the title of Home. `has_songs` is `None` while the
+    /// library is read, and when that failed.
+    pub fn stands(mut self, has_songs: Option<bool>) -> bool {
+        let _ = (self.turn)();
+        let stood = *self.stands.peek();
+        let stands = has_songs == Some(false) || (stood && self.in_use());
+        let music = *self.music.peek();
+        match has_songs {
+            Some(true) => self.music.set(Music::There),
+            Some(false) if music == Music::There && stood => self.music.set(Music::Forgotten),
+            Some(false) if music == Music::There => self.music.set(Music::JustGone),
+            _ => {}
         }
+        self.stands.set(stands);
+        if stood && !stands {
+            self.pass_focus_on();
+        }
+        stands
+    }
+
+    /// Whether grey bars stand for the guide for a moment: `arriving` songs may take its place
+    /// right away, because there was music just now.
+    pub fn settles(mut self, arriving: bool) -> bool {
+        let _ = (self.turn)();
+        if *self.music.peek() != Music::JustGone {
+            return false;
+        }
+        if !arriving {
+            self.music.set(Music::Forgotten);
+        }
+        arriving
+    }
+
+    fn settle_no_longer(mut self) {
+        if *self.music.peek() == Music::JustGone {
+            self.music.set(Music::Forgotten);
+            self.turn += 1;
+        }
+    }
+
+    /// Only the title row and Search are left of the guide.
+    pub fn is_folded(self) -> bool {
+        (self.folded)()
+    }
+
+    pub fn fold(mut self, folded: bool) {
+        self.folded.set(folded);
+    }
+
+    /// The listener sends the guide away from above the music.
+    pub fn leave(mut self) {
+        self.stands.set(false);
+        self.turn += 1;
+        self.pass_focus_on();
+    }
+
+    /// The songs of the link `sent` were asked for. The answer can come when the page or the
+    /// account is gone.
+    pub fn imported(mut self, sent: &str) {
+        if self.link.try_peek().is_ok_and(|now| now.trim() == sent) {
+            if let Ok(mut link) = self.link.try_write() {
+                link.clear();
+            }
+        }
+        if let Ok(mut done) = self.done.try_write() {
+            *done = true;
+        }
+    }
+
+    fn in_use(self) -> bool {
+        let typed = || !self.link.read().trim().is_empty() || self.disk.has_path();
+        (self.touched)() || ((self.focused)() && !(self.done)()) || (!(self.folded)() && typed())
+    }
+
+    /// A press, a key or a word in the guide.
+    pub(super) fn act(mut self) {
+        if *self.done.peek() {
+            self.done.set(false);
+        }
+        self.touch();
     }
 
     pub(super) fn touch(mut self) {
         self.uses += 1;
-        if *self.in_use.peek() {
+        if *self.touched.peek() {
             return;
         }
-        self.in_use.set(true);
-        let rest = async move {
+        self.touched.set(true);
+        self.on_the_page(async move {
             loop {
                 let seen = *self.uses.peek();
                 crate::sleep_ms(IN_USE_MS).await;
@@ -60,19 +160,78 @@ impl GuideHold {
                     break;
                 }
             }
-            self.in_use.set(false);
-        };
-        // The page that keeps the hold also counts the time: the guide can go before it is over.
-        dioxus::core::Runtime::current().in_scope(self.in_use.origin_scope(), || spawn(rest));
+            self.touched.set(false);
+        });
+    }
+
+    pub(super) fn focus_in(mut self) {
+        if !*self.focused.peek() {
+            self.focused.set(true);
+        }
+    }
+
+    pub(super) fn focus_out(mut self) {
+        self.focused.set(false);
+        self.touch();
+        // Another window takes the focus from this one, not from the field.
+        self.on_the_page(async move {
+            let here = dioxus::document::eval(&format!(
+                r#"return !!document.getElementById("{GUIDE}")?.contains(document.activeElement);"#
+            ));
+            if here.join::<bool>().await.unwrap_or(false) {
+                self.focus_in();
+            }
+        });
+    }
+
+    /// A browser says nothing when it takes the focused element off the page.
+    pub(super) fn hidden(mut self) {
+        if let Ok(mut focused) = self.focused.try_write() {
+            *focused = false;
+        }
+    }
+
+    /// Focus must not fall to the top of the page with the guide.
+    fn pass_focus_on(mut self) {
+        if !*self.focused.peek() {
+            return;
+        }
+        self.on_the_page(async move {
+            self.focused.set(false);
+            dioxus::document::eval(&format!(
+                r#"
+                let frames = 60;
+                const pass = () => {{
+                    if (document.getElementById("{GUIDE}")) {{
+                        if (frames--) requestAnimationFrame(pass);
+                        return;
+                    }}
+                    if (document.activeElement && document.activeElement !== document.body) return;
+                    const place = document.getElementById("{GUIDE_PLACE}");
+                    const title = [...document.querySelectorAll("main :is(h2, h3)")].find((heading) =>
+                        place && place.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING);
+                    if (!title) return;
+                    title.tabIndex = -1;
+                    title.focus();
+                }};
+                pass();
+                "#
+            ));
+        });
+    }
+
+    /// Runs `work` for the page that keeps the hold: the guide can go before it is over.
+    fn on_the_page(self, work: impl std::future::Future<Output = ()> + 'static) {
+        dioxus::core::Runtime::current().in_scope(self.touched.origin_scope(), || spawn(work));
     }
 }
 
-/// A link whose playlist is made did its work; another one typed since stays. The answer can come
-/// when the page or the account is gone.
-pub fn forget_link(mut link: Signal<String>, sent: &str) {
-    if link.try_peek().is_ok_and(|now| now.trim() == sent) {
-        if let Ok(mut link) = link.try_write() {
-            link.clear();
-        }
-    }
+/// Stands for the guide while it settles, for a few seconds at most.
+#[component]
+pub fn GuideSettling(hold: GuideHold, children: Element) -> Element {
+    use_future(move || async move {
+        crate::sleep_ms(SETTLE_MS).await;
+        hold.settle_no_longer();
+    });
+    children
 }

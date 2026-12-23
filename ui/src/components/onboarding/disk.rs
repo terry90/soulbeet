@@ -73,6 +73,11 @@ impl DiskDraft {
             path_missing: use_signal(|| false),
         }
     }
+
+    /// Whether the path of another folder stands in its field.
+    pub(super) fn has_path(self) -> bool {
+        (self.external)() && !self.path.read().trim().is_empty()
+    }
 }
 
 #[component]
@@ -97,14 +102,14 @@ pub(super) fn DiskPanel(
         p { class: "mt-[4px] text-[13px] leading-[19.5px] text-beet-text-secondary break-words",
             "{t.home_onboarding_disk_lead()}"
         }
-        div { class: "mt-[16px] flex min-w-0 flex-wrap items-center justify-between gap-[12px] rounded-[12px] border border-beet-border-default bg-beet-sunken p-[14px]",
+        div { class: "mt-[16px] flex min-w-0 flex-col gap-[12px] rounded-[12px] border border-beet-border-default bg-beet-sunken p-[14px] @min-[600px]:flex-row @min-[600px]:flex-wrap @min-[600px]:items-center @min-[600px]:justify-between",
             match &folder {
                 GuideFolder::Set(folder) => rsx! {
-                    div { class: "flex min-w-0 flex-[1_1_12rem] items-center gap-[12px]",
+                    div { class: "flex min-w-0 items-center gap-[12px] @min-[600px]:flex-[1_1_12rem]",
                         IconFolder { size: 18, class: "text-beet-gold" }
                         span { class: "min-w-0 tabular-nums-mono text-[13px] leading-[18px] text-beet-text-primary break-all", "{folder}" }
                     }
-                    div { class: "flex max-w-full flex-wrap items-center gap-[8px]",
+                    div { class: BUTTONS,
                         button {
                             r#type: "button",
                             class: "{PILL} {SECONDARY}",
@@ -151,7 +156,7 @@ pub(super) fn DiskPanel(
                     p { role: "status", class: "text-[13px] leading-[18px] text-beet-text-secondary", "{t.modal_loading()}" }
                 },
                 GuideFolder::Missing => rsx! {
-                    div { class: "flex min-w-0 flex-[1_1_12rem] items-center gap-[12px]",
+                    div { class: "flex min-w-0 items-center gap-[12px] @min-[600px]:flex-[1_1_12rem]",
                         IconFolder { size: 18, class: "text-beet-text-tertiary" }
                         span { class: "min-w-0 text-[13px] leading-[18px] text-beet-text-secondary break-words",
                             "{t.home_onboarding_disk_folder_unset()}"
@@ -175,7 +180,7 @@ pub(super) fn DiskPanel(
             }
         }
         if has_folder && other_folder {
-            div { class: "mt-[4px] mb-[16px] min-w-0",
+            div { class: "mt-[8px] mb-[16px] min-w-0",
                 TextInput {
                     id: PATH,
                     look: FieldLook::Tall,
@@ -278,7 +283,7 @@ fn DiskModeRadioCard(
             aria_disabled: "{disabled}",
             disabled: disabled,
             tabindex: if selected { "0" } else { "-1" },
-            class: "flex flex-col items-start gap-2 text-left rounded-[12px] border p-3.5 transition-colors duration-150 min-w-0 {card_cls}",
+            class: "flex flex-col items-start gap-[8px] text-left rounded-[12px] border p-[14px] transition-colors duration-150 min-w-0 {card_cls}",
             onclick: move |_| {
                 if !disabled {
                     on_select.call(());
@@ -300,13 +305,13 @@ fn DiskModeRadioCard(
                     _ => {}
                 }
             },
-            div { class: "flex flex-wrap items-center justify-between gap-2 w-full min-w-0",
-                div { class: "flex items-center gap-2 min-w-0",
+            div { class: "flex flex-wrap items-center justify-between gap-[8px] w-full min-w-0",
+                div { class: "flex items-center gap-[8px] min-w-0",
                     span {
                         "aria-hidden": "true",
-                        class: "w-3.5 h-3.5 rounded-full border-2 shrink-0 flex items-center justify-center transition-colors {dot_cls}",
+                        class: "size-[14px] rounded-full border-2 shrink-0 flex items-center justify-center transition-colors {dot_cls}",
                         if selected {
-                            span { class: "w-1.5 h-1.5 rounded-full bg-beet-sunken" }
+                            span { class: "size-[6px] rounded-full bg-beet-sunken" }
                         }
                     }
                     span { class: "font-display text-[13px] font-semibold leading-[1.3] text-beet-text-primary min-w-0 break-words",
@@ -314,7 +319,7 @@ fn DiskModeRadioCard(
                     }
                 }
                 if let Some(badge_text) = badge {
-                    span { class: "inline-flex items-center px-2 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/30 text-beet-gold tabular-nums-mono text-[11px] font-semibold leading-[1.2] max-w-full break-words",
+                    span { class: "inline-flex items-center px-[8px] py-[2px] rounded-full bg-beet-gold-surface border border-beet-gold/30 text-beet-gold tabular-nums-mono text-[11px] font-semibold leading-[1.2] max-w-full break-words",
                         "{badge_text}"
                     }
                 }

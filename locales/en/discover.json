@@ -688,7 +688,7 @@
   "home.onboarding.disk_external_placeholder": "/music/my-rips",
   "home.onboarding.disk_external_hint": "Music outside your library is copied in. For a folder inside your library, you can review how to handle the original files after scanning.",
   "home.onboarding.disk_external_mode": "Copies music from outside your library into folders by artist and album.",
-  "home.onboarding.disk_empty_external_hint": "Enter a folder path on your server before scanning.",
+  "home.onboarding.disk_empty_external_hint": "Enter a folder path first.",
   "home.onboarding.disk_mode_aria": "Import behavior",
   "home.onboarding.disk_default_badge": "Default",
   "home.onboarding.disk_mode_organize_title": "Tag & organize",
@@ -736,6 +736,6 @@
   "home.onboarding.mcp_connected_apps_btn": "Connected Apps",
   "home.onboarding.mcp_copy_prompt": "Copy prompt",
   "home.onboarding.mcp_prompt_copied": "Prompt copied",
-  "home.onboarding.mcp_copy_failed": "Could not copy automatically. Select the text and copy it manually.",
+  "home.onboarding.mcp_copy_failed": "Select the text and copy it.",
   "home.onboarding.warming_view_activity": "View Activity"
 }

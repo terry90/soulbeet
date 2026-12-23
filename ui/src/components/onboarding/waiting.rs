@@ -33,6 +33,10 @@ pub fn FirstSongsWaiting(
         Some(Unread::OfflineOnly) => (t.home_onboarding_unread_offline(), t.player_go_online()),
         _ => (t.home_onboarding_unread(), t.errors_retry()),
     };
+    let icon = match unread {
+        Some(Unread::OfflineOnly) => rsx! { IconCloudOff { size: 16 } },
+        _ => rsx! { IconRefreshCw { size: 16 } },
+    };
     let grey = move |words: &str| {
         rsx! {
             span {
@@ -74,17 +78,18 @@ pub fn FirstSongsWaiting(
                                         }
                                     },
                                     ChangingWords {
-                                        words: vec![],
+                                        words: button_words(t),
                                         showing: action,
                                         working: trying.then(|| action.to_string()),
-                                        icon: match unread {
-                                            Some(Unread::OfflineOnly) => rsx! { IconCloudOff { size: 16 } },
-                                            _ => rsx! { IconRefreshCw { size: 16 } },
-                                        },
+                                        icon,
                                     }
                                 }
                             } else {
-                                span { class: "h-[44px] w-full !rounded-full @min-[440px]:w-[152px] {bar}", aria_hidden: "true" }
+                                span { class: "{PILL} shrink-0 {bar} !rounded-full", aria_hidden: "true",
+                                    span { class: "invisible",
+                                        ChangingWords { words: button_words(t), showing: action, icon }
+                                    }
+                                }
                             }
                         }
                         div { class: "mt-[12px] grid grid-cols-1 text-[13px] leading-[18px]",
