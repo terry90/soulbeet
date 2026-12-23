@@ -10,11 +10,13 @@ mod assets;
 mod audio_mpv;
 mod auth_handoff;
 mod desktop_state;
+mod library_imports;
 mod local_album;
 mod media_controls;
 mod mini_player;
 mod offline_button;
 mod playback_cause;
+mod playlist_imports;
 mod source_picks;
 mod vibe_api;
 mod views;
@@ -169,10 +171,10 @@ fn DesktopShell() -> Element {
     let active_drawer = (studio.active_drawer)();
     let offline_only = player.offline_only();
     let sync_st = studio.sync_status.read().clone();
-    let transfers_snap = studio.transfers_snapshot.read().clone();
-    let total_active_badge =
-        sync_st.pending_outbox_count + transfers_snap.active_count as usize;
-    let needs_attention_badge = transfers_snap.needs_attention_count as usize;
+    let (active_transfers, open_transfers) = studio.transfer_counts();
+    let total_active_badge = sync_st.pending_outbox_count + active_transfers;
+    let library_imports = library_imports::use_library_imports_provider();
+    let needs_attention_badge = open_transfers + library_imports.open_songs();
     let sidebar_playlists = studio.sidebar_playlists();
     let connect_devices = studio.connect_devices.read().clone();
     let controlled_device_id = studio.controlled_device_id.read().clone();
@@ -542,7 +544,7 @@ fn DesktopShell() -> Element {
                         })),
                         on_logout: Some(EventHandler::new(move |_| studio.disconnect_server(player))),
                         // What the drawer lists. Changes that wait for the server are on the page.
-                        active_transfers_count: transfers_snap.active_count as usize,
+                        active_transfers_count: active_transfers,
                         needs_attention_count: needs_attention_badge,
                     }
 
@@ -552,7 +554,7 @@ fn DesktopShell() -> Element {
                             StudioNavSection::Discover => rsx! { DiscoverView {} },
                             StudioNavSection::Search => rsx! { SearchView {} },
                             StudioNavSection::Library => rsx! { LibraryView { settings: settings_target } },
-                            StudioNavSection::Activity => rsx! { ActivityView {} },
+                            StudioNavSection::Activity => rsx! { ActivityView { drawer_is_open: transfers_open() } },
                             StudioNavSection::Settings => rsx! { SettingsView { target: settings_target } },
                         }
                     }

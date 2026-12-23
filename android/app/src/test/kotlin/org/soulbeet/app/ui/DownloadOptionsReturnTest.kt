@@ -158,7 +158,7 @@ class DownloadOptionsReturnTest {
         get().setContent {
             SoulbeetTheme {
                 DownloadOptionsSheet(
-                    shown.value, isLive = true, offlineOnly = false, onViewTransfers = {}, onDismiss = { pick.asked += "close" },
+                    shown.value, isHeld = false, offlineOnly = false, onViewTransfers = {}, onDismiss = { pick.asked += "close" },
                 )
             }
         }

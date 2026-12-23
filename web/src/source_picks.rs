@@ -85,7 +85,8 @@ pub fn use_source_picks() -> SourcePicks {
     let direct = use_direct_search(use_source_pick(session, true), server.services);
     let held = use_pick_held(
         move || player.offline_only(),
-        move || (studio.ws_connected)(),
+        // A page older than the server gets no list any more, which says nothing of its connection.
+        move || !(studio.outdated)() && studio.list_freshness.get().holds_requests(),
     );
     let searched = use_signal(SearchRouteQuery::default);
     use_context_provider(|| SourcePicks {
@@ -140,7 +141,7 @@ fn use_albums(notice: PickNotice) -> AlbumAsks {
     let AutoDownloadSignal(said) = use_context();
     let albums = use_album_asks_provider(notice, send, look, said);
     use_effect(move || {
-        if (studio.download_lists)() > 0 {
+        if studio.list_freshness.lists() > 0 {
             albums.listed();
         }
     });

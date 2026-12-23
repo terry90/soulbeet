@@ -1,6 +1,8 @@
 package org.soulbeet.app
 
+import org.soulbeet.app.data.allowsChanges
 import org.soulbeet.core.FfiAlbum
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
 import org.soulbeet.core.FfiStanding
@@ -12,7 +14,8 @@ sealed interface CatalogSlot {
     /** A cloud for a song, an arrow for an album. */
     data object Get : CatalogSlot
 
-    data class Getting(val percent: Int? = null) : CatalogSlot
+    /** [isOld] while the list of transfers is not up to date, so nobody knows how far it is by now. */
+    data class Getting(val percent: Int? = null, val isOld: Boolean = false) : CatalogSlot
 
     /** Several sources were found and none is clearly the right one. */
     data object Choose : CatalogSlot
@@ -35,7 +38,8 @@ internal enum class Asked { NO, RUNNING, SENT, CHOOSE, FAILED }
  */
 internal class CatalogStates(private val state: AppUiState) {
     private val transfers = state.transferSnapshot
-    private val isListKnown = transfers?.connected == true
+    private val isListOld = transfers?.freshness == FfiFreshness.STALE
+    private val isListKnown = transfers?.freshness?.allowsChanges == true
     private val library: Map<String, FfiAlbum> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         // With the most songs, when the library has more editions of it.
         buildMap {
@@ -50,8 +54,10 @@ internal class CatalogStates(private val state: AppUiState) {
         val request = state.trackAcquireStates[acquireTrackKey(song)]
         val own = files(song)
         val isRunning = request is TrackAcquireState.InFlight
-        // Its request is over. Without the list nobody can say that its files are gone.
-        val isLeft = request is TrackAcquireState.NeedsAttention && own == null && !isListKnown
+        // Its request is over. Without the list nobody can say that its files are gone, and nobody
+        // ever can for one whose end was missed.
+        val isLeft = request is TrackAcquireState.NeedsAttention && own == null &&
+            (!isListKnown || request.request.isUnconfirmed)
         // While it runs its files only say how far it is, because only the request says when it can play.
         val shows = { files: FfiStanding -> files is FfiStanding.Getting || files.isLeft && !(isRunning && files == FfiStanding.Imported) }
         return catalogSlot(
@@ -66,7 +72,7 @@ internal class CatalogStates(private val state: AppUiState) {
             named = named(song)?.takeIf(shows),
             inLibrary = songId(song) != null,
             reason = (request as? TrackAcquireState.Failed)?.message,
-        )
+        ).asOfTheList()
     }
 
     fun of(album: FfiOnlineAlbumMatch): CatalogSlot {
@@ -83,8 +89,11 @@ internal class CatalogStates(private val state: AppUiState) {
             named = named(album),
             inLibrary = hasWhole,
             reason = (request as? AlbumDownloadState.Failed)?.message,
-        )
+        ).asOfTheList()
     }
+
+    private fun CatalogSlot.asOfTheList(): CatalogSlot =
+        if (this is CatalogSlot.Getting && percent != null && isListOld) copy(isOld = true) else this
 
     private fun files(song: FfiOnlineTrackMatch) = state.trackAcquireStates[acquireTrackKey(song)]?.request
         ?.let { transfers?.standing(it.jobId, it.batchId, it.trackedTransferKeys) }

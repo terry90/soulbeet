@@ -47,10 +47,26 @@ fn fire(dom: &mut VirtualDom, name: &str, data: PlatformEventData, target: Eleme
     event.default_action_enabled()
 }
 
-/// Clicks `target` and runs what that starts.
-pub(crate) fn click(dom: &mut VirtualDom, target: ElementId) {
+/// Clicks `target`, runs what that starts, and tells whether the browser's own action is still on.
+pub(crate) fn click(dom: &mut VirtualDom, target: ElementId) -> bool {
     let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
-    fire(dom, "click", data, target);
+    fire(dom, "click", data, target)
+}
+
+/// Tells `target` that it is in the page, or that the keyboard focus came into it.
+pub(crate) fn mount(dom: &mut VirtualDom, target: ElementId) {
+    fire(dom, "mounted", PlatformEventData::new(Box::new(())), target);
+}
+
+pub(crate) fn focus_into(dom: &mut VirtualDom, target: ElementId) {
+    let data = PlatformEventData::new(Box::<SerializedFocusData>::default());
+    fire(dom, "focusin", data, target);
+}
+
+/// Clicks `target` like `click`, once a press on that place is over.
+pub(crate) fn click_later(dom: &mut VirtualDom, target: ElementId) -> bool {
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    click(dom, target)
 }
 
 /// Gives `target` the keyboard focus and runs what that starts.
@@ -221,6 +237,18 @@ impl Buttons {
 pub(crate) fn change(dom: &mut VirtualDom, target: ElementId) {
     let data = PlatformEventData::new(Box::new(SerializedFormData::new(String::new(), vec![])));
     fire(dom, "change", data, target);
+}
+
+/// Puts `words` into the field `target`, in place of what stood there.
+pub(crate) fn type_words(dom: &mut VirtualDom, target: ElementId, words: &str) {
+    let data = PlatformEventData::new(Box::new(SerializedFormData::new(words.into(), vec![])));
+    fire(dom, "input", data, target);
+}
+
+/// Takes the keyboard focus out of `target` and runs what that starts.
+pub(crate) fn focus_out(dom: &mut VirtualDom, target: ElementId) {
+    let data = PlatformEventData::new(Box::<SerializedFocusData>::default());
+    fire(dom, "focusout", data, target);
 }
 
 /// Submits `form` with `fields` as `(name, text)` pairs, runs what that

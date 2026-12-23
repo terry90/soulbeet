@@ -2,7 +2,6 @@
 
 use std::cell::RefCell;
 use std::future::Future;
-use std::rc::Rc;
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
@@ -39,6 +38,9 @@ pub fn import_failure(error: &ServerFnError) -> ImportFailure {
     }
 }
 
+/// Hears of the link of a playlist that was made, and of the answer.
+type Imported = dyn Fn(&str, &CommitPlaylistImportResponse);
+
 struct WebImports {
     t: Translator,
     auth: Auth,
@@ -48,13 +50,13 @@ struct WebImports {
     nav: Navigator,
     /// The account of the import sent last.
     importer: RefCell<Option<String>>,
-    imported: Rc<dyn Fn(&CommitPlaylistImportResponse)>,
+    imported: Box<Imported>,
 }
 
-/// The calls of an import on this page. `imported` hears of a playlist made even when the page
-/// that asked is gone, so it may only touch what can be gone with care.
+/// The calls of an import on this page. `imported` hears of the link of a playlist that was made,
+/// even when the page that asked is gone, so it may only touch what can be gone with care.
 pub fn use_import_service(
-    imported: impl Fn(&CommitPlaylistImportResponse) + 'static,
+    imported: impl Fn(&str, &CommitPlaylistImportResponse) + 'static,
 ) -> ImportService {
     let calls = WebImports {
         t: use_i18n(),
@@ -64,7 +66,7 @@ pub fn use_import_service(
         studio: use_studio(),
         nav: use_navigator(),
         importer: RefCell::new(None),
-        imported: Rc::new(imported),
+        imported: Box::new(imported),
     };
     use_hook(|| ImportService::new(calls))
 }
@@ -140,7 +142,7 @@ impl ImportCalls for WebImports {
         studio.kept_imports.ended(&end);
         if let Ok(answer) = &end.answer {
             studio.refresh_playlists();
-            (self.imported)(answer);
+            (self.imported)(&end.asked, answer);
         }
         if let Some(notice) = ui::import_end_notice(self.t, &end) {
             studio.show_toast(notice);
@@ -174,7 +176,7 @@ impl ImportCalls for WebImports {
 /// Stands in the shell, so that an import can end on any page.
 #[component]
 pub fn ImportNotice() -> Element {
-    let service = use_import_service(|_| {});
+    let service = use_import_service(|_, _| {});
     let nav = use_navigator();
     rsx! {
         KeptImportNotice {

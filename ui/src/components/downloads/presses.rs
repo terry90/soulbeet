@@ -6,6 +6,7 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use shared::transfers::{SongStatus, TransferAction, TransferSection};
 
+use super::picker::Shape;
 use super::rows::{ListRow, RowEnd, SongRow};
 use crate::use_moved;
 
@@ -21,7 +22,7 @@ pub(super) enum Spot {
 }
 
 /// The spots that cannot be pressed for now.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Held(Rc<HashSet<Spot>>);
 
 impl Held {
@@ -39,12 +40,18 @@ struct Stand {
     main: Option<TransferAction>,
     can_stop: bool,
     has_menu: bool,
-    /// Whether a line under it says how the last request went.
-    has_line: bool,
+    /// How many lines under it say how the last requests went.
+    lines: usize,
+    /// What decides about the height of its open matches.
+    picker: Option<Shape>,
 }
 
-/// The list from the top down. `has_line` is asked of each card and of each of its songs.
-fn stands(rows: &[ListRow], has_line: impl Fn(&ListRow, Option<&SongRow>) -> bool) -> Vec<Stand> {
+/// The list from the top down. `lines` is asked of each card and of each of its songs.
+fn stands(
+    rows: &[ListRow],
+    lines: impl Fn(&ListRow, Option<&SongRow>) -> usize,
+    picker: impl Fn(&ListRow) -> Option<Shape>,
+) -> Vec<Stand> {
     let mut stands = Vec::new();
     for rows in rows.chunk_by(|a, b| a.section == b.section) {
         stands.push(Stand {
@@ -53,7 +60,8 @@ fn stands(rows: &[ListRow], has_line: impl Fn(&ListRow, Option<&SongRow>) -> boo
             main: None,
             can_stop: false,
             has_menu: false,
-            has_line: false,
+            lines: 0,
+            picker: None,
         });
         for row in rows {
             stands.push(Stand {
@@ -62,7 +70,8 @@ fn stands(rows: &[ListRow], has_line: impl Fn(&ListRow, Option<&SongRow>) -> boo
                 main: row.main,
                 can_stop: matches!(row.end, RowEnd::Stop(_)),
                 has_menu: !row.menu.is_empty(),
-                has_line: has_line(row, None),
+                lines: lines(row, None),
+                picker: picker(row),
             });
             stands.extend(row.songs.iter().map(|song| Stand {
                 spot: Spot::Song(song.item.clone()),
@@ -70,7 +79,8 @@ fn stands(rows: &[ListRow], has_line: impl Fn(&ListRow, Option<&SongRow>) -> boo
                 main: None,
                 can_stop: matches!(song.status, SongStatus::Queued | SongStatus::Downloading(_)),
                 has_menu: !song.menu.is_empty(),
-                has_line: has_line(row, Some(song)),
+                lines: lines(row, Some(song)),
+                picker: None,
             }));
         }
     }
@@ -91,7 +101,8 @@ fn moved(before: &[Stand], now: &[Stand], open: &HashSet<String>) -> HashSet<Spo
         if is_below || had.is_some_and(|had| does(had) != does(stand)) {
             moved.insert(stand.spot.clone());
         }
-        is_below |= had.is_some_and(|had| had.has_line != stand.has_line);
+        is_below |=
+            had.is_some_and(|had| (had.lines, &had.picker) != (stand.lines, &stand.picker));
     }
     moved
 }
@@ -100,10 +111,11 @@ fn moved(before: &[Stand], now: &[Stand], open: &HashSet<String>) -> HashSet<Spo
 pub(super) fn use_held(
     rows: &[ListRow],
     open: &HashSet<String>,
-    has_line: impl Fn(&ListRow, Option<&SongRow>) -> bool,
+    lines: impl Fn(&ListRow, Option<&SongRow>) -> usize,
+    picker: impl Fn(&ListRow) -> Option<Shape>,
 ) -> Held {
     let mut before = use_hook(|| CopyValue::new(None::<Vec<Stand>>));
-    let now = stands(rows, has_line);
+    let now = stands(rows, lines, picker);
     let moved = (before.peek().as_ref()).map(|before| moved(before, &now, open));
     before.set(Some(now));
     Held(use_moved(moved.unwrap_or_default()))
@@ -122,7 +134,8 @@ mod tests {
             main: None,
             can_stop: false,
             has_menu: false,
-            has_line: false,
+            lines: 0,
+            picker: None,
         }
     }
 
@@ -142,11 +155,11 @@ mod tests {
         }
     }
 
-    fn song_of(album: &str, item: &str, has_line: bool) -> Stand {
+    fn song_of(album: &str, item: &str, lines: usize) -> Stand {
         Stand {
             spot: Spot::Song(item.into()),
             album: Some(album.into()),
-            has_line,
+            lines,
             ..loading(item)
         }
     }
@@ -205,19 +218,20 @@ mod tests {
             [
                 heading(Section::NeedsAttention),
                 Stand {
-                    has_line: line,
+                    lines: line,
                     ..row("A", CHECK)
                 },
                 song_of("A", "a1", song_line),
-                song_of("A", "a2", false),
+                song_of("A", "a2", 0),
                 row("two", CHECK),
             ]
         };
         assert_eq!(
-            held(&of(false, false), &of(true, false)),
+            held(&of(0, 0), &of(1, 0)),
             ["a1", "a2", "two"]
         );
-        assert_eq!(held(&of(false, false), &of(false, true)), ["a2", "two"]);
+        assert_eq!(held(&of(1, 0), &of(2, 0)), ["a1", "a2", "two"]);
+        assert_eq!(held(&of(0, 0), &of(0, 1)), ["a2", "two"]);
     }
 
     #[test]
@@ -240,7 +254,7 @@ mod tests {
     #[test]
     fn the_songs_of_a_closed_album_hold_nothing() {
         let of = |line| [song_of("B", "b1", line), loading("two")];
-        assert!(held(&of(false), &of(true)).is_empty());
-        assert!(held(&of(false), &of(false)[1..]).is_empty());
+        assert!(held(&of(0), &of(1)).is_empty());
+        assert!(held(&of(0), &of(0)[1..]).is_empty());
     }
 }

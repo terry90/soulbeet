@@ -7,6 +7,7 @@ mod collections;
 pub mod connect;
 pub mod db;
 mod deletions;
+mod diagnosis;
 mod discovery_play;
 pub mod endless;
 pub mod error;
@@ -14,6 +15,7 @@ pub mod ffi;
 mod hearts;
 mod history;
 mod insights;
+mod library_imports;
 pub mod locale;
 mod mixes;
 mod refusals;
@@ -23,6 +25,7 @@ pub mod notifications;
 mod one_star;
 pub mod outbox;
 pub mod playlist_import;
+mod playlist_imports;
 pub mod search;
 pub mod share;
 pub mod source_pick;
@@ -37,18 +40,21 @@ pub use crate::ffi::FfiDiscoveryPlay as DiscoveryPlay;
 pub use crate::accounts::OpenedLibrary;
 pub use crate::deletions::{DeletionRefusal, RefusedDeletion};
 pub use crate::hearts::{HeartRefusal, RefusedHeart};
+pub use crate::library_imports::{LibraryImportsClient, Refused as ImportRequestRefused};
 pub use crate::mixes::{
     FfiDiscoveryMix as DiscoveryMix, FfiDiscoveryMixSettings as DiscoveryMixSettings,
 };
 pub use crate::models::ActiveDiscoveryPlay;
 pub use crate::notifications::NotificationsClient;
 pub use crate::playlist_import::PlaylistImportClient;
+pub use crate::playlist_imports::PlaylistImportsClient;
 pub use crate::share::{
     ShareClient, ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient,
     ShareTargetCheck, ShareTrackEntry, ShareTracksRequest, ShareTracksResponse,
 };
 pub use crate::transfers::{
-    error_details, TransferEvent, TransferItem, TransferSnapshot, TransferState, TransfersClient,
+    error_details, FollowedRequest, TransferEvent, TransferItem, TransferSnapshot, TransferState,
+    TransfersClient,
 };
 pub use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 pub use shared::transfers::ListedSongs;
@@ -113,6 +119,8 @@ pub struct SoulbeetCore {
     auto_browse: AutoBrowseEngine,
     connect: Arc<ConnectClient>,
     transfers: Arc<TransfersClient>,
+    library_imports: LibraryImportsClient,
+    playlist_imports: PlaylistImportsClient,
 }
 
 pub(crate) fn normalize_base_url(url: Option<String>) -> Option<String> {
@@ -242,9 +250,25 @@ impl SoulbeetCore {
         .with_audio_storage(cache.audio_storage.clone())
         .with_locale_state(locale.clone());
         let transfers = Arc::new(
-            TransfersClient::new(http, config.soulbeet_base_url.clone(), soulbeet_auth.clone())
-                .with_one_star(sync.one_star.clone()),
+            TransfersClient::new(
+                http.clone(),
+                config.soulbeet_base_url.clone(),
+                soulbeet_auth.clone(),
+            )
+            .with_one_star(sync.one_star.clone()),
         );
+        let playlist_imports = PlaylistImportsClient::new(
+            http.clone(),
+            config.soulbeet_base_url.clone(),
+            soulbeet_auth.clone(),
+        );
+        let library_imports = LibraryImportsClient::new(
+            http,
+            config.soulbeet_base_url.clone(),
+            soulbeet_auth.clone(),
+            runtime.clone(),
+        );
+        library_imports.follow(&transfers);
         let auto_browse = AutoBrowseEngine::new(pool.clone())
             .with_audio_storage(cache.audio_storage.clone())
             .with_locale_state(locale.clone());
@@ -281,6 +305,8 @@ impl SoulbeetCore {
             auto_browse,
             connect,
             transfers,
+            library_imports,
+            playlist_imports,
         })
     }
 
@@ -337,6 +363,15 @@ impl SoulbeetCore {
         &self.transfers
     }
 
+    pub fn library_imports(&self) -> &LibraryImportsClient {
+        &self.library_imports
+    }
+
+    /// The songs of playlist imports.
+    pub fn playlist_imports(&self) -> &PlaylistImportsClient {
+        &self.playlist_imports
+    }
+
     pub fn is_offline_only(&self) -> bool {
         self.offline_only.load(Ordering::SeqCst)
     }
@@ -359,6 +394,7 @@ impl SoulbeetCore {
         if let Err(err) = self.replace_auth(auth).await {
             tracing::warn!("Could not clear Discovery history on session change: {err}");
         }
+        self.library_imports.sign_in().await;
     }
 
     pub async fn set_navidrome_credentials(&self, mut creds: NavidromeCredentials) {
@@ -1330,6 +1366,17 @@ impl SoulbeetCore {
         self.transfers.connect().await
     }
 
+    /// Asks for the list of transfers now instead of at the end of the pause before the next
+    /// attempt. Resolves once that attempt is over, to whether the list is up to date.
+    pub async fn retry_transfers_now(&self) -> bool {
+        self.transfers.retry_now().await
+    }
+
+    /// See [`TransfersClient::follow`].
+    pub async fn follow_request(&self, request: FollowedRequest) {
+        self.transfers.follow(request).await;
+    }
+
     pub async fn disconnect_transfers_ws(&self) {
         self.transfers.disconnect().await;
     }
@@ -1393,13 +1440,16 @@ impl SoulbeetCore {
         &self,
         item: &str,
         choice: shared::download::ImportChoice,
+        job: Option<String>,
     ) -> CoreResult<()> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(
                 "match picker disabled in offline_only mode".into(),
             ));
         }
-        self.transfers.resolve_import_choice(item, choice).await
+        self.transfers
+            .resolve_import_choice(item, choice, job)
+            .await
     }
 
     pub async fn clear_transfer_history(&self, items: &[String]) -> u32 {

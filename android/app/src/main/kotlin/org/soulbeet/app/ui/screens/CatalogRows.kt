@@ -49,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.stringResource
@@ -566,7 +567,7 @@ private fun CatalogSlotButton(
     val name = when (slot) {
         CatalogSlot.Get ->
             stringResource(if (isAlbum) R.string.search_download_named else R.string.search_download_play_song, title)
-        is CatalogSlot.Getting -> slot.percent
+        is CatalogSlot.Getting -> slot.percent?.takeUnless { slot.isOld }
             ?.let { stringResource(R.string.search_downloading_named_percent, title, it.toString()) }
             ?: stringResource(R.string.search_downloading_named, title)
         CatalogSlot.Choose -> stringResource(R.string.search_choose_source_named, title)
@@ -599,19 +600,24 @@ private fun CatalogSlotButton(
                 is CatalogSlot.Failed -> Icons.Filled.Refresh
                 is CatalogSlot.InTransfers -> Icons.Filled.CloudDownload
                 CatalogSlot.Ready -> Icons.Filled.PlayArrow
-                is CatalogSlot.Getting -> null
+                // Nothing turns while nobody knows whether it still comes.
+                is CatalogSlot.Getting -> Icons.Filled.CloudDownload.takeIf { slot.isOld && slot.percent == null }
             }
             when {
                 icon != null -> Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (slot == CatalogSlot.Get || slot == CatalogSlot.Ready) colors.leafText else colors.gold,
+                    tint = when (slot) {
+                        CatalogSlot.Get, CatalogSlot.Ready -> colors.leafText
+                        is CatalogSlot.Getting -> colors.textSecondary
+                        else -> colors.gold
+                    },
                     modifier = Modifier.size(24.dp),
                 )
                 slot is CatalogSlot.Getting && slot.percent != null -> Text(
                     text = "${slot.percent}%",
                     style = type.monoSm,
-                    color = colors.leafText,
+                    color = if (slot.isOld) colors.textSecondary else colors.leafText,
                     maxLines = 1,
                     softWrap = false,
                 )
@@ -631,7 +637,13 @@ internal fun SlotNote(slot: CatalogSlot, canDownload: Boolean, artist: @Composab
     val colors = LocalSoulbeetColors.current
     when (slot) {
         CatalogSlot.Get, CatalogSlot.Ready -> artist()
-        is CatalogSlot.Getting -> Note(stringResource(R.string.search_desktop_downloading), colors.leafText)
+        is CatalogSlot.Getting -> if (slot.isOld && slot.percent == null) {
+            artist()
+        } else if (slot.isOld) {
+            Note(stringResource(R.string.downloads_last_update, slot.percent.toString()), colors.textSecondary)
+        } else {
+            Note(stringResource(R.string.search_desktop_downloading), colors.leafText)
+        }
         CatalogSlot.Choose -> Note(stringResource(R.string.search_pick_a_source), colors.gold)
         // Without a folder there is nothing to try again.
         is CatalogSlot.Failed -> Note(
@@ -682,14 +694,14 @@ internal fun SlotSeam(slot: CatalogSlot, modifier: Modifier = Modifier) {
     val colors = LocalSoulbeetColors.current
     val percent = getting.percent
     if (percent == null) {
-        SeamLightBar(active = true, modifier = modifier)
+        SeamLightBar(active = !getting.isOld, modifier = modifier)
     } else {
         Box(modifier.fillMaxWidth()) {
             Box(
                 Modifier
                     .fillMaxWidth(percent / 100f)
                     .height(2.dp)
-                    .background(Brush.horizontalGradient(listOf(colors.accentSolid, colors.leafSolid))),
+                    .background(if (getting.isOld) SolidColor(colors.textMuted) else Brush.horizontalGradient(listOf(colors.accentSolid, colors.leafSolid))),
             )
         }
     }

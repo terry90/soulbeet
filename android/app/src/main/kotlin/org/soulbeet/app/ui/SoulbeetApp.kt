@@ -113,6 +113,7 @@ import org.soulbeet.app.R
 import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.SoulbeetApiClient
+import org.soulbeet.app.data.holdsRequests
 import org.soulbeet.app.data.moodTrouble
 import org.soulbeet.app.isDecisionOff
 import org.soulbeet.app.playingSong
@@ -156,8 +157,10 @@ import org.soulbeet.app.ui.screens.DirectSearchPage
 import org.soulbeet.app.ui.screens.DiscoverScreen
 import org.soulbeet.app.ui.screens.DiscoveryMixSettings
 import org.soulbeet.app.ui.screens.DownloadOptionsSheet
+import org.soulbeet.app.ui.screens.FirstSongsActions
 import org.soulbeet.app.ui.screens.ForegroundShareBannerCard
 import org.soulbeet.app.ui.screens.HomeScreen
+import org.soulbeet.app.ui.screens.KeepsTypedLink
 import org.soulbeet.app.ui.screens.LibraryScreen
 import org.soulbeet.app.ui.screens.LinkDeviceSheet
 import org.soulbeet.app.ui.screens.MixDetailSheet
@@ -347,12 +350,35 @@ internal fun Modifier.undoNoticePlace(page: PaddingValues): Modifier =
     padding(start = 16.dp, end = 16.dp, bottom = page.calculateBottomPadding() + 16.dp)
 
 @Composable
+private fun rememberFirstSongsActions(viewModel: MainViewModel): FirstSongsActions {
+    val browser = LocalUriHandler.current
+    return remember(viewModel, browser) {
+        FirstSongsActions(
+            changeLink = viewModel.firstSongs::changeLink,
+            preview = viewModel.firstSongs::preview,
+            findSong = { viewModel.selectTab(AppTab.SEARCH) },
+            viewActivity = { viewModel.setShowTransfersSheet(true) },
+            openSettings = { page ->
+                val address = viewModel.firstSongs.websiteAddress(page)
+                runCatching { browser.openUri(address) }.onFailure { viewModel.showWebsiteAddress(address) }
+            },
+            retry = { viewModel.triggerManualSync() },
+            goOnline = viewModel::goOnlineForSongs,
+            openLibrary = { viewModel.selectTab(AppTab.LIBRARY) },
+            check = viewModel.firstSongs::check,
+            stands = viewModel.firstSongs::stands,
+        )
+    }
+}
+
+@Composable
 private fun MainStudioShell(
     state: AppUiState,
     vibeStudioState: org.soulbeet.app.data.VibeStudioUiState,
     viewModel: MainViewModel,
 ) {
     val context = LocalContext.current
+    KeepsTypedLink(state, viewModel.firstSongs::changeLink, viewModel.firstSongs::stands)
     val hasMiniPlayer = state.effectivePlayback.currentTrackId != null || state.isRemoteControlling
     val sourcePick by viewModel.sourcePicks.shown.collectAsStateWithLifecycle()
     val pickNotice by viewModel.sourcePicks.notice.collectAsStateWithLifecycle()
@@ -562,6 +588,7 @@ private fun MainStudioShell(
                         onGoToTrackAlbum = viewModel::openAlbumForTrack,
                         onGoToTrackArtist = viewModel::openArtistForTrack,
                         onTriggerSync = { viewModel.triggerManualSync() },
+                        firstSongs = rememberFirstSongsActions(viewModel),
                     )
                 }
 
@@ -624,7 +651,7 @@ private fun MainStudioShell(
                         direct = direct,
                         words = state.searchQuery,
                         shown = found,
-                        held = whyHeld("direct", state.transferSnapshot?.connected == true, state.config.offlineOnly),
+                        held = whyHeld(state.holdsRequests, state.config.offlineOnly),
                         isAdmin = state.isAdmin,
                         actions = DirectSearchActions(
                             onWords = viewModel::setDirectSearchWords,
@@ -700,6 +727,7 @@ private fun MainStudioShell(
                     onGoToTrackArtist = viewModel::openArtistForTrack,
                     onCreatePlaylist = { name, comment -> viewModel.createPlaylist(name, comment) },
                     onImportPlaylist = viewModel::openPlaylistImport,
+                    onFindSong = { viewModel.selectTab(AppTab.SEARCH) },
                     onLibraryTrackQueryChange = viewModel.libraryTracks::type,
                     onSelectLibraryTrackSort = viewModel.libraryTracks::sortBy,
                     onToggleLibraryTrackSortOrder = viewModel.libraryTracks::reverse,
@@ -719,7 +747,6 @@ private fun MainStudioShell(
                             aboveTracks = viewModel.uiState.value.libraryCategory == LibraryCategory.TRACKS,
                         )
                     },
-                    onFindSong = { viewModel.selectTab(AppTab.SEARCH) },
                     onRetryStats = viewModel::loadLibraryInsights,
                     onRetryOneStar = viewModel::loadOneStarDeletion,
                     onPlaySong = viewModel::playSongFromStats,
@@ -1135,7 +1162,7 @@ private fun MainStudioShell(
     sourcePick?.let { shown ->
         DownloadOptionsSheet(
             shown = shown,
-            isLive = state.transferSnapshot?.connected == true,
+            isHeld = state.holdsRequests,
             offlineOnly = state.config.offlineOnly,
             onViewTransfers = viewTransfers,
             onDismiss = viewModel.sourcePicks::hide,
@@ -1159,8 +1186,11 @@ private fun MainStudioShell(
             onCloseDiscardReview = viewModel::closeDiscardReview,
             onFindMatches = viewModel::findTransferMatches,
             onCloseMatchPicker = viewModel::closeMatchPicker,
+            onEditMatchDraft = viewModel::editMatchDraft,
             onResolveImportChoice = viewModel::resolveImportChoice,
             onCheckLibrary = viewModel::checkLibrary,
+            onDiagnose = viewModel::diagnoseTransfer,
+            importActions = viewModel.libraryImportActions,
             onReconnect = viewModel::reconnectTransfers,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,

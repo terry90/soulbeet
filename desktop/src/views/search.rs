@@ -291,11 +291,8 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
     let song_key = |track: &CatalogTrack| remote_track_acquire_key(&track.clone().into());
     let song_state = move |track: &CatalogTrack| {
         let key = song_key(track);
-        let (stages, requests) =
-            (studio.acquiring_tracks.read(), studio.active_acquire_requests.read());
-        let job = (requests.values()).find(|request| request.row_key == key);
-        let job = job.and_then(|request| request.job_id.as_deref());
-        let asked = stages.get(&key).map(|badge| (badge, job));
+        let asked = studio.asked_in_search(&key);
+        let asked = asked.as_ref().map(|(badge, job)| (badge, job.as_deref()));
         let has_come = studio.acquired_tracks.read().contains_key(&key);
         ui::song_state(&on_its_way.read(), asked, has_come, track)
     };

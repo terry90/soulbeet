@@ -22,13 +22,14 @@ use client_core::ffi::{
     FfiAudioQualityProfile, FfiAutoBrowseGroupKind, FfiAutoDownloadEvent, FfiAutoNodeKind,
     FfiCachePolicy, FfiCacheStats, FfiCheckOffer, FfiClientConfig, FfiConnectCommand,
     FfiConnectEvent, FfiConnectRepeatMode, FfiConnectState, FfiCurationPatch, FfiDevicePlatform,
-    FfiDomainRevisions, FfiDrainReport, FfiError, FfiLibraryCheck, FfiLookEnd, FfiManualReason,
-    FfiNavidromeCredentials, FfiNotListed, FfiOutboxMutation, FfiPersistedPlaybackSession,
-    FfiPinTarget, FfiPlaybackSnapshot, FfiPlaybackSource, FfiShareDirection, FfiShareTracksRequest,
-    FfiSongResult, FfiSoulbeetAuth, FfiSyncReport, FfiTrackSort, FfiTransferAction,
-    FfiTransferGroup, FfiTransferNote, FfiTransferProblem, FfiTransferResult, FfiTransferSection,
-    FfiTransferSnapshot, FfiTransferState, FfiUserNotification, FfiVoiceMatchKind,
-    SoulbeetCoreHandle, TransferEventListener,
+    FfiDomainRevisions, FfiDrainReport, FfiError, FfiLibraryCheck, FfiLibraryImports, FfiLookEnd,
+    FfiManualReason, FfiNavidromeCredentials, FfiNotListed, FfiOutboxMutation,
+    FfiPersistedPlaybackSession, FfiPinTarget, FfiPlaybackSnapshot, FfiPlaybackSource,
+    FfiShareDirection, FfiShareTracksRequest, FfiSongResult, FfiSoulbeetAuth, FfiSyncReport,
+    FfiTrackSort, FfiTransferAction, FfiTransferGroup, FfiTransferNote, FfiTransferProblem,
+    FfiTransferResult, FfiTransferSection, FfiTransferSnapshot, FfiTransferState,
+    FfiUserNotification, FfiVoiceMatchKind, LibraryImportsListener, SoulbeetCoreHandle,
+    TransferEventListener,
 };
 use client_core::models::{
     LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
@@ -1227,6 +1228,28 @@ impl Drop for ReentrantDropListener {
 }
 
 #[tokio::test]
+async fn a_new_language_tells_the_listener_of_the_imports_again() {
+    struct Told(tokio::sync::mpsc::UnboundedSender<FfiLibraryImports>);
+    impl LibraryImportsListener for Told {
+        fn on_library_imports_changed(&self, imports: FfiLibraryImports) {
+            let _ = self.0.send(imports);
+        }
+    }
+    let tmp = TempDir::new().unwrap();
+    let handle = SoulbeetCoreHandle::open(test_config(&tmp, None, true))
+        .await
+        .unwrap();
+    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let mut within =
+        async |secs| tokio::time::timeout(std::time::Duration::from_secs(secs), told.recv()).await;
+    handle.set_library_imports_listener(Some(Box::new(Told(tell))));
+    within(10).await.expect("told what there is").unwrap();
+    handle.set_active_locale("de".into());
+    // After 5 s it tells by itself that the list is late.
+    within(2).await.expect("told again").unwrap();
+}
+
+#[tokio::test]
 async fn replacing_listener_drops_previous_outside_lock_without_deadlock() {
     let tmp = TempDir::new().unwrap();
     let handle = SoulbeetCoreHandle::open(test_config(&tmp, None, true))
@@ -2220,6 +2243,7 @@ async fn ffi_transfer_listener_forwards_acquire_and_play_auto_download_and_sync_
 fn a_native_app_gets_the_sections_and_actions_of_the_list() {
     use client_core::transfers::TransferSnapshot;
     use shared::download::{DownloadProgress, DownloadState, IndexState};
+    use shared::freshness::Freshness;
     use shared::transfers::transfer_cards;
     use FfiTransferAction as Action;
 
@@ -2243,9 +2267,11 @@ fn a_native_app_gets_the_sections_and_actions_of_the_list() {
     ];
     let snapshot = FfiTransferSnapshot::from(TransferSnapshot {
         connected: true,
+        freshness: Freshness::Live,
         cards: transfer_cards(&rows),
         ..TransferSnapshot::default()
     });
+    assert!(snapshot.groups.iter().all(|group| group.held.is_empty()));
     assert_eq!(snapshot.history, ["Artist/Album/done.flac"]);
     let [matching, failed, queued, done]: [FfiTransferGroup; 4] =
         snapshot.groups.try_into().unwrap();
@@ -2392,4 +2418,73 @@ fn a_native_app_can_ask_for_the_songs_the_library_does_not_show() {
     let missed = (group.items.iter().find(|item| item.title == "missed")).unwrap();
     assert_eq!(missed.menu, [Action::CheckLibrary, Action::Details]);
     assert_eq!(missed.details.as_ref().unwrap().last_check, Some(9));
+}
+
+#[test]
+fn a_native_app_gets_an_old_list_as_an_old_one() {
+    use client_core::transfers::TransferSnapshot;
+    use shared::download::{DownloadProgress, DownloadState, IndexState, LibraryCheck};
+    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+    use shared::freshness::Freshness;
+    use shared::transfers::transfer_cards;
+    use FfiTransferAction as Action;
+
+    let song = |item: &str, state| {
+        DownloadProgress::queued(item.into(), "peer".into(), item.into(), 1).with_state(state)
+    };
+    let running = DownloadProgress {
+        percent: 41.0,
+        speed: 900.0,
+        ..song("Artist/running.flac", DownloadState::InProgress)
+    };
+    let failed = DownloadState::Failed("peer offline".into());
+    let in_album = |row: DownloadProgress| row.with_batch("b1".into(), "Artist - Album".into());
+    let missed = DownloadProgress {
+        index: Some(IndexState::Failed(Failure::new(
+            FailureCode::IndexNotFoundAfterScan,
+            Stage::Index,
+            RetryAdvice::NotRetryable,
+            "not listed",
+        ))),
+        library_check: Some(LibraryCheck::Missed { at: None }),
+        job_id: Some("j1".into()),
+        ..in_album(song("missed.flac", DownloadState::Imported))
+    };
+    let kept = DownloadProgress {
+        retryable: true,
+        ..in_album(song("kept.flac", failed.clone()))
+    };
+    let rows = [running, song("Artist/failed.flac", failed), missed, kept];
+    let told = |freshness| {
+        let told = FfiTransferSnapshot::from(TransferSnapshot {
+            freshness,
+            cards: transfer_cards(&rows),
+            ..TransferSnapshot::default()
+        });
+        let [album, failed, running]: [FfiTransferGroup; 3] = told.groups.try_into().unwrap();
+        assert_eq!(
+            (failed.main, failed.menu),
+            (Some(Action::RemoveFromList), vec![Action::Details]),
+            "the place of a button does not change"
+        );
+        let songs: Vec<_> = album.items.into_iter().flat_map(|song| song.menu).collect();
+        assert_eq!(songs, [Action::TryAgain, Action::Details]);
+        let held = [failed.held, album.held];
+        (running.notes, running.details.speed_bps, held)
+    };
+    assert_eq!(
+        told(Freshness::Live),
+        (
+            vec![FfiTransferNote::Downloading { percent: 41 }],
+            900.0,
+            [vec![], vec![]]
+        )
+    );
+    let (notes, speed, [failed, album]) = told(Freshness::Stale);
+    assert_eq!(notes, [FfiTransferNote::LastUpdate { percent: 41 }]);
+    assert_eq!(speed, 0.0);
+    assert_eq!(failed, [Action::RemoveFromList]);
+    assert!(album.contains(&Action::CheckLibrary), "{album:?}");
+    assert!(album.contains(&Action::TryAgain), "of one of its songs");
+    assert!(!album.contains(&Action::Details));
 }

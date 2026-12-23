@@ -15,6 +15,8 @@ pub enum FieldLook {
     Compact,
     /// The login form's field.
     Login,
+    /// A field on a card, as high as the buttons beside it.
+    Card,
     /// A borderless field that fills a row of the search bar. Its text
     /// colour comes from the added classes.
     Bar,
@@ -27,6 +29,7 @@ impl FieldLook {
             FieldLook::Tall => "w-full h-[44px] px-[14px] rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid/60 aria-invalid:border-beet-crimson-text disabled:text-beet-text-secondary focus:outline-none text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
             FieldLook::Compact => "w-full min-h-[36px] h-[36px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
             FieldLook::Login => "w-full min-h-[44px] h-[44px] px-[13px] rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
+            FieldLook::Card => "w-full min-h-[44px] h-[44px] px-[12px] rounded-[8px] bg-beet-canvas border border-beet-border-default focus:border-beet-leaf-solid focus:outline-hidden focus-visible:shadow-none text-[14px] text-beet-text-primary read-only:cursor-wait transition-colors",
             FieldLook::Bar => "flex-1 min-w-0 h-[44px] p-0 bg-transparent border-0 rounded-none outline-none appearance-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary [&::-webkit-search-cancel-button]:hidden",
         }
     }
@@ -41,6 +44,8 @@ pub enum FieldKind {
     Password,
     /// Words to search for.
     Search,
+    /// A web address.
+    Link,
 }
 
 impl FieldKind {
@@ -49,6 +54,7 @@ impl FieldKind {
             FieldKind::Text => "text",
             FieldKind::Password => "password",
             FieldKind::Search => "search",
+            FieldKind::Link => "url",
         }
     }
 }
@@ -96,6 +102,10 @@ pub struct TextInputProps {
     pub value: Option<String>,
     #[props(default)]
     pub oninput: Option<EventHandler<String>>,
+    /// The first text of a field that keeps its own, without a `value`. The desktop window gets a
+    /// `value` back later than the next keys, which that would undo.
+    #[props(default, into)]
+    pub starts_with: Option<String>,
     #[props(into)]
     pub placeholder: String,
     /// The id a `label` names in its `for`.
@@ -115,6 +125,9 @@ pub struct TextInputProps {
     /// Automatically enabled for password fields and fields with `autofill`.
     #[props(default)]
     pub no_autocorrect: bool,
+    /// Keeps the text and the focus while nothing may be typed.
+    #[props(default)]
+    pub readonly: bool,
     /// What the Enter key on a phone keyboard says, such as "search".
     #[props(default)]
     pub enterkeyhint: Option<&'static str>,
@@ -147,6 +160,10 @@ pub fn TextInput(props: TextInputProps) -> Element {
         true => props.look.class().to_string(),
         false => format!("{} {}", props.look.class(), props.class),
     };
+    // Every render writes a `value` that is there again, and one of None empties the field.
+    let value: Vec<Attribute> = (props.value.into_iter())
+        .map(|text| Attribute::new("value", text, None, true))
+        .collect();
     let disable_autocorrect =
         props.no_autocorrect || props.kind == FieldKind::Password || props.autofill.is_some();
     rsx! {
@@ -160,12 +177,13 @@ pub fn TextInput(props: TextInputProps) -> Element {
             autocapitalize: disable_autocorrect.then_some("none"),
             "autocorrect": disable_autocorrect.then_some("off"),
             spellcheck: disable_autocorrect.then_some("false"),
+            readonly: props.readonly,
             placeholder: props.placeholder,
             aria_label: props.aria_label,
             disabled: props.disabled,
             aria_invalid: props.invalid.then_some("true"),
             aria_describedby: props.described_by,
-            value: props.value,
+            initial_value: props.starts_with,
             oninput: move |evt: Event<FormData>| {
                 if let Some(oninput) = oninput {
                     oninput.call(evt.value());
@@ -181,6 +199,7 @@ pub fn TextInput(props: TextInputProps) -> Element {
                     onmounted.call(evt);
                 }
             },
+            ..value,
         }
     }
 }

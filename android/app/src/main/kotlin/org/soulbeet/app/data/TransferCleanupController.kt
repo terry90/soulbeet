@@ -21,8 +21,10 @@ data class DiscardReviewUiState(
 sealed interface DiscardStep {
     data object Checking : DiscardStep
 
-    /** [changed] when the server refused the files shown before. */
-    data class Review(val scope: String, val files: List<String>, val changed: Boolean = false) : DiscardStep
+    data class Review(val scope: String, val files: List<String>) : DiscardStep
+
+    /** The files are not the ones that were shown, so nothing was deleted. */
+    data object Changed : DiscardStep
 
     data class Deleting(val files: List<String>) : DiscardStep
 
@@ -36,6 +38,11 @@ sealed interface DiscardStep {
     data object Unconfirmed : DiscardStep
 
     data class Refused(val unreachable: Boolean) : DiscardStep
+
+    val canCheckAgain get() = this is Changed || this is Unconfirmed || this is Refused
+
+    /** Nothing can be deleted here any more. */
+    val isOver get() = this is Left || this is Gone || this is Unsupported
 }
 
 /**
@@ -47,14 +54,16 @@ class TransferCleanupController(
     private val readState: () -> AppUiState,
     private val updateState: ((AppUiState) -> AppUiState) -> Unit,
     private val coreProvider: () -> CoreClient?,
+    /** Another one from the moment the listener signs out. */
+    private val session: () -> Long,
     private val onDiscarded: (title: String, deleted: Int) -> Unit,
     private val text: (Int) -> String,
-    /** Told why, when the row that asked is out of sight. */
+    /** Told why, when no row in sight says it. */
     private val onRefused: (reason: String) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     fun stop(items: List<FfiTransferItem>) {
-        val core = coreProvider() ?: return
+        if (coreProvider() == null) return
         val asked = items.map { it.item } - readState().stoppingTransfers
         if (asked.isEmpty()) return
         updateState {
@@ -64,29 +73,25 @@ class TransferCleanupController(
             )
         }
         scope.launch {
-            val refused = withContext(ioDispatcher) { runCatching { core.stopDownloads(asked) }.exceptionOrNull() }
-            val refusal = refused?.let { TransferRefusal(TransferRequest.STOP, transferRefusal(it, text)) }
+            val answer = ask { it.stopDownloads(asked) } ?: return@launch
+            val refusal = answer.exceptionOrNull()?.let { TransferRefusal(TransferRequest.STOP, text(refusalText(it))) }
             updateState { state ->
-                state.copy(
-                    stoppingTransfers = state.stoppingTransfers - asked.toSet(),
-                    transferRefusals = refusal?.let { state.transferRefusals + asked.associateWith { _ -> it } }
-                        ?: state.transferRefusals,
-                )
+                val stopped = state.copy(stoppingTransfers = state.stoppingTransfers - asked.toSet())
+                if (refusal == null) stopped else stopped.withRefusal(asked, refusal)
             }
-            if (refusal != null && !readState().showTransfersSheet) onRefused(refusal.reason)
+            if (refusal != null && !readState().says(asked, refusal)) onRefused(refusal.reason)
         }
     }
 
     /** The rows say how it goes. A second request while the first is on its way sends nothing. */
     fun checkLibrary(items: List<String>) {
-        val core = coreProvider() ?: return
+        if (coreProvider() == null) return
         updateState { it.copy(transferRefusals = it.transferRefusals - items.toSet()) }
         scope.launch {
-            val refused = withContext(ioDispatcher) { runCatching { core.checkLibrary(items) }.exceptionOrNull() }
-                ?: return@launch
-            val refusal = TransferRefusal(TransferRequest.CHECK_LIBRARY, transferRefusal(refused, text))
-            updateState { it.copy(transferRefusals = it.transferRefusals + items.associateWith { refusal }) }
-            if (!readState().showTransfersSheet) onRefused(refusal.reason)
+            val refused = ask { it.checkLibrary(items) }?.exceptionOrNull() ?: return@launch
+            val refusal = TransferRefusal(TransferRequest.CHECK_LIBRARY, text(refusalText(refused)))
+            updateState { it.withRefusal(items, refusal) }
+            if (!readState().says(items, refusal)) onRefused(refusal.reason)
         }
     }
 
@@ -113,7 +118,7 @@ class TransferCleanupController(
 
     fun checkAgain() {
         val review = readState().discardReview ?: return
-        if (review.step !is DiscardStep.Unconfirmed && review.step !is DiscardStep.Refused) return
+        if (!review.step.canCheckAgain) return
         advance(review, DiscardStep.Checking)
         check(review.item)
     }
@@ -130,7 +135,8 @@ class TransferCleanupController(
         val deleting = review.copy(step = DiscardStep.Deleting(shown.files))
         advance(review, deleting.step)
         scope.launch {
-            val step = ask { it.discardDownloads(review.item, shown.scope) }.toStep(changed = true)
+            val answer = ask { it.discardDownloads(review.item, shown.scope) }?.toStep() ?: return@launch
+            val step = if (answer is DiscardStep.Review) DiscardStep.Changed else answer
             if (step is DiscardStep.Left && step.files.isEmpty()) {
                 updateState { if (it.discardReview == deleting) it.copy(discardReview = null) else it }
                 onDiscarded(review.title, step.deleted)
@@ -142,7 +148,7 @@ class TransferCleanupController(
 
     private fun check(item: String) {
         scope.launch {
-            val step = ask { it.previewDiscard(item) }.toStep(changed = false)
+            val step = ask { it.previewDiscard(item) }?.toStep() ?: return@launch
             readState().discardReview?.takeIf { it.item == item && it.step == DiscardStep.Checking }
                 ?.let { advance(it, step) }
         }
@@ -153,15 +159,18 @@ class TransferCleanupController(
         updateState { if (it.discardReview == from) it.copy(discardReview = from.copy(step = step)) else it }
     }
 
-    private suspend fun ask(request: suspend (CoreClient) -> FfiDiscardReply): Result<FfiDiscardReply> {
+    /** Null once the listener who asked has signed out. */
+    private suspend fun <T> ask(request: suspend (CoreClient) -> T): Result<T>? {
         val core = coreProvider() ?: return Result.failure(IllegalStateException())
-        return withContext(ioDispatcher) { runCatching { request(core) } }
+        val asked = session()
+        val answer = withContext(ioDispatcher) { runCatching { request(core) } }
+        return answer.takeIf { session() == asked }
     }
 
-    private fun Result<FfiDiscardReply>.toStep(changed: Boolean): DiscardStep = fold(
+    private fun Result<FfiDiscardReply>.toStep(): DiscardStep = fold(
         onSuccess = { reply ->
             when (reply) {
-                is FfiDiscardReply.Review -> DiscardStep.Review(reply.scope, reply.files, changed)
+                is FfiDiscardReply.Review -> DiscardStep.Review(reply.scope, reply.files)
                 is FfiDiscardReply.Discarded -> DiscardStep.Left(reply.deleted.toInt(), reply.left)
                 FfiDiscardReply.Gone -> DiscardStep.Gone
                 FfiDiscardReply.Unsupported -> DiscardStep.Unsupported

@@ -11,12 +11,12 @@ use soulbeet_i18n::Locale;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     dashboard::StatsOverview, friendly_error, normalize_mix_slug, playlist_mix_sleeve, use_player,
-    web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, DecisionSong, IconFolderInput,
-    IconListMusic, IconLoader, IconPencil, IconPlay, IconRefreshCw, IconSearch, IconTrash2, IconX,
-    LibraryCareStudio, LibraryImportModal, LibrarySection, MenuTone, PlayerTrack, PlaylistArtwork,
+    web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, DecisionSong, IconLoader,
+    IconPencil, IconPlay, IconRefreshCw, IconSearch, IconTrash2, IconX, LibraryCareStudio,
+    LibraryEmptyActions, LibraryImportModal, LibrarySection, MenuTone, PlayerTrack, PlaylistArtwork,
     PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SectionCount, SectionPicker,
-    SongRowsLoading, StripTab, StudioMenuButton, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
-    SONG_ROWS,
+    SongRowsLoading, StripTab, StudioMenuButton, StudioMenuDivider, StudioMenuItem, TrackRow,
+    TrackRowState, SONG_ROWS,
 };
 
 use crate::auth::use_auth;
@@ -190,7 +190,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     let mut library_import_modal_open = use_signal(|| false);
     let mut delete_playlist_target = use_signal(|| None::<(String, String)>);
     let mut deleting_playlist = use_signal(|| false);
-    let import_service = use_import_service(|_| {});
+    let import_service = use_import_service(|_, _| {});
     let on_view_activity = use_callback(move |()| {
         import_modal_open.set(false);
         navigator.push(Route::ActivityPage {
@@ -673,8 +673,8 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                 "{empty_playlists_message_localized(t, has_navidrome, offline_only)}"
                                             }
                                             if has_navidrome && !offline_only {
-                                                LibraryEmptyActions {
-                                                    on_import_playlist: move |_| import_modal_open.set(true),
+                                                // Import Playlist stands above.
+                                                WaysToStart {
                                                     on_import_disk: move |_| library_import_modal_open.set(true),
                                                 }
                                             }
@@ -1013,7 +1013,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                             AlbumListSort::Recent | AlbumListSort::Frequent
                                         )
                                     {
-                                        LibraryEmptyActions {
+                                        WaysToStart {
                                             on_import_playlist: move |_| import_modal_open.set(true),
                                             on_import_disk: move |_| library_import_modal_open.set(true),
                                         }
@@ -1164,7 +1164,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                         "{empty_artists_message_localized(t, has_navidrome, offline_only)}"
                                     }
                                     if has_navidrome && !offline_only && art_q_norm.is_empty() {
-                                        LibraryEmptyActions {
+                                        WaysToStart {
                                             on_import_playlist: move |_| import_modal_open.set(true),
                                             on_import_disk: move |_| library_import_modal_open.set(true),
                                         }
@@ -1371,36 +1371,25 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
     }
 }
 
+/// The ways to get songs, below a list that has none. A page with its own button for playlists
+/// leaves that way out.
 #[component]
-pub(super) fn LibraryEmptyActions(
-    on_import_playlist: EventHandler<()>,
+pub(super) fn WaysToStart(
+    #[props(default)] on_import_playlist: Option<EventHandler<()>>,
     on_import_disk: EventHandler<()>,
 ) -> Element {
-    let t = use_i18n();
+    let nav = use_navigator();
+    let search = || Route::SearchPage {
+        query: SearchRouteQuery::default(),
+    };
     rsx! {
-        div { class: "flex flex-wrap items-center justify-center gap-2.5 pt-1 min-w-0",
-            Link {
-                to: Route::SearchPage {
-                    query: SearchRouteQuery::default(),
-                },
-                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[color,background-color,border-color,filter]",
-                IconSearch { size: 14 }
-                span { "{t.library_empty_cta_search()}" }
-            }
-            button {
-                r#type: "button",
-                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
-                onclick: move |_| on_import_playlist.call(()),
-                IconListMusic { size: 14 }
-                span { "{t.library_empty_cta_import_playlist()}" }
-            }
-            button {
-                r#type: "button",
-                class: "inline-flex items-center justify-center gap-1.5 min-h-[44px] py-1.5 px-4 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-beet-text-primary text-[13px] font-medium transition-colors cursor-pointer",
-                onclick: move |_| on_import_disk.call(()),
-                IconFolderInput { size: 14 }
-                span { "{t.library_empty_cta_import_disk()}" }
-            }
+        LibraryEmptyActions {
+            on_import_playlist,
+            on_import_disk,
+            on_find: move |()| {
+                nav.push(search());
+            },
+            find_href: search().to_string(),
         }
     }
 }

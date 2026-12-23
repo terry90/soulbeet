@@ -2,10 +2,12 @@
 //! imports alike.
 
 use shared::backends::BackendMeta;
+use shared::freshness::Freshness;
 use shared::transfers::{
     is_active, problem, song_key, song_status, CheckOffer, LookEnd, SongStatus, TransferAction,
     TransferCard, TransferNote, TransferProblem, TransferRefusal, TransferSection,
 };
+use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::Translator;
 
 use super::details::RowDetails;
@@ -67,9 +69,12 @@ pub struct ListRow {
     pub key: String,
     pub section: TransferSection,
     pub title: String,
+    pub is_album: bool,
     pub artist: String,
     /// Its parts, one behind the other.
     pub note: Vec<String>,
+    /// What the note said before a new try or says during it. Its place has room for both.
+    pub other_note: Option<String>,
     /// The service it comes from, where that has lossy files only.
     pub lossy: Option<&'static BackendMeta>,
     pub end: RowEnd,
@@ -85,9 +90,57 @@ pub struct ListRow {
     pub stoppable: Vec<String>,
     /// Whether pressing the row itself opens its details.
     pub opens_details: bool,
+    /// Whether it tells of a request made here, and not of the list: that one is never old.
+    pub is_own: bool,
 }
 
-pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
+impl ListRow {
+    fn song(&self, item: &str) -> Option<SongStatus> {
+        (self.songs.iter())
+            .find(|song| song.item == item)
+            .map(|song| song.status)
+    }
+
+    /// Whether the row has this download and does not offer to import it.
+    pub(super) fn has_moved_on(&self, item: &str) -> bool {
+        let is_its_own = [item, &format!("item:{item}")].contains(&self.key.as_str())
+            || self.song(item).is_some();
+        is_its_own && (self.import.as_ref()).is_none_or(|import| import.item != item)
+    }
+
+    /// Whether an import of this download, which the server took, left the row or came back to it.
+    pub(super) fn has_answered(&self, item: &str) -> bool {
+        self.has_moved_on(item)
+            || !self.busy && (self.import.as_ref()).is_some_and(|import| import.item == item)
+    }
+
+    /// Whether this download is over or starts from the beginning, so that nothing chosen for its
+    /// import is of use any more. An import on its way can still come back.
+    pub(super) fn needs_no_import(&self, item: &str) -> bool {
+        self.has_moved_on(item)
+            && match self.song(item) {
+                Some(status) => !matches!(
+                    status,
+                    SongStatus::NeedsMatch
+                        | SongStatus::Failed
+                        | SongStatus::Waiting
+                        | SongStatus::Organizing
+                ),
+                None => match self.section {
+                    TransferSection::InProgress => !self.stoppable.is_empty(),
+                    section => {
+                        matches!(
+                            section,
+                            TransferSection::NeedsAttention | TransferSection::Completed
+                        )
+                    }
+                },
+            }
+    }
+}
+
+/// The row of a card, from a list this fresh.
+pub fn transfer_row(t: Translator, card: &TransferCard, freshness: Freshness) -> ListRow {
     let section = card.section();
     let offer = card.offer();
     let stoppable: Vec<String> = card.stoppable().map(|row| row.item.clone()).collect();
@@ -104,7 +157,7 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
         _ => RowEnd::None,
     };
     let note = (card.notes().into_iter())
-        .map(|note| note_text(t, note))
+        .map(|note| note_text(t, note.when(freshness)))
         .collect();
     let songs = match card.is_album {
         true => &card.rows[..],
@@ -114,8 +167,10 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
         key: card.key.clone(),
         section,
         title: card.title.clone(),
+        is_album: card.is_album,
         artist: card.artist.clone(),
         note,
+        other_note: None,
         lossy: card.lossy_service(),
         end,
         main: offer.main,
@@ -151,6 +206,7 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
         }),
         stoppable,
         opens_details: card.opens_details(),
+        is_own: false,
     }
 }
 
@@ -159,12 +215,16 @@ fn note_text(t: Translator, note: TransferNote) -> String {
         TransferNote::Problem(problem) => problem_text(t, problem).to_string(),
         TransferNote::NeedAttention(songs) => t.downloads_need_attention(songs as u64),
         TransferNote::AlreadyIn(songs) => t.downloads_already_in(songs as u64),
-        TransferNote::ImportedSongs(songs) => t.activity_count_imported(songs),
+        TransferNote::ImportedSongs(songs) => {
+            let songs = songs as u64;
+            t.activity_count_imported(songs, format_number(t.0, songs))
+        }
         TransferNote::StillDownloading(songs) => t.downloads_still_downloading(songs),
         TransferNote::AddingSongs(songs) => t.downloads_adding_count(songs as u64),
         TransferNote::Cancelled(songs) => t.downloads_batch_cancelled(songs),
         TransferNote::FailedSongs(songs) => t.downloads_batch_failed(songs),
         TransferNote::Downloading(percent) => t.downloads_downloading_pct(percent),
+        TransferNote::LastUpdate(percent) => t.downloads_last_update(percent),
         TransferNote::Queued {
             at_source,
             position,
@@ -203,6 +263,7 @@ pub fn problem_text(t: Translator, problem: TransferProblem) -> &'static str {
 pub fn refusal_text(t: Translator, refusal: TransferRefusal) -> &'static str {
     match refusal {
         TransferRefusal::MovedOn => t.downloads_refused_moved_on(),
+        TransferRefusal::Changed => t.downloads_refused_changed(),
         TransferRefusal::FilesGone => t.downloads_refused_files_gone(),
         TransferRefusal::MatchUnusable => t.downloads_refused_match(),
         TransferRefusal::LinkUnusable => t.downloads_refused_link(),
@@ -233,6 +294,11 @@ pub enum AcquireStage {
         /// What the server said, for the details.
         told: Option<String>,
         can_pick_source: bool,
+    },
+    /// It failed for this reason, and the server has not answered the new try yet.
+    AskedAgain {
+        reason: String,
+        told: Option<String>,
     },
     Downloading,
     Adding,
@@ -268,8 +334,10 @@ impl AcquireTransferRow {
         RowDetails {
             title: self.title.clone(),
             results: match &self.stage {
-                AcquireStage::Failed { reason, told, .. } => {
-                    vec![told.as_ref().unwrap_or(reason).clone()]
+                AcquireStage::Failed { reason, told, .. }
+                | AcquireStage::AskedAgain { reason, told } => {
+                    let told = told.clone().filter(|told| told != reason);
+                    [Some(reason.clone()), told].into_iter().flatten().collect()
                 }
                 _ => vec![],
             },
@@ -285,6 +353,7 @@ pub(super) fn list_rows(
     t: Translator,
     requests: &[AcquireTransferRow],
     cards: &[TransferCard],
+    freshness: Freshness,
 ) -> Vec<ListRow> {
     let mut rows = Vec::new();
     let mut behind = Vec::new();
@@ -299,12 +368,12 @@ pub(super) fn list_rows(
     rows.extend(
         (cards.iter())
             .filter(|card| !behind.contains(&&card.key))
-            .map(|card| transfer_row(t, card)),
+            .map(|card| transfer_row(t, card, freshness)),
     );
     rows
 }
 
-fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
+pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
     use TransferAction as Action;
     let (section, note, main, menu) = match &item.stage {
         AcquireStage::NeedsSource => (
@@ -329,6 +398,12 @@ fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
                 menu,
             )
         }
+        AcquireStage::AskedAgain { .. } => (
+            TransferSection::Failed,
+            Some(t.downloads_asking_again().to_string()),
+            Some(Action::TryAgain),
+            vec![Action::Details],
+        ),
         AcquireStage::Downloading => (
             TransferSection::InProgress,
             Some(t.downloads_state_downloading().to_string()),
@@ -349,18 +424,25 @@ fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
             _ => RowEnd::None,
         },
         section,
+        is_album: false,
         title: item.title.clone(),
         artist: item.artist.clone(),
         note: note.into_iter().collect(),
+        other_note: match &item.stage {
+            AcquireStage::Failed { .. } => Some(t.downloads_asking_again().to_string()),
+            AcquireStage::AskedAgain { reason, .. } => Some(reason.clone()),
+            _ => None,
+        },
         lossy: None,
         main,
         menu,
         songs: vec![],
         import: None,
-        busy: false,
+        busy: matches!(item.stage, AcquireStage::AskedAgain { .. }),
         check: None,
         stoppable: vec![],
         opens_details: section == TransferSection::InProgress,
+        is_own: true,
     }
 }
 
@@ -399,7 +481,7 @@ mod tests {
     fn listed(rows: &[DownloadProgress]) -> ListRow {
         let cards = transfer_cards(rows);
         assert_eq!(cards.len(), 1, "{cards:?}");
-        transfer_row(T, &cards[0])
+        transfer_row(T, &cards[0], Freshness::Live)
     }
 
     #[test]
@@ -505,11 +587,7 @@ mod tests {
             (undecided, vec!["2 still downloading"]),
             (
                 failed,
-                vec![
-                    "The download did not finish",
-                    "2 still downloading",
-                    "1 failed",
-                ],
+                vec!["The download did not finish", "2 still downloading"],
             ),
         ] {
             let rows = [
@@ -562,16 +640,30 @@ mod tests {
                 Some(TryAgain),
                 vec![Details, RemoveFromList],
             ),
+            (
+                AcquireStage::AskedAgain {
+                    reason: "No source has this song".into(),
+                    told: None,
+                },
+                Section::Failed,
+                Some(TryAgain),
+                vec![Details],
+            ),
             (AcquireStage::Adding, Section::InProgress, None, vec![]),
         ];
         for (stage, section, main, menu) in cases {
+            let is_asked = matches!(stage, AcquireStage::AskedAgain { .. });
             let row = acquire_row(T, &request(stage));
+            assert_eq!(row.busy, is_asked);
             assert_eq!((row.section, row.main, row.menu), (section, main, menu));
         }
-        // What the server said is for the details.
+        // What the server said is for the details, after the same words as on the row.
         let failed = request(failed(false));
         assert_eq!(acquire_row(T, &failed).note, ["No source has this song"]);
-        assert_eq!(failed.details().results, ["No peer answered"]);
+        assert_eq!(
+            failed.details().results,
+            ["No source has this song", "No peer answered"]
+        );
     }
 
     #[test]
@@ -587,7 +679,7 @@ mod tests {
         };
         let shown = |stage: AcquireStage, row: DownloadProgress| {
             let cards = transfer_cards(&[row]);
-            let rows = list_rows(T, &[request(stage)], &cards);
+            let rows = list_rows(T, &[request(stage)], &cards, Freshness::Live);
             (rows.into_iter())
                 .map(|row| (row.key, row.main))
                 .collect::<Vec<_>>()

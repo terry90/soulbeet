@@ -1,5 +1,7 @@
 use dioxus::prelude::*;
 
+use crate::HELD_LOOK;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RowActionVariant {
     #[default]
@@ -16,6 +18,9 @@ pub struct RowActionProps {
     /// The action cannot run yet.
     #[props(default)]
     pub disabled: bool,
+    /// Why the action cannot run now. It keeps the keyboard focus, unlike a disabled one.
+    #[props(default)]
+    pub held: Option<&'static str>,
     #[props(default)]
     pub variant: RowActionVariant,
     pub onclick: EventHandler,
@@ -45,11 +50,16 @@ pub fn RowAction(props: RowActionProps) -> Element {
         button {
             r#type: "button",
             class: "inline-flex items-center justify-center gap-1.5 min-h-11 py-1.5 px-3.5 max-w-full [overflow-wrap:anywhere] rounded-[8px] border text-[13px] transition-[color,background-color,border-color,filter] duration-150 disabled:opacity-50 {tone} {cursor}",
+            class: if props.held.is_some() && !props.disabled { "{HELD_LOOK}" },
             disabled: props.busy || props.disabled,
+            aria_disabled: props.held.is_some(),
+            title: props.held,
             aria_busy: props.busy,
             onclick: move |evt: Event<MouseData>| {
                 evt.stop_propagation();
-                props.onclick.call(());
+                if props.held.is_none() {
+                    props.onclick.call(());
+                }
             },
             {props.children}
         }

@@ -129,6 +129,13 @@ impl LibraryImportItemStatus {
     }
 }
 
+/// Marks of an item in `needs_decision` (`LibraryImportItem::skip_kind`).
+pub const SKIP_NO_MATCH: &str = "no_match";
+/// The other songs of this album are imported. Older batches say `no_match` here too.
+pub const SKIP_PARTLY_IMPORTED: &str = "partly_imported";
+pub const SKIP_AS_IS_MISSING_TAGS: &str = "as_is_missing_tags";
+pub const SKIP_CHOICE_INVALID: &str = "choice_invalid";
+
 /// Where a library import batch was initiated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -1,5 +1,6 @@
 package org.soulbeet.app
 
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiOnItsWay
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineArtistMatch
@@ -35,6 +36,6 @@ internal fun transferList(
     songs: Map<String, FfiStanding> = emptyMap(),
     albums: Map<String, FfiStanding> = emptyMap(),
 ) = FfiTransferSnapshot(
-    connected = true, items = emptyList(), groups = emptyList(), history = emptyList(), activeCount = 0u,
+    connected = true, freshness = FfiFreshness.LIVE, items = emptyList(), groups = emptyList(), history = emptyList(), activeCount = 0u,
     needsAttentionCount = 0u, lists = lists, onItsWay = FfiOnItsWay(requests, songs, albums),
 )

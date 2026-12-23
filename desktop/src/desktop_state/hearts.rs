@@ -13,7 +13,6 @@ use ui::{
     PlayerTrack, Removal, SongDecision, Translator,
 };
 
-use super::silent_sync::sync_silently;
 use super::{
     load_pending_discovery_tracks, spawn_studio_task, AccountTasks, DesktopStudio, SyncUiStatus,
 };
@@ -420,18 +419,12 @@ impl DesktopStudio {
         let mut studio = *self;
         studio.refreshing_favorites.set(true);
         AccountTasks::run(self.account_tasks, async move {
-            let current = || studio.is_current_core(&core) && !core.is_offline_only();
-            let config = studio.config.peek().clone();
-            let (account, status) = (studio.bootstrap, studio.sync_status);
-            let mut shown = studio;
-            let show = async {
-                shown.refreshing_favorites.set(false);
-                shown.refresh_cache_and_playlists().await;
-                shown.bump_library();
-            };
-            let tell = studio.tell_lost_removals(&core);
-            sync_silently(&core, &config, account, status, current, show, tell).await;
+            let is_read = studio.sync_silently(&core).await;
             studio.refreshing_favorites.set(false);
+            if is_read {
+                studio.refresh_cache_and_playlists().await;
+                studio.bump_library();
+            }
         });
     }
 }

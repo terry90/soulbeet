@@ -621,6 +621,15 @@
     "max_chars": 96,
     "context": "Desktop device preferences"
   },
+  "settings.desktop.activity.change_play": {
+    "context": "A song that was played without a connection, on the list of changes still to send"
+  },
+  "settings.desktop.activity.change_keep": {
+    "context": "A suggested song its listener kept, on the list of changes still to send"
+  },
+  "settings.desktop.activity.change_drop": {
+    "context": "A suggested song its listener dropped, on the list of changes still to send"
+  },
   "settings.desktop.sync_failed": {
     "slot": "setting_description",
     "max_chars": 96,
@@ -798,11 +807,6 @@
     "max_chars": 32,
     "context": "Listener settings"
   },
-  "settings.library.import_btn": {
-    "slot": "setting_label",
-    "max_chars": 32,
-    "context": "Listener settings"
-  },
   "settings.discovery.turn_off": {
     "slot": "setting_label",
     "max_chars": 32,
@@ -870,6 +874,25 @@
     "slot": "setting_description",
     "max_chars": 64,
     "context": "Listener settings"
+  },
+  "settings.import.mode_tag_in_place_title": {
+    "context": "What an import does with the files",
+    "android": "app"
+  },
+  "settings.import.mode_enrich_title": {
+    "context": "What an import does with the files",
+    "android": "app"
+  },
+  "settings.import.mode_organize_title": {
+    "context": "What an import does with the files",
+    "android": "app"
+  },
+  "settings.import.mode_register_title": {
+    "context": "What an import does with the files",
+    "android": "app"
+  },
+  "settings.status.connected": {
+    "android": "app"
   },
   "settings.sharing.auto_delete_title": {
     "slot": "setting_label",

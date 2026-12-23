@@ -6,19 +6,20 @@ use client_core::models::PinTarget;
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use ui::{
-    use_favorite_rows, use_i18n, use_player, DecisionSong, IconCloudCheck, IconDiscover,
-    IconDownload, IconLibrary, IconPlay, IconRefreshCw, IconShuffle, SongDecision, StudioNavSection,
-    TrackRow, TrackRowState, SONG_ROWS,
+    use_favorite_rows, use_i18n, use_player, ChangingWords, DecisionSong, IconCloudCheck,
+    IconDiscover, IconDownload, IconPlay, IconRefreshCw, IconShuffle, SongDecision,
+    StudioNavSection, TrackRow, TrackRowState, SONG_ROWS,
 };
 
 use crate::desktop_state::{
-    desktop_cover_art_url, filter_tracks_for_offline_play, load_home_snapshot,
-    load_library_starred_tracks, load_tracks_for_album, load_tracks_for_playlist, use_desktop_studio,
-    DesktopStudio, HomeSnapshot, StarredPlay, HOME_STARRED_PREVIEW,
+    desktop_cover_art_url, filter_tracks_for_offline_play, load_library_starred_tracks,
+    load_tracks_for_album, load_tracks_for_playlist, use_desktop_studio, DesktopStudio, StarredPlay,
+    HOME_STARRED_PREVIEW,
 };
 use ui::resume::{use_late_starts, Card, ResumeCard};
 use ui::{PlayerContext, PlayerTrack};
 use crate::local_album::{play_local_album, LocalAlbumCard};
+use crate::views::first_songs::{navidrome_state, read_home, FirstSongsPlace, Songs};
 
 #[derive(Clone, Copy)]
 struct ResumeRevision(Signal<u64>);
@@ -157,16 +158,9 @@ pub fn HomeView() -> Element {
     // All reactive reads happen INSIDE `use_resource` so Dioxus tracks `core`,
     // `library_revision`, and `offline_only` automatically!
     let snapshot = use_resource(move || {
-        let core = studio.core.read().clone();
+        let _core = studio.core.read();
         let _rev = (studio.library_revision)();
-        let offline = player.offline_only();
-        let began = studio.pressed_hearts.peek().now();
-        async move {
-            match core {
-                Some(c) => (load_home_snapshot(&c, offline).await, began),
-                None => (HomeSnapshot::default(), began),
-            }
-        }
+        read_home(studio, player.offline_only())
     });
 
     let cards = use_resume_cards(studio, player);
@@ -202,12 +196,16 @@ pub fn HomeView() -> Element {
         start.call(HomeStart::Starred(action, studio.pressed_hearts.peek().now()));
     };
 
-    let (mut data, began) = snapshot.read().clone().unwrap_or_default();
-    let mut favorites = studio.favorites_now(&data.starred_tracks, began);
+    let read = snapshot.read().clone().flatten();
+    let sync_st = studio.sync_status.read().clone();
+    let navidrome = navidrome_state(studio.bootstrap.read().as_ref());
+    let songs = Songs::of(read.as_ref(), &sync_st, offline_only, navidrome);
+    let read = read.unwrap_or_default();
+    let mut data = read.data;
+    let mut favorites = studio.favorites_now(&data.starred_tracks, read.began);
     favorites.truncate(HOME_STARRED_PREVIEW as usize);
     let favorite_rows = use_favorite_rows("home-favorites", &favorites);
     data.recent_tracks = studio.without_leaving(data.recent_tracks);
-    let sync_st = studio.sync_status.read().clone();
     let current_id = player.current_track().map(|t| t.id);
     let is_playing = player.is_playing();
 
@@ -219,8 +217,10 @@ pub fn HomeView() -> Element {
                     h2 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary",
                         "{t.nav_home()}"
                     }
-                    p { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary mt-1",
-                        "{t.home_desktop_library_stats(data.total_track_count, data.cached_track_count)}"
+                    p {
+                        class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary mt-1",
+                        class: if !songs.is_known() { "invisible" },
+                        "{t.home_desktop_library_stats(data.total_track_count.unwrap_or(0), data.cached_track_count)}"
                     }
                 }
                 div { class: "flex items-center gap-2",
@@ -239,31 +239,12 @@ pub fn HomeView() -> Element {
                         class: "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none text-[12px] font-medium cursor-pointer transition-colors",
                         onclick: move |_| studio.sync_now(false),
                         IconRefreshCw { size: 14 }
-                        span { if sync_st.syncing { "{t.discover_syncing()}" } else { "{t.home_desktop_sync_now()}" } }
+                        SyncWords { songs, syncing: sync_st.syncing }
                     }
                 }
             }
 
-            // Empty Library Prompt
-            if data.total_track_count == 0 {
-                div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-3",
-                    IconLibrary { size: 32, class: "mx-auto text-beet-accent-text".to_string() }
-                    h3 { class: "text-[17px] font-semibold text-beet-text-primary",
-                        "{t.home_desktop_empty_title()}"
-                    }
-                    p { class: "text-[13px] text-beet-text-secondary max-w-md mx-auto",
-                        "{t.home_desktop_empty_body()}"
-                    }
-                    button {
-                        r#type: "button",
-                        disabled: sync_st.syncing || offline_only,
-                        class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer",
-                        onclick: move |_| studio.sync_now(true),
-                        IconRefreshCw { size: 15 }
-                        span { "{t.home_desktop_run_full_sync()}" }
-                    }
-                }
-            }
+            FirstSongsPlace { songs, navidrome }
 
             if !cards.is_empty() {
                 section { class: "space-y-3",
@@ -484,6 +465,24 @@ pub fn HomeView() -> Element {
     }
 }
 
+/// The words of the sync button. Home with music draws the bare word from its first moment on, and
+/// only the guide keeps room for both, because its button changes while the listener looks at it.
+#[component]
+fn SyncWords(songs: Songs, syncing: bool) -> Element {
+    let t = use_i18n();
+    let word = if syncing { t.discover_syncing() } else { t.home_desktop_sync_now() };
+    rsx! {
+        if matches!(songs, Songs::Some | Songs::Unasked) {
+            span { "{word}" }
+        } else {
+            ChangingWords {
+                words: vec![t.home_desktop_sync_now().into(), t.discover_syncing().into()],
+                showing: word,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -562,5 +561,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn words(songs: Songs) -> String {
+        let mut dom = VirtualDom::new_with_props(SyncWords, SyncWordsProps { songs, syncing: false });
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn the_sync_button_has_its_width_before_the_songs_are_known() {
+        assert_eq!(words(Songs::Unasked), words(Songs::Some));
+        assert!(words(Songs::None).contains("Syncing"), "{}", words(Songs::None));
     }
 }

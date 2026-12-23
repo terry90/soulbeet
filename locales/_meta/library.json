@@ -953,6 +953,9 @@
     "context": "Asks once more for a failed import or song",
     "android": "app"
   },
+  "downloads.asking_again": {
+    "context": "Beside a failed song, until the server answers the new request for it"
+  },
   "downloads.match_again": {
     "slot": "android_menu_item",
     "max_chars": 40,
@@ -967,6 +970,173 @@
     "slot": "android_menu_item",
     "max_chars": 40,
     "context": "Opens the technical side of a download",
+    "android": "app"
+  },
+  "downloads.diag_reason_version": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_duration": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_artist": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_title": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_not_close": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_format": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_bitrate": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_queue": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_locked": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_reason_excluded": {
+    "context": "Why a file a search found was left out",
+    "android": "app"
+  },
+  "downloads.diag_stage_request": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_library": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_metadata": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_search": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_queueing": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_download": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_locating": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_verifying": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_organizing": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_scan": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_delete": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_playlist": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_share": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_stage_tags": {
+    "context": "Step of a download, in what the server recorded about it",
+    "android": "app"
+  },
+  "downloads.diag_advice_later": {
+    "context": "What helps after a download failed",
+    "android": "app"
+  },
+  "downloads.diag_advice_source": {
+    "context": "What helps after a download failed",
+    "android": "app"
+  },
+  "downloads.diag_advice_query": {
+    "context": "What helps after a download failed",
+    "android": "app"
+  },
+  "downloads.diag_advice_manual": {
+    "context": "What helps after a download failed",
+    "android": "app"
+  },
+  "downloads.diag_advice_config": {
+    "context": "What helps after a download failed",
+    "android": "app"
+  },
+  "downloads.diag_advice_no_retry": {
+    "context": "What helps after a download failed",
+    "android": "app"
+  },
+  "downloads.diag_advice_items": {
+    "context": "What helps after a download failed",
+    "android": "app"
+  },
+  "downloads.diag_loading": {
+    "android": "app"
+  },
+  "downloads.diag_empty": {
+    "android": "app"
+  },
+  "downloads.diag_action": {
+    "android": "app"
+  },
+  "downloads.diag_tried_sources": {
+    "android": "app"
+  },
+  "downloads.diag_unknown_source": {
+    "android": "app"
+  },
+  "downloads.diag_search_heading": {
+    "android": "app"
+  },
+  "downloads.diag_responses": {
+    "android": "app"
+  },
+  "downloads.diag_files": {
+    "android": "app"
+  },
+  "downloads.diag_locked": {
+    "android": "app"
+  },
+  "downloads.diag_below_floor": {
+    "android": "app"
+  },
+  "downloads.diag_non_audio": {
+    "android": "app"
+  },
+  "downloads.diag_query": {
+    "android": "app"
+  },
+  "downloads.diag_closest_skipped": {
+    "android": "app"
+  },
+  "downloads.diag_stage_timeline": {
+    "context": "Opens the list of the steps",
     "android": "app"
   },
   "downloads.details_for": {
@@ -1074,6 +1244,29 @@
   "downloads.downloading_pct": {
     "android": "app"
   },
+  "downloads.none_active": {
+    "android": "app"
+  },
+  "downloads.last_update": {
+    "context": "In place of Downloading 41% while the connection is gone. Keep it as short: it must fit on the same line",
+    "android": "app"
+  },
+  "downloads.checking": {
+    "context": "The first list of transfers is on its way",
+    "android": "app"
+  },
+  "downloads.reconnecting": {
+    "context": "Beside the title of a page, with little room",
+    "android": "app"
+  },
+  "downloads.waiting_for_list": {
+    "context": "Under Reconnecting, while there is no list yet",
+    "android": "app"
+  },
+  "downloads.retry_now": {
+    "context": "A small button beside Reconnecting",
+    "android": "app"
+  },
   "downloads.percent": {
     "context": "How much of a song is downloaded",
     "android": "app"
@@ -1113,6 +1306,10 @@
     "context": "After a stop or an import that came too late",
     "android": "app"
   },
+  "downloads.refused_changed": {
+    "context": "After an import was chosen for a download whose files were split or replaced since, as on another device. New matches load below",
+    "android": "app"
+  },
   "downloads.refused_files_gone": {
     "context": "After an import whose files are not as they were",
     "android": "app"
@@ -1146,6 +1343,12 @@
   },
   "downloads.state_in_library": {
     "context": "The library lists the song",
+    "android": "app"
+  },
+  "downloads.state_downloaded": {
+    "android": "app"
+  },
+  "downloads.state_downloading": {
     "android": "app"
   },
   "downloads.state_already_in_library": {
@@ -1285,47 +1488,144 @@
   "downloads.discard_check_again": {
     "android": "app"
   },
-  "downloads.picker_method": {
-    "context": "Accessible name for the import method selector"
-  },
-  "downloads.picker_suggestions": {
-    "slot": "filter_tab",
-    "max_chars": 18,
-    "context": "Suggested recordings or albums"
-  },
-  "downloads.picker_musicbrainz": {
-    "slot": "filter_tab",
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
   "downloads.picker_edit_tags": {
-    "slot": "filter_tab",
-    "max_chars": 22,
-    "context": "Enter track or album details by hand"
-  },
-  "downloads.picker_differences": {
-    "context": "Localized names of the fields that differ from the downloaded file"
+    "context": "Opens the fields for tags typed by hand",
+    "android": "app"
   },
   "downloads.picker_mb_recording": {
+    "context": "Label of a field",
+    "android": "app",
     "protected_terms": [
       "MusicBrainz"
     ]
   },
   "downloads.picker_mb_release": {
+    "context": "Label of a field",
+    "android": "app",
     "protected_terms": [
       "MusicBrainz"
     ]
   },
-  "downloads.picker_album_stamp_tags": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
+  "downloads.picker_check_album": {
+    "context": "Over the releases to choose from",
+    "android": "app"
   },
-  "downloads.picker_track_stamp_tags": {
+  "downloads.picker_check_song": {
+    "context": "Over the recordings to choose from",
+    "android": "app"
+  },
+  "downloads.picker_show_all": {
+    "context": "Shows the rest of a long list of releases",
+    "android": "app"
+  },
+  "downloads.picker_import_edition": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Imports the release that is chosen",
+    "android": "app"
+  },
+  "downloads.picker_import_song": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Imports the recording that is chosen",
+    "android": "app"
+  },
+  "downloads.picker_other_ways": {
+    "context": "Unfolds a link, tags typed by hand and every track by itself",
+    "android": "app"
+  },
+  "downloads.picker_use_link": {
     "protected_terms": [
       "MusicBrainz"
-    ]
+    ],
+    "context": "Opens the field for a link",
+    "android": "app"
+  },
+  "downloads.picker_use_link_hint": {
+    "context": "Under Use a MusicBrainz link, for an album",
+    "android": "app"
+  },
+  "downloads.picker_use_link_hint_song": {
+    "context": "Under Use a MusicBrainz link, for a song",
+    "android": "app"
+  },
+  "downloads.picker_link_import": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Imports the release the typed link leads to",
+    "android": "app"
+  },
+  "downloads.picker_edit_tags_hint": {
+    "context": "Under Edit tags, for an album",
+    "android": "app"
+  },
+  "downloads.picker_edit_tags_hint_song": {
+    "context": "Under Edit tags, for a song",
+    "android": "app"
+  },
+  "downloads.picker_import_singletons": {
+    "context": "Imports every track of an album without the album",
+    "android": "app"
+  },
+  "downloads.picker_import_singletons_hint": {
+    "context": "Under Import tracks separately",
+    "android": "app"
+  },
+  "downloads.picker_tag_import": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Imports the files with the tags typed in",
+    "android": "app"
+  },
+  "downloads.picker_matched_of": {
+    "context": "How many tracks of a release have a file",
+    "android": "app"
+  },
+  "downloads.picker_left_behind": {
+    "context": "Files that no track of a release fits",
+    "android": "app"
+  },
+  "downloads.picker_no_matches": {
+    "context": "Over the field for a link when no release was found",
+    "android": "app"
+  },
+  "downloads.picker_album_missing_tags": {
+    "context": "Over the tags to type in for an album",
+    "android": "app"
+  },
+  "downloads.picker_track_missing_tags": {
+    "context": "Over the tags to type in for a song",
+    "android": "app"
+  },
+  "downloads.picker_artist_album_artist_req": {
+    "context": "Label of a field",
+    "android": "app"
+  },
+  "downloads.picker_album_title_req": {
+    "context": "Label of a field",
+    "android": "app"
+  },
+  "downloads.picker_year_opt": {
+    "context": "Label of a field",
+    "android": "app"
+  },
+  "downloads.picker_artist_req": {
+    "context": "Label of a field",
+    "android": "app"
+  },
+  "downloads.picker_title_req": {
+    "context": "Label of a field",
+    "android": "app"
+  },
+  "downloads.picker_album_opt": {
+    "context": "Label of a field",
+    "android": "app"
+  },
+  "downloads.match_differs": {
+    "context": "In what a release differs from the files. Fields are the words of match_field_*, joined with match_fields"
+  },
+  "downloads.match_fields": {
+    "context": "The last two of several fields, or all before the last and the last"
   },
   "search.open_settings": {
     "slot": "button",
@@ -1790,6 +2090,207 @@
       "MusicBrainz"
     ]
   },
+  "activity.new_import": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Opens the window that imports a folder"
+  },
+  "activity.batch_progress": {
+    "context": "How far an import is, after its state. Kept short in every language, it has one line on a phone",
+    "android": "app"
+  },
+  "activity.last_update": {
+    "context": "In place of the state of an import while the connection is gone",
+    "android": "app"
+  },
+  "activity.last_update_progress": {
+    "context": "In place of how far an import is while the connection is gone. Never longer than that line, so that nothing moves",
+    "android": "app"
+  },
+  "activity.count_already_indexed": {
+    "context": "Counts files, not songs",
+    "android": "app"
+  },
+  "activity.needs_tags": {
+    "context": "In place of Needs a match, for an import that looks nothing up",
+    "android": "app"
+  },
+  "activity.place_of": {
+    "context": "Which song out of how many is shown",
+    "android": "app"
+  },
+  "activity.song_imported": {
+    "context": "Read out by a screen reader once a song that needed the listener is in the library. song is a title or an album",
+    "android": "app"
+  },
+  "activity.song_off_the_list": {
+    "context": "Read out by a screen reader once a song that needed the listener left the list. No file was deleted",
+    "android": "app"
+  },
+  "activity.another_song_first": {
+    "context": "Why the buttons of a song cannot be pressed now",
+    "android": "app"
+  },
+  "activity.being_cancelled": {
+    "context": "Why Pause cannot be pressed now",
+    "android": "app"
+  },
+  "activity.cancel_remaining": {
+    "slot": "android_menu_item",
+    "max_chars": 40,
+    "context": "Opens a question first",
+    "android": "app"
+  },
+  "activity.cancel_remaining_from": {
+    "slot": "android_dialog_title",
+    "max_chars": 60,
+    "context": "Title of the question, with the name of a folder",
+    "android": "app"
+  },
+  "activity.cancel_remaining_confirm": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "android": "app"
+  },
+  "activity.keep_importing": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Leaves the question without cancelling",
+    "android": "app"
+  },
+  "activity.keep_paused": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Leaves the question about an import that is paused",
+    "android": "app"
+  },
+  "activity.label_units": {
+    "context": "How many there are to import, in front of the number",
+    "android": "app"
+  },
+  "activity.label_from": {
+    "context": "In front of the path of the folder that is imported",
+    "android": "app"
+  },
+  "activity.label_to": {
+    "context": "In front of the path the music goes to",
+    "android": "app"
+  },
+  "downloads.try_again_in": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Counts down on the button until it works again",
+    "android": "app"
+  },
+  "activity.library_imports": {
+    "android": "app"
+  },
+  "activity.import_stopped": {
+    "android": "app"
+  },
+  "activity.count_skipped": {
+    "android": "app"
+  },
+  "activity.loading_imports": {
+    "android": "app"
+  },
+  "activity.show_fewer": {
+    "android": "app"
+  },
+  "activity.show_all_imports": {
+    "android": "app"
+  },
+  "activity.pause": {
+    "android": "app"
+  },
+  "activity.resume": {
+    "android": "app"
+  },
+  "activity.pause_import": {
+    "android": "app"
+  },
+  "activity.resume_import": {
+    "android": "app"
+  },
+  "activity.another_running": {
+    "android": "app"
+  },
+  "activity.previous_song": {
+    "android": "app"
+  },
+  "activity.next_song": {
+    "android": "app"
+  },
+  "activity.loading_items": {
+    "android": "app"
+  },
+  "activity.reason_lookup_down": {
+    "android": "app"
+  },
+  "activity.reason_no_match": {
+    "android": "app"
+  },
+  "activity.reason_rest_of_album": {
+    "android": "app"
+  },
+  "activity.reason_missing_tags": {
+    "android": "app"
+  },
+  "activity.reason_release_unfit": {
+    "android": "app"
+  },
+  "activity.reason_folder_read_only": {
+    "android": "app"
+  },
+  "activity.reason_files_gone": {
+    "android": "app"
+  },
+  "activity.reason_files_changed": {
+    "context": "Why a song of an import cannot be imported any more. The import knows only the files its scan found",
+    "android": "app"
+  },
+  "activity.reason_no_music": {
+    "android": "app"
+  },
+  "activity.reason_importer_broken": {
+    "android": "app"
+  },
+  "activity.cancel_remaining_hint": {
+    "android": "app"
+  },
+  "activity.cancel_remaining_text": {
+    "android": "app"
+  },
+  "activity.label_mode": {
+    "android": "app"
+  },
+  "activity.label_started": {
+    "android": "app"
+  },
+  "activity.label_files": {
+    "android": "app"
+  },
+  "activity.label_import_id": {
+    "android": "app"
+  },
+  "activity.status_running": {
+    "android": "app"
+  },
+  "activity.status_paused": {
+    "android": "app"
+  },
+  "activity.progress_aria": {
+    "android": "app"
+  },
+  "activity.single_track": {
+    "android": "app"
+  },
+  "activity.album_n_tracks": {
+    "android": "app"
+  },
+  "activity.refresh_failed": {
+    "android": "app"
+  },
   "activity.subtitle": {
     "protected_terms": [
       "FLAC"
@@ -1816,16 +2317,6 @@
   },
   "activity.count_imported": {
     "android": "app"
-  },
-  "activity.reason_no_mb_match": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
-  "activity.reason_invalid_mb": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
   },
   "activity.no_playlist_imports": {
     "protected_terms": [
@@ -2134,18 +2625,6 @@
       "ListenBrainz"
     ]
   },
-  "library.empty_cta_import_playlist": {
-    "slot": "button",
-    "context": "CTA button to import a playlist from empty library state"
-  },
-  "library.empty_cta_import_disk": {
-    "slot": "button",
-    "context": "CTA button to import music from disk in empty library state"
-  },
-  "library.empty_cta_search": {
-    "slot": "button",
-    "context": "CTA button to search and acquire tracks from empty library state"
-  },
   "care.readiness_failed": {
     "slot": "status",
     "max_chars": 64,
@@ -2269,6 +2748,12 @@
   "library.load_tracks_failed": {
     "context": "In the line above the songs or in their place, beside Retry",
     "android": "app"
+  },
+  "library.load_albums_failed": {
+    "context": "In the place of the albums, above Retry"
+  },
+  "library.load_artists_failed": {
+    "context": "In the place of the artists, above Retry"
   },
   "library.refresh_failed": {
     "context": "In the line above the songs, beside Retry. {time} is a time of day such as 14:32",

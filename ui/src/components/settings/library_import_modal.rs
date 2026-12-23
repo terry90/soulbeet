@@ -1,12 +1,17 @@
 //! Modal for scanning and importing an existing music library.
 
+use dioxus::core::spawn_forever;
+use std::future::Future;
+use std::pin::Pin;
 use dioxus::prelude::*;
+use shared::import_card::ImportRefusal;
 use shared::library_import::{LibraryImportBatch, LibraryImportMode, LibraryScanPreview};
 use soulbeet_i18n::Translator;
 
 use crate::{
-    friendly_error, use_auth, use_i18n, IconCheck, IconChevronDown, IconChevronUp, IconDisc3,
-    IconInfo, IconLibrary, IconLoader, IconMusic, IconRefreshCw, Modal, TextInput,
+    friendly_error_in, library_import_refusal, use_auth, use_i18n, Auth, IconCheck,
+    IconChevronDown, IconChevronUp, IconDisc3, IconInfo, IconLibrary, IconLoader, IconMusic,
+    IconRefreshCw, Modal, Notices, TextInput,
 };
 
 fn folder_display_name(path: &str) -> String {
@@ -103,19 +108,87 @@ fn is_mode_recommended(
     }
 }
 
-/// Modal dialog for scanning unimported files in the user's library (or an external
-/// approved music folder) and starting a persistent background library import or enrichment batch.
+type Answer<T> = Pin<Box<dyn Future<Output = Result<T, String>>>>;
+
+/// What the window asks of its server. An error is what its listener reads.
+#[derive(Clone, Copy, PartialEq)]
+pub struct ImportWindowRequests {
+    /// None for the library itself.
+    pub scan: Callback<Option<String>, Answer<LibraryScanPreview>>,
+    pub start: Callback<(Option<String>, LibraryImportMode), Answer<LibraryImportBatch>>,
+}
+
+/// Asks for the account that is signed in now, and goes on only while it still is.
+async fn ask<T, R: Future<Output = Result<T, ServerFnError>>>(
+    auth: Auth,
+    request: impl FnOnce(String) -> R,
+) -> Result<T, ServerFnError> {
+    let session = auth.peek_session_generation();
+    let Some(user_id) = auth.peek_user_id() else {
+        return std::future::pending().await;
+    };
+    let answer = auth.call(request(user_id)).await;
+    if auth.peek_session_generation() != session {
+        return std::future::pending().await;
+    }
+    answer
+}
+
+/// The window on a page of the server itself.
 #[component]
 pub fn LibraryImportModal(
-    mut open: Signal<bool>,
+    open: Signal<bool>,
     #[props(default)] initial_mode: Option<LibraryImportMode>,
     #[props(default)] initial_source_path: Option<String>,
     #[props(default)] on_started: Option<EventHandler<LibraryImportBatch>>,
 ) -> Element {
     let auth = use_auth();
     let t = use_i18n();
+    let requests = ImportWindowRequests {
+        scan: use_callback(move |source| -> Answer<LibraryScanPreview> {
+            let request = move |user_id| api::scan_unimported_files(source, Some(user_id));
+            Box::pin(
+                async move { (ask(auth, request).await).map_err(|error| friendly_error_in(&error, t)) },
+            )
+        }),
+        start: use_callback(move |(source, mode)| -> Answer<LibraryImportBatch> {
+            let request = move |user_id| api::start_library_import(source, mode, Some(user_id));
+            Box::pin(async move {
+                (ask(auth, request).await).map_err(|error| match library_import_refusal(&error) {
+                    ImportRefusal::AnotherRunning => t.activity_another_running().to_string(),
+                    _ => friendly_error_in(&error, t),
+                })
+            })
+        }),
+    };
+    rsx! {
+        ImportWindow {
+            open,
+            session: auth.session_generation(),
+            requests,
+            initial_mode,
+            initial_source_path,
+            on_started,
+        }
+    }
+}
 
-    let session = auth.session_generation();
+/// Modal dialog for scanning unimported files in the user's library (or an external
+/// approved music folder) and starting a persistent background library import or enrichment batch.
+#[component]
+pub fn ImportWindow(
+    mut open: Signal<bool>,
+    /// Another one means another account, for which the window closes.
+    #[props(default)]
+    session: u64,
+    requests: ImportWindowRequests,
+    #[props(default)] initial_mode: Option<LibraryImportMode>,
+    #[props(default)] initial_source_path: Option<String>,
+    #[props(default)] on_started: Option<EventHandler<LibraryImportBatch>>,
+) -> Element {
+    let t = use_i18n();
+    let notices = try_use_context::<Notices>();
+
     let mut open_session = use_signal(|| None::<u64>);
     let mut scan_req_id = use_signal(|| 0u64);
     let mut scanning = use_signal(|| false);
@@ -131,26 +204,17 @@ pub fn LibraryImportModal(
     let mut personal_mode = use_signal(|| initial_mode);
     let mut show_sample = use_signal(|| false);
 
-    let owner = move || {
-        let session = auth.peek_session_generation();
-        if *open_session.peek() != Some(session) {
-            return None;
-        }
-        Some((session, auth.peek_user_id()?))
-    };
     let run_scan = use_callback(move |source_path: Option<String>| {
-        let Some((session, user_id)) = owner() else {
+        if *open_session.peek() != Some(session) {
             return;
-        };
+        }
         let req_id = scan_req_id.peek().wrapping_add(1);
         scan_req_id.set(req_id);
         scanning.set(true);
         error.set(None);
         spawn(async move {
-            let res = auth
-                .call(api::scan_unimported_files(source_path.clone(), Some(user_id)))
-                .await;
-            if *scan_req_id.peek() != req_id || auth.peek_session_generation() != session {
+            let res = requests.scan.call(source_path.clone()).await;
+            if *scan_req_id.peek() != req_id {
                 return;
             }
             match res {
@@ -161,7 +225,7 @@ pub fn LibraryImportModal(
                 Err(e) => {
                     scanned_source.set(None);
                     preview.set(None);
-                    error.set(Some(friendly_error(&e)));
+                    error.set(Some(e));
                 }
             }
             scanning.set(false);
@@ -257,9 +321,9 @@ pub fn LibraryImportModal(
     };
 
     let handle_start = move |_| {
-        let Some((session, user_id)) = owner() else {
+        if *open_session.peek() != Some(session) {
             return;
-        };
+        }
         if *scanning.peek() || *starting.peek() {
             return;
         }
@@ -285,26 +349,34 @@ pub fn LibraryImportModal(
         };
         starting.set(true);
         error.set(None);
-        spawn(async move {
-            let result = auth
-                .call(api::start_library_import(source, mode, Some(user_id)))
-                .await;
-            if auth.peek_session_generation() != session {
-                return;
+        let window = *scan_req_id.peek();
+        let answer = requests.start.call((source, mode));
+        // Going back closes the window or takes it away with its page.
+        spawn_forever(async move {
+            let result = answer.await;
+            // None once the page is gone, and another number once the window was closed.
+            let now = scan_req_id.try_peek().map(|id| *id).ok();
+            let is_there = now == Some(window) && *open.peek();
+            if is_there {
+                starting.set(false);
             }
             match result {
-                Ok(batch) => {
-                    starting.set(false);
-                    if let Some(handler) = on_started {
-                        open.set(false);
+                Ok(batch) => match on_started.filter(|_| now.is_some()) {
+                    Some(handler) => {
+                        if is_there {
+                            open.set(false);
+                        }
                         handler.call(batch);
-                    } else {
-                        started_batch.set(Some(batch));
                     }
-                }
+                    None if is_there => started_batch.set(Some(batch)),
+                    None => {}
+                },
                 Err(e) => {
-                    starting.set(false);
-                    error.set(Some(friendly_error(&e)));
+                    if is_there {
+                        error.set(Some(e));
+                    } else if let Some(notices) = notices {
+                        notices.show(t.activity_err_start_import(e));
+                    }
                 }
             }
         });
@@ -395,7 +467,7 @@ pub fn LibraryImportModal(
             header: rsx! {
                 div { class: "space-y-1",
                     h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
-                        "{t.settings_import_title()}"
+                        "{t.activity_new_import()}"
                     }
                     p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
                         "{t.settings_import_subtitle()}"

@@ -189,6 +189,8 @@ test('the language menu reaches Russian in short windows and remembers the selec
     await page.setViewportSize({ width, height });
     const positions = await shellPositions(page);
     await language.click();
+    // The page can scroll under the pointer, and an entry that comes under it takes the highlight.
+    await page.mouse.move(0, 0);
     // Test the pointer target before clicking. Playwright can scroll a clipped
     // ancestor and reach a choice a listener can't actually see.
     await expect(menu).toBeVisible();
@@ -320,7 +322,11 @@ test('mix removal names the affected playlists and only saves after confirmation
   }
   expect(writes).toHaveLength(0);
   await page.getByRole('switch', { name: 'Enable Fresh Picks playlist' }).click();
-  const result = await save(dialog.getByRole('button', { name: 'Turn off', exact: true }));
+  const turnOff = dialog.getByRole('button', { name: 'Turn off', exact: true });
+  await expect(turnOff).toBeVisible();
+  // A press right after the question opened is no answer to it.
+  await page.waitForTimeout(600);
+  const result = await save(turnOff);
   expect(result.discovery_profiles.split(',').sort()).toEqual(['Adventurous', 'Conservative']);
   expect(result.discovery_enabled).toBe(true);
   expect(writes).toHaveLength(1);

@@ -51,11 +51,13 @@ import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiDrainReport
+import org.soulbeet.core.FfiLibraryImports
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiSyncReport
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiUserNotification
+import org.soulbeet.core.LibraryImportsListener
 import org.soulbeet.core.TransferEventListener
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
@@ -295,8 +297,8 @@ class SoulbeetConnectController internal constructor(
     private val _transferSnapshot = MutableStateFlow<FfiTransferSnapshot?>(null)
     val transferSnapshot: StateFlow<FfiTransferSnapshot?> = _transferSnapshot.asStateFlow()
 
-    private val _isConnectingTransfersWs = MutableStateFlow(false)
-    val isConnectingTransfersWs: StateFlow<Boolean> = _isConnectingTransfersWs.asStateFlow()
+    private val _libraryImports = MutableStateFlow<FfiLibraryImports?>(null)
+    val libraryImports: StateFlow<FfiLibraryImports?> = _libraryImports.asStateFlow()
 
     private val _cacheStats = MutableStateFlow<FfiCacheStats?>(null)
     val cacheStats: StateFlow<FfiCacheStats?> = _cacheStats.asStateFlow()
@@ -329,7 +331,6 @@ class SoulbeetConnectController internal constructor(
     private val connectWsJob = AtomicReference<Job?>(null)
     private val connectWsGen = AtomicLong(0L)
     private val connectTransfersWsJob = AtomicReference<Job?>(null)
-    private val connectTransfersWsGen = AtomicLong(0L)
 
     private val periodicSnapshotJob = AtomicReference<Job?>(null)
     private val volumeDebounceJob = AtomicReference<Job?>(null)
@@ -347,6 +348,8 @@ class SoulbeetConnectController internal constructor(
 
     private val volumeReceiverLock = Any()
     private var volumeReceiverRegistered: Boolean = false
+
+    private val networkWatch = appContext?.let { NetworkWatch(it, ::askAgainOverNewNetwork) }
 
     private val volumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -626,7 +629,8 @@ class SoulbeetConnectController internal constructor(
         val cfgProvider = configProvider ?: return
         if (!attached.get() || SoulbeetCoreProvider.isExplicitlyUnconfigured()) return
         val needConnect = _connectState.value?.connected != true && !isConnectDialActive()
-        val needTransfers = _transferSnapshot.value?.connected != true && !isTransfersDialActive()
+        // Once asked, the core goes on by itself, with pauses that nothing here may cut short.
+        val needTransfers = _transferSnapshot.value == null
         if (!needConnect && !needTransfers) return
         appScope.launch(ioDispatcher) {
             if (!attached.get() || SoulbeetCoreProvider.isExplicitlyUnconfigured()) return@launch
@@ -635,7 +639,8 @@ class SoulbeetConnectController internal constructor(
             if (core.isOfflineOnly()) return@launch
             val cfg = runCatching { cfgProvider() }.getOrNull() ?: return@launch
             if (!cfg.isConfigured || cfg.offlineOnly) return@launch
-            connectWsIfOnline(core, cfg, force = false)
+            if (needConnect) launchConnectWsDial(core, cfg)
+            if (needTransfers) launchTransfersWsDial(core, cfg)
         }
     }
 
@@ -646,6 +651,7 @@ class SoulbeetConnectController internal constructor(
     fun attachCore(core: CoreClient) {
         attached.set(true)
         registerVolumeObserver()
+        networkWatch?.start()
         ensureCommandWorkerRunning()
         val alreadyAttached = synchronized(attachedCoreLock) {
             if (attachedCoreRef?.get() === core) {
@@ -704,9 +710,6 @@ class SoulbeetConnectController internal constructor(
                 override fun onTransfersChanged(snapshot: FfiTransferSnapshot) {
                     if (!attached.get()) return
                     _transferSnapshot.value = snapshot
-                    if (snapshot.connected) {
-                        _isConnectingTransfersWs.value = false
-                    }
                 }
 
                 override fun onTransferImported(item: String, title: String, batchId: String?) {
@@ -778,6 +781,14 @@ class SoulbeetConnectController internal constructor(
                 }
             },
         )
+
+        core.setLibraryImportsListener(
+            object : LibraryImportsListener {
+                override fun onLibraryImportsChanged(imports: FfiLibraryImports) {
+                    if (attached.get()) _libraryImports.value = imports
+                }
+            },
+        )
     }
 
     /**
@@ -799,10 +810,11 @@ class SoulbeetConnectController internal constructor(
             // Drain any stale queued commands from the detached session.
         }
         unregisterVolumeObserver()
+        networkWatch?.stop()
         _connectState.value = null
         _isConnectingConnectWs.value = false
         _transferSnapshot.value = null
-        _isConnectingTransfersWs.value = false
+        _libraryImports.value = null
         _lastRevisionsSync.value = null
         _pendingDomainRefreshEpoch.value = 0L
         _pendingNotificationsRefreshEpoch.value = 0L
@@ -815,6 +827,7 @@ class SoulbeetConnectController internal constructor(
         if (target != null) {
             runCatching { target.clearEventListener() }
             runCatching { target.clearTransferListener() }
+            runCatching { target.setLibraryImportsListener(null) }
         }
     }
 
@@ -822,9 +835,7 @@ class SoulbeetConnectController internal constructor(
         cancelJob(connectWsJob)
         connectWsGen.incrementAndGet()
         cancelJob(connectTransfersWsJob)
-        connectTransfersWsGen.incrementAndGet()
         _isConnectingConnectWs.value = false
-        _isConnectingTransfersWs.value = false
         if (clearConnectState) {
             _connectState.value = null
             _transferSnapshot.value = null
@@ -925,7 +936,6 @@ class SoulbeetConnectController internal constructor(
         attachCore(core)
         if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured) {
             _isConnectingConnectWs.value = false
-            _isConnectingTransfersWs.value = false
             return
         }
         val needConnect = force || _connectState.value?.connected != true
@@ -934,7 +944,7 @@ class SoulbeetConnectController internal constructor(
             launchConnectWsDial(core, cfg, force = force)
         }
         if (needTransfers) {
-            launchTransfersWsDial(core, cfg, force = force)
+            launchTransfersWsDial(core, cfg)
         }
     }
 
@@ -993,60 +1003,42 @@ class SoulbeetConnectController internal constructor(
         }
     }
 
-    fun launchTransfersWsDial(
-        core: CoreClient,
-        cfg: PersistedAppConfig,
-        force: Boolean = false,
-        notifyOnFailure: Boolean = false,
-    ) {
+    /**
+     * Asks for the list of transfers, until it came or the attempt failed. The core keeps one
+     * connection for it, which this wakes and never doubles.
+     */
+    fun launchTransfersWsDial(core: CoreClient, cfg: PersistedAppConfig): Job? {
         attachCore(core)
-        if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured) {
-            _isConnectingTransfersWs.value = false
-            return
+        if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured) return null
+        connectTransfersWsJob.get()?.takeIf { it.isActive }?.let { running ->
+            askAgainForTransfers(core)
+            return running
         }
-        if (!force && connectTransfersWsJob.get()?.isActive == true) {
-            _isConnectingTransfersWs.value = true
-            return
-        }
-        cancelJob(connectTransfersWsJob)
-        val gen = connectTransfersWsGen.incrementAndGet()
-        _isConnectingTransfersWs.value = true
         val job = appScope.launch(start = CoroutineStart.LAZY) {
-            try {
-                val result = runCatching { core.connectTransfersWs() }
-                if (connectTransfersWsGen.get() != gen || !attached.get()) return@launch
-                result.onFailure { err ->
-                    android.util.Log.w("SoulbeetTransfers", "Failed to connect Transfers WebSocket", err)
-                    if (notifyOnFailure) {
-                        _events.tryEmit(
-                            ConnectControllerEvent.Notice(
-                                "Could not reconnect to Transfers",
-                                isError = true,
-                            ),
-                        )
-                    }
-                }
-                val liveTransfers = runCatching { core.transferSnapshot() }.getOrNull()
-                if (connectTransfersWsGen.get() != gen || !attached.get()) return@launch
-                if (liveTransfers != null) {
-                    _transferSnapshot.value = liveTransfers
-                    _isConnectingTransfersWs.value = false
-                }
-            } finally {
-                if (connectTransfersWsGen.get() == gen) {
-                    _isConnectingTransfersWs.value = false
-                }
+            runCatching { core.connectTransfersWs() }.onFailure { err ->
+                android.util.Log.w("SoulbeetTransfers", "Failed to connect Transfers WebSocket", err)
             }
+            val before = _transferSnapshot.value
+            val told = runCatching { core.transferSnapshot() }.getOrNull() ?: return@launch
+            // What the listener told of meanwhile is newer.
+            if (attached.get()) _transferSnapshot.compareAndSet(before, told)
         }
-        if (replaceJobGuarded(connectTransfersWsJob, job, requireAttached = true)) {
-            job.start()
-        } else if (connectTransfersWsGen.get() == gen) {
-            _isConnectingTransfersWs.value = false
-        }
+        if (!replaceJobGuarded(connectTransfersWsJob, job, requireAttached = true)) return null
+        job.start()
+        return job
+    }
+
+    /** The core never dials twice at once. It remembers this until a running attempt is over. */
+    private fun askAgainForTransfers(core: CoreClient) {
+        appScope.launch { runCatching { core.connectTransfersWs() } }
+    }
+
+    private fun askAgainOverNewNetwork() {
+        val core = synchronized(attachedCoreLock) { attachedCoreRef?.get() } ?: return
+        if (connectTransfersWsJob.get() != null && !core.isOfflineOnly()) askAgainForTransfers(core)
     }
 
     fun isConnectDialActive(): Boolean = connectWsJob.get()?.isActive == true
-    fun isTransfersDialActive(): Boolean = connectTransfersWsJob.get()?.isActive == true
 
     fun updateCachedConnectState(state: FfiConnectState?) {
         _connectState.value = state
@@ -1055,19 +1047,8 @@ class SoulbeetConnectController internal constructor(
         }
     }
 
-    fun updateCachedTransferSnapshot(snapshot: FfiTransferSnapshot?) {
-        _transferSnapshot.value = snapshot
-        if (snapshot?.connected == true) {
-            _isConnectingTransfersWs.value = false
-        }
-    }
-
     fun setConnectingConnectWs(connecting: Boolean) {
         _isConnectingConnectWs.value = connecting
-    }
-
-    fun setConnectingTransfersWs(connecting: Boolean) {
-        _isConnectingTransfersWs.value = connecting
     }
 
     // =========================================================================

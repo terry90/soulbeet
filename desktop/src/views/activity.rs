@@ -1,27 +1,34 @@
 //! Activity in the desktop app: the downloads of the server, the changes that wait for it, and the
 //! music that was shared.
 
+mod imports;
 mod transfers;
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use client_core::models::OutboxRow;
-use client_core::{ShareDirection, ShareHistoryEntry};
+use client_core::models::{DroppedSong, OutboxMutation, OutboxRow};
+use client_core::{ShareDirection, ShareHistoryEntry, SoulbeetCore};
 use dioxus::prelude::*;
 use ui::{
-    use_i18n, use_player, IconClock, IconDownload, IconRefreshCw, SharedMusicMessage, StripTab,
-    TabBadge, TabBadgeTone, TabStrip, Translator,
+    imports_tab_badge, use_i18n, use_list_title, use_player, use_playlist_imports, IconClock,
+    IconDownload, IconLibrary, IconRefreshCw, SharedMusicMessage, StripTab, TabBadge, TabBadgeTone,
+    TabStrip, TransfersStatus, Translator,
 };
 
+use self::imports::ServerImports;
 pub use self::transfers::DesktopTransfersDrawer;
 use self::transfers::ServerTransfers;
 use crate::desktop_state::{use_desktop_studio, SyncUiStatus};
+use crate::library_imports::DesktopImports;
+use crate::playlist_imports::use_playlist_requests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActivityTab {
     #[default]
     Transfers,
+    Imports,
     Offline,
     History,
 }
@@ -30,6 +37,7 @@ impl StripTab for ActivityTab {
     fn id(self) -> &'static str {
         match self {
             Self::Transfers => "transfers",
+            Self::Imports => "imports",
             Self::Offline => "offline",
             Self::History => "history",
         }
@@ -38,6 +46,7 @@ impl StripTab for ActivityTab {
     fn label(self, t: Translator) -> &'static str {
         match self {
             Self::Transfers => t.activity_tab_transfers(),
+            Self::Imports => t.activity_tab_imports(),
             Self::Offline => t.settings_desktop_activity_tab_offline(),
             Self::History => t.activity_tab_history(),
         }
@@ -46,26 +55,36 @@ impl StripTab for ActivityTab {
     fn icon(self) -> Element {
         match self {
             Self::Transfers => rsx! { IconDownload { size: 16 } },
+            Self::Imports => rsx! { IconLibrary { size: 16 } },
             Self::Offline => rsx! { IconRefreshCw { size: 16 } },
             Self::History => rsx! { IconClock { size: 16 } },
         }
     }
 }
 
+impl ActivityTab {
+    /// Whether its list comes over the live connection. When that is lost, it stands beside the title.
+    fn is_live(self) -> bool {
+        matches!(self, Self::Transfers | Self::Imports)
+    }
+}
+
 /// The tabs, with how much waits behind each.
 fn tabs(
-    needs_attention: u32,
-    active: u32,
+    needs_attention: usize,
+    active: usize,
+    imports: Option<TabBadge>,
     sync: &SyncUiStatus,
 ) -> Vec<(ActivityTab, Option<TabBadge>)> {
     vec![
         (
             ActivityTab::Transfers,
             TabBadge::first([
-                (needs_attention as usize, TabBadgeTone::Attention),
-                (active as usize, TabBadgeTone::Active),
+                (needs_attention, TabBadgeTone::Attention),
+                (active, TabBadgeTone::Active),
             ]),
         ),
+        (ActivityTab::Imports, imports),
         (
             ActivityTab::Offline,
             TabBadge::first([
@@ -133,24 +152,45 @@ pub(crate) fn is_outgoing_share(
 }
 
 #[component]
-pub fn ActivityView() -> Element {
+pub fn ActivityView(drawer_is_open: bool) -> Element {
     let t = use_i18n();
+    let mut title = use_list_title();
     let mut studio = use_desktop_studio();
+    let imports = use_context::<DesktopImports>();
+    let server = studio.server.read().clone();
+    let is_asked = server.base_url.is_some() && !server.offline_only;
+    let playlists = use_playlist_imports(
+        is_asked.then_some(server),
+        studio.transfers_snapshot.read().lists,
+        use_playlist_requests(),
+    );
     let tab = (studio.activity_tab)();
-    let tabs = {
-        let transfers = studio.transfers_snapshot.read();
-        tabs(
-            transfers.needs_attention_count,
-            transfers.active_count,
-            &studio.sync_status.read(),
-        )
+    let (tabs, has_rows) = {
+        let (active, needs_attention) = studio.transfer_counts();
+        let imports = imports_tab_badge(imports.open_songs(), imports.unfinished(), playlists);
+        let tabs = tabs(needs_attention, active, imports, &studio.sync_status.read());
+        let has_downloads = !studio.transfers_snapshot.read().cards.is_empty();
+        (tabs, has_downloads || !studio.acquire_rows().is_empty())
     };
     rsx! {
         div { class: "p-[24px] space-y-[32px] max-w-4xl mx-auto",
             header { class: "space-y-[16px]",
                 div { class: "space-y-[4px]",
-                    h2 { class: "text-[24px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary",
-                        "{t.activity_title()}"
+                    div { class: "flex items-center",
+                        h2 {
+                            class: "min-w-0 text-[24px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary outline-none",
+                            tabindex: "-1",
+                            onmounted: move |e| title.set(Some(e.data())),
+                            "{t.activity_title()}"
+                        }
+                        if tab.is_live() {
+                            TransfersStatus {
+                                title,
+                                has_rows: has_rows && tab == ActivityTab::Transfers,
+                                is_covered: drawer_is_open,
+                                class: "ml-[12px]",
+                            }
+                        }
                     }
                     p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
                         "{t.settings_desktop_activity_subtitle()}"
@@ -168,8 +208,11 @@ pub fn ActivityView() -> Element {
                 id: "activity-panel-{tab.id()}",
                 role: "tabpanel",
                 aria_labelledby: "activity-tab-{tab.id()}",
+                // What is open in it stays open behind the other tabs.
+                ServerTransfers { shown: tab == ActivityTab::Transfers, is_covered: drawer_is_open }
                 match tab {
-                    ActivityTab::Transfers => rsx! { ServerTransfers {} },
+                    ActivityTab::Transfers => rsx! {},
+                    ActivityTab::Imports => rsx! { ServerImports { playlists } },
                     ActivityTab::Offline => rsx! { OfflineChanges {} },
                     ActivityTab::History => rsx! { SharedMusic {} },
                 }
@@ -183,8 +226,59 @@ const HEADING: &str =
 const SHARED_MUSIC: &str = "shared-music";
 const CARD: &str = "rounded-[12px] bg-beet-surface border border-beet-border-subtle";
 const HINT: &str = "text-[13px] leading-[1.45] text-beet-text-secondary";
-/// The button of a heading, which is no higher than the heading itself.
-const HEADING_ACTION: &str = "-my-[7px] inline-flex items-center gap-[8px] h-[36px] px-[16px] shrink-0 rounded-full bg-beet-surface-high border border-beet-border-default text-[13px] font-medium whitespace-nowrap text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
+const HEADING_ACTION: &str = "inline-flex items-center gap-[8px] h-[36px] px-[16px] shrink-0 rounded-full bg-beet-surface-high border border-beet-border-default text-[13px] font-medium whitespace-nowrap text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
+
+/// A change for the server, with the title and the artist of its song where the library knows it.
+#[derive(Debug, Clone, PartialEq)]
+struct Change {
+    row: OutboxRow,
+    song: Option<(String, String)>,
+}
+
+/// The changes the server refused for good, then those that wait for it.
+async fn offline_changes(core: &SoulbeetCore) -> Vec<Change> {
+    let mut rows = core.outbox().dead_lettered().await.unwrap_or_default();
+    rows.extend(core.outbox().pending().await.unwrap_or_default());
+    let ids: Vec<String> = rows.iter().map(|row| row.song_id.clone()).collect();
+    let songs = core.get_tracks_by_ids(&ids).await.unwrap_or_default();
+    // The library forgets a dropped song, also for the changes made to it before.
+    let dropped: HashMap<String, DroppedSong> = (rows.iter())
+        .filter_map(|row| Some((row.song_id.clone(), row.dropped_song()?)))
+        .collect();
+    (rows.into_iter())
+        .map(|row| Change {
+            song: (songs.iter())
+                .find(|song| song.id == row.song_id)
+                .map(|song| (song.title.clone(), song.artist_name.clone()))
+                .or_else(|| {
+                    let song = dropped.get(&row.song_id)?;
+                    Some((song.title.clone(), song.artist.clone()))
+                }),
+            row,
+        })
+        .collect()
+}
+
+fn change_text(t: Translator, row: &OutboxRow) -> String {
+    match serde_json::from_str(&row.payload_json) {
+        Ok(OutboxMutation::Scrobble { .. }) => t.settings_desktop_activity_change_play().into(),
+        Ok(OutboxMutation::Keep { .. }) => t.settings_desktop_activity_change_keep().into(),
+        Ok(OutboxMutation::Drop { .. }) => t.settings_desktop_activity_change_drop().into(),
+        Ok(OutboxMutation::Star { starred: true, .. }) => {
+            t.settings_desktop_activity_change_favorite().into()
+        }
+        Ok(OutboxMutation::Star { starred: false, .. }) => {
+            t.settings_desktop_activity_change_unfavorite().into()
+        }
+        Ok(OutboxMutation::Rate { rating: 0, .. }) => {
+            t.settings_desktop_activity_change_unrated().into()
+        }
+        Ok(OutboxMutation::Rate { rating, .. }) => {
+            t.settings_desktop_activity_change_rating(rating)
+        }
+        Err(_) => row.kind.clone(),
+    }
+}
 
 /// The button at the end of a line, which stays as high as its words.
 const LINE_ACTION: &str = "-my-[5px] inline-flex items-center h-[28px] shrink-0 text-[13px] font-medium whitespace-nowrap text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
@@ -197,11 +291,12 @@ fn OfflineChanges() -> Element {
     let rows = use_resource(move || {
         let core = studio.core.read().clone();
         let _rev = (studio.library_revision)();
-        // Reload the list after each drain: a drain changes the count, not the library.
-        let _pending = studio.sync_status.read().pending_outbox_count;
+        // Reload the list after each drain: a drain changes the counts, not the library.
+        let sync = studio.sync_status.read();
+        let _counts = (sync.pending_outbox_count, sync.dead_letter_count);
         async move {
             match core {
-                Some(c) => c.outbox().pending().await.unwrap_or_default(),
+                Some(core) => offline_changes(&core).await,
                 None => Vec::new(),
             }
         }
@@ -219,17 +314,22 @@ fn OfflineChanges() -> Element {
 
 #[component]
 fn ChangeList(
-    rows: Vec<OutboxRow>,
+    rows: Vec<Change>,
     sync: SyncUiStatus,
     can_sync: bool,
     on_sync: EventHandler,
     on_retry: EventHandler,
 ) -> Element {
     let t = use_i18n();
+    let (failed, rows): (Vec<_>, Vec<_>) =
+        rows.into_iter().partition(|change| change.row.dead_letter);
     rsx! {
         section { class: "space-y-[12px]",
             div { class: "flex items-center justify-between gap-[12px]",
-                h3 { class: HEADING, "{t.settings_desktop_activity_pending_offline_title()}" }
+                div { class: "space-y-[7px]",
+                    h3 { class: HEADING, "{t.settings_desktop_activity_pending_offline_title()}" }
+                    p { class: HINT, "{t.settings_desktop_activity_pending_offline_desc()}" }
+                }
                 button {
                     r#type: "button",
                     disabled: !can_sync,
@@ -253,54 +353,53 @@ fn ChangeList(
                     }
                 }
             }
-            if let Some(said) = sync.last_error {
-                div { role: "alert", class: "space-y-[4px]",
-                    p { class: "text-[13px] leading-[1.45] text-beet-crimson-text",
+            if !failed.is_empty() {
+                Changes { rows: failed }
+            }
+            if let Some(problem) = sync.problem {
+                div { role: "alert", class: "space-y-[4px] text-[13px] leading-[1.45]",
+                    p { class: "text-beet-crimson-text",
                         "{t.settings_desktop_activity_sync_unfinished()}"
                     }
-                    Said { text: said }
+                    p { class: "text-beet-text-secondary", {problem.text(t)} }
                 }
             }
             if rows.is_empty() {
-                p { class: "{CARD} p-[20px] {HINT}",
-                    "{t.settings_desktop_activity_pending_offline_empty()}"
-                }
-            } else {
-                ul { class: "{CARD} divide-y divide-beet-border-subtle",
-                    for row in rows {
-                        li {
-                            key: "{row.seq}",
-                            class: "px-[16px] py-[10px] flex items-center justify-between gap-[12px] text-[12px]",
-                            div { class: "min-w-0 space-y-[4px]",
-                                div { class: "flex flex-wrap items-center gap-[8px]",
-                                    span { class: "px-[6px] py-[2px] rounded bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[10px] font-semibold uppercase",
-                                        "{row.kind}"
-                                    }
-                                    span { class: "tabular-nums-mono text-beet-text-primary [overflow-wrap:anywhere]", "{row.song_id}" }
-                                }
-                                if let Some(said) = row.last_error {
-                                    Said { text: said }
-                                }
-                            }
-                            span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary whitespace-nowrap shrink-0",
-                                "{t.settings_desktop_activity_retries_count(row.attempts.max(0) as u64)}"
-                            }
-                        }
+                if sync.problem.is_none() && sync.dead_letter_count == 0 {
+                    p { class: "{CARD} p-[20px] {HINT}",
+                        "{t.settings_desktop_activity_pending_offline_empty()}"
                     }
                 }
+            } else {
+                Changes { rows }
             }
         }
     }
 }
 
-/// The words of a server, which are shown on request only.
 #[component]
-fn Said(text: String) -> Element {
+fn Changes(rows: Vec<Change>) -> Element {
     let t = use_i18n();
     rsx! {
-        details { class: "text-[12px] leading-[1.45] text-beet-text-secondary",
-            summary { class: "w-fit cursor-pointer hover:text-beet-text-primary", "{t.downloads_diag_details()}" }
-            p { class: "mt-[4px] [overflow-wrap:anywhere]", "{text}" }
+        ul { class: "{CARD} divide-y divide-beet-border-subtle",
+            for Change { row , song } in rows {
+                li {
+                    key: "{row.seq}",
+                    class: "px-[16px] py-[10px] flex items-center justify-between gap-[12px]",
+                    div { class: "min-w-0 space-y-[4px] text-[12px] leading-[1.45] text-beet-text-secondary",
+                        p { class: "text-[13px] font-medium text-beet-text-primary [overflow-wrap:anywhere]",
+                            if let Some((title, _)) = &song { "{title}" } else { "{row.song_id}" }
+                        }
+                        p { class: "[overflow-wrap:anywhere]",
+                            if let Some((_, artist)) = &song { "{artist} · " }
+                            "{change_text(t, &row)}"
+                        }
+                    }
+                    span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary whitespace-nowrap shrink-0",
+                        "{t.settings_desktop_activity_retries_count(row.attempts.max(0) as u64)}"
+                    }
+                }
+            }
         }
     }
 }
@@ -416,7 +515,7 @@ fn SharedMusic() -> Element {
                     button {
                         r#type: "button",
                         disabled: share_loading(),
-                        class: "inline-flex items-center gap-[8px] h-[36px] px-[12px] rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium whitespace-nowrap shrink-0 text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+                        class: "{HEADING_ACTION}",
                         // What stands in the place of the list has the button then, if any helps.
                         class: if !has_server || offline_only || share_error.read().is_some() { "invisible" },
                         onclick: move |_| {
@@ -539,6 +638,7 @@ fn SharedMusic() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_state::SyncProblem;
 
     fn waiting(pending: usize, failed: usize) -> SyncUiStatus {
         SyncUiStatus {
@@ -552,15 +652,27 @@ mod tests {
     fn each_tab_has_the_number_of_what_waits_behind_it() {
         use TabBadgeTone::*;
         let badge = |count, tone| Some(TabBadge { count, tone });
-        for (attention, active, sync, transfers, offline) in [
-            (0, 0, waiting(0, 0), None, None),
-            (2, 3, waiting(4, 0), badge(2, Attention), badge(4, Active)),
-            (0, 3, waiting(4, 1), badge(3, Active), badge(1, Error)),
+        for (transfers, imports, sync, [first, second, offline]) in [
+            ((0, 0), None, waiting(0, 0), [None, None, None]),
+            (
+                (2, 3),
+                badge(1, Active),
+                waiting(4, 0),
+                [badge(2, Attention), badge(1, Active), badge(4, Active)],
+            ),
+            (
+                (0, 3),
+                badge(5, Attention),
+                waiting(4, 1),
+                [badge(3, Active), badge(5, Attention), badge(1, Error)],
+            ),
         ] {
+            let (attention, active) = transfers;
             assert_eq!(
-                tabs(attention, active, &sync),
+                tabs(attention, active, imports, &sync),
                 [
-                    (ActivityTab::Transfers, transfers),
+                    (ActivityTab::Transfers, first),
+                    (ActivityTab::Imports, second),
                     (ActivityTab::Offline, offline),
                     (ActivityTab::History, None),
                 ]
@@ -568,23 +680,142 @@ mod tests {
         }
     }
 
+    fn change(seq: i64, mutation: OutboxMutation, song: Option<(&str, &str)>) -> Change {
+        let row = OutboxRow {
+            seq,
+            idempotency_key: format!("k{seq}"),
+            kind: mutation.kind_name().into(),
+            song_id: mutation.song_id().into(),
+            payload_json: serde_json::to_string(&mutation).unwrap(),
+            created_at: 0,
+            attempts: 2,
+            last_error: None,
+            next_retry_at: 0,
+            dead_letter: false,
+        };
+        let song = song.map(|(title, artist)| (title.into(), artist.into()));
+        Change { row, song }
+    }
+
+    fn star(song_id: &str, starred: bool) -> OutboxMutation {
+        OutboxMutation::Star {
+            song_id: song_id.into(),
+            starred,
+            discovery_track_id: None,
+        }
+    }
+
+    fn rate(song_id: &str, rating: u8) -> OutboxMutation {
+        OutboxMutation::Rate {
+            song_id: song_id.into(),
+            rating,
+            discovery_track_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn offline_changes_name_a_song_that_was_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::desktop_state::tests::test_client_config(dir.path());
+        let core = SoulbeetCore::init(config).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO tracks (id, title, artist_name, album_name, updated_at)
+                VALUES ('song-1', 'Amber', 'Cedar Falls', 'Home', 1);
+             INSERT INTO discovery_tracks (id, song_id, artist, title, status, updated_at)
+                VALUES ('found-2', 'song-2', 'Hollow Pines', 'Birch', 'pending', 1);",
+        )
+        .execute(core.pool())
+        .await
+        .unwrap();
+        let drop = |song: &str, found: Option<&str>| OutboxMutation::Drop {
+            song_id: song.into(),
+            discovery_track_id: found.map(String::from),
+            confirm_delete: true,
+        };
+        for mutation in [
+            rate("song-1", 2),
+            drop("song-1", None),
+            drop("song-2", Some("found-2")),
+            drop("song-3", None),
+        ] {
+            core.enqueue_mutation(mutation).await.unwrap();
+        }
+        assert!(core.get_track("song-1").await.unwrap().is_none());
+        // As an earlier version kept it.
+        let old = serde_json::to_string(&drop("song-4", None)).unwrap();
+        sqlx::query(
+            "INSERT INTO mutation_outbox (idempotency_key, kind, song_id, payload_json, created_at)
+                VALUES ('old', 'drop', 'song-4', ?, 1)",
+        )
+        .bind(old)
+        .execute(core.pool())
+        .await
+        .unwrap();
+
+        let amber = Some(("Amber".to_string(), "Cedar Falls".to_string()));
+        let birch = Some(("Birch".to_string(), "Hollow Pines".to_string()));
+        let changes = offline_changes(&core).await;
+        let t = Translator(ui::Locale::De);
+        let said: Vec<_> = (changes.iter())
+            .map(|change| (change_text(t, &change.row), change.song.clone()))
+            .collect();
+        let dropped = t.settings_desktop_activity_change_drop().to_string();
+        assert_eq!(
+            said,
+            [
+                (t.settings_desktop_activity_change_rating(2), amber.clone()),
+                (dropped.clone(), amber),
+                (dropped.clone(), birch),
+                (dropped.clone(), None),
+                (dropped, None),
+            ]
+        );
+    }
+
     #[test]
-    fn a_change_that_failed_says_so_and_keeps_the_words_of_the_server_for_the_details() {
+    fn offline_changes_name_their_song_and_what_was_done_to_it() {
         fn page() -> Element {
-            let row = OutboxRow {
-                seq: 1,
-                idempotency_key: "k1".into(),
-                kind: "star".into(),
-                song_id: "song-1".into(),
-                payload_json: "{}".into(),
-                created_at: 0,
-                attempts: 2,
-                last_error: Some("502 Bad Gateway".into()),
-                next_retry_at: 0,
-                dead_letter: false,
+            let refused = |mut change: Change| {
+                change.row.dead_letter = true;
+                change
             };
+            let rows = vec![
+                refused(change(1, rate("song-1", 4), Some(("Amber", "Cedar Falls")))),
+                change(2, star("song-2", false), Some(("Birch", "Cedar Falls"))),
+                change(3, star("song-3", true), None),
+            ];
+            use_context_provider(|| Signal::new(ui::Locale::De));
+            rsx! { ChangeList { rows, sync: waiting(2, 1), can_sync: true, on_sync: |()| {}, on_retry: |()| {} } }
+        }
+        let mut dom = VirtualDom::new(page);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let de = Translator(ui::Locale::De);
+        let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text}: {html}"));
+        // The one the server refused stands under its count, before those that wait.
+        assert!(at(&de.downloads_batch_failed(1)) < at("Amber"));
+        assert!(at("Amber") < at("Birch"));
+        at(&format!(
+            "Cedar Falls · {}",
+            de.settings_desktop_activity_change_rating(4)
+        ));
+        at(&format!(
+            "Cedar Falls · {}",
+            de.settings_desktop_activity_change_unfavorite()
+        ));
+        // Only a song the library does not know is named by its id.
+        at("song-3");
+        assert!(!html.contains("song-1") && !html.contains("song-2"));
+        assert!(!html.contains(">star<") && !html.contains(">rate<"));
+    }
+
+    #[test]
+    fn a_change_that_failed_says_so_in_plain_words_only() {
+        fn page() -> Element {
+            let mut row = change(1, star("song-1", true), None);
+            row.row.last_error = Some("502 Bad Gateway".into());
             let sync = SyncUiStatus {
-                last_error: Some("connection refused".into()),
+                problem: Some(SyncProblem::Unreachable),
                 ..waiting(1, 3)
             };
             use_context_provider(|| Signal::new(ui::Locale::De));
@@ -597,12 +828,38 @@ mod tests {
         assert!(html.contains(&de.downloads_batch_failed(3)), "{html}");
         assert!(html.contains(de.settings_desktop_activity_sync_unfinished()));
         assert!(html.contains(de.settings_desktop_activity_sync_changes()));
-        for said in ["connection refused", "502 Bad Gateway"] {
-            let (before, _) = html.split_once(said).expect(said);
-            assert!(
-                before.rfind("<details") > before.rfind("</details>"),
-                "{said}"
-            );
+        assert!(html.contains(de.errors_server_unreachable()));
+        assert!(!html.contains("502 Bad Gateway"), "{html}");
+    }
+
+    #[test]
+    fn a_lost_connection_stands_beside_the_title_of_downloads_and_of_imports() {
+        let live = [ActivityTab::Transfers, ActivityTab::Imports, ActivityTab::Offline, ActivityTab::History]
+            .map(ActivityTab::is_live);
+        assert_eq!(live, [true, true, false, false]);
+    }
+
+    #[test]
+    fn all_is_synced_only_when_nothing_failed() {
+        fn page(sync: SyncUiStatus) -> Element {
+            rsx! { ChangeList { rows: vec![], sync, can_sync: true, on_sync: |()| {}, on_retry: |()| {} } }
+        }
+        let unfinished = SyncUiStatus {
+            problem: Some(SyncProblem::Unknown),
+            ..waiting(0, 0)
+        };
+        let en = Translator(ui::Locale::En);
+        let is_synced = en.settings_desktop_activity_pending_offline_empty();
+        for (sync, says_so) in [
+            (waiting(0, 0), true),
+            (waiting(0, 1), false),
+            (unfinished, false),
+        ] {
+            let mut dom = VirtualDom::new_with_props(page, sync);
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(html.contains(is_synced), says_so, "{html}");
+            assert!(html.matches("Try again").count() < 2, "one hint: {html}");
         }
     }
 

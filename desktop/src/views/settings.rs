@@ -924,7 +924,7 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
     let page = selection.unwrap_or(SettingsTarget::General).page();
     let show_back = shortcut().is_some() && page == SettingsTarget::Advanced;
     let sync = studio.sync_status.read().clone();
-    let has_failed = sync.last_error.is_some() || sync.dead_letter_count > 0;
+    let has_failed = sync.problem.is_some() || sync.dead_letter_count > 0;
     let changes_wait = has_failed || sync.pending_outbox_count > 0;
     let server = cfg
         .soulbeet_base_url

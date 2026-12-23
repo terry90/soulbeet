@@ -195,7 +195,7 @@ internal fun RemoteAlbumDetailSheet(
                     CatalogSong(
                         song = song,
                         // Its songs come with the album, so none of them is asked for on its own meanwhile.
-                        slot = if (slot is CatalogSlot.Getting && own == CatalogSlot.Get) CatalogSlot.Getting() else own,
+                        slot = if (slot is CatalogSlot.Getting && own == CatalogSlot.Get) CatalogSlot.Getting(isOld = slot.isOld) else own,
                         folder = state.folder,
                         actions = actions,
                         wide = wide,

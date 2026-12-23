@@ -38,6 +38,10 @@ impl UnderWay {
         }
     }
 
+    fn held_ms_at(self, now: i64) -> u64 {
+        self.began.peek().map_or(0, |began| now.saturating_sub(began).max(0) as u64)
+    }
+
     fn listen(mut self) {
         if self.is_told.replace(true) {
             return;
@@ -61,12 +65,22 @@ pub struct PressPlace {
 }
 
 pub fn use_press_place() -> PressPlace {
-    let place = use_hook(|| PressPlace {
-        last: CopyValue::new(None),
-        under_way: try_consume_context().unwrap_or_else(|| provide_root_context(UnderWay::new())),
-    });
-    use_effect(move || place.under_way.listen());
-    place
+    let under_way = use_under_way();
+    use_hook(|| PressPlace { last: CopyValue::new(None), under_way })
+}
+
+fn use_under_way() -> UnderWay {
+    let under_way =
+        use_hook(|| try_consume_context().unwrap_or_else(|| provide_root_context(UnderWay::new())));
+    use_effect(move || under_way.listen());
+    under_way
+}
+
+/// Tells how many milliseconds the press that is under way is held already, for a rule like that of
+/// [`PressPlace`] on a clock of its own.
+pub fn use_held_ms() -> impl Fn() -> u64 + Copy {
+    let under_way = use_under_way();
+    move || under_way.held_ms_at(chrono::Utc::now().timestamp_millis())
 }
 
 impl PressPlace {
@@ -106,6 +120,17 @@ mod tests {
             assert!(place.press_at(11_119, None));
             // A clock that was set back holds nothing up.
             assert!(place.press_at(4_000, Some(3_900)));
+        });
+    }
+
+    #[test]
+    fn a_press_tells_how_long_it_is_held() {
+        at_a_place(|place| {
+            let mut under_way = place.under_way;
+            assert_eq!(under_way.held_ms_at(10_000), 0, "a screen reader");
+            under_way.began.set(Some(9_400));
+            assert_eq!(under_way.held_ms_at(10_000), 600);
+            assert_eq!(under_way.held_ms_at(9_000), 0, "the clock was set back");
         });
     }
 
