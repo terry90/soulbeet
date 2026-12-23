@@ -597,6 +597,33 @@ class AcquireAndSyncLifecycleTest {
         )
     }
 
+    /** Job 1, and the song of batch 1. */
+    private fun listed(state: FfiTransferState?, isChecking: Boolean = false): FfiTransferSnapshot {
+        val items = if (state == null) emptyList() else listOf(null to "job-1", "batch-1" to "job-2").map { (batch, id) ->
+            FfiTransferItem(
+                id = id, item = "$id.flac", source = "peer", backend = "slskd", batchId = batch, batchLabel = null,
+                title = "Song", artist = "Someone", state = state, progress = 100.0, speedBps = 0.0,
+                sizeBytes = 1uL, transferredBytes = 1uL, error = null, skipReason = null, candidateCount = null,
+                canCancel = false, needsAttention = state == FfiTransferState.NEEDS_ATTENTION,
+                isActive = state == FfiTransferState.ADDING, problem = null, menu = emptyList(),
+                importSent = false, isChecking = isChecking, details = null,
+            )
+        }
+        return FfiTransferSnapshot(
+            connected = true, items = items, history = emptyList(), activeCount = 0u, needsAttentionCount = 0u,
+            groups = items.map { item ->
+                FfiTransferGroup(
+                    groupId = item.id, batchId = item.batchId, isAlbum = false, title = "Song", artist = "Someone",
+                    section = FfiTransferSection.NEEDS_ATTENTION, notes = emptyList(), ending = null, check = null,
+                    percent = 100u, items = listOf(item), activeCount = if (item.isActive) 1u else 0u,
+                    needsAttentionCount = if (item.needsAttention) 1u else 0u, completedCount = 0u,
+                    keptItem = null, importSent = false, lossyService = null, main = null, menu = emptyList(),
+                    opensDetails = false, details = noTransferDetails, removable = emptyList(),
+                )
+            },
+        )
+    }
+
     @Test
     fun whatNeedsAttentionOpensTheTransfersAndIsNotDownloadedAgain() = runTest(testDispatcher) {
         val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>()))
@@ -617,31 +644,6 @@ class AcquireAndSyncLifecycleTest {
             it.copy(
                 trackAcquireStates = mapOf(acquireTrackKey(track) to songOnItsWay),
                 albumDownloadStates = mapOf(albumDownloadKey(album) to albumOnItsWay),
-            )
-        }
-        fun listed(state: FfiTransferState?, isChecking: Boolean = false): FfiTransferSnapshot {
-            val items = if (state == null) emptyList() else listOf(null to "job-1", "batch-1" to "job-2").map { (batch, id) ->
-                FfiTransferItem(
-                    id = id, item = "$id.flac", source = "peer", backend = "slskd", batchId = batch, batchLabel = null,
-                    title = "Song", artist = "Someone", state = state, progress = 100.0, speedBps = 0.0,
-                    sizeBytes = 1uL, transferredBytes = 1uL, error = null, skipReason = null, candidateCount = null,
-                    canCancel = false, needsAttention = state == FfiTransferState.NEEDS_ATTENTION,
-                    isActive = state == FfiTransferState.ADDING, problem = null, menu = emptyList(),
-                    importSent = false, isChecking = isChecking, details = null,
-                )
-            }
-            return FfiTransferSnapshot(
-                connected = true, items = items, history = emptyList(), activeCount = 0u, needsAttentionCount = 0u,
-                groups = items.map { item ->
-                    FfiTransferGroup(
-                        groupId = item.id, batchId = item.batchId, isAlbum = false, title = "Song", artist = "Someone",
-                        section = FfiTransferSection.NEEDS_ATTENTION, notes = emptyList(), ending = null, check = null,
-                        percent = 100u, items = listOf(item), activeCount = if (item.isActive) 1u else 0u,
-                        needsAttentionCount = if (item.needsAttention) 1u else 0u, completedCount = 0u,
-                        keptItem = null, importSent = false, lossyService = null, main = null, menu = emptyList(),
-                        opensDetails = false, details = noTransferDetails, removable = emptyList(),
-                    )
-                },
             )
         }
         fun arrives(state: FfiTransferState?, isChecking: Boolean = false) {
@@ -741,20 +743,33 @@ class AcquireAndSyncLifecycleTest {
     }
 
     @Test
-    fun aMissedSongKeepsItsLinkToTheDownloadWhateverItsFileIsCalled() = runTest(testDispatcher) {
+    fun aMissedSongKeepsItsLinkToTheDownloadWhateverItsFileIsCalled() = assertAMissedSongKeepsItsLink(listFirst = false)
+
+    /** The server marks the row before it answers the request, and a song with an MBID is found by it. */
+    @Test
+    fun aMissedSongKeepsItsLinkWhenTheListSaysItFirst() =
+        assertAMissedSongKeepsItsLink(listFirst = true, mbid = "recording-1")
+
+    private fun assertAMissedSongKeepsItsLink(listFirst: Boolean, mbid: String = "") = runTest(testDispatcher) {
         val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>()))
         // It finds nothing by its name.
         vm.coreClientProvider = { ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap()) }
         vm.ioDispatcher = testDispatcher
-        val track = sampleOnlineTrack()
+        val track = sampleOnlineTrack(mbid = mbid)
         val asked = TrackAcquireState.InFlight(
             stageLabel = "Saving…", requestId = "req-1", batchId = "batch-1", artist = track.artist, title = track.title,
+            recordingMbid = mbid.ifEmpty { null },
         )
         vm.updateUiStateForTest { it.copy(trackAcquireStates = mapOf(acquireTrackKey(track) to asked)) }
         val missed = FfiAcquireAndPlayStage.Failed(
             code = "index_not_found_after_scan", message = "raw words", missesInLibrary = true,
         )
-        vm.onAcquireAndPlayEvent(FfiAcquireAndPlayEvent("req-1", track.artist, track.title, null, missed))
+        fun says(stage: FfiAcquireAndPlayStage) =
+            vm.onAcquireAndPlayEvent(FfiAcquireAndPlayEvent("req-1", track.artist, track.title, mbid.ifEmpty { null }, stage))
+        // The phone knows the request as its own by now.
+        says(FfiAcquireAndPlayStage.Indexing)
+        if (listFirst) vm.reconcileAcquisitionsFromTransferSnapshot(listed(FfiTransferState.NEEDS_ATTENTION), nowMs = 5_000L)
+        says(missed)
         val shown = TrackAcquireState.NeedsAttention(asked)
         assertEquals(shown, vm.uiState.value.effectiveTrackAcquireState(track))
         advanceUntilIdle()
