@@ -63,7 +63,7 @@ test('a song other listeners keep is hidden and never deleted', async ({ context
 /** Keeps what the page sends while it closes from the server. A request at that moment cannot be answered here. */
 const holdBeacons = (page: Page) => page.addInitScript(() => {
   navigator.sendBeacon = (url) => {
-    localStorage.setItem('beacons', `${localStorage.getItem('beacons') ?? ''}${url} `);
+    localStorage.setItem('beacons', `${localStorage.getItem('beacons') ?? ''}${String(url).split('?')[0]} `);
     return true;
   };
 });

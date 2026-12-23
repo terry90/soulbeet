@@ -1305,7 +1305,7 @@ test('what still waits for Undo is sent when the page goes', async ({ context, p
   });
   const beacons = async () => (await page.evaluate(() => localStorage.getItem('beacons') ?? ''))
     .split('\n').filter(Boolean).map((line) => {
-      const [url, said] = [line.slice(0, line.indexOf(' ')), JSON.parse(line.slice(line.indexOf(' ')))];
+      const [url, said] = [line.slice(0, line.indexOf('?')), JSON.parse(line.slice(line.indexOf(' ')))];
       return [url, said.req.discovery_track_id ?? said.req.song_id, said.req.confirm_delete];
     });
   const sent = await noteRemovals(page);

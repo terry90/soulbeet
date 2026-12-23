@@ -474,9 +474,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
     ui::use_queue_undo_host(player_ctx, undo);
     let mut listener = use_hook(|| CopyValue::new(auth.peek_user_id().unwrap_or_default()));
     #[cfg(feature = "web")]
-    crate::beacon::use_page_leave(move || studio.leave_removals(&listener.peek()));
+    crate::beacon::use_page_leave(move || studio.leave_removals(auth, &listener.peek()));
     // Also when the session ends without signing out.
-    use_drop(move || studio.leave_removals(&listener.peek()));
+    use_drop(move || studio.leave_removals(auth, &listener.peek()));
     // The socket is up again as soon as the server can be reached.
     use_effect(move || {
         if ws_connected() && auth.user_id().is_some() {
@@ -722,6 +722,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
             listener.set(current_uid.clone().unwrap_or_default());
             ratings.forget_all();
             dispatcher.call(PlayerCommand::ClearQueue);
+            studio.leave_removals(auth, &listener.peek());
             let mut s = studio;
             s.reset_session_slices();
             let next = boot_gen.peek().wrapping_add(1);

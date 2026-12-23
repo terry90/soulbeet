@@ -105,6 +105,21 @@ fn listen_on(is_document: bool, event: &'static str, heard: impl FnMut() + 'stat
     }
 }
 
+/// Resolves when the page is shown again, or gets the focus from another window.
+#[cfg(feature = "web")]
+pub(crate) async fn comes_to_front() {
+    let (tell, mut shown) = futures::channel::mpsc::unbounded();
+    let _listeners = [(true, "visibilitychange"), (false, "focus")].map(|(is_document, event)| {
+        let tell = tell.clone();
+        listen_on(is_document, event, move || {
+            if !is_hidden() {
+                let _ = tell.unbounded_send(());
+            }
+        })
+    });
+    futures::StreamExt::next(&mut shown).await;
+}
+
 /// Sleeps for `delay_ms`, returning early (`true`) if the page returns to the foreground
 /// (`visibilitychange` with `!document.hidden()`) or regains connectivity (`online`).
 #[cfg(feature = "web")]

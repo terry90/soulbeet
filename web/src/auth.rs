@@ -92,6 +92,17 @@ fn render_auth_provider(
         }
     });
 
+    // Somebody else may have signed in meanwhile, in another tab.
+    #[cfg(feature = "web")]
+    use_future(move || async move {
+        loop {
+            crate::websocket::comes_to_front().await;
+            if auth.peek_user_id().is_some() {
+                auth.follow_browser().await;
+            }
+        }
+    });
+
     let mut was_logged_in = use_signal(|| false);
     let mut locale_ctx = ui::try_use_locale_context();
 

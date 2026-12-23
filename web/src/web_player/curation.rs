@@ -274,8 +274,8 @@ impl WebStudioContext {
                     },
                     move || {
                         // Another account may have taken over, and its songs are not meant.
-                        if auth.peek_user_id() == leaving_user {
-                            crate::beacon::send("/api/curation/rate", &request);
+                        if let Some(user) = leaving_user.filter(|user| auth.peek_user_id().as_ref() == Some(user)) {
+                            crate::beacon::send("/api/curation/rate", &user, &request);
                         }
                     },
                 );
@@ -546,12 +546,12 @@ impl WebStudioContext {
                 let taken = match removal {
                     _ if !may_send => false,
                     Removal::Drop | Removal::Delete => {
-                        crate::beacon::send("/api/curation/drop", &drop_request(&left, removal))
+                        crate::beacon::send("/api/curation/drop", &leaving, &drop_request(&left, removal))
                     }
                     Removal::Hide => {
                         let (star, rate) = hide_requests(&left);
-                        crate::beacon::send("/api/curation/star", &star)
-                            & crate::beacon::send("/api/curation/rate", &rate)
+                        crate::beacon::send("/api/curation/star", &leaving, &star)
+                            & crate::beacon::send("/api/curation/rate", &leaving, &rate)
                     }
                 };
                 if !taken {
@@ -702,10 +702,12 @@ impl WebStudioContext {
     }
 
     /// The page goes away. What is still open leaves with it, and a deletion without an answer is
-    /// written down so that the next start can say if it got lost.
-    pub(super) fn leave_removals(self, user_id: &str) {
+    /// written down so that the next start can say if it got lost. When somebody else signed in,
+    /// the server has refused all of it, so every note stays with `user_id`.
+    pub(super) fn leave_removals(self, auth: Auth, user_id: &str) {
+        let is_replaced = auth.peek_user_id().is_some_and(|now| now != user_id);
         for (item, removal) in self.pending_drops.peek().waiting() {
-            if removal == Removal::Delete {
+            if removal == Removal::Delete || is_replaced {
                 waiting_removals::remember(user_id, item, removal);
             }
         }

@@ -112,6 +112,18 @@ pub fn forbidden_error<E: std::fmt::Display>(e: E) -> ServerFnError {
     }
 }
 
+/// What a page hears whose browser belongs to another account by now.
+const ACCOUNT_CHANGED: &str = "The signed-in account has changed.";
+
+/// Whether the server refused a request because the page stands for another account.
+pub fn is_account_changed(error: &ServerFnError) -> bool {
+    matches!(
+        error,
+        ServerFnError::ServerError { message, code: FORBIDDEN_CODE, .. }
+            if message.ends_with(ACCOUNT_CHANGED)
+    )
+}
+
 /// A sign-in in another tab can replace the cookie while a form remains open.
 /// Older clients omit the account hint. The session always determines access.
 #[cfg(feature = "server")]
@@ -120,7 +132,7 @@ pub(super) fn check_account(
     expected_user_id: Option<&str>,
 ) -> Result<(), ServerFnError> {
     if expected_user_id.is_some_and(|expected| expected != user_id) {
-        return Err(forbidden_error("The signed-in account has changed."));
+        return Err(forbidden_error(ACCOUNT_CHANGED));
     }
     Ok(())
 }
@@ -130,10 +142,9 @@ pub(super) fn check_account(
 fn account_guard_rejects_a_switched_session_and_accepts_legacy_clients() {
     assert!(check_account("alice", None).is_ok());
     assert!(check_account("alice", Some("alice")).is_ok());
-    assert!(matches!(
-        check_account("bob", Some("alice")),
-        Err(ServerFnError::ServerError { code: 403, .. })
-    ));
+    let refused = check_account("bob", Some("alice")).unwrap_err();
+    assert!(is_account_changed(&refused));
+    assert!(!is_account_changed(&forbidden_error("Only an admin can do this")));
 }
 
 pub fn bad_request_error<E: std::fmt::Display>(e: E) -> ServerFnError {

@@ -80,7 +80,7 @@ export async function openLibrary(context: BrowserContext, page: Page, secondSon
     other_listeners: library.shared ? [{ kind: 'other_listener_mark', summary: 'Favorite of another listener' }] : [],
   } }));
   for (const what of ['drop', 'star', 'rate']) {
-    await context.route(`**/api/curation/${what}`, (route) => {
+    await context.route(new RegExp(`/api/curation/${what}(\\?|$)`), (route) => {
       const { req } = route.request().postDataJSON();
       library.calls.push({ what, id: req.song_id, sure: req.confirm_delete, at: Date.now() });
       if (library.refuse) return route.fulfill(library.refuse);

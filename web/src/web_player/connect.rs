@@ -1731,6 +1731,7 @@ pub(super) fn use_connect_ws(
                     Some(device_id.clone()),
                     Some(device_name),
                     Some("web".to_string()),
+                    auth.peek_user_id(),
                     dioxus::fullstack::WebSocketOptions::new(),
                 )
                 .await;

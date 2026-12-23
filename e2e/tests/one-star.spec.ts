@@ -283,8 +283,8 @@ test('a page that is closed sends the one star that waits', async ({ context, pa
   await page.addInitScript(() => {
     const send = navigator.sendBeacon.bind(navigator);
     navigator.sendBeacon = (url, body) => {
-      if (String(url).endsWith('/api/curation/rate')) sessionStorage.setItem('sent', String(Number(sessionStorage.getItem('sent')) + 1));
-      return String(url).endsWith('/api/curation/rate') || send(url, body);
+      if (String(url).includes('/api/curation/rate?')) sessionStorage.setItem('sent', String(Number(sessionStorage.getItem('sent')) + 1));
+      return String(url).includes('/api/curation/rate?') || send(url, body);
     };
   });
   const { rated } = await open(context, page, true);

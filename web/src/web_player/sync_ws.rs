@@ -689,6 +689,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                 Some(true),
                 Some(true),
                 Some(true),
+                auth.peek_user_id(),
                 dioxus::fullstack::WebSocketOptions::new(),
             )
         },
@@ -904,8 +905,8 @@ pub(super) fn use_downloads_and_state_sync_ws(
                 ws_conn_sig.set(is_open);
             }
         },
-        // Signs out here when the server ended the session.
-        still_answers: move || async move { auth.call(api::get_current_user()).await.is_ok() },
+        // Signs out here when the server ended the session, and follows whoever signed in since.
+        still_answers: move || auth.follow_browser(),
     };
     use_supervised_websocket(account.into(), redial, ReconnectConfig::default(), socket);
 }
