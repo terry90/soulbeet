@@ -7021,6 +7021,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun confirmGuardedRemoval(preview: DeleteGuardPreviewUi) {
         _uiState.update { it.copy(songRemoval = null) }
+        // The device can have gone since the question was asked.
+        val asked = setOfNotNull(preview.songId, preview.discoveryTrackId)
+        if (_uiState.value.waitsForDeviceOf(asked) && saysDeviceIsAway()) return
         removeWithUndo(
             PendingDropAction(preview.songId, preview.trackTitle, preview.discoveryTrackId, preview.toPendingDropMode()),
         )

@@ -656,6 +656,10 @@ impl WebStudioContext {
             return;
         };
         self.guard_modal.set(None);
+        // The device can have gone since the question was asked.
+        if self.says_device_is_away(player, &track) {
+            return;
+        }
         let removal = match classify_guard_mode(&preview) {
             GuardModalMode::HardBlocked => return,
             GuardModalMode::ListenerProtected => Removal::Hide,

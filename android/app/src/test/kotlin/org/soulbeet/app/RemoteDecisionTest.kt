@@ -31,6 +31,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.widget.WidgetContextAction
 import org.soulbeet.app.widget.WidgetNextAction
@@ -421,6 +422,27 @@ class RemoteDecisionTest {
         vm.onConnectStateUpdated(silent)
         assertEquals(null, vm.uiState.value.awayDevice)
         assertEquals("pc", vm.uiState.value.controlledDevice?.deviceId)
+    }
+
+    @Test
+    fun aDeletionAskedAboutBeforeTheBreakIsNotConfirmedDuringIt() = controlling {
+        val asked = DeleteGuardPreviewUi(
+            songId = "a", trackTitle = "a", trackArtist = "Artist", isPendingDiscovery = false,
+            discoveryTrackId = null, canDelete = true, soleOwner = true, otherListeners = emptyList(),
+            ownPlaylists = emptyList(), blockReason = null,
+        )
+        val shown = snapshot(listOf("a", "b"), pending = false)
+        controlTv(shown)
+        vm.onConnectStateUpdated(offline)
+        vm.confirmGuardedRemoval(asked)
+        runCurrent()
+        assertEquals("Couldn’t reach Living room. Nothing was changed.", notice?.message)
+        assertEquals(emptyList<Any>(), vm.uiState.value.removals)
+
+        tvShows(shown)
+        vm.confirmGuardedRemoval(asked)
+        assertEquals(listOf("a"), vm.uiState.value.removals.map { it.trackId })
+        assertEquals(emptyList<FfiOutboxMutation>(), core.enqueuedMutations)
     }
 
     @Test

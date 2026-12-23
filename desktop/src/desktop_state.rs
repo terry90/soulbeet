@@ -6023,6 +6023,10 @@ impl DesktopStudio {
         if self.guard_modal_track.write().take().is_none() {
             return;
         }
+        // The device can have gone since the question was asked.
+        if self.says_device_is_away(player, &track) {
+            return;
+        }
         let removal = match classify_guard_mode(&preview) {
             GuardModalMode::HardBlocked => return,
             GuardModalMode::ListenerProtected => Removal::Hide,
