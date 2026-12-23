@@ -57,7 +57,7 @@ impl CoreError {
     pub fn server_is_away(&self) -> bool {
         match self {
             Self::Http(err) => err.is_request() || err.is_connect() || err.is_timeout(),
-            Self::ServerHttp { status, .. } => (502..=504).contains(status),
+            Self::ServerHttp { status, .. } => shared::download::is_of_a_gateway(*status),
             _ => false,
         }
     }
@@ -76,6 +76,18 @@ impl CoreError {
         };
         serde_json::from_value(crate::transfers::error_details(body)?.get("code")?.clone()).ok()
     }
+
+    /// For the log: the full text can carry an address or the name of a song.
+    pub fn kind(&self) -> String {
+        match self {
+            Self::ServerHttp { status, .. } => format!("HTTP {status}"),
+            Self::Subsonic { code, .. } => format!("Subsonic code {code}"),
+            Self::Http(error) if error.is_connect() => "no connection".into(),
+            Self::Http(error) if error.is_timeout() => "timeout".into(),
+            Self::Db(_) | Self::Migrate(_) | Self::Io(_) => "own files".into(),
+            _ => "no usable answer".into(),
+        }
+    }
 }
 
 impl From<reqwest::Error> for CoreError {
@@ -83,5 +95,30 @@ impl From<reqwest::Error> for CoreError {
         // Always strip request URLs (which carry Subsonic `t=`/`s=` auth query parameters)
         // so credentials never leak into logs, `mutation_outbox.last_error`, or `FfiError`.
         Self::Http(err.without_url())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CoreError;
+
+    #[test]
+    fn the_kind_of_an_error_names_no_address_and_no_song() {
+        let body = "Night Prowler at https://music.example.net".to_string();
+        let kinds = [
+            CoreError::ServerHttp {
+                status: 502,
+                body: body.clone(),
+            },
+            CoreError::Subsonic {
+                code: 40,
+                message: body.clone(),
+            },
+            CoreError::Io(std::io::Error::other(body.clone())),
+            CoreError::Offline(body),
+        ]
+        .map(|error| error.kind());
+        let known = "HTTP 502, Subsonic code 40, own files, no usable answer";
+        assert_eq!(kinds.join(", "), known);
     }
 }

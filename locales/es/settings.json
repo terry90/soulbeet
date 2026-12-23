@@ -150,7 +150,7 @@
   "settings.desktop.activity.subtitle": "Sigue tus descargas, los cambios sin conexión y la música compartida.",
   "settings.desktop.activity.tab_offline": "Cambios sin conexión",
   "settings.desktop.activity.sync_changes": "Sincronizar cambios",
-  "settings.desktop.activity.sync_unfinished": "La última sincronización no terminó. Inténtalo más tarde.",
+  "settings.desktop.activity.sync_unfinished": "La última sincronización no terminó.",
   "settings.desktop.activity.connect_transfers_hint": "Conecta un servidor Soulbeet en Ajustes para seguir descargas y elegir coincidencias.",
   "settings.desktop.activity.offline_transfers_hint": "El modo sin conexión está activo. Vuelve a conectarte para ver las descargas del servidor.",
   "settings.desktop.activity.match_picker_title": "Selector de coincidencias",

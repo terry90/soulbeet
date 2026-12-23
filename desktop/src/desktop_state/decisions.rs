@@ -9,7 +9,6 @@ use ui::{
     song_ids, DecisionSong, PendingDropItem, PlayerContext, PlayerTrack, Removal, SongDecision,
 };
 
-use super::silent_sync::sync_silently;
 use super::{discard_error, spawn_studio_task, DesktopStudio};
 
 impl DesktopStudio {
@@ -100,7 +99,7 @@ impl DesktopStudio {
             let reason = t.errors_try_again();
             studio.notices.show(t.player_keep_failed(&track.title, reason));
             // The server may know more, for example that the song is gone.
-            if sync_silently(&core, studio.sync_status, || studio.is_current_core(&core)).await {
+            if studio.sync_silently(&core).await {
                 studio.bump_library();
             }
         });

@@ -1,11 +1,12 @@
 // What the lists of Activity draw, and what they ask of the server. The updates socket is
 // answered here, so every state a download can have stands still.
 
-import { type BrowserContext, expect, type Locator, type Page, test, type WebSocketRoute } from '@playwright/test';
+import { type BrowserContext, expect, type Locator, type Page, test } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { freshSession, performSearch, registerUser, uniqueUser } from '../helpers/app.js';
 import { e2eRoot } from '../helpers/env.js';
+import { answerUpdates } from '../helpers/updates.js';
 
 type Row = Record<string, unknown> & { item: string };
 
@@ -44,27 +45,25 @@ async function openTransfers(
   page: Page,
   path = '/activity?tab=transfers',
 ): Promise<Send> {
-  const sockets: WebSocketRoute[] = [];
+  const updates = await answerUpdates(page);
   const sent = new Map<string, Row>();
-  const to = (socket: WebSocketRoute, event: object) => socket.send(Buffer.from(JSON.stringify(event)));
-  await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
-    sockets.push(socket);
-    // The page can connect again at any time, and the server sends the list to every new socket.
-    if (sent.size > 0) to(socket, { Snapshot: [...sent.values()] });
-  });
+  // The page can connect again at any time, and the server sends the list to every new socket.
+  updates.list([]);
   await freshSession(context, page, 'transfers');
-  sockets.length = 0;
+  const before = updates.made();
   await page.goto(path);
-  await expect.poll(() => sockets.length, { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect.poll(updates.made, { timeout: 30_000 }).toBeGreaterThan(before);
   const send = (rows: Row[]) => {
     for (const row of rows) sent.set(row.item, row);
-    for (const socket of sockets) to(socket, { Progress: rows });
+    updates.keep([...sent.values()]);
+    updates.progress(rows);
   };
   return Object.assign(send, {
     replace: (item: string, entry: Row) => {
       sent.delete(item);
       sent.set(entry.item, entry);
-      for (const socket of sockets) to(socket, { Replaced: { previous_item: item, entry } });
+      updates.keep([...sent.values()]);
+      updates.send({ Replaced: { previous_item: item, entry } });
     },
   });
 }

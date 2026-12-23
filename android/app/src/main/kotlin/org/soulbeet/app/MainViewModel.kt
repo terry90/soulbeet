@@ -104,6 +104,7 @@ import org.soulbeet.app.data.VibePresetUi
 import org.soulbeet.app.data.VibeStudioController
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WeatherConditionUi
+import org.soulbeet.app.data.allowsChanges
 import org.soulbeet.app.data.deletionLooks
 import org.soulbeet.app.data.deletionWords
 import org.soulbeet.app.data.formatShareError
@@ -407,10 +408,14 @@ data class RemoteArtistDetailUi(
 sealed interface TrackAcquireState {
     data class InFlight(
         val stageLabel: String,
+        /** The share known last, while the list of transfers is not up to date. */
+        val lastUpdate: Int? = null,
         val requestId: String? = null,
         val jobId: String? = null,
         val batchId: String? = null,
         val trackedTransferKeys: Set<String> = emptySet(),
+        /** The transfers that ran before it was asked for, so none of them is its own. */
+        val earlierTransfers: Set<String> = emptySet(),
         val artist: String,
         val title: String,
         val album: String? = null,
@@ -446,9 +451,22 @@ sealed interface TrackAcquireState {
     ) : TrackAcquireState
 }
 
+/** The row that asked for a song, and the job of its request, which an older server does not name. */
+private class AskedSong(val key: String, val jobId: String?) {
+    /** Runs while a live list has nothing of the song. */
+    var givesUp: Job? = null
+}
+
+/** Every [AlbumDownloadState.InFlight.stageLabel], with one share for all. */
+internal val albumStageLabels = listOf(
+    "Starting…", "Searching…", "Matching sources…", "Starting download…", "Downloading…", "Downloading 99%", "Importing…",
+)
+
 sealed interface AlbumDownloadState {
     data class InFlight(
         val stageLabel: String,
+        /** The share known last, while the list of transfers is not up to date. */
+        val lastUpdate: Int? = null,
         val batchId: String? = null,
         val trackedTransferKeys: Set<String> = emptySet(),
         val progress: Double? = null,
@@ -456,7 +474,11 @@ sealed interface AlbumDownloadState {
         val artist: String,
         val albumId: String,
         val startedAtMs: Long = System.currentTimeMillis(),
-    ) : AlbumDownloadState
+    ) : AlbumDownloadState {
+        /** The share its words name, if they name one. */
+        val share: Int?
+            get() = lastUpdate ?: progress?.roundToInt()?.takeIf { stageLabel == "Downloading $it%" }
+    }
 
     data class InLibrary(
         val albumId: String? = null,
@@ -494,7 +516,8 @@ internal fun FfiTransferSnapshot.itemsOf(download: TrackAcquireState.InFlight): 
         (batchId != null && item.batchId == batchId) ||
             (jobId != null && item.id == jobId) ||
             (trackedKeys.isNotEmpty() && (item.id in trackedKeys || item.item in trackedKeys)) ||
-            (batchId == null && jobId == null && normArtist.isNotEmpty() && normTitle.isNotEmpty() &&
+            (batchId == null && jobId == null && item.isActive && item.item !in download.earlierTransfers &&
+                normArtist.isNotEmpty() && normTitle.isNotEmpty() &&
                 normalizeOwnershipToken(item.artist) == normArtist &&
                 normalizeOwnershipToken(item.title) == normTitle)
     }
@@ -852,7 +875,6 @@ data class AppUiState(
     val showSettingsSheet: Boolean = false,
     val showTransfersSheet: Boolean = false,
     val transferSnapshot: FfiTransferSnapshot? = null,
-    val isConnectingTransfersWs: Boolean = false,
     val matchPickerState: MatchPickerUiState? = null,
     /** The items the server was asked to stop. */
     val stoppingTransfers: Set<String> = emptySet(),
@@ -1125,7 +1147,7 @@ data class AppUiState(
         }
         val download = (explicit as? TrackAcquireState.NeedsAttention)?.download
         val isOffTheList = download != null &&
-            transferSnapshot?.connected == true && transferSnapshot.itemsOf(download).isEmpty()
+            transferSnapshot?.freshness?.allowsChanges == true && transferSnapshot.itemsOf(download).isEmpty()
         return explicit.takeUnless { isOffTheList }
     }
 
@@ -1141,7 +1163,7 @@ data class AppUiState(
             else -> null
         }
         val isOffTheList = download != null &&
-            transferSnapshot?.connected == true && transferSnapshot.groupOf(download) == null
+            transferSnapshot?.freshness?.allowsChanges == true && transferSnapshot.groupOf(download) == null
         val localMatch = findMatchingLocalAlbum(albums, album.artist, album.title)
             ?.let { AlbumDownloadState.InLibrary(albumId = it.id) }
         if (explicit is AlbumDownloadState.Imported && localMatch != null) return localMatch
@@ -1381,7 +1403,12 @@ class MainViewModel @JvmOverloads constructor(
 
     private val albumDownloadJobs = ConcurrentHashMap<String, Job>()
     private val acquireRequestJobs = ConcurrentHashMap<String, Job>()
-    private val localAcquireRequestIds = ConcurrentHashMap.newKeySet<String>()
+
+    /** The requests made here whose answer is still open. */
+    private val askedSongs = ConcurrentHashMap<String, AskedSong>()
+
+    /** The requests whose end was heard last. It can come before the server answered the request. */
+    private val heardEnds = ArrayDeque<String>()
     private val pendingAutoDownloadEvents = ConcurrentHashMap<String, MutableList<BufferedAutoDownloadEvent>>()
     val sourcePicks = SourcePicks(viewModelScope) { of, songs -> _uiState.update { it.downloading(of, songs) } }
     private var lastForegroundedAtMs: Long = System.currentTimeMillis()
@@ -1716,11 +1743,6 @@ class MainViewModel @JvmOverloads constructor(
                 .map { Triple(it.catalogSongs, it.remoteAlbumDetail, it.transferSnapshot?.groups) }
                 .distinctUntilChanged()
                 .collectLatest { (songs, detail, _) -> findOnTransfersList(songs, detail) }
-        }
-        viewModelScope.launch {
-            connectController.isConnectingTransfersWs.collect { connecting ->
-                _uiState.update { it.copy(isConnectingTransfersWs = connecting) }
-            }
         }
         viewModelScope.launch {
             ManualPinDownloads.savedTracks.collect { ids ->
@@ -2170,6 +2192,7 @@ class MainViewModel @JvmOverloads constructor(
             val resolvedUser = resolvedUserFromBoot.ifBlank { username }
             val resolvedRole = resolvedRoleFromBoot.ifBlank { "user" }
             sessionGen.incrementAndGet()
+            askedSongs.clear()
             resetDiscoveryHistory()
             discoveryMixEditor.reset()
             stopDiscoveryProgressPolling()
@@ -2317,7 +2340,7 @@ class MainViewModel @JvmOverloads constructor(
             albumDownloadJobs.clear()
             acquireRequestJobs.values.forEach { it.cancel() }
             acquireRequestJobs.clear()
-            localAcquireRequestIds.clear()
+            askedSongs.clear()
             pendingAutoDownloadEvents.clear()
             sourcePicks.clear()
             lastObservedDomainRefreshEpoch = 0L
@@ -2423,7 +2446,6 @@ class MainViewModel @JvmOverloads constructor(
                     droppedThere = null,
                     keptSongs = emptySet(),
                     isConnectingConnectWs = false,
-                    isConnectingTransfersWs = false,
                     isRefreshingDiscovery = false,
                     pinningTargets = emptyMap(),
                     unpinningTargets = emptySet(),
@@ -2512,7 +2534,6 @@ class MainViewModel @JvmOverloads constructor(
                     hasLoadedCultureProfile = false,
                     isCompletingInitialSync = false,
                     isConnectingConnectWs = false,
-                    isConnectingTransfersWs = false,
                     isLoadingQueue = false,
                     contextualMixes = emptyList(),
                     cultureProfile = null,
@@ -2577,7 +2598,7 @@ class MainViewModel @JvmOverloads constructor(
             albumDownloadJobs.clear()
             acquireRequestJobs.values.forEach { it.cancel() }
             acquireRequestJobs.clear()
-            localAcquireRequestIds.clear()
+            askedSongs.clear()
             pendingAutoDownloadEvents.clear()
             sourcePicks.clear()
             discoveryMetaJob?.cancel()
@@ -2641,7 +2662,6 @@ class MainViewModel @JvmOverloads constructor(
                 optimisticRemoteMuted = if (next) null else state.optimisticRemoteMuted,
                 isConnectingConnectWs = if (next) false else state.isConnectingConnectWs,
                 transferSnapshot = if (next) null else state.transferSnapshot,
-                isConnectingTransfersWs = if (next) false else state.isConnectingTransfersWs,
                 matchPickerState = if (next) null else state.matchPickerState,
                 stoppingTransfers = if (next) emptySet() else state.stoppingTransfers,
                 transferRefusals = if (next) emptyMap() else state.transferRefusals,
@@ -3172,72 +3192,20 @@ class MainViewModel @JvmOverloads constructor(
     // =========================================================================
 
     fun setShowTransfersSheet(show: Boolean) {
-        val cfg = _uiState.value.config
-        val onlineConfigured = cfg.isConfigured && !cfg.offlineOnly
-        val willCheckDial = show && onlineConfigured && _uiState.value.transferSnapshot?.connected != true
         _uiState.update {
-            it.copy(
-                showTransfersSheet = show,
-                matchPickerState = if (show) it.matchPickerState else null,
-                isConnectingTransfersWs = if (willCheckDial) true else it.isConnectingTransfersWs,
-            )
+            it.copy(showTransfersSheet = show, matchPickerState = if (show) it.matchPickerState else null)
         }
         transferCleanupController.forgetLooks()
-        if (show) {
-            viewModelScope.launch {
-                var handedOffDial = false
-                try {
-                    val core = SoulbeetCoreProvider.getOrNull()
-                    if (core == null || core.isOfflineOnly() || _uiState.value.config.offlineOnly || !_uiState.value.config.isConfigured) {
-                        _uiState.update { it.copy(isConnectingTransfersWs = false) }
-                        return@launch
-                    }
-                    val snap = withContext(Dispatchers.IO) {
-                        runCatching { core.transferSnapshot() }.getOrNull()
-                    }
-                    val needDial = snap == null || !snap.connected
-                    connectController.updateCachedTransferSnapshot(snap)
-                    _uiState.update {
-                        it.copy(
-                            transferSnapshot = snap ?: it.transferSnapshot,
-                            isConnectingTransfersWs = if (needDial) {
-                                true
-                            } else {
-                                connectController.isTransfersDialActive()
-                            },
-                        )
-                    }
-                    if (needDial) {
-                        handedOffDial = true
-                        launchTransfersWsDial(core, force = false)
-                    }
-                } finally {
-                    if (willCheckDial && !handedOffDial && !connectController.isTransfersDialActive()) {
-                        connectController.setConnectingTransfersWs(false)
-                        _uiState.update { it.copy(isConnectingTransfersWs = false) }
-                    }
-                }
-            }
-        }
+        if (show) askForTransfers()
     }
 
-    fun reconnectTransfers() {
-        val cfg = _uiState.value.config
-        if (!cfg.isConfigured) {
-            _uiState.update { it.copy(isConnectingTransfersWs = false) }
-            return
-        }
-        if (cfg.offlineOnly) {
-            _uiState.update { it.copy(isConnectingTransfersWs = false) }
-            showNotice("Disable Offline Only to reconnect")
-            return
-        }
-        val core = SoulbeetCoreProvider.getOrNull()
-        if (core == null || core.isOfflineOnly()) {
-            _uiState.update { it.copy(isConnectingTransfersWs = false) }
-            return
-        }
-        launchTransfersWsDial(core, force = true, notifyOnFailure = true)
+    /** Until the list came or the attempt failed. */
+    suspend fun reconnectTransfers() {
+        askForTransfers()?.join()
+    }
+
+    private fun askForTransfers(): Job? = SoulbeetCoreProvider.getOrNull()?.let { core ->
+        connectController.launchTransfersWsDial(core, _uiState.value.config)
     }
 
     fun findTransferMatches(item: String) = transferImportController.findMatches(item)
@@ -4572,7 +4540,9 @@ class MainViewModel @JvmOverloads constructor(
         }
         if (cfg.offlineOnly) {
             _uiState.update { it.copy(isConnectingConnectWs = false) }
-            if (force) showNotice("Disable Offline Only to reconnect")
+            if (force) {
+                showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.android_connect_offline_msg))
+            }
             return
         }
         val willCheckConnect = force || _uiState.value.connectState?.connected != true
@@ -4584,41 +4554,23 @@ class MainViewModel @JvmOverloads constructor(
             try {
                 val core = SoulbeetCoreProvider.getOrNull()
                 if (core == null || core.isOfflineOnly() || _uiState.value.config.offlineOnly || !_uiState.value.config.isConfigured) {
-                    _uiState.update {
-                        it.copy(
-                            isConnectingConnectWs = false,
-                            isConnectingTransfersWs = false,
-                        )
-                    }
+                    _uiState.update { it.copy(isConnectingConnectWs = false) }
                     return@launch
                 }
                 val liveState = withContext(Dispatchers.IO) {
                     runCatching { core.connectState() }.getOrNull()
                 }
-                val liveTransfers = withContext(Dispatchers.IO) {
-                    runCatching { core.transferSnapshot() }.getOrNull()
-                }
                 val needConnectDial = force || liveState?.connected != true
-                val needTransfersDial = force || liveTransfers?.connected != true
                 if (liveState != null) {
                     connectController.updateCachedConnectState(liveState)
-                }
-                if (liveTransfers != null) {
-                    connectController.updateCachedTransferSnapshot(liveTransfers)
                 }
                 _uiState.update {
                     it.copy(
                         connectState = liveState ?: it.connectState,
-                        transferSnapshot = liveTransfers ?: it.transferSnapshot,
                         isConnectingConnectWs = if (needConnectDial) {
                             true
                         } else {
                             connectController.isConnectDialActive()
-                        },
-                        isConnectingTransfersWs = if (needTransfersDial) {
-                            true
-                        } else {
-                            connectController.isTransfersDialActive()
                         },
                     )
                 }
@@ -4626,9 +4578,8 @@ class MainViewModel @JvmOverloads constructor(
                     handedOffConnectDial = true
                     launchConnectWsDial(core, force = force)
                 }
-                if (needTransfersDial) {
-                    launchTransfersWsDial(core, force = force)
-                }
+                // An open connection may have died while the phone slept, which only asking shows.
+                askForTransfers()
             } finally {
                 if (willCheckConnect && !handedOffConnectDial && !connectController.isConnectDialActive()) {
                     connectController.setConnectingConnectWs(false)
@@ -8130,8 +8081,10 @@ class MainViewModel @JvmOverloads constructor(
         val albumName = match.album.trim().takeIf { it.isNotEmpty() }
         val mbid = match.mbid.trim().takeIf { it.isNotEmpty() }
         val durationSecs = match.durationSecs.toLong().takeIf { it > 0L }
+        val running = _uiState.value.transferSnapshot?.items.orEmpty().filter { it.isActive }
         val optimistic = TrackAcquireState.InFlight(
             stageLabel = "Acquiring…",
+            earlierTransfers = running.mapTo(HashSet()) { it.item },
             artist = match.artist,
             title = match.title,
             album = albumName,
@@ -8178,11 +8131,16 @@ class MainViewModel @JvmOverloads constructor(
                     is AcquireAndPlayOutcome.Started -> {
                         val reqId = outcome.requestId.trim()
                         if (reqId.isNotEmpty()) {
-                            localAcquireRequestIds.add(reqId)
+                            askedSongs.values.removeAll { it.key == key }
+                            if (reqId !in heardEnds) askedSongs[reqId] = AskedSong(key, outcome.jobId)
+                            outcome.jobId?.let { jobId ->
+                                runCatching { core?.followRequest(reqId, jobId, match.artist, match.title) }
+                            }
                         }
                         _uiState.update { state ->
-                            val current = state.trackAcquireStates[key]
-                            if (current is TrackAcquireState.InFlight) {
+                            val current = state.trackAcquireStates[key] as? TrackAcquireState.InFlight
+                                ?: optimistic.takeIf { askedSongs.containsKey(reqId) }
+                            if (current != null) {
                                 state.copy(
                                     trackAcquireStates = state.trackAcquireStates + (
                                         key to current.copy(
@@ -8196,6 +8154,8 @@ class MainViewModel @JvmOverloads constructor(
                                 state
                             }
                         }
+                        // The next list comes only when something on it changes.
+                        _uiState.value.transferSnapshot?.let { reconcileAcquisitionsFromTransferSnapshot(it) }
                         showNotice("Getting \"${match.title}\"…")
                     }
 
@@ -8230,13 +8190,23 @@ class MainViewModel @JvmOverloads constructor(
 
     internal fun onAcquireAndPlayEvent(event: FfiAcquireAndPlayEvent) {
         val currentStates = _uiState.value.trackAcquireStates
-        val resolved = resolveAcquireEventKey(currentStates, event)
-        val key = resolved.key
-        val existing = currentStates[key] as? TrackAcquireState.InFlight
         val reqId = event.requestId.trim()
-        val isLocalInitiated = existing != null || (reqId.isNotEmpty() && reqId in localAcquireRequestIds)
-        if (existing != null && reqId.isNotEmpty()) {
-            localAcquireRequestIds.add(reqId)
+        val asked = askedSongs[reqId]
+        val key = asked?.key ?: resolveAcquireEventKey(currentStates, event).key
+        // The end of an earlier request says nothing about the one its row waits for now.
+        val existing = (currentStates[key] as? TrackAcquireState.InFlight)
+            ?.takeIf { it.requestId.isNullOrBlank() || it.requestId == reqId }
+        val isLocalInitiated = existing != null || asked != null
+        when (event.stage) {
+            is FfiAcquireAndPlayStage.Ready,
+            is FfiAcquireAndPlayStage.NeedsManualChoice,
+            is FfiAcquireAndPlayStage.Failed,
+            -> {
+                askedSongs.remove(reqId)
+                heardEnds.addLast(reqId)
+                if (heardEnds.size > HEARD_ENDS_KEPT) heardEnds.removeFirst()
+            }
+            else -> Unit
         }
 
         val recordingMbid = event.recordingMbid?.trim()?.takeIf { it.isNotEmpty() }
@@ -8279,6 +8249,7 @@ class MainViewModel @JvmOverloads constructor(
                     artist = artist,
                     title = title,
                     recordingMbid = recordingMbid,
+                    jobId = asked?.jobId,
                 )).copy(
                     stageLabel = label,
                     requestId = reqId.ifBlank { existing?.requestId },
@@ -8322,9 +8293,6 @@ class MainViewModel @JvmOverloads constructor(
             }
 
             is FfiAcquireAndPlayStage.Ready -> {
-                if (reqId.isNotEmpty()) {
-                    localAcquireRequestIds.remove(reqId)
-                }
                 val mySessionGen = sessionGen.get()
                 val songId = stage.navidromeSongId?.trim()?.takeIf { it.isNotEmpty() }
                 viewModelScope.launch {
@@ -8404,13 +8372,23 @@ class MainViewModel @JvmOverloads constructor(
                 _uiState.update { state ->
                     state.copy(trackAcquireStates = state.trackAcquireStates + (key to choiceState))
                 }
-                openDownloadOptions(key, choiceState, byItself = true)
+                // Without its search the news came late, and nobody waits for a sheet any more.
+                if (stage.searchId.isNotEmpty()) openDownloadOptions(key, choiceState, byItself = true)
+            }
+
+            FfiAcquireAndPlayStage.Unconfirmed -> if (asked != null) {
+                val words = LocalizedContext.wrapSaved(appContext)
+                val look = words.getString(R.string.search_reason_on_its_way, title)
+                val message = "${words.getString(R.string.search_state_not_confirmed)}. $look"
+                _uiState.update { state ->
+                    state.copy(
+                        trackAcquireStates = state.trackAcquireStates +
+                            (key to TrackAcquireState.Failed(message)),
+                    )
+                }
             }
 
             is FfiAcquireAndPlayStage.Failed -> {
-                if (reqId.isNotEmpty()) {
-                    localAcquireRequestIds.remove(reqId)
-                }
                 if (stage.missesInLibrary) {
                     // Its file can have any name, so the phone keeps what leads to it on the list.
                     val missed = existing?.let { mapOf(key to TrackAcquireState.NeedsAttention(it)) }.orEmpty()
@@ -8569,6 +8547,25 @@ class MainViewModel @JvmOverloads constructor(
         _uiState.update { it.copy(listedSongs = listed, missedAlbum = missedAlbum) }
     }
 
+    /** Whether the core still asks what became of the song, and tells its row. */
+    private fun isAnswerOpen(state: TrackAcquireState.InFlight): Boolean =
+        state.requestId?.let { askedSongs[it]?.jobId } != null
+
+    /** Frees the row of a request in the end, should nobody tell what became of it. */
+    private fun giveUpInTheEnd(requestId: String, asked: AskedSong, isOutOfSight: Boolean) {
+        if (!isOutOfSight) {
+            asked.givesUp?.cancel()
+        } else if (asked.givesUp?.isActive != true) {
+            asked.givesUp = viewModelScope.launch {
+                delay(ORPHAN_INFLIGHT_MAX_TIMEOUT_MS)
+                val row = _uiState.value.trackAcquireStates[asked.key] as? TrackAcquireState.InFlight
+                if (row?.requestId != requestId || !askedSongs.remove(requestId, asked)) return@launch
+                _uiState.update { it.copy(trackAcquireStates = it.trackAcquireStates - asked.key) }
+                scheduleCoreDomainSync(delayMs = 200L)
+            }
+        }
+    }
+
     internal fun reconcileAcquisitionsFromTransferSnapshot(
         snapshot: FfiTransferSnapshot,
         nowMs: Long = System.currentTimeMillis(),
@@ -8583,20 +8580,32 @@ class MainViewModel @JvmOverloads constructor(
         var shouldSyncLibrary = false
         val nextTracks = trackStates.toMutableMap()
         val nextAlbums = albumStates.toMutableMap()
+        val isLive = snapshot.freshness.allowsChanges
 
         for ((key, current) in trackStates) {
-            val value = when (current) {
+            val known = when (current) {
                 is TrackAcquireState.InFlight -> current
                 is TrackAcquireState.NeedsAttention -> current.download ?: continue
                 else -> continue
+            }
+            val value = if (isLive) known.copy(lastUpdate = null) else known
+            if (current is TrackAcquireState.InFlight && value != current) {
+                nextTracks[key] = value
+                tracksChanged = true
             }
             val batchId = value.batchId?.takeIf { it.isNotBlank() }
             val jobId = value.jobId?.takeIf { it.isNotBlank() }
             val trackedKeys = value.trackedTransferKeys
             val matchedItems = snapshot.itemsOf(value)
+            if (current is TrackAcquireState.InFlight) {
+                value.requestId?.let { id ->
+                    val asked = askedSongs[id]?.takeIf { it.jobId != null } ?: return@let
+                    giveUpInTheEnd(id, asked, isOutOfSight = isLive && matchedItems.none { it.isActive })
+                }
+            }
             if (matchedItems.isEmpty()) {
                 if (current is TrackAcquireState.NeedsAttention) continue
-                if (snapshot.connected) {
+                if (isLive && !isAnswerOpen(value)) {
                     val elapsedMs = nowMs - value.startedAtMs
                     val hasServerKey = batchId != null || jobId != null || trackedKeys.isNotEmpty()
                     val isPastSearchStage = trackedKeys.isNotEmpty() ||
@@ -8626,8 +8635,8 @@ class MainViewModel @JvmOverloads constructor(
             val allCancelled = matchedItems.all { it.state == FfiTransferState.CANCELLED }
             val anyWaits = matchedItems.any { snapshot.waitsForListener(it) }
             val anyFailed = matchedItems.any { it.state == FfiTransferState.FAILED }
-            fun show(stageLabel: String) {
-                val next = value.copy(stageLabel = stageLabel)
+            fun show(stageLabel: String, lastUpdate: Int? = null) {
+                val next = value.copy(stageLabel = stageLabel, lastUpdate = lastUpdate)
                 if (current != next) {
                     nextTracks[key] = next
                     tracksChanged = true
@@ -8659,17 +8668,25 @@ class MainViewModel @JvmOverloads constructor(
                 anyActive -> {
                     val maxProg = matchedItems.maxOfOrNull { it.progress } ?: 0.0
                     val pct = maxProg.roundToInt().coerceIn(0, 100)
-                    show(if (pct in 1..99) "$pct%" else "Downloading…")
+                    show(
+                        stageLabel = if (pct in 1..99) "$pct%" else "Downloading…",
+                        lastUpdate = pct.takeIf { !isLive && it in 1..99 },
+                    )
                 }
             }
         }
 
         for ((key, current) in albumStates) {
-            val value = when (current) {
+            val known = when (current) {
                 is AlbumDownloadState.InFlight -> current
                 is AlbumDownloadState.NeedsAttention -> current.download ?: continue
                 is AlbumDownloadState.Imported -> current.download
                 else -> continue
+            }
+            val value = if (isLive) known.copy(lastUpdate = null) else known
+            if (current is AlbumDownloadState.InFlight && value != current) {
+                nextAlbums[key] = value
+                albumsChanged = true
             }
             val batchId = value.batchId?.takeIf { it.isNotBlank() }
             val trackedKeys = value.trackedTransferKeys
@@ -8681,7 +8698,7 @@ class MainViewModel @JvmOverloads constructor(
             }
             if (group == null && matchedItems.isEmpty()) {
                 if (current !is AlbumDownloadState.InFlight) continue
-                if (snapshot.connected) {
+                if (isLive) {
                     val elapsedMs = nowMs - value.startedAtMs
                     val hasServerKey = batchId != null || trackedKeys.isNotEmpty()
                     val isPastSearchStage = trackedKeys.isNotEmpty() ||
@@ -8756,7 +8773,8 @@ class MainViewModel @JvmOverloads constructor(
                         pct in 1..99 -> "Downloading $pct%"
                         else -> "Downloading…"
                     }
-                    val next = value.copy(stageLabel = nextLabel, progress = rawProgress)
+                    val lastUpdate = pct.takeIf { !isLive && !anyOrganizing && it in 1..99 }
+                    val next = value.copy(stageLabel = nextLabel, lastUpdate = lastUpdate, progress = rawProgress)
                     if (current != next) {
                         nextAlbums[key] = next
                         albumsChanged = true
@@ -10359,7 +10377,6 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     private fun clearOrphanedInFlightStatesAfterRestart() {
-        localAcquireRequestIds.clear()
         pendingAutoDownloadEvents.clear()
         _uiState.update { state ->
             val snap = state.transferSnapshot
@@ -10367,6 +10384,7 @@ class MainViewModel @JvmOverloads constructor(
             val liveGroups = snap?.groups.orEmpty()
             val nextTracks = state.trackAcquireStates.filterValues { st ->
                 if (st !is TrackAcquireState.InFlight) return@filterValues true
+                if (isAnswerOpen(st)) return@filterValues true
                 liveItems.any { item ->
                     item.isActive && (
                         (!st.batchId.isNullOrBlank() && item.batchId == st.batchId) ||
@@ -10604,19 +10622,6 @@ class MainViewModel @JvmOverloads constructor(
         force: Boolean = false,
     ) {
         connectController.launchConnectWsDial(core, _uiState.value.config, force = force)
-    }
-
-    private fun launchTransfersWsDial(
-        core: CoreClient,
-        force: Boolean = false,
-        notifyOnFailure: Boolean = false,
-    ) {
-        connectController.launchTransfersWsDial(
-            core = core,
-            cfg = _uiState.value.config,
-            force = force,
-            notifyOnFailure = notifyOnFailure,
-        )
     }
 
     private fun connectWsIfOnline(
@@ -11766,6 +11771,7 @@ class MainViewModel @JvmOverloads constructor(
         private const val MAX_DISCOVERY_PROGRESS_POLL_ERRORS = 3
         private const val AUTO_DOWNLOAD_BUFFER_TTL_MS = 30_000L
         private const val MAX_BUFFERED_AUTO_DOWNLOAD_EVENTS = 16
+        private const val HEARD_ENDS_KEPT = 32
         private const val ORPHAN_ACTIVE_TRANSFER_TIMEOUT_MS = 20_000L
         private const val ORPHAN_INFLIGHT_MAX_TIMEOUT_MS = 15L * 60L * 1_000L
         private const val FOREGROUND_SHARE_BANNER_DURATION_MS = 6_000L

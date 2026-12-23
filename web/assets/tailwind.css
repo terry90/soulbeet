@@ -654,6 +654,9 @@
   .-my-\[2px\] {
     margin-block: calc(2px * -1);
   }
+  .-my-\[8px\] {
+    margin-block: calc(8px * -1);
+  }
   .-my-\[10px\] {
     margin-block: calc(10px * -1);
   }
@@ -834,6 +837,9 @@
   .mr-\[28px\] {
     margin-right: 28px;
   }
+  .mr-\[44px\] {
+    margin-right: 44px;
+  }
   .-mb-2 {
     margin-bottom: calc(var(--spacing) * -2);
   }
@@ -921,6 +927,9 @@
   .ml-\[4px\] {
     margin-left: 4px;
   }
+  .ml-\[6px\] {
+    margin-left: 6px;
+  }
   .ml-\[8px\] {
     margin-left: 8px;
   }
@@ -932,6 +941,9 @@
   }
   .ml-\[20px\] {
     margin-left: 20px;
+  }
+  .ml-\[22px\] {
+    margin-left: 22px;
   }
   .ml-auto {
     margin-left: auto;
@@ -3431,6 +3443,9 @@
   .stroke-beet-surface-highest {
     stroke: var(--color-beet-surface-highest);
   }
+  .stroke-beet-text-tertiary {
+    stroke: var(--color-beet-text-tertiary);
+  }
   .\[stroke-width\:2\.5\] {
     stroke-width: 2.5;
   }
@@ -3578,6 +3593,9 @@
   .px-\[20px\] {
     padding-inline: 20px;
   }
+  .px-\[23px\] {
+    padding-inline: 23px;
+  }
   .px-\[24px\] {
     padding-inline: 24px;
   }
@@ -3673,6 +3691,9 @@
   }
   .py-\[20px\] {
     padding-block: 20px;
+  }
+  .py-\[47px\] {
+    padding-block: 47px;
   }
   .py-\[48px\] {
     padding-block: 48px;
@@ -5190,6 +5211,10 @@
     content: var(--tw-content);
     position: absolute;
   }
+  .before\:-inset-\[7px\]::before {
+    content: var(--tw-content);
+    inset: calc(7px * -1);
+  }
   .before\:-inset-x-\[4px\]::before {
     content: var(--tw-content);
     inset-inline: calc(4px * -1);
@@ -5257,6 +5282,10 @@
   .before\:rounded-\[8px\]::before {
     content: var(--tw-content);
     border-radius: 8px;
+  }
+  .before\:rounded-full::before {
+    content: var(--tw-content);
+    border-radius: calc(infinity * 1px);
   }
   .before\:bg-beet-surface-high::before {
     content: var(--tw-content);
@@ -5742,6 +5771,12 @@
     }
     .not-aria-disabled\:hover\:bg-beet-surface-highest:not([aria-disabled="true"]):hover {
       background-color: var(--color-beet-surface-highest);
+    }
+    .not-aria-disabled\:hover\:text-beet-crimson-text:not([aria-disabled="true"]):hover {
+      color: var(--color-beet-crimson-text);
+    }
+    .not-aria-disabled\:hover\:text-beet-text-primary:not([aria-disabled="true"]):hover {
+      color: var(--color-beet-text-primary);
     }
     .not-aria-disabled\:hover\:brightness-105:not([aria-disabled="true"]):hover {
       --tw-brightness: brightness(105%);

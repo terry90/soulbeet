@@ -3641,18 +3641,17 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
             match &stage {
                 _ if opens_transfers => on_show_transfers.call(()),
                 Some(s) if s.is_in_flight() => {}
-                Some(AcquireStageBadge::NeedsManualChoice { .. }) => {
-                    if let Some((search_id, groups)) = manual_choice.clone() {
-                        on_pick.call(ManualChoiceModalState {
-                            recording_mbid: mbid.clone(),
-                            catalog_id: catalog_id.clone(),
-                            artist: artist.clone(),
-                            title: title.clone(),
-                            search_id,
-                            groups,
-                        });
-                    }
-                }
+                Some(AcquireStageBadge::NeedsManualChoice { .. }) => match manual_choice.clone() {
+                    Some((search_id, groups)) => on_pick.call(ManualChoiceModalState {
+                        recording_mbid: mbid.clone(),
+                        catalog_id: catalog_id.clone(),
+                        artist: artist.clone(),
+                        title: title.clone(),
+                        search_id,
+                        groups,
+                    }),
+                    None => on_acquire.call(()),
+                },
                 _ => on_acquire.call(()),
             }
         }
@@ -3913,15 +3912,18 @@ fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
                     tip,
                     class: "gap-1.5 {room} bg-beet-accent-surface border border-beet-accent/40 text-beet-accent-text hover:bg-beet-accent-solid hover:text-beet-text-primary text-[11px] font-semibold transition-colors",
                     onclick: move |()| {
-                        if let Some((search_id, groups)) = props.manual_choice.clone() {
-                            props.on_pick_source.call(ManualChoiceModalState {
-                                recording_mbid: props.recording_mbid.clone(),
-                                catalog_id: props.catalog_id.clone(),
-                                artist: props.artist.clone(),
-                                title: props.title.clone(),
-                                search_id,
-                                groups,
-                            });
+                        match props.manual_choice.clone() {
+                            Some((search_id, groups)) => {
+                                props.on_pick_source.call(ManualChoiceModalState {
+                                    recording_mbid: props.recording_mbid.clone(),
+                                    catalog_id: props.catalog_id.clone(),
+                                    artist: props.artist.clone(),
+                                    title: props.title.clone(),
+                                    search_id,
+                                    groups,
+                                });
+                            }
+                            None => props.on_acquire.call(()),
                         }
                     },
                 }

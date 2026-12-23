@@ -808,14 +808,8 @@
     <string name="android_track_sound_similar_heading">Sounds Like This</string>
     <string name="android_track_sound_tempo">Tempo</string>
     <string name="android_track_sound_title">Sound Profile &amp; Similar</string>
-    <string name="android_transfers_connecting">CONNECTING</string>
-    <string name="android_transfers_connecting_msg">Connecting to transfers...</string>
     <string name="android_transfers_differs">Differs: %1$s</string>
-    <string name="android_transfers_disconnected">DISCONNECTED</string>
-    <string name="android_transfers_disconnected_sub">Live transfer updates are paused. Reconnect to check active downloads.</string>
-    <string name="android_transfers_disconnected_title">Disconnected from Transfers</string>
     <string name="android_transfers_empty_sub">Downloads started from Search, Discover, or web will stream here live.</string>
-    <string name="android_transfers_empty_title">No Active Transfers</string>
     <string name="android_transfers_match_picker">Match Picker</string>
     <string name="android_transfers_match_picker_sub">Pick the right release, or keep the tags the files have.</string>
     <string name="android_transfers_matched_tracks">%1$s/%2$s tracks</string>
@@ -899,6 +893,7 @@
     <string name="downloads_check_gone">Soulbeet can’t check this song any more. Look for it in your library.</string>
     <string name="downloads_check_library">Check library again</string>
     <string name="downloads_check_needs_update">Update Soulbeet on your server to check again.</string>
+    <string name="downloads_checking">Checking transfers…</string>
     <string name="downloads_checking_library">Checking library…</string>
     <string name="downloads_choose_match">Choose match</string>
     <string name="downloads_clear_history">Clear history</string>
@@ -1008,6 +1003,7 @@
     <string name="downloads_label_source">Source</string>
     <string name="downloads_label_speed">Speed</string>
     <string name="downloads_last_check_today">Today, %1$s</string>
+    <string name="downloads_last_update">Last update · %1$s%%</string>
     <string name="downloads_library_no_answer">Your library didn’t answer. Try again later.</string>
     <string name="downloads_match_again">Try matching again</string>
     <string name="downloads_match_again_hint">Looks for the right release again.</string>
@@ -1018,6 +1014,7 @@
     <string name="downloads_needs_match_hint">Choose the right release to add these tracks to your library.</string>
     <string name="downloads_needs_source">Needs a source</string>
     <string name="downloads_needs_source_hint">Pick where to download this song from.</string>
+    <string name="downloads_none_active">No active transfers</string>
     <string name="downloads_percent">%1$s%%</string>
     <string name="downloads_pick_source">Pick source</string>
     <string name="downloads_problem_added_with_problem">Added to your library, but not everything worked</string>
@@ -1033,6 +1030,7 @@
     <string name="downloads_queued_at_source">Queued at source</string>
     <string name="downloads_queued_pos">Queued #%1$s</string>
     <string name="downloads_queued_pos_source">Queued #%1$s at source</string>
+    <string name="downloads_reconnecting">Reconnecting…</string>
     <string name="downloads_refused_files_gone">The downloaded files are gone or have changed. Download the music again.</string>
     <string name="downloads_refused_input">Check what you entered and try again.</string>
     <string name="downloads_refused_link">That link does not fit. A track needs a MusicBrainz recording, an album a release.</string>
@@ -1040,6 +1038,7 @@
     <string name="downloads_refused_moved_on">This download may already be finished, or handled on another device.</string>
     <string name="downloads_refused_source_gone">This source is no longer available. Search again.</string>
     <string name="downloads_result_waiting_scan">Download complete · Waiting for the library scan</string>
+    <string name="downloads_retry_now">Retry now</string>
     <string name="downloads_song_not_listed_hint">This song was imported, but it hasn’t appeared in your library.</string>
     <string name="downloads_songs_not_listed_hint">These songs were imported, but they haven’t appeared in your library.</string>
     <string name="downloads_state_already_in_library">Already in library</string>
@@ -1059,6 +1058,7 @@
     <string name="downloads_still_downloading">%1$d still downloading</string>
     <string name="downloads_still_not_listed">Checked again. Not there yet.</string>
     <string name="downloads_try_again">Try again</string>
+    <string name="downloads_waiting_for_list">Waiting for the latest transfer list.</string>
     <string name="errors_code_already_in_flight_other_folder">This release is already being downloaded into another folder.</string>
     <string name="errors_code_already_in_flight_other_user">Another household member is already downloading this release.</string>
     <string name="errors_code_backend_not_configured">The download backend is not configured.</string>
@@ -1519,6 +1519,7 @@
     <string name="settings_save">Save</string>
     <string name="settings_scope_account">Your account</string>
     <string name="settings_scope_device">This device</string>
+    <string name="settings_status_connected">Connected</string>
     <string name="settings_tab_account">Account</string>
     <string name="settings_tab_advanced">Advanced</string>
     <string name="settings_tab_connections">Connections</string>

@@ -879,5 +879,8 @@
     "slot": "setting_description",
     "max_chars": 64,
     "context": "Listener settings"
+  },
+  "settings.status.connected": {
+    "android": "app"
   }
 }

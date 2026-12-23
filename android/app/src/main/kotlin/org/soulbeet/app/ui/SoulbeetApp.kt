@@ -107,6 +107,7 @@ import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
 import org.soulbeet.app.data.DiscoverStudioMode
+import org.soulbeet.app.data.holdsRequests
 import org.soulbeet.app.data.moodTrouble
 import org.soulbeet.app.isDecisionOff
 import org.soulbeet.app.playingSong
@@ -1049,7 +1050,7 @@ private fun MainStudioShell(
     sourcePick?.let { shown ->
         DownloadOptionsSheet(
             shown = shown,
-            isLive = state.transferSnapshot?.connected == true,
+            isHeld = state.holdsRequests,
             onViewTransfers = viewTransfers,
             onDismiss = viewModel.sourcePicks::hide,
             notice = state.notice,

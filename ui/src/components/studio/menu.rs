@@ -242,6 +242,8 @@ pub fn StudioMenuItem(
     /// It is not offered any more. It does nothing, and keeps its place and the keyboard focus.
     #[props(default)]
     off: bool,
+    /// Why it is off, where that says nothing under the label.
+    title: Option<&'static str>,
     /// Pointer and finger pass over it for now.
     #[props(default)]
     is_held: bool,
@@ -265,6 +267,7 @@ pub fn StudioMenuItem(
             role: "menuitem",
             disabled,
             aria_disabled: off.then_some(true),
+            title,
             class: if is_held { "pointer-events-none" },
             class: "group/item w-full flex items-start gap-[12px] px-[10px] py-[12px] group-data-[form=sheet]/menu:py-[14px] rounded-[8px] text-left text-[14px] leading-[20px] font-medium {text_tone} hover:bg-beet-surface-highest focus-visible:bg-beet-surface-highest focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-beet-leaf-solid focus-visible:-outline-offset-2 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:hover:bg-transparent aria-disabled:cursor-default",
             onclick: move |_| {

@@ -268,7 +268,8 @@ impl Controller {
                 let (changed, waits) = this.change(|page| {
                     let rows = known.cards.iter().flat_map(|card| &card.rows);
                     let now = clock();
-                    let changed = (page.pick).compare_with_transfers(rows, known.connected, now);
+                    let is_live = known.freshness.allows_changes();
+                    let changed = (page.pick).compare_with_transfers(rows, is_live, now);
                     page.watching = page.pick.waits(now);
                     (changed, page.watching)
                 });

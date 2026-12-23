@@ -1,6 +1,7 @@
 package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,10 +20,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -33,6 +36,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -76,9 +80,14 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -97,6 +106,7 @@ import org.soulbeet.app.RemoteArtistDetailUi
 import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.TrackAcquireState
 import org.soulbeet.app.acquireTrackKey
+import org.soulbeet.app.albumStageLabels
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.formatFanCount
@@ -1118,6 +1128,65 @@ private fun RemoteAlbumCard(
     }
 }
 
+/** Runs with the download, or stands still at the share known last. */
+@Composable
+private fun ProgressRing(lastUpdate: Int?, size: Dp, stroke: Dp) {
+    val colors = LocalSoulbeetColors.current
+    if (lastUpdate == null) {
+        CircularProgressIndicator(color = colors.accentText, strokeWidth = stroke, modifier = Modifier.size(size))
+    } else {
+        Canvas(Modifier.size(size)) { ring(lastUpdate, colors.surfaceHighest, colors.textMuted, stroke) }
+    }
+}
+
+private class AlbumButton(val widthAtRest: Dp, val showsSigns: Boolean)
+
+/**
+ * The words at rest alone say how the two buttons of an album stand. If the longest words of a
+ * step have no room there, every step shows a sign, so that none looks unlike the one before.
+ */
+@Composable
+private fun albumButton(roomPx: Int, style: TextStyle): AlbumButton {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val atRest = stringResource(R.string.android_search_download_album)
+    val options = stringResource(R.string.search_download_options)
+    val steps = albumStageLabels + listOf(
+        R.string.android_common_starting,
+        R.string.android_common_in_library,
+        R.string.android_search_retry_download,
+    ).map { stringResource(it) } + oldShare(99).orEmpty()
+    return remember(measurer, density, style, roomPx, atRest, options, steps) {
+        with(density) {
+            val ends = 14.dp.roundToPx() * 2
+            val gap = 8.dp.roundToPx()
+            fun width(words: String) = measurer.measure(words, style, softWrap = false, maxLines = 1).size.width + ends
+            val sign = 18.dp.roundToPx() + gap
+            val widthAtRest = width(atRest) + sign
+            val areBeside = maxOf(widthAtRest, width(options)) * 2 + gap <= roomPx
+            val room = if (areBeside) (roomPx - gap) / 2 else roomPx
+            AlbumButton(widthAtRest.toDp(), showsSigns = steps.maxOf { width(it) } + sign > room)
+        }
+    }
+}
+
+/** The light under a download. Its place stays while the light is out. */
+@Composable
+private fun ProgressLight(lastUpdate: Int?) {
+    Box(Modifier.fillMaxWidth().height(2.dp)) { SeamLightBar(active = lastUpdate == null) }
+}
+
+@Composable
+private fun oldShare(lastUpdate: Int?): String? =
+    lastUpdate?.let { stringResource(R.string.downloads_last_update, it.toString()) }
+
+/** The pill has no room to say that its share is old. It looks so, and a screen reader says it. */
+@Composable
+private fun Modifier.saysItIsOld(lastUpdate: Int?): Modifier {
+    val name = oldShare(lastUpdate) ?: return this
+    return semantics { contentDescription = name }
+}
+
 @Composable
 internal fun RemoteTrackRow(
     match: FfiOnlineTrackMatch,
@@ -1130,6 +1199,7 @@ internal fun RemoteTrackRow(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val isInFlight = acquireState is TrackAcquireState.InFlight
+    val lastUpdate = (acquireState as? TrackAcquireState.InFlight)?.lastUpdate
     val isInLibrary = acquireState is TrackAcquireState.InLibrary
     val isManualChoice = acquireState is TrackAcquireState.NeedsManualChoice
     val message = when (acquireState) {
@@ -1153,14 +1223,15 @@ internal fun RemoteTrackRow(
     }
 
     val pillBg = when (acquireState) {
-        is TrackAcquireState.InFlight -> colors.accentSurface
+        is TrackAcquireState.InFlight -> if (lastUpdate == null) colors.accentSurface else colors.surfaceHigh
         is TrackAcquireState.InLibrary -> colors.leafSurface
         is TrackAcquireState.NeedsManualChoice, is TrackAcquireState.NeedsAttention -> colors.goldSurface
         is TrackAcquireState.Failed -> colors.crimsonSurface
         TrackAcquireState.Imported, null -> colors.surfaceHigh
     }
     val pillBorder = when (acquireState) {
-        is TrackAcquireState.InFlight -> colors.accentText.copy(alpha = 0.45f)
+        is TrackAcquireState.InFlight ->
+            if (lastUpdate == null) colors.accentText.copy(alpha = 0.45f) else colors.borderDefault
         is TrackAcquireState.InLibrary -> colors.leafText.copy(alpha = 0.45f)
         is TrackAcquireState.NeedsManualChoice,
         is TrackAcquireState.NeedsAttention,
@@ -1169,7 +1240,7 @@ internal fun RemoteTrackRow(
         TrackAcquireState.Imported, null -> colors.borderDefault
     }
     val pillContentColor = when (acquireState) {
-        is TrackAcquireState.InFlight -> colors.accentText
+        is TrackAcquireState.InFlight -> if (lastUpdate == null) colors.accentText else colors.textSecondary
         is TrackAcquireState.InLibrary -> colors.leafText
         is TrackAcquireState.NeedsManualChoice, is TrackAcquireState.NeedsAttention -> colors.gold
         is TrackAcquireState.Failed -> colors.crimsonText
@@ -1297,11 +1368,7 @@ internal fun RemoteTrackRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     when (acquireState) {
-                        is TrackAcquireState.InFlight -> CircularProgressIndicator(
-                            color = colors.accentText,
-                            strokeWidth = 1.8.dp,
-                            modifier = Modifier.size(12.dp),
-                        )
+                        is TrackAcquireState.InFlight -> ProgressRing(lastUpdate, size = 12.dp, stroke = 1.8.dp)
                         is TrackAcquireState.InLibrary -> Icon(
                             imageVector = Icons.Filled.PlayArrow,
                             contentDescription = null,
@@ -1341,14 +1408,14 @@ internal fun RemoteTrackRow(
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 112.dp),
+                        modifier = Modifier
+                            .widthIn(max = 112.dp)
+                            .saysItIsOld(lastUpdate),
                     )
                 }
             }
         }
-        if (isInFlight) {
-            SeamLightBar(active = true)
-        }
+        if (isInFlight) ProgressLight(lastUpdate)
     }
 }
 
@@ -1521,10 +1588,13 @@ internal fun RemoteAlbumDetailSheet(
                     }
                 }
 
+                val isInFlight = albumDownloadState is AlbumDownloadState.InFlight || detail.isDownloading
+                val lastUpdate = (albumDownloadState as? AlbumDownloadState.InFlight)?.lastUpdate
+
                 // Prominent Download Album CTA + live download state feedback
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val isInFlight = albumDownloadState is AlbumDownloadState.InFlight || detail.isDownloading
                     val ctaContainer = when {
+                        lastUpdate != null -> colors.surfaceHigh
                         isInFlight -> colors.accentSurface
                         albumDownloadState is AlbumDownloadState.InLibrary -> colors.leafSurface
                         albumDownloadState is AlbumDownloadState.NeedsManualChoice ||
@@ -1534,6 +1604,7 @@ internal fun RemoteAlbumDetailSheet(
                         else -> colors.leafSolid
                     }
                     val ctaContent = when {
+                        lastUpdate != null -> colors.textSecondary
                         isInFlight -> colors.accentText
                         albumDownloadState is AlbumDownloadState.InLibrary -> colors.leafText
                         albumDownloadState is AlbumDownloadState.NeedsManualChoice ||
@@ -1543,6 +1614,7 @@ internal fun RemoteAlbumDetailSheet(
                         else -> colors.leafInk
                     }
                     val ctaBorder = when {
+                        lastUpdate != null -> BorderStroke(1.dp, colors.borderDefault)
                         isInFlight -> BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f))
                         albumDownloadState is AlbumDownloadState.InLibrary -> BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f))
                         albumDownloadState is AlbumDownloadState.NeedsManualChoice ||
@@ -1553,152 +1625,92 @@ internal fun RemoteAlbumDetailSheet(
                         else -> null
                     }
                     val buttonText = type.body.copy(fontWeight = FontWeight.SemiBold)
-                    EqualWidthActions(fillWidth = true) {
-                        Button(
-                            onClick = onDownloadAlbum,
-                            enabled = !isInFlight,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = ctaContainer,
-                                contentColor = ctaContent,
-                                disabledContainerColor = colors.accentSurface,
-                                disabledContentColor = colors.accentText,
-                            ),
-                            border = ctaBorder,
-                            shape = SoulbeetShapes.full,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            when (albumDownloadState) {
-                                is AlbumDownloadState.InFlight -> {
-                                    CircularProgressIndicator(
-                                        color = colors.accentText,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = albumDownloadState.stageLabel,
-                                        style = buttonText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                is AlbumDownloadState.InLibrary -> {
-                                    Icon(
-                                        imageVector = Icons.Filled.CheckCircle,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = stringResource(R.string.android_common_in_library),
-                                        style = buttonText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                is AlbumDownloadState.NeedsManualChoice -> {
-                                    Icon(
-                                        imageVector = Icons.Filled.Tune,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = stringResource(R.string.search_download_options),
-                                        style = buttonText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                is AlbumDownloadState.NeedsAttention -> {
-                                    Icon(
-                                        imageVector = Icons.Outlined.WarningAmber,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = stringResource(R.string.android_transfers_title),
-                                        style = buttonText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                is AlbumDownloadState.Imported -> Text(
-                                    text = stringResource(R.string.android_transfers_title),
-                                    style = buttonText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                is AlbumDownloadState.Failed -> {
-                                    Icon(
-                                        imageVector = Icons.Filled.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = stringResource(R.string.android_search_retry_download),
-                                        style = buttonText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                null -> {
-                                    if (detail.isDownloading) {
-                                        CircularProgressIndicator(
-                                            color = colors.accentText,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = stringResource(R.string.android_common_starting),
-                                            style = buttonText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Download,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = stringResource(R.string.android_search_download_album),
-                                            style = buttonText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
+                    val words = when (albumDownloadState) {
+                        is AlbumDownloadState.InFlight -> oldShare(lastUpdate) ?: albumDownloadState.stageLabel
+                        is AlbumDownloadState.InLibrary -> stringResource(R.string.android_common_in_library)
+                        is AlbumDownloadState.NeedsManualChoice -> stringResource(R.string.search_download_options)
+                        is AlbumDownloadState.NeedsAttention,
+                        is AlbumDownloadState.Imported,
+                        -> stringResource(R.string.android_transfers_title)
+                        is AlbumDownloadState.Failed -> stringResource(R.string.android_search_retry_download)
+                        null -> stringResource(
+                            if (isInFlight) R.string.android_common_starting else R.string.android_search_download_album,
+                        )
+                    }
+                    BoxWithConstraints {
+                        val button = albumButton(constraints.maxWidth, buttonText)
+                        val isSign = button.showsSigns && when (albumDownloadState) {
+                            is AlbumDownloadState.NeedsManualChoice,
+                            is AlbumDownloadState.NeedsAttention,
+                            is AlbumDownloadState.Imported,
+                            -> false
+                            null -> isInFlight
+                            else -> true
                         }
                         // Another download would bring songs a second time that are there already.
                         val offersSources = albumDownloadState !is AlbumDownloadState.NeedsManualChoice &&
                             albumDownloadState !is AlbumDownloadState.NeedsAttention &&
                             albumDownloadState !is AlbumDownloadState.Imported
-                        if (offersSources) {
+                        EqualWidthActions(fillWidth = true) {
                             Button(
-                                onClick = onDownloadOptions,
+                                onClick = onDownloadAlbum,
+                                enabled = !isInFlight,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.surfaceHigh,
-                                    contentColor = colors.textPrimary,
+                                    containerColor = ctaContainer,
+                                    contentColor = ctaContent,
+                                    disabledContainerColor = ctaContainer,
+                                    disabledContentColor = ctaContent,
                                 ),
-                                border = BorderStroke(1.dp, colors.borderDefault),
+                                border = ctaBorder,
                                 shape = SoulbeetShapes.full,
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                modifier = Modifier.heightIn(min = 48.dp),
+                                modifier = Modifier.widthIn(min = button.widthAtRest).heightIn(min = 48.dp),
                             ) {
-                                Text(stringResource(R.string.search_download_options), style = buttonText)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = if (isSign) Modifier.semantics { contentDescription = words } else Modifier,
+                                ) {
+                                    val sign = when (albumDownloadState) {
+                                        is AlbumDownloadState.InFlight -> null
+                                        is AlbumDownloadState.InLibrary ->
+                                            if (isSign) Icons.Filled.Check else Icons.Filled.CheckCircle
+                                        is AlbumDownloadState.NeedsManualChoice -> Icons.Filled.Tune
+                                        is AlbumDownloadState.NeedsAttention -> Icons.Outlined.WarningAmber
+                                        is AlbumDownloadState.Imported -> null
+                                        is AlbumDownloadState.Failed ->
+                                            if (isSign) Icons.Outlined.WarningAmber else Icons.Filled.Refresh
+                                        null -> Icons.Outlined.Download.takeIf { !isInFlight }
+                                    }
+                                    if (sign != null) {
+                                        Icon(imageVector = sign, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    } else if (isInFlight) {
+                                        ProgressRing(lastUpdate, size = 16.dp, stroke = 2.dp)
+                                    }
+                                    val share = (albumDownloadState as? AlbumDownloadState.InFlight)?.share
+                                    val shown = if (isSign) share?.let { "$it%" }.orEmpty() else words
+                                    if (shown.isNotEmpty() && (sign != null || isInFlight)) {
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                    }
+                                    // Without words too, for the height of a line.
+                                    Text(text = shown, style = buttonText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (offersSources) {
+                                Button(
+                                    onClick = onDownloadOptions,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.surfaceHigh,
+                                        contentColor = colors.textPrimary,
+                                    ),
+                                    border = BorderStroke(1.dp, colors.borderDefault),
+                                    shape = SoulbeetShapes.full,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(stringResource(R.string.search_download_options), style = buttonText)
+                                }
                             }
                         }
-                    }
-
-                    if (isInFlight) {
-                        SeamLightBar(active = true)
                     }
 
                     if (statusBannerVisible) {
@@ -1719,7 +1731,14 @@ internal fun RemoteAlbumDetailSheet(
                     }
                 }
 
-                HorizontalDivider(color = colors.borderSubtle)
+                Box {
+                    HorizontalDivider(color = colors.borderSubtle)
+                    if (isInFlight) {
+                        // In the gap above the line, so that nothing makes room for it.
+                        val above = Modifier.matchParentSize().offset(y = (-6).dp)
+                        Box(above.wrapContentHeight(Alignment.Top, unbounded = true)) { ProgressLight(lastUpdate) }
+                    }
+                }
             }
 
             when {

@@ -268,6 +268,7 @@ mod tests {
                 event: "search_diagnostics".into(),
                 facts: facts.as_object().unwrap().clone(),
             }],
+            continued_by: None,
         });
         let failure = diagnosis.failure.unwrap();
         assert_eq!(failure.stage, FfiDiagnosisStage::SourceSearch);

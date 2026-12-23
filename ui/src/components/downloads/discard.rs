@@ -8,7 +8,7 @@ use futures::future::{select, Either};
 use shared::download::{DiscardOutcome, DiscardPreview, DiscardReply, DiscardReport, KeptImport};
 use soulbeet_i18n::{use_i18n, Translator};
 
-use super::{focus, kept_after};
+use super::{focus, kept_after, use_held, HELD_LOOK};
 use crate::{
     button_classes, friendly_error, friendly_error_in, sleep_ms, use_press_place, ButtonShape,
     ButtonSize, ButtonVariant, ChangingWords, IconLoader, Modal, Notices,
@@ -155,6 +155,7 @@ pub fn DiscardReview(
     on_close: EventHandler,
 ) -> Element {
     let t = use_i18n();
+    let held = use_held();
     let notices = try_use_context::<Notices>();
     let mut step = use_signal(|| Step::Checking);
     let mut keep = use_signal(|| None::<Rc<MountedData>>);
@@ -181,6 +182,9 @@ pub fn DiscardReview(
     let DiscardTarget { item, title } = target;
     let name = title.clone();
     let discard = use_callback(move |()| {
+        if held.is_some() {
+            return;
+        }
         let Step::Review(preview) = step.peek().clone() else {
             return;
         };
@@ -303,7 +307,10 @@ pub fn DiscardReview(
                                     button {
                                         r#type: "button",
                                         class: "{danger} absolute inset-0 size-full",
+                                        class: if !deleting && held.is_some() { "{HELD_LOOK}" },
                                         disabled: deleting,
+                                        aria_disabled: held.is_some(),
+                                        title: held.filter(|_| !deleting),
                                         aria_busy: deleting,
                                         onclick: move |_| {
                                             if foot.press() {
@@ -398,8 +405,10 @@ fn Consequences(files: Vec<String>) -> Element {
 
 #[cfg(test)]
 mod tests {
+    use super::super::status::testing::{becomes, use_list_that_is};
     use super::*;
     use futures::channel::oneshot;
+    use shared::freshness::Freshness;
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
 
@@ -446,6 +455,7 @@ mod tests {
             ASKED.with(|a| a.borrow_mut().clear());
             CLOSED.with(|c| c.set(false));
             let mut dom = VirtualDom::new(|| {
+                use_list_that_is(Freshness::Live);
                 let requests = DiscardRequests {
                     preview: use_callback(|item| answer(format!("preview {item}"))),
                     discard: use_callback(|(item, scope)| {
@@ -544,6 +554,24 @@ mod tests {
         let keep = dialog.actions[0];
         crate::click(&mut dialog.dom, keep);
         assert!(!CLOSED.with(Cell::get));
+    }
+
+    #[test]
+    fn nothing_is_deleted_while_the_connection_is_gone() {
+        let mut dialog = Dialog::open([Ok(DiscardReply::Review(preview("s1", &["01.flac"])))]);
+        becomes(&mut dialog.dom, Freshness::Stale);
+        let delete = dialog.actions[1];
+        crate::click(&mut dialog.dom, delete);
+        assert_eq!(dialog.asked(), ["preview a"]);
+        let html = dialog.html();
+        assert!(html.contains("01.flac"), "{html}");
+        let held = crate::opening_tag(&html, "title=\"Reconnecting…\"");
+        assert!(held.contains("aria-disabled=true"), "{held}");
+
+        becomes(&mut dialog.dom, Freshness::Live);
+        assert_eq!(dialog.asked(), ["preview a"], "nothing is sent by itself");
+        crate::click(&mut dialog.dom, delete);
+        assert_eq!(dialog.asked(), ["preview a", "discard a s1"]);
     }
 
     #[test]

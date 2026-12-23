@@ -8,6 +8,7 @@ use shared::download::{AsIsTagOverrides, ImportChoice, MatchCandidate, MatchChoi
 use soulbeet_i18n::Locale;
 use soulbeet_i18n::{use_i18n, Translator};
 
+use super::use_held;
 use crate::{
     use_open_handler, Choice, ChoiceList, Disclosure, DisclosureLook, RowAction, RowActionVariant,
     TextInput,
@@ -460,8 +461,9 @@ pub(super) fn PickerBody(
     // The drawer and Activity can show the same download at once.
     let group = dioxus::core::current_scope_id().0;
     let disabled = draft.choice().is_none();
+    let held = use_held();
     let submit = use_callback(move |()| {
-        if !busy {
+        if !busy && held.is_none() {
             if let Some(choice) = draft.choice() {
                 on_choose.call(choice);
             }
@@ -545,6 +547,7 @@ pub(super) fn PickerBody(
                     if choices.kind == MatchKind::Album {
                         RowAction {
                             busy,
+                            held,
                             onclick: move |_| on_choose.call(ImportChoice::AsSingletons),
                             "{t.downloads_picker_import_singletons()}"
                         }
@@ -552,6 +555,7 @@ pub(super) fn PickerBody(
                     RowAction {
                         busy,
                         disabled,
+                        held,
                         variant: RowActionVariant::Primary,
                         onclick: move |_| submit.call(()),
                         if method() == Method::Tags {

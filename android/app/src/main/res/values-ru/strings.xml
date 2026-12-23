@@ -844,14 +844,8 @@
     <string name="android_track_sound_similar_heading">Похожее звучание</string>
     <string name="android_track_sound_tempo">Темп</string>
     <string name="android_track_sound_title">Звуковой профиль и похожие</string>
-    <string name="android_transfers_connecting">ПОДКЛЮЧЕНИЕ</string>
-    <string name="android_transfers_connecting_msg">Подключение к передачам...</string>
     <string name="android_transfers_differs">Отличия: %1$s</string>
-    <string name="android_transfers_disconnected">ОТКЛЮЧЕНО</string>
-    <string name="android_transfers_disconnected_sub">Обновления в реальном времени на паузе. Переподключитесь для проверки загрузок.</string>
-    <string name="android_transfers_disconnected_title">Нет связи с передачами</string>
     <string name="android_transfers_empty_sub">Загрузки из Поиска, Обзора или веб-версии будут отображаться здесь в реальном времени.</string>
-    <string name="android_transfers_empty_title">Нет активных передач</string>
     <string name="android_transfers_match_picker">Выбор совпадения</string>
     <string name="android_transfers_match_picker_sub">Выберите правильный релиз или импортируйте с текущими тегами.</string>
     <string name="android_transfers_matched_tracks">%1$s/%2$s треков</string>
@@ -941,6 +935,7 @@
     <string name="downloads_check_gone">Soulbeet больше не может проверить этот трек. Поищите его в медиатеке.</string>
     <string name="downloads_check_library">Проверить медиатеку снова</string>
     <string name="downloads_check_needs_update">Чтобы проверить снова, обновите Soulbeet на сервере.</string>
+    <string name="downloads_checking">Проверяем загрузки…</string>
     <string name="downloads_checking_library">Проверяем медиатеку…</string>
     <string name="downloads_choose_match">Выбрать совпадение</string>
     <string name="downloads_clear_history">Очистить историю</string>
@@ -1064,6 +1059,7 @@
     <string name="downloads_label_source">Источник</string>
     <string name="downloads_label_speed">Скорость</string>
     <string name="downloads_last_check_today">Сегодня, %1$s</string>
+    <string name="downloads_last_update">Ранее · %1$s%%</string>
     <string name="downloads_library_no_answer">Медиатека не ответила. Попробуйте позже.</string>
     <string name="downloads_match_again">Подобрать еще раз</string>
     <string name="downloads_match_again_hint">Снова ищет правильный релиз.</string>
@@ -1076,6 +1072,7 @@
     <string name="downloads_needs_match_hint">Выберите правильный релиз, чтобы добавить эти треки в медиатеку.</string>
     <string name="downloads_needs_source">Нужен источник</string>
     <string name="downloads_needs_source_hint">Выберите, откуда скачать этот трек.</string>
+    <string name="downloads_none_active">Нет активных передач</string>
     <string name="downloads_percent">%1$s%%</string>
     <string name="downloads_pick_source">Выбрать источник</string>
     <string name="downloads_problem_added_with_problem">Добавлено в медиатеку, но не все получилось</string>
@@ -1091,6 +1088,7 @@
     <string name="downloads_queued_at_source">В очереди у источника</string>
     <string name="downloads_queued_pos">В очереди #%1$s</string>
     <string name="downloads_queued_pos_source">В очереди #%1$s у источника</string>
+    <string name="downloads_reconnecting">Подключаемся заново…</string>
     <string name="downloads_refused_files_gone">Скачанные файлы удалены или изменены. Скачайте музыку заново.</string>
     <string name="downloads_refused_input">Проверьте введенные данные и повторите попытку.</string>
     <string name="downloads_refused_link">Эта ссылка не подходит. Для трека нужна запись MusicBrainz, для альбома нужен релиз.</string>
@@ -1098,6 +1096,7 @@
     <string name="downloads_refused_moved_on">Возможно, загрузка уже завершена или обработана на другом устройстве.</string>
     <string name="downloads_refused_source_gone">Этот источник больше недоступен. Повторите поиск.</string>
     <string name="downloads_result_waiting_scan">Загрузка завершена · Ждем сканирования медиатеки</string>
+    <string name="downloads_retry_now">Повторить сейчас</string>
     <string name="downloads_song_not_listed_hint">Этот трек импортирован, но не появился в медиатеке.</string>
     <string name="downloads_songs_not_listed_hint">Эти треки импортированы, но не появились в медиатеке.</string>
     <string name="downloads_state_already_in_library">Уже в медиатеке</string>
@@ -1117,6 +1116,7 @@
     <string name="downloads_still_downloading">Еще загружается: %1$d</string>
     <string name="downloads_still_not_listed">Проверили снова. Пока нет.</string>
     <string name="downloads_try_again">Повторить</string>
+    <string name="downloads_waiting_for_list">Ждем свежий список загрузок.</string>
     <string name="errors_code_already_in_flight_other_folder">Этот релиз уже загружается в другую папку.</string>
     <string name="errors_code_already_in_flight_other_user">Другой участник уже загружает этот релиз.</string>
     <string name="errors_code_backend_not_configured">Источник загрузок не настроен.</string>
@@ -1655,6 +1655,7 @@
     <string name="settings_save">Сохранить</string>
     <string name="settings_scope_account">Ваш аккаунт</string>
     <string name="settings_scope_device">Это устройство</string>
+    <string name="settings_status_connected">Подключено</string>
     <string name="settings_tab_account">Аккаунт</string>
     <string name="settings_tab_advanced">Дополнительно</string>
     <string name="settings_tab_connections">Подключения</string>

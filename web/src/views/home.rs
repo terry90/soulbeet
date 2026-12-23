@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use dioxus::prelude::*;
 use shared::download::DownloadProgress;
+use shared::freshness::Freshness;
 use shared::library_import::{LibraryImportBatchStatus, LibraryImportMode};
 use shared::system::{HealthLevel, NavidromeStatus, SystemHealth};
 use shared::transfers::is_active;
@@ -911,8 +912,9 @@ fn HomeOnboarding(
 
     let folder_result = folder();
     let import_result = imports();
-    let loading =
-        folder_result.is_none() || import_result.is_none() || !(studio.downloads_loaded)();
+    // A list that does not come only leaves out how many downloads there are.
+    let is_list_asked = studio.list_freshness.get() == Freshness::Asking;
+    let loading = folder_result.is_none() || import_result.is_none() || is_list_asked;
     let error = import_result
         .as_ref()
         .and_then(|res| res.as_ref().err())

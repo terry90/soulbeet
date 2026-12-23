@@ -14,6 +14,7 @@ use shared::download::{
     ArchivalUpgradeJob, ArchivalUpgradeStatus, ImportChoice, MatchChoices, MatchKind,
     TriggerArchivalUpgradeRequest,
 };
+use shared::freshness::Freshness;
 use shared::library_import::{
     LibraryImportBatch, LibraryImportBatchStatus, LibraryImportItem, LibraryImportItemStatus,
     LibraryImportMode, LibraryImportResolveAction,
@@ -23,11 +24,12 @@ use shared::transfers::{attention_count, is_active, transfer_cards, TransferProb
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
     dashboard::DeletionHistoryTab, friendly_error, import_refusal, problem_text, source_refusal,
-    transfer_refusal, use_player, Chevron, ChoicesLoader, IconChevronRight, IconClock, IconDisc3,
-    IconDownload, IconLibrary, IconLoader, IconMusic, IconPause, IconPlay, IconRefreshCw, IconX,
-    ImportHandler, ImportTarget, InlineTransfers, JobDiagnosticsPanel, LibraryImportModal,
-    ListHandlers, ListRow, LiveDetails, MatchPicker, RowDetails, RowEnd, SharedMusicMessage,
-    StripTab, TabBadge, TabBadgeTone, TabStrip, TransferAction, TransferList, TransferSection,
+    transfer_refusal, use_freshness, use_held, use_list_title, use_player, Chevron, ChoicesLoader,
+    IconChevronRight, IconClock, IconDisc3, IconDownload, IconLibrary, IconLoader, IconMusic,
+    IconPause, IconPlay, IconRefreshCw, IconX, ImportHandler, ImportTarget, InlineTransfers,
+    JobDiagnosticsPanel, LibraryImportModal, ListByItself, ListHandlers, ListRow, LiveDetails,
+    MatchPicker, RowDetails, RowEnd, SharedMusicMessage, StripTab, TabBadge, TabBadgeTone,
+    TabStrip, TransferAction, TransferList, TransferSection, TransfersStatus, HELD_LOOK,
 };
 
 use crate::auth::use_auth;
@@ -609,6 +611,7 @@ fn import_job_row(t: Translator, job: &ImportJobSummary, is_asked: bool) -> List
         check: None,
         stoppable: vec![],
         opens_details: matches!(section, Section::InProgress | Section::Completed),
+        is_own: false,
     }
 }
 
@@ -630,6 +633,58 @@ fn import_details(t: Translator, job: &ImportJobSummary) -> RowDetails {
         results: problem.into_iter().chain(job.error.clone()).collect(),
         job_id: Some(job.job_id.clone()),
         ..RowDetails::default()
+    }
+}
+
+/// The sources of a playlist song that needs one, inside its card.
+#[component]
+fn ImportSources(
+    job: ImportJobSummary,
+    busy: bool,
+    /// The index of the source, or None to leave the song out.
+    on_pick: EventHandler<Option<usize>>,
+) -> Element {
+    let t = use_i18n();
+    let held = use_held();
+    let look = match held {
+        Some(_) => HELD_LOOK,
+        None => "cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+    };
+    let pick = use_callback(move |choice: Option<usize>| {
+        if held.is_none() {
+            on_pick.call(choice);
+        }
+    });
+    rsx! {
+        div { class: "mt-[14px] pt-[14px] border-t border-beet-border-subtle flex flex-wrap items-center gap-[8px]",
+            for cand in job.candidates {
+                button {
+                    key: "{cand.candidate_index}",
+                    r#type: "button",
+                    disabled: busy,
+                    aria_disabled: held.is_some(),
+                    title: held.map_or_else(|| cand.label.clone(), str::to_string),
+                    class: "inline-flex flex-wrap items-center gap-x-[8px] min-h-[44px] px-[16px] py-[6px] rounded-[22px] bg-beet-surface-high border border-beet-border-default not-aria-disabled:hover:bg-beet-surface-highest not-aria-disabled:hover:border-beet-border-strong text-[13px] text-left text-beet-text-primary transition-colors {look}",
+                    onclick: move |_| pick.call(Some(cand.candidate_index)),
+                    span { class: "font-medium [overflow-wrap:anywhere]", "{cand.source}" }
+                    span { class: "tabular-nums-mono text-[12px] text-beet-text-secondary", "{cand.quality}" }
+                    if cand.is_lossy {
+                        span { class: "px-[8px] py-[2px] rounded-full bg-beet-gold-surface text-beet-gold tabular-nums-mono text-[11px] font-semibold",
+                            "{t.activity_lossy_badge()}"
+                        }
+                    }
+                }
+            }
+            button {
+                r#type: "button",
+                disabled: busy,
+                aria_disabled: held.is_some(),
+                title: held,
+                class: "inline-flex items-center min-h-[44px] px-[16px] rounded-full text-[13px] font-medium text-beet-text-secondary not-aria-disabled:hover:text-beet-text-primary not-aria-disabled:hover:bg-beet-surface-high transition-colors {look}",
+                onclick: move |_| pick.call(None),
+                "{t.activity_skip()}"
+            }
+        }
     }
 }
 
@@ -1113,6 +1168,36 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         }
     });
 
+    // What changed before a complete list of transfers may have been missed, also after a sleep.
+    // The first one says nothing new, unless it came late.
+    let freshness = use_freshness();
+    let lists = studio.list_freshness.lists();
+    let mut loaded_at = use_signal(|| lists.max(1));
+    let mut is_loading_again = use_signal(|| false);
+    use_effect(use_reactive!(|(freshness, lists)| {
+        if freshness == Freshness::Unanswered {
+            loaded_at.set(0);
+        } else if lists > *loaded_at.peek() {
+            load_library_batches.call(());
+            load_import_jobs.restart();
+            let opened = expanded_batch.peek().clone();
+            if let Some(batch) = opened {
+                load_expanded_items.call((batch, *expanded_filter.peek()));
+            }
+            loaded_at.set(lists);
+            is_loading_again.set(true);
+        }
+    }));
+    use_effect(move || {
+        let is_loading = library_batches_loading()
+            || expanded_loading()
+            || *load_import_jobs.state().read() == UseResourceState::Pending;
+        if is_loading_again() && !is_loading {
+            is_loading_again.set(false);
+        }
+    });
+    let loads_again = freshness == Freshness::Live && (lists > loaded_at() || is_loading_again());
+
     let load_matches: ChoicesLoader = use_callback(move |job_id: String| {
         Box::pin(async move {
             auth.call(api::playlist_import_choices(job_id))
@@ -1194,39 +1279,11 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
         let Some(job) = jobs.iter().find(|job| job.job_id == job_id) else {
             return rsx! {};
         };
-        let busy = ASKED_JOBS.read().contains_key(&job_id);
         rsx! {
-            div { class: "mt-[14px] pt-[14px] border-t border-beet-border-subtle flex flex-wrap items-center gap-[8px]",
-                for cand in job.candidates.iter() {
-                    button {
-                        key: "{cand.candidate_index}",
-                        r#type: "button",
-                        disabled: busy,
-                        title: "{cand.label}",
-                        class: "inline-flex flex-wrap items-center gap-x-[8px] min-h-[44px] px-[16px] py-[6px] rounded-[22px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest hover:border-beet-border-strong text-[13px] text-left text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-                        onclick: {
-                            let choice = (job_id.clone(), Some(cand.candidate_index));
-                            move |_| resolve_import_job.call(choice.clone())
-                        },
-                        span { class: "font-medium [overflow-wrap:anywhere]", "{cand.source}" }
-                        span { class: "tabular-nums-mono text-[12px] text-beet-text-secondary", "{cand.quality}" }
-                        if cand.is_lossy {
-                            span { class: "px-[8px] py-[2px] rounded-full bg-beet-gold-surface text-beet-gold tabular-nums-mono text-[11px] font-semibold",
-                                "{t.activity_lossy_badge()}"
-                            }
-                        }
-                    }
-                }
-                button {
-                    r#type: "button",
-                    disabled: busy,
-                    class: "inline-flex items-center min-h-[44px] px-[16px] rounded-full text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-                    onclick: {
-                        let job_id = job_id.clone();
-                        move |_| resolve_import_job.call((job_id.clone(), None))
-                    },
-                    "{t.activity_skip()}"
-                }
+            ImportSources {
+                job: job.clone(),
+                busy: ASKED_JOBS.read().contains_key(&job_id),
+                on_pick: move |choice| resolve_import_job.call((job_id.clone(), choice)),
             }
         }
     });
@@ -1285,6 +1342,8 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
     let upgrades_badge = upgrades_tab_badge(&upgrades);
 
     let current_tab = active_tab();
+    let mut title = use_list_title();
+    let drawer_is_open = (studio.downloads_drawer_open)();
 
     let refresh_upgrades = move |_| {
         refreshing_upgrades.set(true);
@@ -1303,8 +1362,23 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
             // Page header & Segmented Studio Tab Strip (matching Settings)
             header { class: "space-y-4",
                 div { class: "space-y-1",
-                    h1 { class: "text-[24px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary",
-                        "{t.activity_title()}"
+                    div { class: "flex items-center",
+                        h1 {
+                            class: "min-w-0 text-[24px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary outline-none",
+                            tabindex: "-1",
+                            onmounted: move |e| title.set(Some(e.data())),
+                            "{t.activity_title()}"
+                        }
+                        if matches!(current_tab, ActivityTab::Transfers | ActivityTab::Imports) {
+                            TransfersStatus {
+                                title,
+                                has_rows: current_tab == ActivityTab::Transfers
+                                    && !(downloads_snapshot.is_empty()
+                                        && studio.acquire_states.read().is_empty()),
+                                is_covered: drawer_is_open,
+                                class: "ml-[12px]",
+                            }
+                        }
                     }
                     p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
                         "{t.activity_subtitle()}"
@@ -1336,7 +1410,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                         downloads: studio.downloads,
                         acquire_items: acquire_transfer_rows(&studio.acquire_states.read(), t),
                         on_pick_acquire_source: Some(EventHandler::new(move |key: String| {
-                            studio.open_acquire_picker(&key);
+                            studio.open_acquire_picker(auth, player, &key);
                         })),
                         on_retry_acquire: Some(EventHandler::new(move |key: String| {
                             studio.retry_acquire(auth, player, &key);
@@ -1344,7 +1418,7 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                         on_dismiss_acquire: Some(EventHandler::new(move |key: String| {
                             studio.dismiss_acquire_state(&key);
                         })),
-                        loaded: (studio.downloads_loaded)(),
+                        is_covered: drawer_is_open,
                         shown: current_tab == ActivityTab::Transfers,
                     }
                 }
@@ -1645,13 +1719,14 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                                                                 .filter(|(id, _)| id == &item.id)
                                                                                 .map(|(_, msg)| msg.clone());
                                                                             rsx! {
-                                                                                LibraryImportItemRow {
-                                                                                    key: "lib-item-{item.id}",
-                                                                                    item: item.clone(),
-                                                                                    mode: batch.mode,
-                                                                                    busy: item_busy,
-                                                                                    resolve_error: item_err,
-                                                                                    on_resolve: move |pair| handle_resolve_library_item.call(pair),
+                                                                                ListByItself { key: "lib-item-{item.id}", loads_again,
+                                                                                    LibraryImportItemRow {
+                                                                                        item: item.clone(),
+                                                                                        mode: batch.mode,
+                                                                                        busy: item_busy,
+                                                                                        resolve_error: item_err,
+                                                                                        on_resolve: move |pair| handle_resolve_library_item.call(pair),
+                                                                                    }
                                                                                 }
                                                                             }
                                                                         }
@@ -1756,39 +1831,41 @@ pub fn ActivityPage(#[props(default)] tab: Option<String>) -> Element {
                                 }
                             }
 
-                            TransferList {
-                                rows: import_job_list.iter()
-                                    .map(|job| import_job_row(t, job, ASKED_JOBS.read().contains_key(&job.job_id)))
-                                    .collect::<Vec<_>>(),
-                                empty: Some(if import_jobs_loaded() {
-                                    rsx! {
-                                        div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
-                                            "{t.activity_no_playlist_imports()}"
+                            ListByItself { loads_again,
+                                TransferList {
+                                    rows: import_job_list.iter()
+                                        .map(|job| import_job_row(t, job, ASKED_JOBS.read().contains_key(&job.job_id)))
+                                        .collect::<Vec<_>>(),
+                                    empty: Some(if import_jobs_loaded() {
+                                        rsx! {
+                                            div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
+                                                "{t.activity_no_playlist_imports()}"
+                                            }
                                         }
-                                    }
-                                } else {
-                                    rsx! {
-                                        div {
-                                            role: "status",
-                                            aria_busy: "true",
-                                            class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
-                                            IconLoader { size: 14 }
-                                            span { "{t.activity_loading_playlist_imports()}" }
+                                    } else {
+                                        rsx! {
+                                            div {
+                                                role: "status",
+                                                aria_busy: "true",
+                                                class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
+                                                IconLoader { size: 14 }
+                                                span { "{t.activity_loading_playlist_imports()}" }
+                                            }
                                         }
-                                    }
-                                }),
-                                handlers: ListHandlers {
-                                    on_action: on_import_action,
-                                    stop: None,
-                                    check: None,
-                                    load_choices: load_matches,
-                                    import: import_track,
-                                    matches: None,
-                                    sources: Some(import_sources),
-                                },
-                                on_clear: clear_import_history,
-                                clearing: clearing_imports(),
-                                nested: true,
+                                    }),
+                                    handlers: ListHandlers {
+                                        on_action: on_import_action,
+                                        stop: None,
+                                        check: None,
+                                        load_choices: load_matches,
+                                        import: import_track,
+                                        matches: None,
+                                        sources: Some(import_sources),
+                                    },
+                                    on_clear: clear_import_history,
+                                    clearing: clearing_imports(),
+                                    nested: true,
+                                }
                             }
                         }
                     },

@@ -32,7 +32,8 @@ use crate::share::{
     ShareTracksRequest, ShareTracksResponse,
 };
 use crate::transfers::{
-    map_transfer_item, TransferEvent, TransferItem, TransferSnapshot, TransferState,
+    map_transfer_item, FollowedRequest, TransferEvent, TransferItem, TransferSnapshot,
+    TransferState,
 };
 use crate::{ActiveDiscoveryPlay, SoulbeetCore};
 use shared::download::{
@@ -42,6 +43,7 @@ use shared::download::{
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 use shared::failure::FailureCode;
+use shared::freshness::Freshness;
 use shared::transfers::{
     find_card, history_items, misses_in_library, problem, song_key, CheckOffer, LookEnd,
     SongResult, TransferAction, TransferCard, TransferNote, TransferProblem, TransferRefusal,
@@ -2425,7 +2427,7 @@ pub struct FfiTransferItem {
 }
 
 impl FfiTransferItem {
-    fn of(card: &TransferCard, row: &DownloadProgress) -> Self {
+    fn of(card: &TransferCard, row: &DownloadProgress, freshness: Freshness) -> Self {
         let v: TransferItem = map_transfer_item(row, card.is_album);
         let menu: Vec<FfiTransferAction> = match card.is_album {
             true => (card.song_offer(row).into_iter()).map(Into::into).collect(),
@@ -2439,7 +2441,7 @@ impl FfiTransferItem {
             menu,
             import_sent: row.import_sent,
             is_checking: row.is_checking(),
-            details: alone.as_ref().map(Into::into),
+            details: (alone.as_ref()).map(|song| FfiTransferDetails::of(song, freshness)),
             id: v.id,
             item: v.item,
             source: v.source,
@@ -2553,6 +2555,10 @@ pub enum FfiTransferNote {
     Downloading {
         percent: u8,
     },
+    /// What was downloaded when the connection went.
+    LastUpdate {
+        percent: u8,
+    },
     Queued {
         at_source: bool,
         position: Option<u32>,
@@ -2584,6 +2590,7 @@ impl From<TransferNote> for FfiTransferNote {
             TransferNote::Cancelled(n) => Self::Cancelled { songs: songs(n) },
             TransferNote::FailedSongs(n) => Self::FailedSongs { songs: songs(n) },
             TransferNote::Downloading(percent) => Self::Downloading { percent },
+            TransferNote::LastUpdate(percent) => Self::LastUpdate { percent },
             TransferNote::Queued {
                 at_source,
                 position,
@@ -2752,8 +2759,9 @@ pub struct FfiTransferDetails {
     pub job_id: Option<String>,
 }
 
-impl From<&TransferCard> for FfiTransferDetails {
-    fn from(card: &TransferCard) -> Self {
+impl FfiTransferDetails {
+    /// Nothing is known to come down any more on a list that is old.
+    fn of(card: &TransferCard, freshness: Freshness) -> Self {
         let results = card.results(|result| match result {
             SongResult::Problem { problem, said } => FfiSongResult::Problem {
                 problem: problem.into(),
@@ -2785,7 +2793,10 @@ impl From<&TransferCard> for FfiTransferDetails {
             service: known.service.map(|service| service.name.to_string()),
             sources: known.sources,
             size_bytes: known.size_bytes,
-            speed_bps: known.speed_bps,
+            speed_bps: match freshness.allows_changes() {
+                true => known.speed_bps,
+                false => 0.0,
+            },
             file: known.file,
             kept_in: known.kept_in,
             output: known.output,
@@ -2825,6 +2836,9 @@ pub struct FfiTransferGroup {
     pub main: Option<FfiTransferAction>,
     /// What is behind its dots.
     pub menu: Vec<FfiTransferAction>,
+    /// Those of `main`, of `menu` and of its songs that wait for an up to date list.
+    #[uniffi(default = [])]
+    pub held: Vec<FfiTransferAction>,
     /// Whether pressing the row itself opens its details.
     pub opens_details: bool,
     pub details: FfiTransferDetails,
@@ -2833,18 +2847,29 @@ pub struct FfiTransferGroup {
 }
 
 impl FfiTransferGroup {
-    fn of(v: TransferCard, looked: Option<LookEnd>) -> Self {
+    fn of(v: TransferCard, looked: Option<LookEnd>, freshness: Freshness) -> Self {
         let items: Vec<FfiTransferItem> = (v.rows.iter())
-            .map(|row| FfiTransferItem::of(&v, row))
+            .map(|row| FfiTransferItem::of(&v, row, freshness))
             .collect();
         let count = |which: fn(&FfiTransferItem) -> bool| {
             u32::try_from(items.iter().filter(|item| which(item)).count()).unwrap_or(u32::MAX)
         };
         let offer = v.offer();
+        let songs = (v.rows.iter())
+            .filter(|_| v.is_album)
+            .flat_map(|row| v.song_offer(row));
+        let mut held: Vec<TransferAction> = Vec::new();
+        for action in (offer.main.iter().chain(&offer.menu).copied()).chain(songs) {
+            if !freshness.allows(action) && !held.contains(&action) {
+                held.push(action);
+            }
+        }
         Self {
             batch_id: v.rows.first().and_then(|row| row.batch_id.clone()),
             section: v.section().into(),
-            notes: v.notes().into_iter().map(Into::into).collect(),
+            notes: (v.notes().into_iter())
+                .map(|note| note.when(freshness).into())
+                .collect(),
             ending: v.ending().map(|status| TransferState::from(status).into()),
             check: v.check().map(|offer| FfiLibraryCheck {
                 missing: u32::try_from(v.missing()).unwrap_or(u32::MAX),
@@ -2871,8 +2896,9 @@ impl FfiTransferGroup {
             lossy_service: v.lossy_service().map(|service| service.name.to_string()),
             main: offer.main.map(Into::into),
             menu: offer.menu.into_iter().map(Into::into).collect(),
+            held: held.into_iter().map(Into::into).collect(),
             opens_details: v.opens_details(),
-            details: FfiTransferDetails::from(&v),
+            details: FfiTransferDetails::of(&v, freshness),
             removable: v.removable(),
             group_id: v.key,
             is_album: v.is_album,
@@ -2883,15 +2909,48 @@ impl FfiTransferGroup {
     }
 }
 
+/// See [`Freshness`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiFreshness {
+    /// Asked for the first time.
+    Asking,
+    /// Still no list, after an attempt that failed or took long. The next one is on its way.
+    Unanswered,
+    /// The list is up to date.
+    Live,
+    /// The last complete list. Its connection is gone, and the next one is on its way.
+    Stale,
+    /// Nobody asks for a list: signed out, refused, or Offline Only.
+    Off,
+}
+
+impl From<Freshness> for FfiFreshness {
+    fn from(v: Freshness) -> Self {
+        match v {
+            Freshness::Asking => Self::Asking,
+            Freshness::Unanswered => Self::Unanswered,
+            Freshness::Live => Self::Live,
+            Freshness::Stale => Self::Stale,
+            Freshness::Off => Self::Off,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiTransferSnapshot {
+    /// Whether a socket is open, which says nothing about the list.
     pub connected: bool,
+    /// How far the list can be trusted.
+    pub freshness: FfiFreshness,
     pub items: Vec<FfiTransferItem>,
     pub groups: Vec<FfiTransferGroup>,
     /// The items "Clear history" takes off.
     pub history: Vec<String>,
     pub active_count: u32,
     pub needs_attention_count: u32,
+    /// Whether what is asked of the server waits until the list is up to date.
+    #[uniffi(default = false)]
+    pub holds_requests: bool,
 }
 
 impl From<TransferSnapshot> for FfiTransferSnapshot {
@@ -2900,11 +2959,12 @@ impl From<TransferSnapshot> for FfiTransferSnapshot {
         let groups: Vec<FfiTransferGroup> = (v.cards.into_iter())
             .map(|card| {
                 let looked = v.looks.get(&card.key).copied();
-                FfiTransferGroup::of(card, looked)
+                FfiTransferGroup::of(card, looked, v.freshness)
             })
             .collect();
         Self {
             connected: v.connected,
+            freshness: v.freshness.into(),
             items: (groups.iter())
                 .flat_map(|group| group.items.iter().cloned())
                 .collect(),
@@ -2912,6 +2972,7 @@ impl From<TransferSnapshot> for FfiTransferSnapshot {
             groups,
             active_count: v.active_count,
             needs_attention_count: v.needs_attention_count,
+            holds_requests: v.freshness.holds_requests(),
         }
     }
 }
@@ -3357,10 +3418,13 @@ pub enum FfiAcquireAndPlayStage {
     Failed {
         code: String,
         message: String,
+        problem: FfiTransferProblem,
         /// Whether the song was imported and does not show. Its download is on the list, and says
         /// the rest.
         misses_in_library: bool,
     },
+    /// The end was missed, and the server could not say what became of it.
+    Unconfirmed,
 }
 
 impl From<AcquireAndPlayStage> for FfiAcquireAndPlayStage {
@@ -3405,6 +3469,7 @@ impl From<AcquireAndPlayStage> for FfiAcquireAndPlayStage {
                 threshold,
             },
             AcquireAndPlayStage::Failed { failure } => Self::Failed {
+                problem: TransferProblem::of(&failure).into(),
                 code: failure.code.as_str().to_string(),
                 misses_in_library: misses_in_library(&failure),
                 message: failure.message,
@@ -3431,6 +3496,18 @@ impl From<AcquireAndPlayEvent> for FfiAcquireAndPlayEvent {
             title: ev.title,
             recording_mbid: ev.recording_mbid,
             stage: ev.stage.into(),
+        }
+    }
+}
+
+impl From<FollowedRequest> for FfiAcquireAndPlayEvent {
+    fn from(request: FollowedRequest) -> Self {
+        Self {
+            request_id: request.request_id,
+            artist: request.artist,
+            title: request.title,
+            recording_mbid: None,
+            stage: FfiAcquireAndPlayStage::Unconfirmed,
         }
     }
 }
@@ -3981,6 +4058,9 @@ impl SoulbeetCoreHandle {
                         }),
                         Ok(TransferEvent::AcquireAndPlay(event)) => {
                             Some(TransferDispatch::AcquireAndPlay(event.into()))
+                        }
+                        Ok(TransferEvent::Unconfirmed(request)) => {
+                            Some(TransferDispatch::AcquireAndPlay(request.into()))
                         }
                         Ok(TransferEvent::AutoDownload(event)) => {
                             Some(TransferDispatch::AutoDownload(event.into()))
@@ -5642,6 +5722,29 @@ impl SoulbeetCoreHandle {
         let core = self.core.clone();
         self.run_async(async move { Ok(core.transfer_snapshot().await.into()) })
             .await
+    }
+
+    /// Makes sure that the end of a song asked for here is told, also after a break in the
+    /// connection.
+    pub async fn follow_request(
+        &self,
+        request_id: String,
+        job_id: String,
+        artist: String,
+        title: String,
+    ) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        let request = FollowedRequest {
+            request_id,
+            job_id,
+            artist,
+            title,
+        };
+        self.run_async(async move {
+            core.follow_request(request).await;
+            Ok(())
+        })
+        .await
     }
 
     /// What the list of transfers says of these songs of a catalog, in their order. None for one

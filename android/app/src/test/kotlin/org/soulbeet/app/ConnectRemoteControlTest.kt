@@ -1595,6 +1595,7 @@ class ConnectRemoteControlTest {
         override suspend fun listedSongs(songs: List<FfiOnlineTrackMatch>): List<FfiTransferState?> = songs.map { null }
         override suspend fun missesSongsOf(album: FfiOnlineAlbumMatch, songs: List<FfiOnlineTrackMatch>) = false
         override suspend fun forgetLooks() = Unit
+        override suspend fun followRequest(requestId: String, jobId: String, artist: String, title: String) = Unit
         override suspend fun changePassword(currentPassword: String, newPassword: String): String? = null
         override fun clearEventListener() { capturedEventListener = null }
         override suspend fun clearNavidromeCredentials() = Unit

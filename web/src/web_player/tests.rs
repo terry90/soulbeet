@@ -6,18 +6,21 @@ use super::types::*;
 
 use std::collections::HashMap;
 
+use dioxus::fullstack::RequestError;
+use dioxus::prelude::ServerFnError;
 use shared::client::{ConnectDevice, ConnectRepeatMode, PlaybackSnapshot};
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
-    AcquireAndPlayResponse, AcquireAndPlayStage, DownloadProgress, DownloadState,
+    AcquireAndPlayResponse, AcquireAndPlayStage, DownloadProgress, DownloadState, RequestEnd,
 };
 use shared::endless::QueueItemOrigin;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::navidrome::DiscoveryTrack;
 use shared::replaygain::{ReplayGainInfo, ReplayGainMode};
+use shared::transfers::TransferProblem;
 use ui::{
-    AcquireRefusal, AcquireStageBadge, ConnectHubStatus, PendingDropQueue, PlaybackStatus,
-    PlayerState, PlayerTrack, RepeatMode,
+    problem_text, AcquireRefusal, AcquireStageBadge, ConnectHubStatus, Locale, PendingDropQueue,
+    PlaybackStatus, PlayerState, PlayerTrack, RepeatMode, Translator,
 };
 
 #[test]
@@ -296,6 +299,136 @@ fn acquire_key_distinguishes_deezer_tracks_without_mbid_and_correlates_ws_events
     assert!(apply_acquire_event(&mut states, ready_event("111"), None).is_none());
 }
 
+/// Two requests under way, and what is asked about once a complete list came.
+fn missed() -> (HashMap<String, AcquireTrackState>, MissedRequest) {
+    let mut states = HashMap::new();
+    for id in ["1", "2"] {
+        let state = pending_acquire(id, true, None);
+        let request = state.request.clone();
+        states.insert(id.to_string(), state);
+        let answer = Ok(started_acquire(id));
+        assert!(apply_acquire_response(&mut states, id, &request, answer, None).is_none());
+    }
+    states.insert("sent".into(), pending_acquire("sent", true, None));
+    let moving = DownloadProgress {
+        job_id: Some("job-2".into()),
+        ..DownloadProgress::queued("a".into(), "peer".into(), "a.flac".into(), 1)
+    };
+    let listed = HashMap::from([(moving.item.clone(), moving)]);
+    let mut missed = missed_requests(&states, &listed);
+    assert_eq!(missed.len(), 1, "one is listed, one not answered yet");
+    (states, missed.remove(0))
+}
+
+const EN: Translator = Translator(Locale::En);
+
+#[test]
+fn a_request_whose_end_was_missed_says_how_it_ended_and_plays_nothing() {
+    let (mut states, one) = missed();
+    assert!(apply_missed_end(&mut states, &one, "job-1", Some(RequestEnd::Running), EN).is_none());
+    assert!(states["1"].badge.is_in_flight());
+    let ready = apply_missed_end(&mut states, &one, "job-1", Some(RequestEnd::InLibrary), EN);
+    assert_eq!(ready.unwrap().title, "(Don't Fear) The Reaper");
+    assert!(!states.contains_key("1"), "nothing is left that could play");
+
+    let (mut states, one) = missed();
+    let end = Some(RequestEnd::NeedsSource);
+    assert!(apply_missed_end(&mut states, &one, "job-1", end, EN).is_none());
+    let needs_source = AcquireStageBadge::NeedsManualChoice { message: None };
+    assert_eq!(states["1"].badge, needs_source);
+    assert!(states["1"].retry().is_some(), "Pick source starts it again");
+
+    let (mut states, one) = missed();
+    let end = Some(RequestEnd::Failed(None));
+    assert!(apply_missed_end(&mut states, &one, "job-1", end, EN).is_none());
+    let failed = AcquireStageBadge::Failed { message: None };
+    assert_eq!(states["1"].badge, failed);
+
+    let failed_at = |code, stage| {
+        let failure = Failure::new(code, stage, RetryAdvice::SameSourceLater, "raw words");
+        Some(RequestEnd::Failed(Some(failure)))
+    };
+    let (mut states, one) = missed();
+    let end = failed_at(FailureCode::TransferTimedOut, Stage::Transfer);
+    assert!(apply_missed_end(&mut states, &one, "job-1", end, EN).is_none());
+    let AcquireStageBadge::Failed { message } = &states["1"].badge else {
+        panic!("{:?}", states["1"].badge);
+    };
+    assert_eq!(message.as_deref(), Some(problem_text(EN, TransferProblem::TookTooLong)));
+
+    // The rest is said by a row of the list, where it can be looked for again.
+    let (mut states, one) = missed();
+    let end = failed_at(FailureCode::IndexNotFoundAfterScan, Stage::Index);
+    let left = apply_missed_end(&mut states, &one, "job-1", end, EN);
+    assert_eq!(left.unwrap().title, "(Don't Fear) The Reaper");
+    assert!(!states.contains_key("1"));
+
+    // The listener tried again before the answer came.
+    let (mut states, one) = missed();
+    states.insert("1".into(), pending_acquire("1", true, None));
+    let end = Some(RequestEnd::InLibrary);
+    assert!(apply_missed_end(&mut states, &one, "job-1", end, EN).is_none());
+    assert!(states["1"].badge.is_in_flight());
+}
+
+#[test]
+fn a_request_that_goes_on_as_another_download_is_followed_there() {
+    let (mut states, one) = missed();
+    let running = Some(RequestEnd::Running);
+    assert!(apply_missed_end(&mut states, &one, "job-next", running, EN).is_none());
+    assert!(states["1"].badge.is_in_flight());
+
+    let next = download_of("next", DownloadState::InProgress);
+    assert_eq!(missed_requests(&states, &next), [], "its row stands for it");
+    assert_eq!(count_active_acquires(states.values(), &next), 2);
+    let asked = missed_requests(&states, &HashMap::new());
+    assert!(asked.iter().any(|missed| missed.job_id == "job-next"));
+}
+
+#[test]
+fn only_the_server_itself_can_say_that_it_does_not_know() {
+    let refused = |code| {
+        Err(ServerFnError::ServerError {
+            message: "refused".into(),
+            code,
+            details: None,
+        })
+    };
+    let of_a_proxy = |code| {
+        let status = RequestError::Status("Bad Gateway".into(), code);
+        Err(ServerFnError::Request(status))
+    };
+    for answer in [refused(404), refused(500), of_a_proxy(500)] {
+        assert!(is_answered(&answer), "{answer:?}");
+    }
+    let broke = RequestError::Request("the line broke".into());
+    let broke = Err(ServerFnError::Request(broke));
+    for silence in [of_a_proxy(502), of_a_proxy(504), refused(503), broke] {
+        assert!(!is_answered(&silence), "{silence:?}");
+    }
+}
+
+#[test]
+fn a_request_nobody_can_say_anything_about_is_asked_for_again_with_the_next_list() {
+    let (mut states, one) = missed();
+    assert!(apply_missed_end(&mut states, &one, "job-1", None, EN).is_none());
+    let said = match &states["1"].badge {
+        AcquireStageBadge::Failed { message } => message.clone().unwrap(),
+        badge => panic!("{badge:?}"),
+    };
+    assert!(said.starts_with("Couldn’t confirm. "), "{said}");
+    assert!(said.contains("Check Transfers"), "{said}");
+
+    let asked = missed_requests(&states, &HashMap::new());
+    assert!(asked.contains(&one));
+    let mut later = states.clone();
+    assert!(apply_missed_end(&mut later, &one, "job-1", Some(RequestEnd::Running), EN).is_none());
+    assert!(later["1"].badge.is_in_flight(), "it goes on after all");
+    // News that come late count, but the song does not start any more.
+    let effect = apply_acquire_event(&mut states, ready_event("1"), None);
+    assert!(matches!(effect, Some(AcquireEffect::Toast(_))));
+}
+
 #[test]
 fn add_to_library_cannot_replace_the_local_or_another_tabs_remote_queue() {
     let add = pending_acquire("id", false, None);
@@ -382,8 +515,6 @@ fn a_song_that_is_downloaded_from_another_source_after_all_has_the_job_of_that_d
 
 #[test]
 fn retry_keeps_the_original_library_request_and_quality_choice_without_playback() {
-    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
-
     let mut add = pending_acquire("id", false, Some("car"));
     std::rc::Rc::make_mut(&mut add.request).recording_mbid = Some("recording-1".into());
     let request = add.request.clone();

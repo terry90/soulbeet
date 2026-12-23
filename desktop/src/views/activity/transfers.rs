@@ -4,12 +4,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
+use client_core::TransferSnapshot;
 use dioxus::prelude::*;
 use shared::download::{ImportChoice, JobDiagnostics, MatchCandidate, MatchChoices};
+use shared::freshness::Freshness;
+use shared::transfers::TransferCard;
 use ui::{
-    use_hosted_list, use_i18n, use_player, AcquireHandlers, DiscardAnswer, DiscardRequests,
-    HostedList, HostedTransfers, IconCheck, MatchesShown, PickerNotice, TransferRequests,
-    TransfersDrawer, TransfersEmptyState, Translator,
+    use_freshness, use_held, use_hosted_list, use_i18n, use_player, AcquireHandlers, DiscardAnswer,
+    DiscardRequests, HostedList, HostedTransfers, IconCheck, MatchesShown, NoTransfers,
+    PickerNotice, TransferRequests, TransfersDrawer, Translator, HELD_LOOK,
 };
 
 use crate::desktop_state::use_desktop_studio;
@@ -20,14 +23,33 @@ struct DesktopTransfers {
     empty: Element,
 }
 
-fn use_desktop_transfers() -> DesktopTransfers {
+/// Why there is no list, once none is asked for: the server of the app is missing, its listener
+/// wants no server, or the server refused the session.
+fn hint_without_list(t: Translator, has_server: bool, offline_only: bool) -> &'static str {
+    match (has_server, offline_only) {
+        (false, _) => t.settings_desktop_activity_connect_transfers_hint(),
+        (true, true) => t.settings_desktop_activity_offline_transfers_hint(),
+        (true, false) => t.errors_session_expired(),
+    }
+}
+
+/// Nothing is asked for any more, so what was listed before is nobody's list.
+fn cards_of(freshness: Freshness, list: &TransferSnapshot) -> Vec<TransferCard> {
+    match freshness {
+        Freshness::Off => vec![],
+        _ => list.cards.clone(),
+    }
+}
+
+fn use_desktop_transfers(is_covered: bool) -> DesktopTransfers {
     let t = use_i18n();
     let studio = use_desktop_studio();
     let player = use_player();
-    let is_listed = use_memo(move || studio.has_soulbeet_server() && !player.offline_only());
-    let cards = use_memo(move || match is_listed() {
-        true => studio.transfers_snapshot.read().cards.clone(),
-        false => vec![],
+    let cards = use_memo(move || {
+        cards_of(
+            studio.list_freshness(player),
+            &studio.transfers_snapshot.read(),
+        )
     });
     let requests = TransferRequests {
         stop: use_callback(
@@ -76,7 +98,8 @@ fn use_desktop_transfers() -> DesktopTransfers {
             }
         })),
     };
-    let asked = match is_listed() {
+    // They answer what was asked for here, also while there is no list.
+    let asked = match studio.has_soulbeet_server() && !player.offline_only() {
         true => studio.acquire_rows(),
         false => vec![],
     };
@@ -97,28 +120,25 @@ fn use_desktop_transfers() -> DesktopTransfers {
         ..AcquireHandlers::default()
     };
     let list = use_hosted_list(cards, asked, handlers, requests);
-    let missing = if !studio.has_soulbeet_server() {
-        Some(t.settings_desktop_activity_connect_transfers_hint())
-    } else if player.offline_only() {
-        Some(t.settings_desktop_activity_offline_transfers_hint())
-    } else {
-        None
-    };
-    let empty = match missing {
-        Some(hint) => rsx! {
+    let empty = match use_freshness() {
+        Freshness::Off => rsx! {
             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-[20px] text-[13px] text-beet-text-secondary",
-                "{hint}"
+                {hint_without_list(t, studio.has_soulbeet_server(), player.offline_only())}
             }
         },
-        None => rsx! { TransfersEmptyState { hint: t.downloads_empty_inline_hint() } },
+        _ => rsx! { NoTransfers { hint: t.downloads_empty_inline_hint(), is_covered } },
     };
     DesktopTransfers { list, empty }
 }
 
 #[component]
-pub(super) fn ServerTransfers(shown: bool) -> Element {
+pub(super) fn ServerTransfers(
+    shown: bool,
+    /// Whether the drawer is open over it.
+    is_covered: bool,
+) -> Element {
     let t = use_i18n();
-    let DesktopTransfers { list, empty } = use_desktop_transfers();
+    let DesktopTransfers { list, empty } = use_desktop_transfers(is_covered);
     rsx! {
         section { aria_label: t.activity_tab_transfers(), hidden: !shown,
             HostedTransfers { hosted: list, empty, shown }
@@ -133,7 +153,7 @@ pub fn DesktopTransfersDrawer(
     return_focus_to: ReadSignal<Option<Rc<MountedData>>>,
     on_open_activity: EventHandler,
 ) -> Element {
-    let DesktopTransfers { list, empty } = use_desktop_transfers();
+    let DesktopTransfers { list, empty } = use_desktop_transfers(false);
     rsx! {
         TransfersDrawer { is_open, return_focus_to, on_open_activity, hosted: list, empty }
     }
@@ -166,6 +186,7 @@ fn Matches(
     on_choose: Callback<ImportChoice>,
 ) -> Element {
     let t = use_i18n();
+    let held = use_held();
     let mut link = use_signal(String::new);
     // The release tried last. The reason stands under it, as the list can be longer than the window.
     let mut tried = use_signal(|| None::<String>);
@@ -206,7 +227,10 @@ fn Matches(
                         button {
                             r#type: "button",
                             disabled: busy,
+                            aria_disabled: held.is_some(),
+                            title: held,
                             class: "inline-flex items-center gap-1 h-7 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-wait",
+                            class: if held.is_some() { "{HELD_LOOK}" },
                             onclick: {
                                 let choice = ImportChoice::Candidate {
                                     data_source: candidate.data_source.clone(),
@@ -214,6 +238,9 @@ fn Matches(
                                 };
                                 let id = candidate.id.clone();
                                 move |_| {
+                                    if held.is_some() {
+                                        return;
+                                    }
                                     tried.set(Some(id.clone()));
                                     on_choose.call(choice.clone());
                                 }
@@ -239,8 +266,14 @@ fn Matches(
                 button {
                     r#type: "button",
                     disabled: busy || link().trim().is_empty(),
+                    aria_disabled: held.is_some(),
+                    title: held,
                     class: "h-8 px-3 rounded-[8px] bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
+                    class: if held.is_some() { "{HELD_LOOK}" },
                     onclick: move |_| {
+                        if held.is_some() {
+                            return;
+                        }
                         tried.set(None);
                         on_choose.call(ImportChoice::MusicBrainz(link.peek().trim().to_string()));
                     },
@@ -261,7 +294,7 @@ mod tests {
     use client_core::error::CoreError;
     use dioxus::core::{ElementId, Mutation, Mutations};
     use dioxus::html::{PlatformEventData, SerializedMouseData};
-    use shared::download::{DownloadProgress, DownloadState as State, IndexState};
+    use shared::download::{DownloadProgress, DownloadState as State, IndexState, MatchKind};
     use shared::transfers::{transfer_cards, TransferRefusal};
     use std::any::Any;
     use std::cell::RefCell;
@@ -459,6 +492,34 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_nobody_asks_for_says_why_and_shows_nothing() {
+        for locale in ui::Locale::ALL.iter().copied() {
+            let t = Translator(locale);
+            let hints = [(false, false), (true, true), (true, false)]
+                .map(|(has_server, offline_only)| hint_without_list(t, has_server, offline_only));
+            let [no_server, offline, refused] = hints;
+            assert_eq!(hint_without_list(t, false, true), no_server);
+            let is_offline = t.settings_desktop_activity_offline_transfers_hint();
+            assert_eq!(offline, is_offline);
+            assert_eq!(refused, t.errors_session_expired());
+            assert_ne!(no_server, offline);
+        }
+
+        let row = song("Old.flac", State::InProgress);
+        let list = TransferSnapshot {
+            cards: transfer_cards([&row]),
+            ..TransferSnapshot::default()
+        };
+        for (freshness, listed) in [
+            (Freshness::Off, 0),
+            (Freshness::Stale, 1),
+            (Freshness::Live, 1),
+        ] {
+            assert_eq!(cards_of(freshness, &list).len(), listed, "{freshness:?}");
+        }
+    }
+
+    #[test]
     fn the_list_has_the_sections_of_the_web_and_one_way_to_clear_them() {
         let track = |item: &str, state| {
             song(item, state).with_batch("b1".into(), "Hollow Pines - Night Garden".into())
@@ -517,6 +578,56 @@ mod tests {
             "asked about job-1",
         ] {
             assert!(html.contains(told), "{told} in {html}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_release_is_imported_from_an_old_list() {
+        thread_local!(static CHOSEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        fn page(freshness: Freshness) -> Element {
+            let freshness = use_signal(|| freshness);
+            let attempt = use_callback(|()| Box::pin(async {}) as ui::Attempt);
+            ui::use_transfers_link_provider(freshness.into(), attempt);
+            let release = MatchCandidate {
+                data_source: "MusicBrainz".into(),
+                id: "release-1".into(),
+                artist: "Hollow Pines".into(),
+                title: "Night Garden".into(),
+                album: None,
+                year: None,
+                country: None,
+                disambig: None,
+                per_mille: 900,
+                differs: vec![],
+                length_secs: None,
+                tracks: None,
+            };
+            let choices = MatchChoices {
+                kind: MatchKind::Album,
+                candidates: vec![release],
+                missing_tags: false,
+            };
+            rsx! {
+                Matches {
+                    choices,
+                    busy: false,
+                    refusal: None,
+                    on_choose: |_| CHOSEN.set(CHOSEN.get() + 1),
+                }
+            }
+        }
+        for (freshness, chosen) in [(Freshness::Live, 1), (Freshness::Stale, 0)] {
+            CHOSEN.set(0);
+            let mut dom = VirtualDom::new_with_props(page, freshness);
+            let buttons: Vec<ElementId> = clickable(dom.rebuild_to_vec()).collect();
+            click(&mut dom, buttons[0]);
+            assert_eq!(CHOSEN.get(), chosen, "{freshness:?}");
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(
+                html.contains("title=\"Reconnecting…\""),
+                chosen == 0,
+                "{html}"
+            );
         }
     }
 }

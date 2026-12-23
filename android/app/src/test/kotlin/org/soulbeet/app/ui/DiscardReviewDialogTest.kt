@@ -57,6 +57,7 @@ class DiscardReviewDialogTest {
             SoulbeetTheme {
                 DiscardReviewDialog(
                     review = DiscardReviewUiState("Low Water.flac", title, step.value),
+                    isHeld = false,
                     onCheckAgain = { asked += "check" },
                     onConfirm = { asked += "delete" },
                     onClose = { asked += "keep" },
@@ -189,6 +190,7 @@ class DiscardReviewDialogTest {
                 review.value?.let {
                     DiscardReviewDialog(
                         review = DiscardReviewUiState("Low Water.flac", "Night Garden", it),
+                        isHeld = false,
                         onCheckAgain = {},
                         onConfirm = { asked += "delete" },
                         onClose = { asked += "keep" },

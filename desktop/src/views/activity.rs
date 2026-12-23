@@ -11,8 +11,8 @@ use client_core::models::{DroppedSong, OutboxMutation, OutboxRow};
 use client_core::{ShareDirection, ShareHistoryEntry, SoulbeetCore};
 use dioxus::prelude::*;
 use ui::{
-    use_i18n, use_player, IconClock, IconDownload, IconRefreshCw, SharedMusicMessage, StripTab,
-    TabBadge, TabBadgeTone, TabStrip, Translator,
+    use_i18n, use_list_title, use_player, IconClock, IconDownload, IconRefreshCw,
+    SharedMusicMessage, StripTab, TabBadge, TabBadgeTone, TabStrip, TransfersStatus, Translator,
 };
 
 pub use self::transfers::DesktopTransfersDrawer;
@@ -134,20 +134,31 @@ pub(crate) fn is_outgoing_share(
 }
 
 #[component]
-pub fn ActivityView() -> Element {
+pub fn ActivityView(drawer_is_open: bool) -> Element {
     let t = use_i18n();
+    let mut title = use_list_title();
     let mut studio = use_desktop_studio();
     let tab = (studio.activity_tab)();
-    let tabs = {
+    let (tabs, has_rows) = {
         let (active, needs_attention) = studio.transfer_counts();
-        tabs(needs_attention, active, &studio.sync_status.read())
+        let tabs = tabs(needs_attention, active, &studio.sync_status.read());
+        let has_downloads = !studio.transfers_snapshot.read().cards.is_empty();
+        (tabs, has_downloads || !studio.acquire_rows().is_empty())
     };
     rsx! {
         div { class: "p-[24px] space-y-[32px] max-w-4xl mx-auto",
             header { class: "space-y-[16px]",
                 div { class: "space-y-[4px]",
-                    h2 { class: "text-[24px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary",
-                        "{t.activity_title()}"
+                    div { class: "flex items-center",
+                        h2 {
+                            class: "min-w-0 text-[24px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary outline-none",
+                            tabindex: "-1",
+                            onmounted: move |e| title.set(Some(e.data())),
+                            "{t.activity_title()}"
+                        }
+                        if tab == ActivityTab::Transfers {
+                            TransfersStatus { title, has_rows, is_covered: drawer_is_open, class: "ml-[12px]" }
+                        }
                     }
                     p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
                         "{t.settings_desktop_activity_subtitle()}"
@@ -166,7 +177,7 @@ pub fn ActivityView() -> Element {
                 role: "tabpanel",
                 aria_labelledby: "activity-tab-{tab.id()}",
                 // What is open in it stays open behind the other tabs.
-                ServerTransfers { shown: tab == ActivityTab::Transfers }
+                ServerTransfers { shown: tab == ActivityTab::Transfers, is_covered: drawer_is_open }
                 match tab {
                     ActivityTab::Transfers => rsx! {},
                     ActivityTab::Offline => rsx! { OfflineChanges {} },
@@ -298,17 +309,19 @@ fn ChangeList(
             if !failed.is_empty() {
                 Changes { rows: failed }
             }
-            if let Some(said) = sync.last_error {
-                div { role: "alert", class: "space-y-[4px]",
-                    p { class: "text-[13px] leading-[1.45] text-beet-crimson-text",
+            if let Some(problem) = sync.problem {
+                div { role: "alert", class: "space-y-[4px] text-[13px] leading-[1.45]",
+                    p { class: "text-beet-crimson-text",
                         "{t.settings_desktop_activity_sync_unfinished()}"
                     }
-                    Said { text: said }
+                    p { class: "text-beet-text-secondary", {problem.text(t)} }
                 }
             }
             if rows.is_empty() {
-                p { class: "{CARD} p-[20px] {HINT}",
-                    "{t.settings_desktop_activity_pending_offline_empty()}"
+                if sync.problem.is_none() && sync.dead_letter_count == 0 {
+                    p { class: "{CARD} p-[20px] {HINT}",
+                        "{t.settings_desktop_activity_pending_offline_empty()}"
+                    }
                 }
             } else {
                 Changes { rows }
@@ -334,27 +347,12 @@ fn Changes(rows: Vec<Change>) -> Element {
                             if let Some((_, artist)) = &song { "{artist} · " }
                             "{change_text(t, &row)}"
                         }
-                        if let Some(said) = row.last_error {
-                            Said { text: said }
-                        }
                     }
                     span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary whitespace-nowrap shrink-0",
                         "{t.settings_desktop_activity_retries_count(row.attempts.max(0) as u64)}"
                     }
                 }
             }
-        }
-    }
-}
-
-/// The words of a server, which are shown on request only.
-#[component]
-fn Said(text: String) -> Element {
-    let t = use_i18n();
-    rsx! {
-        details { class: "text-[12px] leading-[1.45] text-beet-text-secondary",
-            summary { class: "w-fit cursor-pointer hover:text-beet-text-primary", "{t.downloads_diag_details()}" }
-            p { class: "mt-[4px] [overflow-wrap:anywhere]", "{text}" }
         }
     }
 }
@@ -593,6 +591,7 @@ fn SharedMusic() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_state::SyncProblem;
 
     fn waiting(pending: usize, failed: usize) -> SyncUiStatus {
         SyncUiStatus {
@@ -752,12 +751,12 @@ mod tests {
     }
 
     #[test]
-    fn a_change_that_failed_says_so_and_keeps_the_words_of_the_server_for_the_details() {
+    fn a_change_that_failed_says_so_in_plain_words_only() {
         fn page() -> Element {
             let mut row = change(1, star("song-1", true), None);
             row.row.last_error = Some("502 Bad Gateway".into());
             let sync = SyncUiStatus {
-                last_error: Some("connection refused".into()),
+                problem: Some(SyncProblem::Unreachable),
                 ..waiting(1, 3)
             };
             use_context_provider(|| Signal::new(ui::Locale::De));
@@ -770,12 +769,31 @@ mod tests {
         assert!(html.contains(&de.downloads_batch_failed(3)), "{html}");
         assert!(html.contains(de.settings_desktop_activity_sync_unfinished()));
         assert!(html.contains(de.settings_desktop_activity_sync_changes()));
-        for said in ["connection refused", "502 Bad Gateway"] {
-            let (before, _) = html.split_once(said).expect(said);
-            assert!(
-                before.rfind("<details") > before.rfind("</details>"),
-                "{said}"
-            );
+        assert!(html.contains(de.errors_server_unreachable()));
+        assert!(!html.contains("502 Bad Gateway"), "{html}");
+    }
+
+    #[test]
+    fn all_is_synced_only_when_nothing_failed() {
+        fn page(sync: SyncUiStatus) -> Element {
+            rsx! { ChangeList { rows: vec![], sync, can_sync: true, on_sync: |()| {} } }
+        }
+        let unfinished = SyncUiStatus {
+            problem: Some(SyncProblem::Unknown),
+            ..waiting(0, 0)
+        };
+        let en = Translator(ui::Locale::En);
+        let is_synced = en.settings_desktop_activity_pending_offline_empty();
+        for (sync, says_so) in [
+            (waiting(0, 0), true),
+            (waiting(0, 1), false),
+            (unfinished, false),
+        ] {
+            let mut dom = VirtualDom::new_with_props(page, sync);
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(html.contains(is_synced), says_so, "{html}");
+            assert!(html.matches("Try again").count() < 2, "one hint: {html}");
         }
     }
 

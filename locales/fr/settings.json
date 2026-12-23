@@ -150,7 +150,7 @@
   "settings.desktop.activity.subtitle": "Suivez vos téléchargements, vos modifications hors ligne et la musique partagée.",
   "settings.desktop.activity.tab_offline": "Modifications hors ligne",
   "settings.desktop.activity.sync_changes": "Synchroniser",
-  "settings.desktop.activity.sync_unfinished": "La dernière synchronisation n'a pas abouti. Réessayez plus tard.",
+  "settings.desktop.activity.sync_unfinished": "La dernière synchronisation n'a pas abouti.",
   "settings.desktop.activity.connect_transfers_hint": "Connectez un serveur Soulbeet dans Paramètres pour suivre les téléchargements et choisir les éditions.",
   "settings.desktop.activity.offline_transfers_hint": "Le mode hors ligne est actif. Revenez en ligne pour suivre les téléchargements du serveur.",
   "settings.desktop.activity.match_picker_title": "Sélecteur d'édition",

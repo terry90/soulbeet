@@ -70,6 +70,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -102,6 +103,7 @@ import org.soulbeet.app.MatchPickerUiState
 import org.soulbeet.app.R
 import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.TransferRequest
+import org.soulbeet.app.data.allowsChanges
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -113,6 +115,7 @@ import org.soulbeet.app.ui.components.MenuTone
 import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.core.FfiCheckOffer
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiLookEnd
 import org.soulbeet.core.FfiTransferAction
@@ -135,6 +138,8 @@ private fun cardMargin(isWide: Boolean): Dp = if (isWide) 16.dp else 14.dp
 
 /** What is open, and what the server was asked, beside the downloads themselves. */
 internal class TransferListState(
+    /** How far the list can be trusted. An old one changes nothing. */
+    val freshness: FfiFreshness = FfiFreshness.LIVE,
     val matchPicker: MatchPickerUiState? = null,
     /** The items the server was asked to stop. */
     val stopping: Set<String> = emptySet(),
@@ -221,6 +226,7 @@ internal fun TransferList(
                             section = section,
                             missing = rows.sumOf { it.value.check?.missing?.toInt() ?: 0 },
                             focus = takesFocus(section == headingNext) { focused.groupId = null },
+                            canClear = state.freshness.allowsChanges,
                             onClearHistory = actions.clearHistory,
                         )
                         // Rows with a button stand by themselves, the others share a card. A shared card is
@@ -330,6 +336,7 @@ private fun SectionHeading(
     missing: Int,
     /** Of its words. */
     focus: Modifier,
+    canClear: Boolean,
     onClearHistory: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -389,14 +396,15 @@ private fun SectionHeading(
             if (section == FfiTransferSection.COMPLETED) {
                 val line = with(LocalDensity.current) { type.bodySm.lineHeight.toDp() }
                 TextButton(
-                    onClick = onClearHistory,
+                    onClick = { if (canClear) onClearHistory() },
                     shape = SoulbeetShapes.sm,
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier
                         .align(Alignment.CenterVertically)
                         .reachesOver(start = 8.dp, end = 8.dp, vertical = ((48.dp - line) / 2).coerceAtLeast(0.dp))
                         .heldAfterMoves(rememberHold())
-                        .heightIn(min = 48.dp),
+                        .heightIn(min = 48.dp)
+                        .heldBack(!canClear),
                 ) {
                     Text(
                         text = stringResource(R.string.downloads_clear_history),
@@ -409,6 +417,10 @@ private fun SectionHeading(
         hint?.let { Text(text = it, style = type.bodySm, color = colors.textSecondary) }
     }
 }
+
+/** At half strength, in its place, and said to be off. The press itself is ignored by its button. */
+internal fun Modifier.heldBack(isHeld: Boolean): Modifier =
+    if (isHeld) alpha(0.5f).semantics { disabled() } else this
 
 private data class ActionFace(@StringRes val label: Int, val icon: ImageVector, @StringRes val hint: Int? = null)
 
@@ -491,6 +503,8 @@ private fun TransferRow(
         if (matchPicker != null) FfiTransferAction.CHOOSE_MATCH else it
     }
     val menu = group.menu.filter { it != main }
+    val isListOld = !state.freshness.allowsChanges
+    val isMoving = group.section == FfiTransferSection.IN_PROGRESS
     // The words go under the artist where they would take the room of the title.
     val ending = group.ending?.let { state -> endingText(state)?.let { stringResource(it) } }
     val mark = if (group.ending in Listed) EndMark.CHECK else EndMark.NONE
@@ -499,18 +513,25 @@ private fun TransferRow(
     val endingFits = endWidth <= rowWidth - LeadWidth - dots
     val notes = group.notes.map { noteText(it) }
         .let { all -> all.mapIndexed { nth, note -> if (nth < all.lastIndex) "$note\u00a0·" else note } }
+    /** What each says once the list is old, or is not any more. The row keeps its height by it. */
+    val twins = group.notes.map { note -> note.twin()?.let { noteText(it) } }
     val beside = dots + when {
         ending != null -> if (endingFits) endWidth else mark.width
-        group.section == FfiTransferSection.IN_PROGRESS -> RingSize + 12.dp
+        isMoving -> RingSize + 12.dp
         else -> 0.dp
     }
     val wordsFit = isWide ||
-        longestWord(listOfNotNull(ending.takeIf { !endingFits }) + notes) <= rowWidth - 56.dp - beside
+        longestWord(listOfNotNull(ending.takeIf { !endingFits }) + notes + twins.filterNotNull()) <= rowWidth - 56.dp - beside
     val words: @Composable () -> Unit = {
         if (ending != null && !endingFits) Text(ending, style = line, color = mark.toneBelow())
         // A part that does not fit goes to the next line as a whole.
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            notes.forEach { Text(it, style = line, color = colors.textPrimary) }
+            notes.forEachIndexed { nth, note ->
+                Box {
+                    twins[nth]?.let { Text(it, Modifier.alpha(0f).clearAndSetSemantics {}, style = line) }
+                    Text(note, style = line, color = if (isListOld && isMoving) colors.textSecondary else colors.textPrimary)
+                }
+            }
         }
     }
     val stoppable = group.items.filter { it.canCancel }
@@ -534,6 +555,8 @@ private fun TransferRow(
                 isOpen = choices != null,
                 isImporting = group.importSent,
                 isChecking = group.isChecking,
+                // Hiding the matches changes nothing.
+                isHeld = main in group.held && choices == null,
                 sharesWidth = isWide,
                 width = rowWidth,
                 onClick = {
@@ -628,13 +651,14 @@ private fun TransferRow(
                 if (isWide) button?.invoke(Modifier)
                 when {
                     ending != null -> EndWords(ending, mark, endingFits)
-                    group.section == FfiTransferSection.IN_PROGRESS ->
-                        RowProgress(group, isStopping) { onAction(FfiTransferAction.STOP_DOWNLOADS, null) }
+                    isMoving ->
+                        RowProgress(group, isStopping, isListOld) { onAction(FfiTransferAction.STOP_DOWNLOADS, null) }
                 }
                 RowMenu(
                     title = group.title,
                     artist = group.artist,
                     menu = menu,
+                    held = group.held,
                     sent = if (isStopping) FfiTransferAction.STOP_DOWNLOADS else null,
                     margin = margin,
                 ) { onAction(it, null) }
@@ -654,6 +678,7 @@ private fun TransferRow(
             MatchPickerSection(
                 choices = choices,
                 busy = group.importSent,
+                isHeld = isListOld,
                 refusal = refusal?.reason?.takeIf { isBeside },
                 isOld = isOld,
                 onChoose = { choice -> actions.import(matchPicker.itemKey, choice) },
@@ -671,6 +696,8 @@ private fun TransferRow(
                             width = rowWidth,
                             margin = margin,
                             isStopping = item.item in state.stopping,
+                            isListOld = isListOld,
+                            held = group.held,
                             notice = when {
                                 !told.isToldOf(item) -> null
                                 isMissing -> looked
@@ -771,6 +798,7 @@ private fun MainButton(
     isOpen: Boolean,
     isImporting: Boolean,
     isChecking: Boolean,
+    isHeld: Boolean,
     /** As wide as the longest word of all of them, so that those of a wide list start on one line. */
     sharesWidth: Boolean,
     /** What it has where it does not. */
@@ -799,7 +827,7 @@ private fun MainButton(
     val isGold = asks && !isOpen
     Button(
         // It keeps its colours, and the focus, while it waits.
-        onClick = { if (!isBusy) onClick() },
+        onClick = { if (!isBusy && !isHeld) onClick() },
         shape = SoulbeetShapes.full,
         colors = ButtonDefaults.buttonColors(
             containerColor = if (isGold) colors.gold else colors.surfaceHigh,
@@ -814,7 +842,8 @@ private fun MainButton(
             .semantics {
                 contentDescription = "$label: $title"
                 if (isBusy) disabled()
-            },
+            }
+            .heldBack(isHeld),
     ) {
         // Everything it can say lies in one place, so its size never changes.
         Box(contentAlignment = Alignment.Center) {
@@ -847,7 +876,7 @@ private fun MainButton(
 
 /** Nothing for a download that is over without a word on whether the library shows it. */
 @Composable
-private fun RowProgress(group: FfiTransferGroup, isStopping: Boolean, onStop: () -> Unit) {
+private fun RowProgress(group: FfiTransferGroup, isStopping: Boolean, isListOld: Boolean, onStop: () -> Unit) {
     val colors = LocalSoulbeetColors.current
     if (group.items.any { it.canCancel }) {
         StopButton(
@@ -855,8 +884,12 @@ private fun RowProgress(group: FfiTransferGroup, isStopping: Boolean, onStop: ()
             action = if (group.isAlbum) R.string.downloads_cancel_album else R.string.downloads_cancel_download,
             title = group.title,
             isStopping = isStopping,
+            isListOld = isListOld,
             onClick = onStop,
         )
+    } else if (group.activeCount > 0u && isListOld) {
+        // Nothing turns that nobody has word of.
+        Canvas(Modifier.size(RingSize)) { ring(0, colors.surfaceHighest, colors.textMuted) }
     } else if (group.activeCount > 0u) {
         // As large as the ring before it, which it follows.
         CircularProgressIndicator(
@@ -958,32 +991,30 @@ private fun StopButton(
     title: String,
     /** The server was asked to already. */
     isStopping: Boolean,
+    /** The ring shows what was known last, and only the cross is held back. */
+    isListOld: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     IconButton(
         // It keeps its colours, and the focus, while it waits.
-        onClick = { if (!isStopping) onClick() },
+        onClick = { if (!isStopping && !isListOld) onClick() },
         modifier = Modifier
             .reachesOver(start = 6.dp, end = 6.dp, vertical = TargetReach)
             .heldAfterMoves(rememberHold())
             .size(48.dp)
-            .semantics { if (isStopping) disabled() },
+            .semantics { if (isStopping || isListOld) disabled() },
     ) {
         Canvas(Modifier.size(RingSize)) {
-            val stroke = Stroke(width = RingStroke.toPx(), cap = StrokeCap.Round)
-            val edge = stroke.width / 2
-            val ring = Size(size.width - stroke.width, size.height - stroke.width)
-            drawArc(colors.surfaceHighest, 0f, 360f, false, Offset(edge, edge), ring, style = stroke)
-            if (percent > 0) {
-                drawArc(colors.leafSolid, -90f, 3.6f * percent, false, Offset(edge, edge), ring, style = stroke)
-            }
+            ring(percent, colors.surfaceHighest, if (isListOld) colors.textMuted else colors.leafSolid)
         }
         Icon(
             imageVector = Icons.Outlined.Close,
             contentDescription = "${stringResource(action)}: $title",
             tint = colors.textSecondary,
-            modifier = Modifier.size(14.dp),
+            modifier = Modifier
+                .size(14.dp)
+                .alpha(if (isListOld) 0.5f else 1f),
         )
     }
 }
@@ -992,12 +1023,23 @@ private class DotsFocus {
     var isHeld by mutableStateOf(false)
 }
 
+internal fun DrawScope.ring(percent: Int, track: Color, done: Color, width: Dp = RingStroke) {
+    val stroke = Stroke(width = width.toPx(), cap = StrokeCap.Round)
+    val edge = Offset(stroke.width / 2, stroke.width / 2)
+    val ring = Size(size.width - stroke.width, size.height - stroke.width)
+    drawArc(track, 0f, 360f, false, edge, ring, style = stroke)
+    if (percent > 0) drawArc(done, -90f, 3.6f * percent, false, edge, ring, style = stroke)
+}
+
 @Composable
 private fun SongRow(
     item: FfiTransferItem,
     width: Dp,
     margin: Dp,
     isStopping: Boolean,
+    isListOld: Boolean,
+    /** What waits for a list that is up to date. */
+    held: List<FfiTransferAction>,
     notice: RowNotice?,
     saysNotice: Boolean,
     onStop: () -> Unit,
@@ -1054,12 +1096,14 @@ private fun SongRow(
                     action = R.string.downloads_cancel_download,
                     title = item.title,
                     isStopping = isStopping,
+                    isListOld = isListOld,
                     onClick = onStop,
                 )
             }
             RowMenu(
                 title = item.title,
                 menu = item.menu,
+                held = held,
                 sent = when {
                     item.importSent -> FfiTransferAction.TRY_AGAIN
                     item.isChecking -> FfiTransferAction.CHECK_LIBRARY
@@ -1106,6 +1150,16 @@ private fun endingText(state: FfiTransferState): Int? = when (state) {
     else -> null
 }
 
+/**
+ * What the same line says while the list is old, or again when it is not. It takes its room too, so
+ * the row stays as high as it was.
+ */
+private fun FfiTransferNote.twin(): FfiTransferNote? = when (this) {
+    is FfiTransferNote.Downloading -> FfiTransferNote.LastUpdate(percent)
+    is FfiTransferNote.LastUpdate -> FfiTransferNote.Downloading(percent)
+    else -> null
+}
+
 @Composable
 private fun noteText(note: FfiTransferNote): String = when (note) {
     is FfiTransferNote.Problem -> stringResource(problemText(note.problem))
@@ -1117,6 +1171,7 @@ private fun noteText(note: FfiTransferNote): String = when (note) {
     is FfiTransferNote.Cancelled -> stringResource(R.string.downloads_batch_cancelled, note.songs.toInt())
     is FfiTransferNote.FailedSongs -> stringResource(R.string.downloads_batch_failed, note.songs.toInt())
     is FfiTransferNote.Downloading -> stringResource(R.string.downloads_downloading_pct, note.percent.toString())
+    is FfiTransferNote.LastUpdate -> stringResource(R.string.downloads_last_update, note.percent.toString())
     is FfiTransferNote.Queued -> {
         val position = note.position?.toString()
         when {
@@ -1160,6 +1215,8 @@ internal fun problemText(problem: FfiTransferProblem): Int = when (problem) {
 private fun RowMenu(
     title: String,
     menu: List<FfiTransferAction>,
+    /** What waits for a list that is up to date. */
+    held: List<FfiTransferAction>,
     /** What the server was asked for already. */
     sent: FfiTransferAction?,
     margin: Dp,
@@ -1190,7 +1247,7 @@ private fun RowMenu(
                 label = stringResource(face.label),
                 hint = face.hint?.let { stringResource(it) },
                 tone = if (deletes) MenuTone.DANGER else MenuTone.PLAIN,
-                enabled = isOffered && action != sent,
+                enabled = isOffered && action != sent && action !in held,
                 onClick = { onPick(action) },
             )
         }

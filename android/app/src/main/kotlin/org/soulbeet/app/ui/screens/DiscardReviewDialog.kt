@@ -72,6 +72,8 @@ private val Counts = listOf(1, 2, 5, 999)
 @Composable
 fun DiscardReviewDialog(
     review: DiscardReviewUiState,
+    /** The list is not up to date, so nothing is deleted from it. */
+    isHeld: Boolean,
     onCheckAgain: () -> Unit,
     onConfirm: () -> Unit,
     onClose: () -> Unit,
@@ -148,13 +150,14 @@ fun DiscardReviewDialog(
                     OutlinedButton(
                         onClick = {
                             foot.press()
+                            if (isHeld) return@OutlinedButton
                             keep.requestFocusIfPresent()
                             onCheckAgain()
                         },
                         shape = SoulbeetShapes.full,
                         border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.5f)),
                         contentPadding = ButtonPadding,
-                        modifier = Modifier.heightIn(min = 48.dp),
+                        modifier = Modifier.heightIn(min = 48.dp).heldBack(isHeld),
                     ) { Label(stringResource(R.string.downloads_discard_check_again), colors.accentText) }
                 }
                 val named = if (step is DiscardStep.Left) step.files else files.orEmpty()
@@ -210,7 +213,7 @@ fun DiscardReviewDialog(
                         Room(words)
                         if (files != null) {
                             Button(
-                                onClick = { if (foot.press()) onConfirm() },
+                                onClick = { if (foot.press() && !isHeld) onConfirm() },
                                 enabled = !deleting,
                                 shape = SoulbeetShapes.full,
                                 colors = ButtonDefaults.buttonColors(
@@ -218,7 +221,7 @@ fun DiscardReviewDialog(
                                     contentColor = Color.White,
                                 ),
                                 contentPadding = ButtonPadding,
-                                modifier = Modifier.matchParentSize(),
+                                modifier = Modifier.matchParentSize().heldBack(isHeld),
                             ) {
                                 if (deleting) {
                                     CircularProgressIndicator(

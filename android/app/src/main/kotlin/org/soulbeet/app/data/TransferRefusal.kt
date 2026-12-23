@@ -32,20 +32,20 @@ data class TransferRefusal(val asked: TransferRequest, val reason: String) {
 
 /** A download that starts over starts without the reasons of the last one. */
 internal fun AppUiState.withTransfers(snapshot: FfiTransferSnapshot?): AppUiState {
-    // While the connection is down, the list says nothing about a download.
-    if (snapshot?.connected != true || transferRefusals.isEmpty()) return copy(transferSnapshot = snapshot)
+    // An old list says nothing about how a download goes now.
+    if (snapshot?.freshness?.allowsChanges != true || transferRefusals.isEmpty()) return copy(transferSnapshot = snapshot)
     return copy(transferSnapshot = snapshot, transferRefusals = snapshot.stillAsked(transferRefusals))
 }
 
 /** Only a row that still offers what was asked gets the reason. */
 internal fun AppUiState.withRefusal(items: Collection<String>, refusal: TransferRefusal): AppUiState {
-    val shown = transferSnapshot?.takeIf { it.connected } ?: return this
+    val shown = transferSnapshot?.takeIf { it.freshness.allowsChanges } ?: return this
     return copy(transferRefusals = transferRefusals + shown.stillAsked(items.associateWith { refusal }))
 }
 
 /** Whether a card in sight says why [items] were refused. */
 internal fun AppUiState.says(items: Collection<String>, refusal: TransferRefusal): Boolean =
-    showTransfersSheet && transferSnapshot?.connected == true && items.any { transferRefusals[it] == refusal }
+    showTransfersSheet && transferSnapshot?.freshness?.allowsChanges == true && items.any { transferRefusals[it] == refusal }
 
 private fun FfiTransferSnapshot.stillAsked(refusals: Map<String, TransferRefusal>) =
     groups.fold(emptyMap<String, TransferRefusal>()) { left, group -> left + TransferRefusal.allOf(group, refusals) }

@@ -1248,7 +1248,7 @@ impl SyncEngine {
                         tracing::warn!(
                             %album_id,
                             "an album could not be refreshed, the next sync asks again: {}",
-                            error_kind(&err)
+                            err.kind()
                         );
                         report.warnings.push(format!("album refresh failed: {err}"));
                     }
@@ -3823,17 +3823,6 @@ fn is_missing_item_error(err: &CoreError) -> bool {
     )
 }
 
-/// For the log: the full text of an error may carry an address or the name of a song.
-fn error_kind(err: &CoreError) -> String {
-    match err {
-        CoreError::ServerHttp { status, .. } => format!("HTTP {status}"),
-        CoreError::Subsonic { code, .. } => format!("Subsonic code {code}"),
-        CoreError::Http(err) if err.is_connect() => "no connection".into(),
-        CoreError::Http(err) if err.is_timeout() => "timeout".into(),
-        _ => "no usable answer".into(),
-    }
-}
-
 fn is_confirmed_deleted_error(err: &CoreError) -> bool {
     matches!(
         err,
@@ -5885,19 +5874,6 @@ mod tests {
         .await
         .unwrap();
         (server.asked.load(Ordering::SeqCst), saved, listed, deleted == 1)
-    }
-
-    #[test]
-    fn a_logged_error_names_no_address_and_no_song() {
-        use super::error_kind;
-        use crate::error::CoreError;
-
-        let body = "Song at http://192.0.2.1".to_string();
-        let http = CoreError::ServerHttp { status: 502, body: body.clone() };
-        assert_eq!(error_kind(&http), "HTTP 502");
-        let subsonic = CoreError::Subsonic { code: 40, message: body.clone() };
-        assert_eq!(error_kind(&subsonic), "Subsonic code 40");
-        assert_eq!(error_kind(&CoreError::Offline(body)), "no usable answer");
     }
 
     #[tokio::test]

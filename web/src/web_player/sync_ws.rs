@@ -7,11 +7,20 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 #[cfg(feature = "web")]
-use dioxus::prelude::*;
+use dioxus::core::Task;
 #[cfg(any(feature = "web", test))]
-use shared::download::AcquireAndPlayEvent;
+use dioxus::fullstack::RequestError;
+#[cfg(any(feature = "web", test))]
+use dioxus::prelude::*;
 #[cfg(feature = "web")]
-use shared::download::DownloadEvent;
+use futures::future::join_all;
+#[cfg(feature = "web")]
+use shared::download::{asks_again_after_ms, DownloadEvent, LIVE_NEWS_MS};
+#[cfg(any(feature = "web", test))]
+use shared::download::{
+    is_of_a_gateway, is_out_of_sight, AcquireAndPlayEvent, DownloadProgress, JobDiagnostics,
+    RequestEnd,
+};
 use shared::download::{
     AcquireAndPlayInitialStatus, AcquireAndPlayRequest, AcquireAndPlayResponse, AcquireAndPlayStage,
 };
@@ -20,12 +29,20 @@ use shared::events::StateDomain;
 #[cfg(feature = "web")]
 use shared::navidrome::{GenerationStatus, ProfilePhase};
 use shared::transfers::misses_in_library;
+#[cfg(any(feature = "web", test))]
+use shared::transfers::TransferProblem;
+#[cfg(any(feature = "web", test))]
+use ui::{problem_text, Translator};
 use ui::{AcquireRefusal, AcquireStageBadge};
 #[cfg(feature = "web")]
 use ui::{Auth, PlayerContext};
 
 #[cfg(feature = "web")]
 use crate::navidrome_web::{fetch_playlists, fetch_recent_albums, fetch_starred_tracks};
+#[cfg(feature = "web")]
+use crate::websocket::{
+    use_supervised_websocket, ReconnectConfig, Redial, SocketState, Supervised,
+};
 
 #[cfg(feature = "web")]
 use super::mix_context::fetch_contextual_mixes_with_context;
@@ -44,6 +61,12 @@ pub(super) enum AcquireEffect {
         codec: Option<String>,
     },
     Toast(String),
+}
+
+impl AcquireEffect {
+    fn added(request: &AcquireAndPlayRequest) -> Self {
+        Self::Toast(format!("Added “{}” to your library.", request.title))
+    }
 }
 
 /// Only the HTTP response identifies which user-wide events belong to this tab.
@@ -109,7 +132,7 @@ pub(super) fn apply_acquire_event(
         return None;
     }
     let matched = states.iter().find_map(|(key, state)| {
-        (state.request_id.as_deref() == Some(ev.request_id.as_str()) && state.badge.is_in_flight())
+        (state.request_id.as_deref() == Some(ev.request_id.as_str()) && state.is_awaited())
             .then(|| key.clone())
     });
     if let Some(key) = matched {
@@ -158,7 +181,8 @@ fn apply_acquire_stage(
             // Consume the local intent before dispatching any command, including to Connect.
             let state = states.remove(key)?;
             let request = state.request;
-            if state.auto_play && state.playback_device_id.as_deref() == device {
+            let is_expected = state.auto_play && !state.is_unconfirmed;
+            if is_expected && state.playback_device_id.as_deref() == device {
                 if let Some(song_id) = navidrome_song_id.filter(|id| !id.trim().is_empty()) {
                     return Some(AcquireEffect::Play {
                         request,
@@ -167,16 +191,17 @@ fn apply_acquire_stage(
                     });
                 }
             }
-            Some(AcquireEffect::Toast(if already_owned {
-                format!("“{}” is already in your library.", request.title)
+            Some(if already_owned {
+                AcquireEffect::Toast(format!("“{}” is already in your library.", request.title))
             } else {
-                format!("Added “{}” to your library.", request.title)
-            }))
+                AcquireEffect::added(&request)
+            })
         }
         AcquireAndPlayStage::NeedsManualChoice {
             search_id, results, ..
         } => {
             let state = states.get_mut(key)?;
+            state.is_unconfirmed = false;
             state.badge = AcquireStageBadge::NeedsManualChoice {
                 message: Some("Choose the version you want to download.".to_string()),
             };
@@ -190,6 +215,7 @@ fn apply_acquire_stage(
         }
         other => {
             let state = states.get_mut(key)?;
+            state.is_unconfirmed = false;
             state.badge = AcquireStageBadge::from_stage(&other)?;
             match other {
                 AcquireAndPlayStage::Failed { failure } => state.failure = Some(failure),
@@ -201,6 +227,164 @@ fn apply_acquire_stage(
             }
             None
         }
+    }
+}
+
+/// A request of this tab that the complete list says nothing about.
+#[cfg(any(feature = "web", test))]
+#[derive(Debug, PartialEq)]
+pub(super) struct MissedRequest {
+    pub(super) key: String,
+    pub(super) request_id: String,
+    pub(super) job_id: String,
+}
+
+#[cfg(any(feature = "web", test))]
+pub(super) fn missed_requests(
+    states: &HashMap<String, AcquireTrackState>,
+    listed: &HashMap<String, DownloadProgress>,
+) -> Vec<MissedRequest> {
+    (states.iter())
+        .filter(|(_, state)| state.is_awaited())
+        .filter_map(|(key, state)| {
+            let job_id = state.job_id.clone()?;
+            is_out_of_sight(&job_id, listed.values()).then_some(MissedRequest {
+                key: key.clone(),
+                request_id: state.request_id.clone()?,
+                job_id,
+            })
+        })
+        .collect()
+}
+
+/// Says what became of a request, or that nobody knows with None. `job_id` is the job that was asked
+/// about last. The request comes back once a row of the list says the rest: its song is in the
+/// library, or was downloaded and is missed there. It is not played: its listener has gone on.
+#[cfg(any(feature = "web", test))]
+pub(super) fn apply_missed_end(
+    states: &mut HashMap<String, AcquireTrackState>,
+    missed: &MissedRequest,
+    job_id: &str,
+    end: Option<RequestEnd>,
+    t: Translator,
+) -> Option<Rc<AcquireAndPlayRequest>> {
+    let state = states.get_mut(&missed.key).filter(|state| {
+        state.is_awaited() && state.request_id.as_deref() == Some(missed.request_id.as_str())
+    })?;
+    let was_unconfirmed = std::mem::replace(&mut state.is_unconfirmed, end.is_none());
+    // Its rows carry this job.
+    state.job_id = Some(job_id.to_string());
+    match end {
+        Some(RequestEnd::Running) if !was_unconfirmed => {}
+        Some(RequestEnd::Running) => state.badge = AcquireStageBadge::Acquiring { label: None },
+        Some(RequestEnd::InLibrary) => {
+            return states.remove(&missed.key).map(|state| state.request);
+        }
+        Some(RequestEnd::NeedsSource) => {
+            state.badge = AcquireStageBadge::NeedsManualChoice { message: None };
+        }
+        Some(RequestEnd::Failed(Some(failure))) if misses_in_library(&failure) => {
+            return states.remove(&missed.key).map(|state| state.request);
+        }
+        Some(RequestEnd::Failed(failure)) => {
+            let why = (failure.as_ref()).map(|why| problem_text(t, TransferProblem::of(why)));
+            state.badge = AcquireStageBadge::Failed {
+                message: why.map(str::to_string),
+            };
+            state.failure = failure;
+        }
+        None => {
+            let look = t.search_reason_on_its_way(&state.request.title);
+            state.badge = AcquireStageBadge::Failed {
+                message: Some(format!("{}. {look}", t.search_state_not_confirmed())),
+            };
+        }
+    }
+    None
+}
+
+/// Whether the server answered at all. Otherwise it is asked again.
+#[cfg(any(feature = "web", test))]
+pub(super) fn is_answered(recorded: &Result<JobDiagnostics, ServerFnError>) -> bool {
+    match recorded {
+        Ok(_) => true,
+        Err(ServerFnError::ServerError { code, .. }) => !is_of_a_gateway(*code),
+        Err(ServerFnError::Request(RequestError::Status(_, code))) => !is_of_a_gateway(*code),
+        Err(ServerFnError::Request(_)) => false,
+        Err(_) => true,
+    }
+}
+
+/// Asks for each request whose end came while the connection was gone. The task ends with the
+/// connection, whose next list asks anew.
+#[cfg(feature = "web")]
+fn ask_for_missed_ends(auth: Auth, studio: WebStudioContext, player: PlayerContext) -> Task {
+    let missed = missed_requests(&studio.acquire_states.peek(), &studio.downloads.peek());
+    spawn(async move {
+        let asked = missed.into_iter();
+        join_all(asked.map(|missed| ask_for_missed_end(auth, studio, player, missed))).await;
+    })
+}
+
+#[cfg(feature = "web")]
+async fn ask_for_missed_end(
+    auth: Auth,
+    mut studio: WebStudioContext,
+    player: PlayerContext,
+    missed: MissedRequest,
+) {
+    let session = *studio.session_gen.peek();
+    let ask = |job_id| auth.call(api::get_job_diagnostics(job_id));
+    let mut repeats = 0;
+    let recorded = loop {
+        let mut recorded = ask(missed.job_id.clone()).await;
+        if let Ok(JobDiagnostics {
+            continued_by: Some(next),
+            ..
+        }) = &recorded
+        {
+            recorded = ask(next.clone()).await;
+        }
+        if is_answered(&recorded) {
+            break recorded.ok();
+        }
+        ui::sleep_ms(asks_again_after_ms(repeats)).await;
+        repeats += 1;
+        let still = missed_requests(&studio.acquire_states.peek(), &studio.downloads.peek());
+        if !still.contains(&missed) {
+            return;
+        }
+    };
+    let end = recorded.as_ref().and_then(JobDiagnostics::end);
+    if repeats > 0 && end == Some(RequestEnd::InLibrary) {
+        // Nothing was missed on this connection, so its own news may still be on the way.
+        ui::sleep_ms(LIVE_NEWS_MS).await;
+    }
+    if *studio.session_gen.peek() != session {
+        return;
+    }
+    let t = crate::views::active_translator();
+    let is_there = end == Some(RequestEnd::InLibrary);
+    let job_id = (recorded.as_ref()).map_or(&missed.job_id, |job| &job.job_id);
+    let over = apply_missed_end(
+        &mut studio.acquire_states.write(),
+        &missed,
+        job_id,
+        end,
+        t,
+    );
+    let Some((request, job)) = over.zip(recorded) else {
+        return;
+    };
+    let mut downloads = studio.downloads;
+    let is_listed =
+        (downloads.peek().values()).any(|row| row.job_id.as_deref() == Some(job.job_id.as_str()));
+    if !is_listed {
+        let row = job.finished_row(&request.artist, &request.title);
+        downloads.write().insert(row.item.clone(), row);
+    }
+    if is_there {
+        studio.apply_acquire_effect(player, Some(AcquireEffect::added(&request)));
     }
 }
 
@@ -220,21 +404,27 @@ pub(super) fn use_downloads_and_state_sync_ws(
     connect: ConnectSignals,
     player_ctx: PlayerContext,
     auto_download_signal: Signal<Option<shared::download::AutoDownloadEvent>>,
+    redial: Redial,
 ) {
     let player_state = playback.player_state;
     let mut local_backup = connect.local_backup;
     let downloads = studio.downloads;
-    let downloads_loaded = studio.downloads_loaded;
     let outdated = studio.outdated;
     let library_import_event = studio.library_import_event;
     let ws_connected = studio.ws_connected;
     let mut auto_download_signal = auto_download_signal;
 
     let mut dl_sig = downloads;
-    let mut dl_loaded_sig = downloads_loaded;
+    let list_freshness = studio.list_freshness;
     let mut outdated_sig = outdated;
     let mut lib_import_sig = library_import_event;
     let mut ws_conn_sig = ws_connected;
+    let mut questions = use_signal(|| None::<Task>);
+    let mut stop_questions = move || {
+        if let Some(asked) = questions.write().take() {
+            asked.cancel();
+        }
+    };
     let mut completed_import_toasts = use_signal(HashSet::<String>::new);
     let settings_ctx = try_use_context::<ui::Settings>();
 
@@ -495,25 +685,27 @@ pub(super) fn use_downloads_and_state_sync_ws(
         }
     };
 
-    crate::websocket::use_resilient_websocket_with_state(
-        move || {
-            let mut dl_loaded_err = dl_loaded_sig;
-            async move {
-                let res = api::download_updates_ws(
-                    Some(true),
-                    Some(true),
-                    Some(true),
-                    Some(true),
-                    dioxus::fullstack::WebSocketOptions::new(),
-                )
-                .await;
-                if res.is_err() && !*dl_loaded_err.peek() {
-                    dl_loaded_err.set(true);
-                }
-                res
-            }
+    let account = use_memo(move || auth.user_id());
+    let socket = Supervised {
+        connect: move || {
+            api::download_updates_ws(
+                Some(true),
+                Some(true),
+                Some(true),
+                Some(true),
+                dioxus::fullstack::WebSocketOptions::new(),
+            )
         },
-        move |event: DownloadEvent| {
+        // A greeting or a progress message says nothing about the rest of the list, except that a
+        // page older than the server does not get one.
+        is_awaited: |event: &DownloadEvent| match event {
+            DownloadEvent::Snapshot(_) => true,
+            DownloadEvent::Build(build_id) | DownloadEvent::Hello { build_id, .. } => {
+                !api::build_id::is_current(build_id)
+            }
+            _ => false,
+        },
+        on_message: move |event: DownloadEvent| {
             if *outdated_sig.peek() {
                 return;
             }
@@ -523,15 +715,12 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     for file in data {
                         map.insert(file.item.clone(), file);
                     }
-                    if !*dl_loaded_sig.peek() {
-                        dl_loaded_sig.set(true);
-                    }
                 }
                 DownloadEvent::Snapshot(rows) => {
                     shared::download::apply_snapshot(&mut dl_sig.write(), rows);
-                    if !*dl_loaded_sig.peek() {
-                        dl_loaded_sig.set(true);
-                    }
+                    list_freshness.listed();
+                    stop_questions();
+                    questions.set(Some(ask_for_missed_ends(auth, studio, player_ctx)));
                 }
                 DownloadEvent::Replaced {
                     previous_item,
@@ -540,9 +729,6 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     let mut map = dl_sig.write();
                     map.remove(&previous_item);
                     map.insert(entry.item.clone(), *entry);
-                    if !*dl_loaded_sig.peek() {
-                        dl_loaded_sig.set(true);
-                    }
                 }
                 DownloadEvent::AutoDownload(auto_event) => {
                     auto_download_signal.set(Some(auto_event));
@@ -738,13 +924,25 @@ pub(super) fn use_downloads_and_state_sync_ws(
                 }
             }
         },
-        move |connected| {
-            if *ws_conn_sig.peek() != connected {
-                ws_conn_sig.set(connected);
+        on_state: move |state| {
+            match state {
+                SocketState::Asking => list_freshness.start(),
+                SocketState::Open => {}
+                SocketState::Gone => list_freshness.gone(),
+                SocketState::Off => list_freshness.stop(),
+            }
+            let is_open = state == SocketState::Open;
+            if !is_open {
+                stop_questions();
+            }
+            if *ws_conn_sig.peek() != is_open {
+                ws_conn_sig.set(is_open);
             }
         },
-        crate::websocket::ReconnectConfig::default(),
-    );
+        // Signs out here when the server ended the session.
+        still_answers: move || async move { auth.call(api::get_current_user()).await.is_ok() },
+    };
+    use_supervised_websocket(account.into(), redial, ReconnectConfig::default(), socket);
 }
 
 #[cfg(test)]

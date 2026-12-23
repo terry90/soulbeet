@@ -2,6 +2,7 @@
 //! imports alike.
 
 use shared::backends::BackendMeta;
+use shared::freshness::Freshness;
 use shared::transfers::{
     is_active, problem, song_key, song_status, CheckOffer, LookEnd, SongStatus, TransferAction,
     TransferCard, TransferNote, TransferProblem, TransferRefusal, TransferSection,
@@ -87,9 +88,12 @@ pub struct ListRow {
     pub stoppable: Vec<String>,
     /// Whether pressing the row itself opens its details.
     pub opens_details: bool,
+    /// Whether it tells of a request made here, and not of the list: that one is never old.
+    pub is_own: bool,
 }
 
-pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
+/// The row of a card, from a list this fresh.
+pub fn transfer_row(t: Translator, card: &TransferCard, freshness: Freshness) -> ListRow {
     let section = card.section();
     let offer = card.offer();
     let stoppable: Vec<String> = card.stoppable().map(|row| row.item.clone()).collect();
@@ -106,7 +110,7 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
         _ => RowEnd::None,
     };
     let note = (card.notes().into_iter())
-        .map(|note| note_text(t, note))
+        .map(|note| note_text(t, note.when(freshness)))
         .collect();
     let songs = match card.is_album {
         true => &card.rows[..],
@@ -154,6 +158,7 @@ pub fn transfer_row(t: Translator, card: &TransferCard) -> ListRow {
         }),
         stoppable,
         opens_details: card.opens_details(),
+        is_own: false,
     }
 }
 
@@ -168,6 +173,7 @@ fn note_text(t: Translator, note: TransferNote) -> String {
         TransferNote::Cancelled(songs) => t.downloads_batch_cancelled(songs),
         TransferNote::FailedSongs(songs) => t.downloads_batch_failed(songs),
         TransferNote::Downloading(percent) => t.downloads_downloading_pct(percent),
+        TransferNote::LastUpdate(percent) => t.downloads_last_update(percent),
         TransferNote::Queued {
             at_source,
             position,
@@ -295,6 +301,7 @@ pub(super) fn list_rows(
     t: Translator,
     requests: &[AcquireTransferRow],
     cards: &[TransferCard],
+    freshness: Freshness,
 ) -> Vec<ListRow> {
     let mut rows = Vec::new();
     let mut behind = Vec::new();
@@ -309,12 +316,12 @@ pub(super) fn list_rows(
     rows.extend(
         (cards.iter())
             .filter(|card| !behind.contains(&&card.key))
-            .map(|card| transfer_row(t, card)),
+            .map(|card| transfer_row(t, card, freshness)),
     );
     rows
 }
 
-fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
+pub(super) fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
     use TransferAction as Action;
     let (section, note, main, menu) = match &item.stage {
         AcquireStage::NeedsSource => (
@@ -382,6 +389,7 @@ fn acquire_row(t: Translator, item: &AcquireTransferRow) -> ListRow {
         check: None,
         stoppable: vec![],
         opens_details: section == TransferSection::InProgress,
+        is_own: true,
     }
 }
 
@@ -420,7 +428,7 @@ mod tests {
     fn listed(rows: &[DownloadProgress]) -> ListRow {
         let cards = transfer_cards(rows);
         assert_eq!(cards.len(), 1, "{cards:?}");
-        transfer_row(T, &cards[0])
+        transfer_row(T, &cards[0], Freshness::Live)
     }
 
     #[test]
@@ -622,7 +630,7 @@ mod tests {
         };
         let shown = |stage: AcquireStage, row: DownloadProgress| {
             let cards = transfer_cards(&[row]);
-            let rows = list_rows(T, &[request(stage)], &cards);
+            let rows = list_rows(T, &[request(stage)], &cards, Freshness::Live);
             (rows.into_iter())
                 .map(|row| (row.key, row.main))
                 .collect::<Vec<_>>()

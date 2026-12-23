@@ -24,6 +24,7 @@ mod list;
 mod picker;
 mod presses;
 mod rows;
+mod status;
 pub use details::{DetailsDialog, LiveDetails, RowDetails, SourceFile};
 pub use diagnostics::{DiagnosticsLoader, JobDiagnosticsPanel};
 pub use discard::{
@@ -37,10 +38,14 @@ pub use rows::{
     problem_text, refusal_text, transfer_row, AcquireStage, AcquireTransferRow, ImportTarget,
     ListRow, RowEnd,
 };
+pub use status::{
+    use_freshness, use_held, use_list_title, use_outdated_page_provider,
+    use_transfers_link_provider, Attempt, ListByItself, TransfersStatus, HELD_LOOK,
+};
 
 use crate::{
     button_classes, failure_code_message, friendly_error_in, Auth, ButtonShape, ButtonSize,
-    ButtonVariant, IconArrowRight, IconDownload, IconLoader, IconX, Notices,
+    ButtonVariant, IconArrowRight, IconDownload, IconX, Notices,
 };
 
 async fn call_with_auth<T>(
@@ -96,6 +101,12 @@ pub struct HostedList {
     handlers: ListHandlers,
     requests: TransferRequests,
     dialog: Signal<Option<OpenDialog>>,
+}
+
+impl HostedList {
+    fn is_empty(&self) -> bool {
+        self.acquire_items.is_empty() && self.cards.read().is_empty()
+    }
 }
 
 pub fn use_hosted_list(
@@ -355,10 +366,11 @@ fn TransfersBody(
     is_shown: Signal<bool>,
 ) -> Element {
     let t = use_i18n();
+    let freshness = use_freshness();
     let cards = hosted.cards;
     rsx! {
         TransferList {
-            rows: rows::list_rows(t, &hosted.acquire_items, &cards.read()),
+            rows: rows::list_rows(t, &hosted.acquire_items, &cards.read(), freshness),
             empty: Some(empty),
             is_shown,
             handlers: hosted.handlers,
@@ -371,6 +383,7 @@ fn TransfersBody(
 #[component]
 fn TransferDialogs(hosted: HostedList, shown: bool) -> Element {
     let t = use_i18n();
+    let freshness = use_freshness();
     let mut dialog = hosted.dialog;
     use_effect(use_reactive((&shown,), move |(shown,)| {
         if !shown && dialog.peek().is_some() {
@@ -384,7 +397,7 @@ fn TransferDialogs(hosted: HostedList, shown: bool) -> Element {
         Some(OpenDialog::Details(key)) => {
             let cards = hosted.cards.read();
             let details = find_card(&cards, &key)
-                .map(|card| details::transfer_details(t, &card))
+                .map(|card| details::transfer_details(t, &card, freshness))
                 .or_else(|| {
                     (hosted.acquire_items.iter())
                         .find(|item| item.list_key() == key)
@@ -403,33 +416,25 @@ fn TransferDialogs(hosted: HostedList, shown: bool) -> Element {
     }
 }
 
-/// What stands in for the web list until it is known, and while nothing is on it.
+/// What stands in for the list until it is known, and while nothing is on it.
 #[component]
-fn NoTransfers(hint: &'static str, loaded: bool) -> Element {
+pub fn NoTransfers(
+    hint: &'static str,
+    /// Leaves the words for screen readers to the list over this one.
+    #[props(default)]
+    is_covered: bool,
+) -> Element {
     let t = use_i18n();
-    if loaded {
-        return rsx! { TransfersEmptyState { hint } };
+    if !use_freshness().has_list() {
+        return rsx! { status::FirstList { is_covered } };
     }
     rsx! {
-        div {
-            role: "status",
-            aria_busy: "true",
-            class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-[16px] flex items-center gap-[8px] text-[13px] text-beet-text-tertiary",
-            IconLoader { size: 14 }
-            span { "{t.downloads_loading_active()}" }
-        }
-    }
-}
-
-#[component]
-pub fn TransfersEmptyState(hint: &'static str) -> Element {
-    let t = use_i18n();
-    rsx! {
-        div { class: "flex flex-col items-center justify-center text-center py-[48px] px-[24px] rounded-[12px] bg-beet-surface border border-beet-border-subtle",
+        // With its border, the icon and the title are where those of the message before it were.
+        div { class: "flex flex-col items-center justify-center text-center py-[47px] px-[23px] rounded-[12px] bg-beet-surface border border-beet-border-subtle",
             div { class: "w-[44px] h-[44px] rounded-full bg-beet-surface-high border border-beet-border-subtle flex items-center justify-center text-beet-text-tertiary mb-[12px]",
                 IconDownload { size: 18 }
             }
-            p { class: "text-[14px] font-medium text-beet-text-primary",
+            p { class: "text-[14px] font-medium leading-[20px] text-beet-text-primary",
                 "{t.downloads_none_active()}"
             }
             p { class: "mt-[4px] text-[13px] text-beet-text-secondary max-w-[384px] leading-relaxed",
@@ -459,9 +464,6 @@ pub struct DownloadsProps {
     pub on_dismiss_acquire: Option<EventHandler<String>>,
     #[props(default)]
     pub on_open_activity: Option<EventHandler<()>>,
-    /// Whether the initial download snapshot has arrived from the server.
-    #[props(default = true)]
-    pub loaded: bool,
 }
 
 fn use_page_list(
@@ -492,7 +494,7 @@ pub fn Downloads(props: DownloadsProps) -> Element {
             return_focus_to: props.return_focus_to,
             on_open_activity: props.on_open_activity,
             hosted,
-            empty: rsx! { NoTransfers { hint: t.downloads_empty_drawer_hint(), loaded: props.loaded } },
+            empty: rsx! { NoTransfers { hint: t.downloads_empty_drawer_hint() } },
         }
     }
 }
@@ -514,6 +516,8 @@ pub fn TransfersDrawer(
     // back to the toggle when it closes (including via external Escape):
     // focus left inside an inert drawer falls to the top of the page.
     let mut close_button = use_signal(|| None::<Rc<MountedData>>);
+    let mut title = use_list_title();
+    let has_rows = !hosted.is_empty();
     let mut was_open = use_signal(|| false);
     use_effect(move || {
         let now_open = is_open();
@@ -572,12 +576,15 @@ pub fn TransfersDrawer(
           aria_label: "{t.activity_tab_transfers()}",
           class: "relative w-full max-w-md bg-beet-surface-low border-l border-beet-border-subtle h-full transform transition-transform duration-200 ease-out flex flex-col safe-top safe-bottom safe-right {panel_translate}",
           // Header
-          div { class: "px-[16px] py-[12px] border-b border-beet-border-subtle flex justify-between items-center gap-[12px] shrink-0",
-            div { class: "min-w-0",
-              h2 { class: "text-[17px] font-semibold tracking-tight text-beet-text-primary leading-snug",
-                "{t.activity_tab_transfers()}"
-              }
+          div { class: "px-[16px] py-[12px] border-b border-beet-border-subtle flex items-center shrink-0",
+            h2 {
+              class: "min-w-0 text-[17px] font-semibold tracking-tight text-beet-text-primary leading-snug outline-none",
+              tabindex: "-1",
+              onmounted: move |e| title.set(Some(e.data())),
+              "{t.activity_tab_transfers()}"
             }
+            // Its target ends where that of the cross starts.
+            TransfersStatus { title, has_rows, class: "ml-[12px] mr-[6px]" }
             button {
               r#type: "button",
               class: "group/close -mr-[16px] w-[44px] h-[44px] rounded-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer shrink-0",
@@ -628,7 +635,9 @@ pub fn InlineTransfers(
     #[props(default)] on_pick_acquire_source: Option<EventHandler<String>>,
     #[props(default)] on_retry_acquire: Option<EventHandler<String>>,
     #[props(default)] on_dismiss_acquire: Option<EventHandler<String>>,
-    #[props(default = true)] loaded: bool,
+    /// Whether the drawer is open over it.
+    #[props(default)]
+    is_covered: bool,
     shown: bool,
 ) -> Element {
     let t = use_i18n();
@@ -644,7 +653,7 @@ pub fn InlineTransfers(
     rsx! {
         HostedTransfers {
             hosted,
-            empty: rsx! { NoTransfers { hint: t.downloads_empty_inline_hint(), loaded } },
+            empty: rsx! { NoTransfers { hint: t.downloads_empty_inline_hint(), is_covered } },
             shown,
         }
     }
@@ -769,6 +778,7 @@ mod tests {
     use dioxus::fullstack::RequestError;
     use shared::download::{ImportRefusal, IndexState, LibraryCheck};
     use shared::failure::{FailureCode, RetryAdvice, Stage};
+    use shared::freshness::Freshness;
 
     const T: Translator = Translator(soulbeet_i18n::Locale::En);
 
@@ -875,9 +885,9 @@ mod tests {
             let return_focus_to = use_signal(|| Some(Rc::new(MountedData::new(Toggle))));
             rsx! { Downloads { is_open, downloads, return_focus_to } }
         });
-        // The backdrop, then the close button.
+        // The backdrop, the close button, then the one that asks for the list again.
         let clicks = crate::listeners(&mut dom, "click");
-        assert_eq!(clicks.len(), 2);
+        assert_eq!(clicks.len(), 3);
         for (closer, focused) in [(clicks[1], 1), (clicks[0], 2)] {
             crate::click(&mut dom, closer);
             assert_eq!(TOGGLE_FOCUSED.with(|f| f.get()), focused);
@@ -1295,7 +1305,7 @@ mod tests {
         let cards = transfer_cards(&every_ending());
         let missed = find_card(&cards, "item:scan missed").unwrap();
         assert_eq!(
-            details::transfer_details(T, &missed).results,
+            details::transfer_details(T, &missed, Freshness::Live).results,
             ["The imported tracks did not appear in Navidrome after scanning."]
         );
     }
@@ -1410,8 +1420,8 @@ mod tests {
             ),
         ] {
             let cards = transfer_cards(&rows);
-            let details =
-                details::transfer_details(Translator(soulbeet_i18n::Locale::De), &cards[0]);
+            let t = Translator(soulbeet_i18n::Locale::De);
+            let details = details::transfer_details(t, &cards[0], Freshness::Live);
             assert_eq!(details.results, results);
             let mut dom = VirtualDom::new_with_props(
                 |details: RowDetails| {
@@ -1456,32 +1466,73 @@ mod tests {
         assert!(!is_open(&dom));
     }
 
-    #[test]
-    fn the_list_says_that_it_loads_and_that_it_is_empty() {
-        let page = |loaded: bool, rows: Vec<DownloadProgress>| {
-            let mut dom = VirtualDom::new_with_props(
-                |(loaded, rows): (bool, Vec<DownloadProgress>)| {
-                    let downloads = use_signal(|| panel(rows));
-                    rsx! { InlineTransfers { downloads, loaded, shown: true } }
-                },
-                (loaded, rows),
-            );
-            dom.rebuild_in_place();
-            dioxus_ssr::render(&dom)
-        };
-        let loading = "Loading active transfers...";
-        let none = "No active transfers";
-        let first = page(false, vec![]);
-        assert!(first.contains(loading) && !first.contains(none), "{first}");
-        assert!(first.contains("aria-busy=\"true\""), "{first}");
-        let empty = page(true, vec![]);
-        assert!(empty.contains(none) && !empty.contains(loading), "{empty}");
-        let song = "Hollow Pines/Night Garden/01 Cold Frame.flac";
-        let listed = page(false, vec![row(song, DownloadState::Queued)]);
-        assert!(
-            !listed.contains(none) && !listed.contains(loading),
-            "{listed}"
+    fn page_that_is(freshness: Freshness, rows: Vec<DownloadProgress>) -> VirtualDom {
+        let mut dom = VirtualDom::new_with_props(
+            |(freshness, rows): (Freshness, Vec<DownloadProgress>)| {
+                status::testing::use_list_that_is(freshness);
+                let downloads = use_signal(|| panel(rows));
+                rsx! { InlineTransfers { downloads, shown: true } }
+            },
+            (freshness, rows),
         );
+        dom.rebuild_in_place();
+        dom
+    }
+
+    #[test]
+    fn a_list_is_called_empty_only_once_a_whole_one_came() {
+        let says = |freshness| {
+            let html = dioxus_ssr::render(&page_that_is(freshness, vec![]));
+            let known = [
+                "Checking transfers…",
+                "Reconnecting…",
+                "Waiting for the latest transfer list.",
+                "Retry now",
+                "No active transfers",
+            ];
+            (known.into_iter())
+                .filter(|words| html.contains(words))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(says(Freshness::Asking), ["Checking transfers…"]);
+        assert_eq!(
+            says(Freshness::Unanswered),
+            [
+                "Reconnecting…",
+                "Waiting for the latest transfer list.",
+                "Retry now"
+            ]
+        );
+        for known in [Freshness::Live, Freshness::Stale] {
+            assert_eq!(says(known), ["No active transfers"], "{known:?}");
+        }
+        // A row of its own is shown before the list.
+        let song = "Hollow Pines/Night Garden/01 Cold Frame.flac";
+        let queued = vec![row(song, DownloadState::Queued)];
+        let listed = dioxus_ssr::render(&page_that_is(Freshness::Asking, queued));
         assert!(listed.contains(">Cold Frame<"), "{listed}");
+        assert!(!listed.contains(">Checking transfers…<"), "{listed}");
+    }
+
+    #[test]
+    fn an_old_download_says_its_last_share_and_no_speed() {
+        let song = DownloadProgress {
+            percent: 41.0,
+            speed: 2_000_000.0,
+            ..row("Cold Frame.flac", DownloadState::InProgress)
+        };
+        let mut dom = page_that_is(Freshness::Live, vec![song]);
+        let details = *crate::listeners(&mut dom, "click").last().unwrap();
+        crate::click(&mut dom, details);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Downloading 41%"), "{html}");
+        assert!(html.contains("MB/s"), "{html}");
+
+        status::testing::becomes(&mut dom, Freshness::Stale);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Details for Cold Frame"), "{html}");
+        assert!(html.contains("Last update · 41%"), "{html}");
+        assert!(!html.contains("Downloading 41%"), "{html}");
+        assert!(!html.contains("MB/s"), "{html}");
     }
 }

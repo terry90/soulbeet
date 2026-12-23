@@ -422,11 +422,12 @@ pub fn SearchView() -> Element {
     let is_playing = player.is_playing();
 
     if pick.is_open() {
+        let is_connected = !studio.list_freshness(player).holds_requests();
         return rsx! {
             div { class: "min-h-full flex flex-col max-w-6xl mx-auto px-6 pt-6 [--page-side:1.5rem]",
                 DownloadOptions {
                     pick,
-                    connected: studio.transfers_snapshot.read().connected && !offline_only,
+                    connected: is_connected,
                     on_view_transfers: move |_| picks.view_transfers(),
                 }
             }

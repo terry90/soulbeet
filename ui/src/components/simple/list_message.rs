@@ -53,6 +53,9 @@ pub fn ListMessage(
     /// The id of what takes the keyboard focus when a list comes in place of the focused message.
     #[props(default)]
     then_focus: Option<&'static str>,
+    /// Something over it says the same. Screen readers do not hear it from here.
+    #[props(default)]
+    is_covered: bool,
 ) -> Element {
     let tone = if failed {
         "text-beet-gold"
@@ -100,8 +103,12 @@ pub fn ListMessage(
                 // An alert is read even when it takes the place of a list. Polite, it waits its turn.
                 div {
                     class: "mt-[12px] w-full max-w-[384px] outline-none",
-                    role: if failed { "alert" } else { "status" },
-                    aria_live: "polite",
+                    role: match failed {
+                        _ if is_covered => None,
+                        true => Some("alert"),
+                        false => Some("status"),
+                    },
+                    aria_live: if is_covered { "off" } else { "polite" },
                     id: words.get().map(words_id),
                     tabindex: "-1",
                     onfocus: {

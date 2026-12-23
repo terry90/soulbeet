@@ -3,7 +3,8 @@
 // downloading track and an album batch partway through, so the picture stays
 // deterministic without running live P2P transfers.
 
-import type { Page, WebSocketRoute } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { answerUpdates } from '../helpers/updates.js';
 
 /** Each step a file goes through inside the grouped album batch. */
 const STEPS = [
@@ -36,17 +37,9 @@ export async function holdTransfers(page: Page): Promise<{
   push: (input: TransferBatchInput) => void;
   clear: () => void;
 }> {
-  const sockets: WebSocketRoute[] = [];
-  await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
-    sockets.push(socket);
-  });
-  const sendRows = (rows: Record<string, unknown>[]) => {
-    // The app sends its events as JSON in binary frames.
-    const frame = Buffer.from(JSON.stringify({ Progress: rows }));
-    for (const socket of sockets) {
-      socket.send(frame);
-    }
-  };
+  const updates = await answerUpdates(page);
+  // Without a complete list, even an empty one, the page goes on waiting for the first.
+  updates.list([]);
   const push = ({ artist, album, titles, single }: TransferBatchInput) => {
     const rows: Record<string, unknown>[] = [];
     if (single) {
@@ -90,7 +83,7 @@ export async function holdTransfers(page: Page): Promise<{
         index: 'index' in step ? step.index : null,
       });
     }
-    sendRows(rows);
+    updates.list(rows);
   };
-  return { push, clear: () => sendRows([]) };
+  return { push, clear: () => updates.list([]) };
 }

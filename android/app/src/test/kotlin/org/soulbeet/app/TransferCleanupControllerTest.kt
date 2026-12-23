@@ -9,17 +9,21 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.soulbeet.app.data.DiscardStep
 import org.soulbeet.app.data.TransferCleanupController
 import org.soulbeet.app.data.TransferRefusal
 import org.soulbeet.app.data.TransferRequest
+import org.soulbeet.app.data.says
+import org.soulbeet.app.data.withRefusal
 import org.soulbeet.app.data.withTransfers
 import org.soulbeet.app.ui.noTransferDetails
 import org.soulbeet.core.FfiCheckOffer
 import org.soulbeet.core.FfiDiscardReply
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiLibraryCheck
 import org.soulbeet.core.FfiTransferGroup
 import org.soulbeet.core.FfiTransferItem
@@ -46,9 +50,9 @@ private fun transferGroup(item: FfiTransferItem, isKept: Boolean, check: FfiLibr
 )
 
 /** The list of these downloads, of which [kept] can be imported again. */
-internal fun listed(vararg items: FfiTransferItem, kept: Set<String> = emptySet(), connected: Boolean = true) =
+internal fun listed(vararg items: FfiTransferItem, kept: Set<String> = emptySet(), freshness: FfiFreshness = FfiFreshness.LIVE) =
     FfiTransferSnapshot(
-        connected = connected, items = items.toList(), history = emptyList(),
+        connected = freshness == FfiFreshness.LIVE, freshness = freshness, items = items.toList(), history = emptyList(),
         groups = items.map { transferGroup(it, isKept = it.item in kept) },
         activeCount = 0u, needsAttentionCount = 0u,
     )
@@ -58,7 +62,7 @@ private fun missing(id: String) =
 
 /** The list of these songs, which the library was asked for or can be. */
 private fun lookedFor(vararg items: FfiTransferItem, offer: FfiCheckOffer) = FfiTransferSnapshot(
-    connected = true, items = items.toList(), history = emptyList(),
+    connected = true, freshness = FfiFreshness.LIVE, items = items.toList(), history = emptyList(),
     groups = items.map { item ->
         val check = FfiLibraryCheck(missing = 1u, items = listOf(item.item), offer = offer, ended = null)
         transferGroup(item, isKept = false, check = check)
@@ -178,7 +182,7 @@ class TransferCleanupControllerTest {
         assertEquals(listOf("again"), h.notices)
 
         // An open list has no cards either while it is not connected.
-        h.state.update { it.copy(showTransfersSheet = true, transferSnapshot = listed(connected = false)) }
+        h.state.update { it.copy(showTransfersSheet = true, transferSnapshot = listed(freshness = FfiFreshness.STALE)) }
         h.stops += suspend { throw FfiException.Http("no route") }
         h.controller.stop(songs)
         advanceUntilIdle()
@@ -287,9 +291,14 @@ class TransferCleanupControllerTest {
         )
         assertEquals(mapOf("a.flac" to stop), state.withTransfers(listed(loading)).transferRefusals)
         assertEquals(emptyMap<String, TransferRefusal>(), state.withTransfers(listed(over)).transferRefusals)
-        // An empty list without a connection says nothing about a download.
-        val offline = state.withTransfers(listed(connected = false))
-        assertEquals(state.transferRefusals, offline.transferRefusals)
+        // Until a list is up to date, it says nothing about a download.
+        for (freshness in FfiFreshness.entries - FfiFreshness.LIVE) {
+            val old = listed(over, freshness = freshness)
+            assertEquals(state.transferRefusals, state.withTransfers(old).transferRefusals)
+            val refused = AppUiState(transferSnapshot = old.copy(groups = listed(loading).groups), showTransfersSheet = true)
+            assertEquals(emptyMap<String, TransferRefusal>(), refused.withRefusal(listOf("a.flac"), stop).transferRefusals)
+            assertFalse(refused.copy(transferRefusals = mapOf("a.flac" to stop)).says(listOf("a.flac"), stop))
+        }
     }
 
     @Test

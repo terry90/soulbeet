@@ -8,6 +8,7 @@ pub mod download;
 pub mod endless;
 pub mod events;
 pub mod failure;
+pub mod freshness;
 pub mod gdstudio;
 pub mod handoff;
 pub mod library_care;

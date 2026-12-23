@@ -589,6 +589,7 @@ mod tests {
         let empty = JobDiagnostics {
             job_id: "job-empty".to_string(),
             state: "completed".to_string(),
+            continued_by: None,
             failure: None,
             attempts: vec![],
             search_stats: None,
@@ -608,6 +609,7 @@ mod tests {
         let failed = JobDiagnostics {
             job_id: "job-fail".to_string(),
             state: "failed".to_string(),
+            continued_by: None,
             failure: Some(Failure::new(
                 FailureCode::TransferTimedOut,
                 Stage::Transfer,

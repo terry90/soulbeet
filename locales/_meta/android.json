@@ -3589,52 +3589,16 @@
     "context": "Server transfers sheet title",
     "android": "app"
   },
-  "android_transfers_connecting": {
-    "slot": "android_badge",
-    "max_chars": 16,
-    "context": "Transfers WebSocket connecting badge",
-    "android": "app"
-  },
-  "android_transfers_disconnected": {
-    "slot": "android_badge",
-    "max_chars": 16,
-    "context": "Transfers WebSocket disconnected badge",
-    "android": "app"
-  },
   "android_transfers_offline_sub": {
     "slot": "android_empty_state",
     "max_chars": 104,
     "context": "Offline message inside TransfersSheet",
     "android": "app"
   },
-  "android_transfers_empty_title": {
-    "slot": "android_empty_state",
-    "max_chars": 32,
-    "context": "Empty transfers state title",
-    "android": "app"
-  },
   "android_transfers_empty_sub": {
     "slot": "android_subtitle",
     "max_chars": 108,
     "context": "Empty transfers state description",
-    "android": "app"
-  },
-  "android_transfers_connecting_msg": {
-    "slot": "android_status",
-    "max_chars": 40,
-    "context": "Connecting status in TransfersSheet",
-    "android": "app"
-  },
-  "android_transfers_disconnected_title": {
-    "slot": "android_empty_state",
-    "max_chars": 36,
-    "context": "Disconnected error title in TransfersSheet",
-    "android": "app"
-  },
-  "android_transfers_disconnected_sub": {
-    "slot": "android_subtitle",
-    "max_chars": 100,
-    "context": "Disconnected error description in TransfersSheet",
     "android": "app"
   },
   "android_transfers_reconnect": {

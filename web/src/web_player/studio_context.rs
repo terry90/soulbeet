@@ -33,6 +33,7 @@ use crate::navidrome_web::{SubsonicAlbumSummary, SubsonicPlaylistSummary};
 use crate::views::active_translator;
 
 use super::connect::save_device_name;
+use super::list_freshness::ListFreshness;
 #[cfg(target_arch = "wasm32")]
 use super::mix_context::LIVE_WEATHER_LOCATION_KEY;
 use super::mix_context::{local_browser_hour, local_browser_weekday};
@@ -56,7 +57,8 @@ pub struct WebStudioContext {
     pub mixes_loaded: Signal<bool>,
     pub culture_loaded: Signal<bool>,
     pub upgrades_loaded: Signal<bool>,
-    pub downloads_loaded: Signal<bool>,
+    /// How fresh `downloads` is.
+    pub list_freshness: ListFreshness,
     pub connect_devices: Signal<Vec<ConnectDevice>>,
     pub connect_status: Signal<ConnectHubStatus>,
     pub local_device_id: Signal<String>,
@@ -540,7 +542,6 @@ impl WebStudioContext {
         self.mixes_loaded.set(false);
         self.culture_loaded.set(false);
         self.upgrades_loaded.set(false);
-        self.downloads_loaded.set(false);
         self.notifications.set(Vec::new());
         self.notifications_loaded.set(false);
         self.unread_notifications.set(0);
@@ -979,7 +980,9 @@ impl WebStudioContext {
         self.notices.show(msg.into());
     }
 
-    pub fn open_acquire_picker(&mut self, key: &str) {
+    /// Shows the sources that were found for a request. Without any, as when the search for it was
+    /// missed, it starts again.
+    pub fn open_acquire_picker(&mut self, auth: Auth, player: PlayerContext, key: &str) {
         let choice = self.acquire_states.peek().get(key).and_then(|state| {
             let (search_id, groups) = state.manual_choice.as_ref()?;
             Some(ManualChoiceModalState {
@@ -994,6 +997,8 @@ impl WebStudioContext {
         if let Some(choice) = choice {
             self.downloads_drawer_open.set(false);
             self.manual_choice_modal.set(Some(choice));
+        } else {
+            self.retry_acquire(auth, player, key);
         }
     }
 

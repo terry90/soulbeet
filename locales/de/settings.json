@@ -150,7 +150,7 @@
   "settings.desktop.activity.subtitle": "Verfolge deine Downloads, Offline-Änderungen und geteilte Musik.",
   "settings.desktop.activity.tab_offline": "Offline-Änderungen",
   "settings.desktop.activity.sync_changes": "Änderungen synchronisieren",
-  "settings.desktop.activity.sync_unfinished": "Die letzte Synchronisierung wurde nicht abgeschlossen. Versuche es später erneut.",
+  "settings.desktop.activity.sync_unfinished": "Die letzte Synchronisierung wurde nicht abgeschlossen.",
   "settings.desktop.activity.connect_transfers_hint": "Verbinde einen Soulbeet-Server in den Einstellungen, um Downloads zu verfolgen und Releases auszuwählen.",
   "settings.desktop.activity.offline_transfers_hint": "Der Offline-Modus ist aktiv. Gehe wieder online, um Server-Downloads zu verfolgen.",
   "settings.desktop.activity.match_picker_title": "Trefferauswahl",

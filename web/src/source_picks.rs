@@ -57,7 +57,7 @@ pub fn use_download_options(stays: bool, on_message: EventHandler<PickMessage>) 
         }),
         transfers: use_callback(move |()| Transfers {
             rows: studio.downloads.peek().values().cloned().collect(),
-            loaded: *studio.downloads_loaded.peek() && *studio.ws_connected.peek(),
+            loaded: studio.list_freshness.peek().allows_changes(),
         }),
     };
     use_source_pick(server, stays, on_message)
@@ -73,15 +73,9 @@ pub fn request_refusal(error: &ServerFnError) -> Option<Failure> {
     }
 }
 
-/// False while the connection to the server is gone. Before the first one nobody can say.
+/// False while the connection to the server is gone. A page older than the server gets no list
+/// any more, which says nothing about its connection.
 pub fn use_is_connected() -> bool {
     let studio = use_studio();
-    let mut was_connected = use_signal(|| false);
-    let is_connected = (studio.ws_connected)();
-    use_effect(move || {
-        if (studio.ws_connected)() {
-            was_connected.set(true);
-        }
-    });
-    is_connected || !was_connected()
+    (studio.outdated)() || !studio.list_freshness.get().holds_requests()
 }

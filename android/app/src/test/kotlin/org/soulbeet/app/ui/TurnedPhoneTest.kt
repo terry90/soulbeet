@@ -100,6 +100,7 @@ import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiDiscoveryMix
 import org.soulbeet.core.FfiDiscoveryMixSettings
 import org.soulbeet.core.FfiEndlessSync
+import org.soulbeet.core.FfiFreshness
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
 import org.soulbeet.core.FfiOnlineAlbumMatch
@@ -352,7 +353,7 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
         private fun AppUiState.transferring() = copy(
             showTransfersSheet = true,
             transferSnapshot = FfiTransferSnapshot(
-                connected = true, items = listOf(waiting), groups = listOf(transfers), history = emptyList(), activeCount = 0u,
+                connected = true, freshness = FfiFreshness.LIVE, items = listOf(waiting), groups = listOf(transfers), history = emptyList(), activeCount = 0u,
                 needsAttentionCount = 1u,
             ),
         )

@@ -11,6 +11,7 @@ use crate::download::{
     LibraryCheck, SkipKind,
 };
 use crate::failure::{Failure, FailureCode, Stage};
+use crate::freshness::Freshness;
 use crate::search_norm::{canonical_artist_key, canonical_title_key, fold_search_text};
 
 /// The sections of the list, in its order.
@@ -219,6 +220,8 @@ pub enum TransferNote {
     Cancelled(usize),
     FailedSongs(usize),
     Downloading(u8),
+    /// What was downloaded when the connection went.
+    LastUpdate(u8),
     Queued {
         at_source: bool,
         position: Option<u32>,
@@ -335,6 +338,17 @@ pub fn open_menu(
         .collect()
 }
 
+impl TransferNote {
+    /// The note of a list this fresh. Only a share says that it is an old one: the words of the
+    /// other states would need another line for that.
+    pub fn when(self, freshness: Freshness) -> Self {
+        match self {
+            Self::Downloading(percent) if !freshness.allows_changes() => Self::LastUpdate(percent),
+            note => note,
+        }
+    }
+}
+
 /// The section a row is in by itself.
 fn section(row: &DownloadProgress) -> TransferSection {
     if row.is_missed() {
@@ -415,7 +429,7 @@ pub enum SongResult<'a> {
 }
 
 fn song_result(row: &DownloadProgress) -> Option<SongResult<'_>> {
-    if let Some(IndexState::Failed(failure)) = row.index.as_ref().filter(|_| row.is_missed()) {
+    if let Some(failure) = row.last_failure().filter(|_| row.is_missed()) {
         return Some(SongResult::NotListed(failure));
     }
     let said = match (&row.failure, &row.state) {
