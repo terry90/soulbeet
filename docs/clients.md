@@ -174,7 +174,7 @@ On Android, reopening the app brings back the phone's queue and your place in th
 While you control another device, on every client:
 
 - **Drop**, **Favorite & keep**, **Keep**, the favorite and the stars are about the song that plays there. Undo brings a dropped song back to its place in the queue of that device, also after you switched to another one. If its queue was replaced meanwhile, the song plays next. If the device cannot be reached, the song is only back in Discover, and the message says so.
-- If the connection breaks, the player shows **Reconnecting to** with the name of the device, and the buttons for that song wait. Control ends when the device stays away for a minute, and a message says so.
+- If the connection breaks, the player shows **Reconnecting to** with the name of the device, and the buttons for that song wait. Control ends when the device stays away for a minute, and a message says so. From then on **Play** starts the music on the device you are using, even if another one is active.
 - If a **Drop** cannot reach the device, nothing is dropped and a message says so.
 
 ### 1-Tap Acquire & Play and quality upgrades

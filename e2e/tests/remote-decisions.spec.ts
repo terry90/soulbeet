@@ -301,3 +301,51 @@ test('control stays through a short break and ends when the other window is gone
     await kitchen.close();
   }
 });
+
+test('Play All says why it cannot play while the other window is away, and plays here once control has ended', async ({ baseURL, browser, context, page }) => {
+  await page.clock.install();
+  const { kitchen, library, room, there } = await openTwoWindows(browser, context, page, baseURL!);
+  const playAll = page.getByRole('main').getByRole('button', { name: 'Play All', exact: true });
+  const elsewhere = (window: Page) => player(window).getByText(/^(Listening on|Controlling) /);
+  try {
+    await page.goto('/library?tab=tracks');
+    await expect(player(page)).toContainText('Song 1');
+    await expect(playAll).toBeEnabled();
+    // The window that came last becomes the active one when the playing one leaves. Nobody pressed
+    // anything in it, so a browser plays nothing there.
+    const idle = await kitchen.newPage();
+    await library.serve(idle);
+    await idle.goto('/library?tab=tracks');
+    await expect(elsewhere(idle)).toBeVisible();
+
+    await there.close();
+    await expect(player(page).getByText(/^Reconnecting to /)).toBeVisible();
+    for (let press = 0; press < 2; press += 1) {
+      await playAll.click();
+      await expect(page.getByText(/^Couldn’t reach .+\. Nothing was changed\.$/)).toBeVisible();
+      await page.clock.runFor(8_000);
+    }
+
+    await page.clock.runFor(25_000);
+    await expect(async () => {
+      await page.clock.runFor(1_000);
+      await expect(page.getByText(/disconnected\. You’re back on this device\./)).toBeVisible({ timeout: 200 });
+    }).toPass({ intervals: [0], timeout: 30_000 });
+    // One more window joins, so that everybody gets the list of devices again.
+    const late = await kitchen.newPage();
+    await library.serve(late);
+    await late.goto('/library?tab=tracks');
+    await expect(elsewhere(late)).toBeVisible();
+    await page.waitForTimeout(1_000);
+    await expect(elsewhere(page)).toHaveCount(0);
+
+    await playAll.click();
+    await expect(player(page)).toContainText('Song 1');
+    await expect(inPlayer(page, 'Pause')).toBeVisible();
+    await expect(elsewhere(page)).toHaveCount(0);
+    await expect(drop(page)).not.toHaveAttribute('aria-disabled', 'true');
+    expect(room.commands).toEqual([]);
+  } finally {
+    await kitchen.close();
+  }
+});

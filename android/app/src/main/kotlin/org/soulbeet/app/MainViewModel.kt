@@ -1310,7 +1310,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastRemoteSnapshotKey: String? = null
     private var optimisticRemoteSeek: Pair<Long, Long>? = null
     private var userDismissedRemoteAutoForDeviceId: String? = null
-    private var phoneQueueChecked = false
+    internal var phoneQueueChecked = false
     private var automaticRemote = false
     private val remoteSnapshotHydrator = RemoteSnapshotHydrator(
         scope = viewModelScope,
@@ -9816,7 +9816,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 delay(DEVICE_RETURNS_WITHIN_MS)
                 missingDeviceJob = null
                 val lost = _uiState.value.awayDevice ?: return@launch
-                setControlledDeviceInternal(null, clearDismissed = true)
+                // Another device is the active one by now. Play has to start here all the same.
+                userDismissedRemoteAutoForDeviceId = _uiState.value.connectState?.activeDeviceId
+                setControlledDeviceInternal(null, clearDismissed = false)
                 showNotice(savedLanguageString(R.string.player_connect_lost, lost.name))
             }
         }

@@ -1966,6 +1966,12 @@ pub(super) fn use_connect_ws(
                                             device_break.reset();
                                         } else if device_break.missing(ui::monotonic_ms()) {
                                             let device = player_state.peek().remote_device_name.clone().unwrap_or_default();
+                                            // Another device is the active one by now. Play has to start here all the same.
+                                            suppressed_auto_remote_id.set(resolve_claim_active_suppression(
+                                                &studio.connect_devices.peek(),
+                                                &studio.local_device_id.peek(),
+                                                None,
+                                            ));
                                             exit_remote_control_state(
                                                 &studio,
                                                 &mut controlled_device_id,

@@ -93,7 +93,8 @@ impl DesktopStudio {
         } else if device_break.missing(ui::monotonic_ms()) {
             let device = state.peek().remote_device_name.clone().unwrap_or_default();
             device_break.reset();
-            self.exit_remote_control_mode(player, true);
+            // Another device is the active one by now. Play has to start here all the same.
+            self.set_controlled_device(player, None);
             let t = self.settings_translator();
             self.notices.show(t.player_connect_lost(&device));
             return;

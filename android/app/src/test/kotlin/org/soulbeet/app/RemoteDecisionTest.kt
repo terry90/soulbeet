@@ -435,6 +435,33 @@ class RemoteDecisionTest {
     }
 
     @Test
+    fun aPressOnPlaySaysThatTheTvIsAwayAndPlaysHereOnceItIsGone() = controlling {
+        passes(1)
+        vm.phoneQueueChecked = true
+        // Another device plays and becomes the active one as soon as the TV leaves.
+        val others = online(device("pc", "Studio", snapshot(listOf("c")))).copy(activeDeviceId = "pc")
+        val album = listOf(sampleTrack("b", "Later", "Artist"))
+        val chosen = PlaybackOrigin.Playlist("evening")
+        controlTv(snapshot(listOf("a")))
+        vm.onConnectStateUpdated(others)
+        repeat(2) {
+            passes(5_000)
+            vm.playQueue(album, origin = chosen)
+            runCurrent()
+            assertEquals("Couldn’t reach Living room. Nothing was changed.", notice?.message)
+        }
+
+        passes(DEVICE_RETURNS_WITHIN_MS - 10_000)
+        assertEquals("Living room disconnected. You’re back on this device.", notice?.message)
+        vm.onConnectStateUpdated(others)
+        assertFalse("nothing else takes over", vm.uiState.value.isRemoteControlling)
+        vm.playQueue(album, origin = chosen)
+        runCurrent()
+        assertEquals("it plays here", chosen, vm.uiState.value.playbackOrigin)
+        assertEquals(emptyList<Any>(), sent)
+    }
+
+    @Test
     fun theListenerCanLeaveATvThatIsAway() = controlling {
         for (leave in listOf<() -> Unit>({ vm.switchToLocalControl() }, { vm.selectRemoteDeviceToControl("pc") })) {
             controlTv(snapshot(listOf("a")))

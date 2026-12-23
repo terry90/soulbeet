@@ -254,7 +254,7 @@ mod tests {
                 assert_eq!(queue_of(player).replace('*', ""), queue.replace('*', ""));
                 let plays = |queue: &str| queue.split(' ').find(|id| id.ends_with('*')).map(str::to_string);
                 assert_eq!(plays(&queue_of(player)), plays(left), "what plays goes on");
-                assert_eq!(back(player, &id, copies), [id.clone()], "it returns once");
+                assert_eq!(back(player, &id, copies), [id.as_str()], "it returns once");
             }
 
             // A copy that was only taken out of the queue does not return with the Drop of another.
