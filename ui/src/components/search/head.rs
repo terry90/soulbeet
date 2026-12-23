@@ -470,9 +470,17 @@ mod tests {
             while at < entries {
                 let mut dom = VirtualDom::new(dots);
                 let button = listeners(&mut dom, "click")[0];
+                crate::components::simple::settle(&mut dom);
                 let clicks = click_and_find(&mut dom, button, "click");
-                entries = clicks.len();
-                click(&mut dom, clicks[at]);
+                let html = dioxus_ssr::render(&dom);
+                let buttons = html.split("role=\"menuitem\"").skip(1);
+                let off: Vec<bool> =
+                    buttons.map(|tag| tag.split('>').next().unwrap().contains(" disabled=true")).collect();
+                entries = off.len();
+                // A browser hands no press to a button that is disabled.
+                if !off[at] {
+                    click(&mut dom, clicks[clicks.len() - entries + at]);
+                }
                 at += 1;
             }
             let done = DONE.take();
