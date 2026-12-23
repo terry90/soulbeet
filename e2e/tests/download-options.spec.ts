@@ -4,6 +4,8 @@
 // answers to the queue request are made up here, so that every reason can be shown. Only the test
 // of the lost answer sends its songs to the server.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Locator, Page, WebSocketRoute } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import {
@@ -16,6 +18,7 @@ import {
   sourceCards,
 } from '../helpers/app.js';
 import { glassAtlas } from '../fixtures/dataset.js';
+import { e2eRoot } from '../helpers/env.js';
 
 test.describe.configure({ timeout: 180_000 });
 
@@ -437,13 +440,67 @@ for (const width of [320, 390, 1280]) {
   });
 }
 
-test('Cancel waits for the answer, and the arrow leaves', async ({ context, page }) => {
-  await freshSession(context, page, 'options-cancel');
+const words = (locale: string): Record<string, string> =>
+  JSON.parse(readFileSync(join(e2eRoot, '..', 'locales', locale, 'library.json'), 'utf8'));
+
+for (const locale of ['de', 'ru']) {
+  test.describe(`four services in ${locale}`, () => {
+    test.use({ locale });
+
+    for (const width of [320, 390, 768, 1280]) {
+      test(`move nothing when they answer at ${width}`, async ({ context, page }) => {
+        await page.setViewportSize({ width, height: 844 });
+        await freshSession(context, page, `options-services-${locale}-${width}`);
+        const later = ['archive', 'ytdlp', 'slskd'].map((id, nth) => ({
+          id,
+          score: 0.6 + nth / 10,
+          ...gate(),
+        }));
+        await answerSearch(
+          page,
+          new Map([{ id: 'airdcpp', score: 0.5 }, ...later].map((one) => [one.id, one])),
+        );
+        await page.goto(`/search?q=${encodeURIComponent(glassAtlas.title)}&tab=albums`);
+        const row = page.locator('li').filter({ hasText: glassAtlas.title }).first();
+        await row
+          .getByRole('button', { name: words(locale)['search.download_options']! })
+          .click({ timeout: 45_000 });
+        const song = page.getByTestId('source').first().getByRole('checkbox', { name: first });
+        await song.click();
+        const options = page.getByTestId('download-options');
+        const menu = options.locator('button[aria-haspopup="menu"]').first();
+        const download = barOf(page).getByRole('button').first();
+        const places = async () => [
+          await song.boundingBox(),
+          await menu.boundingBox(),
+          await download.boundingBox(),
+        ];
+        const before = await places();
+        expect(before).not.toContain(null);
+
+        for (const [nth, one] of later.entries()) {
+          one.open();
+          await expect(page.getByTestId('source')).toHaveCount(nth + 2);
+          expect(await places(), `after ${one.id}`).toEqual(before);
+        }
+        const last = options.locator('button[aria-pressed]').last();
+        if (width >= 768) {
+          await last.click();
+          await expect(page.getByTestId('source')).toHaveCount(1);
+        }
+        await expectReachable(menu);
+      });
+    }
+  });
+}
+
+/** Sends the missing song from another source. Its answer waits. */
+async function sendElsewhere(page: Page, answer: Answer): Promise<() => void> {
   const { until, open } = gate();
   await answerQueue(page, new Map([[second, 'not shared']]));
   await downloadSource(page, await openSources(page));
   await page.unroute('**/api/downloads/queue');
-  await answerQueue(page, new Map([[second, 'not shared']]), until);
+  await answerQueue(page, new Map([[second, answer]]), until);
 
   const bar = barOf(page);
   await expect(bar.getByRole('button', { name: 'Choose another source' })).toBeVisible();
@@ -451,6 +508,27 @@ test('Cancel waits for the answer, and the arrow leaves', async ({ context, page
   await bar.getByRole('button', { name: 'Choose another source' }).click();
   await letDoubleTapPass(page);
   await bar.getByRole('button', { name: 'Download (1)' }).click();
+  return open;
+}
+
+test('the arrow leaves while a song is sent, and the answer still counts', async ({
+  context,
+  page,
+}) => {
+  await freshSession(context, page, 'options-arrow');
+  const answer = await sendElsewhere(page, 'queued');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(page.getByText(`For ${second}`)).toHaveCount(0);
+  await expect(stateOf(sourceCards(page, 'Soulseek').first(), second)).toBeFocused();
+  answer();
+  await expect(page.getByText(album)).toBeVisible();
+  await expect(downloadOptions(page)).toHaveCount(0);
+});
+
+test('Cancel waits for the answer', async ({ context, page }) => {
+  await freshSession(context, page, 'options-cancel');
+  const open = await sendElsewhere(page, 'not shared');
+  const bar = barOf(page);
   const cancel = bar.getByRole('button', { name: 'Cancel' });
   await expect(cancel).toHaveAttribute('aria-disabled', 'true');
   await cancel.click({ force: true });
@@ -531,6 +609,58 @@ test('the search field gets the focus when the way in is gone', async ({ context
   await expect(downloadOptions(page)).toHaveCount(0);
   await expect(page.locator('#search-query')).toBeFocused();
 });
+
+test('a pressed button gets the focus back where a press gives none', async ({ context, page }) => {
+  // As in Safari.
+  await page.addInitScript(() => {
+    document.addEventListener('mousedown', (press) => {
+      if ((press.target as Element).closest('button')) press.preventDefault();
+    });
+  });
+  await freshSession(context, page, 'options-pressed');
+  await openSources(page);
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  const row = page.locator('li').filter({ hasText: glassAtlas.title }).first();
+  await expect(row.getByRole('button', { name: 'Download options' })).toBeFocused();
+});
+
+for (const [over, ways] of Object.entries({
+  'Now Playing': ['Expand Now Playing'],
+  'the queue': ['Expand Now Playing', /Queue/],
+  Transfers: [/transfers/i],
+  Notifications: [/^Notifications/],
+})) {
+  test(`a message does not lie over ${over}`, async ({ context, page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await answerTransfers(page);
+    await freshSession(context, page, 'options-below');
+    await answerQueue(page, new Map());
+    await downloadSource(page, await openSources(page));
+    const message = page.getByTestId('download-notice');
+    await expect(message).toBeVisible();
+    const isInFront = () =>
+      message.evaluate((el) => {
+        const { left, top, width, height } = el.getBoundingClientRect();
+        const at = [0.1, 0.3, 0.5, 0.7, 0.9];
+        return at.some((x) =>
+          at.some((y) =>
+            el.contains(document.elementFromPoint(left + width * x, top + height * y)),
+          ),
+        );
+      });
+    expect(await isInFront()).toBe(true);
+    for (const name of ways) {
+      await page.getByRole('button', { name }).filter({ visible: true }).first().click();
+    }
+    const layer = page.getByRole('dialog').filter({ visible: true });
+    await expect(layer).toBeVisible();
+    // It may still slide in.
+    await expect.poll(isInFront).toBe(false);
+    if (over === 'Now Playing') await expectReachable(layer.getByRole('slider').first());
+    // Its time goes on.
+    await expect(message).toHaveCount(0, { timeout: 8_000 });
+  });
+}
 
 test('the reason in the window for one song stands below its sources', async ({
   context,
