@@ -36,9 +36,7 @@ pub fn UndoNotices(
         if *here.peek() {
             host.exit(place);
         }
-        if in_player {
-            host.set_stands(None);
-        }
+        host.set_stands(place, None);
     });
     let mut layer = use_hook(|| CopyValue::new(None::<Rc<MountedData>>));
     let mut marks = use_hook(|| CopyValue::new([None::<Rc<MountedData>>, None]));
@@ -48,17 +46,20 @@ pub fn UndoNotices(
     let gone = in_front.then(|| host.gone()).flatten();
     // Its place rests where it stood.
     let is_high = shown.as_ref().or(gone.as_ref()).is_some_and(|notice| high.read().as_ref() == Some(notice));
+    let is_low = !is_high && (shown.is_some() || gone.is_some());
     let message = shown.as_ref().map(|notice| (notice.key.clone(), notice.deadline_ms));
     use_effect(use_reactive((&message,), move |(message,)| {
-        let Some(layer) = layer.peek().clone().filter(|_| in_player) else {
+        let layer = layer.peek().clone().filter(|_| in_player);
+        // On a page it is known once the notice has its place.
+        if message.is_some() && layer.is_none() {
             return;
-        };
+        }
         spawn(async move {
-            let stands = match message {
-                Some(_) => layer.get_client_rect().await.ok(),
-                None => None,
+            let stands = match (message, layer) {
+                (Some(_), Some(layer)) => layer.get_client_rect().await.ok(),
+                _ => None,
             };
-            host.set_stands(stands);
+            host.set_stands(place, stands);
         });
     }));
 
@@ -72,7 +73,7 @@ pub fn UndoNotices(
             // The two places of a page.
             if place == UndoPlace::Page {
                 div { class: "beet-undo-high", onmounted: move |evt| marks.write()[0] = Some(evt.data()) }
-                div { onmounted: move |evt| marks.write()[1] = Some(evt.data()) }
+                div { class: "absolute inset-x-0 bottom-0", onmounted: move |evt| marks.write()[1] = Some(evt.data()) }
             }
             // A place inside something that is hidden has no width. Measured on an element without
             // children, because on desktop the last report of a removed element can reach a new one
@@ -90,6 +91,7 @@ pub fn UndoNotices(
             div {
                 class: "relative",
                 "data-high": is_high.then_some("true"),
+                "data-low": is_low.then_some("true"),
                 onresize: move |e: Event<ResizeData>| {
                     host.measured(e.get_border_box_size().map_or(0.0, |size| size.height));
                 },
@@ -120,7 +122,11 @@ pub fn UndoNotices(
                             let notice = notice.clone();
                             if let [Some(top), Some(low)] = marks.peek().clone() {
                                 spawn(async move {
-                                    if host.stands_high(evt.data(), [top, low]).await {
+                                    let stands = host.stands_high(evt.data(), [top, low]).await;
+                                    // It may have been taken back meanwhile.
+                                    let stays = host.peek(&notice.key).is_some();
+                                    host.set_stands(place, stands.filter(|_| stays));
+                                    if stands.is_some() {
                                         high.set(Some(notice));
                                     }
                                 });
@@ -184,7 +190,7 @@ fn UndoSnackbar(
     let elapsed = use_hook(|| notice.elapsed_ms(monotonic_ms()));
     let host = use_undo();
     if let Some(warning) = use_hook(|| host.warning(&notice.key)) {
-        return rsx! { WarningSnackbar { notice, warning, elapsed, on_undo } };
+        return rsx! { WarningSnackbar { notice, warning, elapsed, on_place, on_undo } };
     }
 
     rsx! {

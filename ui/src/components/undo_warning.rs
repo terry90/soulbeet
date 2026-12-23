@@ -19,6 +19,7 @@ pub(super) fn WarningSnackbar(
     notice: UndoNotice,
     warning: UndoWarning,
     elapsed: u64,
+    on_place: EventHandler<MountedEvent>,
     on_undo: EventHandler<String>,
 ) -> Element {
     let t = use_i18n();
@@ -36,7 +37,9 @@ pub(super) fn WarningSnackbar(
     };
 
     rsx! {
-        div { class: "beet-undo-in pointer-events-auto relative overflow-hidden rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-lg",
+        div {
+            onmounted: move |evt| on_place.call(evt),
+            class: "beet-undo-in pointer-events-auto relative overflow-hidden rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-lg",
             p {
                 aria_hidden: shortened.then_some("true"),
                 class: "min-h-[52px] px-[14px] pt-[12px] break-words text-[14px] leading-[20px] font-medium text-beet-text-primary",

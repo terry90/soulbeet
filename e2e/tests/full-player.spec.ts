@@ -215,6 +215,27 @@ for (const [width, height, high] of [[320, 640, true], [360, 560, false], [600, 
   });
 }
 
+for (const [width, height] of [[320, 640], [600, 600], [390, 844]] as const) {
+  test(`a refusal on Discover never covers Undo at ${width} by ${height}`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height });
+    const server = await openDiscover(context, page);
+    const main = page.getByRole('main');
+    await places(main).first().evaluate((button: HTMLElement) => button.click());
+    await expect(main.getByText('Moth Lantern')).toBeVisible();
+    const stands = await atRest(undo(page));
+    server.refuses = true;
+    const said = page.locator('#soulbeet-notice');
+    await pressUntil(places(main).nth(2), said);
+    const refusal = await atRest(said);
+    expect(await box(undo(page)), 'Undo does not move').toEqual(stands);
+    expect(apart(refusal, stands), JSON.stringify({ refusal, stands })).toBe(true);
+    if (stands.y < height / 2) {
+      expect(refusal.y, 'the refusal stands 8 below').toBeCloseTo(stands.y + stands.height + 8, 0);
+      expect(refusal.width, 'it is as wide as Undo').toBeCloseTo(stands.width, 0);
+    }
+  });
+}
+
 // Phones on their side with the bar of the browser. There is not always a place that is free.
 for (const [width, height] of [[844, 330], [915, 350], [568, 320]] as const) {
   test(`however far Discover is scrolled, Undo hides as little of the buttons as it can at ${width} by ${height}`, async ({ context, page }) => {

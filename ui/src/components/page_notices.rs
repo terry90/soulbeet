@@ -25,7 +25,7 @@ pub fn PageNotices(children: Element) -> Element {
                     }
                 },
                 div { class: "relative z-30", {children} }
-                UndoNotices { place: UndoPlace::Page, class: "relative z-[60] not-empty:mt-[8px]" }
+                UndoNotices { place: UndoPlace::Page, class: "relative z-[60] has-[[data-low]]:mt-[8px]" }
             }
         }
     }

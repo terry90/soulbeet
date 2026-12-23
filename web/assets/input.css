@@ -885,8 +885,11 @@ body {
     margin-inline: auto;
 }
 /* Where it would cover the buttons of the page it stands 4 under the title bar. */
-.beet-undo-page > [data-high], .beet-undo-page > .beet-undo-high {
+.beet-undo-page [data-high], .beet-undo-page .beet-undo-high {
     position: fixed;
+    inset-inline: 14px;
+    max-width: 448px;
+    margin-inline: auto;
     top: calc(var(--beet-window-top, 0px) + env(safe-area-inset-top, 0px) + 64px);
     bottom: auto;
     @variant lg { top: calc(var(--beet-window-top, 0px) + env(safe-area-inset-top, 0px) + 60px); }

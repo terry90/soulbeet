@@ -183,7 +183,7 @@ pub fn FloatingNotice(notices: Notices, dialog: Option<String>) -> Element {
     };
     let label = message.label(t);
     let confirmation = message.is_confirmation();
-    // Below Undo of the full player with the same edges, and it stays there also when that has gone.
+    // Below Undo with the same edges, and it stays there also when that has gone.
     let below = undo.filter(|_| dialog.is_none()).and_then(UndoHost::stands);
     let place = {
         let mut stands = stands.write();
