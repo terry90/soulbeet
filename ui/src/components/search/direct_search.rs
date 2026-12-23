@@ -39,14 +39,12 @@ pub struct DirectSearch {
     server: CopyValue<u64>,
 }
 
-/// `pick` shows the results and has to stay after a download, `beside` is the page of an album or a
-/// song. `services` gives the ids of the services that are on.
+/// `pick` shows the results and has to stay after a download. `services` gives the ids of the
+/// services that are on.
 pub fn use_direct_search(
     pick: PickHandle,
-    beside: PickHandle,
     services: Callback<(), Pending<Option<Vec<String>>>>,
 ) -> DirectSearch {
-    use_hook(|| share_what_was_sent(pick, beside));
     DirectSearch {
         pick,
         services,
@@ -57,11 +55,6 @@ pub fn use_direct_search(
         none_ticked: use_signal(|| false),
         server: use_hook(|| CopyValue::new(0)),
     }
-}
-
-/// A song that was sent from one of the pages is not offered again on the other.
-fn share_what_was_sent(direct: PickHandle, beside: PickHandle) {
-    beside.stand_beside(direct);
 }
 
 impl DirectSearch {
@@ -128,12 +121,11 @@ impl DirectSearch {
         self.pick.close();
     }
 
-    /// Another server has other services.
+    /// Another server has other services. What was found is forgotten with the pages.
     pub fn forget(mut self) {
         *self.server.write() += 1;
         self.on.set(None);
         self.none_ticked.set(false);
-        self.pick.forget();
     }
 
     fn toggle(mut self, service: &str) {
@@ -390,7 +382,9 @@ mod tests {
     use shared::source_pick::{SendRequest, Unanswered};
 
     use super::*;
-    use crate::{opening_tag, settle, use_pick_notice, use_source_pick, PickServer};
+    use crate::{
+        opening_tag, settle, use_pick_notice, use_pick_session, use_source_pick, PickServer,
+    };
 
     const ARCHIVE: &str = shared::archive::BACKEND_ID;
     const SOULSEEK: &str = shared::slskd::BACKEND_ID;
@@ -420,7 +414,9 @@ mod tests {
                 })
             }),
             takes_lossy: use_callback(|()| -> Pending<bool> { Box::pin(async { true }) }),
-            has_folder: use_callback(|()| -> Pending<bool> { Box::pin(async { true }) }),
+            has_folder: use_callback(|()| -> Pending<Option<bool>> {
+                Box::pin(async { Some(true) })
+            }),
             start: use_callback(|query: DownloadQuery| -> Pending<Option<String>> {
                 let direct = query.direct.unwrap();
                 let asked = (query.backend.unwrap(), direct.query, direct.scope);
@@ -448,10 +444,8 @@ mod tests {
             |words: &'static str| {
                 let server = server();
                 let notice = use_pick_notice();
-                let on_queued = use_callback(|_| {});
-                let pick = use_source_pick(server, true, notice, on_queued);
-                let beside = use_source_pick(server, false, notice, on_queued);
-                let direct = use_direct_search(pick, beside, server.services);
+                let session = use_pick_session(server, notice, use_callback(|_| {}));
+                let direct = use_direct_search(use_source_pick(session, true), server.services);
                 let words = use_signal(|| words.to_string());
                 use_hook(|| DIRECT.set(Some((direct, words))));
                 rsx! {

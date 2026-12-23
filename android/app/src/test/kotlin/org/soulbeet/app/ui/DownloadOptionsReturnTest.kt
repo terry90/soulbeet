@@ -22,6 +22,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -64,6 +65,14 @@ import java.time.Duration
 class DownloadOptionsReturnTest {
     private var isDrawing = true
 
+    /** What came to the main thread and nobody caught, which ends the app on a phone. */
+    private val faults = mutableListOf<Throwable>()
+
+    @Before
+    fun catchFaults() {
+        Looper.getMainLooper().thread.setUncaughtExceptionHandler { _, fault -> faults += fault }
+    }
+
     @After
     fun stopDrawing() {
         isDrawing = false
@@ -71,6 +80,7 @@ class DownloadOptionsReturnTest {
         // Compose keeps one clock for all tests, and a frame that never came would stop it for good.
         ShadowChoreographer.setPaused(true)
         rest()
+        Looper.getMainLooper().thread.uncaughtExceptionHandler = null
     }
 
     private fun songs(tag: String, missing: Int? = null) = (1..12).map { nth ->
@@ -124,6 +134,7 @@ class DownloadOptionsReturnTest {
     private fun rest() {
         Snapshot.sendApplyNotifications()
         repeat(100) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(FRAME_MS)) }
+        faults.firstOrNull()?.let { throw AssertionError("The app has ended.", it) }
     }
 
     private fun nodes() = sheet().flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
@@ -157,6 +168,18 @@ class DownloadOptionsReturnTest {
     private fun scrollTo(index: Int) {
         nodes().firstNotNullOf { it.config.getOrNull(SemanticsActions.ScrollToIndex)?.action }.invoke(index)
         rest()
+    }
+
+    private fun scrollBy(pixels: Float) {
+        val list = nodes().first { SemanticsActions.ScrollToIndex in it.config }
+        list.config[SemanticsActions.ScrollBy].action!!.invoke(0f, pixels)
+        rest()
+    }
+
+    /** How far the list is scrolled, as a lazy list tells it. */
+    private fun place(): Int {
+        val list = nodes().first { SemanticsActions.ScrollToIndex in it.config }
+        return list.config[SemanticsProperties.VerticalScrollAxisRange].value().toInt()
     }
 
     /** The app starts its window anew in the other direction, and the pages live on outside of it. */
@@ -199,13 +222,18 @@ class DownloadOptionsReturnTest {
             pick.asked.clear()
             val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
             activity.showSheet()
+            // Below one short source there is nothing to scroll to.
+            val isLong = view.cards.size > 1
             if (view.cards.isNotEmpty()) scrollTo(view.cards.size)
+            if (isLong) scrollBy(INTO_THE_SOURCE)
+            val place = place()
             for (way in listOf(ON_ITS_SIDE, UPRIGHT)) {
                 activity.turnPhone(way, text)
                 val name = "$step at $text, $way"
                 assertTrue(name, ShadowDialog.getLatestDialog().isShowing)
                 assertTrue("$name: ${page()}", button in page())
                 assertEquals(name, emptyList<String>(), pick.asked)
+                if (isLong) assertEquals(name, place / LIST_ITEM, place() / LIST_ITEM)
             }
             activity.pause().stop().destroy()
         }
@@ -248,6 +276,12 @@ class DownloadOptionsReturnTest {
 
     private companion object {
         const val FRAME_MS = 16L
+
+        /** What a lazy list says of its place for each item before it. */
+        const val LIST_ITEM = 500
+
+        /** More than the head is high, less than a source. */
+        const val INTO_THE_SOURCE = 400f
         const val UPRIGHT = "en-w390dp-h844dp-port-xhdpi"
         const val ON_ITS_SIDE = "en-w844dp-h390dp-land-xhdpi"
 

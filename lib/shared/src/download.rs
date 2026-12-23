@@ -567,6 +567,18 @@ pub enum LibraryCheck {
     Gone,
 }
 
+/// How a request for a file ended. The server and every client read it from the file's row, so
+/// that they never say two things of one song.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RequestEnd {
+    /// The server works on it, it waits for its listener to decide, or nothing is known yet.
+    OnItsWay,
+    /// Imported, also when Navidrome does not list it, or skipped because the library has it.
+    Here,
+    /// Nothing comes of it, for this reason.
+    WontCome(Failure),
+}
+
 /// One file of a ledger job: the job's id and the file's slot in it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct JobSlot {
@@ -712,36 +724,35 @@ impl DownloadProgress {
         }
     }
 
-    /// Why there is nothing of this row's file, once that is certain. None while it may still
-    /// come, and for a file that did come and failed after that.
-    pub fn never_came(&self) -> Option<Failure> {
-        let general = |code, retry, message| Failure::new(code, Stage::Transfer, retry, message);
-        let unnamed = match self.state {
-            DownloadState::Cancelled => general(
+    /// How the request for this row's file ended.
+    pub fn request_end(&self) -> RequestEnd {
+        let (code, stage, retry, message) = match self.state {
+            DownloadState::Imported => return RequestEnd::Here,
+            DownloadState::ImportSkipped if self.skip == Some(SkipKind::AlreadyInLibrary) => {
+                return RequestEnd::Here
+            }
+            _ if !self.is_over() => return RequestEnd::OnItsWay,
+            DownloadState::Cancelled => (
                 FailureCode::TransferCancelled,
+                Stage::Transfer,
                 RetryAdvice::NotRetryable,
                 "Cancelled",
             ),
-            DownloadState::Failed(_) if !self.retryable => general(
+            DownloadState::ImportSkipped => (
+                FailureCode::ImportNothingToImport,
+                Stage::Import,
+                RetryAdvice::OtherSource,
+                "Nothing was imported",
+            ),
+            _ => (
                 FailureCode::TransferAborted,
+                Stage::Transfer,
                 RetryAdvice::OtherSource,
                 "Download failed",
             ),
-            _ => return None,
         };
-        let failure = self.failure.clone().unwrap_or(unnamed);
-        let came = !matches!(
-            failure.stage,
-            Stage::Input
-                | Stage::Metadata
-                | Stage::LibraryCheck
-                | Stage::SourceSearch
-                | Stage::Enqueue
-                | Stage::Transfer
-                | Stage::FileLookup
-                | Stage::Verify
-        );
-        (!came).then_some(failure)
+        let unnamed = || Failure::new(code, stage, retry, message);
+        RequestEnd::WontCome(self.failure.clone().unwrap_or_else(unnamed))
     }
 
     /// Whether the server still holds this row's downloaded files for another import. Never for an
@@ -800,7 +811,7 @@ impl DownloadProgress {
         self.is_over() && !self.is_history() && !self.is_checking() && !self.is_unconfirmed()
     }
 
-    fn is_over(&self) -> bool {
+    pub(crate) fn is_over(&self) -> bool {
         !self.in_flight() && !self.keeps_download()
     }
 }

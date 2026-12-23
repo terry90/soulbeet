@@ -236,6 +236,14 @@
         animation-range: calc(100% - 2.5rem) 100%;
     }
 
+    /* The same for the right end of a row that scrolls sideways. */
+    .fade-right {
+        mask-image: linear-gradient(to right, black calc(100% - var(--fade-bottom)), transparent);
+        animation: fade-bottom linear both;
+        animation-timeline: scroll(self x);
+        animation-range: calc(100% - 2.5rem) 100%;
+    }
+
     /* Free room is shared above and below the panel until its top is held; a panel
        that needs more room than is left below it moves up. */
     .modal-area::before {
@@ -806,10 +814,10 @@ body {
 
 /* The notice with Undo, 16px above whatever is lowest and fixed. It stands in the column of the
    window right before the player bar and takes no room there. A page with a bar of its own sets
-   --beet-page-bar-h on :root to the height of that bar. */
+   --beet-page-bar-h on :root to the height of that bar. What stands in it lies over the page or over
+   everything, each by itself. */
 .beet-undo-page {
     position: relative;
-    z-index: 60;
     flex: none;
     height: 0;
 }

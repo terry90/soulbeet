@@ -25,7 +25,7 @@ pub struct PickView {
     /// An answer is awaited: nothing can be ticked or sent.
     pub sending: bool,
     /// Songs were sent and are not all queued yet, or not told of. Such a page is kept when it is
-    /// put away, as it knows what must not be sent again.
+    /// put away.
     pub has_open_songs: bool,
     pub bar: PickBar,
 }
@@ -117,7 +117,11 @@ pub struct PickSong {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SongState {
-    Box { ticked: bool },
+    Box {
+        ticked: bool,
+    },
+    /// Another page sends it.
+    Sending,
     Answered(SongAnswer),
 }
 

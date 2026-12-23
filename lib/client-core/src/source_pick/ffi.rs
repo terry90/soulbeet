@@ -1,6 +1,6 @@
 //! The Download options page as Kotlin sees it.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use shared::backends;
 use shared::download::{DirectSearchScope, DownloadQuery, DownloadableGroup, DownloadableItem};
@@ -11,7 +11,7 @@ use shared::source_pick::{
     SongAnswer, SongState, SourceSort,
 };
 
-use super::{App, Controller};
+use super::{locked, App, Controller};
 use crate::ffi::{FfiAcquireChoiceCandidate, FfiError, FfiTransferProblem, SoulbeetCoreHandle};
 
 /// What sources are looked for.
@@ -230,7 +230,7 @@ pub trait SourcePickListener: Send + Sync {
 #[derive(uniffi::Object)]
 pub struct SourcePickHandle {
     page: Arc<Controller>,
-    earlier: Vec<FfiPickCard>,
+    earlier: Mutex<Vec<FfiPickCard>>,
 }
 
 #[uniffi::export]
@@ -250,13 +250,13 @@ impl SoulbeetCoreHandle {
         let app = App {
             server: core.sources().ok().cloned(),
             transfers: core.transfers_client().subscribe_snapshot(),
-            pages: self.pages.clone(),
+            session: self.source_picks.clone(),
             runtime: self.runtime_handle(),
         };
         let page = Controller::open(target.into(), known.sources, known.among, app, listener);
         Arc::new(SourcePickHandle {
             page,
-            earlier: known.earlier,
+            earlier: Mutex::new(known.earlier),
         })
     }
 
@@ -276,30 +276,35 @@ impl SourcePickHandle {
     pub fn view(&self) -> FfiPickView {
         let mut view = FfiPickView::from(self.page.view());
         if view.sources == 0 && view.other_source.is_none() {
-            view.earlier.clone_from(&self.earlier);
+            view.earlier.clone_from(&locked(&self.earlier));
         }
         view
     }
 
     pub fn toggle_card(&self, card: String) {
-        self.page.change(|page| page.pick.toggle_card(&card));
+        self.page
+            .change(|pick, record| pick.toggle_card(record, &card));
     }
 
     pub fn toggle_song(&self, song: String) {
-        self.page.change(|page| page.pick.toggle_song(&song));
+        self.page
+            .change(|pick, record| pick.toggle_song(record, &song));
     }
 
     pub fn toggle_all(&self, card: String) {
-        self.page.change(|page| page.pick.toggle_all(&card));
+        self.page
+            .change(|pick, record| pick.toggle_all(record, &card));
     }
 
     pub fn set_sort(&self, sort: FfiPickSort) {
-        self.page.change(|page| page.pick.set_sort(sort.into()));
+        self.page
+            .change(|pick, record| pick.set_sort(record, sort.into()));
     }
 
     /// Shows the sources of one service, or of every one.
     pub fn set_service(&self, service: Option<String>) {
-        self.page.change(|page| page.pick.set_service(service));
+        self.page
+            .change(|pick, record| pick.set_service(record, service));
     }
 
     /// Asks a service again that did not answer.
@@ -316,9 +321,24 @@ impl SourcePickHandle {
         self.page.takes_press(action.into())
     }
 
-    /// The listener opens the page once more.
-    pub fn opened_again(&self) {
-        self.page.opened_again();
+    /// The listener opens the page once more, maybe with what the server `found` since.
+    pub fn opened_again(&self, found: Option<FfiPickFound>) {
+        let known = found.map(|found| known_from(Some(found)));
+        let sources = known.and_then(|known| {
+            *locked(&self.earlier) = known.earlier;
+            known.sources
+        });
+        self.page.opens_again(sources);
+    }
+
+    /// Its view is shown again, and nothing is searched for anew.
+    pub fn came_into_sight(&self) {
+        self.page.comes_into_sight(true);
+    }
+
+    /// Nobody sees it any more, so it need not know at once what fails.
+    pub fn put_away(&self) {
+        self.page.comes_into_sight(false);
     }
 
     pub fn download(&self) {
@@ -336,7 +356,8 @@ impl SourcePickHandle {
 
     /// Back to the result. Gives the song to go back to.
     pub fn leave_other_source(&self) -> Option<String> {
-        self.page.change(|page| page.pick.leave_other_source())
+        self.page
+            .change(|pick, record| pick.leave_other_source(record))
     }
 }
 
@@ -644,6 +665,8 @@ impl From<PickSong> for FfiPickSong {
 pub enum FfiPickSongState {
     Open,
     Ticked,
+    /// From another page.
+    Sending,
     Queued,
     AlreadyDownloading,
     NotConfirmed,
@@ -657,6 +680,7 @@ impl From<SongState> for FfiPickSongState {
         match v {
             SongState::Box { ticked: false } => Self::Open,
             SongState::Box { ticked: true } => Self::Ticked,
+            SongState::Sending => Self::Sending,
             SongState::Answered(SongAnswer::Queued) => Self::Queued,
             SongState::Answered(SongAnswer::AlreadyRunning) => Self::AlreadyDownloading,
             SongState::Answered(SongAnswer::Unconfirmed(

@@ -1,11 +1,18 @@
 use super::test_support::{song, source};
 use super::*;
-use crate::download::{DownloadState, EnqueueStatus, SentFile, SentFileState, MAX_SENT_FILES};
+use crate::download::{
+    DownloadState, EnqueueStatus, QueuedDownload, SentFile, SentFileState, MAX_SENT_FILES,
+};
 use crate::transfers::TransferProblem;
 
-mod kept;
+mod ended;
 mod once;
 mod order;
+mod other;
+mod page;
+mod record;
+
+use page::Page;
 
 const ARCHIVE: &str = crate::archive::BACKEND_ID;
 const SOULSEEK: &str = crate::slskd::BACKEND_ID;
@@ -17,8 +24,8 @@ fn on(backend: &str, mut item: DownloadableItem) -> DownloadableItem {
 }
 
 /// Three songs on Soulseek, the recommended source, and the same three on Internet Archive.
-fn page() -> SourcePick {
-    let mut pick = SourcePick::default();
+fn page() -> Page {
+    let mut pick = Page::default();
     pick.search_started(SearchFor::Page, [SOULSEEK, ARCHIVE]);
     let files = |backend, owner| {
         let song = |id: &str| on(backend, song(owner, id));
@@ -48,7 +55,7 @@ fn item_song(id: &str) -> String {
     song_key(&on(ARCHIVE, song("item", id)))
 }
 
-fn sent_all(pick: &mut SourcePick) -> Vec<SendRequest> {
+fn sent_all(pick: &mut Page) -> Vec<SendRequest> {
     pick.toggle_all(PEER);
     pick.send_ticked(0, [])
 }
@@ -89,7 +96,7 @@ fn busy() -> EnqueueStatus {
 }
 
 /// The three songs of the peer, sent and answered with `statuses` at 0 ms.
-fn answered(statuses: Vec<EnqueueStatus>) -> SourcePick {
+fn answered(statuses: Vec<EnqueueStatus>) -> Page {
     let mut pick = page();
     let requests = sent_all(&mut pick);
     let answer = lines(&requests[0], statuses);
@@ -97,14 +104,14 @@ fn answered(statuses: Vec<EnqueueStatus>) -> SourcePick {
     pick
 }
 
-fn result(pick: &SourcePick, now_ms: i64) -> PickResult {
+fn result(pick: &Page, now_ms: i64) -> PickResult {
     match pick.view(now_ms).bar {
         PickBar::Result(result) => result,
         other => panic!("{other:?}"),
     }
 }
 
-fn download(pick: &SourcePick) -> (usize, Vec<String>, bool) {
+fn download(pick: &Page) -> (usize, Vec<String>, bool) {
     match pick.view(0).bar {
         PickBar::Choose {
             songs,
@@ -116,7 +123,7 @@ fn download(pick: &SourcePick) -> (usize, Vec<String>, bool) {
     }
 }
 
-fn states(pick: &SourcePick, card: &str) -> Vec<SongState> {
+fn states(pick: &Page, card: &str) -> Vec<SongState> {
     let view = pick.view(0);
     let card = view.cards.iter().find(|shown| shown.key == card).unwrap();
     card.songs.iter().map(|song| song.state).collect()
@@ -168,7 +175,7 @@ fn it_opens_with_the_recommended_source_open_and_nothing_ticked() {
 #[test]
 fn one_box_ticks_every_song_of_a_source_and_unticks_them_again() {
     let mut pick = page();
-    let all = |pick: &SourcePick| pick.view(0).cards[0].all;
+    let all = |pick: &Page| pick.view(0).cards[0].all;
     assert_eq!(all(&pick), AllTicked::None);
     pick.toggle_song(&peer_song("2"));
     assert_eq!(all(&pick), AllTicked::Some);
@@ -191,7 +198,7 @@ fn one_box_ticks_every_song_of_a_source_and_unticks_them_again() {
 
 #[test]
 fn a_source_with_one_song_needs_no_second_box() {
-    let pick = SourcePick::with_found("s", vec![source(1.0, vec![song("peer", "1")])]);
+    let pick = Page::with_found("s", vec![source(1.0, vec![song("peer", "1")])]);
     let view = pick.view(0);
     assert_eq!(
         (view.cards[0].all, view.cards[0].best),
@@ -268,7 +275,7 @@ fn a_service_that_did_not_answer_is_named_and_can_be_asked_again() {
 
 #[test]
 fn a_search_that_could_ask_nobody_says_why() {
-    let mut pick = SourcePick::default();
+    let mut pick = Page::default();
     pick.set_left_out(Some(LeftOut::Lossy));
     pick.search_started(SearchFor::Page, []);
     let view = pick.view(0);
@@ -280,11 +287,11 @@ fn a_search_that_could_ask_nobody_says_why() {
     assert_eq!(pick.view(0).no_answer, Some(NoAnswer::NoneOn));
 }
 
-type End = fn(&mut SourcePick, &str);
+type End = fn(&mut Page, &str);
 
 /// A search with nothing found, in which each service ended as `ends` says.
-fn ended(ends: &[(&str, End)]) -> SourcePick {
-    let mut pick = SourcePick::default();
+fn ended(ends: &[(&str, End)]) -> Page {
+    let mut pick = Page::default();
     pick.search_opened(SearchFor::Page);
     pick.search_started(SearchFor::Page, ends.iter().map(|end| end.0));
     for (service, end) in ends {
@@ -294,22 +301,22 @@ fn ended(ends: &[(&str, End)]) -> SourcePick {
     pick
 }
 
-fn has_nothing(pick: &mut SourcePick, service: &str) {
+fn has_nothing(pick: &mut Page, service: &str) {
     pick.search_found(SearchFor::Page, service, "s", vec![], true);
 }
 
-fn is_late(pick: &mut SourcePick, service: &str) {
+fn is_late(pick: &mut Page, service: &str) {
     pick.search_found(SearchFor::Page, service, "s", vec![], false);
     pick.search_timed_out(SearchFor::Page, service);
 }
 
-fn fails(pick: &mut SourcePick, service: &str) {
+fn fails(pick: &mut Page, service: &str) {
     pick.search_failed(SearchFor::Page, service);
 }
 
 #[test]
 fn services_that_did_not_answer_never_mean_that_there_is_nothing() {
-    let says = |pick: SourcePick| {
+    let says = |pick: Page| {
         let view = pick.view(0);
         (view.no_answer, view.nothing_found, view.unavailable.len())
     };
@@ -351,7 +358,7 @@ fn a_service_that_ran_out_of_time_keeps_what_it_found() {
 fn what_was_said_stays_while_they_are_asked_again() {
     let mut pick = ended(&[(SOULSEEK, fails), (ARCHIVE, is_late)]);
     pick.search_opened(SearchFor::Page);
-    let missed = |pick: &SourcePick| {
+    let missed = |pick: &Page| {
         let view = pick.view(0);
         (view.no_answer, view.searching, view.nothing_found)
     };
@@ -382,7 +389,7 @@ fn what_was_said_stays_while_they_are_asked_again() {
 
 #[test]
 fn nothing_found_is_only_said_when_the_search_is_over() {
-    let mut pick = SourcePick::default();
+    let mut pick = Page::default();
     pick.search_opened(SearchFor::Page);
     let view = pick.view(0);
     assert!(view.searching && !view.nothing_found);
@@ -421,7 +428,7 @@ fn a_song_a_source_has_in_two_formats_is_ticked_once() {
         file("01 - One.flac", "One", 1.0),
         file("02 - Two.flac", "Two", 1.0),
     ];
-    let mut pick = SourcePick::with_found("s", vec![source(1.0, files)]);
+    let mut pick = Page::with_found("s", vec![source(1.0, files)]);
     pick.toggle_all(PEER);
     assert_eq!(states(&pick, PEER), [EMPTY, TICKED, TICKED]);
     assert_eq!(pick.view(0).cards[0].all, AllTicked::All);
@@ -615,6 +622,7 @@ fn a_missing_song_taken_from_another_card_is_no_longer_missing() {
         pick.toggle_song(&item_song("3"));
         let requests = pick.send_ticked(0, []);
         assert_eq!(requests[0].items, [on(ARCHIVE, song("item", "3"))]);
+        assert_eq!(download(&pick).0, 1, "until the answer is there");
         pick.answered(&requests[0], Ok(lines(&requests[0], vec![queued()])), 0);
         assert_eq!(
             (states(&pick, PEER), states(&pick, ITEM)),
@@ -652,7 +660,7 @@ fn a_search_for_the_same_still_knows_what_was_sent() {
 }
 
 /// The three songs of the peer, sent without an answer for the last one at 0 ms.
-fn unanswered() -> SourcePick {
+fn unanswered() -> Page {
     let mut pick = page();
     let requests = sent_all(&mut pick);
     let mut answer = lines(&requests[0], vec![EnqueueStatus::Enqueued; 3]);
@@ -674,7 +682,7 @@ fn a_song_nobody_answered_for_is_looked_up_in_transfers() {
     assert_eq!(states(&pick, ITEM)[2], UNSURE, "from another source too");
 
     let listed = row(&song("peer", "3"), "t3", DownloadState::InProgress);
-    assert!(pick.has_news_in([&listed]) && pick.compare_with_transfers([&listed], 1_000));
+    assert!(pick.compare_with_transfers([&listed], 1_000));
     assert_eq!(states(&pick, PEER), [QUEUED; 3]);
     assert_eq!(pick.take_all_queued().map(|done| done.queued), Some(3));
 }
@@ -682,7 +690,7 @@ fn a_song_nobody_answered_for_is_looked_up_in_transfers() {
 #[test]
 fn a_song_missing_in_transfers_is_not_called_not_sent() {
     let mut pick = unanswered();
-    assert!(!pick.has_news_in([]) && !pick.compare_with_transfers([], 3_600_000));
+    assert!(!pick.compare_with_transfers([], 3_600_000));
     assert_eq!(states(&pick, PEER)[2], UNSURE);
     assert_eq!(pick.retry(3_600_000, []), []);
 }
@@ -777,7 +785,7 @@ fn a_file_that_runs_outside_soulbeet_means_the_same_later_as_at_once() {
 fn more_files_than_one_question_takes_are_asked_for_in_two() {
     let ids: Vec<String> = (0..MAX_SENT_FILES + 1).map(|n| n.to_string()).collect();
     let files = ids.iter().map(|id| song("peer", id)).collect();
-    let mut pick = SourcePick::with_found("s", vec![source(1.0, files)]);
+    let mut pick = Page::with_found("s", vec![source(1.0, files)]);
     pick.toggle_all(PEER);
     let requests = pick.send_ticked(0, []);
     pick.answered(&requests[0], Err(None), 0);
@@ -830,14 +838,17 @@ fn a_failed_or_cancelled_transfer_does_not_prove_that_a_song_is_queued() {
     let kind = ReasonKind::Code(FailureCode::TransferCancelled);
     assert_eq!(result(&pick, 1_000).reasons, [reason(kind, "Song 3")]);
 
-    // One that was downloaded and not added is there.
+    // One that was downloaded and not added is there while its files are kept.
     let not_added = Failure::new(
         FailureCode::ImportBeetsFailed,
         Stage::Import,
         RetryAdvice::NeedsUser,
         "beets failed",
     );
-    let kept = row(&file, "t3", DownloadState::Queued).failed_with(not_added);
+    let kept = DownloadProgress {
+        retryable: true,
+        ..row(&file, "t3", DownloadState::Queued).failed_with(not_added)
+    };
     let mut pick = unanswered();
     assert!(pick.compare_with_transfers([&kept], 1_000));
     assert_eq!(states(&pick, PEER), [QUEUED; 3]);
@@ -881,7 +892,7 @@ fn a_transfer_of_another_sent_song_does_not_count() {
     };
     let mut long = path(ARCHIVE, "item");
     long.duration = Some(215);
-    let mut pick = SourcePick::with_found("a", vec![source(0.9, vec![path(SOULSEEK, "peer")])]);
+    let mut pick = Page::with_found("a", vec![source(0.9, vec![path(SOULSEEK, "peer")])]);
     pick.search_found(
         SearchFor::Page,
         ARCHIVE,
@@ -1004,6 +1015,7 @@ fn the_choice_can_be_left_while_the_song_is_sent() {
     assert_eq!(pick.leave_other_source(), Some(peer_song("3")));
     let view = pick.view(0);
     assert!(view.sending && view.other_source.is_none());
+    assert_eq!(download(&pick).0, 1, "the bar says that it is sent");
     pick.answered(&requests[0], Ok(lines(&requests[0], vec![queued])), 0);
     assert_eq!(pick.take_all_queued().map(|done| done.queued), Some(3));
 }
@@ -1011,7 +1023,7 @@ fn the_choice_can_be_left_while_the_song_is_sent() {
 #[test]
 fn a_search_starts_when_only_some_of_the_missing_songs_are_found_elsewhere() {
     let files = |ids: &[&str]| ids.iter().map(|id| song("peer", id)).collect();
-    let mut pick = SourcePick::with_found("s", vec![source(1.0, files(&["1", "2", "3"]))]);
+    let mut pick = Page::with_found("s", vec![source(1.0, files(&["1", "2", "3"]))]);
     let one = source(0.5, vec![on(ARCHIVE, song("item", "2"))]);
     pick.search_found(SearchFor::Page, ARCHIVE, "a", vec![one], true);
     pick.toggle_all(PEER);
@@ -1067,8 +1079,7 @@ fn sources_of_a_search_the_server_forgot_are_searched_for_again() {
 
 #[test]
 fn a_song_no_source_has_is_searched_for_on_its_own() {
-    let mut pick =
-        SourcePick::with_found("s", vec![source(1.0, vec![song("p", "1"), song("p", "2")])]);
+    let mut pick = Page::with_found("s", vec![source(1.0, vec![song("p", "1"), song("p", "2")])]);
     pick.toggle_all("slskd::p::Driftwood Codes");
     let requests = pick.send_ticked(0, []);
     let answer = lines(&requests[0], vec![EnqueueStatus::Enqueued, not_shared()]);

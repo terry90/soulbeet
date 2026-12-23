@@ -7,9 +7,9 @@ use shared::metadata::CatalogAlbum;
 use shared::source_pick::{request_failure, SendRequest, Unanswered};
 use ui::{
     album_failure, friendly_error, use_album_asks_provider, use_direct_search,
-    use_folder_answer_provider, use_offline_only_memo, use_pick_held, use_pick_notice, use_player,
-    use_source_pick, AlbumAsks, AutoDownloadSignal, DirectSearch, FolderAnswer, FolderCheck,
-    LibraryAlbum, Pending, PickHandle, PickHeld, PickNotice, PickServer,
+    use_folder_answer_provider, use_offline_only_memo, use_pick_held, use_pick_notice,
+    use_pick_session, use_player, use_source_pick, AlbumAsks, AutoDownloadSignal, DirectSearch,
+    FolderAnswer, LibraryAlbum, Pending, PickHandle, PickHeld, PickNotice, PickServer,
 };
 
 use api::models::user_settings::LossyFallback;
@@ -62,9 +62,27 @@ pub fn use_source_picks() -> SourcePicks {
         })
     }));
     let albums = use_albums(notice);
-    let album = use_pick(false, notice, folder, albums);
-    let found = use_pick(true, notice, folder, albums);
-    let direct = use_direct_search(found, album, use_services());
+    let on_queued = use_callback(move |query: DownloadQuery| {
+        let mut studio = studio;
+        query.tracks.iter().for_each(|track| studio.song_was_sent(track));
+        if let Some(album) = query.album {
+            albums.sent(&album.id);
+        }
+    });
+    let server = use_pick_server(folder);
+    let session = use_pick_session(server, notice, on_queued);
+    // What one listener sent, and where it goes, means nothing to the next one.
+    let mut listener = use_hook(|| CopyValue::new(auth.peek_user_id()));
+    use_effect(move || {
+        let now = auth.user_id();
+        if *listener.peek() != now {
+            listener.set(now);
+            session.forget();
+            folder.forget();
+        }
+    });
+    let album = use_source_pick(session, false);
+    let direct = use_direct_search(use_source_pick(session, true), server.services);
     let held = use_pick_held(
         move || player.offline_only(),
         move || (studio.ws_connected)(),
@@ -138,12 +156,7 @@ fn use_albums(notice: PickNotice) -> AlbumAsks {
     albums
 }
 
-fn use_pick(
-    stays: bool,
-    notice: PickNotice,
-    folder: FolderAnswer,
-    albums: AlbumAsks,
-) -> PickHandle {
+fn use_pick_server(folder: FolderAnswer) -> PickServer {
     let auth = use_auth();
     let studio = use_studio();
     let mut changes = use_hook(|| CopyValue::new(0));
@@ -151,7 +164,7 @@ fn use_pick(
         studio.downloads.read();
         *changes.write() += 1;
     });
-    let server = PickServer {
+    PickServer {
         services: use_services(),
         takes_lossy: use_callback(move |()| -> Pending<bool> {
             Box::pin(async move {
@@ -160,8 +173,8 @@ fn use_pick(
                 !settings.is_ok_and(|settings| never(settings.lossy_fallback))
             })
         }),
-        has_folder: use_callback(move |()| -> Pending<bool> {
-            Box::pin(async move { folder.ask().await != FolderCheck::Missing })
+        has_folder: use_callback(move |()| -> Pending<Option<bool>> {
+            Box::pin(async move { folder.ask().await.known() })
         }),
         start: use_callback(move |query: DownloadQuery| -> Pending<Option<String>> {
             Box::pin(async move { auth.call(api::start_download_search(query)).await.ok() })
@@ -194,15 +207,7 @@ fn use_pick(
         ),
         transfers: use_callback(move |()| studio.downloads.peek().values().cloned().collect()),
         transfers_change: use_callback(move |()| changes()),
-    };
-    let on_queued = use_callback(move |query: DownloadQuery| {
-        let mut studio = studio;
-        query.tracks.iter().for_each(|track| studio.song_was_sent(track));
-        if let Some(album) = query.album {
-            albums.sent(&album.id);
-        }
-    });
-    use_source_pick(server, stays, notice, on_queued)
+    }
 }
 
 /// Why the server refused a whole request. None when it may have been carried out.

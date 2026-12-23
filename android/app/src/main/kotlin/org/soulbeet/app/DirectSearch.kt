@@ -84,6 +84,8 @@ class DirectSearch internal constructor(
         lookForServices()
     }
 
+    internal fun wentOutOfSight() = picks.wentOutOfSight()
+
     fun leave() = state.update { it.copy(isOpen = false) }
 
     fun setScope(scope: FfiDirectScope) = state.update { it.copy(scope = scope) }

@@ -11,7 +11,7 @@ use shared::download::{
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::metadata::Track;
-use shared::source_pick::{BarAction, SendRequest, SourceSort, Unanswered};
+use shared::source_pick::{BarAction, PickBar, SendRequest, SongState, SourceSort, Unanswered};
 
 use super::controller::AHEAD_MS;
 use super::*;
@@ -26,6 +26,7 @@ thread_local! {
     static PICK: RefCell<Option<PickHandle>> = const { RefCell::new(None) };
     /// The pages that are searched for in the view beside it.
     static BESIDE: RefCell<Option<PickHandle>> = const { RefCell::new(None) };
+    static SESSION: RefCell<Option<PickSession>> = const { RefCell::new(None) };
     static NOTICE: RefCell<Option<PickNotice>> = const { RefCell::new(None) };
     /// Every message there was.
     static MESSAGES: RefCell<Vec<PickMessage>> = const { RefCell::new(Vec::new()) };
@@ -48,6 +49,7 @@ thread_local! {
     /// What the server says of files whose answer was lost, and how often it was asked.
     static FATE: RefCell<Option<Vec<SentFileState>>> = const { RefCell::new(None) };
     static FATE_ASKED: Cell<usize> = const { Cell::new(0) };
+    static HOLD_FATE: Cell<bool> = const { Cell::new(false) };
     /// How often Transfers changed, and how often it was read.
     static CHANGES: Cell<u64> = const { Cell::new(0) };
     static READ: Cell<usize> = const { Cell::new(0) };
@@ -115,7 +117,9 @@ fn server() -> PickServer {
             Box::pin(async { ON.with(|on| on.borrow().clone()) })
         }),
         takes_lossy: use_callback(|()| -> Pending<bool> { Box::pin(async { LOSSY.get() }) }),
-        has_folder: use_callback(|()| -> Pending<bool> { Box::pin(async { FOLDER.get() }) }),
+        has_folder: use_callback(|()| -> Pending<Option<bool>> {
+            Box::pin(async { Some(FOLDER.get()) })
+        }),
         start: use_callback(|query: DownloadQuery| -> Pending<Option<String>> {
             Box::pin(async move {
                 let service = query.backend.clone().unwrap();
@@ -166,6 +170,7 @@ fn server() -> PickServer {
         sent: use_callback(|_: Unanswered| -> Pending<_> {
             Box::pin(async {
                 FATE_ASKED.set(FATE_ASKED.get() + 1);
+                wait_until(|| (!HOLD_FATE.get()).then_some(())).await;
                 FATE.with(|fate| fate.borrow().clone())
             })
         }),
@@ -192,6 +197,7 @@ fn page(stays: bool) -> VirtualDom {
     HOLD_SEARCHES.set(false);
     FATE.with(|fate| *fate.borrow_mut() = None);
     FATE_ASKED.set(0);
+    HOLD_FATE.set(false);
     AHEAD_MS.set(0);
     let mut dom = VirtualDom::new_with_props(
         |stays: bool| {
@@ -200,10 +206,11 @@ fn page(stays: bool) -> VirtualDom {
                 let message = notice.message();
                 MESSAGES.with(|messages| messages.borrow_mut().extend(message));
             });
-            let pick = use_source_pick(server(), stays, notice, use_callback(|_| {}));
-            let beside = use_source_pick(server(), true, notice, use_callback(|_| {}));
+            let session = use_pick_session(server(), notice, use_callback(|_| {}));
+            let pick = use_source_pick(session, stays);
+            let beside = use_source_pick(session, true);
             use_hook(|| {
-                pick.stand_beside(beside);
+                SESSION.set(Some(session));
                 PICK.set(Some(pick));
                 BESIDE.set(Some(beside));
                 NOTICE.set(Some(notice));
@@ -231,6 +238,16 @@ fn with<T>(pick: PickHandle, dom: &mut VirtualDom, act: impl FnOnce(PickHandle) 
     let done = dom.in_scope(ScopeId::ROOT, || act(pick));
     crate::settle(dom);
     done
+}
+
+fn session() -> PickSession {
+    SESSION.with(|session| session.borrow().unwrap())
+}
+
+/// A second of the clock behind the pages.
+fn looks(dom: &mut VirtualDom) {
+    dom.in_scope(ScopeId::ROOT, || session().look());
+    crate::settle(dom);
 }
 
 /// The section of the page, or another one in front of it.
@@ -856,7 +873,8 @@ async fn a_page_that_was_put_away_comes_back_as_it_was_and_sends_nothing_twice()
     );
 
     open_album(&mut dom, "Driftwood Codes");
-    assert_eq!(boxes(&dom), 3, "with everything told it starts anew");
+    assert_eq!((boxes(&dom), queued(&dom)), (0, 3), "a new page knows it");
+    assert_eq!(bar(&dom), ["Download"]);
 }
 
 #[tokio::test]
@@ -911,7 +929,7 @@ async fn an_answer_that_never_came_is_asked_for_and_only_then_the_song_is_not_se
         pick.download();
     });
     answer(&mut dom, Err(None));
-    with_pick(&mut dom, |pick| pick.look());
+    looks(&mut dom);
     assert_eq!(
         (bar(&dom)[0].as_str(), FATE_ASKED.get()),
         ("1 not confirmed", 0)
@@ -919,7 +937,7 @@ async fn an_answer_that_never_came_is_asked_for_and_only_then_the_song_is_not_se
 
     // An older server does not know the question.
     AHEAD_MS.set(11_000);
-    with_pick(&mut dom, |pick| pick.look());
+    looks(&mut dom);
     assert_eq!(
         (bar(&dom)[0].as_str(), FATE_ASKED.get()),
         ("1 not confirmed", 1)
@@ -927,7 +945,7 @@ async fn an_answer_that_never_came_is_asked_for_and_only_then_the_song_is_not_se
 
     FATE.with(|fate| *fate.borrow_mut() = Some(vec![SentFileState::Unknown]));
     AHEAD_MS.set(11_000 + 61_000);
-    with_pick(&mut dom, |pick| pick.look());
+    looks(&mut dom);
     assert_eq!(
         bar(&dom)[..3],
         [
@@ -951,7 +969,7 @@ async fn an_answer_found_later_is_told_when_the_page_was_put_away() {
     open_album(&mut dom, "Another Album");
     FATE.with(|fate| *fate.borrow_mut() = Some(vec![SentFileState::Queued]));
     AHEAD_MS.set(11_000);
-    with_pick(&mut dom, |pick| pick.look());
+    looks(&mut dom);
     let said: Vec<String> = messages().into_iter().map(|message| message.text).collect();
     assert_eq!(said, ["Queued 1 track for download"]);
     assert!(
@@ -1018,12 +1036,140 @@ async fn a_queued_song_that_failed_later_gets_its_box_back() {
         (SentFileState::Queued, 2),
         (SentFileState::Refused(gone), 3),
     ];
-    for (fate, left) in fates {
+    for (nth, (fate, left)) in (1..).zip(fates) {
         FATE.with(|known| *known.borrow_mut() = Some(vec![fate.clone()]));
+        AHEAD_MS.set(nth * 11_000);
         open_album(&mut dom, "Driftwood Codes");
         assert_eq!(boxes(&dom), left, "{fate:?}");
     }
     assert_eq!(bar(&dom), ["Download"], "it is like any other song");
+}
+
+/// The first song of the album page is accepted, and its page is closed.
+fn queued_one() -> VirtualDom {
+    let mut dom = page(false);
+    open_album(&mut dom, "Driftwood Codes");
+    with_pick(&mut dom, |pick| {
+        pick.toggle_song(RUST_AND_SALT);
+        pick.download();
+    });
+    answer(&mut dom, Ok(vec![EnqueueStatus::Enqueued]));
+    sent();
+    dom
+}
+
+fn offline() -> SentFileState {
+    SentFileState::Refused(Failure::new(
+        FailureCode::PeerOffline,
+        Stage::Transfer,
+        RetryAdvice::OtherSource,
+        "peer is offline",
+    ))
+}
+
+#[tokio::test]
+async fn a_page_that_was_never_open_offers_a_song_that_failed_since() {
+    let mut dom = queued_one();
+    open_album(&mut dom, "Another Album");
+    assert_eq!((boxes(&dom), FATE_ASKED.get()), (2, 0));
+    FATE.with(|fate| *fate.borrow_mut() = Some(vec![offline()]));
+    AHEAD_MS.set(60_000);
+    open_album(&mut dom, "A Third Album");
+    assert_eq!((boxes(&dom), FATE_ASKED.get()), (3, 1), "asked once");
+
+    let beside = BESIDE.with(|beside| beside.borrow().unwrap());
+    with(beside, &mut dom, |direct| {
+        direct.open(album("other words"), vec![])
+    });
+    let view = dom.in_scope(ScopeId::ROOT, || beside.view()).unwrap();
+    let all = view
+        .cards
+        .iter()
+        .map(|card| card.songs.len())
+        .sum::<usize>();
+    let boxes = (view.cards.iter().flat_map(|card| &card.songs))
+        .filter(|song| song.state == SongState::Box { ticked: false });
+    assert_eq!(boxes.count(), all);
+}
+
+#[tokio::test]
+async fn the_questions_of_several_searches_go_out_one_after_the_other() {
+    let mut dom = page(false);
+    open_album(&mut dom, "Driftwood Codes");
+    with_pick(&mut dom, |pick| {
+        pick.toggle_song(RUST_AND_SALT);
+        pick.toggle_song("archive::driftwood-codes/Tidal Memory.flac::driftwood-codes");
+        pick.download();
+    });
+    assert_eq!(sent().len(), 2);
+    answer(&mut dom, Ok(vec![EnqueueStatus::Enqueued]));
+    answer(&mut dom, Ok(vec![EnqueueStatus::Enqueued]));
+    FATE.with(|fate| *fate.borrow_mut() = Some(vec![offline()]));
+    HOLD_FATE.set(true);
+    AHEAD_MS.set(60_000);
+    open_album(&mut dom, "Another Album");
+    assert_eq!((boxes(&dom), FATE_ASKED.get()), (1, 1));
+    HOLD_FATE.set(false);
+    wake();
+    crate::settle(&mut dom);
+    assert_eq!((boxes(&dom), FATE_ASKED.get()), (3, 2));
+}
+
+#[tokio::test]
+async fn an_open_page_asks_again_when_transfers_changed() {
+    let mut dom = queued_one();
+    AHEAD_MS.set(60_000);
+    FATE.with(|fate| *fate.borrow_mut() = Some(vec![SentFileState::Queued]));
+    open_album(&mut dom, "Another Album");
+    assert_eq!((boxes(&dom), FATE_ASKED.get()), (2, 1));
+    FATE.with(|fate| *fate.borrow_mut() = Some(vec![offline()]));
+    let looks_at = |dom: &mut VirtualDom, ms| {
+        AHEAD_MS.set(ms);
+        looks(dom);
+        (boxes(dom), FATE_ASKED.get())
+    };
+    assert_eq!(looks_at(&mut dom, 200_000), (2, 1), "nothing changed");
+    CHANGES.set(CHANGES.get() + 1);
+    assert_eq!(looks_at(&mut dom, 201_000), (3, 2));
+}
+
+#[tokio::test]
+async fn a_song_that_is_being_sent_cannot_be_taken_on_another_page() {
+    let mut dom = page(false);
+    open_album(&mut dom, "Driftwood Codes");
+    with_pick(&mut dom, |pick| {
+        pick.toggle_song(RUST_AND_SALT);
+        pick.download();
+        pick.close();
+    });
+    sent();
+    open_album(&mut dom, "Another Album");
+    assert_eq!(boxes(&dom), 2);
+    assert!(texts(&dom).iter().any(|text| text == "Starting…"));
+    with_pick(&mut dom, |pick| {
+        pick.toggle_all(SOULSEEK_CARD);
+        pick.download();
+    });
+    let others = files("prism", &["Tidal Memory", "Lighthouse Arithmetic"]);
+    assert_eq!(sent(), [("in slskd".to_string(), others)]);
+}
+
+#[tokio::test]
+async fn the_next_listener_knows_nothing_of_the_one_before() {
+    let mut dom = queued_one();
+    open_album(&mut dom, "Another Album");
+    assert_eq!(boxes(&dom), 2);
+    with_pick(&mut dom, |pick| {
+        pick.toggle_all(SOULSEEK_CARD);
+        pick.download();
+    });
+    dom.in_scope(ScopeId::ROOT, || session().forget());
+    crate::settle(&mut dom);
+    assert_eq!(texts(&dom), Vec::<String>::new());
+    messages();
+    open_album(&mut dom, "Driftwood Codes");
+    answer(&mut dom, Ok(vec![EnqueueStatus::Enqueued; 2]));
+    assert_eq!((boxes(&dom), messages()), (3, vec![]));
 }
 
 #[tokio::test]
@@ -1068,6 +1214,100 @@ async fn a_direct_search_and_an_album_page_know_of_each_other() {
     assert_eq!(sent.len(), 1, "only the missing one: {sent:?}");
     answer(&mut dom, Ok(vec![EnqueueStatus::Enqueued]));
     assert_eq!((boxes(&dom), bar(&dom)), (0, vec!["Download".to_string()]));
+}
+
+#[tokio::test]
+async fn a_page_that_is_opened_again_asks_for_the_folder_again() {
+    let mut dom = page(false);
+    FOLDER.set(false);
+    open_album(&mut dom, "Driftwood Codes");
+    with_pick(&mut dom, |pick| pick.toggle_all(SOULSEEK_CARD));
+    assert!(html(&dom).contains("aria-disabled=true"));
+    // The listener makes one elsewhere, and comes back in one way or the other.
+    let comes_back: [fn(&mut VirtualDom); 3] = [
+        |dom| {
+            put_in_front(dom, false);
+            put_in_front(dom, true);
+        },
+        |dom| {
+            with_pick(dom, |pick| pick.close());
+            open_album(dom, "Driftwood Codes");
+        },
+        |dom| with_pick(dom, |pick| pick.search_again()),
+    ];
+    let is_missing = |dom: &mut VirtualDom| {
+        let view = with_pick(dom, |pick| pick.view()).unwrap();
+        matches!(
+            view.bar,
+            PickBar::Choose {
+                folder_missing: true,
+                ..
+            }
+        )
+    };
+    for comes_back in comes_back {
+        for has_folder in [true, false] {
+            FOLDER.set(has_folder);
+            comes_back(&mut dom);
+            assert_eq!(is_missing(&mut dom), !has_folder);
+        }
+    }
+}
+
+/// The services with a source on the page.
+fn services(dom: &mut VirtualDom) -> Vec<String> {
+    let view = with_pick(dom, |pick| pick.view()).unwrap();
+    view.cards
+        .into_iter()
+        .map(|card| card.service.name)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_page_opened_for_given_sources_shows_them() {
+    let mut dom = page(false);
+    let given = |pick: PickHandle, search: &str, service: &str| {
+        let found = vec![group(service, "found", 0.8)];
+        pick.open_found(search, found, album("Driftwood Codes"));
+    };
+    HOLD_SEARCHES.set(true);
+    open_album(&mut dom, "Driftwood Codes");
+    with_pick(&mut dom, |pick| pick.close());
+    with_pick(&mut dom, |pick| given(pick, "s1", YOUTUBE));
+    assert_eq!(services(&mut dom), ["YouTube Music"]);
+    HOLD_SEARCHES.set(false);
+    wake();
+    crate::settle(&mut dom);
+    let after = services(&mut dom);
+    assert_eq!(after, ["YouTube Music"], "the search before is over");
+
+    // They are what the page shows already.
+    with_pick(&mut dom, |pick| {
+        pick.toggle_all("ytdlp::found::Driftwood Codes")
+    });
+    with_pick(&mut dom, |pick| given(pick, "s1", YOUTUBE));
+    assert!(texts(&dom).contains(&"Download (3)".to_string()));
+    with_pick(&mut dom, |pick| given(pick, "s2", ARCHIVE));
+    assert_eq!(services(&mut dom), ["Internet Archive"]);
+}
+
+#[tokio::test]
+async fn a_page_with_nothing_in_it_is_searched_for_again() {
+    let mut dom = page(false);
+    let only_youtube = |dom: &mut VirtualDom| {
+        with_pick(dom, |pick| {
+            pick.open(album("Driftwood Codes"), vec![YOUTUBE.into()])
+        })
+    };
+    only_youtube(&mut dom);
+    let asked = || ASKED.with(|asked| asked.borrow().len());
+    assert_eq!((services(&mut dom).len(), asked()), (0, 1));
+    with_pick(&mut dom, |pick| pick.close());
+    open_album(&mut dom, "Driftwood Codes");
+    assert_eq!((services(&mut dom).len(), asked()), (2, 4));
+    with_pick(&mut dom, |pick| pick.close());
+    open_album(&mut dom, "Driftwood Codes");
+    assert_eq!(asked(), 4, "a page with sources comes back as it was");
 }
 
 #[tokio::test]
@@ -1131,10 +1371,8 @@ async fn transfers_is_read_only_after_it_changed() {
     answer(&mut dom, Err(None));
     let read_in_two_looks = |dom: &mut VirtualDom| {
         let before = READ.get();
-        with_pick(dom, |pick| {
-            pick.look();
-            pick.look();
-        });
+        looks(dom);
+        looks(dom);
         READ.get() - before
     };
     read_in_two_looks(&mut dom);

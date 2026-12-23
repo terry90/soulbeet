@@ -9,8 +9,8 @@ use shared::metadata::CatalogAlbum;
 use shared::source_pick::{SendRequest, Unanswered};
 use ui::{
     album_failure, use_album_asks_provider, use_direct_search, use_folder_answer_provider,
-    use_pick_held, use_pick_notice, use_player, use_source_pick, DirectSearch, FolderAnswer,
-    FolderCheck, LibraryAlbum, Pending,
+    use_pick_held, use_pick_notice, use_pick_session, use_player, use_source_pick, DirectSearch,
+    FolderAnswer, LibraryAlbum, Pending,
     PickHandle, PickHeld, PickNotice, PickServer,
 };
 
@@ -84,9 +84,9 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
             albums.sent(&album.id);
         }
     });
-    let pick = use_source_pick(server, false, notice, on_queued);
-    let found = use_source_pick(server, true, notice, on_queued);
-    let direct = use_direct_search(found, pick, server.services);
+    let session = use_pick_session(server, notice, on_queued);
+    let pick = use_source_pick(session, false);
+    let direct = use_direct_search(use_source_pick(session, true), server.services);
     let held = use_pick_held(
         move || player.offline_only(),
         move || studio.transfers_snapshot.read().connected,
@@ -95,7 +95,7 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
     let address = use_memo(move || studio.config.read().soulbeet_base_url.clone());
     use_effect(move || {
         address.read();
-        pick.forget();
+        session.forget();
         direct.forget();
         folder.forget();
         albums.forget();
@@ -151,8 +151,8 @@ fn use_pick_server(studio: DesktopStudio, folder: FolderAnswer) -> PickServer {
                 takes.await.unwrap_or(true)
             })
         }),
-        has_folder: use_callback(move |()| -> Pending<bool> {
-            Box::pin(async move { folder.ask().await != FolderCheck::Missing })
+        has_folder: use_callback(move |()| -> Pending<Option<bool>> {
+            Box::pin(async move { folder.ask().await.known() })
         }),
         start: use_callback(move |query: DownloadQuery| -> Pending<Option<String>> {
             Box::pin(ask(studio, |sources| async move {

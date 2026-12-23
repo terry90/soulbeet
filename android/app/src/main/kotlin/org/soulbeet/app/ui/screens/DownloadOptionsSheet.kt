@@ -5,6 +5,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,6 +59,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -67,6 +69,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.Layout
@@ -123,6 +126,7 @@ import org.soulbeet.core.FfiPickNoAnswer
 import org.soulbeet.core.FfiPickSort
 import org.soulbeet.core.FfiPickView
 import org.soulbeet.core.SourcePickHandleInterface
+import kotlinx.coroutines.launch
 import kotlin.math.ceil
 
 /** From the page to the edges of the sheet. */
@@ -230,6 +234,7 @@ internal fun PickPage(
     BackHandler(enabled = isOther && frame.takesBack, onBack = leaveOther)
     val sources = rememberSourceList()
     val otherSources = key(isOther) { rememberSourceList() }
+    val list = if (isOther) otherSources else sources
 
     val title = frame.titleFocus ?: remember { FocusRequester() }
     val result = remember { FocusRequester() }
@@ -299,13 +304,19 @@ internal fun PickPage(
         sources.show(1)
     }
 
+    // The first focus is given by the window, as after the phone is turned, so it moves nothing.
+    var hasFocus by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val hasBar = now != null && (isOther || !now.nothingFound && now.noAnswer == null)
     val onBack = if (isOther) leaveOther else onDismiss
     PageLayout(
         frame,
+        Modifier
+            .onFocusChanged { on -> scope.launch { hasFocus = on.hasFocus } }
+            .focusGroup(),
         scrollsHead = isPage && !isOther,
-        list = if (isOther) otherSources else sources,
-        head = { Head(now, shown?.pick, title, frame, onBack) },
+        list = list,
+        head = { Head(now, shown?.pick, title, frame, onBack, onFocus = { if (hasFocus) list.showHead() }) },
         words = { if (now != null && hasBar) BarWords(now, held, result) },
         buttons = {
             if (shown != null && hasBar) {
@@ -318,7 +329,7 @@ internal fun PickPage(
                 )
             }
         },
-    ) { list ->
+    ) {
         LazyColumn(
             state = list.state,
             contentPadding = PaddingValues(
@@ -340,12 +351,18 @@ internal fun PickPage(
                 item(key = "reason") { Note(manualReason(of.reason!!), Modifier.padding(top = 4.dp)) }
             }
             item(key = "sources") {
+                // Below a head that scrolls no source may be in sight, so the keyboard enters the list here.
                 when (val missing = view.otherSource) {
                     // The card says it when nobody answered.
                     null -> if (view.noAnswer == null) {
                         SourcesLine(view, unavailableOpen, isPage, count, onToggle = { unavailableOpen = !unavailableOpen })
                     }
-                    else -> ForSongs(missing)
+                    else -> {
+                        val entry = if (list.headRoom.intValue == 0) Modifier else {
+                            Modifier.focusable().semantics(mergeDescendants = true) {}
+                        }
+                        ForSongs(missing, entry)
+                    }
                 }
             }
             if (hasUnavailable) {
@@ -440,11 +457,15 @@ private class SourceList(val state: LazyListState, val headRoom: MutableIntState
         }
     }
 
-    /** Where the head stands, unless it is out of sight. */
-    fun headTop(): Int? = when {
+    /** Where the head stands. Out of sight it is right above the page, where the keyboard still finds it. */
+    fun headTop(): Int = when {
         headRoom.intValue == 0 -> 0
         state.firstVisibleItemIndex == 0 -> -state.firstVisibleItemScrollOffset
-        else -> null
+        else -> -headRoom.intValue
+    }
+
+    fun showHead() {
+        if (headTop() != 0) state.requestScrollToItem(0)
     }
 }
 
@@ -464,18 +485,19 @@ private fun rememberSourceList(): SourceList {
 @Composable
 private fun PageLayout(
     frame: PickFrame,
+    modifier: Modifier,
     scrollsHead: Boolean,
     list: SourceList,
     head: @Composable () -> Unit,
     words: @Composable ColumnScope.() -> Unit,
     buttons: @Composable () -> Unit,
-    sources: @Composable (SourceList) -> Unit,
+    sources: @Composable () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val scroll = rememberScrollState()
     val parts = listOf<@Composable () -> Unit>(
         { Box { head() } },
-        { Box { sources(list) } },
+        { Box { sources() } },
         {
             Surface(color = colors.surfaceHigh) {
                 Box(contentAlignment = Alignment.TopCenter) { HorizontalDivider(color = colors.borderDefault) }
@@ -486,7 +508,7 @@ private fun PageLayout(
     )
     // What is scrolled away does not show above the page.
     val clipped = Modifier.graphicsLayer { clip = list.headTop() != 0 }
-    Layout(parts, frame.modifier.then(clipped)) { (heads, lists, grounds, said, actions), constraints ->
+    Layout(parts, modifier.then(frame.modifier).then(clipped)) { (heads, lists, grounds, said, actions), constraints ->
         val width = constraints.maxWidth
         val gap = 12.dp.roundToPx()
         val full = (constraints.maxHeight - frame.above.roundToPx()).coerceAtLeast(0)
@@ -515,7 +537,7 @@ private fun PageLayout(
         frame.onBarHeight(if (hasButton) (height - barTop).toDp() else 0.dp)
         layout(width, full) {
             // It comes first for the keyboard, and lies over the room in the list.
-            list.headTop()?.let { top.place(0, it, zIndex = 1f) }
+            top.place(0, list.headTop(), zIndex = 1f)
             listed.place(0, listTop)
             if (hasButton) ground.place(0, barTop)
             text.place(0, barTop + gap)
@@ -553,17 +575,20 @@ private fun Head(
     focus: FocusRequester,
     frame: PickFrame,
     onBack: () -> Unit,
+    /** Something in it was reached, which may be out of sight. */
+    onFocus: () -> Unit,
 ) {
     val isOther = view?.otherSource != null
+    val seen = Modifier.onFocusChanged { if (it.hasFocus) onFocus() }
     val title = stringResource(if (isOther) R.string.search_choose_other_source else frame.title)
     // They are for the sources of the page, not for those of a missing song.
     val hasFilters = view != null && !isOther && (view.cards.isNotEmpty() || view.activeFilters > 0u)
     Column {
-        TitleRow(title, focus, frame.side, onBack) { room ->
-            if (view != null && pick != null && hasFilters) Filters(view, pick, room)
+        TitleRow(title, focus, frame.side, onBack, seen) { room ->
+            if (view != null && pick != null && hasFilters) Filters(view, pick, room, seen)
         }
         // They are for the search of the page, not for that of a missing song.
-        if (!isOther) frame.controls?.invoke()
+        if (!isOther) frame.controls?.let { controls -> Box(seen) { controls() } }
     }
 }
 
@@ -574,13 +599,15 @@ private fun TitleRow(
     focus: FocusRequester,
     side: Dp,
     onBack: () -> Unit,
+    /** Tells of the focus. */
+    seen: Modifier,
     end: @Composable (Dp) -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     // A name with a hyphen breaks there, and not inside a word.
     val style = pickText(20, 24f, FontWeight.Bold).copy(letterSpacing = (-0.015).em, hyphens = Hyphens.Auto)
     Box(Modifier.fillMaxWidth()) {
-        IconButton(onClick = onBack, modifier = Modifier.offset(x = side - 16.67.dp).size(48.dp)) {
+        IconButton(onClick = onBack, modifier = seen.offset(x = side - 16.67.dp).size(48.dp)) {
             Icon(
                 imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                 contentDescription = stringResource(R.string.modal_back),
@@ -602,6 +629,7 @@ private fun TitleRow(
                     modifier = Modifier
                         .weight(1f)
                         .focusRequester(focus)
+                        .then(seen)
                         .focusable()
                         .semantics { heading() },
                 )
@@ -622,7 +650,7 @@ internal fun measured(text: String, style: TextStyle): Dp {
 
 /** Only its icon stays when the words do not fit into [room]. */
 @Composable
-private fun Filters(view: FfiPickView, pick: SourcePickHandleInterface, room: Dp) {
+private fun Filters(view: FfiPickView, pick: SourcePickHandleInterface, room: Dp, modifier: Modifier) {
     val colors = LocalSoulbeetColors.current
     var open by remember { mutableStateOf(false) }
     val active = view.activeFilters.toInt()
@@ -650,7 +678,7 @@ private fun Filters(view: FfiPickView, pick: SourcePickHandleInterface, room: Dp
             shape = SoulbeetShapes.full,
             color = if (active > 0) colors.accentSurface else colors.surfaceHigh,
             border = BorderStroke(1.dp, if (active > 0) colors.accentText.copy(alpha = 0.45f) else colors.borderDefault),
-            modifier = Modifier.semantics {
+            modifier = modifier.semantics {
                 contentDescription = name
                 role = Role.DropdownList
             },
@@ -705,9 +733,9 @@ private val Line = Modifier
 
 /** The songs another source is looked for. */
 @Composable
-private fun ForSongs(missing: FfiPickMissing) {
+private fun ForSongs(missing: FfiPickMissing, modifier: Modifier) {
     val colors = LocalSoulbeetColors.current
-    Box(Line, contentAlignment = Alignment.CenterStart) {
+    Box(modifier.then(Line), contentAlignment = Alignment.CenterStart) {
         Text(
             text = forSongs(missing, SpanStyle(colors.textPrimary, fontWeight = FontWeight.SemiBold)),
             style = pickText(14, 20f),

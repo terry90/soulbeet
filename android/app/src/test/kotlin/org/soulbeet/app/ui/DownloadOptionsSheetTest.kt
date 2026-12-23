@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -34,7 +35,9 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.KeyInjectionScope
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -48,6 +51,8 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -63,6 +68,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import org.soulbeet.app.FakeSourcePick
 import org.soulbeet.app.PickNotice
+import org.soulbeet.app.R
 import org.soulbeet.app.SourcePickFor
 import org.soulbeet.app.SourcePickUi
 import org.soulbeet.app.allQueued
@@ -77,6 +83,7 @@ import org.soulbeet.app.pickView
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.PickNoticeCard
+import org.soulbeet.app.ui.components.PickNoticeTime
 import org.soulbeet.app.ui.screens.DownloadOptionsSheet
 import org.soulbeet.core.FfiManualReason
 import org.soulbeet.core.FfiPickAction
@@ -682,6 +689,48 @@ class DownloadOptionsSheetTest {
         assertEquals(listOf("close"), pick.asked)
     }
 
+    /** Backwards from the last song and on again, in a window that is too low for a head that stands still. */
+    @OptIn(ExperimentalTestApi::class)
+    private fun assertTheKeyboardReachesTheHead(text: Float, view: FfiPickView = oneNotShared) {
+        RuntimeEnvironment.setFontScale(text)
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        val head = listOf(R.string.search_filters, R.string.search_download_options, R.string.modal_back)
+            .map(RuntimeEnvironment.getApplication()::getString)
+        fun next(press: KeyInjectionScope.() -> Unit): String {
+            compose.onNode(isFocused()).performKeyInput(press)
+            val config = compose.onNode(isFocused()).assertIsDisplayed().fetchSemanticsNode().config
+            return config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()
+                ?: config[SemanticsProperties.Text].first().text
+        }
+        show(view)
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Lighthouse Arithmetic"))
+        compose.onNodeWithText("Lighthouse Arithmetic").requestFocus()
+        compose.onNodeWithContentDescription(head.last()).assertIsNotDisplayed()
+        val path = mutableListOf<String>()
+        repeat(12) {
+            if (head.last() !in path) path += next { withKeyDown(Key.ShiftLeft) { pressKey(Key.Tab) } }
+        }
+        assertEquals("$path", head, path.takeLast(3))
+        val way = mutableListOf<String>()
+        repeat(12) {
+            if ("Lighthouse Arithmetic" !in way) way += next { pressKey(Key.Tab) }
+        }
+        assertEquals("$way", "Lighthouse Arithmetic", way.last())
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun theKeyboardGetsBackToTheSongsWhereOnlyTheHeadAndTheBarFit() =
+        assertTheKeyboardReachesTheHead(text = 2f, twoProblems)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w640dp-h360dp-land-xhdpi")
+    fun theKeyboardReachesTheHeadOutOfSight() = assertTheKeyboardReachesTheHead(text = 1f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w640dp-h360dp-land-xhdpi")
+    fun theKeyboardReachesTheHeadOutOfSightWithLargeText() = assertTheKeyboardReachesTheHead(text = 2f)
+
     @Test
     @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi")
     fun aCountStaysInOnePieceBesideTheWayToTheDetails() {
@@ -775,6 +824,16 @@ class DownloadOptionsSheetTest {
     }
 
     @Test
+    fun aSongThatIsBeingSentSaysSoAndCannotBeTaken() {
+        val songs = pickSongs(FfiPickSongState.OPEN, FfiPickSongState.SENDING, FfiPickSongState.OPEN)
+        show(pickView(listOf(pickCard(songs = songs, best = true))))
+        compose.saveScreen("options-sent-by-another-page")
+        compose.onNodeWithText("Starting…").assertIsDisplayed()
+        compose.onNode(hasText("Rust and Salt") and hasClickAction()).assertDoesNotExist()
+        compose.onNode(hasText("Tidal Memory") and hasClickAction()).assertIsOff()
+    }
+
+    @Test
     fun songsFromTwoSourcesAreSentTogether() {
         val cards = listOf(
             pickCard(songs = pickSongs(FfiPickSongState.TICKED, FfiPickSongState.TICKED, FfiPickSongState.OPEN), best = true),
@@ -802,6 +861,7 @@ class DownloadOptionsSheetTest {
             SoulbeetTheme {
                 Surface(color = LocalSoulbeetColors.current.surfaceLow) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                        PickNoticeTime(notice.takeIf { isShown }, onOver = { isShown = false })
                         if (isShown) {
                             PickNoticeCard(
                                 notice = notice,

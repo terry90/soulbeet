@@ -18,7 +18,9 @@ mod notice;
 mod tests;
 mod words;
 
-pub use controller::{use_source_pick, Pending, PickHandle, PickMessage, PickServer};
+pub use controller::{
+    use_pick_session, use_source_pick, Pending, PickHandle, PickMessage, PickServer, PickSession,
+};
 pub use notice::{use_pick_notice, OneSongRefusal, PickNotice, PickNoticeCard};
 pub use words::one_song_message;
 

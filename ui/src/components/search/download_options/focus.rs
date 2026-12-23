@@ -44,8 +44,12 @@ pub(in crate::components::search) fn on_id_if_lost(ids: &[&str]) {
     ));
 }
 
+/// The room for the focus before the first service, and the fade over the last one in sight.
+const SERVICES_ROOM_PX: u32 = 4;
+const SERVICES_FADE_PX: u32 = 40;
 const NAME: &str = "((at) => at.getAttribute('aria-label') || at.textContent.trim())";
 const OPENER: &str = "window.soulbeetPickOpener";
+const PRESSED: &str = "window.soulbeetPressed";
 /// It is read only while it gets the focus, so that a phone keeps its keyboard down.
 const SEARCH_FIELD: &str = "document.getElementById('search-query')";
 
@@ -79,11 +83,60 @@ pub(super) fn on_song(key: &str) {
     focus_on(find, "null");
 }
 
+/// Not every browser gives a pressed button the focus.
+pub(super) fn watch_presses() {
+    document::eval(&format!(
+        "if ({PRESSED} === undefined) {{ \
+            {PRESSED} = null; \
+            document.addEventListener('click', (press) => {{ \
+                {PRESSED} = press.target.closest?.('button') ?? null; \
+            }}, true); \
+        }}"
+    ));
+}
+
+/// The service with the focus and the chosen one are whole and clear of the fade, and a wheel
+/// brings the rest of the row into sight. The chosen one is known once the row is drawn.
+pub(super) fn watch_services() {
+    document::eval(&format!(
+        "for (const row of document.querySelectorAll('[data-services]')) {{ \
+            if (row.isWatched) continue; \
+            row.isWatched = true; \
+            const show = (service) => {{ \
+                const [at, all] = [service.getBoundingClientRect(), row.getBoundingClientRect()]; \
+                const before = at.left - all.left - {SERVICES_ROOM_PX}; \
+                const beyond = at.right - all.right + {SERVICES_FADE_PX}; \
+                if (before < 0) row.scrollLeft += before; \
+                else if (beyond > 0) row.scrollLeft += Math.min(before, beyond); \
+            }}; \
+            const chosen = row.querySelector('[aria-pressed=true]'); \
+            if (chosen) show(chosen); \
+            row.addEventListener('click', (press) => {{ \
+                const service = press.target.closest('button'); \
+                if (service) show(service); \
+            }}); \
+            row.addEventListener('focusin', (focus) => {{ \
+                if (focus.target.matches(':focus-visible')) show(focus.target); \
+            }}); \
+            row.addEventListener('wheel', (wheel) => {{ \
+                const {{ deltaX, deltaY, deltaMode }} = wheel; \
+                if (wheel.ctrlKey || Math.abs(deltaX) >= Math.abs(deltaY)) return; \
+                const by = deltaY * [1, 16, row.clientWidth][deltaMode]; \
+                const last = row.scrollWidth - row.clientWidth; \
+                const to = Math.min(Math.max(row.scrollLeft + by, 0), last); \
+                if (Math.abs(to - row.scrollLeft) < 1) return; \
+                wheel.preventDefault(); \
+                row.scrollLeft = to; \
+            }}, {{ passive: false }}); \
+        }}"
+    ));
+}
+
 /// The button that opens the page goes away with the view around it, and is another one when the
 /// view is back. So it is known by its name and its place among those of the same name.
 pub(super) fn remember_opener() {
     document::eval(&format!(
-        "const at = document.activeElement; \
+        "const at = {PRESSED}?.isConnected ? {PRESSED} : document.activeElement; \
         const alike = (name) => Array.from(document.querySelectorAll('button')).filter((one) => {NAME}(one) === name); \
         {OPENER} = at?.tagName === 'BUTTON' \
             ? {{ name: {NAME}(at), nth: alike({NAME}(at)).indexOf(at) }} : null"

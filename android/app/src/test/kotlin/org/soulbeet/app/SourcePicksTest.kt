@@ -31,6 +31,12 @@ class SourcePicksTest {
     private val driftwood = SourcePickFor("driftwood", driftwoodCodes)
     private val glass = SourcePickFor("glass", FfiPickTarget.Album("", "Glass Atlas", "Static Harbor"))
 
+    private val found = FfiAcquireChoiceCandidate(
+        "prism", "g", "Driftwood Codes", "Static Harbor", "slskd", 3u, 3u, 1uL, "FLAC", 0.7, emptyList(),
+    )
+    private val fallback =
+        driftwood.copy(reason = FfiManualReason.NoConfidentMatch, searchId = "s", earlier = listOf(found))
+
     private fun test(body: suspend TestScope.(SourcePicks) -> Unit) = runTest(StandardTestDispatcher()) {
         body(SourcePicks(CoroutineScope(coroutineContext)) { of, songs -> queued += of.key to songs })
     }
@@ -49,7 +55,10 @@ class SourcePicksTest {
         assertEquals(1, pages.size)
         assertEquals(ticked, picks.shown.value?.view)
         // One of its songs may have failed since.
-        assertEquals(listOf("opened again"), pages[0].asked)
+        assertEquals(listOf("put away", "opened again"), pages[0].asked)
+        picks.open(core, glass)
+        assertEquals("put away", pages[0].asked.last())
+        assertEquals(emptyList<String>(), pages[1].asked)
     }
 
     @Test
@@ -184,10 +193,6 @@ class SourcePicksTest {
 
     @Test
     fun `a page that opens by itself starts anew, but not over one in sight`() = test { picks ->
-        val found = FfiAcquireChoiceCandidate(
-            "prism", "g", "Driftwood Codes", "Static Harbor", "slskd", 3u, 3u, 1uL, "FLAC", 0.7, emptyList(),
-        )
-        val fallback = driftwood.copy(reason = FfiManualReason.NoConfidentMatch, searchId = "s", earlier = listOf(found))
         picks.open(core, driftwood)
         picks.open(core, fallback, byItself = true)
         assertEquals(1, pages.size)
@@ -201,6 +206,22 @@ class SourcePicksTest {
         assertEquals(fallback, picks.shown.value?.of)
         assertEquals("s", pages[1].found?.searchId)
         assertEquals(listOf(found), pages[1].found?.candidates)
+    }
+
+    @Test
+    fun `a page the listener opens for given sources shows them, one that opens by itself stays`() = test { picks ->
+        picks.open(core, driftwood)
+        pages[0].answers(oneNotShared)
+        runCurrent()
+        picks.hide()
+        picks.open(core, fallback, byItself = true)
+        assertEquals(listOf("put away", "opened again"), pages[0].asked)
+        assertEquals(driftwood, picks.shown.value?.of)
+        picks.hide()
+        picks.open(core, fallback)
+        assertEquals("opened again for s", pages[0].asked.last())
+        assertEquals(fallback, picks.shown.value?.of)
+        assertEquals(1, pages.size)
     }
 
     @Test

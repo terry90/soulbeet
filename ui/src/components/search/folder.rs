@@ -14,6 +14,17 @@ pub enum FolderCheck {
     Ready,
 }
 
+impl FolderCheck {
+    /// Whether there is one. None when nobody can say.
+    pub fn known(self) -> Option<bool> {
+        match self {
+            Self::Ready => Some(true),
+            Self::Missing => Some(false),
+            Self::Checking | Self::Unknown => None,
+        }
+    }
+}
+
 /// Belongs to the shell, so Search, its details, Direct search and Download options know the same.
 #[derive(Clone, Copy, PartialEq)]
 pub struct FolderAnswer {

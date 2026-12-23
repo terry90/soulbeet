@@ -2,6 +2,8 @@
 
 use super::{facts, names};
 use crate::download::DownloadableItem;
+use crate::live::is_live_recording;
+use crate::recommendation::canonical_album_name;
 use crate::search_norm::{canonical_title_key, fold_search_text};
 use crate::transfers::strip_track_number;
 
@@ -21,33 +23,31 @@ pub(super) struct Identity {
     plain_title: String,
     /// Empty when nobody said it.
     artist: String,
+    /// Each name in the artist's credit, the first one first.
+    credits: Vec<String>,
+    /// The concert of a live take, empty when only its title says that it is one. None for any
+    /// other song.
+    concert: Option<String>,
+    album: Option<String>,
     number: Option<u32>,
     seconds: Option<u32>,
     /// The folder of one source, and the name of the file in it without its ending.
     place: Option<(String, String)>,
-    /// The folders the file is in, from the last one up, without the one of its disc.
-    folders: Vec<Folder>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct Folder {
-    name: String,
-    /// As in "Artist - Album".
-    names_two: bool,
+    /// The credits its folders may name, as in "Artist - Album".
+    folders: Vec<Vec<String>>,
 }
 
 impl Identity {
     pub(super) fn of(item: &DownloadableItem) -> Self {
         let (artist, title) = names(item);
         let named = Self::named(&artist, &title);
-        let folder = |name: &&str| Folder {
-            name: fold_search_text(name),
-            names_two: name.contains(" - "),
-        };
+        let folders = || facts::folders(item).into_iter().flat_map(parts);
         Self {
-            folders: (facts::folders(item).iter().rev())
-                .skip_while(|name| facts::names_a_disc(name))
-                .map(folder)
+            concert: concert(item, &artist, &title),
+            album: canonical_album_name(&item.album),
+            folders: (folders().filter(|part| !is_year(part)))
+                .map(|part| credits(&part))
+                .filter(|names| !names.is_empty())
                 .collect(),
             number: track_number(file_stem(&item.id), &named.title),
             seconds: item.duration.filter(|&seconds| seconds > 0),
@@ -63,15 +63,21 @@ impl Identity {
 
     pub(super) fn named(artist: &str, title: &str) -> Self {
         let title = without_guests(bare_title(title));
+        let artist = match NOBODY.contains(&fold_search_text(artist).as_str()) {
+            true => "",
+            false => artist,
+        };
         Self {
             plain_title: canonical_title_key(&title),
             title: fold_search_text(&title),
             artist: fold_search_text(artist),
+            credits: credits(artist),
             ..Self::default()
         }
     }
 
-    /// Beyond doubt, so that having one of them is having both.
+    /// Beyond doubt for two files of one page, so that having one of them is having both. The
+    /// sources of an album name it in many ways, and not all of them know how long a song is.
     pub(super) fn is_surely(&self, other: &Self) -> bool {
         if let (Some((folder, name)), Some((other_folder, other_name))) =
             (&self.place, &other.place)
@@ -80,7 +86,11 @@ impl Identity {
                 return name == other_name;
             }
         }
-        if self.title.is_empty() || self.title != other.title || !self.is_by_the_same(other) {
+        if self.title.is_empty()
+            || self.title != other.title
+            || self.concert != other.concert
+            || !self.is_by_the_same(other)
+        {
             return false;
         }
         match (self.seconds, other.seconds, self.number, other.number) {
@@ -90,9 +100,15 @@ impl Identity {
         }
     }
 
-    /// Close enough to count as the other one from now on, without anybody asked.
-    pub(super) fn stands_for(&self, other: &Self) -> bool {
-        self.replaces(other) && self.is_by_the_same(other)
+    /// As `is_surely`, whatever page each file is on. Another album of the same artist can have an
+    /// Intro too, so nothing about the album or the length may speak against it or be unknown: a
+    /// box too many is better than a song that never comes.
+    pub(super) fn is_surely_anywhere(&self, other: &Self) -> bool {
+        let is_as_long = (self.seconds.zip(other.seconds))
+            .is_some_and(|(one, two)| one.abs_diff(two) <= SURE_SECONDS);
+        let is_of_another_album =
+            (self.album.as_ref().zip(other.album.as_ref())).is_some_and(|(one, two)| one != two);
+        is_as_long && !is_of_another_album && self.is_surely(other)
     }
 
     /// Close enough to be sent in place of the other.
@@ -102,6 +118,7 @@ impl Identity {
             _ => true,
         };
         as_long
+            && self.concert.is_some() == other.concert.is_some()
             && !self.plain_title.is_empty()
             && self.plain_title == other.plain_title
             && !self.is_by_another(other)
@@ -115,30 +132,18 @@ impl Identity {
             && self.plain_title == other.plain_title
     }
 
-    /// Direct search names no artist. Then the folders have to, or two songs called "Intro" would
-    /// be one.
+    /// Direct search names no artist. A folder does only where it has the name the other file gives
+    /// itself, as most folders name an album, a year or nothing.
     fn is_by_the_same(&self, other: &Self) -> bool {
-        match (self.artist.is_empty(), other.artist.is_empty()) {
-            (false, false) => !self.is_by_another(other),
-            (false, true) => other.is_in_folder_of(&self.artist),
-            (true, false) => self.is_in_folder_of(&other.artist),
-            (true, true) => match (&self.folders[..], &other.folders[..]) {
-                ([one, above @ ..], [two, other_above @ ..]) => {
-                    let is_above = above.first().is_some_and(|folder| {
-                        (other_above.first()).is_some_and(|other| other.name == folder.name)
-                    });
-                    !one.name.is_empty()
-                        && one.name == two.name
-                        && (is_above || one.names_two && two.names_two)
-                }
-                _ => false,
-            },
+        let is_in_folder_of = |file: &Self, credits: &[String]| {
+            (file.folders.iter()).any(|names| is_same_credit(names, credits))
+        };
+        match (self.credits.is_empty(), other.credits.is_empty()) {
+            (false, false) => is_same_credit(&self.credits, &other.credits),
+            (false, true) => is_in_folder_of(other, &self.credits),
+            (true, false) => is_in_folder_of(self, &other.credits),
+            (true, true) => false,
         }
-    }
-
-    fn is_in_folder_of(&self, artist: &str) -> bool {
-        let artist = format!(" {artist} ");
-        (self.folders.iter()).any(|folder| format!(" {} ", folder.name).contains(&artist))
     }
 
     fn is_by_another(&self, other: &Self) -> bool {
@@ -147,6 +152,93 @@ impl Identity {
             || two.is_empty()
             || one.contains(two.as_str())
             || two.contains(one.as_str()))
+    }
+}
+
+/// What stands for an artist and names none.
+const NOBODY: [&str; 13] = [
+    "artist",
+    "complete",
+    "download",
+    "downloads",
+    "incoming",
+    "music",
+    "shared",
+    "unknown",
+    "unknown artist",
+    "unsorted",
+    "va",
+    "various",
+    "various artists",
+];
+
+/// The names in a credit, as in "Static Harbor & Hollow Pines feat. Someone".
+fn credits(artist: &str) -> Vec<String> {
+    const JOINS: [&str; 6] = ["and", "feat", "featuring", "ft", "vs", "with"];
+    let mut names = Vec::new();
+    for part in artist.split([',', ';', '&', '+', '/']) {
+        let folded = fold_search_text(part);
+        let words: Vec<&str> = folded.split_whitespace().collect();
+        let each = words.split(|word| JOINS.contains(word));
+        names.extend(
+            each.map(|name| match name {
+                ["the", rest @ ..] if !rest.is_empty() => rest.join(" "),
+                _ => name.join(" "),
+            })
+            .filter(|name| !name.is_empty()),
+        );
+    }
+    names
+}
+
+/// Some services leave out the guests, and some name two artists the other way round.
+fn is_same_credit(one: &[String], two: &[String]) -> bool {
+    let has = |all: &[String], name: Option<&String>| name.is_some_and(|name| all.contains(name));
+    let are_in = |some: &[String], all: &[String]| some.iter().all(|name| all.contains(name));
+    has(one, two.first()) && has(two, one.first()) && (are_in(one, two) || are_in(two, one))
+}
+
+/// The parts of a folder's name, as in "Artist - 1998 - Album [FLAC]".
+fn parts(folder: &str) -> Vec<String> {
+    let mut depth = 0u32;
+    let bare: String = (folder.chars())
+        .filter(|letter| {
+            match letter {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth = depth.saturating_sub(1);
+                    return false;
+                }
+                _ => {}
+            }
+            depth == 0
+        })
+        .collect();
+    (bare.split(" - ").flat_map(|part| part.split(" \u{2013} ")))
+        .map(|part| part.trim().to_string())
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+fn is_year(name: &str) -> bool {
+    name.len() == 4
+        && (name.starts_with("19") || name.starts_with("20"))
+        && name.bytes().all(|digit| digit.is_ascii_digit())
+}
+
+/// The concert a live take is from, as its album or a folder names it.
+fn concert(item: &DownloadableItem, artist: &str, title: &str) -> Option<String> {
+    let is_live = |name: &str| is_live_recording("", Some(name), None);
+    let folders = facts::folders(item).into_iter().rev();
+    let named = (std::iter::once(item.album.as_str()).chain(folders))
+        .filter(|name| !name.trim().eq_ignore_ascii_case(artist.trim()))
+        .find(|name| is_live(name));
+    match named {
+        Some(name) => {
+            let part = parts(name).into_iter().find(|part| is_live(part));
+            Some(fold_search_text(part.as_deref().unwrap_or(name)))
+        }
+        None => is_live_recording(title, None, Some(file_stem(&item.id))).then(String::new),
     }
 }
 
@@ -240,7 +332,6 @@ mod tests {
 
     #[test]
     fn a_song_is_the_same_only_with_its_version_and_its_length_or_number() {
-        const BAND: &str = "Static Harbor";
         let it = file(
             "a:Codes/03 - Rust and Salt.flac",
             "Rust and Salt",
@@ -330,64 +421,166 @@ mod tests {
         assert!(!intro("a:Codes/Intro.flac").is_surely(&intro("a:Codes/Intro 2.flac")));
     }
 
-    /// Files of a direct search, which names no artist.
-    fn found(id: &str, seconds: Option<u32>) -> Identity {
-        file(id, "01 - Intro", "", seconds)
+    const BAND: &str = "Static Harbor";
+    /// Two files, each with its folder and the artist it names, which a direct search does not.
+    type Pair = (&'static str, &'static str, &'static str, &'static str);
+
+    fn intro(source: &str, folder: &str, artist: &str, seconds: Option<u32>) -> Identity {
+        let id = format!("{source}:{folder}/01 - Intro.flac");
+        file(&id, "01 - Intro", artist, seconds)
     }
 
     #[test]
-    fn one_title_by_two_artists_nobody_names_is_not_one_song() {
+    fn two_files_are_one_song_only_when_both_name_the_same_artist() {
+        let two_songs: [Pair; 19] = [
+            // Nobody names the artist. What the folders say may be anything.
+            ("Hollow Pines/Dusk", "", "Static Harbor/Driftwood Codes", ""),
+            ("Hollow Pines - Dusk", "", "Static Harbor - Dusk", ""),
+            ("Music/Dusk", "", "Music/Driftwood Codes", ""),
+            ("Music/Greatest Hits", "", "Music/Greatest Hits", ""),
+            ("Greatest Hits", "", "Greatest Hits", ""),
+            ("downloads/complete", "", "downloads/complete", ""),
+            (
+                "Hollow Pines/Greatest Hits",
+                "",
+                "Static Harbor/Greatest Hits",
+                "",
+            ),
+            (
+                "Hollow Pines/2005 - Greatest Hits",
+                "",
+                "Static Harbor/2005 - Greatest Hits",
+                "",
+            ),
+            ("Hollow Pines/Dusk/CD1", "", "Static Harbor/Dusk/CD1", ""),
+            ("Static Harbor/Codes", "", "Static Harbor/Codes", ""),
+            // One names it, and the folders of the other one name somebody else, or nobody.
+            ("x", BAND, "Hollow Pines/2005 - Greatest Hits", ""),
+            ("x", BAND, "Static Harbormasters/Codes", ""),
+            ("x", BAND, "Tribute to Static Harbor", ""),
+            ("x", "2005", "Hollow Pines/2005 - Greatest Hits", ""),
+            ("x", "Music", "Music/Greatest Hits", ""),
+            (
+                "x",
+                "Various Artists",
+                "Various Artists - Dusk",
+                "Various Artists",
+            ),
+            // Both name one.
+            ("x", BAND, "Static Harbor/Codes", "Hollow Pines"),
+            ("x", BAND, "x", "Harbor"),
+            ("x", "Hollow Pines", "x", "Static Harbor & Hollow Pines"),
+        ];
+        let one_song: [Pair; 10] = [
+            ("x", BAND, "y", "static  harbor"),
+            ("x", BAND, "y", "Static Harbor feat. Hollow Pines"),
+            (
+                "x",
+                "Hollow Pines, Static Harbor",
+                "y",
+                "Static Harbor & Hollow Pines",
+            ),
+            ("x", "Harbormasters", "y", "The Harbormasters"),
+            ("x", BAND, "Static Harbor/Codes", ""),
+            ("x", BAND, "Static Harbor/2005 - Greatest Hits", ""),
+            ("x", BAND, "Static Harbor - Codes", ""),
+            ("x", BAND, "Static Harbor [FLAC] - 1998 - Codes", ""),
+            ("x", BAND, "Static Harbor/Codes/CD1", ""),
+            (
+                "x",
+                "Static Harbor & Hollow Pines",
+                "Static Harbor/Codes",
+                "",
+            ),
+        ];
         let lengths = [
             (Some(62), Some(62)),
             (Some(62), Some(66)),
             (Some(62), None),
             (None, None),
         ];
-        for (one, two) in lengths {
-            for (a, b) in [
-                ("Hollow Pines/Dusk", "Static Harbor/Driftwood Codes"),
-                ("Hollow Pines - Dusk", "Static Harbor - Driftwood Codes"),
-                ("Music/Dusk", "Music/Driftwood Codes"),
-                ("Hollow Pines/Greatest Hits", "Static Harbor/Greatest Hits"),
-                ("Greatest Hits", "Greatest Hits"),
-                ("Hollow Pines/Dusk/CD1", "Static Harbor/Dusk/CD1"),
-            ] {
-                let a = found(&format!("a:{a}/01 - Intro.flac"), one);
-                let b = found(&format!("b:{b}/01 - Intro.flac"), two);
-                assert!(!a.is_surely(&b) && !b.is_surely(&a), "{a:?} {b:?}");
-                assert!(!a.stands_for(&b), "{a:?} {b:?}");
+        for seconds in lengths {
+            for (pairs, is_one) in [(&two_songs[..], false), (&one_song[..], true)] {
+                for pair in pairs {
+                    let a = intro("a", pair.0, pair.1, seconds.0);
+                    let b = intro("b", pair.2, pair.3, seconds.1);
+                    let said = [a.is_surely(&b), b.is_surely(&a)];
+                    assert_eq!(said, [is_one; 2], "{pair:?} {seconds:?}");
+                    let said = [a.is_surely_anywhere(&b), b.is_surely_anywhere(&a)];
+                    let is_one = is_one && seconds.1.is_some();
+                    assert_eq!(said, [is_one; 2], "on two pages, {pair:?} {seconds:?}");
+                }
             }
         }
-        assert!(
-            !found("a:01 - Intro.flac", Some(62)).is_surely(&found("b:01 - Intro.flac", Some(62)))
-        );
     }
 
     #[test]
-    fn the_folders_name_the_artist_where_the_file_does_not() {
-        for (a, b) in [
-            (
-                "Static Harbor/Driftwood Codes",
-                "static harbor/Driftwood  Codes",
-            ),
-            (
-                "Static Harbor - Driftwood Codes",
-                "x/Static Harbor - Driftwood Codes",
-            ),
-            ("Static Harbor/Dusk/CD1", "Static Harbor/Dusk/Disc 1"),
+    fn two_albums_of_one_artist_have_an_intro_each() {
+        let from = |source: &str, album: &str, seconds| {
+            Identity::of(&DownloadableItem {
+                title: "Intro".into(),
+                artist: BAND.into(),
+                album: album.into(),
+                duration: seconds,
+                ..song(source, &format!("{source}/01 - Intro.flac"))
+            })
+        };
+        let (long, near, far) = (Some(62), Some(65), Some(90));
+        for (one, two, is_one) in [
+            (("Codes", long), ("Codes", near), true),
+            (("Codes", long), ("codes (Deluxe Edition)", near), true),
+            (("Codes", long), ("", near), true),
+            (("Codes", long), ("Unknown Album", near), true),
+            (("", long), ("", near), true),
+            (("Codes", long), ("Dusk", near), false),
+            (("Codes", long), ("Dusk", long), false),
+            (("Codes, Pt. 1", long), ("Codes, Pt. 2", long), false),
+            (("Codes", long), ("Codes", far), false),
+            (("Codes", long), ("Codes", None), false),
+            (("Codes", None), ("Codes", None), false),
+            (("Codes", None), ("Dusk", None), false),
         ] {
-            let a = found(&format!("a:{a}/01 - Intro.flac"), Some(62));
-            let b = found(&format!("b:{b}/01 - Intro.flac"), Some(63));
-            assert!(a.is_surely(&b) && b.is_surely(&a), "{a:?} {b:?}");
+            let (a, b) = (from("a", one.0, one.1), from("b", two.0, two.1));
+            let said = [a.is_surely_anywhere(&b), b.is_surely_anywhere(&a)];
+            assert_eq!(said, [is_one; 2], "{one:?} {two:?}");
         }
-        let named = file("a:x/1.flac", "Intro", "Static Harbor", Some(62));
-        assert!(named.is_surely(&found("b:Static Harbor/Codes/01 - Intro.flac", Some(62))));
-        assert!(named.is_surely(&found("b:Static Harbor - Codes/01 - Intro.flac", Some(62))));
-        assert!(!named.is_surely(&found("b:Hollow Pines/Codes/01 - Intro.flac", Some(62))));
-        assert!(!named.is_surely(&found(
-            "b:Static Harbormasters/Codes/01 - Intro.flac",
-            Some(62)
-        )));
+        let format = |name: &str| {
+            Identity::of(&DownloadableItem {
+                duration: None,
+                ..song("a", &format!("Codes/{name}"))
+            })
+        };
+        let (flac, mp3) = (format("01 - Intro.flac"), format("01 - Intro.mp3"));
+        assert!(flac.is_surely(&mp3) && !flac.is_surely_anywhere(&mp3));
+    }
+
+    #[test]
+    fn a_live_take_is_never_the_studio_song() {
+        let from = |folder, artist| intro("a", folder, artist, Some(62));
+        let studio = from("x", BAND);
+        let berlin = from("Static Harbor/1998 - Live in Berlin", "");
+        let of_the_album = Identity::of(&DownloadableItem {
+            title: "Intro".into(),
+            artist: BAND.into(),
+            album: "Live in Berlin".into(),
+            duration: Some(62),
+            ..song("c", "7")
+        });
+        for live in [&berlin, &of_the_album] {
+            assert!(
+                !live.is_surely(&studio) && !studio.is_surely(live),
+                "{live:?}"
+            );
+            assert!(
+                !live.replaces(&studio) && !studio.replaces(live),
+                "{live:?}"
+            );
+        }
+        assert!(berlin.is_surely(&of_the_album) && of_the_album.is_surely(&berlin));
+        let paris = from("Static Harbor - Live in Paris", BAND);
+        assert!(!paris.is_surely(&of_the_album), "another evening");
+        let bracket = |id| file(id, "Intro (Live)", BAND, Some(62));
+        assert!(bracket("a:x/1").is_surely(&bracket("b:y/2")));
     }
 
     #[test]

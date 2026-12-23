@@ -66,7 +66,7 @@ class SourcePicks internal constructor(
     private val notices: PickNotices = PickNotices(),
     private val onQueued: (SourcePickFor, FfiPickQueued) -> Unit,
 ) {
-    private inner class Page(val of: SourcePickFor) : SourcePickListener {
+    private inner class Page(var of: SourcePickFor) : SourcePickListener {
         lateinit var pick: SourcePickHandle
 
         override fun onChanged() {
@@ -98,7 +98,7 @@ class SourcePicks internal constructor(
             current.value = SourcePickUi(of, pick.view(), pick)
         }
 
-        /** It knows of songs that must not be sent again. */
+        /** Not all of its songs are queued yet. */
         fun isUnderWay() = pick.view().hasOpenSongs
     }
 
@@ -115,23 +115,39 @@ class SourcePicks internal constructor(
         pages.values
             .filter { page -> (byItself || page.of.key != of.key) && !page.isUnderWay() }
             .forEach(::drop)
+        val found = of.earlier.takeIf { it.isNotEmpty() }?.let { FfiPickFound(of.searchId, it) }
         val kept = pages[of.key]
-        kept?.pick?.openedAgain()
+        // The listener asked for these sources, so an older page does not hide them.
+        val given = found?.takeUnless { byItself }
+        if (given != null) kept?.of = of
+        kept?.pick?.openedAgain(given)
         val page = kept ?: Page(of).also {
-            val found = of.earlier.takeIf { it.isNotEmpty() }?.let { FfiPickFound(of.searchId, it) }
             it.pick = core.openSourcePick(of.target, found, it)
             pages[of.key] = it
         }
+        current.value?.pick?.takeIf { it !== page.pick }?.putAway()
         page.show()
-        cameIntoSight()
+        takeMessageBack()
+    }
+
+    /** The view of the open page is shown again. */
+    internal fun cameIntoSight() {
+        current.value?.pick?.cameIntoSight()
+        takeMessageBack()
+    }
+
+    /** The open page stays open, and nobody sees it. */
+    internal fun wentOutOfSight() {
+        current.value?.pick?.putAway()
     }
 
     /** What a message said of the page is on the page itself. */
-    internal fun cameIntoSight() {
+    private fun takeMessageBack() {
         if (notices.of == current.value?.of?.key) dismissNotice()
     }
 
     fun hide() {
+        current.value?.pick?.putAway()
         current.value = null
     }
 

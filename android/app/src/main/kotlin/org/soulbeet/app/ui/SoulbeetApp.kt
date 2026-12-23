@@ -59,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -127,6 +128,7 @@ import org.soulbeet.app.ui.components.LocalPageEnd
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.components.MiniPlayerMint
 import org.soulbeet.app.ui.components.PickNoticeCard
+import org.soulbeet.app.ui.components.PickNoticeTime
 import org.soulbeet.app.ui.components.PickNoticePopup
 import org.soulbeet.app.ui.components.PlayControlIcon
 import org.soulbeet.app.ui.components.PlaybackDeviceLabel
@@ -606,7 +608,10 @@ private fun MainStudioShell(
 
                 AppTab.SEARCH -> if (isDirect) {
                     val found by viewModel.direct.picks.shown.collectAsStateWithLifecycle()
-                    LaunchedEffect(Unit) { viewModel.direct.cameIntoSight() }
+                    DisposableEffect(Unit) {
+                        viewModel.direct.cameIntoSight()
+                        onDispose(viewModel.direct::wentOutOfSight)
+                    }
                     DirectSearchPage(
                         direct = direct,
                         words = state.searchQuery,
@@ -714,6 +719,7 @@ private fun MainStudioShell(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    PickNoticeTime(pickNotice, viewModel.sourcePicks::dismissNotice)
                     pickNotice?.takeIf { !hasOpenOverlay }?.let { notice ->
                         PickNoticeCard(notice, viewTransfers, viewModel.sourcePicks::dismissNotice)
                     }

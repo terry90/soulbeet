@@ -669,6 +669,9 @@
   .-my-\[2px\] {
     margin-block: calc(2px * -1);
   }
+  .-my-\[5px\] {
+    margin-block: calc(5px * -1);
+  }
   .-my-\[7px\] {
     margin-block: calc(7px * -1);
   }
@@ -7808,6 +7811,12 @@
     animation-timeline: scroll(self);
     animation-range: calc(100% - 2.5rem) 100%;
   }
+  .fade-right {
+    mask-image: linear-gradient(to right, black calc(100% - var(--fade-bottom)), transparent);
+    animation: fade-bottom linear both;
+    animation-timeline: scroll(self x);
+    animation-range: calc(100% - 2.5rem) 100%;
+  }
   .modal-area::before {
     content: "";
     flex: var(--modal-room, 1) 9999 var(--modal-top, 0px);
@@ -8232,7 +8241,6 @@ body {
 }
 .beet-undo-page {
   position: relative;
-  z-index: 60;
   flex: none;
   height: 0;
 }

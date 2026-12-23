@@ -2,13 +2,13 @@
 
 use super::*;
 
-fn cards(pick: &SourcePick) -> Vec<String> {
+fn cards(pick: &Page) -> Vec<String> {
     (pick.view(0).cards.iter())
         .map(|card| card.key.clone())
         .collect()
 }
 
-fn finds(pick: &mut SourcePick, whose: SearchFor, owner: &str, score: f64) {
+fn finds(pick: &mut Page, whose: SearchFor, owner: &str, score: f64) {
     let files = ["1", "2", "3"].map(|id| song(owner, id)).to_vec();
     let search = format!("of-{owner}");
     pick.search_found(whose, SOULSEEK, &search, vec![source(score, files)], true);
@@ -19,9 +19,9 @@ const BETTER: &str = "slskd::better::Driftwood Codes";
 
 #[test]
 fn better_sources_that_come_later_stand_below_what_was_seen() {
-    let ticks = |pick: &mut SourcePick| pick.toggle_song(&item_song("1"));
-    let opens = |pick: &mut SourcePick| pick.toggle_card(ITEM);
-    for works in [&ticks as &dyn Fn(&mut SourcePick), &opens] {
+    let ticks = |pick: &mut Page| pick.toggle_song(&item_song("1"));
+    let opens = |pick: &mut Page| pick.toggle_card(ITEM);
+    for works in [&ticks as &dyn Fn(&mut Page), &opens] {
         let mut pick = page();
         works(&mut pick);
         finds(&mut pick, SearchFor::Page, "good", 0.95);
