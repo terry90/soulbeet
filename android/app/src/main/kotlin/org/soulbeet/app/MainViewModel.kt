@@ -1247,6 +1247,7 @@ class MainViewModel @JvmOverloads constructor(
     /** Every start and every change of the queue passes here, on this phone or on a device it controls. */
     private val musicChosen: () -> Unit = {
         if (_controlledDeviceId.value != null) deviceMusic.chosenFromHere(System.currentTimeMillis())
+        closeMoveQuestion()
         otherMusicPlays()
     }
     private val musicChoices = java.util.concurrent.atomic.AtomicLong(0L)
@@ -1256,7 +1257,7 @@ class MainViewModel @JvmOverloads constructor(
         followedBefore.value = null
         libraryTracks.dropQueue()
         musicChoices.incrementAndGet()
-        connectController.moves.forget()
+        connectController.moves.forgetMove()
     }
 
     /** Compare two of them around a wait: once they differ, the listener has moved on meanwhile. */
@@ -9897,7 +9898,9 @@ class MainViewModel @JvmOverloads constructor(
         val lost = _uiState.value.elsewhere?.takeIf { it.away } ?: return
         // Another device is the active one by now. Play has to start here all the same.
         userDismissedRemoteAutoForDeviceId = _uiState.value.connectState?.activeDeviceId
+        val question = moveQuestion.value?.takeIf { it.device.deviceId != _uiState.value.config.deviceId }
         setControlledDeviceInternal(null, clearDismissed = false)
+        connectController.moves.askWhich(question)
         showNotice(savedLanguageString(R.string.player_connect_lost, lost.name))
     }
 

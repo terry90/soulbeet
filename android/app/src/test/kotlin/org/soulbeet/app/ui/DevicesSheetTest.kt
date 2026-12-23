@@ -2,21 +2,27 @@ package org.soulbeet.app.ui
 
 import androidx.activity.ComponentDialog
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import java.time.Duration
 import org.junit.Assert.assertEquals
@@ -100,12 +106,16 @@ class DevicesSheetTest {
     private val question = mutableStateOf<MoveQuestion?>(null)
     private val asked = mutableListOf<String>()
     private var closed = 0
+    private var answers: (String) -> Unit = {}
 
     private fun open(first: AppUiState = here, text: Float = 1f) {
         RuntimeEnvironment.setFontScale(text)
         state.value = first
         val actions = DeviceActions(
-            moveTo = { id, replaces -> asked += "move $id $replaces" },
+            moveTo = { id, replaces ->
+                asked += "move $id $replaces"
+                answers(id)
+            },
             control = { asked += "control $it" },
             closeQuestion = { asked += "close question" },
             tryAgain = { asked += "again" },
@@ -129,8 +139,24 @@ class DevicesSheetTest {
         compose.waitForIdle()
     }
 
+    /** The next press of a listener, and not the second tap of a double tap. */
+    private fun SemanticsNodeInteraction.press() {
+        ShadowSystemClock.advanceBy(Duration.ofMillis(501))
+        performClick()
+    }
+
+    private fun SemanticsNodeInteraction.center() = fetchSemanticsNode().boundsInRoot.center
+
+    /** A finger comes down there, whatever stands there by now. */
+    private fun tap(at: Offset, after: Long) {
+        ShadowSystemClock.advanceBy(Duration.ofMillis(after))
+        compose.onAllNodes(isRoot()).onLast().performTouchInput { click(at) }
+        compose.waitForIdle()
+    }
+
     private fun string(id: Int, vararg args: Any) = RuntimeEnvironment.getApplication().getString(id, *args)
     private fun row(text: String) = compose.onNode(hasText(text) and hasClickAction())
+    private fun answer(text: String) = compose.onNode(hasText(text, substring = true) and hasClickAction())
     private fun says(text: String) = compose.onNodeWithText(text, substring = true).assertExists()
 
     @Test
@@ -139,11 +165,11 @@ class DevicesSheetTest {
         compose.saveScreen("devices-here")
         says("Playing on this phone")
         compose.onNodeWithText("Pixel").assertIsDisplayed()
-        row("Nothing playing").assertHeightIsAtLeast(64.dp).performClick()
+        row("Nothing playing").assertHeightIsAtLeast(64.dp).press()
         row("Paused · Night Bus").assertHeightIsAtLeast(64.dp)
         row("Paused · Signal Path").assertHeightIsAtLeast(64.dp)
-        compose.onNodeWithContentDescription("More for Kitchen").performClick()
-        compose.onNodeWithText("Control without moving music").performClick()
+        compose.onNodeWithContentDescription("More for Kitchen").press()
+        compose.onNodeWithText("Control without moving music").press()
         compose.runOnIdle { assertEquals(listOf("move k null", "control k"), asked) }
     }
 
@@ -153,9 +179,9 @@ class DevicesSheetTest {
         turn { question.value = MoveQuestion(MoveEnd("l", "Living room"), nightBus) }
         compose.saveScreen("devices-question")
         says("What should play there?")
-        row("Moves there from this phone. Replaces Night Bus and its queue.").performScrollTo().performClick()
-        row("Already there. This phone pauses and controls Living room.").performScrollTo().performClick()
-        row("What should play there?").performScrollTo().performClick()
+        row("Moves there from this phone. Replaces Night Bus and its queue.").performScrollTo().press()
+        row("Already there. This phone pauses and controls Living room.").performScrollTo().press()
+        row("What should play there?").performScrollTo().press()
         compose.runOnIdle { assertEquals(listOf("move l s9", "control l", "close question"), asked) }
     }
 
@@ -173,13 +199,87 @@ class DevicesSheetTest {
         compose.saveScreen("devices-no-answer")
         says("Kitchen did not answer")
         says("Paused on this phone at 01:44")
-        row("Play here").assertHeightIsAtLeast(48.dp).performClick()
-        row("Try again").assertHeightIsAtLeast(48.dp).performClick()
+        row("Play here").assertHeightIsAtLeast(48.dp).press()
+        row("Try again").assertHeightIsAtLeast(48.dp).press()
         compose.runOnIdle { assertEquals(listOf("stay", "again"), asked) }
 
         val gone = here.connectState!!.run { copy(devices = devices.filter { it.deviceId != "k" }) }
         turn { state.value = state.value.copy(connectState = gone) }
         compose.onNodeWithText("Try again").assertDoesNotExist()
+        row("No longer online").assertIsNotEnabled()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w390dp-h664dp-xhdpi")
+    fun aDoubleTapOnALowRowOnlyOpensItsQuestion() {
+        val more = here.connectState!!.run {
+            copy(
+                devices = devices + device("o", "Office") + device("s", "Studio"),
+                snapshots = snapshots + ("s" to nightBus),
+            )
+        }
+        open(here.copy(connectState = more).known())
+        answers = { if (it == "s" && question.value == null) question.value = MoveQuestion(MoveEnd("s", "Studio"), nightBus) }
+        row("Studio").performScrollTo()
+        val finger = row("Studio").center()
+        tap(finger, after = 501)
+        tap(finger, after = 200)
+        compose.runOnIdle { assertEquals(listOf("move s null"), asked) }
+        answer("Replaces Night Bus").press()
+        compose.runOnIdle { assertEquals(listOf("move s null", "move s s9"), asked) }
+    }
+
+    @Test
+    fun aTapThatComesAfterAnotherRowCountsForNothingThatHasMovedThere() {
+        open()
+        answers = { if (it == "l" && question.value == null) question.value = MoveQuestion(MoveEnd("l", "Living room"), nightBus) }
+        val below = row("Bedroom").center()
+        tap(row("Living room").center(), after = 501)
+        tap(below, after = 200)
+        compose.runOnIdle { assertEquals(listOf("move l null"), asked) }
+    }
+
+    @Test
+    fun aTapJustAfterTheAnswerDoesNotBringTheMusicBack() {
+        open()
+        val finger = row("Kitchen").center()
+        tap(finger, after = 501)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(650))
+        turn { state.value = here.controls("k") }
+        assertEquals(finger, row("This phone").center())
+        tap(finger, after = 50)
+        compose.runOnIdle { assertEquals(listOf("move k null"), asked) }
+        tap(finger, after = 501)
+        compose.runOnIdle { assertEquals(listOf("move k null", "move phone null"), asked) }
+    }
+
+    @Test
+    fun theQuestionStaysWhenItsDeviceLeavesUntilTheListenerClosesIt() {
+        open()
+        turn { question.value = MoveQuestion(MoveEnd("l", "Living room"), nightBus) }
+        val place = row("Living room").getUnclippedBoundsInRoot()
+        turn { state.value = here.copy(connectState = here.connectState!!.run { copy(devices = devices.filter { it.deviceId != "l" }) }) }
+        compose.saveScreen("devices-question-gone")
+        assertEquals(place, row("Living room").getUnclippedBoundsInRoot())
+        row("No longer online").assertExists()
+        listOf("Replaces Night Bus", "Already there.").forEach { answer(it).assertIsNotEnabled() }
+        val (off, next) = answer("Already there.").center() to row("Kitchen").center()
+        tap(off, after = 501)
+        tap(next, after = 200)
+        compose.runOnIdle { assertEquals("a press beside it counts as the last one", emptyList<String>(), asked) }
+        row("Living room").press()
+        compose.runOnIdle { assertEquals(listOf("close question"), asked) }
+    }
+
+    @Test
+    fun aDeviceThatWasAwayFromTheStartGetsItsRowWhenItsControlEnds() {
+        val without = here.connectState!!.run { copy(devices = devices.filter { it.deviceId != "k" }) }
+        open(here.controls("k").run { copy(awayDevice = controlledDevice!!.copy(snapshot = signalPath), connectState = without) })
+        says("Reconnecting to Kitchen…")
+        val (place, next) = row("This phone").getUnclippedBoundsInRoot() to row("Living room").getUnclippedBoundsInRoot()
+        turn { state.value = here.copy(connectState = without) }
+        assertEquals(place, row("Kitchen").getUnclippedBoundsInRoot())
+        assertEquals(next, row("Living room").getUnclippedBoundsInRoot())
         row("No longer online").assertIsNotEnabled()
     }
 
@@ -194,9 +294,9 @@ class DevicesSheetTest {
         says("You control it from here")
         assertEquals(place, row("This phone").getUnclippedBoundsInRoot())
         assertEquals(next, row("Living room").getUnclippedBoundsInRoot())
-        row("This phone").performClick()
-        compose.onNodeWithContentDescription("More for This phone").performClick()
-        compose.onNodeWithText("Stop controlling Kitchen").performClick()
+        row("This phone").press()
+        compose.onNodeWithContentDescription("More for This phone").press()
+        compose.onNodeWithText("Stop controlling Kitchen").press()
         compose.runOnIdle { assertEquals(listOf("move phone null", "control null"), asked) }
         turn { state.value = here.controls("k", playing = false) }
         says("Paused on Kitchen")
@@ -213,7 +313,7 @@ class DevicesSheetTest {
         }
         compose.saveScreen("devices-away")
         says("Reconnecting to Kitchen…")
-        row("This phone").performClick()
+        row("This phone").press()
         compose.runOnIdle { assertEquals(listOf("move phone null"), asked) }
     }
 
@@ -229,7 +329,7 @@ class DevicesSheetTest {
         compose.saveScreen("devices-unreachable")
         says("Devices can’t be reached")
         says("Your music keeps playing here.")
-        row("Reconnect").assertHeightIsAtLeast(48.dp).performClick()
+        row("Reconnect").assertHeightIsAtLeast(48.dp).press()
         turn { state.value = here.copy(config = here.config.copy(offlineOnly = true)) }
         says("Offline mode is on")
         compose.onNodeWithText("Kitchen").assertDoesNotExist()
@@ -239,17 +339,17 @@ class DevicesSheetTest {
     @Test
     fun thePhoneGetsAnotherNameInItsOwnLine() {
         open()
-        compose.onNodeWithContentDescription("Rename this device").performClick()
+        compose.onNodeWithContentDescription("Rename this device").press()
         val field = compose.onNode(hasSetTextAction())
         compose.saveScreen("devices-rename")
         field.performTextReplacement(" ")
         compose.onNodeWithContentDescription("Save device name").assertIsNotEnabled()
         field.performTextReplacement(" Garden phone ")
-        compose.onNodeWithContentDescription("Save device name").performClick()
+        compose.onNodeWithContentDescription("Save device name").press()
         field.assertDoesNotExist()
-        compose.onNodeWithContentDescription("Rename this device").performClick()
-        compose.onNodeWithContentDescription("Cancel rename").performClick()
-        compose.onNodeWithContentDescription("Rename this device").performClick()
+        compose.onNodeWithContentDescription("Rename this device").press()
+        compose.onNodeWithContentDescription("Cancel rename").press()
+        compose.onNodeWithContentDescription("Rename this device").press()
         back()
         field.assertDoesNotExist()
         assertEquals("the name first", 0, closed)
@@ -263,11 +363,11 @@ class DevicesSheetTest {
         fun with(vararg devices: FfiConnectDevice) = here.connectState!!.copy(devices = devices.toList())
         val (one, two) = device("k", "Kitchen") to device("k2", "Kitchen")
         open(here.copy(connectState = with(one, two)).known().copy(connectState = with(two, one)))
-        row("Kitchen").performClick()
-        row("Kitchen (2)").performClick()
+        row("Kitchen").press()
+        row("Kitchen (2)").press()
         turn { state.value = state.value.copy(connectState = with(two)) }
         ShadowSystemClock.advanceBy(Duration.ofMillis(501))
-        row("Kitchen (2)").performClick()
+        row("Kitchen (2)").press()
         compose.runOnIdle { assertEquals(listOf("move k null", "move k2 null", "move k2 null"), asked) }
     }
 

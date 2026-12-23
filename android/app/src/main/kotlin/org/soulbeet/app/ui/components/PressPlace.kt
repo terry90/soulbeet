@@ -11,12 +11,29 @@ private const val SAME_PRESS_MS = 500L
  */
 internal class PressPlace(private val now: () -> Long = SystemClock::uptimeMillis) {
     private var last: Long? = null
+    private var moving = false
 
     /** Takes every press on the place, also one that does nothing, and says whether it counts. */
     fun press(): Boolean {
         val at = now()
         val since = last?.let { at - it }
         last = at
-        return since == null || since >= SAME_PRESS_MS
+        return !moving && (since == null || since >= SAME_PRESS_MS)
+    }
+
+    /** Something else stands there now. */
+    fun changed() {
+        last = now()
+    }
+
+    /** No press counts until what [move] does under the finger has come to rest. */
+    suspend fun whileMoving(move: suspend () -> Unit) {
+        moving = true
+        try {
+            move()
+        } finally {
+            moving = false
+            changed()
+        }
     }
 }

@@ -6,6 +6,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -46,7 +48,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -60,6 +64,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -171,9 +177,12 @@ private class DevicePlaces {
     private var order = emptyList<FfiConnectDevice>()
     private var inCard = ""
 
-    fun update(known: List<KnownDevice>, online: List<FfiConnectDevice>, here: FfiConnectDevice, playsNow: String) {
+    /** [plays] has its place from the start, also when it is out of reach by then. */
+    fun update(known: List<KnownDevice>, online: List<FfiConnectDevice>, here: FfiConnectDevice, plays: FfiConnectDevice) {
         val first = order.isEmpty()
-        val now = inOrderOfArrival(known, online).filter { it.deviceId != here.deviceId }
+        val playsNow = plays.deviceId
+        val all = if (online.any { it.deviceId == playsNow }) online else online + plays
+        val now = inOrderOfArrival(known, all).filter { it.deviceId != here.deviceId }
         val kept = order.ifEmpty { listOf(here) }
         order = kept.map { old -> (now + here).firstOrNull { it.deviceId == old.deviceId } ?: old } +
             now.filter { new -> kept.none { it.deviceId == new.deviceId } }
@@ -238,9 +247,10 @@ internal fun DevicesContent(
 
     val places = remember { DevicePlaces() }
     val here = FfiConnectDevice(config.deviceId, config.deviceName, FfiDevicePlatform.ANDROID, false, 0L, null)
-    places.update(state.knownDevices, online, here, state.elsewhere?.id ?: config.deviceId)
     val names = state.deviceNames()
     val elsewhere = state.elsewhere
+    val plays = elsewhere?.let { FfiConnectDevice(it.id, it.name, it.platform, false, 0L, null) } ?: here
+    places.update(state.knownDevices, online, here, plays)
     val music = remember(state.playback, connect, movingSong) {
         places.all().associate { device ->
             val held = if (device.deviceId == config.deviceId) state.ownMusic() else connect?.snapshotOf(device.deviceId)
@@ -269,6 +279,15 @@ internal fun DevicesContent(
         else -> NoDevices.UNREACHABLE
     }
     val words = QuestionWords(shown.title.takeIf { it.isNotBlank() }, shown.coverArtId, elsewhere, artAuthority)
+    val press = remember { PressPlace() }
+    val standing = rows.map { it.id } to question?.device?.deviceId
+    var stood by remember { mutableStateOf(standing) }
+    SideEffect {
+        // A new row at the end moves none of the others.
+        val (before, asked) = stood
+        if (rows.take(before.size).map { it.id } != before || asked != standing.second) press.changed()
+        stood = standing
+    }
     // The room of the list is decided once, so that title and card stay where they are.
     val atFirst = remember { AtFirst(rows, none, words, state.knownDevices) }
     val waits = move?.takeUnless { it.isMoving }
@@ -338,26 +357,28 @@ internal fun DevicesContent(
             ListRoom(atFirst)
             Column(if (low) Modifier.fillMaxWidth() else Modifier.matchParentSize().verticalScroll(rememberScrollState())) {
                 rows.forEachIndexed { index, row ->
-                    val asked = question?.takeIf { it.device.deviceId == row.id && hasMusic && row.there }
                     val after = rows.getOrNull(index - 1)
-                    DeviceRowView(
-                        row = row,
-                        line = index > 0 && asked == null && question?.device?.deviceId != after?.id,
-                        hasMusic = hasMusic,
-                        ownName = config.deviceName,
-                        question = asked,
-                        words = words,
-                        arrives = goesTo == row.id,
-                        disabled = goesTo != null,
-                        renaming = renaming,
-                        actions = actions,
-                    )
+                    key(row.id) {
+                        DeviceRowView(
+                            row = row,
+                            line = index > 0 && question?.device?.deviceId.let { it != row.id && it != after?.id },
+                            hasMusic = hasMusic,
+                            ownName = config.deviceName,
+                            question = question?.takeIf { it.device.deviceId == row.id },
+                            words = words,
+                            arrives = goesTo == row.id,
+                            disabled = goesTo != null,
+                            press = press,
+                            renaming = renaming,
+                            actions = actions,
+                        )
+                    }
                 }
                 if (none != null) NoDevicesRow(none, elsewhere == null && shown.isPlaying, actions.reconnect)
             }
         }
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = Outer)) {
+    Column(Modifier.fillMaxWidth().remembersPresses(press).padding(horizontal = Outer)) {
         Header(onDismiss)
         Spacer(Modifier.height(8.dp))
         if (beside) {
@@ -739,6 +760,24 @@ private fun stateLine(row: DeviceRow, ownName: String, song: String?): String {
     }
 }
 
+/** One guard for the whole list. */
+private fun Modifier.pressable(press: PressPlace, enabled: Boolean, onClick: () -> Unit): Modifier =
+    clickable(enabled = enabled, role = Role.Button) { if (press.press()) onClick() }
+
+/** Any press in here counts as the last one, also one beside a button or on a row that is off. */
+private fun Modifier.remembersPresses(press: PressPlace): Modifier = pointerInput(press) {
+    awaitEachGesture {
+        // Final comes after the button under the finger has asked about the press before.
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+        var tap = true
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Final)
+            tap = tap && event.changes.all { (it.position - down.position).getDistance() <= viewConfiguration.touchSlop }
+        } while (event.changes.any { it.pressed })
+        if (tap) press.changed()
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DeviceRowView(
@@ -750,21 +789,22 @@ private fun DeviceRowView(
     words: QuestionWords,
     arrives: Boolean,
     disabled: Boolean,
+    press: PressPlace,
     renaming: Renaming,
     actions: DeviceActions,
 ) {
     val colors = LocalSoulbeetColors.current
-    val press = remember { PressPlace() }
     val open = question != null
     val asks = hasMusic && row.there && row.music is MusicThere.Own
     val name = if (row.own) stringResource(R.string.player_devices_this_phone) else row.name
     val state = when {
+        open && !row.there -> stateLine(row, ownName, words.song)
         open && row.own -> stringResource(R.string.player_devices_what_here)
         open -> stringResource(R.string.player_devices_what_there)
         else -> stateLine(row, ownName, words.song)
     }
     val intoView = remember { BringIntoViewRequester() }
-    LaunchedEffect(open) { if (open) intoView.bringIntoView() }
+    LaunchedEffect(open) { if (open) press.whileMoving(intoView::bringIntoView) }
     Column(
         Modifier
             .fillMaxWidth()
@@ -794,12 +834,8 @@ private fun DeviceRowView(
                 Modifier
                     .fillMaxWidth()
                     .clip(SoulbeetShapes.md)
-                    .clickable(enabled = row.there && !disabled, role = Role.Button) {
-                        when {
-                            !press.press() -> Unit
-                            open -> actions.closeQuestion()
-                            else -> actions.moveTo(row.id, null)
-                        }
+                    .pressable(press, enabled = open || (row.there && !disabled)) {
+                        if (open) actions.closeQuestion() else actions.moveTo(row.id, null)
                     }
                     .alpha(if (!row.there || (disabled && !arrives)) 0.45f else 1f)
                     .heightIn(min = rowHeight)
@@ -834,7 +870,7 @@ private fun DeviceRowView(
                 }
             }
         }
-        if (question != null) WhichMusic(row, question.held, words, actions)
+        if (question != null) WhichMusic(row, question.held, words, hasMusic, press, actions)
     }
 }
 
@@ -881,13 +917,15 @@ private fun WhichMusic(
     row: DeviceRow,
     held: FfiPlaybackSnapshot,
     words: QuestionWords,
+    hasMusic: Boolean,
+    press: PressPlace,
     actions: DeviceActions,
 ) {
     val title = (musicThere(held, null) as? MusicThere.Own)?.title
     WhichMusic(
         row, title, held.coverArtId, words,
-        onMove = { actions.moveTo(row.id, held.givesWay()) },
-        onStay = { actions.control(row.id.takeUnless { _ -> row.own }) },
+        move = Modifier.pressable(press, row.there && hasMusic) { actions.moveTo(row.id, held.givesWay()) },
+        stay = Modifier.pressable(press, row.there) { actions.control(row.id.takeUnless { _ -> row.own }) },
     )
 }
 
@@ -897,8 +935,8 @@ private fun WhichMusic(
     title: String?,
     coverArtId: String?,
     words: QuestionWords,
-    onMove: () -> Unit,
-    onStay: () -> Unit,
+    move: Modifier = Modifier,
+    stay: Modifier = Modifier,
 ) {
     val from = words.elsewhere?.let { shortName(it.name) }
     val name = shortName(row.name)
@@ -925,23 +963,23 @@ private fun WhichMusic(
         )
     }
     Column(
-        Modifier.fillMaxWidth().padding(start = Inner, end = Inner, bottom = 14.dp),
+        Modifier.fillMaxWidth().padding(start = Inner, end = Inner, bottom = 14.dp).alpha(if (row.there) 1f else 0.45f),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Choice(words.coverArtId, words.artAuthority, words.song ?: ownQueue, "$moves $replaces", onMove)
-        Choice(coverArtId, words.artAuthority, title ?: ownQueue, stays.joinToString(" "), onStay)
+        Choice(words.coverArtId, words.artAuthority, words.song ?: ownQueue, "$moves $replaces", move)
+        Choice(coverArtId, words.artAuthority, title ?: ownQueue, stays.joinToString(" "), stay)
     }
 }
 
 @Composable
-private fun Choice(coverArtId: String?, artAuthority: String, title: String, words: String, onClick: () -> Unit) {
+private fun Choice(coverArtId: String?, artAuthority: String, title: String, words: String, pressed: Modifier) {
     val colors = LocalSoulbeetColors.current
     Row(
         Modifier
             .fillMaxWidth()
             .clip(SoulbeetShapes.md)
             .background(colors.surfaceHighest.copy(alpha = 0.7f))
-            .clickable(role = Role.Button, onClick = onClick)
+            .then(pressed)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1017,7 +1055,7 @@ private fun ListRoom(atFirst: AtFirst) {
         Box {
             atFirst.rows.forEach { row ->
                 val music = row.music as? MusicThere.Own ?: return@forEach
-                WhichMusic(row, music.title, null, atFirst.words, onMove = {}, onStay = {})
+                WhichMusic(row, music.title, null, atFirst.words)
             }
         }
     }

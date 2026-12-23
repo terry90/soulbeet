@@ -550,7 +550,7 @@ class SoulbeetConnectController internal constructor(
     internal fun enqueueConnectCommand(command: FfiConnectCommand, sender: String = "") {
         if (command is FfiConnectCommand.TransferPlayback) {
             if (!arrivals.take(command.moveId, command.snapshot)) return
-            moves.forget()
+            moves.forgetMove()
         }
         val gen = when (command) {
             is FfiConnectCommand.Pause,
@@ -664,7 +664,7 @@ class SoulbeetConnectController internal constructor(
         // Whoever starts the music here has decided about an open move, also without the app.
         appScope.launch {
             mediaRepository.playbackState.map { it.playWhenReady }.distinctUntilChanged()
-                .collect { plays -> if (plays) moves.forget() }
+                .collect { plays -> if (plays) moves.forgetMove() }
         }
 
         // Observe MediaControllerBridge triggers (seek, shuffle, repeat, queue edits, timeline updates).
