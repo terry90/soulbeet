@@ -531,6 +531,8 @@ pub(crate) async fn run_search(
     let fresh = NewBatch {
         batch_id: run.batch_id.clone(),
         label: auto_batch_label(&picked),
+        // The whole album was asked for, whatever its source has of it.
+        album: query.whole_album(usize::MAX),
         backend: routed,
         target,
         import_mode: run.import_mode,

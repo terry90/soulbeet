@@ -489,16 +489,7 @@ impl TransferCard {
 
     /// How much of it is downloaded, without the songs that were cancelled.
     pub fn percent(&self) -> u8 {
-        let shares: Vec<f64> = (self.rows.iter())
-            .filter_map(|row| match row.state {
-                DownloadState::Cancelled => None,
-                DownloadState::Queued | DownloadState::InProgress | DownloadState::Failed(_) => {
-                    Some(row.percent.clamp(0.0, 100.0))
-                }
-                _ => Some(100.0),
-            })
-            .collect();
-        whole_percent(shares.iter().sum::<f64>() / shares.len().max(1) as f64)
+        percent_of(&self.rows)
     }
 
     /// The songs whose download can still be stopped.
@@ -546,6 +537,20 @@ impl TransferCard {
     pub fn is_cancelled(&self) -> bool {
         self.count(SongStatus::Cancelled) == self.rows.len()
     }
+}
+
+/// How much of `rows` is downloaded, without the songs that were cancelled.
+pub(crate) fn percent_of<'a>(rows: impl IntoIterator<Item = &'a DownloadProgress>) -> u8 {
+    let shares: Vec<f64> = (rows.into_iter())
+        .filter_map(|row| match row.state {
+            DownloadState::Cancelled => None,
+            DownloadState::Queued | DownloadState::InProgress | DownloadState::Failed(_) => {
+                Some(row.percent.clamp(0.0, 100.0))
+            }
+            _ => Some(100.0),
+        })
+        .collect();
+    whole_percent(shares.iter().sum::<f64>() / shares.len().max(1) as f64)
 }
 
 /// Whether the row's download can still be stopped.

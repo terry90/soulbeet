@@ -2483,6 +2483,7 @@ pub(crate) async fn process_next_upgrade_with_deps_in(
     let fresh = NewBatch {
         batch_id,
         label: format!("Archival FLAC: {} - {}", upgrade.artist, upgrade.title),
+        album: None,
         backend: archival_backend_id.to_string(),
         target,
         import_mode: ImportMode::Singleton,

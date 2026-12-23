@@ -2063,6 +2063,7 @@ mod tests {
             request: None,
             index: None,
             import_sent: false,
+            asked_album: None,
         }
     }
 
