@@ -1032,6 +1032,14 @@
     <string name="modal_edit">Bearbeiten</string>
     <string name="modal_loading_more">Weitere werden geladen...</string>
     <string name="modal_lossy_chip">LOSSY · %1$s</string>
+    <string name="modal_offline_ask">„Nur offline“ einschalten?</string>
+    <string name="modal_offline_ask_copying">Musik, die hier noch gespeichert wird, hält an und geht weiter, sobald du wieder online bist.</string>
+    <string name="modal_offline_ask_device">Du steuerst %1$s dann nicht mehr.</string>
+    <string name="modal_offline_ask_requested">Der Server macht mit allem weiter, was noch unterwegs ist. Du siehst es, sobald du wieder online bist.</string>
+    <string name="modal_offline_ask_unanswered">Der Server hat deine letzte Anfrage noch nicht bestätigt. Sieh nach, sobald du wieder online bist.</string>
+    <string name="modal_offline_back_online">Wieder online</string>
+    <string name="modal_offline_not_saved">Diese Einstellung wurde nicht gespeichert</string>
+    <string name="modal_offline_turn_on">Einschalten</string>
     <string name="modal_retry">Erneut versuchen</string>
     <string name="modal_saving">Speichern...</string>
     <string name="modal_select_all">Alle auswählen</string>

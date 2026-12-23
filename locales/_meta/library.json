@@ -160,6 +160,40 @@
     "slot": "compact_pill",
     "max_chars": 24
   },
+  "modal.offline_back_online": {
+    "context": "A short message once the server has answered after Go online",
+    "android": "app"
+  },
+  "modal.offline_not_saved": {
+    "context": "Offline only could not be turned on or off",
+    "android": "app"
+  },
+  "modal.offline_ask": {
+    "context": "Title of the question before Offline only goes on",
+    "android": "app"
+  },
+  "modal.offline_ask_device": {
+    "context": "In that question. {device} is the name of another device",
+    "android": "app"
+  },
+  "modal.offline_ask_requested": {
+    "context": "In that question. Downloads and shared music",
+    "android": "app"
+  },
+  "modal.offline_ask_unanswered": {
+    "context": "In that question",
+    "android": "app"
+  },
+  "modal.offline_ask_copying": {
+    "context": "In that question. Copies for this phone or computer",
+    "android": "app"
+  },
+  "modal.offline_turn_on": {
+    "slot": "button",
+    "max_chars": 20,
+    "context": "Agrees to that question",
+    "android": "app"
+  },
   "modal.online": {
     "slot": "compact_pill",
     "max_chars": 16

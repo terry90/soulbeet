@@ -76,6 +76,7 @@ import org.soulbeet.app.data.LinkDeviceView
 import org.soulbeet.app.data.LinkPhase
 import org.soulbeet.app.data.ListenerProtectionUi
 import org.soulbeet.app.data.NotSaved
+import org.soulbeet.app.data.OfflineQuestion
 import org.soulbeet.app.data.PairingCode
 import org.soulbeet.app.data.ParsedPairingUri
 import org.soulbeet.app.data.PlaylistReviewUi
@@ -441,6 +442,20 @@ internal class TurnedPhoneTest(private val opened: Opened, private val text: Flo
                     )
                 }
                 stays("Delete 20 files")
+            },
+            Opened("the question before Offline only") {
+                signedIn {
+                    copy(
+                        offlineQuestion = OfflineQuestion(
+                            device = "Kitchen",
+                            requested = true,
+                            unanswered = false,
+                            copying = true,
+                            inPlace = false,
+                        ),
+                    )
+                }
+                stays("Turn on Offline only?")
             },
             Opened("the search of the settings") {
                 signedIn { copy(showSettingsSheet = true) }

@@ -1032,6 +1032,14 @@
     <string name="modal_edit">Modifier</string>
     <string name="modal_loading_more">Chargement...</string>
     <string name="modal_lossy_chip">LOSSY · %1$s</string>
+    <string name="modal_offline_ask">Activer Hors ligne uniquement ?</string>
+    <string name="modal_offline_ask_copying">La musique en cours d’enregistrement ici s’arrête et reprend une fois de retour en ligne.</string>
+    <string name="modal_offline_ask_device">Vous ne contrôlerez plus %1$s.</string>
+    <string name="modal_offline_ask_requested">Le serveur continue tout ce qui est encore en cours. Vous le verrez une fois de retour en ligne.</string>
+    <string name="modal_offline_ask_unanswered">Le serveur n’a pas encore confirmé votre dernière demande. Vérifiez-la une fois de retour en ligne.</string>
+    <string name="modal_offline_back_online">De retour en ligne</string>
+    <string name="modal_offline_not_saved">Ce réglage n’a pas pu être enregistré</string>
+    <string name="modal_offline_turn_on">Activer</string>
     <string name="modal_retry">Réessayer</string>
     <string name="modal_saving">Enregistrement...</string>
     <string name="modal_select_all">Tout sélectionner</string>

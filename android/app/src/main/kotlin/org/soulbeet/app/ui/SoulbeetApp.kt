@@ -154,6 +154,7 @@ import org.soulbeet.app.ui.screens.MixDetailSheet
 import org.soulbeet.app.ui.screens.MoodBar
 import org.soulbeet.app.ui.screens.NotificationsInboxSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
+import org.soulbeet.app.ui.screens.OfflineQuestionDialog
 import org.soulbeet.app.ui.screens.QueueActions
 import org.soulbeet.app.ui.screens.OnboardingScreen
 import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
@@ -415,7 +416,7 @@ private fun MainStudioShell(
                 onOpenConnect = { viewModel.setShowConnectSheet(true) },
                 onOpenNotifications = viewModel::openNotificationsInbox,
                 onOpenTransfers = { viewModel.setShowTransfersSheet(true) },
-                onToggleOffline = viewModel::toggleOfflineOnly,
+                onToggleOffline = { viewModel.setOfflineOnly(!state.config.offlineOnly) },
                 onOpenSettings = { viewModel.setShowSettingsSheet(true) },
             )
         },
@@ -444,7 +445,7 @@ private fun MainStudioShell(
                         onPlay = { viewModel.playMood() },
                         onRetry = viewModel::retryMood,
                         onReset = viewModel::resetMoodFilter,
-                        onGoOnline = viewModel::toggleOfflineOnly,
+                        onGoOnline = { viewModel.setOfflineOnly(false) },
                         onSave = viewModel::openSaveLivingMixSheet,
                         modifier = Modifier.windowInsetsPadding(safeEdges),
                     )
@@ -582,7 +583,7 @@ private fun MainStudioShell(
                     state = state,
                     artAuthority = viewModel.artAuthority,
                     bottomContentPadding = contentPadding,
-                    onToggleOfflineOnly = viewModel::toggleOfflineOnly,
+                    onToggleOfflineOnly = { viewModel.setOfflineOnly(!state.config.offlineOnly) },
                     onSelectCategory = viewModel::setLibraryCategory,
                     onOpenPlaylist = viewModel::openPlaylistDetail,
                     onOpenAlbum = viewModel::openAlbumDetail,
@@ -1114,7 +1115,7 @@ private fun MainStudioShell(
             onSelectDirection = viewModel::setShareHistoryDirection,
             onRefresh = viewModel::refreshShareHistory,
             onOpenEntry = viewModel::openSharedBatchFromHistory,
-            onGoOnline = { if (state.config.offlineOnly) viewModel.toggleOfflineOnly() },
+            onGoOnline = { viewModel.setOfflineOnly(false) },
         )
     }
 
@@ -1165,6 +1166,14 @@ private fun MainStudioShell(
             onCreatePlaylistWithTrack = { name, comment ->
                 viewModel.createPlaylist(name, comment, songs.songIds)
             },
+        )
+    }
+
+    state.offlineQuestion?.let { question ->
+        OfflineQuestionDialog(
+            question = question,
+            onAgree = { viewModel.offlineMode.agree() },
+            onClose = viewModel.offlineMode::closeQuestion,
         )
     }
 

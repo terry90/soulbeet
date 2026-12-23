@@ -31,7 +31,7 @@ use dioxus_desktop::{Config, LogicalSize, WindowBuilder};
 use soulbeet_i18n::{use_i18n, Translator};
 use tracing_subscriber::EnvFilter;
 use ui::{
-    classify_local_playlist_category, use_player, AlbumDeleteGuardModal, CommandPalette, DrawerTab,
+    classify_local_playlist_category, use_player, AlbumDeleteGuardModal, CommandPalette, ConfirmModal, DrawerTab,
     IconDisc3, IconListMusic, IconMusic, IconPlus, IconShare2, ListHint, Modal, MoveMusic,
     MultiListenerGuardModal, PaletteCategory, PaletteCommand, PickNoticeCard, ShareButton,
     ShareModalTarget, ShareOutcome, SharePeople, SharePeopleState, SharePerson, ShortcutsModal,
@@ -387,6 +387,8 @@ fn DesktopShell() -> Element {
                         shortcuts_open.set(false);
                     } else if *st.cmdk_open.peek() {
                         st.cmdk_open.set(false);
+                    } else if st.offline.has_question() {
+                        st.offline.close_question();
                     } else if st.share_modal.peek().is_some() {
                         if !*st.share_submitting.peek() {
                             st.share_modal.set(None);
@@ -749,6 +751,15 @@ fn DesktopShell() -> Element {
                 }
             }
 
+            if let Some(question) = studio.offline.question() {
+                ConfirmModal {
+                    message: question.words(t),
+                    confirm_label: t.modal_offline_turn_on().to_string(),
+                    on_confirm: move |_| studio.agree_to_offline_only(player),
+                    on_cancel: move |_| studio.offline.close_question(),
+                }
+            }
+
             // Save Queue as Playlist Modal
             if let Some(ids) = save_queue_ids.read().clone() {
                 SaveQueue {
@@ -829,7 +840,7 @@ fn DesktopShell() -> Element {
                             let next = studio.config.peek().replaygain.cycle();
                             studio.set_replaygain(next);
                         }
-                        "mode.offline" => player.toggle_offline_only(),
+                        "mode.offline" => player.set_offline_only(!offline_only),
                         "sync.now" => studio.sync_now(false),
                         "drawer.queue" => studio.toggle_drawer(DrawerTab::Queue),
                         "drawer.lyrics" => studio.toggle_drawer(DrawerTab::Lyrics),

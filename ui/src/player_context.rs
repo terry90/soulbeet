@@ -2655,11 +2655,6 @@ impl PlayerContext {
         self.dispatch(PlayerCommand::SetOfflineOnly(enabled));
     }
 
-    pub fn toggle_offline_only(&self) {
-        let next = !self.state.peek().offline_only;
-        self.set_offline_only(next);
-    }
-
     pub fn replay_gain_mode(&self) -> ReplayGainMode {
         self.state.read().replay_gain_mode
     }
@@ -5039,8 +5034,8 @@ mod tests {
         assert_eq!(probe.renders.get(), 2);
         assert_eq!(*probe.effect_values.borrow(), vec![false, true]);
 
-        // Toggling back off flips PlayerState, and the derived memo wakes subscribers again.
-        dom.in_scope(ScopeId::ROOT, || player.toggle_offline_only());
+        // Turning it off flips PlayerState, and the derived memo wakes subscribers again.
+        dom.in_scope(ScopeId::ROOT, || player.set_offline_only(false));
         flush_dom(&mut dom);
         assert_eq!(probe.renders.get(), 3);
         assert_eq!(*probe.effect_values.borrow(), vec![false, true, false]);

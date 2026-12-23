@@ -71,6 +71,7 @@ mod decisions;
 mod device_moves;
 mod history;
 pub(crate) mod lyrics;
+mod offline_mode;
 mod other_device;
 mod playlist_imports;
 mod recovery;
@@ -79,6 +80,7 @@ mod silent_sync;
 pub use collections::{Collections, OfflineCopy, PlaylistAddition};
 use collections::OfflineWork;
 use history::ScrobbleTracker;
+pub use offline_mode::{OfflineMode, OfflineStep};
 use other_device::ToldCuration;
 pub use playlist_imports::use_import_service;
 
@@ -2394,6 +2396,10 @@ struct PinDownloads {
 }
 
 impl PinDownloads {
+    fn is_loading(&self) -> bool {
+        self.serial.try_lock().is_err()
+    }
+
     // The serial lock spans network I/O. Cancellation must never wait for it.
     fn cancel(&self, target: Option<&PinTarget>) {
         let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
@@ -2599,6 +2605,7 @@ pub struct DesktopStudio {
     pub connect_cmd_gen: Signal<Arc<AtomicU64>>,
     connect_queue_edits: Signal<ui::ConnectQueueEdits>,
     pub device_moves: ui::DeviceMoves,
+    pub offline: OfflineMode,
     pub transfers_gen: Signal<Arc<AtomicU64>>,
     pub transfers_supervisor_running: Signal<Arc<AtomicBool>>,
     pub volume_debounce_gen: Signal<Arc<AtomicU64>>,
@@ -3695,8 +3702,8 @@ impl DesktopStudio {
     /// When Desktop is in Remote Control Mode (`controlled_device_id == Some(target_id)`),
     /// routes playback commands over Connect WS to `target_id` instead of local `libmpv`.
     pub fn handle_player_command(&mut self, player: PlayerContext, cmd: PlayerCommand) {
-        if matches!(cmd, PlayerCommand::SetOfflineOnly(_)) {
-            self.apply_local_player_command(player, cmd);
+        if let PlayerCommand::SetOfflineOnly(on) = cmd {
+            self.set_offline_only(player, on);
             return;
         }
         let controlled_target = self.controlled_device_id.peek().clone();
@@ -4066,9 +4073,7 @@ impl DesktopStudio {
             PlayerCommand::ClearQueue => {
                 self.send_remote_connect_command(target_id, ConnectCommandDto::Pause);
             }
-            PlayerCommand::SetOfflineOnly(enabled) => {
-                self.apply_offline_only(enabled, player);
-            }
+            PlayerCommand::SetOfflineOnly(on) => self.set_offline_only(player, on),
             PlayerCommand::SetEndless(enabled) => {
                 player.state_signal().write().endless = enabled;
                 self.update_cached_remote_snapshot(&target_id, |snap| {
@@ -4925,11 +4930,11 @@ impl DesktopStudio {
         self.publish_connect_snapshot(player);
     }
 
-    pub fn apply_offline_only(&mut self, enabled: bool, player: PlayerContext) {
+    /// The setting is saved: everything in the app follows it. See `set_offline_only`.
+    fn apply_offline_only(&mut self, enabled: bool, player: PlayerContext) {
         self.prefetch_cancel.peek().store(true, Ordering::SeqCst);
         self.send_mpv(MpvCommand::RetainPrefetch(None));
         self.config.write().offline_only = enabled;
-        let _ = self.config.peek().save_to_disk();
         let core_opt = self.core.peek().clone();
         if let Some(ref core) = core_opt {
             core.set_offline_only(enabled);
@@ -7788,6 +7793,7 @@ impl DesktopStudio {
             self.bootstrap.set(initial_bootstrap);
         }
         self.local_files_failed.set(false);
+        self.offline.reset();
         self.acquiring_tracks.write().clear();
         self.downloading_albums.write().clear();
         let mut studio = *self;
@@ -7920,6 +7926,7 @@ impl DesktopStudio {
         withdraw_removals(self.undo);
         self.pending_drops.set(PendingDropQueue::default());
         self.decisions.end_all();
+        self.offline.reset();
         self.acquiring_tracks.write().clear();
         self.active_acquire_requests.write().clear();
         self.pending_acquire_events.write().clear();
@@ -9594,6 +9601,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let connect_cmd_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let connect_queue_edits = use_signal(ui::ConnectQueueEdits::default);
     let device_moves = ui::use_device_moves();
+    let offline = offline_mode::use_offline_mode();
     let transfers_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let transfers_supervisor_running = use_signal(|| Arc::new(AtomicBool::new(false)));
     let volume_debounce_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
@@ -9786,6 +9794,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         connect_cmd_gen,
         connect_queue_edits,
         device_moves,
+        offline,
         transfers_gen,
         transfers_supervisor_running,
         volume_debounce_gen,

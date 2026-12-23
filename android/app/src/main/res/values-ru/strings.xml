@@ -1086,6 +1086,14 @@
     <string name="modal_edit">Изменить</string>
     <string name="modal_loading_more">Загрузка...</string>
     <string name="modal_lossy_chip">LOSSY · %1$s</string>
+    <string name="modal_offline_ask">Включить «Только офлайн»?</string>
+    <string name="modal_offline_ask_copying">Сохранение музыки здесь остановится и продолжится, когда вы снова будете в сети.</string>
+    <string name="modal_offline_ask_device">Управление устройством %1$s прекратится.</string>
+    <string name="modal_offline_ask_requested">Сервер продолжит всё, что ещё в пути. Вы увидите это, когда снова будете в сети.</string>
+    <string name="modal_offline_ask_unanswered">Сервер ещё не подтвердил ваш последний запрос. Проверьте его, когда снова будете в сети.</string>
+    <string name="modal_offline_back_online">Снова в сети</string>
+    <string name="modal_offline_not_saved">Не удалось сохранить настройку</string>
+    <string name="modal_offline_turn_on">Включить</string>
     <string name="modal_retry">Повторить</string>
     <string name="modal_saving">Сохранение...</string>
     <string name="modal_select_all">Выбрать все</string>

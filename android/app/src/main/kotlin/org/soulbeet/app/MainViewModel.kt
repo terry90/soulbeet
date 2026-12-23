@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -38,6 +39,7 @@ import kotlinx.coroutines.plus
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.app.data.AccountPairingServer
 import org.soulbeet.app.data.AcquireAndPlayOutcome
@@ -76,6 +78,9 @@ import org.soulbeet.app.data.UndoHost
 import org.soulbeet.app.data.UndoMessage
 import org.soulbeet.app.data.UndoNotice
 import org.soulbeet.app.data.UndoOffer
+import org.soulbeet.app.data.OfflineChange
+import org.soulbeet.app.data.OfflineMode
+import org.soulbeet.app.data.OfflineQuestion
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ResolvedShareUrlUi
 import org.soulbeet.app.data.RisingArtistPortraitUi
@@ -810,6 +815,8 @@ data class AppUiState(
     val shareNotificationsEnabled: Boolean = true,
     val shareNotificationPreferenceLoaded: Boolean = false,
     val notice: UiNotice? = null,
+    val offlineChange: OfflineChange? = null,
+    val offlineQuestion: OfflineQuestion? = null,
 ) {
     val snackbarMessage: String? get() = notice?.message
     val isAdmin: Boolean get() = config.isAdmin
@@ -1318,7 +1325,6 @@ class MainViewModel @JvmOverloads constructor(
     private var steerJob: Job? = null
     private val steerJobGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var cultureUpdateJob: Job? = null
-    private var offlineToggleJob: Job? = null
     private var lastDiscoveryConfigKey: DiscoveryConfigKey? = null
     private var mixDetailJob: Job? = null
     private val mixDetailGen = java.util.concurrent.atomic.AtomicLong(0L)
@@ -1402,6 +1408,23 @@ class MainViewModel @JvmOverloads constructor(
         coreProvider = { SoulbeetCoreProvider.getOrNull() },
         text = ::savedLanguageString,
         onRefused = { reason -> showNotice(reason, isError = true) },
+    )
+
+    internal val offlineMode = OfflineMode(
+        scope = viewModelScope,
+        readState = { _uiState.value },
+        updateState = { transform -> _uiState.update(transform) },
+        moving = { connectController.moves.open.value },
+        save = { setOfflineOnlyPrefAction(it) },
+        applied = ::followOfflineOnly,
+        reach = ::serverAnswers,
+        onAnswer = { answered ->
+            showNotice(
+                savedLanguageString(if (answered) R.string.modal_offline_back_online else R.string.errors_server_unreachable),
+                isError = !answered,
+            )
+        },
+        onSaveFailed = { showNotice(savedLanguageString(R.string.modal_offline_not_saved), isError = true) },
     )
 
     private fun savedLanguageString(id: Int, vararg args: Any): String =
@@ -2201,8 +2224,7 @@ class MainViewModel @JvmOverloads constructor(
             runCatching { core.setWeatherCoordinates(null, null) }
         }
         disconnectSessionJob = viewModelScope.launch {
-            offlineToggleJob?.cancel()
-            offlineToggleJob = null
+            offlineMode.reset()
             localSearchJob?.cancel()
             localSearchGen.incrementAndGet()
             remoteSearchJob?.cancel()
@@ -2458,11 +2480,11 @@ class MainViewModel @JvmOverloads constructor(
         refreshRemoteDiscoveryData(cfg)
     }
 
-    fun toggleOfflineOnly(): Job {
+    /** The one way to turn Offline only on or off, see [OfflineMode]. */
+    fun setOfflineOnly(on: Boolean, inPlace: Boolean = false): Job = offlineMode.set(on, inPlace)
+
+    private suspend fun followOfflineOnly(next: Boolean) {
         musicChosen()
-        val next = !_uiState.value.config.offlineOnly
-        val previousJob = offlineToggleJob
-        previousJob?.cancel()
         if (next) {
             remoteSearchJob?.cancel()
             remoteSearchGen.incrementAndGet()
@@ -2553,58 +2575,66 @@ class MainViewModel @JvmOverloads constructor(
                 sharedBatch = if (next) state.sharedBatch.copy(indexingPollActive = false) else state.sharedBatch,
             )
         }
-        return viewModelScope.launch {
-            previousJob?.join()
-            ensureActive()
-            setOfflineOnlyPrefAction(next)
-            val core = coreClientProvider()
-            core?.setOfflineOnly(next)
-            SoulbeetMediaRepository.shared.setOfflineOnly(next)
+        val core = coreClientProvider()
+        core?.setOfflineOnly(next)
+        SoulbeetMediaRepository.shared.setOfflineOnly(next)
 
-            if (next) {
-                runCatching { cancelShareNotificationWorkAction() }
-                withContext(ioDispatcher) {
-                    runCatching { core?.disconnectWs() }
-                    runCatching { core?.disconnectTransfersWs() }
-                }
+        if (next) {
+            runCatching { cancelShareNotificationWorkAction() }
+            withContext(ioDispatcher) {
+                runCatching { core?.disconnectWs() }
+                runCatching { core?.disconnectTransfersWs() }
+            }
+        } else {
+            val notificationsEnabled = withContext(ioDispatcher) {
+                runCatching { shareNotificationStateStore.isNotificationsEnabled() }.getOrDefault(false)
+            }
+            if (notificationsEnabled && _uiState.value.config.isConfigured) {
+                runCatching { scheduleShareNotificationWorkAction() }
             } else {
-                val notificationsEnabled = withContext(ioDispatcher) {
-                    runCatching { shareNotificationStateStore.isNotificationsEnabled() }.getOrDefault(false)
-                }
-                if (notificationsEnabled && _uiState.value.config.isConfigured) {
-                    runCatching { scheduleShareNotificationWorkAction() }
-                } else {
-                    runCatching { cancelShareNotificationWorkAction() }
-                }
-                if (core != null) {
-                    refreshEndlessSettingsFromCore(core, replay = true)
-                    connectWsIfOnline(core)
-                    DiscoveryPlayWorker.recover(appContext, core)
-                    runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
-                    runCatching { SoulbeetWorkScheduler.enqueueManualPins(appContext) }
-                    scheduleCoreDomainSync(delayMs = 500L)
-                    refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
-                    shareController.onReturnOnline()
-                }
+                runCatching { cancelShareNotificationWorkAction() }
             }
+            if (core != null) {
+                refreshEndlessSettingsFromCore(core, replay = true)
+                connectWsIfOnline(core)
+                DiscoveryPlayWorker.recover(appContext, core)
+                runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
+                runCatching { SoulbeetWorkScheduler.enqueueManualPins(appContext) }
+                scheduleCoreDomainSync(delayMs = 500L)
+                refreshNotifications(forceList = _uiState.value.notificationsInbox.isOpen)
+                shareController.onReturnOnline()
+            }
+        }
 
-            if (!next) refreshResume()
-            if (next) discoveryMixEditor.invalidate()
-            if (_uiState.value.showSettingsSheet) refreshDiscoveryHistory()
-            val shouldReloadTracks = _uiState.value.libraryCategory == LibraryCategory.TRACKS ||
-                _uiState.value.libraryTracks.isNotEmpty()
-            refreshLibrarySnapshot(refreshTracks = !shouldReloadTracks)
-            if (shouldReloadTracks) {
-                libraryTracks.reload()
-            }
-            val activeQuery = _uiState.value.searchQuery.trim()
-            if (activeQuery.isNotEmpty()) {
-                launchSplitSearch(query = activeQuery, localDelayMs = 0L, remoteDelayMs = 0L, isOfflineOnly = next)
-            }
-            if (!next || !warnIfDownloadFolderUnavailable()) {
-                showNotice(if (next) "Offline Only mode active" else "Back online")
-            }
-        }.also { offlineToggleJob = it }
+        if (!next) refreshResume()
+        if (next) discoveryMixEditor.invalidate()
+        if (_uiState.value.showSettingsSheet) refreshDiscoveryHistory()
+        val shouldReloadTracks = _uiState.value.libraryCategory == LibraryCategory.TRACKS ||
+            _uiState.value.libraryTracks.isNotEmpty()
+        refreshLibrarySnapshot(refreshTracks = !shouldReloadTracks)
+        if (shouldReloadTracks) {
+            libraryTracks.reload()
+        }
+        val activeQuery = _uiState.value.searchQuery.trim()
+        if (activeQuery.isNotEmpty()) {
+            launchSplitSearch(query = activeQuery, localDelayMs = 0L, remoteDelayMs = 0L, isOfflineOnly = next)
+        }
+        if (next) warnIfDownloadFolderUnavailable()
+    }
+
+    /** Null when nothing can be said about the connection, such as without a Soulbeet server. */
+    private suspend fun serverAnswers(): Boolean? {
+        val core = coreClientProvider() ?: return null
+        return try {
+            withTimeout(SERVER_ANSWER_MS) { core.fetchBootstrap() }?.let { true }
+        } catch (_: TimeoutCancellationException) {
+            false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // It answered, and signing in again has a place of its own.
+            if (e is FfiException.ServerHttp && e.status.toInt() in 400..499) null else false
+        }
     }
 
     fun toggleOledMode(enabled: Boolean) {
@@ -5866,10 +5896,10 @@ class MainViewModel @JvmOverloads constructor(
         when (action) {
             FailureAction.RETRY -> mediaBridge.play()
             FailureAction.GO_ONLINE -> {
-                if (_uiState.value.config.offlineOnly) toggleOfflineOnly()
+                setOfflineOnly(false)
                 viewModelScope.launch {
-                    SoulbeetMediaRepository.shared.playbackState.first { !it.offlineOnly }
-                    if (waits()) mediaBridge.play()
+                    _uiState.first { it.offlineChange?.saving != true }
+                    if (!SoulbeetMediaRepository.shared.playbackState.value.offlineOnly && waits()) mediaBridge.play()
                 }
             }
             FailureAction.OPEN_SETTINGS -> {
@@ -11482,6 +11512,7 @@ class MainViewModel @JvmOverloads constructor(
         /** Nothing shortens the five seconds of a deletion, so several can wait. */
         private const val UNDO_DELETIONS = "deletions"
         private const val MAX_KNOWN_QUEUE_TRACKS = 4_000
+        private const val SERVER_ANSWER_MS = 10_000L
         private const val CONFIRMATION_DURATION_MS = 1_800L
         private const val INFO_NOTICE_DURATION_MS = 3_000L
         private const val ERROR_NOTICE_DURATION_MS = 4_500L
