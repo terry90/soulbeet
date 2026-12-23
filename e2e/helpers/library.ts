@@ -32,6 +32,10 @@ export interface Library {
   refuse?: { status: number; json: unknown };
   /** Other listeners keep every song, so it can only be hidden. */
   shared?: boolean;
+  /** The songs whose files are deleted. */
+  gone: Set<string>;
+  /** Every removal is asked for and gets no answer. The server does it or not. */
+  unheard?: 'done' | 'not done';
 }
 
 /** How the server words a failure. With `code` it is a refusal with a reason the client knows. */
@@ -43,7 +47,7 @@ export function refusal(message: string, code?: string, status = code ? 409 : 50
 
 /** Signs in to a library with one album and three finds in Discovery. */
 export async function openLibrary(context: BrowserContext, page: Page, secondSong = 'Song 2'): Promise<Library> {
-  const library: Library = { calls: [] };
+  const library: Library = { calls: [], gone: new Set() };
   await context.route('**/api/auth/me', async (route) => {
     const response = await route.fetch();
     if (!response.ok()) return route.fulfill({ response });
@@ -65,7 +69,7 @@ export async function openLibrary(context: BrowserContext, page: Page, secondSon
     if (method === 'stream') return route.fulfill({ body: silence, contentType: 'audio/wav' });
     const album = { id: 'night', name: 'Night Garden', artist: 'Hollow Pines', artistId: 'h', year: 2016, songCount: songs.length };
     const answers: Record<string, Record<string, unknown>> = {
-      getAlbum: { album: { ...album, song: songs.map((song) => song.id === 's2' ? { ...song, title: secondSong } : song) } },
+      getAlbum: { album: { ...album, song: songs.filter(({ id }) => !library.gone.has(id)).map((song) => song.id === 's2' ? { ...song, title: secondSong } : song) } },
       getAlbumList2: { albumList2: { album: [album] } },
       getStarred2: { starred2: {} },
       getPlaylists: { playlists: {} },
@@ -74,16 +78,21 @@ export async function openLibrary(context: BrowserContext, page: Page, secondSon
     return route.fulfill({ json: { 'subsonic-response': { status: 'ok', version: '1.16.1', ...answers[method] } } });
   });
   await context.route('**/api/discovery/pending', (route) => route.fulfill({ json: pending }));
-  await context.route('**/api/curation/guard-preview/**', (route) => route.fulfill({ json: {
-    song_id: route.request().url().split('/').pop(), is_pending_discovery: false,
-    can_delete: !library.shared, sole_owner: !library.shared,
-    other_listeners: library.shared ? [{ kind: 'other_listener_mark', summary: 'Favorite of another listener' }] : [],
-  } }));
+  await context.route('**/api/curation/guard-preview/**', (route) => {
+    const id = route.request().url().split('/').pop()!;
+    if (library.gone.has(id)) return route.fulfill(refusal('No such song', 'unknown_handle'));
+    return route.fulfill({ json: {
+      song_id: id, is_pending_discovery: false, can_delete: !library.shared, sole_owner: !library.shared,
+      other_listeners: library.shared ? [{ kind: 'other_listener_mark', summary: 'Favorite of another listener' }] : [],
+    } });
+  });
   for (const what of ['drop', 'star', 'rate']) {
     await context.route(new RegExp(`/api/curation/${what}(\\?|$)`), (route) => {
       const { req } = route.request().postDataJSON();
       library.calls.push({ what, id: req.song_id, sure: req.confirm_delete, at: Date.now() });
       if (library.refuse) return route.fulfill(library.refuse);
+      if (req.confirm_delete && library.unheard !== 'not done') library.gone.add(req.song_id);
+      if (library.unheard) return route.abort();
       const action = { drop: req.confirm_delete ? 'DeletedFromLibrary' : 'DroppedDiscovery', star: 'Unstarred', rate: 'Rated' }[what];
       return route.fulfill({ json: {
         song_id: req.song_id, action, promoted_discovery: false, starred: null, rating: null,

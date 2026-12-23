@@ -88,6 +88,16 @@ fn may_still_arrive(error: &ServerFnError) -> bool {
     }
 }
 
+/// Whether a deletion can have happened although it got no answer. A server that asks to slow down
+/// did nothing.
+fn may_be_deleted(error: &ServerFnError) -> bool {
+    match error {
+        ServerFnError::ServerError { code: 429, .. } => false,
+        ServerFnError::Deserialization(_) => true,
+        _ => may_still_arrive(error),
+    }
+}
+
 /// Whether the server still has a song that was to be deleted. None if it cannot tell now.
 async fn server_still_has(auth: Auth, song_id: &str) -> Option<bool> {
     match &auth.call(api::curation_guard_preview(song_id.to_string())).await {
@@ -536,8 +546,12 @@ impl WebStudioContext {
             },
             move |cut| async move {
                 match removal {
-                    Removal::Drop | Removal::Delete => {
-                        studio.send_drop(auth, player, sent, removal, cut, t).await;
+                    Removal::Drop => studio.send_drop(auth, player, sent, removal, cut, t).await,
+                    Removal::Delete => {
+                        studio.send_drop(auth, player, sent.clone(), removal, cut, t).await;
+                        if studio.pending_drops.peek().waits(&sent) {
+                            studio.in_provider(studio.find_out(auth, player, sent));
+                        }
                     }
                     Removal::Hide => studio.send_hide(auth, player, sent, cut, t).await,
                 }
@@ -612,6 +626,13 @@ impl WebStudioContext {
             self.show_toast(t.undo_drop_waiting(&item.title));
             return;
         }
+        if removal == Removal::Delete && sent.as_ref().is_err_and(may_be_deleted) {
+            waiting_removals::remember(&user_id, &item, removal);
+            if let Some(cut) = cut {
+                self.pending_drops.write().keep_place(&item.song_id, cut);
+            }
+            return;
+        }
         if !unheard {
             waiting_removals::forget(&user_id, &item);
         }
@@ -622,12 +643,11 @@ impl WebStudioContext {
                 let reason = t.errors_code_import_already_in_library();
                 self.show_toast(removal.failure(t, &item.title, reason));
             }
+            Ok(result) if result.action == CurationAction::DeletedFromLibrary => {
+                self.say_deleted(&item, t);
+            }
             Ok(result) => {
                 match result.action {
-                    CurationAction::DeletedFromLibrary => {
-                        self.starred_tracks.write().retain(|t| t.id != item.song_id);
-                        self.show_toast(t.library_album_deleted_toast(&item.title));
-                    }
                     CurationAction::ProtectedAndUnstarred => {
                         item.ids().for_each(|id| player.song_is_back(id));
                         self.unhide_song(&item, removal);
@@ -649,12 +669,27 @@ impl WebStudioContext {
                 self.pending_drops.write().show(&item);
             }
             Err(e) => {
-                if auth.session_ended() {
-                    // The page leaves for the login, and its message with it.
-                    waiting_removals::remember(&user_id, &item, removal);
-                }
                 self.bring_back_here(player, &item, removal, cut);
                 self.show_toast(removal.failure(t, &item.title, &failure_reason(&e, t)));
+            }
+        }
+    }
+
+    fn say_deleted(&mut self, item: &PendingDropItem, t: Translator) {
+        self.starred_tracks.write().retain(|t| t.id != item.song_id);
+        self.show_toast(t.library_album_deleted_toast(&item.title));
+        self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
+        self.pending_drops.write().show(item);
+    }
+
+    /// Asks about a deletion without an answer until the server tells what became of it.
+    async fn find_out(self, auth: Auth, player: PlayerContext, item: PendingDropItem) {
+        let pauses = ui::deletion_looks(true).iter().copied();
+        for pause in pauses.chain(std::iter::repeat(30_000)) {
+            ui::sleep_ms(pause).await;
+            self.settle_waiting_removals(auth, player).await;
+            if !self.pending_drops.peek().waits(&item) {
+                return;
             }
         }
     }
@@ -777,11 +812,26 @@ impl WebStudioContext {
         let Some(user_id) = auth.peek_user_id() else {
             return;
         };
-        let (found, wait) = waiting_removals::of_listener(&user_id);
+        let (mut found, wait) = waiting_removals::of_listener(&user_id);
         if found.is_empty() {
             return;
         }
         let t = current_translator();
+        // What this page sent itself waits for nobody, so a deletion that did arrive is told now.
+        let sent_here = |(item, removal): &(PendingDropItem, Removal)| {
+            *removal == Removal::Delete
+                && self.pending_drops.peek().waits(item)
+                && !self.undo.is_open(&item.undo_key())
+        };
+        let asked: Vec<_> = found.iter().filter(|removal| sent_here(removal)).cloned().collect();
+        for (item, removal) in asked {
+            if server_still_has(auth, &item.song_id).await == Some(false) {
+                if waiting_removals::forget(&user_id, &item) {
+                    self.say_deleted(&item, t);
+                }
+                found.retain(|other| *other != (item.clone(), removal));
+            }
+        }
         let undo = self.undo;
         let is_open = |item: &PendingDropItem| undo.is_open(&item.undo_key());
         for (item, removal) in &found {
@@ -818,10 +868,13 @@ impl WebStudioContext {
             // Another tab may have asked as well. The one that takes the note away says it.
             let is_mine = waiting_removals::forget(&user_id, &item);
             if there {
-                self.unhide_song(&item, removal);
+                let place = self.pending_drops.write().show(&item);
+                self.bring_back_here(player, &item, removal, place);
                 if is_mine {
                     lost.push((item, removal));
                 }
+            } else if is_mine && self.pending_drops.peek().waits(&item) {
+                self.say_deleted(&item, t);
             } else {
                 self.pending_drops.write().show(&item);
             }

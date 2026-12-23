@@ -110,7 +110,7 @@ pub(super) fn use_favorites(auth: Auth, studio: WebStudioContext, player: Player
 
 impl WebStudioContext {
     /// Lives as long as the player, also when the row or the page it started on is gone.
-    fn in_provider(&self, task: impl Future<Output = ()> + 'static) {
+    pub(super) fn in_provider(&self, task: impl Future<Output = ()> + 'static) {
         dioxus::core::Runtime::current().in_scope(self.hearts.origin_scope(), || spawn(task));
     }
 
