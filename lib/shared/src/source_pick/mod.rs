@@ -155,8 +155,8 @@ struct OtherSource {
     songs: Vec<usize>,
     /// The file ticked for each of them.
     ticked: HashMap<usize, String>,
-    /// It ends with the answer.
-    sent: bool,
+    /// It ends with the answer to all of these.
+    sent: Vec<TryId>,
     open: HashSet<String>,
     touched: bool,
     placed: Vec<String>,
@@ -539,25 +539,17 @@ impl SourcePick {
         let listed = compared(record, listed, now_ms);
         self.touch(record);
         let mut tries: Vec<TryId> = Vec::new();
-        let ticks = self.other(record).map(|other| {
-            let mut ticks: Vec<(usize, String)> = (other.ticked.iter())
-                .map(|(&song, key)| (song, key.clone()))
+        if let Some(other) = self.other(record) {
+            let ticks: Vec<(usize, File)> = self.ticks_elsewhere(record, other).collect();
+            let sent: Vec<(usize, TryId)> = (ticks.into_iter())
+                .map(|(song, file)| (song, record.starts(file, &listed)))
                 .collect();
-            ticks.sort();
-            ticks
-        });
-        if let Some(ticks) = ticks {
-            for (song, key) in ticks {
-                let is_missing = self.asked[song].is_missing(record);
-                let Some(file) = self.file(record, &key).filter(|_| is_missing) else {
-                    continue;
-                };
-                let id = record.starts(file, &listed);
+            for (song, id) in sent {
                 self.asked[song].tries.push(id);
                 tries.push(id);
             }
             if let Some(other) = &mut self.other {
-                other.sent = true;
+                other.sent.clone_from(&tries);
             }
         } else {
             let ticked: HashSet<String> =
@@ -685,7 +677,7 @@ impl SourcePick {
         self.other = Some(OtherSource {
             songs,
             ticked: HashMap::new(),
-            sent: false,
+            sent: Vec::new(),
             open: HashSet::new(),
             touched: false,
             placed: Vec::new(),
@@ -696,7 +688,9 @@ impl SourcePick {
 
     /// The choice, while it is not over: some of its songs are still missing, and no answer came.
     fn other(&self, record: &SentRecord) -> Option<&OtherSource> {
-        let is_answered = |other: &OtherSource| other.sent && !self.is_sending(record);
+        let has_answer = |&id: &TryId| record.at(id).answer.is_some();
+        let is_answered =
+            |other: &OtherSource| !other.sent.is_empty() && other.sent.iter().all(has_answer);
         (self.other.as_ref())
             .filter(|other| !is_answered(other) && self.songs_of(record, other).next().is_some())
     }
@@ -748,11 +742,14 @@ impl SourcePick {
     }
 
     /// The files another source has for the missing songs, one for each song.
-    fn files_elsewhere<'a>(
+    fn files_elsewhere<'a, 'r>(
         &'a self,
-        record: &'a SentRecord,
+        record: &'r SentRecord,
         found: &'a Found,
-    ) -> impl Iterator<Item = (usize, File<'a>)> + 'a {
+    ) -> impl Iterator<Item = (usize, File<'a>)> + 'r
+    where
+        'a: 'r,
+    {
         let is_known = !record.expired.contains(&found.search_id);
         let other = self.other(record).filter(|_| is_known);
         (other.into_iter())
@@ -780,6 +777,23 @@ impl SourcePick {
                     })
                     .map(|file| (song, file))
             })
+    }
+
+    /// The file ticked for each of its songs, while it still has a box.
+    fn ticks_elsewhere<'a, 'r>(
+        &'a self,
+        record: &'r SentRecord,
+        other: &'a OtherSource,
+    ) -> impl Iterator<Item = (usize, File<'a>)> + 'r
+    where
+        'a: 'r,
+    {
+        self.songs_of(record, other).filter_map(move |song| {
+            let key = other.ticked.get(&song)?;
+            (self.sources(record))
+                .flat_map(|found| self.files_elsewhere(record, found))
+                .find(|(of, file)| *of == song && song_key(file.item) == *key)
+        })
     }
 
     fn missing_song_of(&self, record: &SentRecord, key: &str) -> Option<usize> {
@@ -1041,8 +1055,8 @@ impl SourcePick {
     fn bar(&self, record: &SentRecord, cards: &[PickCard], now_ms: i64) -> PickBar {
         let other = self.other(record);
         let ticked: HashSet<String> = match other {
-            Some(other) => (self.songs_of(record, other))
-                .filter_map(|song| other.ticked.get(&song).cloned())
+            Some(other) => (self.ticks_elsewhere(record, other))
+                .map(|(_, file)| song_key(file.item))
                 .collect(),
             None => {
                 // Files sent for the first time stay ticked until the answer is there.

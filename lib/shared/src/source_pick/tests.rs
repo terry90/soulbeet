@@ -8,6 +8,7 @@ use crate::transfers::TransferProblem;
 mod ended;
 mod once;
 mod order;
+mod other;
 mod page;
 mod record;
 
