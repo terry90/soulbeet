@@ -134,7 +134,7 @@ pub(crate) async fn load_job_diagnostics(
         .map(|entry| DiagnosticEvent {
             seq: entry.seq,
             at: entry.at,
-            stage: entry.stage,
+            stage: Some(entry.stage),
             event: entry.event,
             facts: entry.facts,
         })
@@ -278,7 +278,7 @@ mod tests {
         assert!(diag
             .timeline
             .iter()
-            .any(|e| e.stage == Stage::SourceSearch && e.event == "search_diagnostics"));
+            .any(|e| e.stage == Some(Stage::SourceSearch) && e.event == "search_diagnostics"));
 
         // Admin user can inspect alice's job.
         let admin = UserCtx {

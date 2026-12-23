@@ -327,7 +327,12 @@ pub struct DiagnosticAttempt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
     pub outcome: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// None too for a reason of a later server.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::failure::one_that_is_known"
+    )]
     pub failure: Option<Failure>,
 }
 
@@ -336,7 +341,12 @@ pub struct DiagnosticAttempt {
 pub struct DiagnosticEvent {
     pub seq: u32,
     pub at: i64,
-    pub stage: Stage,
+    /// None for a step of a later server.
+    #[serde(
+        default,
+        deserialize_with = "crate::failure::stage_that_is_known"
+    )]
+    pub stage: Option<Stage>,
     pub event: String,
     #[serde(default)]
     pub facts: serde_json::Map<String, serde_json::Value>,
@@ -368,7 +378,12 @@ impl DiagnosticEvent {
 pub struct JobDiagnostics {
     pub job_id: String,
     pub state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// None too for a reason of a later server.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::failure::one_that_is_known"
+    )]
     pub failure: Option<Failure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_stats: Option<SearchStats>,
@@ -538,7 +553,7 @@ pub struct DownloadProgress {
 pub enum IndexState {
     Waiting,
     Listed,
-    Failed(Failure),
+    Failed(#[serde(deserialize_with = "crate::failure::why_not_listed")] Failure),
 }
 
 /// One file of a ledger job: the job's id and the file's slot in it.

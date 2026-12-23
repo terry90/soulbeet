@@ -759,6 +759,8 @@ class TransfersSheetTest {
                     FfiDiagnosisStage.SOURCE_SEARCH, "search_diagnostics", told = listOf("slskd"),
                     responses = 1uL, files = 9uL,
                 ),
+                // A step of a later server.
+                FfiDiagnosisEvent(null, "shelved", told = listOf("The shelf is full"), responses = null, files = null),
             ),
         )
         showDetails(hollowLake)
@@ -782,8 +784,9 @@ class TransfersSheetTest {
         compose.onAllNodesWithText(unmatched).assertCountEquals(1)
         val steps = "Source search · search_diagnostics · slskd · 1 response, 9 files"
         compose.onNodeWithText(steps).assertDoesNotExist()
-        compose.onNodeWithText("Stage timeline (1)").performScrollTo().performClick()
+        compose.onNodeWithText("Stage timeline (2)").performScrollTo().performClick()
         compose.onNodeWithText(steps).assertExists()
+        compose.onNodeWithText("shelved · The shelf is full").assertExists()
     }
 
     @Test

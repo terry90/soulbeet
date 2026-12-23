@@ -202,7 +202,8 @@ private fun Timeline(events: List<FfiDiagnosisEvent>) {
                 events.forEach { event ->
                     val responses = event.responses
                     val found = responses?.let { foundText(it.toInt(), event.files?.toInt() ?: 0) }
-                    val line = listOf(stringResource(stageText(event.stage)), event.event) + event.told + listOfNotNull(found)
+                    val stage = event.stage?.let { stringResource(stageText(it)) }
+                    val line = listOfNotNull(stage, event.event) + event.told + listOfNotNull(found)
                     Text(line.joinToString(" · "), style = type.bodySm, color = colors.textSecondary)
                 }
             }

@@ -513,13 +513,15 @@ fn TimelineSection(timeline: Vec<DiagnosticEvent>) -> Element {
                 for ev in timeline.iter() {
                     {
                         let detail = compact_event_detail(t, ev);
-                        let stage = stage_label(t, ev.stage);
+                        let stage = ev.stage.map(|stage| stage_label(t, stage));
                         rsx! {
                             div {
                                 key: "ev-{ev.seq}",
                                 class: "flex items-start gap-2 text-[12px] leading-snug",
-                                span { class: "px-2 py-0.5 rounded-[6px] bg-beet-surface-high text-beet-text-tertiary text-[11px] uppercase tabular-nums-mono shrink-0",
-                                    "{stage}"
+                                if let Some(stage) = stage {
+                                    span { class: "px-2 py-0.5 rounded-[6px] bg-beet-surface-high text-beet-text-tertiary text-[11px] uppercase tabular-nums-mono shrink-0",
+                                        "{stage}"
+                                    }
                                 }
                                 div { class: "min-w-0 flex-1",
                                     span { class: "font-medium text-beet-text-secondary",

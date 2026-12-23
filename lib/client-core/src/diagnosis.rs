@@ -125,7 +125,8 @@ impl From<SearchStats> for FfiDiagnosisSearch {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiDiagnosisEvent {
-    pub stage: FfiDiagnosisStage,
+    /// None for a step of a later server.
+    pub stage: Option<FfiDiagnosisStage>,
     pub event: String,
     /// Its source and its reason, in the words of the server.
     pub told: Vec<String>,
@@ -138,7 +139,7 @@ impl From<DiagnosticEvent> for FfiDiagnosisEvent {
     fn from(v: DiagnosticEvent) -> Self {
         let (responses, files) = v.found().unzip();
         Self {
-            stage: v.stage.into(),
+            stage: v.stage.map(Into::into),
             told: v.told().into_iter().map(String::from).collect(),
             responses,
             files,
@@ -263,7 +264,7 @@ mod tests {
             timeline: vec![DiagnosticEvent {
                 seq: 1,
                 at: 0,
-                stage: Stage::SourceSearch,
+                stage: Some(Stage::SourceSearch),
                 event: "search_diagnostics".into(),
                 facts: facts.as_object().unwrap().clone(),
             }],
