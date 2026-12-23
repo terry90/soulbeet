@@ -42,7 +42,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Explore
@@ -129,6 +128,7 @@ import org.soulbeet.app.data.DeviceAudioStorage
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.theme.LocalSoulbeetColors
+import org.soulbeet.app.ui.components.DecisionIcons
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
@@ -386,29 +386,17 @@ fun SettingsSheet(
                         when (page) {
                             SettingsPage.Home -> SettingsHome(historyAvailable, storageFull, open)
                             SettingsPage.General -> {
-                                VolumeSwitch(state, onSelectReplayGainMode)
-                                SettingsLinkRow(
-                                    title = stringResource(R.string.android_settings_replaygain_title),
-                                    summary = volumeMode.localizedLabel(),
-                                    onClick = { open(SettingsPage.Volume) },
-                                )
-                                HorizontalDivider(color = colors.borderSubtle)
-                                EndlessSettings(state, onRetryEndless, onResolveEndless) {
-                                    SettingsToggle(
-                                        title = stringResource(R.string.android_settings_endless_title),
-                                        subtitle = stringResource(R.string.android_settings_endless_sub),
-                                        checked = state.playback.endlessEnabled,
-                                        onCheckedChange = onToggleEndlessEnabled,
-                                    )
-                                    if (state.playback.endlessEnabled) {
-                                        SettingsHeading(R.string.android_settings_endless_feel)
-                                        SettingsEndlessFeelChips(state.playback.endlessFeel, onSelectEndlessFeel)
-                                    }
-                                }
-                                SettingsLinkRow(
-                                    title = stringResource(R.string.settings_advanced_queue),
-                                    summary = queueSummary(state),
-                                    onClick = { open(SettingsPage.Queue) },
+                                PlaybackSettings(
+                                    mode = volumeMode,
+                                    remembered = ReplayGainMode.fromStorageKey(state.config.lastEnabledReplayGainMode),
+                                    playback = state.playback,
+                                    volumeSwitch = { VolumeSwitch(state, onSelectReplayGainMode) },
+                                    onOpenVolume = { open(SettingsPage.Volume) },
+                                    onToggleContinue = onToggleEndlessEnabled,
+                                    onSelectVariety = onSelectEndlessFeel,
+                                    onOpenQueue = { open(SettingsPage.Queue) },
+                                    onRetry = onRetryEndless,
+                                    onResolve = onResolveEndless,
                                 )
                                 HorizontalDivider(color = colors.borderSubtle)
                                 Appearance(state, onToggleOled, onSelectLocale)
@@ -489,12 +477,18 @@ fun SettingsSheet(
                                 AccountSettings(state, onOpenChangePassword, onOpenLinkDevice, askToDisconnect)
                             SettingsPage.Advanced -> AdvancedSettings(state, history, historySummary, open)
                             SettingsPage.History -> ListeningHistory(history, state.config.offlineOnly, onChangeHistory, onRetryHistory)
-                            SettingsPage.Volume -> VolumeSettings(state, onSelectReplayGainMode, onChangeReplayGainPreampDb)
-                            SettingsPage.Queue -> EndlessSettings(state, onRetryEndless, onResolveEndless) {
-                                QueueSettings(
-                                    state, onChangeEndlessBatchSize, onChangeEndlessTriggerRemaining,
-                                    onToggleEndlessIncludeDiscovery, onResetEndlessTiming,
-                                )
+                            SettingsPage.Volume -> {
+                                ScopeHeading(R.string.settings_scope_device)
+                                VolumeSettings(state, onSelectReplayGainMode, onChangeReplayGainPreampDb)
+                            }
+                            SettingsPage.Queue -> {
+                                ScopeHeading(R.string.settings_scope_account)
+                                EndlessSettings(state, onRetryEndless, onResolveEndless) {
+                                    QueueSettings(
+                                        state, onChangeEndlessBatchSize, onChangeEndlessTriggerRemaining,
+                                        onToggleEndlessIncludeDiscovery, onResetEndlessTiming,
+                                    )
+                                }
                             }
                         }
                     }
@@ -567,7 +561,7 @@ private enum class SettingsPage(val title: Int, val icon: ImageVector) {
     Downloads(R.string.android_settings_downloads, Icons.Filled.Storage),
     History(R.string.settings_history_title, Icons.Filled.History),
     Volume(R.string.settings_advanced_volume, Icons.AutoMirrored.Filled.VolumeUp),
-    Queue(R.string.settings_advanced_queue, Icons.Filled.AllInclusive),
+    Queue(R.string.settings_advanced_queue, DecisionIcons.ListMusic),
 }
 
 @Composable
@@ -746,11 +740,13 @@ internal fun SettingsToggle(
     danger: Boolean = false,
     /** Then the line is only as high as the switch, and a finger still gets its 48. */
     wordsBelow: Boolean = false,
+    /** Under the title, beside the switch. */
+    words: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     Column(
         modifier = modifier.fillMaxWidth().heightIn(min = if (wordsBelow) 32.dp else 48.dp).then(
-            if (checked == null) Modifier
+            if (checked == null) Modifier.semantics(mergeDescendants = true) {}
             else Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
         ),
         verticalArrangement = Arrangement.Center,
@@ -759,12 +755,10 @@ internal fun SettingsToggle(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = title,
-                modifier = Modifier.weight(1f),
-                style = LocalSoulbeetTypography.current.body,
-                color = colors.textPrimary,
-            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = LocalSoulbeetTypography.current.body, color = colors.textPrimary)
+                words?.invoke()
+            }
             if (checked == null) UnknownSwitch() else Switch(
                 checked = checked,
                 enabled = enabled,
@@ -921,6 +915,8 @@ internal fun VolumeSwitch(state: AppUiState, onSelect: (String) -> Unit) {
         onCheckedChange = { enabled ->
             onSelect(if (enabled) state.config.lastEnabledReplayGainMode else ReplayGainMode.OFF.storageKey)
         },
+        // Its link stands close under it.
+        wordsBelow = true,
     )
 }
 
@@ -1783,9 +1779,11 @@ internal fun SettingsStreamingQualityChips(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsEndlessFeelChips(
-    endlessFeel: String,
+    /** Null while it is not known. */
+    endlessFeel: String?,
     onSelectEndlessFeel: (String) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     FlowRow(
         modifier = modifier.fillMaxWidth(),
@@ -1797,6 +1795,7 @@ internal fun SettingsEndlessFeelChips(
             selected = endlessFeel == ENDLESS_FEEL_TIGHT,
             onClick = { onSelectEndlessFeel(ENDLESS_FEEL_TIGHT) },
             horizontalPadding = 12.dp,
+            enabled = enabled,
             modifier = Modifier.widthIn(min = 72.dp),
         )
         SegmentedOptionChip(
@@ -1804,6 +1803,7 @@ internal fun SettingsEndlessFeelChips(
             selected = endlessFeel == ENDLESS_FEEL_BALANCED,
             onClick = { onSelectEndlessFeel(ENDLESS_FEEL_BALANCED) },
             horizontalPadding = 12.dp,
+            enabled = enabled,
             modifier = Modifier.widthIn(min = 72.dp),
         )
         SegmentedOptionChip(
@@ -1811,6 +1811,7 @@ internal fun SettingsEndlessFeelChips(
             selected = endlessFeel == ENDLESS_FEEL_ADVENTUROUS,
             onClick = { onSelectEndlessFeel(ENDLESS_FEEL_ADVENTUROUS) },
             horizontalPadding = 12.dp,
+            enabled = enabled,
             modifier = Modifier.widthIn(min = 72.dp),
         )
     }
@@ -1852,12 +1853,14 @@ internal fun SegmentedOptionChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 8.dp,
+    enabled: Boolean = true,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     Surface(
         selected = selected,
         onClick = { if (!selected) onClick() },
+        enabled = enabled,
         color = if (selected) colors.surfaceHighest else colors.surface,
         shape = SoulbeetShapes.full,
         border = BorderStroke(

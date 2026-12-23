@@ -2993,7 +2993,16 @@ class MainViewModel @JvmOverloads constructor(
                 replay = replay,
                 useLocal = useLocal,
                 edit = edit,
-            ) ?: return@launch
+            )
+            if (settings == null) {
+                // The player was told of the change at once.
+                val saved = SoulbeetMediaRepository.shared.playbackState.value
+                if (edit != null && saved.endlessNotSaved) {
+                    mediaBridge.setEndlessEnabled(saved.endlessEnabled)
+                    mediaBridge.setEndlessFeel(saved.endlessFeel)
+                }
+                return@launch
+            }
             runCatching {
                 prefsStore.saveEndlessSettings(
                     isCurrent = { coreClientProvider() === core },

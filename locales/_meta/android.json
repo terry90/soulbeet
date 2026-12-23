@@ -2835,12 +2835,6 @@
     "context": "Endless playback section title in Settings",
     "android": "app"
   },
-  "android_settings_endless_sub": {
-    "slot": "android_option_sub",
-    "max_chars": 76,
-    "context": "Endless playback toggle description",
-    "android": "app"
-  },
   "android_settings_endless_feel": {
     "slot": "android_label",
     "max_chars": 28,

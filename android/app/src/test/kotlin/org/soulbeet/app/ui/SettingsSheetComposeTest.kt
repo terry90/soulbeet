@@ -78,6 +78,12 @@ class SettingsSheetComposeTest {
         loading = false,
     )
 
+    /** The label of a page is its first line. */
+    private fun assertScope(label: String) {
+        composeRule.onNodeWithText(label).assertExists()
+        composeRule.onNodeWithText(if (label == "This device") "Your account" else "This device").assertDoesNotExist()
+    }
+
     private fun assertNoScopeHeadings() {
         composeRule.onNodeWithText("Your account").assertDoesNotExist()
         composeRule.onNodeWithText("This device").assertDoesNotExist()
@@ -242,14 +248,18 @@ class SettingsSheetComposeTest {
     }
 
     @Test
-    fun generalKeepsVolumeLanguageAndAndroidAutoWithoutScopeHeadings() {
+    fun generalKeepsVolumeLanguageAndAndroidAutoUnderTheirScopes() {
         val writes = mutableListOf<String>()
         showSettings(writes)
         composeRule.onNodeWithText("General").performScrollTo().performClick()
-        assertNoScopeHeadings()
-        composeRule.onNodeWithText("Volume method").performScrollTo().performClick()
-        assertNoScopeHeadings()
+        composeRule.onNodeWithText("This device").assertExists()
+        composeRule.onNodeWithText("Your account").assertExists()
+        composeRule.onNodeWithContentDescription("Volume method", substring = true).performScrollTo().performClick()
+        assertScope("This device")
         composeRule.onNodeWithText("Song").assertIsSelected()
+        composeRule.onNodeWithContentDescription("Back to General").performClick()
+        composeRule.onNodeWithText("Queue and radio").performScrollTo().performClick()
+        assertScope("Your account")
         composeRule.onNodeWithContentDescription("Back to General").performClick()
         composeRule.onNodeWithText("Display language").performScrollTo().assertExists()
         composeRule.onNodeWithText("Android Auto shortcut").performScrollTo().assertExists()
