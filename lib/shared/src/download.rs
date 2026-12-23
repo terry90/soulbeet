@@ -347,6 +347,9 @@ pub struct DiagnosticEvent {
 pub struct JobDiagnostics {
     pub job_id: String,
     pub state: String,
+    /// The job its request goes on under, after no source of this one sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -398,6 +401,11 @@ impl JobDiagnostics {
                 .with_state(DownloadState::Imported)
         }
     }
+}
+
+/// Whether a proxy answered with `status`, because it did not reach the server behind it.
+pub fn is_of_a_gateway(status: u16) -> bool {
+    matches!(status, 502..=504)
 }
 
 /// Whether the end of the request `job` may have been missed: the complete list has nothing of it
@@ -741,6 +749,14 @@ impl DownloadProgress {
 
     fn is_over(&self) -> bool {
         !self.in_flight() && !self.keeps_download()
+    }
+
+    /// What it failed with last: a file is looked for in the library after everything else.
+    pub fn last_failure(&self) -> Option<&Failure> {
+        match &self.index {
+            Some(IndexState::Failed(failure)) => Some(failure),
+            _ => self.failure.as_ref(),
+        }
     }
 }
 

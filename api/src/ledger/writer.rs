@@ -1,6 +1,7 @@
 //! The writer task: the one place the ledger is written, applying each write
 //! in the order it was sent.
 
+use super::store::CONTINUED;
 use super::{
     items_label, job_state, recording_keys, Admitted, BatchOrigin, ClaimedJob, ImportDone,
     IndexWait, JobEvent, JobState, KeyReservation, LedgerError, LiveRows, NewJob, NewJobBatch,
@@ -802,6 +803,10 @@ impl Writer {
                     self.set_slot(&mut tx, slot, JobState::Dismissed).await?;
                     jobs.insert(slot.job.clone());
                 }
+            }
+            JobEvent::Continued { job, by } => {
+                let entry = Entry::at(JobState::Searching, CONTINUED).fact("job", by);
+                append(&mut tx, &job, entry).await?;
             }
             JobEvent::Unreadable(slots) => {
                 for slot in &slots {

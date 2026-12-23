@@ -944,6 +944,7 @@ mod tests {
             Json(JobDiagnostics {
                 job_id: "job-1".into(),
                 state: "failed".into(),
+                continued_by: None,
                 failure: None,
                 attempts: vec![],
                 search_stats: None,

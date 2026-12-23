@@ -115,7 +115,8 @@ impl TransferProblem {
                 _,
             ) => Self::BadFile,
             (Code::DownloadDiskFull | Code::ImportDiskFull, _) => Self::DiskFull,
-            (Code::SourceFileChanged, _) | (_, Stage::Import | Stage::Index) => Self::NotAdded,
+            (Code::SourceFileChanged, _) | (_, Stage::Import) => Self::NotAdded,
+            (_, Stage::Index) => Self::NotListed,
             (
                 Code::SearchNoResults
                 | Code::SearchAllFiltered
@@ -287,11 +288,7 @@ pub enum SongResult<'a> {
 }
 
 fn song_result(row: &DownloadProgress) -> Option<SongResult<'_>> {
-    let failure = match &row.index {
-        Some(IndexState::Failed(failure)) => Some(failure),
-        _ => row.failure.as_ref(),
-    };
-    if let Some(failure) = failure {
+    if let Some(failure) = row.last_failure() {
         return Some(SongResult::Failure(failure));
     }
     let said = match &row.state {
@@ -720,6 +717,16 @@ mod tests {
 
     fn failure(code: FailureCode, stage: Stage) -> Failure {
         Failure::new(code, stage, RetryAdvice::SameSourceLater, "raw words")
+    }
+
+    #[test]
+    fn a_file_that_is_there_but_not_listed_says_so_with_and_without_its_row() {
+        for code in [FailureCode::IndexNotFoundAfterScan, FailureCode::ScanFailed] {
+            let of_request = TransferProblem::of(&failure(code, Stage::Index));
+            assert_eq!(of_request, TransferProblem::NotListed);
+        }
+        let row = missed(song("there", State::Imported));
+        assert_eq!(problem(&row), TransferProblem::NotListed);
     }
 
     fn missed(row: DownloadProgress) -> DownloadProgress {

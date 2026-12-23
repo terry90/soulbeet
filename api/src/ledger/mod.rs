@@ -346,6 +346,11 @@ pub enum JobEvent {
         results: Vec<(JobSlot, SlotResult)>,
     },
     Dismiss(Vec<JobSlot>),
+    /// The request of `job`, which no source sent, goes on under the job `by`.
+    Continued {
+        job: String,
+        by: String,
+    },
     /// Slots whose stored state cannot be read: they end failed, their stored row kept.
     Unreadable(Vec<JobSlot>),
     /// A job ended before or without its slots: every unfinished slot takes `state` too. A
