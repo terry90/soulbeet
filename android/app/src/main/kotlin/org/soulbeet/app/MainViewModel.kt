@@ -6345,6 +6345,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (waitsForUndo(song.ids) || !decisions.begin(song, decision)) return
         val sent = SentKeep(song, before = _uiState.value)
         hiddenTriageIds.update { it + song.ids }
+        // What is being read right now is from before the decision.
+        librarySnapshotGen.incrementAndGet()
         showKept(song, favorite)
         viewModelScope.launch {
             val saved = withContext(ioDispatcher) {
@@ -6509,6 +6511,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal fun toggleStarTrack(trackId: String, currentlyStarred: Boolean, discoveryTrackId: String? = null) {
         val nextStarred = !currentlyStarred
         val prevState = _uiState.value
+        librarySnapshotGen.incrementAndGet()
         _uiState.update { state ->
             patchTrackAcrossUiState(
                 state = applyOptimisticStarToRemoteState(
@@ -6524,49 +6527,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch {
-            val handledBySession = if (_uiState.value.playback.currentTrackId == trackId) {
-                mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_STAR_TOGGLE, trackId)
+            val mutation = if (currentlyStarred) {
+                FfiOutboxMutation.Unstar(songId = trackId, discoveryTrackId = discoveryTrackId)
             } else {
-                false
+                FfiOutboxMutation.Star(songId = trackId, discoveryTrackId = discoveryTrackId)
             }
-            if (!handledBySession) {
-                val core = coreClientProvider()
-                val mutation = if (currentlyStarred) {
-                    FfiOutboxMutation.Unstar(songId = trackId, discoveryTrackId = discoveryTrackId)
-                } else {
-                    FfiOutboxMutation.Star(songId = trackId, discoveryTrackId = discoveryTrackId)
-                }
-                val enqueueResult = withContext(ioDispatcher) {
-                    runCatching {
-                        checkNotNull(core).enqueueMutation(mutation)
-                    }
-                }
-                if (enqueueResult.isFailure) {
-                    _uiState.update { state ->
-                        restoreStarToggle(state, prevState, trackId, currentlyStarred)
-                    }
-                    val title = prevState.findStarSource(trackId)?.title ?: prevState.effectivePlayback.title
-                    val words = LocalizedContext.wrapSaved(appContext)
-                    showNotice(
-                        words.getString(R.string.player_favorite_failed, title, words.getString(R.string.errors_try_again)),
-                        isError = true,
-                    )
-                    return@launch
-                }
-                withContext(ioDispatcher) {
-                    runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
-                }
-                if (_uiState.value.playback.currentTrackId == trackId) {
-                    _uiState.value.playback.toTrackActionContext()?.let { ctx ->
-                        SoulbeetMediaRepository.shared.updateTrackContext(
-                            ctx.copy(
-                                isStarred = nextStarred,
-                                isPendingDiscovery = if (nextStarred) false else ctx.isPendingDiscovery,
-                            ),
-                        )
-                    }
-                }
+            val saved = withContext(ioDispatcher) {
+                runCatching { checkNotNull(coreClientProvider()).enqueueMutation(mutation) }
             }
+            if (saved.isFailure) {
+                _uiState.update { state ->
+                    restoreStarToggle(state, prevState, trackId, currentlyStarred)
+                }
+                val title = prevState.findStarSource(trackId)?.title ?: prevState.effectivePlayback.title
+                val words = LocalizedContext.wrapSaved(appContext)
+                showNotice(
+                    words.getString(R.string.player_favorite_failed, title, words.getString(R.string.errors_try_again)),
+                    isError = true,
+                )
+                refreshLibrarySnapshot()
+                return@launch
+            }
+            withContext(ioDispatcher) {
+                runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
+            }
+            // The media service follows this on the lock screen and in the car.
+            showOnPlayer(
+                trackId,
+                isPending = !nextStarred && _uiState.value.playback.isPendingDiscovery,
+                isStarred = nextStarred,
+            )
             refreshLibrarySnapshot()
         }
     }
@@ -10411,6 +10401,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             // 4. Reload active local playback track details, discovery info, and queue tracks.
             val activeLocalTrackId = trackSnap.playback.currentTrackId?.takeIf { it.isNotBlank() }
+            val shownBefore = mediaRepository.playbackState.value.toTrackActionContext()
             val freshCurrentTrack: FfiTrack? = activeLocalTrackId?.let { id ->
                 runCatching { core.getTrack(id) }.getOrNull()
             }
@@ -10564,10 +10555,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!latestState.isRemoteControlling &&
                 activeLocalTrackId != null &&
                 latestState.playback.currentTrackId == activeLocalTrackId &&
-                freshCurrentTrack != null
+                freshCurrentTrack != null &&
+                // A decision made here or on the lock screen while this was read is newer.
+                mediaRepository.playbackState.value.toTrackActionContext() == shownBefore &&
+                librarySnapshotGen.get() == gen
             ) {
                 latestState.playback.toTrackActionContext()?.let { ctx ->
-                    SoulbeetMediaRepository.shared.updateTrackContext(
+                    mediaRepository.updateTrackContext(
                         ctx.copy(
                             isStarred = freshCurrentTrack.starred,
                             userRating = freshCurrentTrack.userRating.toInt(),
