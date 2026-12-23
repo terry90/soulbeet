@@ -12,6 +12,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use shared::device_move::is_heard;
 use url::Url;
 
 use crate::error::{CoreError, CoreResult};
@@ -382,10 +383,12 @@ impl ConnectClient {
         &self,
         target_device_id: String,
         snapshot: PlaybackSnapshotDto,
+        move_id: Option<String>,
     ) -> CoreResult<()> {
         self.send(ConnectClientMessageDto::TransferTo {
             target_device_id,
             snapshot,
+            move_id,
         })
         .await
     }
@@ -656,7 +659,18 @@ async fn run_single_connection(
                 _ => None,
             };
 
-            if let Some(event) = decoded {
+            if let Some(mut event) = decoded {
+                // The server only believes so far that the music it sent somewhere plays there.
+                let told: Vec<&mut PlaybackSnapshotDto> = match &mut event {
+                    ConnectServerEventDto::DeviceList { devices, .. } => {
+                        devices.iter_mut().filter_map(|dev| dev.snapshot.as_mut()).collect()
+                    }
+                    ConnectServerEventDto::PlaybackUpdated { snapshot, .. } => vec![snapshot],
+                    _ => Vec::new(),
+                };
+                for snapshot in told {
+                    snapshot.is_playing = is_heard(snapshot.is_playing, snapshot.receipt.as_ref());
+                }
                 let (still_current, updated_state) = {
                     let mut st = reader_state.write().await;
                     if reader_gen.load(Ordering::SeqCst) != gen {
@@ -791,7 +805,7 @@ pub(crate) fn http_to_ws_url(base_url: &str, path: &str) -> CoreResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::ConnectRepeatMode;
+    use crate::models::{ConnectRepeatMode, MoveReceipt};
     use tokio::net::TcpListener;
     use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
@@ -824,6 +838,7 @@ mod tests {
             endless: false,
             suffix: None,
             content_type: None,
+            receipt: None,
         }
     }
 
@@ -917,7 +932,7 @@ mod tests {
         assert_eq!(client.device_name().await, "Studio Monitor");
 
         client
-            .transfer_playback_to("phone-1".into(), sample_snapshot(false))
+            .transfer_playback_to("phone-1".into(), sample_snapshot(false), Some("m1".into()))
             .await
             .unwrap();
 
@@ -939,8 +954,9 @@ mod tests {
             msg2,
             ConnectClientMessageDto::TransferTo {
                 target_device_id,
-                snapshot
-            } if target_device_id == "phone-1" && !snapshot.is_playing
+                snapshot,
+                move_id
+            } if target_device_id == "phone-1" && !snapshot.is_playing && move_id.as_deref() == Some("m1")
         ));
 
         // After server drops connection 1, supervisor reconnects with the updated name.
@@ -950,6 +966,53 @@ mod tests {
             .unwrap();
         assert_eq!(second_dial_name, "Studio Monitor");
 
+        client.disconnect().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_device_that_was_only_sent_music_is_not_shown_as_playing() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let receipt = |settled| MoveReceipt { move_id: "m1".into(), settled };
+        let device = |id: &str, receipt| ConnectDeviceDto {
+            device_id: id.into(),
+            name: id.into(),
+            platform: DevicePlatform::Android,
+            is_active: false,
+            last_seen_unix: 0,
+            snapshot: Some(PlaybackSnapshotDto { receipt, ..sample_snapshot(true) }),
+        };
+        let list = ConnectServerEventDto::DeviceList {
+            devices: vec![
+                device("asked", Some(receipt(false))),
+                device("answered", Some(receipt(true))),
+                device("older", None),
+            ],
+            active_device_id: Some("asked".into()),
+        };
+        let frame = serde_json::to_string(&list).unwrap();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            ws.send(Message::Text(frame.into())).await.unwrap();
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+        let auth = Arc::new(RwLock::new(None));
+        let client =
+            ConnectClient::new("desk-1".into(), "Desk".into(), DevicePlatform::Desktop, auth);
+        let mut events = client.subscribe();
+        client.connect(&format!("http://{addr}"), Duration::from_secs(30)).await.unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(3), events.recv()).await.unwrap().unwrap();
+        let ConnectServerEventDto::DeviceList { devices, .. } = event else {
+            panic!("{event:?}");
+        };
+        let state = client.state().await;
+        for (id, plays) in [("asked", false), ("answered", true), ("older", true)] {
+            let listed = devices.iter().find(|dev| dev.device_id == id).unwrap();
+            assert_eq!(listed.snapshot.as_ref().unwrap().is_playing, plays, "{id}");
+            assert_eq!(state.snapshots[id].is_playing, plays, "{id}");
+        }
         client.disconnect().await;
         server.await.unwrap();
     }

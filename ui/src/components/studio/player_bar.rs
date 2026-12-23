@@ -2336,6 +2336,7 @@ mod tests {
                                 rating: None,
                                 updated_at_unix: 100,
                                 updated_at_ms: 100_000,
+                                receipt: None,
                                 shuffle: false,
                                 repeat_mode: ConnectRepeatMode::Off,
                                 muted: false,

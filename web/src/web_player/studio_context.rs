@@ -39,7 +39,7 @@ use super::sync_ws::{apply_acquire_response, AcquireEffect};
 use super::triage::{triage_press, TriagePress};
 use super::types::{
     acquire_key, count_acquire_needs_attention, discovery_track_days_remaining,
-    is_player_track_hidden_by_pending_drop, pick_ids, AcquireTrackState, ConnectUiAction,
+    is_player_track_hidden_by_pending_drop, pick_ids, AcquireTrackState,
     GuardModalState, LiveNotificationToastState, ManualChoiceModalState, PlaylistModalState,
     SharedBatchModalRequest, TrackCurationOverride,
 };
@@ -61,7 +61,8 @@ pub struct WebStudioContext {
     pub local_device_name: Signal<String>,
     pub controlled_device_id: Signal<Option<String>>,
     pub connect_outbound: Signal<Option<UnboundedSender<ConnectClientMessage>>>,
-    pub connect_ui_action: Signal<Option<Callback<ConnectUiAction>>>,
+    pub connect_ui_action: Signal<Option<Callback<ui::DeviceAct>>>,
+    pub device_moves: ui::DeviceMoves,
     pub downloads: Signal<HashMap<String, DownloadProgress>>,
     pub downloads_drawer_open: Signal<bool>,
     pub downloads_toggle_ref: Signal<Option<Rc<MountedData>>>,
@@ -1136,7 +1137,7 @@ impl WebStudioContext {
     }
 
     /// Sends without a word on the screen.
-    fn pass_on(&self, msg: ConnectClientMessage) -> bool {
+    pub(super) fn pass_on(&self, msg: ConnectClientMessage) -> bool {
         self.connect_outbound.peek().as_ref().is_some_and(|tx| tx.unbounded_send(msg).is_ok())
     }
 
@@ -1152,21 +1153,10 @@ impl WebStudioContext {
             })
     }
 
-    pub fn control_device(&self, target_id: Option<String>) {
+    /// A press about the devices, from the player or the command palette.
+    pub fn act_on_device(&self, act: ui::DeviceAct) {
         if let Some(cb) = *self.connect_ui_action.peek() {
-            cb.call(ConnectUiAction::ControlDevice(target_id));
-        }
-    }
-
-    pub fn claim_active_device(&self) {
-        if let Some(cb) = *self.connect_ui_action.peek() {
-            cb.call(ConnectUiAction::ClaimActive);
-        }
-    }
-
-    pub fn transfer_to_device(&self, target_id: String) {
-        if let Some(cb) = *self.connect_ui_action.peek() {
-            cb.call(ConnectUiAction::TransferTo(target_id));
+            cb.call(act);
         }
     }
 

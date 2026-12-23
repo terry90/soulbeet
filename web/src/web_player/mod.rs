@@ -4,6 +4,7 @@
 
 mod connect;
 mod curation;
+mod device_moves;
 mod mix_context;
 mod player_host;
 pub mod resume;
@@ -56,7 +57,7 @@ pub use studio_context::{use_studio, WebStudioContext};
 pub(crate) use types::{count_acquire_needs_attention, count_total_needs_attention};
 pub(crate) use types::is_player_track_hidden_by_pending_drop;
 pub use types::{
-    acquire_key, AcquireTrackState, ConnectUiAction, GuardModalState, LiveNotificationToastState,
+    acquire_key, AcquireTrackState, GuardModalState, LiveNotificationToastState,
     ManualChoiceModalState, PlaylistModalState, SharedBatchModalRequest, TrackCurationOverride,
 };
 
@@ -151,7 +152,8 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let local_device_name = use_signal(load_or_detect_device_name);
     let mut controlled_device_id = use_signal(|| None::<String>);
     let connect_outbound = use_signal(|| None::<UnboundedSender<ConnectClientMessage>>);
-    let connect_ui_action = use_signal(|| None::<Callback<ConnectUiAction>>);
+    let connect_ui_action = use_signal(|| None::<Callback<ui::DeviceAct>>);
+    let device_moves = ui::use_device_moves();
     let suppressed_auto_remote_id = use_signal(|| None::<String>);
     let remote_queue_window_offset = use_signal(|| 0usize);
     let mut local_backup = use_signal(|| None::<LocalPlaybackBackup>);
@@ -275,6 +277,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         controlled_device_id,
         connect_outbound,
         connect_ui_action,
+        device_moves,
         downloads,
         downloads_drawer_open,
         downloads_toggle_ref,
@@ -707,6 +710,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
             last_user_id.set(current_uid.clone());
             controlled_device_id.set(None);
             local_backup.set(None);
+            device_moves.reset();
             #[cfg(feature = "web")]
             if let Some(engine) = audio_for_user_switch.as_ref() {
                 let _ = engine.take_pending_restore();

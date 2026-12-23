@@ -763,13 +763,13 @@ fn StudioShellContent() -> Element {
                 lyrics: rsx! { SheetLyrics {} },
                 lyrics_open: studio.sheet_lyrics,
                 on_claim_active_device: move |_| {
-                    studio.claim_active_device();
+                    studio.act_on_device(ui::DeviceAct::move_to((studio.local_device_id)()));
                 },
                 on_control_device: move |target_id| {
-                    studio.control_device(target_id);
+                    studio.act_on_device(ui::DeviceAct::Control(target_id));
                 },
                 on_transfer_to_device: move |target_id| {
-                    studio.transfer_to_device(target_id);
+                    studio.act_on_device(ui::DeviceAct::move_to(target_id));
                 },
                 on_rename_device: move |name| {
                     studio.rename_local_device(name);
@@ -1591,8 +1591,8 @@ fn execute_palette_command(
         "drawer.lyrics" => studio.toggle_drawer(DrawerTab::Lyrics),
         "drawer.queue" => studio.toggle_drawer(DrawerTab::Queue),
         "drawer.inspector" => studio.toggle_drawer(DrawerTab::Inspector),
-        "connect.claim" => studio.claim_active_device(),
-        "connect.local" => studio.control_device(None),
+        "connect.claim" => studio.act_on_device(ui::DeviceAct::move_to((studio.local_device_id)())),
+        "connect.local" => studio.act_on_device(ui::DeviceAct::Control(None)),
         other => {
             if other.starts_with("curate.") {
                 if let Some(track) = player.current_track() {
@@ -1609,9 +1609,9 @@ fn execute_palette_command(
                     }
                 }
             } else if let Some(dev_id) = other.strip_prefix("connect.control.") {
-                studio.control_device(Some(dev_id.to_string()));
+                studio.act_on_device(ui::DeviceAct::Control(Some(dev_id.to_string())));
             } else if let Some(dev_id) = other.strip_prefix("connect.transfer.") {
-                studio.transfer_to_device(dev_id.to_string());
+                studio.act_on_device(ui::DeviceAct::move_to(dev_id));
             } else if let Some(slug) = other.strip_prefix("mix.") {
                 nav.push(Route::MixDetailPage {
                     slug: slug.to_string(),

@@ -249,6 +249,15 @@ impl PlayerCommand {
 /// How often the listener chose what plays, on this device or on the one it controls.
 static MUSIC_CHOICES: GlobalSignal<u64> = Signal::global(|| 0);
 
+/// Changes with every choice of the listener.
+pub(crate) fn music_choices() -> u64 {
+    MUSIC_CHOICES()
+}
+
+pub(crate) fn peek_music_choices() -> u64 {
+    *MUSIC_CHOICES.peek()
+}
+
 /// Reactive playback state shared across navigation shells, player bars, queues,
 /// and track rows.
 ///

@@ -33,7 +33,7 @@ use soulbeet_i18n::{use_i18n, Translator};
 use tracing_subscriber::EnvFilter;
 use ui::{
     classify_local_playlist_category, use_player, AlbumDeleteGuardModal, CommandPalette, DrawerTab,
-    IconDisc3, IconListMusic, IconMusic, IconPlus, IconShare2, ListHint, Modal,
+    IconDisc3, IconListMusic, IconMusic, IconPlus, IconShare2, ListHint, Modal, MoveMusic,
     MultiListenerGuardModal, PaletteCategory, PaletteCommand, PickNoticeCard, ShareButton,
     ShareModalTarget, ShareOutcome, SharePeople, SharePeopleState, SharePerson, ShortcutsModal,
     SongDecision, StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer,
@@ -688,10 +688,10 @@ fn DesktopShell() -> Element {
                 on_rate: move |(track, rating)| studio.rate_track(player, track, rating),
                 on_share: move |track| studio.open_share_track(&track),
                 on_claim_active_device: Some(EventHandler::new(move |_| {
-                    studio.claim_connect_active(player);
+                    studio.moving(player).bring_here(None);
                 })),
-                on_transfer_to_device: Some(EventHandler::new(move |dev_id| {
-                    studio.transfer_playback_to(player, dev_id);
+                on_transfer_to_device: Some(EventHandler::new(move |dev_id: String| {
+                    studio.moving(player).move_to(&dev_id, None);
                 })),
                 on_control_device: Some(EventHandler::new(move |dev_id| {
                     studio.set_controlled_device(player, dev_id);
@@ -835,7 +835,7 @@ fn DesktopShell() -> Element {
                         "drawer.queue" => studio.toggle_drawer(DrawerTab::Queue),
                         "drawer.lyrics" => studio.toggle_drawer(DrawerTab::Lyrics),
                         "drawer.inspector" => studio.toggle_drawer(DrawerTab::Inspector),
-                        "connect.claim" => studio.claim_connect_active(player),
+                        "connect.claim" => studio.moving(player).bring_here(None),
                         "connect.local" => studio.set_controlled_device(player, None),
                         other => {
                             if other.starts_with("curate.") {
@@ -850,7 +850,7 @@ fn DesktopShell() -> Element {
                             } else if let Some(dev_id) = other.strip_prefix("connect.control:") {
                                 studio.set_controlled_device(player, Some(dev_id.to_string()));
                             } else if let Some(dev_id) = other.strip_prefix("connect.transfer:") {
-                                studio.transfer_playback_to(player, dev_id.to_string());
+                                studio.moving(player).move_to(dev_id, None);
                             }
                         }
                     }

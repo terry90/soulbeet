@@ -1087,9 +1087,10 @@ impl SoulbeetCore {
         &self,
         target_device_id: String,
         snapshot: PlaybackSnapshotDto,
+        move_id: Option<String>,
     ) -> CoreResult<()> {
         self.connect
-            .transfer_playback_to(target_device_id, snapshot)
+            .transfer_playback_to(target_device_id, snapshot, move_id)
             .await
     }
 

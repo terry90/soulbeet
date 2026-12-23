@@ -47,7 +47,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
     percent_encode_param, withdraw_removals, AcquireStageBadge, Decisions, DrawerTab, GuardModalMode,
-    PendingDropItem, PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand,
+    MoveMusic, PendingDropItem, PendingDropQueue, PlaybackFailure, PlaybackStatus, PlayerCommand,
     PlayerContext, PlayerState, PlayerTrack, Removal, RepeatMode, ShareModalTarget,
     SidebarPlaylistItem, SignInFailure, SongDecision, SongRemovals, StudioNavSection,
 };
@@ -68,6 +68,7 @@ use crate::views::ActivityTab;
 
 mod collections;
 mod decisions;
+mod device_moves;
 mod history;
 pub(crate) mod lyrics;
 mod other_device;
@@ -1651,6 +1652,7 @@ fn core_snapshot_to_shared(s: &PlaybackSnapshotDto) -> PlaybackSnapshot {
         active_play: s.active_play.clone(),
         updated_at_unix: s.updated_at_unix,
         updated_at_ms: s.updated_at_ms,
+        receipt: s.receipt.clone(),
         shuffle: s.shuffle,
         repeat_mode: core_repeat_to_shared(s.repeat_mode),
         muted: s.muted,
@@ -1696,6 +1698,7 @@ fn shared_snapshot_to_core(s: &PlaybackSnapshot) -> PlaybackSnapshotDto {
         active_play: s.active_play.clone(),
         updated_at_unix: s.updated_at_unix,
         updated_at_ms: s.updated_at_ms,
+        receipt: s.receipt.clone(),
         shuffle: s.shuffle,
         repeat_mode: shared_repeat_to_core(s.repeat_mode),
         muted: s.muted,
@@ -1810,6 +1813,7 @@ pub fn build_connect_snapshot_from_state(
         rating: st.current_track.as_ref().map(|t| t.rating),
         updated_at_unix: now_ms / 1000,
         updated_at_ms: now_ms,
+        receipt: None,
         shuffle: st.shuffle,
         repeat_mode: ui_repeat_to_core(st.repeat),
         muted: st.muted,
@@ -1867,10 +1871,9 @@ pub fn should_auto_enter_remote_control(
     let remote_has_session = devices.iter().any(|dev| {
         dev.device_id == remote_id
             && dev.snapshot.as_ref().is_some_and(|s| {
-                s.is_playing
-                    || s.song_id
-                        .as_deref()
-                        .is_some_and(|id| !id.trim().is_empty())
+                !s.is_unanswered()
+                    && (s.is_playing
+                        || s.song_id.as_deref().is_some_and(|id| !id.trim().is_empty()))
             })
     });
     remote_has_session.then(|| remote_id.to_string())
@@ -2133,6 +2136,7 @@ pub fn connect_devices_visibly_equal(a: &[ConnectDevice], b: &[ConnectDevice]) -
                             && sx.endless == sy.endless
                             && sx.suffix == sy.suffix
                             && sx.content_type == sy.content_type
+                            && sx.receipt == sy.receipt
                             && sx.queue_tracks == sy.queue_tracks
                             && sx.queue_tracks_offset == sy.queue_tracks_offset
                             && (!sx.is_playing || sx.updated_at_ms == sy.updated_at_ms)
@@ -2572,6 +2576,7 @@ pub struct DesktopStudio {
     pub connect_gen: Signal<Arc<AtomicU64>>,
     pub connect_cmd_gen: Signal<Arc<AtomicU64>>,
     connect_queue_edits: Signal<ui::ConnectQueueEdits>,
+    pub device_moves: ui::DeviceMoves,
     pub transfers_gen: Signal<Arc<AtomicU64>>,
     pub transfers_supervisor_running: Signal<Arc<AtomicBool>>,
     pub volume_debounce_gen: Signal<Arc<AtomicU64>>,
@@ -4951,6 +4956,7 @@ impl DesktopStudio {
         let my_gen = self.connect_gen.peek().fetch_add(1, Ordering::SeqCst) + 1;
         // The previous supervisor may have owned an unfinished edit slot.
         self.connect_queue_edits.write().cancel();
+        self.device_moves.reset();
         let gen_arc = self.connect_gen.peek().clone();
         self.connect_status.set(ui::ConnectHubStatus::Connecting);
         let mut studio = *self;
@@ -5051,6 +5057,7 @@ impl DesktopStudio {
                 }
 
                 // Reconcile Remote Control Mode with the live Connect device list.
+                let moving = studio.moving(player).listed(&next_devices);
                 let current_controlled = studio.controlled_device_id.peek().clone();
                 if let Some(ctrl_id) = current_controlled {
                     if let Some(ctrl_dev) = next_devices.iter().find(|d| d.device_id == ctrl_id) {
@@ -5059,7 +5066,7 @@ impl DesktopStudio {
                     } else {
                         studio.wait_for_controlled_device(player, snap.connected, device_break);
                     }
-                } else {
+                } else if !moving {
                     let local_is_active = player.state_signal().peek().status.is_active();
                     let dismissed = studio.auto_control_dismissed_for.peek().clone();
                     if let Some(remote_active_id) = should_auto_enter_remote_control(
@@ -5135,10 +5142,12 @@ impl DesktopStudio {
                                     command,
                                 );
                             }
-                            Ok(ConnectServerEventDto::DeviceList { .. })
-                            | Ok(ConnectServerEventDto::PlaybackUpdated { .. }) => {
-                                // Driven authoritatively by `state_rx.changed()` above.
+                            // Lists and mirrored states are driven by `state_rx.changed()` above.
+                            Ok(ConnectServerEventDto::PlaybackUpdated { device_id, snapshot }) => {
+                                let said = core_snapshot_to_shared(&snapshot);
+                                studio.moving(player).heard(&device_id, &said);
                             }
+                            Ok(ConnectServerEventDto::DeviceList { .. }) => {}
                             Err(broadcast::error::RecvError::Lagged(n)) => {
                                 tracing::debug!("Connect WS lagged {n} events; continuing");
                             }
@@ -7372,30 +7381,30 @@ impl DesktopStudio {
         if core.is_offline_only() {
             return;
         }
-        let now_ms = Utc::now().timestamp_millis();
-        let mut snap = if self.controlled_device_id.peek().is_some() {
-            if let Some(saved) = self.saved_local_player.peek().as_ref() {
-                build_connect_snapshot_from_state(
-                    &saved.state,
-                    saved.position_secs,
-                    saved.duration_secs,
-                    now_ms,
-                )
-            } else {
-                let mut empty = PlayerState::default();
-                empty.volume = self.config.peek().volume;
-                build_connect_snapshot_from_state(&empty, 0.0, 0.0, now_ms)
-            }
-        } else {
-            let st = player.state_signal().peek().clone();
-            let pos = *player.position_signal().peek();
-            let dur = *player.duration_signal().peek();
-            build_connect_snapshot_from_state(&st, pos, dur, now_ms)
-        };
-        snap.active_play = self.scrobbler.peek().active_for(snap.song_id.as_deref());
+        let snap = self.own_snapshot(player);
         spawn(async move {
             let _ = core.connect_update_state(snap).await;
         });
+    }
+
+    fn own_snapshot(&self, player: PlayerContext) -> PlaybackSnapshotDto {
+        let now_ms = Utc::now().timestamp_millis();
+        let (state, pos, dur) = if self.controlled_device_id.peek().is_some() {
+            if let Some(saved) = self.saved_local_player.peek().as_ref() {
+                (saved.state.clone(), saved.position_secs, saved.duration_secs)
+            } else {
+                let mut empty = PlayerState::default();
+                empty.volume = self.config.peek().volume;
+                (empty, 0.0, 0.0)
+            }
+        } else {
+            let state = player.state_signal().peek().clone();
+            (state, *player.position_signal().peek(), *player.duration_signal().peek())
+        };
+        let mut snap = build_connect_snapshot_from_state(&state, pos, dur, now_ms);
+        snap.active_play = self.scrobbler.peek().active_for(snap.song_id.as_deref());
+        snap.receipt = self.device_moves.answer(snap.song_id.as_deref(), &state.status);
+        snap
     }
 
     pub fn send_remote_connect_command(&self, target_device_id: String, cmd: ConnectCommandDto) {
@@ -7519,6 +7528,7 @@ impl DesktopStudio {
 
     pub fn set_controlled_device(&mut self, player: PlayerContext, target: Option<String>) {
         let local_id = self.config.peek().device_id.clone();
+        self.device_moves.forget();
         match target {
             None => {
                 let active_remote = self
@@ -7669,123 +7679,6 @@ impl DesktopStudio {
             });
         }
         self.show_notice(format!("Renamed device to \"{clean}\""));
-    }
-
-    pub fn claim_connect_active(&mut self, player: PlayerContext) {
-        let local_id = self.config.peek().device_id.clone();
-        let active_remote = self
-            .connect_devices
-            .peek()
-            .iter()
-            .find(|d| d.is_active && d.device_id != local_id)
-            .map(|d| d.device_id.clone())
-            .or_else(|| self.controlled_device_id.peek().clone());
-        // Dismiss auto-entry for the currently active remote device until DeviceList confirms
-        // `active_device_id == local_id`, preventing in-flight frames from snapping Desktop back
-        // into Remote Control Mode.
-        self.auto_control_dismissed_for.set(active_remote);
-        if self.controlled_device_id.peek().is_some() {
-            self.exit_remote_control_mode(player, true);
-        }
-        let Some(core) = self.core.peek().clone() else {
-            return;
-        };
-        spawn(async move {
-            let _ = core.connect_claim_active().await;
-        });
-    }
-
-    pub fn transfer_playback_to(&mut self, player: PlayerContext, target_device_id: String) {
-        let local_id = self.config.peek().device_id.clone();
-        if target_device_id.trim().is_empty() || target_device_id == local_id {
-            return;
-        }
-        let Some(core) = self.core.peek().clone() else {
-            return;
-        };
-
-        self.connect_cmd_gen.peek().fetch_add(1, Ordering::SeqCst);
-
-        let now_ms = Utc::now().timestamp_millis();
-        let was_remote = self.controlled_device_id.peek().clone();
-        let st = player.state_signal().peek().clone();
-        let pos = *player.position_signal().peek();
-        let dur = *player.duration_signal().peek();
-        let devices_before = self.connect_devices.peek().clone();
-        let mut snap = resolve_transfer_snapshot(
-            &devices_before,
-            was_remote.as_deref(),
-            &st,
-            pos,
-            dur,
-            now_ms,
-        );
-        if was_remote.is_none() {
-            self.tick_play(player, false, dur);
-            snap.active_play = self.scrobbler.peek().active_for(snap.song_id.as_deref());
-        }
-        let shared_snap = core_snapshot_to_shared(&snap);
-
-        // Immediately pause local libmpv playback when transferring from local Desktop playback,
-        // and publish a paused local snapshot BEFORE TransferTo so the server never waits on a
-        // suppressed pause ack after Desktop enters Remote Control Mode.
-        let mut paused_local_snap: Option<PlaybackSnapshotDto> = None;
-        if was_remote.is_none() {
-            let was_local_active = st.status.is_active();
-            self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
-            self.send_mpv(MpvCommand::Pause);
-            {
-                let mut st_sig = player.state_signal();
-                let mut w = st_sig.write();
-                if w.status.is_active() {
-                    w.status = PlaybackStatus::Paused;
-                }
-            }
-            if let Ok(mut mc) = self.media_controls.peek().lock() {
-                mc.update_playback(&PlaybackStatus::Paused, pos);
-            }
-            if was_local_active {
-                let mut paused = snap.clone();
-                paused.is_playing = false;
-                paused_local_snap = Some(paused);
-            }
-        }
-
-        // Optimistically update the target device's snapshot and seamlessly transition Desktop
-        // into Remote Control Mode for the target device.
-        let target_name = {
-            let mut devs = self.connect_devices.write();
-            let mut found_name = None;
-            for dev in devs.iter_mut() {
-                if dev.device_id == target_device_id {
-                    dev.is_active = true;
-                    dev.snapshot = Some(shared_snap.clone());
-                    found_name = Some(dev.name.clone());
-                } else {
-                    dev.is_active = false;
-                    if let Some(ref mut other_snap) = dev.snapshot {
-                        other_snap.is_playing = false;
-                    }
-                }
-            }
-            found_name
-        };
-        self.auto_control_dismissed_for.set(None);
-        let devices_now = self.connect_devices.peek().clone();
-        self.enter_remote_control_mode(player, target_device_id.clone(), &devices_now);
-
-        if let Some(name) = target_name {
-            self.show_notice(format!("Transferred playback to {name}"));
-        }
-
-        spawn(async move {
-            if let Some(paused) = paused_local_snap {
-                let _ = core.connect_update_state(paused).await;
-            }
-            let _ = core
-                .connect_transfer_playback_to(target_device_id, snap)
-                .await;
-        });
     }
 
     async fn restore_local_session(
@@ -9193,6 +9086,12 @@ fn apply_connect_command(
         }
         return;
     }
+    if let ConnectCommandDto::TransferPlayback { snapshot, move_id, .. } = &cmd {
+        let sent = core_snapshot_to_shared(snapshot);
+        if !studio.device_moves.arrives(move_id.as_deref(), &sent) {
+            return;
+        }
+    }
     note_connect_choice(player, &cmd);
 
     // Commands that require async SQLite/HTTP hydration are spawned out of `start_supervised_connect`'s
@@ -9661,6 +9560,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let connect_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let connect_cmd_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let connect_queue_edits = use_signal(ui::ConnectQueueEdits::default);
+    let device_moves = ui::use_device_moves();
     let transfers_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let transfers_supervisor_running = use_signal(|| Arc::new(AtomicBool::new(false)));
     let volume_debounce_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
@@ -9851,6 +9751,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         connect_gen,
         connect_cmd_gen,
         connect_queue_edits,
+        device_moves,
         transfers_gen,
         transfers_supervisor_running,
         volume_debounce_gen,
@@ -10873,6 +10774,7 @@ mod tests {
                 active_play: None,
                 updated_at_unix: 1_000,
                 updated_at_ms: 1_000_000,
+                receipt: None,
                 shuffle: false,
                 repeat_mode: SharedConnectRepeatMode::Off,
                 muted: false,
@@ -11100,6 +11002,7 @@ mod tests {
                 active_play: None,
                 updated_at_unix: 100,
                 updated_at_ms: 100_000,
+                receipt: None,
                 shuffle: false,
                 repeat_mode: SharedConnectRepeatMode::Off,
                 muted: false,
@@ -11217,6 +11120,7 @@ mod tests {
             active_play: None,
             updated_at_unix: 1_700_000_000,
             updated_at_ms: 0,
+            receipt: None,
             shuffle: false,
             repeat_mode: SharedConnectRepeatMode::Off,
             muted: false,

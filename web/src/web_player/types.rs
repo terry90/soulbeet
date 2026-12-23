@@ -177,15 +177,6 @@ pub fn acquire_key(
     )
 }
 
-/// UI action routed from `StudioPlayerBar` or `CommandPalette` into `WebStudioProvider`'s
-/// Connect remote-control controller (which has direct access to `WebAudioEngine`).
-#[derive(Debug, Clone, PartialEq)]
-pub enum ConnectUiAction {
-    ControlDevice(Option<String>),
-    ClaimActive,
-    TransferTo(String),
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct LocalPlaybackBackup {
     pub state: PlayerState,

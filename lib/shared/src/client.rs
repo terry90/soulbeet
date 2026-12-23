@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::device_move::{is_heard, MoveReceipt};
 use crate::navidrome::DeletionReason;
 
 /// Initial session payload returned by `GET /api/client/bootstrap` for Web, Desktop, and Android
@@ -458,9 +459,27 @@ pub struct PlaybackSnapshot {
     pub suffix: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
+    /// The answer of this device to the music that was last sent to it. The server writes one that
+    /// is not settled while it only believes that the music is there. Older versions leave it out.
+    #[serde(
+        default,
+        deserialize_with = "MoveReceipt::deserialize_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub receipt: Option<MoveReceipt>,
 }
 
 impl PlaybackSnapshot {
+    /// It plays, and not only because somebody sent music there.
+    pub fn is_heard(&self) -> bool {
+        is_heard(self.is_playing, self.receipt.as_ref())
+    }
+
+    /// Music was sent there and the device has not said yet that it has it.
+    pub fn is_unanswered(&self) -> bool {
+        self.receipt.as_ref().is_some_and(|receipt| !receipt.settled)
+    }
+
     /// Returns the sender's true 0-based active index in its full queue.
     pub fn true_queue_index(&self) -> usize {
         self.queue_window_start.saturating_add(self.queue_index)
@@ -532,6 +551,9 @@ pub enum ConnectCommand {
     TransferPlayback {
         from_device_id: String,
         snapshot: PlaybackSnapshot,
+        /// The device answers with it in its next `PlaybackSnapshot::receipt`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        move_id: Option<String>,
     },
     SetMute {
         muted: bool,
@@ -609,6 +631,9 @@ pub enum ConnectClientMessage {
     TransferTo {
         target_device_id: String,
         snapshot: PlaybackSnapshot,
+        /// Names this move, so that the answer to it can be told from an older one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        move_id: Option<String>,
     },
 }
 
@@ -676,6 +701,7 @@ mod tests {
             endless: false,
             suffix: None,
             content_type: None,
+            receipt: None,
         }
     }
 
@@ -888,6 +914,7 @@ mod tests {
             ConnectClientMessage::TransferTo {
                 target_device_id: "phone-1".into(),
                 snapshot: base_snapshot(false),
+                move_id: None,
             },
         ];
         for msg in msgs {
