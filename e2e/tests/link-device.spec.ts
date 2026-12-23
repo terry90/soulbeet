@@ -120,13 +120,12 @@ test('a page of one listener makes no code for another who signed in meanwhile',
 
   const answered = page.waitForResponse(createPath);
   await page.getByRole('button', { name: 'Link a Device', exact: true }).click();
-  await expect(page.getByText(`sign in as ${user.username} on a phone`)).toBeAttached();
   expect((await answered).status()).toBe(403);
-  await expect(title(page, "Couldn't create a code")).toBeVisible();
-  await expect(seen(page, 'Another account is signed in now. Load this page again.')).toBeVisible();
-  await expectNoCode(page);
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByText(other.username).first()).toBeVisible();
+  await expect(dialogOf(page)).toHaveCount(0);
 
-  await page.reload();
+  await page.goto('/settings?tab=account');
   const code = await openCode(page);
   await expect(seen(page, other.username)).toBeVisible();
   const linked = await redeem(context.request, code, 'Hallway tablet');

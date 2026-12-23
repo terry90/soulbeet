@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
-import { freshSession, registerUser, uniqueUser } from '../helpers/app.js';
+import { freshSession, loginViaApi, registerUser, uniqueUser } from '../helpers/app.js';
 import { e2eRoot } from '../helpers/env.js';
 
 const LINK = 'https://open.spotify.com/playlist/night-walk';
@@ -707,16 +707,19 @@ test('a second try of refused songs takes the reason away until it failed too', 
   await expect(reason).toBeVisible();
 });
 
-test('a page of another account says so instead of importing', async ({ context, page }) => {
+test('a page of another account becomes theirs instead of importing', async ({ context, page }) => {
   await freshSession(context, page, 'import-other');
   await stage(page, ['Moth Lantern']);
   const dialog = await openReview(page);
-  await page.route('**/api/playlists/import/commit', (route) => {
-    const body = route.request().postDataJSON() as object;
-    return route.continue({ postData: { ...body, expected_user_id: 'someone-else' } });
-  });
+  await page.unroute('**/api/playlists/import/commit');
+  const other = uniqueUser('other');
+  await registerUser(context.request, other);
+  await loginViaApi(context, other);
+  const answered = page.waitForResponse('**/api/playlists/import/commit');
   await dialog.getByRole('button', { name: 'Import 1 song' }).click();
-  await expect(dialog.getByRole('status').getByText('Another account is signed in now. Load this page again.')).toBeVisible();
+  expect((await answered).status()).toBe(403);
+  await expect(page.getByText(other.username).first()).toBeVisible();
+  await expect(dialog).toHaveCount(0);
 });
 
 for (const [width, height] of [[844, 390], [667, 375], [568, 320]] as const) {

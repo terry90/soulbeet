@@ -433,14 +433,13 @@ test('a fully indexed folder requires an explicit choice to update tags', async 
   await dialog.getByRole('button', { name: 'Cancel' }).click();
 });
 
-test('a stale tab cannot scan or tag another listener’s personal folder', async ({ context, page }) => {
+test('a stale tab cannot tag another listener’s personal folder', async ({ context, page }) => {
   await freshSession(context, page, 'onboarding-stale');
   await page.route('**/api/library-import/scan', (route) =>
     route.fulfill({ json: scanPreview(null) }),
   );
   await openWay(page, DISK);
-  const scan = page.getByRole('button', { name: 'Scan & review files' });
-  await scan.click();
+  await page.getByRole('button', { name: 'Scan & review files' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('radio', { name: /Tag In-Place/i }).check();
   await expect(dialog.getByRole('button', { name: 'Start Import' })).toBeEnabled();
@@ -455,13 +454,8 @@ test('a stale tab cannot scan or tag another listener’s personal folder', asyn
     dialog.getByRole('button', { name: 'Start Import' }).click(),
   ]);
   expect(start.status()).toBe(403);
-  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByText(second.username).first()).toBeVisible();
   await expect(dialog).toBeHidden();
-  const [rescan] = await Promise.all([
-    page.waitForResponse('**/api/library-import/scan'),
-    scan.click(),
-  ]);
-  expect(rescan.status()).toBe(403);
   const batches = await context.request.get('/api/library-import/batches');
   expect(await batches.json()).toEqual([]);
 });

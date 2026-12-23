@@ -648,8 +648,9 @@ test('a stale settings tab cannot turn history on for a different listener', asy
     page.waitForResponse((reply) => isSettingsWrite(reply.request())),
     consent.click(),
   ]);
-  expect(response.status()).toBe(409);
-  await page.reload();
+  expect(response.status()).toBe(403);
+  await expect(page).toHaveURL(/\/$/);
+  await page.goto('/settings?tab=advanced&focus=history');
   await expect(consent).toBeVisible();
   await expect(consent).not.toBeChecked();
   expect((await settings(page)).scrobble_discovery_generation).toBe(0);
