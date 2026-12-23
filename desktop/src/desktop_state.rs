@@ -13722,15 +13722,22 @@ pub(crate) mod tests {
 
         let (core, account) = sign_in("anna").await;
         let left = RemovalFile::beside(&tmp.path().join("config.json"));
-        is_away.store(true, Ordering::SeqCst);
         let on = |song_id: &str| OutboxMutation::Star {
             song_id: song_id.into(),
             starred: true,
             discovery_track_id: None,
         };
-        core.enqueue_mutation(on("pressed")).await.unwrap();
         core.enqueue_mutation(on("off")).await.unwrap();
+        core.drain_outbox().await.unwrap();
+        assert_eq!(hearts().len(), 1, "the server has this heart");
+        is_away.store(true, Ordering::SeqCst);
+        core.enqueue_mutation(on("pressed")).await.unwrap();
         core.take_heart_off_with_undo("off").await.unwrap();
+        // Nobody heard of this heart, so once it is off again there is nothing to say.
+        core.enqueue_mutation(on("never sent")).await.unwrap();
+        core.take_heart_off_with_undo("never sent").await.unwrap();
+        let waiting = core.pending_outbox().await.unwrap();
+        assert_eq!(waiting.iter().map(|row| row.song_id.as_str()).collect::<Vec<_>>(), ["pressed", "off"]);
         hand_over(&core, &left, &account, &leaving_song("dropped"), Removal::Drop).await.unwrap();
         let leaving = async { core.send_heart("off").await.unwrap() };
         let given_up = end_removals(&core, leaving, &asking(&base), &left, &account).await;
