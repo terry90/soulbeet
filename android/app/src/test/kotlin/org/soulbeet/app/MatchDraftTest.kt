@@ -32,6 +32,18 @@ class MatchDraftTest {
     }
 
     @Test
+    fun nothingChosenForAnAlbumIsKeptForASongOfTheSameName() {
+        val tags = FfiImportTags("Mira Vale", "Cold Frame", "Night Garden", null)
+        val song = matches(recording("s1", "Night Garden", 2021, "US"), kind = FfiMatchKind.TRACK, missingTags = true, tags = tags)
+        val album = MatchDraft.of(matches(r1, r2))
+            .copy(picked = r2.key, link = "typed", asked = ImportWay.SEPARATELY, showsAll = true)
+        assertEquals(MatchDraft.of(song), album.refill(song))
+        assertEquals(tags, album.refill(song).tags)
+        // An import that was taken leaves nothing for the next one either.
+        assertEquals(MatchDraft.of(matches(r1)), album.copy(isSent = true).refill(matches(r1)))
+    }
+
+    @Test
     fun whatWasTypedStaysWhenTheMatchesLoadAgain() {
         val typed = FfiImportTags("Typed", "", "By hand", "1999")
         val draft = MatchDraft.of(matches(r1)).copy(link = "typed", tags = typed).refill(matches(r2))

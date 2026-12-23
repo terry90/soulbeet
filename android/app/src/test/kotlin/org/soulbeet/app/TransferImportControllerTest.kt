@@ -22,6 +22,7 @@ import org.soulbeet.app.data.key
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchChoices
+import org.soulbeet.core.FfiMatchKind
 import org.soulbeet.core.FfiTransferRefusal
 import org.soulbeet.corebindings.CoreClient
 
@@ -106,6 +107,27 @@ class TransferImportControllerTest {
         // The card itself says how it goes on, with the matches as they were.
         assertEquals(choices.candidates[0].key, h.draft?.picked)
         assertTrue(h.picker!!.isOpen)
+        assertTrue(h.draft!!.isSent)
+    }
+
+    @Test
+    fun aSongOfAnAlbumThatWasSplitStartsWithoutTheChoicesForTheAlbum() = runTest {
+        val song = matches(recording("s1", "Night Garden", 2021, "US"), kind = FfiMatchKind.TRACK)
+        for (isTold in listOf(true, false)) {
+            val h = Harness(this)
+            h.choose()
+            if (isTold) {
+                h.imports += suspend { }
+                h.controller.import(kept, FfiImportChoice.AsSingletons)
+                advanceUntilIdle()
+            }
+            h.finds += suspend { song }
+            h.controller.findMatches(kept)
+            advanceUntilIdle()
+            assertEquals(MatchPickerUiState(MatchDraft.of(song), isOpen = true), h.picker)
+            // Nobody chose anything for it, so nothing is taken back.
+            assertEquals(emptyMap<String, TransferRefusal>(), h.refusals)
+        }
     }
 
     @Test

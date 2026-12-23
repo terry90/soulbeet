@@ -52,7 +52,7 @@ class TransferImportController(
     private fun show(item: String, found: FfiMatchChoices) = updateState { state ->
         val old = state.matchPickers[item]?.draft
         val draft = old?.refill(found) ?: MatchDraft.of(found)
-        val isPickGone = old?.picked != null && draft.picked == null
+        val isPickGone = old?.picked != null && draft.picked == null && draft.asked == ImportWay.MATCH
         val gone = TransferRefusal(TransferRequest.IMPORT, text(R.string.downloads_refused_match))
         state.copy(
             matchPickers = state.matchPickers + (item to MatchPickerUiState(draft, isOpen = true)),
@@ -103,7 +103,10 @@ class TransferImportController(
         scope.launch {
             val answer = ask { it.resolveImportChoice(item, choice) }
             importing -= item
-            answer.onFailure { refuse(item, TransferRequest.IMPORT, it) }
+            answer.fold(
+                onSuccess = { change(item) { it.copy(draft = it.draft?.copy(isSent = true)) } },
+                onFailure = { refuse(item, TransferRequest.IMPORT, it) },
+            )
         }
     }
 

@@ -85,7 +85,8 @@ impl ImportWay {
 }
 
 /// What a listener has in front of them for one kept import. It is theirs: loading the matches
-/// again, a refusal or closing the picker takes nothing of it away.
+/// again, a refusal or closing the picker takes nothing of it away. It ends with its import: the
+/// songs of an album that was split have the names of its files, and nothing was chosen for them.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MatchDraft {
     pub found: Option<MatchChoices>,
@@ -100,11 +101,17 @@ pub struct MatchDraft {
     pub open_way: Option<ImportWay>,
     /// The way the last answer is about. None when the row around the picker asked.
     pub asked: Option<ImportWay>,
+    /// The server took an import of it. What it finds next is for another one.
+    pub is_sent: bool,
 }
 
 impl MatchDraft {
     /// Takes the matches that were loaded. Returns whether the one picked is gone.
     pub fn fill(&mut self, found: MatchChoices, item: &str, batch_label: Option<&str>) -> bool {
+        let is_another_kind = (self.found.as_ref()).is_some_and(|had| had.kind != found.kind);
+        if self.is_sent || is_another_kind {
+            *self = Self::default();
+        }
         let is_first = self.found.is_none();
         if is_first {
             self.tags = found.first_tags(item, batch_label);
@@ -338,6 +345,39 @@ mod tests {
         assert_eq!(draft.asked, Some(ImportWay::Match), "says so at its button");
         assert_eq!(draft.choice(ImportWay::Match), None);
         assert!(!draft.fill(found(MatchKind::Album, &["r1"]), "", None));
+    }
+
+    #[test]
+    fn nothing_chosen_for_an_album_is_kept_for_a_song_of_the_same_name() {
+        let song = || MatchChoices {
+            candidates: vec![MatchCandidate {
+                title: "Cold Frame".into(),
+                album: Some("Night Garden".into()),
+                artist: "Mira Vale".into(),
+                ..edition("MusicBrainz", "s1")
+            }],
+            ..untagged(MatchKind::Track, &[])
+        };
+        let mut draft = filled(found(MatchKind::Album, &["r1", "r2"]));
+        draft.picked = Some(edition("MusicBrainz", "r2").key());
+        draft.link = "typed".into();
+        draft.tags.artist = "Typed".into();
+        draft.asked = Some(ImportWay::Separately);
+        assert!(!draft.fill(song(), "", None), "nothing was chosen for it");
+        assert_eq!(draft, filled(song()));
+        assert_eq!(draft.tags.title, "Cold Frame");
+        assert_eq!(draft.open_way, Some(ImportWay::Tags));
+    }
+
+    #[test]
+    fn an_import_that_was_taken_leaves_nothing_for_the_next_one() {
+        let mut draft = filled(found(MatchKind::Album, &["r1", "r2"]));
+        draft.picked = Some(edition("MusicBrainz", "r2").key());
+        draft.link = "typed".into();
+        draft.is_sent = true;
+        assert!(!draft.fill(found(MatchKind::Album, &["r1"]), "x", Some("Duo - Live")));
+        assert_eq!((draft.picked, draft.link), (None, String::new()));
+        assert!(!draft.is_sent);
     }
 
     #[test]

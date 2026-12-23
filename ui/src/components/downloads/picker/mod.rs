@@ -38,9 +38,9 @@ pub(super) fn peek_draft<T>(item: &str, look: impl FnOnce(&MatchDraft) -> T) -> 
 }
 
 /// Forgets what was chosen for the imports that are over.
-pub(super) fn forget_drafts(is_over: impl Fn(&str) -> bool) {
-    if DRAFTS.peek().keys().any(|item| is_over(item)) {
-        DRAFTS.write().retain(|item, _| !is_over(item));
+pub(super) fn forget_drafts(is_over: impl Fn(&str, &MatchDraft) -> bool) {
+    if (DRAFTS.peek().iter()).any(|(item, draft)| is_over(item, draft)) {
+        DRAFTS.write().retain(|item, draft| !is_over(item, draft));
     }
 }
 

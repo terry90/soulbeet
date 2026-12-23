@@ -42,11 +42,15 @@ internal fun AppUiState.withTransfers(snapshot: FfiTransferSnapshot?): AppUiStat
     }
     val rows = snapshot.groups.flatMap { group -> group.items.filter { it.item != group.keptItem } }
         .associateBy { it.item }
+    // An import the server took left its row, or came back to it.
+    val answered = rows.keys + snapshot.groups.filter { !it.importSent }.mapNotNull { it.keptItem }
     return copy(
         transferSnapshot = snapshot,
         transferRefusals = left,
         matchPickers = matchPickers
-            .filterKeys { rows[it]?.state !in OVER_OR_NEW }
+            .filter { (item, picker) ->
+                rows[item]?.state !in OVER_OR_NEW && !(picker.draft?.isSent == true && item in answered)
+            }
             .mapValues { (item, picker) -> if (item in rows) picker.copy(isOpen = false) else picker },
     )
 }

@@ -79,6 +79,12 @@ impl ListRow {
         is_its_own && (self.import.as_ref()).is_none_or(|import| import.item != item)
     }
 
+    /// Whether an import of this download, which the server took, left the row or came back to it.
+    pub(super) fn has_answered(&self, item: &str) -> bool {
+        self.has_moved_on(item)
+            || !self.busy && (self.import.as_ref()).is_some_and(|import| import.item == item)
+    }
+
     /// Whether this download is over or starts from the beginning, so that nothing chosen for its
     /// import is of use any more. An import on its way can still come back.
     pub(super) fn needs_no_import(&self, item: &str) -> bool {

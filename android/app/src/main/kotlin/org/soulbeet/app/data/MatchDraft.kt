@@ -56,8 +56,9 @@ enum class ImportWay {
 
 /**
  * What a listener has in front of them for one kept import. It is theirs: loading the matches
- * again, a refusal or closing the picker takes nothing of it away. `lib/shared/src/matching.rs`
- * has the same rules for the web and the desktop app.
+ * again, a refusal or closing the picker takes nothing of it away. It ends with its import: the
+ * songs of an album that was split have the names of its files, and nothing was chosen for them.
+ * `lib/shared/src/matching.rs` has the same rules for the web and the desktop app.
  */
 data class MatchDraft(
     val found: FfiMatchChoices,
@@ -72,6 +73,8 @@ data class MatchDraft(
     val openWay: ImportWay? = null,
     /** The way the last answer is about. Null when the row around the picker asked. */
     val asked: ImportWay? = null,
+    /** The server took an import of it. What it finds next is for another one. */
+    val isSent: Boolean = false,
 ) {
     /** The matches in sight, in the order of the server. */
     val shown: List<FfiMatchCandidate>
@@ -102,6 +105,7 @@ data class MatchDraft(
 
     /** Takes the matches that were loaded again. */
     fun refill(again: FfiMatchChoices): MatchDraft {
+        if (isSent || again.kind != found.kind) return of(again)
         val index = picked?.let { key -> again.candidates.indexOfFirst { it.key == key } }
         val isPickGone = index == -1
         val next = copy(

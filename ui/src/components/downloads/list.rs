@@ -182,8 +182,15 @@ fn use_shared(is_shown: Option<Signal<bool>>) -> Shared {
         let place = (key, asked);
         // Its listener hears the answer also after leaving the list.
         spawn_forever(async move {
-            let Err(reason) = request.await else {
-                return;
+            let reason = match (request.await, &place.1) {
+                (Err(reason), _) => reason,
+                (Ok(()), Asked::Import(item)) => {
+                    if peek_draft(item, |_| ()).is_some() {
+                        edit_draft(item, |draft| draft.is_sent = true);
+                    }
+                    return;
+                }
+                (Ok(()), _) => return,
             };
             let in_sight = open.try_peek().is_ok()
                 && is_shown.is_none_or(|shown| shown.try_peek().is_ok_and(|shown| *shown));
@@ -260,15 +267,21 @@ pub fn TransferList(
         if REFUSED.peek().keys().any(is_over) {
             REFUSED.write().retain(|place, _| !is_over(place));
         }
+        let has_answered = |item: &str| rows.iter().any(|row| row.has_answered(item));
         // A row that shows its sources has nothing to import.
-        let has_moved_on = |item: &String| {
-            (rows.iter())
-                .any(|row| row.main != Some(TransferAction::PickSource) && row.has_moved_on(item))
+        let is_over = |item: &String| {
+            let is_sent = peek_draft(item, |draft| draft.is_sent) == Some(true);
+            is_sent && has_answered(item)
+                || (rows.iter()).any(|row| {
+                    row.main != Some(TransferAction::PickSource) && row.has_moved_on(item)
+                })
         };
-        if panels.peek().iter().any(has_moved_on) {
-            panels.write().retain(|item| !has_moved_on(item));
+        if panels.peek().iter().any(is_over) {
+            panels.write().retain(|item| !is_over(item));
         }
-        forget_drafts(|item| rows.iter().any(|row| row.needs_no_import(item)));
+        forget_drafts(|item, draft| {
+            draft.is_sent && has_answered(item) || rows.iter().any(|row| row.needs_no_import(item))
+        });
     }));
     let mut rows = rows;
     rows.sort_by_key(|row| row.section);
@@ -1125,6 +1138,7 @@ mod tests {
     use super::*;
     use dioxus::core::{ElementId, Mutation};
     use shared::download::{DownloadProgress, DownloadState as State, MatchChoices, MatchKind};
+    use shared::matching::MatchDraft;
     use shared::transfers::transfer_cards;
     use soulbeet_i18n::Locale;
     use std::cell::{Cell, RefCell};
@@ -1138,6 +1152,8 @@ mod tests {
         static WAITS: RefCell<Option<Waker>> = const { RefCell::new(None) };
         static CHOICES: RefCell<Option<Result<MatchChoices, String>>> =
             const { RefCell::new(None) };
+        /// Whether the server takes an import.
+        static TAKES: Cell<bool> = const { Cell::new(false) };
         /// Whether the list is there, and whether its drawer is open.
         static PAGE: RefCell<Option<[Signal<bool>; 2]>> = const { RefCell::new(None) };
     }
@@ -1183,9 +1199,9 @@ mod tests {
     }
 
     /// The downloads change while the list is shown.
-    fn change(dom: &mut VirtualDom, rows: Vec<DownloadProgress>) {
+    fn change(dom: &mut VirtualDom, rows: Vec<DownloadProgress>) -> Vec<ElementId> {
         dom.in_scope(ScopeId::ROOT, || shown_rows().set(rows));
-        crate::settle_and_find(dom, "click");
+        crate::settle_and_find(dom, "click")
     }
 
     /// Whether the import of `item` is on its way, as the client keeps it with the download.
@@ -1201,6 +1217,7 @@ mod tests {
     fn list(rows: Vec<DownloadProgress>) -> VirtualDom {
         asked();
         ANSWERS.set(0);
+        TAKES.set(false);
         VirtualDom::new_with_props(
             |rows: Vec<DownloadProgress>| {
                 let handlers = ListHandlers {
@@ -1235,6 +1252,10 @@ mod tests {
                         ask(format!("import {item} {choice:?}"));
                         sends(&item, true);
                         Box::pin(async move {
+                            if TAKES.get() {
+                                answered().await;
+                                return Ok(());
+                            }
                             let reason = refused(item.clone()).await;
                             sends(&item, false);
                             Err(reason)
@@ -1709,6 +1730,49 @@ mod tests {
         // The same file is downloaded once more, which is another import.
         change(&mut dom, vec![song("Unsure.flac", State::Queued)]);
         assert_eq!(picked(&dom), None);
+    }
+
+    #[test]
+    fn a_song_of_an_album_that_was_split_starts_without_the_choices_for_the_album() {
+        for missed_the_import in [false, true] {
+            let (mut dom, button, _) = picked(vec![unsure()]);
+            TAKES.set(true);
+            let ways = |dom: &VirtualDom| {
+                dom.in_scope(ScopeId::ROOT, || {
+                    edit_draft("Unsure.flac", MatchDraft::toggle_ways)
+                })
+            };
+            ways(&dom);
+            let clicks = crate::settle_and_find(&mut dom, "click");
+            for target in clicks {
+                crate::click(&mut dom, target);
+            }
+            assert_eq!(asked(), ["import Unsure.flac AsSingletons"]);
+            answer(&mut dom);
+            // Until its row moves on, the picker stays as it was.
+            assert_eq!(picks(&html(&dom)), 1, "{}", html(&dom));
+
+            if !missed_the_import {
+                change(&mut dom, vec![song("Unsure.flac", State::Importing)]);
+            }
+            let built = change(&mut dom, vec![unsure()]);
+            let page = html(&dom);
+            assert!(says(&page, "Choose match"), "{page}");
+            let is_kept = dom.in_scope(ScopeId::ROOT, || peek_draft("Unsure.flac", |_| ()));
+            assert_eq!(is_kept, None);
+
+            // The song itself has other matches, and nobody chose one of the old ones for it.
+            let mut song = editions();
+            song.kind = MatchKind::Track;
+            song.candidates.truncate(1);
+            CHOICES.set(Some(Ok(song)));
+            // In another section it is a new row, whose dots are built first.
+            let button = if missed_the_import { button } else { built[1] };
+            crate::click_later(&mut dom, button);
+            let page = html(&dom);
+            assert!(page.contains(">Import selected song<"), "{page}");
+            assert!(!page.contains("Choose another match."), "{page}");
+        }
     }
 
     #[test]
