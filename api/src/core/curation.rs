@@ -2410,6 +2410,9 @@ mod tests {
         };
         keep_track_in(&guard, &navi, &effects, &queue, &alice, &keep).await.unwrap();
         lib.song("s1", "alice/A/x.flac", b"audio");
+        // Keep takes the one star away, so that it cannot delete the song later.
+        let by_keep = [("alice".to_string(), "s1".to_string(), 0)];
+        assert_eq!(*navi.ratings_written.lock().unwrap(), by_keep);
 
         // With the Discovery ID the song is no pick any more, without it a library song that asks.
         for discovery_track_id in [Some("dt-late".to_string()), None] {
@@ -2431,7 +2434,7 @@ mod tests {
         }
         assert!(file.exists());
         assert!(navi.stars_written.lock().unwrap().is_empty());
-        assert!(navi.ratings_written.lock().unwrap().is_empty());
+        assert_eq!(*navi.ratings_written.lock().unwrap(), by_keep);
     }
 
     #[tokio::test]
