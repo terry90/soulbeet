@@ -175,9 +175,9 @@ class PlayAMoodComposeTest {
                 StudioScaffold(
                     topBar = {
                         SoulbeetTopAppBar(
-                            title = "Discover", offlineOnly = !online, unreadNotifications = 0, activeTransfers = 0,
+                            title = "Discover", offline = state.offlineShown, unreadNotifications = 0, activeTransfers = 0,
                             needsAttentionTransfers = 0, showConnectAction = false, isRemoteControlling = false,
-                            onOpenConnect = {}, onOpenNotifications = {}, onOpenTransfers = {}, onToggleOffline = {},
+                            onOpenConnect = {}, onOpenNotifications = {}, onOpenTransfers = {}, onGoOnline = {},
                             onOpenSettings = {},
                         )
                     },

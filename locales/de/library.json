@@ -51,9 +51,6 @@
   "modal.cover_for": "Cover für {title}",
   "modal.lossy_only_title": "Nur verlustbehaftete Dateien",
   "modal.lossy_chip": "LOSSY · {name}",
-  "modal.offline_cached_count": "{count} im Cache",
-  "modal.offline_active_aria": "Nur-Offline-Modus aktiv: klicken, um wieder online zu gehen",
-  "modal.offline_online_aria": "Online-Modus: klicken, um auf Nur Offline umzuschalten",
   "modal.offline_only": "Nur offline",
   "modal.offline_hint_phone": "Spielt auf diesem Handy gespeicherte Musik",
   "modal.offline_hint_computer": "Spielt auf diesem Computer gespeicherte Musik",
@@ -71,7 +68,6 @@
   "modal.offline_ask_unanswered": "Der Server hat deine letzte Anfrage noch nicht bestätigt. Sieh nach, sobald du wieder online bist.",
   "modal.offline_ask_copying": "Musik, die hier noch gespeichert wird, hält an und geht weiter, sobald du wieder online bist.",
   "modal.offline_turn_on": "Einschalten",
-  "modal.online": "Online",
   "modal.track_rating_aria": "Titelbewertung",
   "modal.clear_star_rating": "{star}-Sterne-Bewertung entfernen",
   "modal.rate_out_of_five": {

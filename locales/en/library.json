@@ -51,9 +51,6 @@
   "modal.cover_for": "Cover for {title}",
   "modal.lossy_only_title": "Lossy files only",
   "modal.lossy_chip": "LOSSY · {name}",
-  "modal.offline_cached_count": "{count} cached",
-  "modal.offline_active_aria": "Offline Only mode active - click to go back Online",
-  "modal.offline_online_aria": "Online mode - click to switch to Offline Only",
   "modal.offline_only": "Offline only",
   "modal.offline_hint_phone": "Play music saved on this phone",
   "modal.offline_hint_computer": "Play music saved on this computer",
@@ -71,7 +68,6 @@
   "modal.offline_ask_unanswered": "The server hasn’t confirmed your last request yet. Check it once you’re online again.",
   "modal.offline_ask_copying": "Music that is still being saved here stops and continues once you’re online again.",
   "modal.offline_turn_on": "Turn on",
-  "modal.online": "Online",
   "modal.track_rating_aria": "Track rating",
   "modal.clear_star_rating": "Clear {star}-star rating",
   "modal.rate_out_of_five": {

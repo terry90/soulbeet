@@ -159,6 +159,7 @@ fn DesktopShell() -> Element {
     let active_section = (studio.active_section)();
     let active_drawer = (studio.active_drawer)();
     let offline_only = player.offline_only();
+    let offline_shown = studio.offline.shown(offline_only);
     let sync_st = studio.sync_status.read().clone();
     let transfers_snap = studio.transfers_snapshot.read().clone();
     let total_active_badge =
@@ -489,9 +490,8 @@ fn DesktopShell() -> Element {
                 StudioSidebar {
                     active: active_section,
                     on_navigate: navigate,
-                    offline_only,
-                    on_toggle_offline: move |next| player.set_offline_only(next),
-                    show_offline_toggle: true,
+                    offline: offline_shown,
+                    on_go_online: move |()| player.set_offline_only(false),
                     active_transfers_count: total_active_badge,
                     needs_attention_count: needs_attention_badge,
                     playlists: sidebar_playlists,
@@ -506,9 +506,8 @@ fn DesktopShell() -> Element {
                 div { class: "relative flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden",
                     StudioTopBar {
                         active: active_section,
-                        offline_only,
-                        on_toggle_offline: move |next| player.set_offline_only(next),
-                        show_offline_toggle: true,
+                        offline: Some(offline_shown),
+                        on_go_online: move |()| player.set_offline_only(false),
                         hide_search_bar: active_section == StudioNavSection::Search,
                         on_open_palette: move |_| studio.cmdk_open.set(true),
                         on_open_downloads: move |_| transfers_open.toggle(),

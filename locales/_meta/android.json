@@ -278,24 +278,6 @@
     "context": "Android bottom navigation tab label for Library",
     "android": "app"
   },
-  "android_topbar_offline": {
-    "slot": "android_badge",
-    "max_chars": 14,
-    "context": "Top app bar pill shown when Offline Only mode is active",
-    "android": "app"
-  },
-  "android_topbar_offline_active_cd": {
-    "slot": "android_a11y",
-    "max_chars": 64,
-    "context": "Accessibility description for Offline toggle when offline mode is active",
-    "android": "app"
-  },
-  "android_topbar_online_cd": {
-    "slot": "android_a11y",
-    "max_chars": 64,
-    "context": "Accessibility description for Offline toggle when online",
-    "android": "app"
-  },
   "android_topbar_connect_cd": {
     "slot": "android_a11y",
     "max_chars": 32,

@@ -51,9 +51,6 @@
   "modal.cover_for": "Portada de {title}",
   "modal.lossy_only_title": "Solo archivos con pérdida",
   "modal.lossy_chip": "LOSSY · {name}",
-  "modal.offline_cached_count": "{count} en caché",
-  "modal.offline_active_aria": "Modo Solo sin conexión activo: haz clic para volver en línea",
-  "modal.offline_online_aria": "Modo en línea: haz clic para cambiar a Solo sin conexión",
   "modal.offline_only": "Solo sin conexión",
   "modal.offline_hint_phone": "Reproduce la música guardada en este teléfono",
   "modal.offline_hint_computer": "Reproduce la música guardada en este ordenador",
@@ -71,7 +68,6 @@
   "modal.offline_ask_unanswered": "El servidor aún no ha confirmado tu última petición. Compruébala cuando vuelvas a estar en línea.",
   "modal.offline_ask_copying": "La música que aún se está guardando aquí se detiene y continúa cuando vuelvas a estar en línea.",
   "modal.offline_turn_on": "Activar",
-  "modal.online": "En línea",
   "modal.track_rating_aria": "Valoración de la canción",
   "modal.clear_star_rating": "Borrar valoración de {star} estrella(s)",
   "modal.rate_out_of_five": {

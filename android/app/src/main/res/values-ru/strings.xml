@@ -802,9 +802,6 @@
     <string name="android_topbar_connect_cd">Подключённые устройства</string>
     <string name="android_topbar_notifications_cd">Уведомления</string>
     <string name="android_topbar_notifications_unread_cd">Непрочитанных уведомлений: %1$d</string>
-    <string name="android_topbar_offline">Офлайн</string>
-    <string name="android_topbar_offline_active_cd">Режим офлайн включён. Нажмите, чтобы выйти в сеть</string>
-    <string name="android_topbar_online_cd">В сети. Нажмите, чтобы перейти в режим офлайн</string>
     <string name="android_topbar_settings_cd">Настройки</string>
     <string name="android_topbar_transfers_cd">Загрузки сервера</string>
     <string name="android_track_sound_close_cd">Закрыть звуковой профиль</string>

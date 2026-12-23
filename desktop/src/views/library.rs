@@ -10,7 +10,7 @@ use ui::{
     classify_local_playlist_category, format_duration, normalize_mix_slug,
     resolve_playlist_mix_sleeve_slug, use_player, ArtFallbackKind, CollectionActions, ConfirmModal,
     CoverImage, DecisionSong, IconChevronLeft, IconCloudCheck, IconCopy, IconDownload, IconListPlus, IconPencil,
-    IconPlay, IconRefreshCw, IconShuffle, IconTrash2, IconX, MenuTone, Modal, PlayerTrack,
+    IconPlay, IconRefreshCw, IconShuffle, IconTrash2, IconX, MenuTone, Modal, OfflineShown, PlayerTrack,
     PlaylistArtwork, PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SongDecision,
     StudioMenuDivider, StudioMenuItem, StudioNavSection, TrackRow, TrackRowState,
 };
@@ -205,8 +205,8 @@ pub fn LibraryView() -> Element {
         .and_then(|id| playlists.iter().find(|p| p.playlist.id == id))
         .cloned();
 
-    let going_online = studio.offline.step() == OfflineStep::GoingOnline;
-    let nothing_saved = (offline_only || going_online)
+    let offline_shown = studio.offline.shown(offline_only);
+    let nothing_saved = offline_shown != OfflineShown::Online
         && stats.as_ref().is_some_and(|stats| stats.cached_track_count == 0);
     let (used_bytes, max_bytes, pct, cached_count, pinned_count) = if let Some(s) = stats {
         let max = s.max_audio_bytes.max(1);
@@ -326,7 +326,7 @@ pub fn LibraryView() -> Element {
             match active_tab() {
                 _ if nothing_saved => rsx! {
                     NothingSaved {
-                        going_online,
+                        going_online: offline_shown == OfflineShown::GoingOnline,
                         on_go_online: move |_| player.set_offline_only(false),
                         then_focus: LIBRARY_TITLE,
                     }

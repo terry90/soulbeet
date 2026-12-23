@@ -493,9 +493,6 @@ fn StudioShellContent() -> Element {
                 StudioSidebar {
                     active: active_section,
                     on_navigate: move |section| navigate_to_section(nav, section),
-                    offline_only,
-                    on_toggle_offline: move |next| player.set_offline_only(next),
-                    show_offline_toggle: false,
                     active_transfers_count: active_transfers,
                     needs_attention_count: needs_attention,
                     pinned_seasonal,
@@ -536,9 +533,6 @@ fn StudioShellContent() -> Element {
                 div { class: "flex-1 min-w-0 flex flex-col overflow-hidden bg-beet-canvas",
                     StudioTopBar {
                         active: active_section,
-                        offline_only,
-                        on_toggle_offline: move |next| player.set_offline_only(next),
-                        show_offline_toggle: false,
                         on_open_palette: move |_| studio.cmdk_open.set(true),
                         on_open_downloads: move |_| studio.toggle_downloads_drawer(),
                         on_downloads_toggle_mounted: move |data| {

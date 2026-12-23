@@ -766,9 +766,6 @@
     <string name="android_topbar_connect_cd">Geräte verbinden</string>
     <string name="android_topbar_notifications_cd">Benachrichtigungen</string>
     <string name="android_topbar_notifications_unread_cd">Benachrichtigungen: %1$d ungelesen</string>
-    <string name="android_topbar_offline">Offline</string>
-    <string name="android_topbar_offline_active_cd">Offline-Modus aktiv. Tippen für Online-Modus</string>
-    <string name="android_topbar_online_cd">Online. Tippen für Offline-Modus</string>
     <string name="android_topbar_settings_cd">Einstellungen</string>
     <string name="android_topbar_transfers_cd">Server-Transfers</string>
     <string name="android_track_sound_close_cd">Klangprofil schließen</string>
@@ -1042,7 +1039,7 @@
     <string name="modal_offline_folder">Der Ordner mit deiner Musik lässt sich nicht öffnen</string>
     <string name="modal_offline_folder_line">Wähle ihn noch einmal, um zu hören, was dort gespeichert ist.</string>
     <string name="modal_offline_folder_notice">Der Ordner mit deiner Musik lässt sich nicht öffnen. Wähle ihn in den Einstellungen noch einmal.</string>
-    <string name="modal_offline_hint_phone">Spielt Musik, die auf diesem Handy gespeichert ist</string>
+    <string name="modal_offline_hint_phone">Spielt auf diesem Handy gespeicherte Musik</string>
     <string name="modal_offline_not_saved">Diese Einstellung wurde nicht gespeichert</string>
     <string name="modal_offline_nothing_line">Geh online, um deine Mediathek zu hören und Musik hier zu speichern.</string>
     <string name="modal_offline_nothing_phone">Keine Musik auf diesem Handy gespeichert</string>

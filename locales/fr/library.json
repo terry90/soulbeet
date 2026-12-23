@@ -51,9 +51,6 @@
   "modal.cover_for": "Pochette de {title}",
   "modal.lossy_only_title": "Fichiers avec perte uniquement",
   "modal.lossy_chip": "LOSSY · {name}",
-  "modal.offline_cached_count": "{count} en cache",
-  "modal.offline_active_aria": "Mode Hors ligne uniquement actif : cliquer pour repasser en ligne",
-  "modal.offline_online_aria": "Mode en ligne : cliquer pour passer en Hors ligne uniquement",
   "modal.offline_only": "Hors ligne uniquement",
   "modal.offline_hint_phone": "Lit la musique enregistrée sur ce téléphone",
   "modal.offline_hint_computer": "Lit la musique enregistrée sur cet ordinateur",
@@ -71,7 +68,6 @@
   "modal.offline_ask_unanswered": "Le serveur n’a pas encore confirmé votre dernière demande. Vérifiez-la une fois de retour en ligne.",
   "modal.offline_ask_copying": "La musique en cours d’enregistrement ici s’arrête et reprend une fois de retour en ligne.",
   "modal.offline_turn_on": "Activer",
-  "modal.online": "En ligne",
   "modal.track_rating_aria": "Note du titre",
   "modal.clear_star_rating": "Effacer la note de {star} étoile(s)",
   "modal.rate_out_of_five": {

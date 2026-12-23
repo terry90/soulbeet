@@ -70,6 +70,7 @@ import org.soulbeet.app.SongDecisions
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.buildPlaybackSnapshotFromState
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.PlaybackSeekBar
@@ -308,9 +309,9 @@ class PlaybackSeekBarTest {
                 StudioScaffold(
                     topBar = {
                         SoulbeetTopAppBar(
-                            title = "Library", offlineOnly = false, unreadNotifications = 0, activeTransfers = 0,
+                            title = "Library", offline = OfflineShown.ONLINE, unreadNotifications = 0, activeTransfers = 0,
                             needsAttentionTransfers = 0, showConnectAction = true, isRemoteControlling = true,
-                            onOpenConnect = {}, onOpenNotifications = {}, onOpenTransfers = {}, onToggleOffline = {}, onOpenSettings = {},
+                            onOpenConnect = {}, onOpenNotifications = {}, onOpenTransfers = {}, onGoOnline = {}, onOpenSettings = {},
                         )
                     },
                     bottomBar = {

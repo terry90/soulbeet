@@ -4,7 +4,6 @@ import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,13 +39,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsNone
@@ -55,7 +52,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -89,7 +85,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -108,12 +103,19 @@ import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
 import org.soulbeet.app.data.DiscoverStudioMode
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.data.moodTrouble
 import org.soulbeet.app.isDecisionOff
 import org.soulbeet.app.musicPlace
 import org.soulbeet.app.playingSong
 import org.soulbeet.app.ui.components.DecisionSize
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
+import org.soulbeet.app.ui.components.HeaderLogo
+import org.soulbeet.app.ui.components.HeaderLogoGap
+import org.soulbeet.app.ui.components.HeaderRow
+import org.soulbeet.app.ui.components.HeaderTarget
+import org.soulbeet.app.ui.components.OfflinePairOr
+import org.soulbeet.app.ui.components.takesFocus
 import org.soulbeet.app.withoutLeavingSongs
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -407,7 +409,7 @@ private fun MainStudioShell(
                 (state.connectState?.devices?.count { it.deviceId != state.config.deviceId } ?: 0) > 0
             SoulbeetTopAppBar(
                 title = stringResource(state.selectedTab.labelRes()),
-                offlineOnly = state.config.offlineOnly,
+                offline = state.offlineShown,
                 unreadNotifications = state.unreadNotificationCount,
                 activeTransfers = state.activeTransfersCount,
                 needsAttentionTransfers = state.needsAttentionTransfersCount,
@@ -416,7 +418,7 @@ private fun MainStudioShell(
                 onOpenConnect = { viewModel.setShowConnectSheet(true) },
                 onOpenNotifications = viewModel::openNotificationsInbox,
                 onOpenTransfers = { viewModel.setShowTransfersSheet(true) },
-                onToggleOffline = { viewModel.setOfflineOnly(!state.config.offlineOnly) },
+                onGoOnline = { viewModel.setOfflineOnly(false) },
                 onOpenSettings = { viewModel.setShowSettingsSheet(true) },
             )
         },
@@ -1211,7 +1213,7 @@ internal fun AppTab.labelRes(): Int = when (this) {
 @Composable
 internal fun SoulbeetTopAppBar(
     title: String,
-    offlineOnly: Boolean,
+    offline: OfflineShown,
     unreadNotifications: Int,
     activeTransfers: Int,
     needsAttentionTransfers: Int,
@@ -1220,11 +1222,12 @@ internal fun SoulbeetTopAppBar(
     onOpenConnect: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenTransfers: () -> Unit,
-    onToggleOffline: () -> Unit,
+    onGoOnline: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    var pillHasFocus by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -1232,27 +1235,20 @@ internal fun SoulbeetTopAppBar(
             .background(colors.canvas)
             .statusBarsPadding(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .height(56.dp)
-                .padding(start = 12.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
+        HeaderRow { room ->
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(HeaderLogoGap),
             ) {
-                SoulbeetPixelLogo(size = 26.dp)
+                if (room.hasLogo) SoulbeetPixelLogo(size = HeaderLogo)
                 Text(
                     text = title,
-                    style = type.titleMd,
+                    style = room.title,
                     color = colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.takesFocus(pillHasFocus && offline == OfflineShown.ONLINE),
                 )
             }
 
@@ -1260,16 +1256,18 @@ internal fun SoulbeetTopAppBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(0.dp),
             ) {
-                if (showConnectAction) {
-                    IconButton(
-                        onClick = onOpenConnect,
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isRemoteControlling) Icons.Filled.CastConnected else Icons.Filled.Cast,
-                            contentDescription = stringResource(R.string.android_topbar_connect_cd),
-                            tint = if (isRemoteControlling) colors.leafText else colors.textSecondary,
-                        )
+                OfflinePairOr(offline, room.pair, onGoOnline, onFocus = { pillHasFocus = it }) { press ->
+                    if (showConnectAction) {
+                        IconButton(
+                            onClick = { press(onOpenConnect) },
+                            modifier = Modifier.size(HeaderTarget),
+                        ) {
+                            Icon(
+                                imageVector = if (isRemoteControlling) Icons.Filled.CastConnected else Icons.Filled.Cast,
+                                contentDescription = stringResource(R.string.android_topbar_connect_cd),
+                                tint = if (isRemoteControlling) colors.leafText else colors.textSecondary,
+                            )
+                        }
                     }
                 }
 
@@ -1283,7 +1281,7 @@ internal fun SoulbeetTopAppBar(
                 }
                 IconButton(
                     onClick = onOpenNotifications,
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(HeaderTarget),
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         Icon(
@@ -1301,7 +1299,7 @@ internal fun SoulbeetTopAppBar(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(top = 5.dp, end = 3.dp)
+                                    .padding(top = 7.dp, end = 5.dp)
                                     .heightIn(min = 16.dp)
                                     .widthIn(min = 16.dp)
                                     .clip(SoulbeetShapes.full)
@@ -1358,7 +1356,7 @@ internal fun SoulbeetTopAppBar(
                 }
                 IconButton(
                     onClick = onOpenTransfers,
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(HeaderTarget),
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         Icon(
@@ -1373,7 +1371,7 @@ internal fun SoulbeetTopAppBar(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(top = 5.dp, end = 3.dp)
+                                    .padding(top = 7.dp, end = 5.dp)
                                     .heightIn(min = 16.dp)
                                     .widthIn(min = 16.dp)
                                     .clip(SoulbeetShapes.full)
@@ -1394,72 +1392,9 @@ internal fun SoulbeetTopAppBar(
                     }
                 }
 
-                // Compact Online status indicator (expands to "Offline" pill when Offline Only is active)
-                val offlineGold = colors.gold
-                val offlineGoldSurface = colors.goldSurface
-                val offlineGoldBorder = colors.gold.copy(alpha = 0.45f)
-                val statusDescription = if (offlineOnly) {
-                    stringResource(R.string.android_topbar_offline_active_cd)
-                } else {
-                    stringResource(R.string.android_topbar_online_cd)
-                }
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 44.dp)
-                        .widthIn(min = 44.dp)
-                        .clip(SoulbeetShapes.full)
-                        .semantics { contentDescription = statusDescription }
-                        .clickable(role = Role.Button, onClick = onToggleOffline),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        modifier = Modifier.height(30.dp),
-                        color = if (offlineOnly) offlineGoldSurface else colors.surface,
-                        shape = SoulbeetShapes.full,
-                        border = BorderStroke(
-                            1.dp,
-                            if (offlineOnly) offlineGoldBorder else colors.borderDefault,
-                        ),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = if (offlineOnly) 9.dp else 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            if (offlineOnly) {
-                                Icon(
-                                    imageVector = Icons.Filled.CloudOff,
-                                    contentDescription = null,
-                                    tint = offlineGold,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.android_topbar_offline),
-                                    style = type.monoXs,
-                                    color = offlineGold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier.size(14.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.leafGlow),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
                 IconButton(
                     onClick = onOpenSettings,
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(HeaderTarget),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Settings,

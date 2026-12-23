@@ -1823,8 +1823,6 @@ mod tests {
                     StudioSidebar {
                         active,
                         on_navigate: |_| {},
-                        offline_only: false,
-                        on_toggle_offline: |_| {},
                         on_logout: |_| {},
                     }
                     StudioMobileNav { active, on_navigate: |_| {} }

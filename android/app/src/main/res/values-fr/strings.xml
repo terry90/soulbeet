@@ -766,9 +766,6 @@
     <string name="android_topbar_connect_cd">Connecter des appareils</string>
     <string name="android_topbar_notifications_cd">Notifications</string>
     <string name="android_topbar_notifications_unread_cd">Notifications : %1$d non lues</string>
-    <string name="android_topbar_offline">Hors ligne</string>
-    <string name="android_topbar_offline_active_cd">Mode hors ligne actif. Appuyer pour revenir en ligne</string>
-    <string name="android_topbar_online_cd">En ligne. Appuyer pour passer hors ligne</string>
     <string name="android_topbar_settings_cd">Paramètres</string>
     <string name="android_topbar_transfers_cd">Transferts serveur</string>
     <string name="android_track_sound_close_cd">Fermer le profil sonore</string>

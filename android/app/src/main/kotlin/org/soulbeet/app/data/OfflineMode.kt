@@ -11,6 +11,9 @@ import org.soulbeet.app.AppUiState
 import org.soulbeet.app.DeviceMove
 import org.soulbeet.app.TrackAcquireState
 
+/** What the pages show of the mode. [GOING_ONLINE] until the server has answered or could not. */
+enum class OfflineShown { ONLINE, ON, GOING_ONLINE }
+
 /** What is happening to Offline only. The saved setting stays the truth until [Step.CONNECTING]. */
 data class OfflineChange(val on: Boolean, val step: Step) {
     enum class Step { SAVING, CONNECTING, FAILED }

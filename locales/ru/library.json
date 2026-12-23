@@ -51,9 +51,6 @@
   "modal.cover_for": "Обложка {title}",
   "modal.lossy_only_title": "Только файлы с потерями",
   "modal.lossy_chip": "LOSSY · {name}",
-  "modal.offline_cached_count": "{count} в кэше",
-  "modal.offline_active_aria": "Включен режим «Только офлайн»: нажмите, чтобы вернуться в сеть",
-  "modal.offline_online_aria": "Режим онлайн: нажмите, чтобы перейти в «Только офлайн»",
   "modal.offline_only": "Только офлайн",
   "modal.offline_hint_phone": "Играет музыка, сохранённая на этом телефоне",
   "modal.offline_hint_computer": "Играет музыка, сохранённая на этом компьютере",
@@ -71,7 +68,6 @@
   "modal.offline_ask_unanswered": "Сервер ещё не подтвердил ваш последний запрос. Проверьте его, когда снова будете в сети.",
   "modal.offline_ask_copying": "Сохранение музыки здесь остановится и продолжится, когда вы снова будете в сети.",
   "modal.offline_turn_on": "Включить",
-  "modal.online": "В сети",
   "modal.track_rating_aria": "Оценка трека",
   "modal.clear_star_rating": "Снять оценку ({star} зв.)",
   "modal.rate_out_of_five": {

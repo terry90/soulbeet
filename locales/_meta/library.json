@@ -226,10 +226,6 @@
     "context": "Agrees to that question",
     "android": "app"
   },
-  "modal.online": {
-    "slot": "compact_pill",
-    "max_chars": 16
-  },
   "palette.your_sound_sub": {
     "slot": "status_subtitle",
     "max_chars": 66,

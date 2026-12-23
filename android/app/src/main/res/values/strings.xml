@@ -766,9 +766,6 @@
     <string name="android_topbar_connect_cd">Connect devices</string>
     <string name="android_topbar_notifications_cd">Notifications</string>
     <string name="android_topbar_notifications_unread_cd">Notifications: %1$d unread</string>
-    <string name="android_topbar_offline">Offline</string>
-    <string name="android_topbar_offline_active_cd">Offline Only active. Tap to go online</string>
-    <string name="android_topbar_online_cd">Online. Tap to switch to Offline Only</string>
     <string name="android_topbar_settings_cd">Settings</string>
     <string name="android_topbar_transfers_cd">Server transfers</string>
     <string name="android_track_sound_close_cd">Close sound profile</string>

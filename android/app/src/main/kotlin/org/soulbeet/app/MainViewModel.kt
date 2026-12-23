@@ -81,6 +81,7 @@ import org.soulbeet.app.data.UndoOffer
 import org.soulbeet.app.data.OfflineChange
 import org.soulbeet.app.data.OfflineMode
 import org.soulbeet.app.data.OfflineQuestion
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ResolvedShareUrlUi
 import org.soulbeet.app.data.RisingArtistPortraitUi
@@ -820,10 +821,15 @@ data class AppUiState(
     /** The folder with the saved music was moved, or Soulbeet may not read it any more. */
     val downloadFolderLost: Boolean = false,
 ) {
-    /** Offline only as the pages show it: on until the server has answered or could not. */
-    val staysOffline: Boolean get() = config.offlineOnly || offlineChange?.goingOnline == true
+    val offlineShown: OfflineShown
+        get() = when {
+            offlineChange?.goingOnline == true -> OfflineShown.GOING_ONLINE
+            config.offlineOnly -> OfflineShown.ON
+            else -> OfflineShown.ONLINE
+        }
     val nothingToPlayOffline: Boolean
-        get() = staysOffline && hasLoadedLibrarySnapshot && !isCompletingInitialSync && offlineTrackIds.isEmpty()
+        get() = offlineShown != OfflineShown.ONLINE && hasLoadedLibrarySnapshot && !isCompletingInitialSync &&
+            offlineTrackIds.isEmpty()
     val snackbarMessage: String? get() = notice?.message
     val isAdmin: Boolean get() = config.isAdmin
     val controlledDevice: FfiConnectDevice?

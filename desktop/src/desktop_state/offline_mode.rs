@@ -6,7 +6,7 @@ use std::time::Duration;
 use client_core::error::CoreError;
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
-use ui::{AcquireStageBadge, PlayerCommand, PlayerContext, StudioNavSection, Translator};
+use ui::{AcquireStageBadge, OfflineShown, PlayerCommand, PlayerContext, StudioNavSection, Translator};
 
 use super::{spawn_studio_task, DesktopStudio, RemoteAlbumDownloadState};
 
@@ -90,6 +90,15 @@ impl OfflineMode {
 
     pub fn step(&self) -> OfflineStep {
         *self.step.read()
+    }
+
+    /// The mode as the pages show it.
+    pub fn shown(&self, offline_only: bool) -> OfflineShown {
+        match self.step() {
+            OfflineStep::GoingOnline => OfflineShown::GoingOnline,
+            _ if offline_only => OfflineShown::On,
+            _ => OfflineShown::Online,
+        }
     }
 
     pub fn question(&self) -> Option<OfflineQuestion> {

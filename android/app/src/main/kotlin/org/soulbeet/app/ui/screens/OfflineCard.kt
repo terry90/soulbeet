@@ -44,6 +44,7 @@ import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.OfflineChange
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -222,7 +223,7 @@ internal fun NothingSaved(
             line = stringResource(R.string.modal_offline_nothing_line),
             action = stringResource(MediaR.string.player_go_online),
             onAction = onGoOnline,
-            busy = state.offlineChange?.goingOnline == true,
+            busy = state.offlineShown == OfflineShown.GOING_ONLINE,
         )
     }
 }
