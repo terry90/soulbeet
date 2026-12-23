@@ -113,7 +113,7 @@ internal fun FloatingNotice(notice: UiNotice?, onDismiss: () -> Unit) {
                     style = type.body,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.canvas,
-                    maxLines = if (notice.isError) Int.MAX_VALUE else 2,
+                    maxLines = if (notice.isConfirmation) 2 else Int.MAX_VALUE,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
