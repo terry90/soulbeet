@@ -61,6 +61,7 @@ import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -120,6 +121,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.PressPlace
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiSongOffer
@@ -632,9 +634,19 @@ private fun MainButton(
     val style = type.body.copy(fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
     val asks = action == FfiTransferAction.CHOOSE_MATCH || action == FfiTransferAction.PICK_SOURCE
     val isGold = asks && !isOpen
+    // Hide matches and Try again stand in one place. A press right after the words changed was
+    // meant for the ones before.
+    val place = remember { PressPlace() }
+    val said = remember { arrayOf(label) }
+    SideEffect {
+        if (said[0] != label) {
+            said[0] = label
+            place.press()
+        }
+    }
     Button(
         // It keeps its colours, and the focus, while it waits.
-        onClick = { if (!isBusy) onClick() },
+        onClick = { if (place.press() && !isBusy) onClick() },
         shape = SoulbeetShapes.full,
         colors = ButtonDefaults.buttonColors(
             containerColor = if (isGold) colors.gold else colors.surfaceHigh,

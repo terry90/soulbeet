@@ -46,10 +46,16 @@ fn fire(dom: &mut VirtualDom, name: &str, data: PlatformEventData, target: Eleme
     event.default_action_enabled()
 }
 
-/// Clicks `target` and runs what that starts.
-pub(crate) fn click(dom: &mut VirtualDom, target: ElementId) {
+/// Clicks `target`, runs what that starts, and tells whether the browser's own action is still on.
+pub(crate) fn click(dom: &mut VirtualDom, target: ElementId) -> bool {
     let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
-    fire(dom, "click", data, target);
+    fire(dom, "click", data, target)
+}
+
+/// Clicks `target` like `click`, once a press on that place is over.
+pub(crate) fn click_later(dom: &mut VirtualDom, target: ElementId) -> bool {
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    click(dom, target)
 }
 
 /// Presses Escape at `target` and runs what that starts.

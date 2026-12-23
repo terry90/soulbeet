@@ -8,8 +8,8 @@ use shared::matching::{ImportWay, MatchDraft};
 use soulbeet_i18n::use_i18n;
 
 use crate::{
-    button_classes, use_open_handler, ButtonShape, ButtonSize, ButtonVariant, ChangingWords,
-    Disclosure, DisclosureLook, RowAction,
+    button_classes, use_open_handler, use_press_place, ButtonShape, ButtonSize, ButtonVariant,
+    ChangingWords, Disclosure, DisclosureLook, RowAction,
 };
 
 mod choices;
@@ -190,6 +190,14 @@ pub fn PickerBody(
             }
         })
     };
+    // Once a long list shows whole, one of its matches lies where the line to press was.
+    let mut place = use_press_place();
+    let mut has_grown = use_hook(|| CopyValue::new(false));
+    let is_too_soon = use_callback(move |()| {
+        let is_too_soon = *has_grown.peek() && !place.press();
+        has_grown.set(is_too_soon);
+        is_too_soon
+    });
     let Some(found) = draft.found.clone() else {
         return rsx! {};
     };
@@ -229,6 +237,7 @@ pub fn PickerBody(
                     locked: busy,
                     wide,
                     focused,
+                    is_too_soon,
                     on_pick: {
                         let item = item.clone();
                         move |key| {
@@ -247,6 +256,8 @@ pub fn PickerBody(
                             move |()| {
                                 // The line goes, and the first match after it takes its focus.
                                 focused.set(Some(shown));
+                                has_grown.set(true);
+                                place.press();
                                 show_all(());
                             }
                         },

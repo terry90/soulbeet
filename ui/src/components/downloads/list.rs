@@ -20,11 +20,11 @@ use super::picker::{
 };
 use super::rows::{ImportTarget, ListRow, RowEnd, SongRow};
 use crate::{
-    button_classes, restore_focus_to_trigger, ButtonShape, ButtonSize, ButtonVariant,
-    ChangingWords, IconAlertCircle, IconAlertTriangle, IconCheck, IconChevronDown, IconChevronUp,
-    IconDisc3, IconFolderInput, IconInfo, IconListMusic, IconMoreHorizontal, IconMusic,
-    IconRefreshCw, IconSlidersHorizontal, IconTrash2, IconX, LossyChip, MenuTriggerRef, Notices,
-    StudioMenu,
+    button_classes, restore_focus_to_trigger, use_press_place, ButtonShape, ButtonSize,
+    ButtonVariant, ChangingWords, IconAlertCircle, IconAlertTriangle, IconCheck, IconChevronDown,
+    IconChevronUp, IconDisc3, IconFolderInput, IconInfo, IconListMusic, IconMoreHorizontal,
+    IconMusic, IconRefreshCw, IconSlidersHorizontal, IconTrash2, IconX, LossyChip, MenuTriggerRef,
+    Notices, StudioMenu,
 };
 
 /// From this width on, the main button of a row fits beside its text.
@@ -828,6 +828,15 @@ fn MainButton(
     let says_open = !busy && expanded == Some(true);
     let now = |word: &'static str, is_said: bool| if is_said { word } else { "" };
     const CELL: &str = "col-start-1 row-start-1 place-items-center";
+    // Hide matches and Try again stand in one place. A press right after the words changed was
+    // meant for the ones before.
+    let mut place = use_press_place();
+    let says = (word, waiting, expanded);
+    let mut said = use_hook(|| CopyValue::new(says));
+    if *said.peek() != says {
+        said.set(says);
+        place.press();
+    }
     rsx! {
         button {
             r#type: "button",
@@ -842,7 +851,7 @@ fn MainButton(
             // It keeps the keyboard focus while it waits.
             aria_disabled: busy,
             onclick: move |_| {
-                if !busy {
+                if place.press() && !busy {
                     onclick.call(());
                 }
             },
@@ -1303,8 +1312,10 @@ mod tests {
     /// Whether the button says `word`, or only has the room for it.
     fn says(page: &str, word: &str) -> bool {
         (page.match_indices(word)).any(|(at, _)| {
-            let cell = page[..at].rfind("col-start-1 row-start-1").unwrap();
-            !page[cell..at].contains("invisible")
+            let cell = page[..at].rfind("col-start-1 row-start-1");
+            // What is read out is no button.
+            cell > page[..at].rfind("role=\"status\"")
+                && !page[cell.unwrap()..at].contains("invisible")
         })
     }
 
@@ -1432,7 +1443,7 @@ mod tests {
         let page = html(&dom);
         assert!(says(&page, "Hide matches"), "{page}");
         assert!(!says(&page, "Choose match"), "{page}");
-        crate::click(&mut dom, button);
+        crate::click_later(&mut dom, button);
         let page = html(&dom);
         assert!(says(&page, "Choose match"), "{page}");
         assert!(!says(&page, "Hide matches"), "{page}");
@@ -1607,11 +1618,11 @@ mod tests {
         assert_eq!(asked(), [PICKED]);
         let page = html(&dom);
         assert!(says(&page, "Hide matches"), "{page}");
-        crate::click(&mut dom, button);
+        crate::click_later(&mut dom, button);
         let page = html(&dom);
         assert!(says(&page, "Importing…"), "{page}");
         assert!(!page.contains("radiogroup"), "{page}");
-        crate::click(&mut dom, button);
+        crate::click_later(&mut dom, button);
         assert_eq!(asked(), [] as [&str; 0]);
 
         // Hidden, the reason stands at the button of the card.
@@ -1622,8 +1633,40 @@ mod tests {
         // Shown again, the listener finds the choice as it was.
         asked();
         CHOICES.set(Some(Ok(editions())));
-        crate::click(&mut dom, button);
+        crate::click_later(&mut dom, button);
         assert_eq!(picks(&html(&dom)), 1, "{}", html(&dom));
+    }
+
+    #[test]
+    fn a_second_press_never_means_what_the_first_one_put_there() {
+        CHOICES.set(Some(Ok(editions())));
+        let (mut dom, clicks) = waiting(vec![kept(failed(song("Unsure.flac", State::Queued)))]);
+        // Under Failed the matches are behind the dots, and the button tries again by itself.
+        let menu = crate::click_and_find(&mut dom, clicks[1], "click");
+        crate::click(&mut dom, menu[2]);
+        assert_eq!(asked(), ["matches Unsure.flac"]);
+        assert!(says(&html(&dom), "Hide matches"), "{}", html(&dom));
+        // Not read yet either.
+        crate::click(&mut dom, clicks[0]);
+        assert!(html(&dom).contains("radiogroup"), "{}", html(&dom));
+
+        crate::click_later(&mut dom, clicks[0]);
+        crate::click(&mut dom, clicks[0]);
+        let page = html(&dom);
+        assert!(!page.contains("radiogroup"), "{page}");
+        assert!(says(&page, "Try again"), "{page}");
+        assert_eq!(asked(), [] as [&str; 0]);
+
+        crate::click_later(&mut dom, clicks[0]);
+        crate::click(&mut dom, clicks[0]);
+        assert_eq!(asked(), ["import Unsure.flac Auto"]);
+        // The words change by themselves here, which is as new to the listener.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        answer(&mut dom);
+        assert!(says(&html(&dom), "Try again"), "{}", html(&dom));
+        asked();
+        crate::click(&mut dom, clicks[0]);
+        assert_eq!(asked(), [] as [&str; 0]);
     }
 
     #[test]
@@ -1699,8 +1742,8 @@ mod tests {
     #[test]
     fn matches_that_do_not_load_again_stay_and_say_why_in_their_place() {
         let (mut dom, button, _) = picked(vec![unsure()]);
-        crate::click(&mut dom, button);
-        crate::click(&mut dom, button);
+        crate::click_later(&mut dom, button);
+        crate::click_later(&mut dom, button);
         assert!(says(&html(&dom), "Finding matches…"));
         answer(&mut dom);
         let page = html(&dom);
@@ -1715,15 +1758,15 @@ mod tests {
     #[test]
     fn matches_that_still_load_do_not_open_again_once_they_are_hidden() {
         let (mut dom, button, _) = picked(vec![unsure()]);
-        crate::click(&mut dom, button);
-        crate::click(&mut dom, button);
+        crate::click_later(&mut dom, button);
+        crate::click_later(&mut dom, button);
         let again = answer(&mut dom);
         let page = html(&dom);
         assert!(page.contains(">Try again<"), "{page}");
         asked();
         crate::click(&mut dom, *again.last().unwrap());
         assert_eq!(asked(), ["matches Unsure.flac"]);
-        crate::click(&mut dom, button);
+        crate::click_later(&mut dom, button);
         assert!(says(&html(&dom), "Choose match"), "{}", html(&dom));
         answer(&mut dom);
         let page = html(&dom);
@@ -1735,11 +1778,11 @@ mod tests {
     #[test]
     fn a_pick_that_is_no_longer_found_is_taken_back_and_said() {
         let (mut dom, button, _) = picked(vec![unsure()]);
-        crate::click(&mut dom, button);
+        crate::click_later(&mut dom, button);
         let mut fewer = editions();
         fewer.candidates.truncate(1);
         CHOICES.set(Some(Ok(fewer)));
-        crate::click(&mut dom, button);
+        crate::click_later(&mut dom, button);
         let page = html(&dom);
         assert_eq!(picks(&page), 0, "{page}");
         let reason = after(&page, ">Import selected edition<");

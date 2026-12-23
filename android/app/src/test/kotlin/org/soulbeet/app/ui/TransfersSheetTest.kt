@@ -39,6 +39,7 @@ import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -53,6 +54,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ConnectRemoteControlTest
 import org.soulbeet.app.UiNotice
@@ -88,6 +90,7 @@ import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.corebindings.CoreClient
 import java.io.File
+import java.time.Duration
 
 internal val noTransferDetails = FfiTransferDetails(
     results = emptyList(), service = null, sources = emptyList(), sizeBytes = 0uL, speedBps = 0.0,
@@ -260,6 +263,12 @@ class TransfersSheetTest {
             Sheet()
         }
         compose.focusSheet()
+    }
+
+    /** As long as a listener needs to read what the words of a button became. */
+    private fun pause() {
+        compose.waitForIdle()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(500))
     }
 
     private fun review(step: DiscardStep) {
@@ -574,6 +583,7 @@ class TransfersSheetTest {
                     answer = CompletableDeferred()
                     state.value = listing(kept)
                 }
+                pause()
                 if (asks == "a match") {
                     compose.onNodeWithText("Choose match").performClick()
                 } else {
@@ -756,8 +766,51 @@ class TransfersSheetTest {
         compose.onNodeWithText("Choose match").assertIsDisplayed()
 
         picker(opened(editions))
+        pause()
         compose.onNodeWithText("Hide matches").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(listOf("match Cold Frame.flac", "hide Cold Frame.flac"), asked) }
+    }
+
+    @Test
+    fun aSecondPressNeverMeansWhatTheFirstOnePutThere() {
+        show(lowWater)
+        picker(opened(editions), "Low Water.flac")
+        // Not read yet either.
+        compose.onNodeWithText("Hide matches").performClick()
+        compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
+        pause()
+        val hide = compose.onNodeWithText("Hide matches").getUnclippedBoundsInRoot()
+        compose.onNodeWithText("Hide matches").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("hide Low Water.flac"), asked)
+            state.value = state.value.copy(matchPickers = emptyMap())
+        }
+        // Under a failed import the button tries again by itself.
+        assertEquals(hide.height, compose.onNodeWithText("Try again").getUnclippedBoundsInRoot().height)
+        compose.onNodeWithText("Try again").performClick()
+        compose.runOnIdle { assertEquals(listOf("hide Low Water.flac"), asked) }
+        pause()
+        compose.onNodeWithText("Try again").performClick()
+        val sent = listOf("hide Low Water.flac", "import Low Water.flac ${FfiImportChoice.Auto}")
+        compose.runOnIdle { assertEquals(sent, asked) }
+    }
+
+    @Test
+    fun aSecondPressOnShowAllLeavesTheChoiceMadeBefore() {
+        show(nightGarden)
+        val many = matches(*(1..8).map { edition("r$it", title = "Edition $it") }.toTypedArray())
+        picker(opened(many) { it.copy(picked = many.candidates[0].key) })
+        val line = compose.onNodeWithText("Show all 8 matches")
+        val before = line.performScrollTo().getUnclippedBoundsInRoot()
+        line.performClick()
+        // The place of the line is one of the sixth match now.
+        val sixth = compose.onNodeWithText("Edition 6").performScrollTo().getUnclippedBoundsInRoot()
+        assertTrue("$before $sixth", sixth.height > before.height)
+        compose.onNodeWithText("Edition 6").performClick()
+        compose.onNodeWithText("Edition 1").performScrollTo().assertIsSelected()
+        pause()
+        compose.onNodeWithText("Edition 6").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("Edition 7").performScrollTo().performClick().assertIsSelected()
     }
 
     @Test
@@ -878,6 +931,7 @@ class TransfersSheetTest {
         compose.onAllNodes(isSelectable())[1].performScrollTo().assertIsNotEnabled().performTouchInput { click() }
         compose.runOnIdle { assertEquals(emptyList<String>(), asked) }
         // It can still be hidden.
+        pause()
         compose.onNodeWithText("Hide matches").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(listOf("hide Cold Frame.flac"), asked) }
     }

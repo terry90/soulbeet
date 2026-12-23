@@ -73,6 +73,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.PressPlace
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiImportTags
 import org.soulbeet.core.FfiMatchCandidate
@@ -118,6 +119,8 @@ internal fun MatchPicker(
     val working = if (locks.busy) draft.workingWay else null
     val leadRefusal = refusal?.takeIf { draft.asked == lead }
     val send = { way: ImportWay -> if (!locks.isAny) draft.choice(way)?.let(actions.import) }
+    // Once a long list shows whole, one of its matches lies where the line to press was.
+    var grown by remember { mutableStateOf<PressPlace?>(null) }
     Column(modifier.fillMaxWidth()) {
         PickerLine(
             text = when {
@@ -132,14 +135,22 @@ internal fun MatchPicker(
             onAgain = actions.loadAgain,
         )
         if (lead == ImportWay.MATCH) {
-            Choices(draft, isLocked = locks.busy, isWide = isWide) { key -> actions.edit { it.copy(picked = key) } }
+            Choices(draft, isLocked = locks.busy, isWide = isWide) { key ->
+                if (grown?.press() != false) {
+                    grown = null
+                    actions.edit { it.copy(picked = key) }
+                }
+            }
             val isShort = draft.shown.size < draft.found.candidates.size
             if (isShort) {
                 FoldRow(
                     label = stringResource(R.string.downloads_picker_show_all, draft.found.candidates.size),
                     open = null,
                     isLocked = locks.busy,
-                ) { actions.edit { it.copy(showsAll = true) } }
+                ) {
+                    grown = PressPlace().apply { press() }
+                    actions.edit { it.copy(showsAll = true) }
+                }
             }
             ImportButton(
                 word = stringResource(

@@ -317,6 +317,27 @@ fn a_long_list_says_how_many_more_there_are_and_shows_them_all() {
 }
 
 #[test]
+fn a_second_press_on_show_all_leaves_the_choice_made_before() {
+    let mut dom = picker(album(7), Shown::default());
+    let edits = dom.rebuild_to_vec().edits;
+    edit(&mut dom, |draft| {
+        draft.picked = Some(edition("r1", 2021, &[]).key());
+    });
+    let clicks = crate::listening_to(&edits, "click");
+    let shows_all = clicks.iter().any(|target| {
+        crate::click(&mut dom, *target);
+        html(&dom).matches("type=\"radio\"").count() == 7
+    });
+    assert!(shows_all, "{}", html(&dom));
+    // The browser lets go of a radio whose click is stopped.
+    let matches = (clicks.iter().copied()).find(|target| !crate::click(&mut dom, *target));
+    let matches = matches.expect("the second press chose the sixth match");
+    assert!(crate::click_later(&mut dom, matches));
+    // A click on the box is followed by one on its radio.
+    assert!(crate::click(&mut dom, matches));
+}
+
+#[test]
 fn while_it_imports_the_choice_stays_in_sight_and_nothing_is_sent_twice() {
     let mut dom = picker(album(2), Shown::default());
     let clicks = crate::listeners(&mut dom, "click");

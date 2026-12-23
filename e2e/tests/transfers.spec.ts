@@ -266,6 +266,82 @@ const editions = {
   })),
 };
 
+/** As long as a listener needs to read what a button says now. A press before that does not count. */
+const read = (page: Page) => page.waitForTimeout(600);
+
+/** Notes what is asked about the matches, and answers with what the test says at that moment. */
+async function answerMatches(page: Page): Promise<{ found: unknown; refuses: boolean; sent: unknown[] }> {
+  const server = { found: editions as unknown, refuses: false, sent: [] as unknown[] };
+  await page.route('**/api/downloads/import-choices', (route) => (server.refuses
+    ? route.fulfill({ status: 500, json: { message: 'beets timed out', code: 500, data: null } })
+    : route.fulfill({ json: server.found })));
+  await page.route('**/api/downloads/retry-import', (route) => {
+    server.sent.push(JSON.parse(route.request().postData() ?? '{}'));
+    return route.fulfill({ json: null });
+  });
+  return server;
+}
+
+const waiting = album('Night Garden', [
+  ['01 Cold Frame', 'ImportSkipped', undecided], ['02 Moth Lantern', 'ImportSkipped', undecided],
+]);
+
+// The sixth match lies where the line to press was, and has its focus.
+for (const second of ['pointer', 'Space', 'ArrowDown']) {
+  test(`a second press on Show all keeps the match that was chosen (${second})`, async ({ context, page }) => {
+    const server = await answerMatches(page);
+    server.found = {
+      ...editions,
+      candidates: Array.from({ length: 8 }, (_, i) => ({ ...editions.candidates[0]!, id: `m${i}`, title: `Night Garden ${i}` })),
+    };
+    (await openTransfers(context, page))(waiting);
+    const card = section(page, 'needs-match');
+    await card.getByRole('button', { name: 'Choose match' }).click();
+    const radios = card.getByRole('radio');
+    await expect(radios).toHaveCount(5);
+    await card.locator('[role=radiogroup] label').first().click();
+    await expect(radios.first()).toBeChecked();
+    await read(page);
+    const all = card.getByRole('button', { name: 'Show all 8 matches' });
+    if (second === 'pointer') {
+      await all.dblclick();
+    } else {
+      await all.focus();
+      await page.keyboard.press('Enter');
+      await expect(radios.nth(5)).toBeFocused();
+      await page.keyboard.press(second);
+    }
+    await expect(radios).toHaveCount(8);
+    await page.waitForTimeout(100);
+    await expect(radios.first()).toBeChecked();
+    // Once they were read, they can be chosen.
+    await read(page);
+    await card.locator('[role=radiogroup] label').nth(5).click();
+    await expect(radios.nth(5)).toBeChecked();
+  });
+}
+
+test('a second press on Hide matches imports nothing', async ({ context, page }) => {
+  const server = await answerMatches(page);
+  (await openTransfers(context, page))([
+    row('Low Water.flac', { Failed: 'beets exited' }, { retryable: true, percent: 100, local_path: '/downloads/kept.flac' }),
+  ]);
+  const card = section(page, 'failed');
+  await card.locator('button[aria-haspopup="menu"]').click();
+  await page.getByRole('menuitem', { name: 'Choose match' }).click();
+  await expect(card.getByRole('radiogroup')).toBeVisible();
+  await read(page);
+  await card.getByRole('button', { name: 'Hide matches' }).dblclick();
+  await expect(card.getByRole('radiogroup')).toHaveCount(0);
+  const again = card.getByRole('button', { name: 'Try again' });
+  await expect(again).toBeVisible();
+  await page.waitForTimeout(100);
+  expect(server.sent).toEqual([]);
+  await read(page);
+  await again.click();
+  await expect.poll(() => server.sent.length).toBe(1);
+});
+
 /** Where the button of the card, its choices and the button below them are, from the top of the card. */
 function places(card: Locator) {
   return card.evaluate((card) => {

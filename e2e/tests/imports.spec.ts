@@ -145,6 +145,12 @@ function downloadedCopies(release: FixtureRelease): string[] {
 const moreActions = (row: Locator) => row.getByRole('button', { name: /^Actions for / });
 const inLibrary = (row: Locator) => row.getByText(addedWords);
 const importSelected = (row: Locator) => row.getByRole('button', { name: 'Import selected song' });
+/** Hide matches and Choose match stand in one place, where a second press right away does not count. */
+const hideMatches = async (row: Locator) => {
+  await row.page().waitForTimeout(600);
+  await row.getByRole('button', { name: 'Hide matches' }).click();
+  await row.page().waitForTimeout(600);
+};
 const suggestions = (row: Locator) => row.getByRole('radiogroup', { name: 'Choose match' });
 
 async function expectImportActions(row: Locator, offered: boolean) {
@@ -335,7 +341,7 @@ test('a skipped row imports with the match picked from what beets found', async 
       await route.fulfill({ response, json: found });
     });
   const reopen = async () => {
-    await row.getByRole('button', { name: 'Hide matches' }).click();
+    await hideMatches(row);
     await row.getByRole('button', { name: 'Choose match' }).click();
     await expect(suggestions(row)).toBeVisible();
   };
@@ -574,7 +580,7 @@ test('playlist decisions use the kept download even without the Transfers socket
   await pick.getByRole('button', { name: 'Choose match' }).click();
   await suggestions(pick).getByText(title, { exact: true }).click();
   await expect(suggestions(pick).getByRole('radio', { name: title })).toBeChecked();
-  await pick.getByRole('button', { name: 'Hide matches' }).click();
+  await hideMatches(pick);
   await expect(suggestions(pick)).toHaveCount(0);
   // The files of a kept download are discarded from Transfers.
   await moreActions(pick).click();

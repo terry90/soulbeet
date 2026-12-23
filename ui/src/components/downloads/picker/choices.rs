@@ -69,6 +69,8 @@ pub(super) fn Choices(
     wide: bool,
     /// The match that takes the keyboard focus once it is there.
     focused: Signal<Option<usize>>,
+    /// Whether a press comes so soon after the list grew that it was meant for something else.
+    is_too_soon: Callback<(), bool>,
     on_pick: EventHandler<MatchKey>,
 ) -> Element {
     let t = use_i18n();
@@ -79,6 +81,13 @@ pub(super) fn Choices(
             role: "radiogroup",
             aria_label: t.downloads_choose_match(),
             class: "grid gap-[8px]",
+            // An arrow key and the space bar are clicks as well. Without one the radio stays as it
+            // is.
+            onclick: move |e: MouseEvent| {
+                if is_too_soon.call(()) {
+                    e.prevent_default();
+                }
+            },
             for (nth, candidate) in candidates.into_iter().enumerate() {
                 {
                     let key = candidate.key();
