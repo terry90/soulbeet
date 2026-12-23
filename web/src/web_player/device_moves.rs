@@ -952,6 +952,34 @@ mod tests {
         }
     }
 
+    /// The connection is back in time and the song goes on. It may still load for a while.
+    #[tokio::test]
+    async fn a_song_that_goes_on_after_a_break_plays_for_the_others_only_when_it_is_heard() {
+        let mut tab = Website::new(room());
+        let says = |tab: &mut Website| {
+            tab.run(|host| match own_update(&host.studio, host.player) {
+                ConnectClientMessage::UpdateState { snapshot } => {
+                    (snapshot.is_playing, snapshot.receipt)
+                }
+                other => panic!("{other:?}"),
+            })
+        };
+        let answer = |settled| (settled, Some(MoveReceipt { move_id: "m1".into(), settled }));
+        tokio::time::pause();
+        assert!(tab.run(|host| host.studio.device_moves.arrives(Some("m1"), &snapshot("s1", true))));
+        tab.plays(PlaybackStatus::Loading);
+        for about in ["the first break", "the second break"] {
+            tab.run(|host| host.loses_the_others());
+            assert_eq!(tab.status(), PlaybackStatus::Paused, "{about}");
+            tokio::time::advance(Duration::from_secs(3)).await;
+            tab.run(|host| host.listed(&first_list(true, Some("m1"))));
+            assert_eq!(says(&mut tab), answer(false), "{about}: it goes on and is not heard yet");
+            assert_eq!(tab.status(), PlaybackStatus::Loading, "{about}");
+        }
+        tab.plays(PlaybackStatus::Playing);
+        assert_eq!(says(&mut tab), answer(true));
+    }
+
     /// Music that plays, and music that was asked for on this device.
     #[tokio::test]
     async fn a_break_stops_nothing_that_the_listener_hears_or_chose_here() {
