@@ -43,6 +43,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.TrackAcquireState
 import org.soulbeet.app.acquireTrackKey
@@ -61,6 +62,7 @@ import org.soulbeet.app.ui.screens.SearchTopBar
 import org.soulbeet.core.FfiOnlineTrackMatch
 import org.soulbeet.core.FfiSearchResults
 import org.soulbeet.core.FfiTrack
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -241,10 +243,15 @@ class SearchScreenTest {
         assertEquals(slot, retry.box())
         compose.onNodeWithText("Couldn’t download").assertExists()
 
+        set(getting)
+        compose.onNodeWithContentDescription("Downloading Tidal Memory").performClick()
         set(TrackAcquireState.InLibrary("s-1"))
         val play = compose.onNodeWithContentDescription("Play Tidal Memory")
         assertEquals(slot, play.box())
         assertEquals("the rows below stay", next, cloud("Rust and Salt").box())
+        play.performClick()
+        assertEquals("that press was meant for what stood there", emptyList<String>(), opened)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(500))
         play.performClick()
         assertEquals(listOf("press Tidal Memory"), opened)
     }
