@@ -46,7 +46,7 @@ test('falls back to manual source picking when no source scores high enough', as
   await expect(page.getByText(`No confident match for ${driftwoodCodes.title}.`)).toBeVisible({
     timeout: 60_000,
   });
-  await page.getByText('Pick a source manually').click();
+  await card.getByRole('button', { name: /^Choose a source/ }).click();
 
   await expect(downloadOptions(page)).toBeVisible();
   await expect(page.getByTestId('source').first()).toContainText('WMA');
@@ -280,7 +280,7 @@ test('reports a failed search when slskd is unreachable', async ({ context, page
   await downloadTrackRow(row);
 
   // The row says that it failed, with the reason as its tooltip.
-  await expect(row.getByTitle('No results found')).toBeVisible({ timeout: 90_000 });
+  await expect(row.getByTitle('The download did not finish')).toBeVisible({ timeout: 90_000 });
 });
 
 test('cancels a transfer stuck in the remote queue', async ({ context, page }) => {

@@ -9,11 +9,12 @@ use shared::download::{
 };
 use shared::metadata::CatalogAlbum;
 use shared::search_norm::canonical_album_key;
+use shared::transfers::problem;
 
 use super::catalog_view::{is_running, percent_of, CatalogState};
 use super::{CatalogSlot, Pending, PickMessage, PickNotice};
 use crate::i18n::active_translator;
-use crate::sleep_ms;
+use crate::{failure_code_message, problem_text, sleep_ms};
 
 /// By then the files of an album that was sent are among the transfers.
 const LISTED_AFTER_MS: u32 = 5_000;
@@ -191,7 +192,9 @@ impl AlbumAsks {
                 self.set(&id, Step::Choose { search_id, found });
                 self.tell(why, false, None);
             }
-            AutoDownloadEvent::Failed { failure, .. } => self.fail(&id, failure.message),
+            AutoDownloadEvent::Failed { failure, .. } => {
+                self.fail(&id, failure_code_message(failure.code, t).to_string());
+            }
         }
     }
 
@@ -298,7 +301,11 @@ fn album_state<'a>(
     }
     match rows.clone().next() {
         None => (CatalogSlot::Get, None),
-        Some(_) => (CatalogSlot::Failed, rows.clone().find_map(|row| row.error.clone())),
+        Some(_) => {
+            let why = (rows.clone().find(|row| row.state != DownloadState::Cancelled))
+                .map(|row| problem_text(active_translator(), problem(row)).to_string());
+            (CatalogSlot::Failed, why)
+        }
     }
 }
 
@@ -392,13 +399,13 @@ mod tests {
                     FailureCode::SearchNoResults,
                     Stage::SourceSearch,
                     RetryAdvice::SameSourceLater,
-                    "No source answered",
+                    "raw words",
                 ),
             });
         });
         assert!(shown.starts_with("Getting"), "{shown}");
         let shown = answer(&mut dom, Ok("batch-1".into()));
-        assert!(shown.starts_with("Failed Some(\"No source answered\")"), "{shown}");
+        assert!(shown.starts_with("Failed Some(\"No matching files were found.\")"), "{shown}");
         assert!(shown.contains("Driftwood Codes"), "the message names it: {shown}");
         // Retry asks again.
         let shown = with(&mut dom, |asks| asks.get(album("Driftwood Codes")));
@@ -452,6 +459,9 @@ mod tests {
         assert_eq!(slot(&part, Some(&ask(Step::Asked))), CatalogSlot::Ready);
         let none = [row("b1", Cancelled, 100, 0)];
         assert_eq!(slot(&none, Some(&sent)), CatalogSlot::Failed);
+        let lost = [none[0].clone(), row("b1", DownloadState::Failed("raw words".into()), 100, 0)];
+        let why = album_state(Some(&sent), lost.iter(), "Driftwood Codes").1;
+        assert_eq!(why.as_deref(), Some("The download did not finish"));
         assert_eq!(slot(&[], Some(&sent)), CatalogSlot::Get);
         assert_eq!(slot(&[], Some(&ask(Step::Asked))), CatalogSlot::Getting { percent: None });
     }

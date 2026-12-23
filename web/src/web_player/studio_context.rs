@@ -23,9 +23,9 @@ use shared::recommendation::{
 use shared::replaygain::ReplayGainInfo;
 use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
-    format_candidate_reason, friendly_error, transfer_refusal, web_cover_art_url, AlbumDeletion,
-    Auth, ConnectHubStatus, DrawerTab, PendingDropQueue, PlayerContext, PlayerState, PlayerTrack,
-    ShareModalTarget,
+    format_candidate_reason, friendly_error, refused_song, transfer_refusal, web_cover_art_url,
+    AlbumDeletion, Auth, ConnectHubStatus, DrawerTab, PendingDropQueue, PlayerContext,
+    PlayerState, PlayerTrack, ShareModalTarget,
 };
 
 use crate::navidrome_web::{SubsonicAlbumSummary, SubsonicPlaylistSummary};
@@ -1914,7 +1914,14 @@ impl WebStudioContext {
             let response = auth
                 .call(api::acquire_and_play((*request).clone()))
                 .await
-                .map_err(|error| transfer_refusal(&error, active_translator()));
+                .map_err(|error| {
+                    let t = active_translator();
+                    let details = match &error {
+                        ServerFnError::ServerError { details, .. } => details.as_ref(),
+                        _ => None,
+                    };
+                    refused_song(details, t).unwrap_or_else(|| transfer_refusal(&error, t))
+                });
             let effect = apply_acquire_response(
                 &mut studio.acquire_states.write(),
                 &key,
