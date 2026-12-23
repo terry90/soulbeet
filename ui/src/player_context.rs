@@ -7,7 +7,7 @@ use shared::replaygain::{sanitize_preamp_db, ReplayGainInfo, ReplayGainMode};
 
 mod preview;
 mod queue_cut;
-pub use preview::use_queue_after_preview;
+pub use preview::{use_queue_after_preview, GoneBefore};
 pub use queue_cut::{EndlessHold, QueueCut};
 
 use preview::Preview;

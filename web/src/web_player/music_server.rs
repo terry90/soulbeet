@@ -281,6 +281,7 @@ mod tests {
                     state: song(failed.clone()),
                     position_secs: 12.0,
                     duration_secs: 200.0,
+                    gone_before: Default::default(),
                 }));
                 forget_missing_server(bootstrap, player, backup);
                 assert_eq!(player.peek().status, failed, "still no server");
@@ -309,6 +310,7 @@ mod tests {
                     state: song(failed.clone()),
                     position_secs: 12.0,
                     duration_secs: 200.0,
+                    gone_before: Default::default(),
                 }));
                 let mut bootstrap = Signal::new(None);
                 forget_missing_server(bootstrap, shown, kept);

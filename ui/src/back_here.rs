@@ -1,7 +1,7 @@
 //! The player of this app that waited while another device was controlled. What was decided about its
 //! songs meanwhile counts here too.
 
-use crate::{PendingDropQueue, PlayerCommand, PlayerState, PlayerTrack};
+use crate::{PendingDropItem, PendingDropQueue, PlayerCommand, PlayerState, PlayerTrack};
 
 impl PlayerState {
     /// How a song leaves that was dropped on another device. Only what is heard right now goes on
@@ -17,25 +17,30 @@ impl PlayerState {
     }
 
     /// Control ended and this player comes back. `settle` puts in what is known about a song now.
-    /// The songs that were dropped leave, the current one too: then the next one stands there,
-    /// paused. While a Drop can still be undone its place is remembered.
+    /// The songs that were dropped or deleted leave, the current one too: then the next one stands
+    /// there, paused. A song that is only hidden stays. `gone` are the ones since control began,
+    /// see [`crate::GoneBefore`]. While a Drop can still be undone its place is remembered.
     pub fn catch_up(
         &mut self,
         position_secs: &mut f64,
         duration_secs: &mut f64,
         waiting: &mut PendingDropQueue,
         settle: impl Fn(&mut PlayerTrack),
-        was_dropped: impl Fn(&PlayerTrack) -> bool,
+        gone: &[String],
     ) {
         self.queue.iter_mut().chain(&mut self.current_track).for_each(settle);
-        let is_gone = |track: &PlayerTrack| was_dropped(track) || waiting.leaves(track);
-        let mut gone: Vec<String> = Vec::new();
+        let is_gone = |track: &PlayerTrack| {
+            let item = PendingDropItem::from(track);
+            let is_known = item.ids().any(|id| gone.iter().any(|gone| gone == id));
+            is_known || waiting.leaves(track)
+        };
+        let mut leaving: Vec<String> = Vec::new();
         for track in self.queue.iter().filter(|track| is_gone(track)) {
-            if !gone.contains(&track.id) {
-                gone.push(track.id.clone());
+            if !leaving.contains(&track.id) {
+                leaving.push(track.id.clone());
             }
         }
-        for song_id in gone {
+        for song_id in leaving {
             let cut = self.cut(self.copies_of(&song_id));
             let command = PlayerCommand::RemoveTrackFromQueue(song_id.clone());
             self.apply_local_command(&command, position_secs, duration_secs);
@@ -49,7 +54,7 @@ impl PlayerState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PendingDropItem, PlaybackStatus, Removal};
+    use crate::{PlaybackStatus, Removal};
 
     fn song(id: &str) -> PlayerTrack {
         PlayerTrack {
@@ -87,7 +92,7 @@ mod tests {
                     (track.is_discovery, track.starred, track.rating) = (false, true, 5);
                 }
             },
-            |track| dropped.contains(&track.id.as_str()),
+            &dropped.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
         );
     }
 
@@ -107,6 +112,11 @@ mod tests {
         assert_eq!(ids(&state), ["b", "c"]);
         assert_eq!(current(&state), Some("b"), "the next one stands there");
         assert_eq!(state.status, PlaybackStatus::Paused);
+
+        // It was dropped before it was in the library.
+        let mut state = player(&["a", "b"], 0, PlaybackStatus::Paused);
+        come_back(&mut state, &mut PendingDropQueue::default(), &["pick-a"]);
+        assert_eq!(ids(&state), ["b"]);
 
         let mut state = player(&["a"], 0, PlaybackStatus::Paused);
         come_back(&mut state, &mut PendingDropQueue::default(), &["a"]);

@@ -2252,18 +2252,16 @@ pub struct SavedLocalPlayerState {
     pub duration_secs: f64,
     /// The song that mpv may still hold.
     loaded_song: Option<String>,
-    /// Songs dropped since control began. The controlled device may not have heard of it.
-    dropped: Vec<String>,
+    gone_before: ui::GoneBefore,
 }
 
 impl SavedLocalPlayerState {
     fn new(state: PlayerState, position_secs: f64, duration_secs: f64) -> Self {
         let loaded_song = state.current_track.as_ref().map(|track| track.id.clone());
-        Self { state, position_secs, duration_secs, loaded_song, dropped: Vec::new() }
+        Self { state, position_secs, duration_secs, loaded_song, gone_before: Default::default() }
     }
 
     fn take_out(&mut self, song_id: &str) {
-        self.dropped.push(song_id.to_string());
         if let Some(command) = self.state.without_dropped(song_id) {
             self.state.apply_local_command(&command, &mut self.position_secs, &mut self.duration_secs);
         }
@@ -8195,7 +8193,10 @@ impl DesktopStudio {
             local_st.remote_device_name = None;
             local_st.remote_device_platform = None;
             self.checkpoint_session(player, false);
-            self.saved_local_player.set(Some(SavedLocalPlayerState::new(local_st, pos, dur)));
+            self.saved_local_player.set(Some(SavedLocalPlayerState {
+                gone_before: ui::GoneBefore::now(),
+                ..SavedLocalPlayerState::new(local_st, pos, dur)
+            }));
         }
         self.controlled_device_id.set(Some(target_device_id));
         self.mirror_remote_device_into_player(player, target_dev);
@@ -8215,7 +8216,7 @@ impl DesktopStudio {
                     &mut saved.duration_secs,
                     &mut self.pending_drops.write(),
                     |track| decisions.settle(track),
-                    |_| false,
+                    &saved.gone_before.since(),
                 );
                 if saved.needs_another_song() {
                     self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
@@ -14007,7 +14008,6 @@ pub(crate) mod tests {
             saved.take_out(dropped);
             assert_eq!(saved.state.current_track.as_ref().map(|t| t.id.as_str()), Some(shown));
             assert_eq!(saved.needs_another_song(), loads, "{dropped}");
-            assert_eq!(saved.dropped, [dropped], "it stays away from the music brought here");
         }
         let mut state = PlayerState::default();
         state.hydrate_restored_session(vec![song("a")], 0, PlaybackStatus::Paused);

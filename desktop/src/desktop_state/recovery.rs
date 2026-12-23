@@ -1198,16 +1198,19 @@ mod tests {
 
     #[tokio::test]
     async fn play_is_the_song_that_stands_here_after_the_one_before_it_was_dropped_elsewhere() {
-        // Another device says that the song is gone, or this app waits for Undo.
-        for undo_is_open in [false, true] {
+        // Another device says that the song is gone, it was deleted with its album, or this app
+        // waits for Undo.
+        for (is_deleted, undo_is_open) in [(false, false), (true, false), (false, true)] {
             let mut sound = Sound::new(true).await;
             sound.rig.press(last_time());
             sound.until_asked().await;
             sound.run(SOON, |_| false).await;
             assert!(sound.rig.dom.in_scope(ScopeId::APP, || sound.rig.studio.has_live_source()));
             sound.rig.control(Some(true));
-            sound.rig.act(|studio, _| {
-                if undo_is_open {
+            sound.rig.act(|studio, player| {
+                if is_deleted {
+                    player.song_is_gone("a");
+                } else if undo_is_open {
                     let dropped = PendingDropItem::from(&song("a"));
                     studio.pending_drops.write().hide(dropped, Removal::Drop);
                 } else {

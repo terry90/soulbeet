@@ -533,6 +533,7 @@ impl WebStudioContext {
                         self.show_toast(t.library_album_deleted_toast(&item.title));
                     }
                     CurationAction::ProtectedAndUnstarred => {
+                        item.ids().for_each(|id| player.song_is_back(id));
                         self.unhide_song(&item, removal);
                         self.lower_song(player, &item.song_id);
                         self.show_toast(t.library_kept_hidden_toast(&item.title));
@@ -683,6 +684,7 @@ impl WebStudioContext {
             if *removal == Removal::Drop && !is_open(item) {
                 self.pending_drops.write().hide(item.clone(), *removal);
                 self.mark_song_deleted(&item.song_id);
+                item.ids().for_each(|id| player.song_is_gone(id));
             }
         }
         ui::sleep_ms(wait).await;
@@ -855,7 +857,6 @@ impl WebStudioContext {
                         studio.forget_deleted_song(player, sid);
                     }
                     for sid in &res.protected_song_ids {
-                        player.song_is_gone(sid);
                         player.state_signal().write().apply_curation_update(
                             sid,
                             Some(false),

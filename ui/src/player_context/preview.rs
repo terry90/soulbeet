@@ -11,6 +11,22 @@ use super::{PlayerCommand, PlayerContext, PlayerState, PlayerTrack, QueueItemOri
 /// state of this device is parked as a copy while another one is controlled.
 static GONE: GlobalSignal<HashSet<String>> = Signal::global(HashSet::new);
 
+/// What had left for good when control of another device began. One of these songs that stands in
+/// the queue here was put into it again by the listener.
+#[derive(Debug, Clone, Default)]
+pub struct GoneBefore(HashSet<String>);
+
+impl GoneBefore {
+    pub fn now() -> Self {
+        Self(GONE.peek().clone())
+    }
+
+    /// What was dropped or deleted since then.
+    pub fn since(&self) -> Vec<String> {
+        GONE.peek().difference(&self.0).cloned().collect()
+    }
+}
+
 /// The queue behind the picks that play now.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(super) struct Preview {
@@ -207,8 +223,8 @@ impl PlayerContext {
         }
     }
 
-    /// The song was dropped and Undo is over, or it was deleted or hidden. A queue that waits
-    /// comes back without it.
+    /// The song was dropped and Undo is over, or it was deleted. A queue that waits comes back
+    /// without it. One that is only hidden stays.
     pub fn song_is_gone(&self, id: &str) {
         let id = id.trim();
         if !id.is_empty() && !GONE.peek().contains(id) {
@@ -227,18 +243,6 @@ impl PlayerContext {
     pub fn leave_preview(&self) -> bool {
         let only_picks = self.state.peek().plays_only_picks();
         only_picks && self.show_queue_behind()
-    }
-
-    /// Control of another device ended. What was dropped or deleted meanwhile also stood in the
-    /// queue that was put aside here. A song in `before` was put back in by the listener.
-    fn leave_out_gone(&self, before: &HashSet<String>) {
-        let gone: Vec<String> = GONE.peek().difference(before).cloned().collect();
-        for id in gone {
-            let stands_here = !self.state.peek().copies_of(&id).is_empty();
-            if stands_here {
-                self.remove_track_from_queue(&id);
-            }
-        }
     }
 
     // Not a choice of the listener, so a press that still collects its songs stays valid.
@@ -263,12 +267,6 @@ pub fn use_queue_after_preview(player: PlayerContext, coming: impl Fn() -> bool 
         if over() && !coming() {
             player.show_queue_behind();
         }
-    });
-    let mut before_control = use_signal(|| GONE.peek().clone());
-    let is_here = use_memo(move || player.state.read().remote_device_id.is_none());
-    use_effect(move || match is_here() {
-        true => player.leave_out_gone(&before_control.peek()),
-        false => before_control.set(GONE.peek().clone()),
     });
 }
 
@@ -497,6 +495,30 @@ mod tests {
             assert!(offered);
         }
 
+        /// Shows another device that plays b, and gives what a client puts aside meanwhile.
+        fn control(&mut self) -> (PlayerState, f64, GoneBefore) {
+            self.act(|on| {
+                let mut state = on.player.state_signal();
+                let aside = (state.peek().clone(), on.player.position_secs(), GoneBefore::now());
+                let mut there = PlayerState::default();
+                there.hydrate_restored_session(tracks(&["b", "z"]), 0, PlaybackStatus::Playing);
+                there.remote_device_id = Some("kitchen".into());
+                state.set(there);
+                aside
+            })
+        }
+
+        /// Back to this device, as every client does it.
+        fn local(&mut self, (mut state, mut position, before): (PlayerState, f64, GoneBefore)) {
+            self.act(|mut on| {
+                let (mut waiting, mut duration) = (on.songs.waiting, 200.0);
+                let gone = before.since();
+                state.catch_up(&mut position, &mut duration, &mut waiting.write(), |_| {}, &gone);
+                on.player.state_signal().set(state);
+                on.player.set_progress(position, duration);
+            });
+        }
+
         fn undo(&mut self, id: &str) {
             assert!(self.act(|on| on.songs.undo.undo(&format!("remove:{id}"))));
         }
@@ -535,7 +557,11 @@ mod tests {
             app.remove("b", removal);
             app.wait(5_100).await;
             app.act(|on| on.player.leave_preview());
-            assert_eq!(app.shown(), "a *c 0 paused", "{removal:?}, c starts at its beginning");
+            let shown = match removal {
+                Removal::Hide => "a *b c 61 paused",
+                _ => "a *c 0 paused",
+            };
+            assert_eq!(app.shown(), shown, "{removal:?}, c starts at its beginning");
         }
         // Deleted with its album, or dropped on another device.
         let mut app = App::listening_to(&["x"]);
@@ -560,11 +586,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_dropped_song_stays_in_the_queue_that_came_back_until_undo_is_over() {
-        let mut app = App::listening_to(&["b"]);
-        app.remove("b", Removal::Drop);
-        assert_eq!(app.shown(), "a *b c 61 paused");
-        app.wait(5_100).await;
-        assert_eq!(app.shown(), "a *c 0 paused");
+        for (removal, then) in [(Removal::Drop, "a *c 0 paused"), (Removal::Hide, "a *b c 61 paused")] {
+            let mut app = App::listening_to(&["b"]);
+            app.remove("b", removal);
+            assert_eq!(app.shown(), "a *b c 61 paused");
+            app.wait(5_100).await;
+            assert_eq!(app.shown(), then, "{removal:?}");
+        }
 
         let mut app = App::listening_to(&["b"]);
         app.remove("b", Removal::Drop);
@@ -661,19 +689,47 @@ mod tests {
         let mut app = App::listening_to(&["b"]);
         app.remove("b", Removal::Drop);
         assert_eq!(app.shown(), "a *b c 61 paused");
-        // Hidden before, and put into the queue again.
+        // Dropped before, and put into the queue again.
         app.act(|on| on.player.song_is_gone("c"));
-        // A client puts its state aside as a copy and shows the other device.
-        let aside = app.act(|on| {
-            let mut state = on.player.state_signal();
-            let aside = state.peek().clone();
-            state.write().remote_device_id = Some("kitchen".into());
-            state.write().queue.clear();
-            aside
-        });
+        let aside = app.control();
         app.wait(5_100).await;
-        app.act(|on| on.player.state_signal().set(aside));
+        app.local(aside);
         assert_eq!(app.shown(), "a *c 0 paused");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_was_decided_on_another_device_counts_for_the_queue_here() {
+        for undo_is_over in [true, false] {
+            for (removal, left) in [
+                (Removal::Drop, "a *c 0 paused"),
+                (Removal::Delete, "a *c 0 paused"),
+                (Removal::Hide, "a *b c 61 paused"),
+            ] {
+                let decided = |app: &mut App| {
+                    let aside = app.control();
+                    app.remove("b", removal);
+                    aside
+                };
+                // The queue itself waits here.
+                let mut app = App::listening_to(&["x"]);
+                app.act(|on| on.player.next());
+                assert_eq!(app.shown(), "a *b c 61 paused");
+                let aside = decided(&mut app);
+                app.wait(if undo_is_over { 5_100 } else { 1_000 }).await;
+                app.local(aside);
+                assert_eq!(app.shown(), left, "{removal:?}, undo is over: {undo_is_over}");
+
+                // New picks wait here, with the queue behind them.
+                let mut app = App::listening_to(&["x"]);
+                let aside = decided(&mut app);
+                app.wait(if undo_is_over { 5_100 } else { 1_000 }).await;
+                app.local(aside);
+                assert_eq!(app.shown(), "*x 0", "{removal:?}");
+                app.wait(5_100).await;
+                app.act(|on| on.player.leave_preview());
+                assert_eq!(app.shown(), left, "{removal:?} behind New picks");
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]

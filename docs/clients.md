@@ -216,7 +216,7 @@ While you control another device, on every client:
 - If the connection breaks, the player shows **Reconnecting to** with the name of the device, and the buttons for that song wait. Control ends when the device stays away for a minute, and a message says so. From then on **Play** starts the music on the device you are using, even if another one is active.
 - You do not have to wait. **Stop controlling**, in the menu of this device in **Devices**, returns to your own queue at once, and this device does not go back by itself. A tap on this device goes on here with the music the other device played last. If that device returns and still plays the same music, it is paused once. While the device you are using has no connection of its own, a song you choose plays here at once.
 - If a **Drop** cannot reach the device, nothing is dropped and a message says so.
-- What you decided there counts for the queue that waits here too: a dropped song has left it, and a kept one takes no second decision.
+- What you decided there counts for the queue that waits here too: a dropped or deleted song has left it, a song you only hid stays, and a kept one takes no second decision.
 
 ### 1-Tap Acquire & Play and quality upgrades
 
