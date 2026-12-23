@@ -214,11 +214,11 @@ impl SourcePick {
         pick
     }
 
-    /// Shows what a search of the server already found in place of what was there, unless that is
-    /// what it shows.
-    pub fn show_found(&mut self, search_id: &str, groups: Vec<DownloadableGroup>) {
+    /// Shows what a search of the server already found in place of what was there. Not when that is
+    /// what it shows: then a search that runs goes on.
+    pub fn show_found(&mut self, search_id: &str, groups: Vec<DownloadableGroup>) -> bool {
         if (self.page.found.iter()).any(|found| found.search_id == search_id) {
-            return;
+            return false;
         }
         self.put_away();
         for group in groups {
@@ -227,6 +227,7 @@ impl SourcePick {
         }
         self.page.services = self.services_of(&self.page.found);
         self.page.asked = true;
+        true
     }
 
     /// Its search is over and found nothing, so there is nothing to come back to.

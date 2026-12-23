@@ -421,8 +421,9 @@ impl PickHandle {
         match self.known(&query) {
             Some(round) => {
                 self.change(round, |page| {
-                    page.searches += 1;
-                    page.pick.show_found(search_id, groups);
+                    if page.pick.show_found(search_id, groups) {
+                        page.searches += 1;
+                    }
                 });
                 self.show(round);
             }

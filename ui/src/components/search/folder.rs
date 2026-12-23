@@ -123,6 +123,13 @@ mod tests {
         rsx! { "{answer.get():?}" }
     }
 
+    #[test]
+    fn nobody_can_say_is_not_the_same_as_no_folder() {
+        use FolderCheck::*;
+        let known = [Ready, Missing, Unknown, Checking].map(FolderCheck::known);
+        assert_eq!(known, [Some(true), Some(false), None, None]);
+    }
+
     fn check(dom: &mut VirtualDom) {
         let answer = ANSWER.with_borrow(|answer| answer.expect("mounted"));
         dom.in_scope(ScopeId::APP, || answer.check());

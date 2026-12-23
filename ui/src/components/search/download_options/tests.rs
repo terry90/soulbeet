@@ -15,6 +15,7 @@ use shared::source_pick::{BarAction, PickBar, SendRequest, SongState, SourceSort
 
 use super::controller::AHEAD_MS;
 use super::*;
+use crate::{use_direct_search, DirectSearch};
 
 const ARCHIVE: &str = shared::archive::BACKEND_ID;
 const SOULSEEK: &str = shared::slskd::BACKEND_ID;
@@ -25,7 +26,7 @@ type Answer = Result<Vec<EnqueueStatus>, Option<Failure>>;
 thread_local! {
     static PICK: RefCell<Option<PickHandle>> = const { RefCell::new(None) };
     /// The pages that are searched for in the view beside it.
-    static BESIDE: RefCell<Option<PickHandle>> = const { RefCell::new(None) };
+    static BESIDE: RefCell<Option<DirectSearch>> = const { RefCell::new(None) };
     static SESSION: RefCell<Option<PickSession>> = const { RefCell::new(None) };
     static NOTICE: RefCell<Option<PickNotice>> = const { RefCell::new(None) };
     /// Every message there was.
@@ -206,9 +207,10 @@ fn page(stays: bool) -> VirtualDom {
                 let message = notice.message();
                 MESSAGES.with(|messages| messages.borrow_mut().extend(message));
             });
-            let session = use_pick_session(server(), notice, use_callback(|_| {}));
+            let server = server();
+            let session = use_pick_session(server, notice, use_callback(|_| {}));
             let pick = use_source_pick(session, stays);
-            let beside = use_source_pick(session, true);
+            let beside = use_direct_search(use_source_pick(session, true), server.services);
             use_hook(|| {
                 SESSION.set(Some(session));
                 PICK.set(Some(pick));
@@ -232,6 +234,14 @@ fn page(stays: bool) -> VirtualDom {
 fn with_pick<T>(dom: &mut VirtualDom, act: impl FnOnce(PickHandle) -> T) -> T {
     let pick = PICK.with(|pick| pick.borrow().unwrap());
     with(pick, dom, act)
+}
+
+/// Looks for `words` in Direct search, which stands beside the page of the album.
+fn search_directly(dom: &mut VirtualDom, words: &str) -> PickHandle {
+    let direct = BESIDE.with(|beside| beside.borrow().unwrap());
+    dom.in_scope(ScopeId::ROOT, || direct.search(words));
+    crate::settle(dom);
+    direct.pick()
 }
 
 fn with<T>(pick: PickHandle, dom: &mut VirtualDom, act: impl FnOnce(PickHandle) -> T) -> T {
@@ -1077,10 +1087,7 @@ async fn a_page_that_was_never_open_offers_a_song_that_failed_since() {
     open_album(&mut dom, "A Third Album");
     assert_eq!((boxes(&dom), FATE_ASKED.get()), (3, 1), "asked once");
 
-    let beside = BESIDE.with(|beside| beside.borrow().unwrap());
-    with(beside, &mut dom, |direct| {
-        direct.open(album("other words"), vec![])
-    });
+    let beside = search_directly(&mut dom, "other words");
     let view = dom.in_scope(ScopeId::ROOT, || beside.view()).unwrap();
     let all = view
         .cards
@@ -1200,10 +1207,7 @@ async fn a_song_queued_on_its_own_page_is_not_missing_on_the_album_page() {
 #[tokio::test]
 async fn a_direct_search_and_an_album_page_know_of_each_other() {
     let mut dom = needs_a_source("Driftwood Codes");
-    let beside = BESIDE.with(|beside| beside.borrow().unwrap());
-    with(beside, &mut dom, |direct| {
-        direct.open(album("Rust and Salt"), vec![])
-    });
+    let beside = search_directly(&mut dom, "Rust and Salt");
     with(beside, &mut dom, |direct| {
         for card in [SOULSEEK_CARD, "archive::driftwood-codes::Driftwood Codes"] {
             direct.toggle_all(card);
@@ -1261,6 +1265,27 @@ fn services(dom: &mut VirtualDom) -> Vec<String> {
         .into_iter()
         .map(|card| card.service.name)
         .collect()
+}
+
+#[tokio::test]
+async fn sources_that_are_shown_already_leave_a_running_search_alone() {
+    let mut dom = page(false);
+    let choose = |pick: PickHandle| {
+        let found = vec![group(YOUTUBE, "found", 0.8)];
+        pick.open_found("s1", found, album("Driftwood Codes"));
+    };
+    with_pick(&mut dom, choose);
+    HOLD_SEARCHES.set(true);
+    with_pick(&mut dom, |pick| pick.search_again());
+    with_pick(&mut dom, |pick| pick.close());
+    with_pick(&mut dom, choose);
+    HOLD_SEARCHES.set(false);
+    wake();
+    crate::settle(&mut dom);
+    let view = with_pick(&mut dom, |pick| pick.view()).unwrap();
+    assert!(!view.searching, "a page never searches for ever");
+    let found = services(&mut dom);
+    assert!(found.contains(&"Soulseek".to_string()), "{found:?}");
 }
 
 #[tokio::test]
