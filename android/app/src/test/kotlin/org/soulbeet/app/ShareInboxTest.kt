@@ -2,6 +2,7 @@ package org.soulbeet.app
 
 import android.Manifest
 import android.app.Application
+import android.app.Notification
 import android.app.NotificationManager
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
@@ -114,7 +115,9 @@ class ShareInboxTest {
         context = app, notificationId = id, batchId = "b-$id", title = "Mina shared a song", body = "Cold Frame",
     )
 
-    private fun alerts() = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications.size
+    /** The alerts themselves, without the line that groups them. */
+    private fun alerts() = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications
+        .count { it.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
 
     private val busy = FfiException.ServerHttp(503u, "Service Unavailable")
 
@@ -122,6 +125,8 @@ class ShareInboxTest {
     fun twoUnreadStayThroughARefusalAndGoWithTheRetry() = runTest(dispatcher) {
         server.messages = listOf(sharedSong("2", "Wisteria"), sharedSong("1", "Cold Frame"))
         server.writeFails += busy
+        alert("1")
+        alert("2")
         val inbox = shareInbox()
         inbox.open()
         runCurrent()
@@ -135,6 +140,7 @@ class ShareInboxTest {
         assertEquals(listOf("all up to 2"), server.writes)
         assertEquals(Failed(InboxTrouble.READ_ALL), inbox.header)
         assertEquals(listOf("2", "1") to 2, inbox.dots() to inbox.unread)
+        assertEquals("The alerts stay with their messages", 2, alerts())
 
         inbox.close()
         inbox.open()
@@ -147,6 +153,7 @@ class ShareInboxTest {
         assertEquals(listOf("all up to 2", "all up to 2"), server.writes)
         assertEquals(InboxHeader.Quiet, inbox.header)
         assertEquals(emptyList<String>() to 0, inbox.dots() to inbox.unread)
+        assertEquals(0, alerts())
     }
 
     @Test
@@ -203,6 +210,7 @@ class ShareInboxTest {
     fun aMessageThatCouldNotBeDismissedComesBackToItsPlace() = runTest(dispatcher) {
         server.messages = listOf(sharedSong("3", "Wisteria"), sharedSong("2", "Cold Frame"), sharedSong("1", "Moth Lantern"))
         server.writeFails += busy
+        alert("2")
         val inbox = shareInbox()
         inbox.open()
         runCurrent()
@@ -212,6 +220,7 @@ class ShareInboxTest {
         runCurrent()
         assertEquals(listOf("3", "2", "1"), inbox.ids())
         assertEquals(Failed(InboxTrouble.DISMISS) to 3, inbox.header to inbox.unread)
+        assertEquals(1, alerts())
     }
 
     @Test

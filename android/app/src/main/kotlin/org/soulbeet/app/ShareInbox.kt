@@ -134,18 +134,7 @@ class ShareInbox internal constructor(
 
     private fun start(step: Pair<Inbox, InboxWrite>?) {
         val write = change { step ?: return }
-        scope.launch {
-            withContext(io()) {
-                runCatching {
-                    if (write.act is InboxAct.ReadAll) {
-                        ShareNotificationManager.cancelAllShareNotifications(context)
-                    } else {
-                        write.act.ids.forEach { ShareNotificationManager.cancelForNotificationId(context, it) }
-                    }
-                }
-            }
-            send(write)
-        }
+        scope.launch { send(write) }
     }
 
     private inline fun <T> change(step: Inbox.() -> Pair<Inbox, T>): T {
@@ -180,7 +169,7 @@ class ShareInbox internal constructor(
             if (!inbox.isOf(ticket)) return false
             if (!change { listed(ticket, answer.value) }) {
                 keep(answer.value)
-                clearAlerts()
+                clearAlerts(emptyList(), isCurrent = true)
                 return true
             }
         }
@@ -216,7 +205,14 @@ class ShareInbox internal constructor(
             current.update { it.copy(inbox = it.inbox.refuse(write)) }
             return
         }
-        if (change { confirm(write, left) ?: return }) look()
+        val differs = change { confirm(write, left) ?: return }
+        val isCurrent = !differs || look()
+        val done = if (write.act is InboxAct.ReadAll) {
+            inbox.rows.filterNot { it.unread }.map { it.message.id }
+        } else {
+            write.act.ids
+        }
+        clearAlerts(done, isCurrent)
     }
 
     /** What the alerts and a shared link without a connection are made of. */
@@ -238,11 +234,19 @@ class ShareInbox internal constructor(
         }
     }
 
-    private suspend fun clearAlerts() {
+    /** Android's own alerts go only here, once the server has said that their messages are read. */
+    private suspend fun clearAlerts(done: List<String>, isCurrent: Boolean) {
         val unread = inbox.rows.filter { it.unread }.mapTo(HashSet()) { it.message.id }
-        if (unread.size != inbox.unread) return
+        // With every unread message at hand, an alert of any other has nothing left to say.
+        val knowsAll = isCurrent && unread.size == inbox.unread
         withContext(io()) {
-            runCatching { ShareNotificationManager.reconcileActiveNotifications(context, unread) }
+            runCatching {
+                if (knowsAll) {
+                    ShareNotificationManager.reconcileActiveNotifications(context, unread)
+                } else {
+                    done.forEach { ShareNotificationManager.cancelForNotificationId(context, it) }
+                }
+            }
         }
     }
 }
