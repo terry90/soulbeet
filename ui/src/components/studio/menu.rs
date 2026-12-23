@@ -226,6 +226,9 @@ pub fn StudioMenuItem(
     count: Option<String>,
     #[props(default)] tone: MenuTone,
     #[props(default)] disabled: bool,
+    /// Faded, but a press is handed on: the answer says why nothing happens.
+    #[props(default)]
+    off: bool,
     on_pick: EventHandler<()>,
 ) -> Element {
     let close = use_close_menu();
@@ -239,7 +242,8 @@ pub fn StudioMenuItem(
             r#type: "button",
             role: "menuitem",
             disabled,
-            class: "w-full flex items-start gap-[12px] px-[10px] py-[12px] group-data-[form=sheet]/menu:py-[14px] rounded-[8px] text-left text-[14px] leading-[20px] font-medium {text_tone} hover:bg-beet-surface-highest focus-visible:bg-beet-surface-highest focus-visible:ring-inset transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent",
+            aria_disabled: off.then_some("true"),
+            class: "aria-disabled:opacity-40 aria-disabled:cursor-default w-full flex items-start gap-[12px] px-[10px] py-[12px] group-data-[form=sheet]/menu:py-[14px] rounded-[8px] text-left text-[14px] leading-[20px] font-medium {text_tone} hover:bg-beet-surface-highest focus-visible:bg-beet-surface-highest focus-visible:ring-inset transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent",
             onclick: move |_| {
                 close.call(());
                 on_pick.call(());

@@ -871,7 +871,12 @@ pub fn TrackRow(
                                     icon: rsx! { IconTrash2 { size: 16 } },
                                     label: t.player_delete_from_library(),
                                     tone: MenuTone::Danger,
-                                    on_pick: move |()| drop_cb.call(()),
+                                    off: off.is_some(),
+                                    on_pick: move |()| {
+                                        if DecisionOff::takes_a_press(off) {
+                                            drop_cb.call(());
+                                        }
+                                    },
                                 }
                             }
                         }
@@ -1298,6 +1303,51 @@ mod tests {
             ("another", false, true, 0),
         ] {
             assert_eq!(render(id, discovery, away), off, "{id} discovery {discovery} away {away}");
+        }
+    }
+
+    #[test]
+    fn deleting_from_the_row_menu_is_off_while_the_device_of_the_song_is_away() {
+        use crate::components::simple::{click, click_and_find, listeners};
+        thread_local! {
+            static PRESSED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        }
+        for (away, off) in [(true, 1), (false, 0)] {
+            PRESSED.set(0);
+            let mut dom = VirtualDom::new_with_props(
+                |away: bool| {
+                    let track = PlayerTrack { id: "there".into(), ..Default::default() };
+                    let playing = track.clone();
+                    let state = use_signal(|| {
+                        let mut state = crate::PlayerState::default();
+                        state.hydrate_restored_session(vec![playing], 0, crate::PlaybackStatus::Playing);
+                        state.remote_device_id = Some("tv".into());
+                        state.remote_away = away;
+                        state
+                    });
+                    let (pos, dur) = (use_signal(|| 0.0), use_signal(|| 0.0));
+                    let offline = crate::use_offline_only_memo(state);
+                    use_context_provider(|| {
+                        crate::PlayerContext::new(state, pos, dur, offline, Callback::new(|_| {}))
+                    });
+                    rsx! {
+                        TrackRow {
+                            title: "Paper Cranes",
+                            artist: "Vela Norte",
+                            state: TrackRowState::of(&track, false),
+                            song: DecisionSong::from(&track),
+                            on_drop: |_| PRESSED.set(PRESSED.get() + 1),
+                        }
+                    }
+                },
+                away,
+            );
+            let dots = *listeners(&mut dom, "click").last().unwrap();
+            let entries = click_and_find(&mut dom, dots, "click");
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(html.matches("aria-disabled=\"true\"").count(), off, "{html}");
+            click(&mut dom, *entries.last().unwrap());
+            assert_eq!(PRESSED.get(), 1, "the answer says why nothing is deleted");
         }
     }
 
