@@ -208,9 +208,10 @@ impl UndoOffer {
         self
     }
 
-    /// Replaces `on_commit` when the window closes, where nothing can be awaited any more.
-    pub fn on_leave(mut self, leave: impl FnOnce() + 'static) -> Self {
-        self.leave = Some(Box::new(leave));
+    /// Replaces `on_commit` when the window closes, where nothing can be awaited any more: a
+    /// future that the closure returns is not run.
+    pub fn on_leave<T>(mut self, leave: impl FnOnce() -> T + 'static) -> Self {
+        self.leave = Some(Box::new(move || drop(leave())));
         self
     }
 }
@@ -445,7 +446,10 @@ pub(crate) mod tests {
                 sleep_ms(300).await;
                 commit.borrow_mut().push(format!("sent {b}"));
             })
-            .on_leave(move || leave.borrow_mut().push(format!("leave {c}")))
+            .on_leave(move || {
+                leave.borrow_mut().push(format!("leave {c}"));
+                async {}
+            })
     }
 
     /// Runs `script` against a host whose pages come and go, on a clock that only the test moves.

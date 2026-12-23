@@ -5,6 +5,7 @@ use soulbeet_i18n::use_i18n;
 
 use super::deletion_press::use_deletion_press;
 use super::folder_manager::{DETAIL, TITLE};
+use super::setting_status::InPlaceOf;
 use crate::{OneStarDeletion, Toggle};
 
 /// Opening the setting from somewhere else puts the focus here.
@@ -18,10 +19,10 @@ pub fn OneStarRow(
     /// The setting cannot be changed now.
     #[props(default)]
     disabled: bool,
-    /// Marks the row until the focus leaves it.
+    /// Marks the row until the first press on it, or until the focus leaves it.
     #[props(default)]
     highlight: bool,
-    /// Lies in the place of the last sentence, where the page has no heading for it.
+    /// Lies in the place of the last sentence.
     #[props(default)]
     status: Option<Element>,
     #[props(default)] class: String,
@@ -32,11 +33,10 @@ pub fn OneStarRow(
     use_effect(use_reactive(&highlight, move |highlight| lit.set(highlight)));
     use_deletion_press();
     let outline = if lit() {
-        "outline-2 outline-offset-[3px] outline-beet-text-primary"
+        "outline-2 outline-offset-[3px] outline-beet-text-primary rounded-t-[8px]"
     } else {
         ""
     };
-    let covered = status.is_some();
     let on = match deletion {
         OneStarDeletion::On => Some(true),
         OneStarDeletion::Off => Some(false),
@@ -46,6 +46,12 @@ pub fn OneStarRow(
         div {
             class: "relative z-[1] -mt-px min-w-0 grid grid-cols-[minmax(0,1fr)_auto] gap-x-[16px] px-4 sm:px-5 py-4 border-t border-beet-crimson-solid bg-beet-crimson-surface {outline} {class}",
             onfocusout: move |_| lit.set(false),
+            onpointerdown: move |_| lit.set(false),
+            onkeydown: move |evt| {
+                if evt.key() == Key::Enter || evt.key() == Key::Character(" ".into()) {
+                    lit.set(false);
+                }
+            },
             p { class: "{TITLE} self-center sm:self-end", "{t.settings_sharing_auto_delete_title()}" }
             div { class: "col-start-2 row-start-1 sm:row-span-2 self-center -my-[12px] sm:my-0",
                 Toggle {
@@ -54,7 +60,8 @@ pub fn OneStarRow(
                     unknown: on.is_none(),
                     starts_deletion: on.map(|on| !on),
                     on_class: "bg-beet-crimson-solid",
-                    disabled: disabled || on.is_none(),
+                    // Opening the setting from somewhere else brings the focus here in any state.
+                    held: disabled || on.is_none(),
                     aria_label: t.settings_sharing_auto_delete_title(),
                     aria_describedby: "one-star-warning one-star-protection",
                     onclick: move |_| {
@@ -66,17 +73,11 @@ pub fn OneStarRow(
             }
             div { class: "col-span-2 sm:col-span-1 sm:row-start-2 mt-[4px] space-y-[4px]",
                 p { id: "one-star-warning", class: DETAIL, "{t.settings_sharing_auto_delete_desc()}" }
-                div { class: "grid",
-                    p {
-                        id: "one-star-protection",
-                        class: "{DETAIL} col-start-1 row-start-1",
-                        class: if covered { "invisible" },
-                        "{t.settings_sharing_auto_delete_protected()}"
-                    }
-                    if let Some(status) = status {
-                        // No higher than the sentence it covers.
-                        div { class: "col-start-1 row-start-1 min-w-0 -mt-[2px] -mb-[3px]", {status} }
-                    }
+                InPlaceOf {
+                    id: "one-star-protection",
+                    sentence: t.settings_sharing_auto_delete_protected(),
+                    status,
+                    late: deletion == OneStarDeletion::Checking,
                 }
             }
         }

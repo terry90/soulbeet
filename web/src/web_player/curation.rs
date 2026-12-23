@@ -4,8 +4,8 @@
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 use shared::client::{
-    CurationAction, DropAlbumRequest, DropTrackRequest, KeepTrackRequest, RateTrackRequest,
-    StarTrackRequest,
+    CurationAction, DropAlbumRequest, DropTrackRequest, KeepTrackRequest, NavidromeSessionInfo,
+    RateTrackRequest, StarTrackRequest,
 };
 use soulbeet_i18n::Translator;
 use ui::{
@@ -57,6 +57,18 @@ fn rate_request(track: &PlayerTrack, rating: u8) -> RateTrackRequest {
         rating,
         discovery_track_id: track.discovery_track_id.clone(),
     }
+}
+
+/// The rating a song has, or `None` if it did not say.
+async fn read_rating(info: Option<NavidromeSessionInfo>, song_id: &str) -> Option<u8> {
+    #[cfg(feature = "web")]
+    if let Some(info) = info {
+        let song = crate::navidrome_web::fetch_song(&info, song_id).await;
+        return song.ok().flatten().map(|song| song.rating.min(5));
+    }
+    #[cfg(not(feature = "web"))]
+    let _ = (info, song_id);
+    None
 }
 
 /// The server was not reached or the session ended, so it said nothing about the song itself.
@@ -466,6 +478,10 @@ impl WebStudioContext {
         });
     }
 
+    fn one_star_deletion(&self) -> OneStarDeletion {
+        (self.settings).map_or(OneStarDeletion::Unknown, |settings| settings.one_star_deletion())
+    }
+
     pub fn rate_track(
         &mut self,
         auth: Auth,
@@ -477,18 +493,14 @@ impl WebStudioContext {
         let rating = rating.min(5);
         let key = rating_key(&track).to_string();
         // A pick that waits in Discovery is never deleted for its stars.
-        let deletion = (!track.is_discovery && !track.id.is_empty()).then(|| {
-            let known = (self.settings)
-                .map_or(OneStarDeletion::Unknown, |settings| settings.deletion_for_rating());
-            if *self.ws_connected.peek() && !player.offline_only() {
-                known
-            } else {
-                known.or_older()
-            }
-        });
+        let deletion =
+            (!track.is_discovery && !track.id.is_empty()).then(|| self.one_star_deletion());
 
         // Pure 1-5 star rating everywhere (never promotes or drops discovery tracks!)
         let step = self.ratings.press(&key, track.rating, rating, deletion);
+        if step == RatingStep::Same {
+            return;
+        }
         self.show_rating(player, &track, rating);
         match (step, deletion) {
             (RatingStep::Wait, _) => {}
@@ -569,6 +581,16 @@ impl WebStudioContext {
                     let confirmed = res.rating.unwrap_or(rating).min(5);
                     self.ratings.answered(&key, rating, confirmed)
                 }
+                Err(e) if may_still_arrive(e) && !track.id.is_empty() => {
+                    let has = self.rating_without_answer(&track, &key, rating, session).await;
+                    if *self.session_gen.peek() != session {
+                        return;
+                    }
+                    match has {
+                        Some(has) => self.ratings.found(&key, rating, has),
+                        None => self.ratings.refused(&key, rating),
+                    }
+                }
                 Err(_) => self.ratings.refused(&key, rating),
             };
             match answer {
@@ -579,8 +601,10 @@ impl WebStudioContext {
                         track.id.clone()
                     };
                     // Whatever the listener chose since then is newer than this answer.
-                    let final_rating =
-                        (end == RatingEnd::Settled).then(|| res.rating.unwrap_or(rating).min(5));
+                    let final_rating = match end {
+                        RatingEnd::Settled(has) => Some(has),
+                        _ => None,
+                    };
                     if !effective_id.is_empty() {
                         player.state_signal().write().apply_curation_update(
                             &effective_id,
@@ -602,18 +626,50 @@ impl WebStudioContext {
                         self.set_triage_rating(&effective_id, disc_id, rating);
                     }
                 }
-                Err(e) => {
-                    if let RatingEnd::Back(before) = end {
+                Err(e) => match end {
+                    RatingEnd::Settled(has) => self.show_rating(player, &track, has),
+                    RatingEnd::Back(before) => {
                         self.show_rating(player, &track, before);
                         let t = current_translator();
                         self.show_toast(t.undo_rating_failed(&track.title, friendly_error(&e)));
                     }
-                }
+                    RatingEnd::Again | RatingEnd::Held | RatingEnd::Gone => {}
+                },
             }
             if end != RatingEnd::Again {
                 return;
             }
         }
+    }
+
+    /// The answer to a rating got lost. Asks the song what it has until it says so, or until the
+    /// server or the listener has made that idle.
+    async fn rating_without_answer(
+        mut self,
+        track: &PlayerTrack,
+        key: &str,
+        sent: u8,
+        session: u64,
+    ) -> Option<u8> {
+        for (try_no, pause) in [1, 2, 4, 8, 15, 30, 30, 30, 30, 30].into_iter().enumerate() {
+            let read = read_rating(self.navidrome_info(), &track.id).await;
+            if let Some(has) = self.ratings.known_without_answer(key, sent).or(read) {
+                return Some(has);
+            }
+            if try_no == 0 && *self.session_gen.peek() == session {
+                self.show_toast(current_translator().undo_rating_waiting(&track.title));
+            }
+            for _ in 0..pause {
+                ui::sleep_ms(1_000).await;
+                if *self.session_gen.peek() != session {
+                    return None;
+                }
+                if let Some(has) = self.ratings.known_without_answer(key, sent) {
+                    return Some(has);
+                }
+            }
+        }
+        None
     }
 
     fn sync_starred_list(
@@ -790,6 +846,7 @@ impl WebStudioContext {
                 self.show_toast(result.message);
             }
             Ok(result) => {
+                let mut message = result.message;
                 match result.action {
                     CurationAction::DeletedFromLibrary => {
                         self.starred_tracks.write().retain(|t| t.id != item.song_id);
@@ -797,6 +854,9 @@ impl WebStudioContext {
                     CurationAction::ProtectedAndUnstarred => {
                         self.unhide_song(&item, removal);
                         self.lower_song(player, &item.song_id);
+                        if self.one_star_deletion().may_delete() {
+                            message = format!("{message}. {}", current_translator().guard_one_star_may_delete());
+                        }
                     }
                     _ => {
                         self.prune_triage_entry(&item.song_id, item.discovery_track_id.as_deref());
@@ -808,7 +868,7 @@ impl WebStudioContext {
                 }
                 self.pending_drops.write().show(&item);
                 if removal == Removal::Delete {
-                    self.show_toast(result.message);
+                    self.show_toast(message);
                 }
             }
             Err(e) => {

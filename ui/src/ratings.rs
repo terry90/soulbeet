@@ -9,9 +9,16 @@ use std::future::Future;
 use dioxus::prelude::*;
 use soulbeet_i18n::Translator;
 
+use crate::undo::monotonic_ms;
 use crate::{UndoHost, UndoOffer, UndoWarning};
 
 const UNDO_ONE_STAR: &str = "one-star";
+
+/// A press on the same star within this time belongs to the one before.
+const SAME_PRESS_MS: u64 = 500;
+
+/// How long the server may take to report a rating back that was sent from here.
+const ECHO_MS: u64 = 30_000;
 
 /// Stands in for the title while the sentence around it is taken apart.
 const TITLE_MARK: &str = "\u{FFFC}";
@@ -38,15 +45,6 @@ impl OneStarDeletion {
 
     pub fn may_delete(self) -> bool {
         self != Self::Off
-    }
-
-    /// The same after a while in which a change could not be heard of.
-    pub fn or_older(self) -> Self {
-        if self == Self::Off {
-            Self::Unknown
-        } else {
-            self
-        }
     }
 
     /// What the notice for one star says.
@@ -77,19 +75,22 @@ pub enum RatingStep {
     Send,
     /// Offer Undo first.
     Hold,
-    /// The request under way or the open Undo takes care of it.
+    /// The request under way takes care of it.
     Wait,
+    /// The star that waits was pressed again. What is shown stays, or Undo has changed it.
+    Same,
 }
 
 /// How the answer to a request leaves a song.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RatingEnd {
-    Settled,
+    /// The server has this rating.
+    Settled(u8),
     /// The listener rated the song again in the meantime. Send that.
     Again,
     /// A newer one star waits for Undo. What is shown stays.
     Held,
-    /// Refused, and this is what the server still has.
+    /// Not saved, and this is what the server has.
     Back(u8),
     /// Not asked for any more.
     Gone,
@@ -100,37 +101,68 @@ struct Open {
     confirmed: u8,
     wished: u8,
     under_way: bool,
+    /// What the server reported last while a request is under way, and whether that was this
+    /// request or came after it.
+    heard: Option<(u8, bool)>,
     /// The rating to return to, while one star waits for Undo.
     held_over: Option<u8>,
+    pressed_ms: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct OpenRatings(HashMap<String, Open>);
+pub struct OpenRatings {
+    open: HashMap<String, Open>,
+    /// Sent from here and not reported back yet, oldest first, with the time.
+    sent: HashMap<String, Vec<(u8, u64)>>,
+}
 
 impl OpenRatings {
     /// `shown` counts only if nothing is open for the song. Only one star is ever put on `hold`.
-    pub fn press(&mut self, song: &str, shown: u8, rating: u8, hold: bool) -> RatingStep {
-        if hold && self.0.get(song).map_or(shown, |open| open.wished) == 1 {
-            return RatingStep::Wait;
+    /// `None` takes the star back that waits: it was pressed again.
+    pub fn press(
+        &mut self,
+        song: &str,
+        shown: u8,
+        rating: u8,
+        hold: bool,
+        now: u64,
+    ) -> Option<RatingStep> {
+        if let Some(open) = self.open.get_mut(song).filter(|open| open.held_over.is_some()) {
+            // The star that is shown clears the rating, so its second press asks for none.
+            if rating <= 1 {
+                let quick = now.saturating_sub(open.pressed_ms) < SAME_PRESS_MS;
+                open.pressed_ms = now;
+                return quick.then_some(RatingStep::Same);
+            }
         }
-        let open = self.0.entry(song.to_string()).or_insert(Open {
+        if hold && self.shown(song).unwrap_or(shown) == 1 {
+            return Some(RatingStep::Same);
+        }
+        let open = self.open.entry(song.to_string()).or_insert(Open {
             confirmed: shown,
             wished: shown,
             under_way: false,
+            heard: None,
             held_over: None,
+            pressed_ms: now,
         });
         open.held_over = hold.then_some(open.wished);
         open.wished = rating;
-        match (hold, open.under_way) {
+        open.pressed_ms = now;
+        Some(match (hold, open.under_way) {
             (true, _) => RatingStep::Hold,
             (false, true) => RatingStep::Wait,
             (false, false) => RatingStep::Send,
-        }
+        })
+    }
+
+    fn shown(&self, song: &str) -> Option<u8> {
+        self.open.get(song).map(|open| open.wished)
     }
 
     /// The five seconds are over.
     pub fn release(&mut self, song: &str) -> RatingStep {
-        let Some(open) = self.0.get_mut(song) else {
+        let Some(open) = self.open.get_mut(song) else {
             return RatingStep::Wait;
         };
         if open.held_over.take().is_some() && !open.under_way {
@@ -142,68 +174,127 @@ impl OpenRatings {
 
     /// Undo. Returns the rating the song had before.
     pub fn take_back(&mut self, song: &str) -> Option<u8> {
-        let open = self.0.get_mut(song)?;
+        let open = self.open.get_mut(song)?;
         let before = open.held_over.take()?;
         open.wished = before;
         if !open.under_way {
-            self.0.remove(song);
+            self.open.remove(song);
         }
         Some(before)
     }
 
     /// The rating to ask the server for now.
-    pub fn send(&mut self, song: &str) -> Option<u8> {
-        let open = self.0.get_mut(song)?;
+    pub fn send(&mut self, song: &str, now: u64) -> Option<u8> {
+        let open = self.open.get_mut(song)?;
         if open.under_way || open.held_over.is_some() {
             return None;
         }
         open.under_way = true;
-        Some(open.wished)
+        open.heard = None;
+        let rating = open.wished;
+        self.sent.retain(|_, sent| {
+            sent.retain(|(_, at)| now.saturating_sub(*at) < ECHO_MS);
+            !sent.is_empty()
+        });
+        self.sent.entry(song.to_string()).or_default().push((rating, now));
+        Some(rating)
     }
 
     pub fn answered(&mut self, song: &str, sent: u8, confirmed: u8) -> RatingEnd {
-        let Some(open) = self.0.get_mut(song).filter(|open| open.under_way) else {
+        let heard = self.open.get(song).and_then(|open| open.heard);
+        let newest = heard.filter(|(_, after)| *after).map(|(rating, _)| rating);
+        self.end(song, sent, newest.unwrap_or(confirmed))
+    }
+
+    /// The server has not taken it.
+    pub fn refused(&mut self, song: &str, sent: u8) -> RatingEnd {
+        let Some(open) = self.open.get(song) else {
+            return RatingEnd::Gone;
+        };
+        let has = open.heard.map_or(open.confirmed, |(rating, _)| rating);
+        self.found(song, sent, has)
+    }
+
+    /// The answer was lost, and this is what the server has.
+    pub fn found(&mut self, song: &str, sent: u8, has: u8) -> RatingEnd {
+        if let Some(own) = self.sent.get_mut(song).filter(|_| has != sent) {
+            // It will not be reported back, but somebody else may give the same rating.
+            own.pop_if(|(rating, _)| *rating == sent);
+        }
+        match self.end(song, sent, has) {
+            RatingEnd::Settled(has) if has != sent => RatingEnd::Back(has),
+            end => end,
+        }
+    }
+
+    fn end(&mut self, song: &str, sent: u8, has: u8) -> RatingEnd {
+        let Some(open) = self.open.get_mut(song).filter(|open| open.under_way) else {
             return RatingEnd::Gone;
         };
         open.under_way = false;
-        open.confirmed = confirmed;
+        open.confirmed = has;
         if let Some(before) = &mut open.held_over {
-            *before = confirmed;
+            *before = has;
             return RatingEnd::Held;
         }
         if open.wished != sent {
             return RatingEnd::Again;
         }
-        self.0.remove(song);
-        RatingEnd::Settled
+        self.open.remove(song);
+        RatingEnd::Settled(has)
     }
 
-    pub fn refused(&mut self, song: &str, sent: u8) -> RatingEnd {
-        let Some(confirmed) = self.0.get(song).map(|open| open.confirmed) else {
-            return RatingEnd::Gone;
-        };
-        match self.answered(song, sent, confirmed) {
-            RatingEnd::Settled => RatingEnd::Back(confirmed),
-            end => end,
+    /// Whether the request under way has reached the server, by what the server reported since.
+    /// Another rating the listener gave meanwhile makes the question idle.
+    fn known_without_answer(&self, song: &str, sent: u8) -> Option<u8> {
+        let open = self.open.get(song)?;
+        match open.heard {
+            Some((rating, true)) => Some(rating),
+            _ if open.wished != sent && open.held_over.is_none() => Some(open.confirmed),
+            _ => None,
         }
     }
 
     /// The server says what it has. False when what is shown here is newer.
-    pub fn reported(&mut self, song: &str, rating: u8) -> bool {
-        let Some(open) = self.0.get(song) else {
-            return true;
+    pub fn reported(&mut self, song: &str, rating: u8, now: u64) -> bool {
+        let own = self.own_echo(song, rating, now);
+        let Some(open) = self.open.get_mut(song) else {
+            return own != Some(Echo::Older);
         };
-        if open.under_way || rating == open.confirmed {
+        if open.under_way {
+            if own != Some(Echo::Older) {
+                let after = open.heard.is_some_and(|(_, after)| after);
+                open.heard = Some((rating, after || own == Some(Echo::Last)));
+            }
             return false;
         }
-        self.0.remove(song);
+        if own.is_some() || rating == open.confirmed {
+            return false;
+        }
+        self.open.remove(song);
         true
     }
 
+    /// A rating that was sent from here comes back once.
+    fn own_echo(&mut self, song: &str, rating: u8, now: u64) -> Option<Echo> {
+        let sent = self.sent.get_mut(song)?;
+        sent.retain(|(_, at)| now.saturating_sub(*at) < ECHO_MS);
+        let at = sent.iter().position(|(own, _)| *own == rating)?;
+        sent.drain(..=at);
+        Some(if sent.is_empty() { Echo::Last } else { Echo::Older })
+    }
+
     fn held(&self) -> Vec<String> {
-        let held = self.0.iter().filter(|(_, open)| open.held_over.is_some());
+        let held = self.open.iter().filter(|(_, open)| open.held_over.is_some());
         held.map(|(song, _)| song.clone()).collect()
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Echo {
+    Last,
+    /// A later one is on its way.
+    Older,
 }
 
 /// The open ratings of this player, with Undo for one star.
@@ -233,11 +324,20 @@ impl Ratings {
         deletion: Option<OneStarDeletion>,
     ) -> RatingStep {
         let hold = rating == 1 && deletion.is_some_and(OneStarDeletion::may_delete);
-        let step = self.open.write().press(song, shown, rating, hold);
-        if !hold {
-            self.undo.withdraw(&undo_key(song));
+        let now = monotonic_ms();
+        let step = self.open.write().press(song, shown, rating, hold, now);
+        match step {
+            None => {
+                self.undo.undo(&undo_key(song));
+                RatingStep::Same
+            }
+            Some(step) => {
+                if matches!(step, RatingStep::Send | RatingStep::Wait) {
+                    self.undo.withdraw(&undo_key(song));
+                }
+                step
+            }
         }
-        step
     }
 
     /// Offers Undo for one star. One of `undone`, `send` and `leave` runs, once, or none if the
@@ -271,17 +371,20 @@ impl Ratings {
                         }
                     }
                 })
-                .on_leave(leave),
+                .on_leave(move || {
+                    leave();
+                    async {}
+                }),
         );
     }
 
     /// What the listener chose for a song and the server does not have yet.
     pub fn shown(self, song: &str) -> Option<u8> {
-        self.open.read().0.get(song).map(|open| open.wished)
+        self.open.read().shown(song)
     }
 
     pub fn send(mut self, song: &str) -> Option<u8> {
-        self.open.write().send(song)
+        self.open.write().send(song, monotonic_ms())
     }
 
     pub fn answered(mut self, song: &str, sent: u8, confirmed: u8) -> RatingEnd {
@@ -292,10 +395,20 @@ impl Ratings {
         self.open.write().refused(song, sent)
     }
 
+    /// See [`OpenRatings::found`].
+    pub fn found(mut self, song: &str, sent: u8, has: u8) -> RatingEnd {
+        self.open.write().found(song, sent, has)
+    }
+
+    /// What the server has, or had, if nobody needs to ask it after a lost answer.
+    pub fn known_without_answer(self, song: &str, sent: u8) -> Option<u8> {
+        self.open.peek().known_without_answer(song, sent)
+    }
+
     /// The server reports the rating of a song. False when what is shown here is newer. A rating
     /// given somewhere else ends the one star that waits here.
     pub fn reported(mut self, song: &str, rating: u8) -> bool {
-        let news = self.open.write().reported(song, rating);
+        let news = self.open.write().reported(song, rating, monotonic_ms());
         if news {
             self.undo.withdraw(&undo_key(song));
         }
@@ -305,7 +418,9 @@ impl Ratings {
     /// The song is gone, and its stars with it.
     pub fn forget(mut self, song: &str) {
         self.undo.withdraw(&undo_key(song));
-        self.open.write().0.remove(song);
+        let mut open = self.open.write();
+        open.open.remove(song);
+        open.sent.remove(song);
     }
 
     /// Before signing out: every star that still waits is taken back and never sent.
@@ -332,35 +447,49 @@ mod tests {
     #[test]
     fn a_newer_rating_replaces_the_one_that_waits() {
         let mut open = OpenRatings::default();
-        assert_eq!(open.press("a", 3, 1, true), RatingStep::Hold);
-        assert_eq!(open.send("a"), None, "one star waits for Undo");
-        assert_eq!(open.press("a", 1, 1, true), RatingStep::Wait, "its five seconds run on");
-        assert_eq!(open.press("a", 1, 4, false), RatingStep::Send);
+        assert_eq!(open.press("a", 3, 1, true, 0), Some(RatingStep::Hold));
+        assert_eq!(open.send("a", 0), None, "one star waits for Undo");
+        assert_eq!(open.press("a", 1, 4, false, 100), Some(RatingStep::Send));
         assert_eq!(open.release("a"), RatingStep::Wait, "a late timer sends nothing");
         assert_eq!(open.take_back("a"), None);
-        assert_eq!(open.send("a"), Some(4));
+        assert_eq!(open.send("a", 100), Some(4));
         assert_eq!(open.refused("a", 4), RatingEnd::Back(3), "not the star that was never sent");
-        assert_eq!(open, OpenRatings::default());
+        assert!(open.open.is_empty());
+    }
+
+    #[test]
+    fn the_star_that_waits_is_taken_back_by_a_later_press_and_not_by_a_double_press() {
+        for again in [0, 1] {
+            let mut open = OpenRatings::default();
+            open.press("a", 4, 1, true, 1_000);
+            assert_eq!(open.press("a", 1, again, again == 1, 1_200), Some(RatingStep::Same));
+            assert_eq!(open.press("a", 1, again, again == 1, 1_650), Some(RatingStep::Same));
+            assert_eq!(open.shown("a"), Some(1));
+            assert_eq!(open.press("a", 1, again, again == 1, 2_150), None);
+            assert_eq!(open.take_back("a"), Some(4));
+            assert_eq!(open, OpenRatings::default());
+        }
     }
 
     #[test]
     fn a_song_that_shows_one_star_already_is_left_alone() {
         let mut open = OpenRatings::default();
-        assert_eq!(open.press("a", 1, 1, true), RatingStep::Wait);
+        assert_eq!(open.press("a", 1, 1, true, 0), Some(RatingStep::Same));
         assert_eq!(open, OpenRatings::default());
-        assert_eq!(open.press("a", 1, 1, false), RatingStep::Send, "as long as nothing is deleted");
+        let sent = open.press("a", 1, 1, false, 0);
+        assert_eq!(sent, Some(RatingStep::Send), "as long as nothing is deleted");
     }
 
     #[test]
     fn one_request_is_under_way_for_a_song_and_the_last_rating_wins() {
         let mut open = OpenRatings::default();
-        assert_eq!(open.press("a", 0, 2, false), RatingStep::Send);
-        assert_eq!(open.send("a"), Some(2));
-        assert_eq!(open.press("a", 2, 5, false), RatingStep::Wait);
-        assert_eq!(open.send("a"), None);
+        assert_eq!(open.press("a", 0, 2, false, 0), Some(RatingStep::Send));
+        assert_eq!(open.send("a", 0), Some(2));
+        assert_eq!(open.press("a", 2, 5, false, 0), Some(RatingStep::Wait));
+        assert_eq!(open.send("a", 0), None);
         assert_eq!(open.answered("a", 2, 2), RatingEnd::Again);
-        assert_eq!(open.send("a"), Some(5));
-        assert_eq!(open.answered("a", 5, 5), RatingEnd::Settled);
+        assert_eq!(open.send("a", 0), Some(5));
+        assert_eq!(open.answered("a", 5, 5), RatingEnd::Settled(5));
         assert_eq!(open.answered("a", 5, 5), RatingEnd::Gone);
     }
 
@@ -368,28 +497,107 @@ mod tests {
     fn undo_returns_to_what_the_server_ended_up_with() {
         for (refused, before) in [(false, 4), (true, 2)] {
             let mut open = OpenRatings::default();
-            open.press("a", 2, 4, false);
-            open.send("a");
-            assert_eq!(open.press("a", 4, 1, true), RatingStep::Hold);
+            open.press("a", 2, 4, false, 0);
+            open.send("a", 0);
+            assert_eq!(open.press("a", 4, 1, true, 0), Some(RatingStep::Hold));
             let end = if refused { open.refused("a", 4) } else { open.answered("a", 4, 4) };
             assert_eq!(end, RatingEnd::Held);
             assert_eq!(open.take_back("a"), Some(before));
-            assert_eq!(open, OpenRatings::default());
+            assert!(open.open.is_empty());
         }
     }
 
     #[test]
     fn a_rating_from_elsewhere_ends_the_wait_and_an_echo_does_not() {
         let mut open = OpenRatings::default();
-        open.press("a", 3, 1, true);
-        assert!(!open.reported("a", 3), "a heart also brings the old stars");
-        assert!(open.reported("a", 5));
+        open.press("a", 3, 1, true, 0);
+        assert!(!open.reported("a", 3, 0), "a heart also brings the old stars");
+        assert!(open.reported("a", 5, 0));
         assert_eq!(open.release("a"), RatingStep::Wait);
-        assert!(open.reported("b", 2));
+        assert!(open.reported("b", 2, 0));
+    }
+
+    #[test]
+    fn an_own_rating_that_comes_back_late_is_no_news() {
+        let mut open = OpenRatings::default();
+        for (at, rating) in [(0, 5), (300, 4)] {
+            open.press("a", 0, rating, false, at);
+            open.send("a", at);
+            open.answered("a", rating, rating);
+        }
+        open.press("a", 4, 1, true, 600);
+        assert!(!open.reported("a", 5, 700));
+        assert!(!open.reported("a", 4, 750));
+        assert_eq!(open.shown("a"), Some(1), "the star still waits");
+        assert!(open.reported("a", 5, 800), "it came back already, so this is another one");
+        assert_eq!(open.shown("a"), None);
+
+        open.press("a", 2, 5, false, 900);
+        open.send("a", 900);
+        open.refused("a", 5);
+        open.press("a", 2, 1, true, 1_000);
+        assert!(open.reported("a", 5, 1_100), "the own one was refused");
+
+        open.press("a", 2, 5, false, 2_000);
+        open.send("a", 2_000);
+        open.answered("a", 5, 5);
+        open.press("a", 5, 4, false, 2_100);
+        open.send("a", 2_100);
+        open.answered("a", 4, 4);
+        assert!(!open.reported("a", 5, 2_200), "the page shows the later one");
+        assert!(open.reported("a", 4, 2_300));
+        open.press("a", 4, 5, false, 3_000);
+        open.send("a", 3_000);
+        open.answered("a", 5, 5);
+        open.press("a", 5, 4, false, 3_100);
+        open.send("a", 3_100);
+        open.answered("a", 4, 4);
+        open.press("a", 4, 1, true, 3_200);
+        assert!(open.reported("a", 5, 3_100 + ECHO_MS), "too late to be the own one");
+    }
+
+    #[test]
+    fn what_the_server_reports_meanwhile_stands_in_for_a_lost_answer() {
+        let sent_one = || {
+            let mut open = OpenRatings::default();
+            open.press("a", 4, 1, false, 0);
+            open.send("a", 0);
+            open
+        };
+        let mut open = sent_one();
+        assert_eq!(open.known_without_answer("a", 1), None);
+        assert!(!open.reported("a", 4, 0), "a heart also brings the old stars");
+        assert_eq!(open.known_without_answer("a", 1), None);
+        assert!(!open.reported("a", 1, 0));
+        assert_eq!(open.known_without_answer("a", 1), Some(1));
+        assert_eq!(open.refused("a", 1), RatingEnd::Settled(1), "one star is stored");
+
+        let mut open = sent_one();
+        open.reported("a", 1, 0);
+        open.reported("a", 5, 0);
+        assert_eq!(open.answered("a", 1, 1), RatingEnd::Settled(5), "somebody rated it since");
+
+        let mut open = sent_one();
+        open.reported("a", 5, 0);
+        assert_eq!(open.answered("a", 1, 1), RatingEnd::Settled(1), "this one came later");
+
+        assert_eq!(sent_one().found("a", 1, 1), RatingEnd::Settled(1));
+        assert_eq!(sent_one().found("a", 1, 4), RatingEnd::Back(4));
+        assert_eq!(sent_one().refused("a", 1), RatingEnd::Back(4));
+
+        let mut open = sent_one();
+        open.press("a", 1, 3, false, 0);
+        let had = open.known_without_answer("a", 1).unwrap();
+        assert_eq!(open.found("a", 1, had), RatingEnd::Again, "it is replaced anyway");
+        assert_eq!(open.send("a", 0), Some(3));
     }
 
     fn rate(ratings: Ratings, log: &Log, song: &str, shown: u8, rating: u8, deletion: OneStarDeletion) {
-        if ratings.press(song, shown, rating, Some(deletion)) != RatingStep::Hold {
+        let step = ratings.press(song, shown, rating, Some(deletion));
+        if step == RatingStep::Same {
+            return;
+        }
+        if step != RatingStep::Hold {
             if let Some(rating) = ratings.send(song) {
                 log.borrow_mut().push(format!("send {song} {rating}"));
                 ratings.answered(song, rating, rating);
@@ -455,11 +663,26 @@ mod tests {
             rate(ratings, &log, "b", 0, 1, On);
             rate(ratings, &log, "b", 1, 3, On);
             assert_eq!(undo.latest().unwrap().key, "one-star:a", "the other song still waits");
-            rate(ratings, &log, "a", 1, 1, Off);
+            rate(ratings, &log, "a", 1, 5, Off);
             assert!(undo.latest().is_none());
             sleep_ms(6_000).await;
         });
-        assert_eq!(log, ["send b 3", "send a 1"]);
+        assert_eq!(log, ["send b 3", "send a 5"]);
+    }
+
+    #[test]
+    fn the_same_star_again_is_undo_and_a_double_press_is_one() {
+        let log = with_ratings(|undo, ratings, log| async move {
+            rate(ratings, &log, "a", 4, 1, On);
+            sleep_ms(200).await;
+            rate(ratings, &log, "a", 1, 0, On);
+            assert!(undo.is_open("one-star:a"));
+            sleep_ms(600).await;
+            rate(ratings, &log, "a", 1, 0, Off);
+            assert!(undo.latest().is_none());
+            sleep_ms(6_000).await;
+        });
+        assert_eq!(log, ["back a 4"]);
     }
 
     #[test]

@@ -14,6 +14,9 @@ pub fn Toggle(
     /// Neither on nor off, because nobody could ask.
     #[props(default)]
     unknown: bool,
+    /// A press does nothing now. Unlike a disabled switch it can have the focus and keeps it.
+    #[props(default)]
+    held: bool,
     /// For a switch that lets files be deleted, whether the next press turns that on. See
     /// `deletion_press`.
     #[props(default)]
@@ -29,6 +32,8 @@ pub fn Toggle(
         (false, true) => "translate-x-[20px]",
         (false, false) => "",
     };
+    // Unknown for the blink of an eye, while the server is asked, is not worth a movement.
+    let late = if unknown || held { "delay-200" } else { "" };
 
     rsx! {
         button {
@@ -38,14 +43,15 @@ pub fn Toggle(
             aria_checked: (!unknown).then_some(if on { "true" } else { "false" }),
             aria_label: aria_label,
             aria_describedby: aria_describedby,
+            aria_disabled: held.then_some("true"),
             disabled,
             "data-starts-deletion": starts_deletion.map(|on| on.to_string()),
-            class: "group inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-[8px] cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed",
-            onclick: move |e| onclick.call(e),
+            class: "group inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-[8px] cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-default transition-opacity {late}",
+            onclick: move |e| if !held { onclick.call(e) },
             span {
-                class: "relative inline-flex items-center w-[44px] h-[24px] rounded-full transition-colors {track_class}",
+                class: "relative inline-flex items-center w-[44px] h-[24px] rounded-full transition-colors {late} {track_class}",
                 span {
-                    class: "absolute top-1/2 -translate-y-1/2 left-[1px] w-[20px] h-[20px] bg-beet-text-primary rounded-full transition-transform {knob_offset}",
+                    class: "absolute top-1/2 -translate-y-1/2 left-[1px] w-[20px] h-[20px] bg-beet-text-primary rounded-full transition-transform {late} {knob_offset}",
                 }
             }
         }
@@ -72,5 +78,15 @@ mod tests {
             rsx! { Toggle { on: false, on_class: "bg-beet-crimson-solid", onclick: |_| {} } }
         });
         assert!(off.contains("bg-beet-surface-highest") && !off.contains("translate-x-[20px]"));
+    }
+
+    #[test]
+    fn a_held_switch_can_have_the_focus_and_an_unknown_one_says_neither_on_nor_off() {
+        let html = render(|| {
+            rsx! { Toggle { on: false, unknown: true, held: true, on_class: "", onclick: |_| {} } }
+        });
+        let tag = crate::opening_tag(&html, "type=\"button\"");
+        assert!(tag.contains("aria-disabled=\"true\"") && !tag.contains(" disabled="), "{html}");
+        assert!(!html.contains("role=\"switch\"") && !html.contains("aria-checked"), "{html}");
     }
 }

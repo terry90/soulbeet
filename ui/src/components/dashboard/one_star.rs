@@ -3,7 +3,7 @@ use soulbeet_i18n::{use_i18n, RichSegment};
 
 use crate::{ChangingWords, IconChevronRight, OneStarDeletion};
 
-const ACTION: &str = "inline-flex shrink-0 items-center justify-end gap-[4px] min-w-[44px] text-[14px] leading-[20px] font-semibold text-beet-text-primary hover:text-beet-leaf-text transition-colors duration-150 cursor-pointer";
+const ACTION: &str = "inline-flex shrink-0 items-center justify-end gap-[4px] min-w-[44px] text-[14px] leading-[20px] font-semibold text-beet-leaf-text hover:underline underline-offset-4 cursor-pointer";
 
 /// Says under the rating chart whether songs rated one star are deleted. It only tells, and leads
 /// to the setting. All its sentences lie in one cell, so the row keeps its height.
@@ -28,7 +28,7 @@ pub fn OneStarState(
     };
     rsx! {
         div { class: "flex min-h-[44px] items-stretch justify-between gap-[12px] text-[14px] leading-[20px] font-medium",
-            div { role: "status", class: "grid min-w-0 items-center py-[2px] text-beet-text-secondary",
+            div { role: "status", class: "grid min-w-0 items-center py-[8px] text-beet-text-primary",
                 div { class: "col-start-1 row-start-1 min-w-0 [overflow-wrap:anywhere]",
                     ChangingWords {
                         words: vec![checking, on_words, off, unknown],

@@ -1039,6 +1039,7 @@
     <string name="guard_checking_file">Checking library file...</string>
     <string name="guard_checking_file_body">Verifying file status and playlists...</string>
     <string name="guard_hide_from_mixes">Hide from my mixes</string>
+    <string name="guard_one_star_may_delete">While one-star deletion is on, songs with 1 star can be deleted once no other listener protects them.</string>
     <string name="guard_protected_body">The song stays in the library. You’ll remove it from your favorites and set your rating to 1 star.</string>
     <string name="library_added_to_playlist_toast">Added to \"%1$s\"</string>
     <string name="library_clear_filter">Clear filter</string>

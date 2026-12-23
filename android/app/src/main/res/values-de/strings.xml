@@ -44,7 +44,7 @@
     <string name="android_common_queued">Eingereiht</string>
     <string name="android_common_refresh">Aktualisieren</string>
     <string name="android_common_reset">Zurücksetzen</string>
-    <string name="android_common_retry">Wiederholen</string>
+    <string name="android_common_retry">Erneut versuchen</string>
     <string name="android_common_save">Speichern</string>
     <string name="android_common_save_changes">Änderungen speichern</string>
     <string name="android_common_share">Teilen</string>
@@ -588,8 +588,8 @@
     <string name="android_settings_auto_controls_sub">Je nach Einstellung kann ein Stern deine Bewertung öffentlich machen oder den Titel löschen.</string>
     <string name="android_settings_auto_download">Automatische Downloads</string>
     <string name="android_settings_auto_drop_warning">Bei einem neuen Tipp heißt diese Taste „Verwerfen“. Auch dort gibt es kein Rückgängig.</string>
-    <string name="android_settings_auto_one_star">1★ &amp; Weiter</string>
-    <string name="android_settings_auto_one_star_warning">1★ &amp; Weiter kann den Titel löschen, wenn „Löschen bei einem Stern“ eingeschaltet ist. Im Auto und in der Benachrichtigung gibt es kein Rückgängig.</string>
+    <string name="android_settings_auto_one_star">1★ &amp; weiter</string>
+    <string name="android_settings_auto_one_star_warning">„1★ &amp; weiter“ kann den Titel löschen, wenn „Löschen bei einem Stern“ eingeschaltet ist. Im Auto und in der Benachrichtigung gibt es kein Rückgängig.</string>
     <string name="android_settings_auto_track_radio">Titel-Radio</string>
     <string name="android_settings_autopin_drive">Auto-Mix</string>
     <string name="android_settings_autopin_drive_sub">Hält deinen täglichen Auto-Mix offline bereit</string>
@@ -1039,6 +1039,7 @@
     <string name="guard_checking_file">Mediathekdatei wird geprüft...</string>
     <string name="guard_checking_file_body">Dateistatus und Playlists werden geprüft...</string>
     <string name="guard_hide_from_mixes">Aus Mixen ausblenden</string>
+    <string name="guard_one_star_may_delete">Solange das Löschen bei einem Stern an ist, können Songs mit 1 Stern gelöscht werden, sobald kein anderer Hörer sie mehr schützt.</string>
     <string name="guard_protected_body">Der Song bleibt in der Mediathek. Du entfernst ihn aus deinen Favoriten und bewertest ihn mit 1 Stern.</string>
     <string name="library_added_to_playlist_toast">Zu „%1$s“ hinzugefügt</string>
     <string name="library_clear_filter">Filter leeren</string>

@@ -1,6 +1,7 @@
 use api::{UpdateUserSettings, UserSettings};
 use dioxus::prelude::*;
 
+use super::folder_manager::DETAIL;
 use super::panel::Messages;
 use super::setting_status::SettingStatus;
 use crate::{friendly_error, use_settings, OneStarDeletion, Settings};
@@ -27,11 +28,22 @@ pub(super) fn use_setting_saver() -> SettingSaver {
 
 impl SettingSaver {
     pub(super) fn messages(self) -> Element {
-        let t = crate::components::error_display::current_translator();
         rsx! {
             Messages { error: (self.error)() }
+            {self.aloud((self.busy)())}
+        }
+    }
+
+    /// Read aloud only, for a row that says itself that it is being saved.
+    pub(super) fn said(self) -> Element {
+        self.aloud(false)
+    }
+
+    fn aloud(self, saving: bool) -> Element {
+        let t = crate::components::error_display::current_translator();
+        rsx! {
             span { role: "status", class: "sr-only",
-                if (self.busy)() {
+                if saving {
                     "{t.settings_common_saving()}"
                 } else if (self.saved)() {
                     "{t.settings_saved()}"
@@ -40,34 +52,55 @@ impl SettingSaver {
         }
     }
 
-    /// The same in one line that is always there, with Retry. A failed save says so until the next
-    /// one, and before anything was saved the line tells that the settings could not be read.
-    pub(super) fn status(self) -> Element {
+    /// What became of the last change, for the place of the row's description. A failed one says
+    /// so until the next, or until the server turns out to have it.
+    pub(super) fn status(self) -> Option<Element> {
         let t = crate::components::error_display::current_translator();
-        let error = (self.error)();
-        let settings = self.settings;
-        let (problem, reason) = if !error.is_empty() {
-            (Some(t.settings_common_not_saved()), error)
-        } else if settings.one_star_deletion() == OneStarDeletion::Unknown {
-            (Some(t.settings_load_failed()), String::new())
-        } else {
-            (None, String::new())
-        };
-        let last = (self.last)().filter(|_| !(self.error)().is_empty());
-        let starts_deletion = last.as_ref().and_then(|change| change.auto_delete_enabled);
-        rsx! {
-            SettingStatus {
-                starts_deletion,
-                saving: (self.busy)(),
-                saved: (self.saved)(),
-                problem: problem.map(str::to_string),
-                reason,
-                on_retry: move |()| match &last {
-                    Some(change) => self.save(change.clone()),
-                    None => settings.refresh_silently(),
-                },
-            }
+        if (self.busy)() {
+            return Some(rsx! { SettingStatus { saving: true } });
         }
+        let reason = (self.error)();
+        let change = (self.last)().filter(|_| !reason.is_empty())?;
+        if !(self.settings.get()).is_some_and(|now| change.clone().retain_changes(&now)) {
+            return None;
+        }
+        Some(rsx! {
+            SettingStatus {
+                problem: t.settings_common_not_saved(),
+                reason,
+                starts_deletion: change.auto_delete_enabled,
+                on_retry: move |()| self.save(change.clone()),
+            }
+        })
+    }
+
+    /// The state of the red switch, and what lies in the place of its last sentence. While a
+    /// change is on its way the switch stays where it was.
+    pub(super) fn one_star(self) -> (OneStarDeletion, Option<Element>) {
+        let t = crate::components::error_display::current_translator();
+        let settings = self.settings;
+        let asked = (self.last)().and_then(|change| change.auto_delete_enabled);
+        if let Some(on) = asked.filter(|_| (self.busy)()) {
+            return (OneStarDeletion::known(!on), self.status());
+        }
+        let deletion = settings.one_star_deletion();
+        let status = if settings.is_offline() {
+            Some(rsx! { p { class: DETAIL, "{t.settings_desktop_shares_offline_hint()}" } })
+        } else {
+            match deletion {
+                OneStarDeletion::Checking => Some(rsx! {
+                    p { role: "status", class: DETAIL, "{t.dashboard_one_star_checking()}" }
+                }),
+                OneStarDeletion::Unknown => Some(rsx! {
+                    SettingStatus {
+                        problem: t.dashboard_one_star_unknown(),
+                        on_retry: move |()| settings.check_one_star(),
+                    }
+                }),
+                OneStarDeletion::On | OneStarDeletion::Off => self.status(),
+            }
+        };
+        (deletion, status)
     }
 
     pub(super) fn clear(mut self) {
@@ -153,47 +186,76 @@ mod tests {
         dom.rebuild_in_place();
     }
 
-    #[derive(Clone, Copy, PartialEq)]
-    enum Shown {
-        Resting,
-        Saving,
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Last {
+        Nothing,
+        OnItsWay,
         Refused,
-        Unread,
     }
 
+    /// `asked` is what the last press wanted, `has` what the server has.
     #[component]
-    fn Line(shown: Shown) -> Element {
-        let state = use_signal(|| (shown != Shown::Unread).then(|| UserSettings::defaults("u1")));
+    fn RedRow(last: Last, asked: bool, has: Option<bool>) -> Element {
+        let state = use_signal(|| {
+            Some(UserSettings {
+                auto_delete_enabled: has == Some(true),
+                supports_settings_preconditions: has.is_some(),
+                ..UserSettings::defaults("u1")
+            })
+        });
         let loaded = use_signal(|| true);
-        use_context_provider(|| Settings::new(state, loaded));
+        use_context_provider(|| {
+            let settings = Settings::new(state, loaded);
+            settings.line_opened();
+            settings
+        });
         let mut saver = use_setting_saver();
         use_hook(|| {
-            saver.last.set(Some(UpdateUserSettings::default()));
-            saver.busy.set(shown == Shown::Saving);
-            if shown == Shown::Refused {
+            if last != Last::Nothing {
+                saver.last.set(Some(UpdateUserSettings {
+                    auto_delete_enabled: Some(asked),
+                    ..Default::default()
+                }));
+            }
+            saver.busy.set(last == Last::OnItsWay);
+            if last == Last::Refused {
                 saver.error.set("The server is busy.".into());
             }
         });
-        saver.status()
+        let (deletion, status) = saver.one_star();
+        rsx! { "{deletion:?}: " {status} }
     }
 
-    fn line(shown: Shown) -> String {
-        let mut dom = VirtualDom::new_with_props(Line, LineProps { shown });
+    fn red_row(last: Last, asked: bool, has: Option<bool>) -> String {
+        let mut dom = VirtualDom::new_with_props(RedRow, RedRowProps { last, asked, has });
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
     }
 
     #[test]
-    fn the_line_is_there_in_every_state_and_tells_what_went_wrong() {
-        for shown in [Shown::Resting, Shown::Saving, Shown::Refused, Shown::Unread] {
-            assert_eq!(line(shown).matches("h-[24px]").count(), 1);
+    fn the_row_says_what_became_of_a_press() {
+        let on = Some(true);
+        let resting = red_row(Last::Nothing, false, on);
+        assert!(resting.contains("On: ") && !resting.contains("<svg"), "{resting}");
+        let saving = red_row(Last::OnItsWay, false, on);
+        assert!(saving.contains("On: ") && saving.contains("Saving..."), "{saving}");
+        let refused = red_row(Last::Refused, false, on);
+        for part in ["On: ", "Couldn’t save.", "The server is busy.", "Retry"] {
+            assert!(refused.contains(part), "{part} in {refused}");
         }
-        assert!(!line(Shown::Resting).contains("Retry"));
-        assert!(line(Shown::Saving).contains("Saving..."));
-        let refused = line(Shown::Refused);
-        assert!(refused.contains("Couldn’t save.") && refused.contains("The server is busy."));
-        assert!(refused.contains("Retry"));
-        let unread = line(Shown::Unread);
-        assert!(unread.contains("Couldn’t load your settings.") && unread.contains("Retry"));
+        assert!(refused.contains("data-starts-deletion=\"false\""));
+        let arrived = red_row(Last::Refused, true, on);
+        assert!(arrived.contains("On: ") && !arrived.contains("Couldn’t save."), "{arrived}");
+        let unknown = red_row(Last::Refused, true, None);
+        assert!(unknown.contains("Couldn’t check deletion settings"), "{unknown}");
+        assert!(!unknown.contains("Couldn’t save."), "nobody knows: {unknown}");
+    }
+
+    #[test]
+    fn a_change_on_its_way_shows_what_was_there_before() {
+        let turning_on = red_row(Last::OnItsWay, true, None);
+        assert!(turning_on.contains("Off: "), "{turning_on}");
+        let turning_off = red_row(Last::OnItsWay, false, None);
+        assert!(turning_off.contains("On: "), "{turning_off}");
     }
 }

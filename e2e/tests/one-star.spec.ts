@@ -41,7 +41,7 @@ async function open(context: BrowserContext, page: Page, deletes: boolean) {
   });
   await page.route('**/api/navidrome/library-stats', (route) => route.fulfill({ json: stats }));
   await page.route('**/api/navidrome/library-songs', (route) => route.fulfill({
-    json: { songs: songs.map((song) => ({ ...song, starred: false, duration: 200 })), total: 2, offset: 0, limit: 50 },
+    json: { songs: songs.map((song) => ({ ...song, user_rating: song.rating, starred: false, duration: 200 })), total: 2, offset: 0, limit: 50 },
   }));
   await page.route('**/api/curation/rate', (route) => {
     const { req } = route.request().postDataJSON() as { req: Ratings[number] };
@@ -54,6 +54,14 @@ async function open(context: BrowserContext, page: Page, deletes: boolean) {
   page.on('request', (request) => {
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/settings') saved.push(request.postDataJSON());
   });
+  await page.route('**/rest/getSong*', (route) => {
+    const song = songs.find(({ id }) => id === new URL(route.request().url()).searchParams.get('id'))!;
+    const userRating = rated.findLast(({ song_id }) => song_id === song.id)?.rating ?? song.rating;
+    return route.fulfill({
+      headers: { 'access-control-allow-origin': '*' },
+      json: { 'subsonic-response': { status: 'ok', version: '1.16.1', song: { id: song.id, title: song.title, userRating } } },
+    });
+  });
   const { user } = await freshSession(context, page, 'one-star');
   await updateSettings(context, { auto_delete_enabled: deletes });
   return { rated, saved, user };
@@ -63,6 +71,11 @@ const switches = (page: Page) => page.getByRole('switch', { name: 'Delete librar
 const player = (page: Page) => page.getByLabel('Audio player');
 const notice = (page: Page) => page.locator('[data-undo]');
 const warning = (page: Page) => page.getByText(/^One star for/);
+const deletionIs = (page: Page, state: string | RegExp) =>
+  page.getByRole('main').getByRole('status').filter({ hasText: state });
+/** The stars that the player shows for its song. */
+const stars = (page: Page, rating: number) =>
+  player(page).getByRole('button', { name: `Rated ${rating} out of 5 stars` }).filter({ visible: true });
 
 /** Plays both songs, the first one now. */
 async function play(page: Page) {
@@ -161,7 +174,9 @@ test('a rating that finds no connection goes back, and one is sent when there is
   await page.keyboard.press('1');
   await expect(warning(page)).toBeVisible();
   expect(tried).toBe(0);
+  // The song says that it still has its four stars.
   await expect(page.getByText('Couldn’t rate “Moth Lantern”')).toBeVisible({ timeout: 8_000 });
+  await expect(stars(page, 4)).toBeVisible();
   expect(tried).toBe(1);
 
   await page.keyboard.press('1');
@@ -171,6 +186,64 @@ test('a rating that finds no connection goes back, and one is sent when there is
   await page.waitForTimeout(5_500);
   expect(rated).toHaveLength(1);
   expect(tried).toBe(1);
+});
+
+test('a rating that was stored is not called refused when its answer is lost', async ({ context, page }) => {
+  const { rated } = await open(context, page, true);
+  await page.route('**/api/curation/rate', (route) => {
+    const { req } = route.request().postDataJSON() as { req: Ratings[number] };
+    rated.push({ song_id: req.song_id, rating: req.rating });
+    return route.fulfill({ status: 502 });
+  });
+  await play(page);
+  await page.keyboard.press('1');
+  await expect.poll(() => rated, { timeout: 8_000 }).toEqual([{ song_id: 'moth', rating: 1 }]);
+  await page.waitForTimeout(1_500);
+  await expect(page.getByText('Couldn’t rate')).toHaveCount(0);
+  await expect(stars(page, 1)).toBeVisible();
+  expect(rated).toHaveLength(1);
+});
+
+test('the same star again takes it back, and a double press does not', async ({ context, page }) => {
+  const { rated } = await open(context, page, true);
+  await play(page);
+  await page.keyboard.press('1');
+  await page.keyboard.press('1');
+  await expect(notice(page)).toHaveCount(1);
+  await expect(stars(page, 1)).toBeVisible();
+  await page.waitForTimeout(700);
+  await page.keyboard.press('1');
+  await expect(notice(page)).toHaveCount(0);
+  await expect(stars(page, 4)).toBeVisible();
+  await page.waitForTimeout(5_500);
+  expect(rated).toEqual([]);
+});
+
+test('without the line that tells about changes nothing says off, and the setting is read again', async ({ context, page }) => {
+  await page.routeWebSocket('**/api/downloads/updates**', (socket) => socket.close());
+  const { rated } = await open(context, page, false);
+  await play(page);
+  await page.keyboard.press('1');
+  await expect(warning(page)).toHaveText('One star for Moth Lantern. Its file may be deleted if one-star deletion is on.');
+  await notice(page).click();
+  expect(rated).toEqual([]);
+
+  const stats = page.getByRole('tab', { name: 'Stats' });
+  await stats.click();
+  await expect(deletionIs(page, 'Couldn’t check deletion settings')).toBeVisible({ timeout: 30_000 });
+  // Turned on somewhere else, of which this page hears nothing.
+  await updateSettings(context, { auto_delete_enabled: true });
+  await page.getByRole('tab', { name: 'Tracks' }).click();
+  await stats.click();
+  await expect(deletionIs(page, 'One-star deletion is on')).toBeVisible({ timeout: 30_000 });
+  await updateSettings(context, { auto_delete_enabled: false });
+  await page.getByRole('main').getByRole('button', { name: 'Manage' }).click();
+  // Neither on nor off, so it is no switch now, but it has the focus.
+  const row = page.locator('#one-star-deletion-switch');
+  await expect(row).toBeFocused();
+  await expect(page.getByRole('main').getByRole('alert').filter({ hasText: 'Couldn’t check deletion settings' })).toBeVisible();
+  await expect(row).not.toHaveAttribute('aria-checked');
+  await expect(row).toHaveAttribute('aria-disabled', 'true');
 });
 
 test('signing out forgets what was not sent, also for the one who signs in again', async ({ context, page }) => {
@@ -250,7 +323,8 @@ test('a refused change shows what is saved, says so in its place and can be trie
   });
   await untilDeletionCanBeTurnedOn(row);
   await row.click();
-  await expect(page.getByRole('status').filter({ hasText: 'Saving...' })).toHaveCount(1);
+  const said = page.getByRole('status').filter({ hasText: 'Saving...' });
+  await expect(said).toHaveCount(1);
   await expect(row).not.toBeChecked();
   await row.click();
   expect(await place()).toEqual(before);
@@ -269,6 +343,48 @@ test('a refused change shows what is saved, says so in its place and can be trie
   await expect(alert).toHaveCount(0);
   expect(saved).toHaveLength(2);
   expect(saved[1]).toMatchObject({ update: { auto_delete_enabled: true } });
+});
+
+test('a change that was stored is not called refused when its answer is lost', async ({ context, page }) => {
+  await open(context, page, false);
+  await page.goto('/settings?tab=library');
+  const row = switches(page);
+  await expect(row).not.toBeChecked({ timeout: 30_000 });
+  await page.route('**/api/settings', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    expect((await route.fetch()).ok()).toBe(true);
+    return route.fulfill({ status: 502 });
+  });
+  await untilDeletionCanBeTurnedOn(row);
+  await row.click();
+  await expect(row).toBeChecked();
+  await page.waitForTimeout(1_000);
+  await expect(page.getByText('Couldn’t save.')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(0);
+});
+
+test('a press on another switch while one is saved is sent after it', async ({ context, page }) => {
+  const { saved } = await open(context, page, true);
+  await page.goto('/settings?tab=library');
+  const row = switches(page);
+  await expect(row).toBeChecked({ timeout: 30_000 });
+  await untilDeletionCanBeTurnedOn(row);
+  saved.length = 0;
+  let go: () => void = () => {};
+  await page.route('**/api/settings', async (route) => {
+    if (route.request().method() === 'POST' && saved.length === 1) await new Promise<void>((resolve) => { go = resolve; });
+    return route.fallback();
+  });
+  await row.click();
+  const shares = page.getByRole('switch', { name: /shared music/i });
+  const accepts = await shares.isChecked();
+  await shares.click();
+  await page.waitForTimeout(300);
+  expect(saved).toHaveLength(1);
+  go();
+  await expect(row).not.toBeChecked();
+  await expect(shares).toBeChecked({ checked: !accepts });
+  expect(saved).toMatchObject([{ update: { auto_delete_enabled: false } }, { update: { accept_shares: !accepts } }]);
 });
 
 /** Presses without waiting for the page to come to rest, as a listener does. */
@@ -366,27 +482,71 @@ test.describe('on a phone', () => {
     expect(rated).toEqual([]);
   });
 
-  test('a refused change is seen beside the switch, however far above its heading is', async ({ context, page }) => {
-    await open(context, page, false);
-    await page.setViewportSize({ width: 390, height: 560 });
+  test('turning deletion off moves nothing, and a second press hits no other switch', async ({ context, page }) => {
+    const { saved } = await open(context, page, true);
     await page.goto('/settings?tab=library');
     const row = switches(page);
-    await expect(row).not.toBeChecked({ timeout: 30_000 });
-    await row.evaluate((el) => el.scrollIntoView({ block: 'start' }));
-    const heading = page.getByRole('heading', { name: 'Sharing and ratings' });
-    await expect(heading).not.toBeInViewport();
-    const place = await row.boundingBox();
-    await page.route('**/api/settings', (route) =>
-      route.request().method() === 'POST' ? route.fulfill({ status: 503 }) : route.fallback());
+    await expect(row).toBeChecked({ timeout: 30_000 });
+    await expect(page.getByRole('heading', { name: 'Deletion checks' })).toBeVisible();
+    await expect(page.getByText('No song with one star was kept.')).toBeVisible();
+    await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
     await untilDeletionCanBeTurnedOn(row);
-    await row.tap();
-    await expect(page.getByText('Couldn’t save.')).toBeInViewport({ ratio: 1 });
-    await expect(page.getByRole('button', { name: 'Retry' })).toBeInViewport({ ratio: 1 });
-    // The rows go under the heading, none is seen above it.
-    const above = await heading.evaluate((el) =>
-      el.closest('[class*="sticky"]')!.getBoundingClientRect().top - el.closest('main')!.getBoundingClientRect().top);
-    expect(Math.abs(above)).toBeLessThanOrEqual(1);
-    expect(await row.boundingBox()).toEqual(place);
+    saved.length = 0;
+    const place = await row.boundingBox();
+    await pressAtOnce(page, row);
     await expect(row).not.toBeChecked();
+    await page.waitForTimeout(700);
+    expect(await row.boundingBox()).toEqual(place);
+    await pressAtOnce(page, row, 2);
+    await page.waitForTimeout(700);
+    for (const body of saved) expect(Object.keys((body as { update: object }).update)).toContain('auto_delete_enabled');
+    expect(saved).toHaveLength(2);
   });
 });
+
+for (const { language, saving, failed } of [
+  { language: 'de', saving: 'Wird gespeichert', failed: 'Nicht gespeichert.' },
+  { language: 'ru', saving: 'Сохран', failed: 'Не сохранено.' },
+]) {
+  test.describe(`on the smallest phone in ${language}`, () => {
+    test.use({ hasTouch: true, viewport: { width: 320, height: 640 }, locale: language });
+
+    test('what became of a change stands in the row that was pressed and moves nothing', async ({ context, page, baseURL }) => {
+      await context.addCookies([{ name: 'soulbeet_locale', value: language, url: baseURL! }]);
+      await open(context, page, false);
+      await page.goto('/settings?tab=library');
+      const row = page.locator('#one-star-deletion-switch');
+      await expect(row).not.toBeChecked({ timeout: 30_000 });
+      await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      const card = row.locator('xpath=ancestor::div[contains(@class, "bg-beet-crimson-surface")][1]');
+      const place = async () => [await card.boundingBox(), await page.getByRole('switch').first().boundingBox()];
+      const before = await place();
+      let refuse: () => void = () => {};
+      await page.route('**/api/settings', async (route) => {
+        if (route.request().method() !== 'POST') return route.fallback();
+        await new Promise<void>((resolve) => { refuse = resolve; });
+        return route.fulfill({ status: 503 });
+      });
+      await untilDeletionCanBeTurnedOn(row);
+      await row.tap();
+      await expect(card.getByRole('status').filter({ hasText: saving })).toBeVisible();
+      expect(await place()).toEqual(before);
+      refuse();
+      const reason = card.getByRole('alert').filter({ hasText: failed });
+      await expect(reason).toBeInViewport({ ratio: 1 });
+      expect(await place()).toEqual(before);
+      // All of it is seen, and nothing lies on top of it or of the other switches.
+      const inside = await reason.evaluate((el) => {
+        const [text, box] = [el.getBoundingClientRect(), el.closest('.grid')!.getBoundingClientRect()];
+        return text.top >= box.top - 1 && text.bottom <= box.bottom + 1 && text.right <= box.right + 1;
+      });
+      expect(inside).toBe(true);
+      const covered = await page.getByRole('switch').evaluateAll((all) => all.filter((el) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        const top = document.elementFromPoint(x + width / 2, y + height / 2);
+        return top !== null && !el.contains(top) && y > 0 && y < innerHeight;
+      }).length);
+      expect(covered).toBe(0);
+    });
+  });
+}

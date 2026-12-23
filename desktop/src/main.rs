@@ -733,6 +733,7 @@ fn DesktopShell() -> Element {
             if let Some(deletion) = studio.collections.album_deletion.read().clone() {
                 AlbumDeleteGuardModal {
                     deletion,
+                    one_star: studio.one_star.deletion(),
                     on_confirm: move |_| studio.confirm_album_deletion(player),
                     on_cancel: move |_| studio.collections.album_deletion.set(None),
                 }
@@ -783,6 +784,7 @@ fn DesktopShell() -> Element {
                     rsx! {
                         MultiListenerGuardModal {
                             preview,
+                            one_star: studio.one_star.deletion(),
                             track_title: track.title.clone(),
                             track_artist: Some(track.artist.clone()),
                             on_confirm: move |_| {

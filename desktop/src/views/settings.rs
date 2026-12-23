@@ -15,8 +15,8 @@ use ui::{
 };
 
 use self::link_device::LinkDeviceRow;
-use self::one_star::{focus_one_star, InPlaceOf, OneStarSetting};
-use ui::settings::SettingStatus;
+use self::one_star::{focus_one_star, OneStarSetting};
+use ui::settings::{InPlaceOf, SettingStatus};
 use super::activity::ActivityTab;
 use crate::audio_mpv::ReplayGainMode;
 use crate::desktop_state::{use_desktop_studio, StorageSave};
@@ -861,14 +861,12 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
     let accept_status = if offline_only {
         Some(rsx! { p { class: DETAIL, "{t.settings_desktop_shares_offline_hint()}" } })
     } else if accept_saving() {
-        Some(rsx! { SettingStatus { saving: true, align: "justify-start" } })
+        Some(rsx! { SettingStatus { saving: true } })
     } else if let Some(wanted) = accept_refused() {
         Some(rsx! {
             SettingStatus {
                 problem: t.settings_common_not_saved(),
-                reason: t.settings_history_save_failed(),
                 on_retry: move |()| save_accept(wanted),
-                align: "justify-start",
             }
         })
     } else if accept_failed() {
@@ -876,7 +874,6 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
             SettingStatus {
                 problem: t.settings_load_failed(),
                 on_retry: move |()| accept_reload_nonce += 1,
-                align: "justify-start",
             }
         })
     } else if accept_shares().is_none() {
@@ -1049,7 +1046,7 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                             ui::SettingList { allow_popover: true,
                                 ui::SettingRow { stack: true,
                                     div { class: "flex gap-4 items-center",
-                                        div { class: "min-w-0 flex-1",
+                                        div { class: "min-w-0 flex-1 space-y-[4px]",
                                             p { class: LABEL, "{t.settings_desktop_accept_shares_label()}" }
                                             InPlaceOf {
                                                 sentence: t.settings_desktop_accept_shares_desc(),

@@ -1039,6 +1039,7 @@
     <string name="guard_checking_file">Vérification du fichier...</string>
     <string name="guard_checking_file_body">Vérification de l\'état du fichier et des playlists...</string>
     <string name="guard_hide_from_mixes">Masquer de mes mix</string>
+    <string name="guard_one_star_may_delete">Tant que la suppression à une étoile est activée, les titres à 1 étoile peuvent être supprimés dès qu’aucun autre auditeur ne les protège.</string>
     <string name="guard_protected_body">Le titre reste dans la bibliothèque. Vous le retirerez de vos favoris et lui donnerez 1 étoile.</string>
     <string name="library_added_to_playlist_toast">Ajouté à « %1$s »</string>
     <string name="library_clear_filter">Effacer le filtre</string>

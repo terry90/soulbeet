@@ -1910,6 +1910,7 @@ fn LibraryStatsPanel() -> Element {
             scroll_page(top);
         }
     });
+    use_effect(move || settings.check_one_star());
 
     let mut refreshing = use_signal(|| false);
     let mut stats_state: Signal<Option<Result<LibraryStats, String>>> =
@@ -2021,7 +2022,7 @@ fn LibraryStatsPanel() -> Element {
                 on_refresh: move |_| fetch_stats.call(()),
                 refreshing: refreshing(),
                 one_star: settings.one_star_deletion(),
-                on_check_one_star: move |_| settings.refresh_silently(),
+                on_check_one_star: move |_| settings.check_one_star(),
                 on_manage_one_star: move |_| {
                     if let Some(Ok(stats)) = stats_state.peek().clone() {
                         place.keep(KeptStats {

@@ -1,11 +1,17 @@
 //! Songs rated one star may be deleted at a rating sync: what the desktop knows about it, the
 //! switch, and the five seconds in which one star can be taken back.
 
+use std::future::Future;
 use std::sync::Arc;
 
-use client_core::SoulbeetCore;
+use client_core::{SoulbeetCore, TransferEvent};
 use dioxus::prelude::*;
-use ui::{OneStarDeletion, PlayerContext, PlayerTrack, RatingEnd, RatingStep};
+use shared::events::StateDomain;
+use tokio::sync::broadcast::error::RecvError;
+use ui::{
+    OneStarDeletion, PlayerContext, PlayerTrack, RatingEnd, RatingStep, Ratings, UndoHost,
+    UndoWarning,
+};
 
 use super::{spawn_studio_task, DesktopStudio, OutboxMutation};
 
@@ -36,111 +42,201 @@ fn mutation(track: &PlayerTrack, rating: u8) -> OutboxMutation {
     }
 }
 
-impl DesktopStudio {
-    fn adopt_one_star(&mut self, core: &SoulbeetCore) {
-        if *self.one_star_save.peek() == OneStarSave::Saving {
+fn after_save(asked: bool, server_has: Option<bool>) -> OneStarSave {
+    match server_has {
+        Some(has) if has != asked => OneStarSave::Refused(asked),
+        // Where nobody can say, the switch says so.
+        _ => OneStarSave::Idle,
+    }
+}
+
+/// One star for the file of a song in the library, or `None`. A pick that waits in Discovery is
+/// never deleted for its stars.
+fn deletion_for(core: &SoulbeetCore, track: &PlayerTrack) -> Option<OneStarDeletion> {
+    (!track.is_discovery && !track.id.is_empty())
+        .then(|| OneStarDeletion::from(core.one_star_deletion()))
+}
+
+/// Whether the server told of a change of the settings, or may have told and was not heard.
+pub(super) fn settings_may_have_changed(event: &Result<TransferEvent, RecvError>) -> bool {
+    match event {
+        Ok(TransferEvent::DomainChanged { domain, .. }) => *domain == StateDomain::Settings,
+        Ok(TransferEvent::RevisionsSync { .. }) | Err(RecvError::Lagged(_)) => true,
+        _ => false,
+    }
+}
+
+/// The window closes before the five seconds are over, so the outbox takes the star along.
+fn keep_while_closing(core: &SoulbeetCore, star: OutboxMutation) {
+    tokio::task::block_in_place(|| {
+        let kept = core.enqueue_mutation(star);
+        if let Err(err) = tokio::runtime::Handle::current().block_on(kept) {
+            tracing::warn!("Failed to keep a rating while closing: {err}");
+        }
+    });
+}
+
+/// The setting as this window shows it, and the ratings that are not in the outbox yet.
+#[derive(Clone, Copy)]
+pub struct OneStar {
+    core: Signal<Option<Arc<SoulbeetCore>>>,
+    pub(super) ratings: Ratings,
+    shown: Signal<OneStarDeletion>,
+    save: Signal<OneStarSave>,
+    /// The newest question to the server, and whether its answer is still out.
+    question: Signal<(u64, bool)>,
+}
+
+pub(super) fn use_one_star(core: Signal<Option<Arc<SoulbeetCore>>>, undo: UndoHost) -> OneStar {
+    OneStar {
+        core,
+        ratings: ui::use_ratings(undo),
+        shown: use_signal(OneStarDeletion::default),
+        save: use_signal(OneStarSave::default),
+        question: use_signal(|| (0, false)),
+    }
+}
+
+impl OneStar {
+    pub fn deletion(self) -> OneStarDeletion {
+        *self.shown.read()
+    }
+
+    pub fn save_state(self) -> OneStarSave {
+        *self.save.read()
+    }
+
+    fn is_current(self, core: &Arc<SoulbeetCore>) -> bool {
+        (self.core.peek().as_ref()).is_some_and(|active| Arc::ptr_eq(active, core))
+    }
+
+    /// Shows what the core knows now. The core is the only one that decides about off.
+    pub fn adopt(mut self) {
+        let Some(core) = self.core.peek().clone() else {
+            return;
+        };
+        if *self.save.peek() == OneStarSave::Saving {
             return;
         }
-        let known = OneStarDeletion::from(core.one_star_deletion());
-        if *self.one_star.peek() != known {
-            self.one_star.set(known);
+        let known = core.one_star_deletion();
+        let shown = match known {
+            None if self.question.peek().1 && !core.is_offline_only() => OneStarDeletion::Checking,
+            known => known.into(),
+        };
+        if *self.shown.peek() != shown {
+            self.shown.set(shown);
+        }
+        if known.is_some_and(|on| *self.save.peek() == OneStarSave::Refused(on)) {
+            self.save.set(OneStarSave::Idle);
         }
     }
 
-    /// Asks the server again. What it said last stands until it answers.
-    pub fn check_one_star(mut self) {
+    /// Asks the server again. On stays on until it answers, off does not.
+    pub fn check(mut self) {
         let Some(core) = self.core.peek().clone() else {
-            self.one_star.set(OneStarDeletion::Unknown);
+            self.shown.set(OneStarDeletion::Unknown);
             return;
         };
         if core.is_offline_only() {
-            self.adopt_one_star(&core);
+            self.adopt();
             return;
         }
-        if *self.one_star.peek() == OneStarDeletion::Unknown {
-            self.one_star.set(OneStarDeletion::Checking);
+        let number = self.question.peek().0 + 1;
+        self.question.set((number, true));
+        if *self.shown.peek() != OneStarDeletion::On && *self.save.peek() != OneStarSave::Saving {
+            self.shown.set(OneStarDeletion::Checking);
         }
         spawn_studio_task(self.core, async move {
             if let Err(err) = core.refresh_one_star_deletion().await {
                 tracing::debug!("One-star deletion could not be read: {err}");
             }
-            if self.is_current_core(&core) {
-                self.adopt_one_star(&core);
+            if self.is_current(&core) && self.question.peek().0 == number {
+                self.question.set((number, false));
+                self.adopt();
             }
         });
     }
 
-    /// Saves the switch, also when the page is left meanwhile. After a refusal the server is
-    /// asked what it has.
-    pub fn save_one_star(mut self, on: bool) {
+    /// The listener opens the setting. What failed there the last time is over.
+    pub fn open(mut self) {
+        if matches!(*self.save.peek(), OneStarSave::Refused(_)) {
+            self.save.set(OneStarSave::Idle);
+        }
+        self.check();
+    }
+
+    /// Saves the switch, also when the page is left meanwhile.
+    pub fn save(mut self, on: bool) {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        if core.is_offline_only() || *self.one_star_save.peek() == OneStarSave::Saving {
+        if core.is_offline_only() || *self.save.peek() == OneStarSave::Saving {
             return;
         }
-        self.one_star_save.set(OneStarSave::Saving);
+        self.save.set(OneStarSave::Saving);
         spawn_studio_task(self.core, async move {
-            let saved = core.set_one_star_deletion(on).await;
-            if let Err(err) = &saved {
-                tracing::warn!("One-star deletion was not saved: {err}");
-                let _ = core.refresh_one_star_deletion().await;
+            let server_has = core.set_one_star_deletion(on).await;
+            if let Err(err) = &server_has {
+                tracing::warn!("Nobody knows whether one-star deletion was saved: {err}");
             }
-            if self.is_current_core(&core) {
-                self.one_star_save.set(match saved {
-                    Ok(_) => OneStarSave::Idle,
-                    Err(_) => OneStarSave::Refused(on),
-                });
-                self.adopt_one_star(&core);
+            if self.is_current(&core) {
+                self.save.set(after_save(on, server_has.ok()));
+                self.adopt();
             }
         });
     }
 
     /// Another account has its own setting, and nothing of the last one may be sent for it.
-    pub(super) fn forget_one_star(&mut self) {
+    pub(super) fn forget(mut self) {
         self.ratings.forget_all();
-        self.one_star.set(OneStarDeletion::Checking);
-        self.one_star_save.set(OneStarSave::Idle);
+        let number = self.question.peek().0 + 1;
+        self.question.set((number, false));
+        self.shown.set(OneStarDeletion::Checking);
+        self.save.set(OneStarSave::Idle);
     }
 
+    /// Holds one star back for Undo. `send` hands it to the outbox after five seconds.
+    fn hold<F: Future<Output = ()> + 'static>(
+        self,
+        core: Arc<SoulbeetCore>,
+        track: &PlayerTrack,
+        warning: UndoWarning,
+        undone: impl FnOnce(u8) + 'static,
+        send: impl FnOnce() -> F + 'static,
+    ) {
+        let star = mutation(track, 1);
+        let leave = move || keep_while_closing(&core, star);
+        self.ratings.hold(rating_key(track), warning, undone, send, leave);
+    }
+}
+
+impl DesktopStudio {
     pub fn rate_track(&mut self, player: PlayerContext, track: PlayerTrack, rating: u8) {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
         let rating = rating.min(5);
-        // A pick that waits in Discovery is never deleted for its stars.
-        let deletion = (!track.is_discovery && !track.id.is_empty()).then(|| {
-            let known = OneStarDeletion::from(core.one_star_deletion());
-            if *self.connect_status.peek() == ui::ConnectHubStatus::Connected {
-                known
-            } else {
-                known.or_older()
-            }
-        });
+        let deletion = deletion_for(&core, &track);
 
         // Pure 1-5 rating everywhere (never promotes or drops discovery tracks!)
-        let key = rating_key(&track).to_string();
-        let step = self.ratings.press(&key, track.rating, rating, deletion);
+        let one_star = self.one_star;
+        let step = one_star.ratings.press(rating_key(&track), track.rating, rating, deletion);
+        if step == RatingStep::Same {
+            return;
+        }
         self.show_rating(player, &track, rating);
         match (step, deletion) {
             (RatingStep::Wait, _) => {}
             (RatingStep::Hold, Some(deletion)) => {
                 let mut studio = *self;
                 let undone = track.clone();
-                let (left, last_core) = (mutation(&track, rating), core.clone());
-                self.ratings.hold(
-                    &key,
-                    deletion.warning(self.settings_translator(), &track.title),
+                let warning = deletion.warning(self.settings_translator(), &track.title);
+                one_star.hold(
+                    core.clone(),
+                    &track.clone(),
+                    warning,
                     move |before| studio.show_rating(player, &undone, before),
                     move || studio.send_rating(player, core, track),
-                    move || {
-                        tokio::task::block_in_place(|| {
-                            let kept = last_core.enqueue_mutation(left);
-                            if let Err(err) = tokio::runtime::Handle::current().block_on(kept) {
-                                tracing::warn!("Failed to keep a rating while closing: {err}");
-                            }
-                        });
-                    },
                 );
             }
             _ => spawn_studio_task(self.core, self.send_rating(player, core, track)),
@@ -175,8 +271,9 @@ impl DesktopStudio {
         track: PlayerTrack,
     ) {
         let key = rating_key(&track).to_string();
+        let ratings = self.one_star.ratings;
         while self.is_current_core(&core) {
-            let Some(rating) = self.ratings.send(&key) else {
+            let Some(rating) = ratings.send(&key) else {
                 return;
             };
             let kept = core.enqueue_mutation(mutation(&track, rating)).await;
@@ -184,8 +281,8 @@ impl DesktopStudio {
                 return;
             }
             let end = match &kept {
-                Ok(_) => self.ratings.answered(&key, rating, rating),
-                Err(_) => self.ratings.refused(&key, rating),
+                Ok(_) => ratings.answered(&key, rating, rating),
+                Err(_) => ratings.refused(&key, rating),
             };
             match (kept, end) {
                 (Err(err), RatingEnd::Back(before)) => {
@@ -202,5 +299,256 @@ impl DesktopStudio {
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use client_core::models::{CachePolicy, ClientConfig, DevicePlatform, SoulbeetAuth};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mood {
+        Fine,
+        /// Takes a change, but its answer gets lost.
+        LosesAnswers,
+        TakesNothing,
+    }
+
+    /// A server that knows this one setting. It has no socket for updates.
+    struct Server {
+        on: Mutex<bool>,
+        mood: Mutex<Mood>,
+    }
+
+    impl Server {
+        async fn answer(&self, mut socket: TcpStream) {
+            let mut asked = vec![0; 8192];
+            let read = socket.read(&mut asked).await.unwrap_or(0);
+            let asked = String::from_utf8_lossy(&asked[..read]).into_owned();
+            let mood = *self.mood.lock().unwrap();
+            let mut status = "200 OK";
+            if asked.starts_with("POST /api/settings") {
+                match mood {
+                    Mood::TakesNothing => status = "503 Service Unavailable",
+                    _ => *self.on.lock().unwrap() = asked.contains("\"auto_delete_enabled\":true"),
+                }
+                if mood == Mood::LosesAnswers {
+                    return;
+                }
+            }
+            let body = format!(
+                r#"{{"user_id":"u1","auto_delete_enabled":{}}}"#,
+                self.on.lock().unwrap()
+            );
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+        }
+    }
+
+    async fn server(on: bool) -> (Arc<Server>, String) {
+        let server = Arc::new(Server {
+            on: Mutex::new(on),
+            mood: Mutex::new(Mood::Fine),
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let answering = server.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                answering.answer(socket).await;
+            }
+        });
+        (server, base)
+    }
+
+    async fn core(dir: &tempfile::TempDir, base: Option<String>) -> Arc<SoulbeetCore> {
+        let config = ClientConfig {
+            db_path: dir.path().join("client.db"),
+            cache_dir: dir.path().join("audio"),
+            cover_art_dir: dir.path().join("covers"),
+            soulbeet_auth: (base.is_some()).then(|| SoulbeetAuth::SessionCookie("one".into())),
+            soulbeet_base_url: base,
+            navidrome: None,
+            device_id: "desktop-1".into(),
+            device_name: "Desktop".into(),
+            platform: DevicePlatform::Desktop,
+            offline_only: false,
+            cache_policy: CachePolicy::default(),
+        };
+        Arc::new(SoulbeetCore::init(config).await.unwrap())
+    }
+
+    #[derive(Clone)]
+    struct Parts {
+        core: Arc<SoulbeetCore>,
+        made: Rc<Cell<Option<(OneStar, UndoHost)>>>,
+    }
+
+    struct Window {
+        dom: VirtualDom,
+        one_star: OneStar,
+        undo: UndoHost,
+    }
+
+    impl Window {
+        fn open(core: Arc<SoulbeetCore>) -> Self {
+            let parts = Parts { core, made: Rc::default() };
+            let mut dom = VirtualDom::new(|| {
+                let parts = use_context::<Parts>();
+                let core = use_signal(|| Some(parts.core));
+                let undo = ui::use_undo_host();
+                parts.made.set(Some((use_one_star(core, undo), undo)));
+                rsx! {}
+            })
+            .with_root_context(parts.clone());
+            dom.rebuild_in_place();
+            let (one_star, undo) = parts.made.get().unwrap();
+            Self { dom, one_star, undo }
+        }
+
+        fn run<T>(&self, action: impl FnOnce(OneStar) -> T) -> T {
+            self.dom.in_scope(ScopeId::ROOT, || action(self.one_star))
+        }
+
+        async fn until(&mut self, what: &str, done: impl Fn(OneStar) -> bool) {
+            let waiting = async {
+                while !self.run(&done) {
+                    // Nothing is drawn from the setting here, so its change is no work.
+                    let work = self.dom.wait_for_work();
+                    let _ = tokio::time::timeout(Duration::from_millis(10), work).await;
+                    self.dom.render_immediate(&mut dioxus::core::NoOpMutations);
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), waiting).await.expect(what);
+        }
+
+        /// Gives a song one star that waits for Undo.
+        fn hold_a_star(&self, core: &Arc<SoulbeetCore>) {
+            let track = song();
+            self.run(|one_star| {
+                let deletion = deletion_for(core, &track);
+                let step = one_star.ratings.press("s1", 4, 1, deletion);
+                assert_eq!(step, RatingStep::Hold);
+                let warning = deletion.unwrap().warning(Default::default(), "Song");
+                one_star.hold(core.clone(), &track, warning, |_| {}, || async {});
+            });
+        }
+    }
+
+    fn song() -> PlayerTrack {
+        PlayerTrack {
+            id: "s1".into(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn one_star_is_held_back_while_a_change_of_the_setting_could_be_missed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_server, base) = server(false).await;
+        let core = core(&dir, Some(base)).await;
+        core.refresh_one_star_deletion().await.unwrap();
+        let deletion = deletion_for(&core, &song());
+        assert_eq!(deletion, Some(OneStarDeletion::Unknown), "off, but nobody would tell");
+        assert!(deletion.unwrap().may_delete());
+        let pick = PlayerTrack { is_discovery: true, ..song() };
+        assert_eq!(deletion_for(&core, &pick), None);
+    }
+
+    #[test]
+    fn a_change_that_was_told_or_missed_is_asked_for() {
+        use shared::events::DomainRevisions;
+        let told = |domain| {
+            Ok(TransferEvent::DomainChanged {
+                domain,
+                rev: 1,
+                curation_patch: None,
+                resource_id: None,
+            })
+        };
+        assert!(settings_may_have_changed(&told(StateDomain::Settings)));
+        assert!(!settings_may_have_changed(&told(StateDomain::Playlists)));
+        assert!(settings_may_have_changed(&Ok(TransferEvent::RevisionsSync {
+            server_epoch: "one".into(),
+            revisions: DomainRevisions::default(),
+        })));
+        assert!(settings_may_have_changed(&Err(RecvError::Lagged(3))));
+        assert!(!settings_may_have_changed(&Err(RecvError::Closed)));
+    }
+
+    #[tokio::test]
+    async fn the_switch_follows_what_the_server_says_when_it_is_asked_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, base) = server(true).await;
+        let mut window = Window::open(core(&dir, Some(base)).await);
+        window.run(OneStar::check);
+        window.until("on", |one_star| one_star.deletion() == OneStarDeletion::On).await;
+
+        *server.on.lock().unwrap() = false;
+        window.run(OneStar::check);
+        assert_eq!(window.run(OneStar::deletion), OneStarDeletion::On, "until it answers");
+        window.until("not on", |one_star| one_star.deletion() != OneStarDeletion::On).await;
+        // Without the socket for updates off is not known.
+        assert_eq!(window.run(OneStar::deletion), OneStarDeletion::Unknown);
+        window.run(OneStar::check);
+        assert_eq!(window.run(OneStar::deletion), OneStarDeletion::Checking);
+    }
+
+    #[tokio::test]
+    async fn only_a_change_that_the_server_does_not_have_was_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, base) = server(false).await;
+        let core = core(&dir, Some(base)).await;
+        core.refresh_one_star_deletion().await.unwrap();
+        let mut window = Window::open(core);
+
+        *server.mood.lock().unwrap() = Mood::LosesAnswers;
+        window.run(|one_star| one_star.save(true));
+        assert_eq!(window.run(OneStar::save_state), OneStarSave::Saving);
+        window.until("an answer", |one| one.save_state() != OneStarSave::Saving).await;
+        assert_eq!(window.run(OneStar::save_state), OneStarSave::Idle);
+        assert_eq!(window.run(OneStar::deletion), OneStarDeletion::On);
+
+        *server.mood.lock().unwrap() = Mood::TakesNothing;
+        window.run(|one_star| one_star.save(false));
+        window.until("an answer", |one| one.save_state() != OneStarSave::Saving).await;
+        assert_eq!(window.run(OneStar::save_state), OneStarSave::Refused(false));
+        assert_eq!(window.run(OneStar::deletion), OneStarDeletion::On);
+        window.run(OneStar::open);
+        assert_eq!(window.run(OneStar::save_state), OneStarSave::Idle, "opened again");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_star_that_waits_is_kept_once_when_the_window_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(&dir, None).await;
+        let window = Window::open(core.clone());
+        window.hold_a_star(&core);
+        assert!(core.pending_outbox().await.unwrap().is_empty());
+        window.run(|_| window.undo.leave());
+        window.run(|_| window.undo.leave());
+        assert_eq!(core.pending_outbox().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_of_the_last_account_is_kept_or_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(&dir, None).await;
+        let window = Window::open(core.clone());
+        window.hold_a_star(&core);
+        window.run(OneStar::forget);
+        window.run(|_| window.undo.leave());
+        assert!(core.pending_outbox().await.unwrap().is_empty());
+        assert_eq!(window.run(OneStar::deletion), OneStarDeletion::Checking);
     }
 }

@@ -3,6 +3,7 @@ use api::{UpdateUserSettings, UserSettings};
 use dioxus::prelude::*;
 use futures::channel::{mpsc, oneshot};
 use futures::StreamExt;
+use std::future::Future;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum History {
@@ -18,6 +19,17 @@ enum LastRead {
     Confirmed,
     Failed,
 }
+
+/// The connection on which the server tells about changes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Line {
+    Opening,
+    Open,
+    Down,
+}
+
+/// Without a sign of life for this long the computer slept and may have missed a change.
+const ASLEEP_MS: i64 = 15_000;
 
 type SaveResult = Result<UserSettings, ServerFnError>;
 
@@ -102,6 +114,12 @@ pub struct Settings {
     last_read: Signal<LastRead>,
     /// A change of one-star deletion was sent and what the server made of it is not known yet.
     deletion_in_doubt: Signal<bool>,
+    line: Signal<Line>,
+    offline: Signal<bool>,
+    /// Counts what makes an older answer unreliable, and which of them the last answer has seen.
+    notices: Signal<u64>,
+    seen: Signal<u64>,
+    awake_ms: Signal<Option<i64>>,
 }
 
 impl Settings {
@@ -117,11 +135,23 @@ impl Settings {
             history: Signal::new(History::Confirmed),
             last_read: Signal::new(LastRead::Confirmed),
             deletion_in_doubt: Signal::new(false),
+            line: Signal::new(Line::Opening),
+            offline: Signal::new(false),
+            notices: Signal::new(0),
+            seen: Signal::new(0),
+            awake_ms: Signal::new(None),
         }
     }
 
     pub fn with_auth(mut self, auth: Option<Auth>) -> Self {
         self.auth = auth;
+        self
+    }
+
+    /// The settings it was made with were read on an open line.
+    #[cfg(test)]
+    pub fn with_open_line(mut self) -> Self {
+        self.line.set(Line::Open);
         self
     }
 
@@ -148,7 +178,7 @@ impl Settings {
             let mut loaded = self.loaded;
             loaded.set(false);
         }
-        if *self.last_read.peek() == LastRead::Failed {
+        if *self.last_read.peek() != LastRead::Pending {
             let mut last_read = self.last_read;
             last_read.set(LastRead::Pending);
         }
@@ -193,28 +223,80 @@ impl Settings {
         !self.is_loaded()
     }
 
-    /// What the server last said about the deletion of songs rated one star.
+    /// The one answer about the deletion of songs rated one star. On until the server says
+    /// otherwise. Off only while the server would tell about a change, and if it was read since.
     pub fn one_star_deletion(&self) -> OneStarDeletion {
-        if !self.is_loaded() || *self.last_read.read() == LastRead::Pending {
+        if !self.is_loaded() {
             return OneStarDeletion::Checking;
         }
-        match self.state.read().as_ref() {
-            Some(s)
-                if s.supports_settings_preconditions
-                    && *self.last_read.read() == LastRead::Confirmed =>
-            {
-                OneStarDeletion::known(s.auto_delete_enabled)
-            }
+        let in_doubt = *self.deletion_in_doubt.read();
+        let told = (self.state.read().as_ref())
+            .filter(|s| s.supports_settings_preconditions && !in_doubt)
+            .map(|s| s.auto_delete_enabled);
+        let line = *self.line.read();
+        let asleep = self.asleep();
+        let current = line == Line::Open && !asleep && *self.seen.read() == *self.notices.read();
+        let asking = *self.last_read.read() == LastRead::Pending || line == Line::Opening || asleep;
+        match told {
+            Some(true) => OneStarDeletion::On,
+            _ if *self.offline.read() => OneStarDeletion::Unknown,
+            Some(false) if current => OneStarDeletion::Off,
+            _ if asking => OneStarDeletion::Checking,
             _ => OneStarDeletion::Unknown,
         }
     }
 
-    /// The same for a song that is rated now, where a change on its way may already count.
-    pub fn deletion_for_rating(&self) -> OneStarDeletion {
-        if *self.deletion_in_doubt.read() {
-            return OneStarDeletion::Unknown;
+    /// Offline Only, in which one-star deletion cannot be changed.
+    pub fn is_offline(&self) -> bool {
+        *self.offline.read()
+    }
+
+    /// Asks the server again. An answer from before does not count as off any more.
+    pub fn check_one_star(self) {
+        let mut notices = self.notices;
+        *notices.write() += 1;
+        self.refresh_silently();
+    }
+
+    /// The server tells about changes from here on.
+    pub fn line_opened(self) {
+        let mut line = self.line;
+        line.set(Line::Open);
+        self.check_one_star();
+    }
+
+    pub fn line_closed(self) {
+        let mut line = self.line;
+        if *line.peek() != Line::Down {
+            line.set(Line::Down);
         }
-        self.one_star_deletion()
+    }
+
+    /// Offline Only, in which nothing is asked.
+    pub fn set_offline(self, offline: bool) {
+        let mut signal = self.offline;
+        if *signal.peek() != offline {
+            signal.set(offline);
+            if !offline {
+                self.check_one_star();
+            }
+        }
+    }
+
+    /// Called every few seconds while the page is seen, and when it has just `woken`. The server
+    /// is asked again then, and after a longer silence.
+    pub fn stay_awake(self, now_ms: i64, woken: bool) {
+        let slept = woken || self.awake_ms.peek().is_some_and(|last| now_ms - last >= ASLEEP_MS);
+        let mut awake = self.awake_ms;
+        awake.set(Some(now_ms));
+        if slept {
+            self.check_one_star();
+        }
+    }
+
+    fn asleep(&self) -> bool {
+        let now = chrono::Utc::now().timestamp_millis();
+        (*self.awake_ms.peek()).is_some_and(|last| now - last >= ASLEEP_MS)
     }
 
     /// Playback may use only the confirmed generation for this login.
@@ -230,10 +312,12 @@ impl Settings {
             .then_some(s.scrobble_discovery_generation)
     }
 
+    /// `seen` is how many notices had come when the server was asked.
     fn install(
         &mut self,
         session: &Session,
         mut settings: UserSettings,
+        seen: u64,
     ) -> Result<(), ServerFnError> {
         if !self.auth.is_some_and(|auth| session.current(auth)) {
             return Err(rejected());
@@ -252,8 +336,14 @@ impl Settings {
         if *self.history.peek() == History::AwaitingRefresh {
             self.history.set(History::Confirmed);
         }
-        self.last_read.set(LastRead::Confirmed);
+        // The answer to a save may be older than a change that was told of meanwhile.
+        self.last_read.set(if seen == *self.notices.peek() {
+            LastRead::Confirmed
+        } else {
+            LastRead::Pending
+        });
         self.deletion_in_doubt.set(false);
+        self.seen.set(seen);
         settings.playlist_repairs.clear();
         if self.state.peek().as_ref() != Some(&settings) {
             self.state.set(Some(settings));
@@ -266,11 +356,12 @@ impl Settings {
             if !session.current(auth) || *self.fetch_generation.peek() != generation {
                 return;
             }
+            let seen = *self.notices.peek();
             let result = auth.call(api::get_user_settings()).await;
             if !session.current(auth) || *self.fetch_generation.peek() != generation {
                 return;
             }
-            let read = result.and_then(|settings| self.install(&session, settings));
+            let read = result.and_then(|settings| self.install(&session, settings, seen));
             if read.is_err() {
                 self.last_read.set(LastRead::Failed);
             }
@@ -280,11 +371,14 @@ impl Settings {
         });
     }
 
-    async fn save<F: std::future::Future<Output = SaveResult>>(
+    /// An answer that got lost is no refusal, so whatever went wrong the server is asked again
+    /// with `read` and has the last word.
+    async fn save<F: Future<Output = SaveResult>, R: Future<Output = SaveResult>>(
         &mut self,
         session: &Session,
         mut update: UpdateUserSettings,
         submit: impl FnOnce(UpdateUserSettings) -> F,
+        read: impl FnOnce() -> R,
     ) -> SaveResult {
         let base = self.state.peek().clone().ok_or_else(rejected)?;
         if !base.supports_settings_preconditions || base.user_id != session.user_id {
@@ -329,7 +423,22 @@ impl Settings {
         if update.auto_delete_enabled.is_some() {
             self.deletion_in_doubt.set(true);
         }
-        let saved = submit(update).await?;
+        let mut seen = *self.notices.peek();
+        let mut asked = update.clone();
+        let saved = match submit(update).await {
+            Err(error) if history.is_none() => {
+                seen = *self.notices.peek();
+                let reading = self.invalidate_reads();
+                let found = read().await;
+                if *self.fetch_generation.peek() == reading && found.is_err() {
+                    self.last_read.set(LastRead::Failed);
+                }
+                let Ok(found) = found else { return Err(error) };
+                self.install(session, found.clone(), seen)?;
+                return if asked.retain_changes(&found) { Err(error) } else { Ok(found) };
+            }
+            saved => saved?,
+        };
         if history.is_some_and(|enabled| {
             !saved.supports_settings_preconditions
                 || saved.scrobble_discovery_previews != enabled
@@ -338,7 +447,7 @@ impl Settings {
         }) {
             return Err(rejected());
         }
-        self.install(session, saved.clone())?;
+        self.install(session, saved.clone(), seen)?;
         Ok(saved)
     }
 
@@ -362,9 +471,14 @@ impl Settings {
                     Request::Save(update, reply) => {
                         let history = update.scrobble_discovery_previews.is_some();
                         let result = self
-                            .save(&session, *update, move |update| async move {
-                                auth.call(api::update_user_settings(update)).await
-                            })
+                            .save(
+                                &session,
+                                *update,
+                                move |update| async move {
+                                    auth.call(api::update_user_settings(update)).await
+                                },
+                                move || async move { auth.call(api::get_user_settings()).await },
+                            )
                             .await;
                         if !session.current(auth) {
                             break;
@@ -376,7 +490,7 @@ impl Settings {
                                 History::AwaitingRefresh
                             });
                         }
-                        if result.is_err() {
+                        if history && result.is_err() {
                             self.refresh_silently();
                         }
                         let _ = reply.send(result);
@@ -455,6 +569,9 @@ pub fn SettingsProvider(children: Element) -> Element {
         settings.history.set(History::Confirmed);
         settings.last_read.set(LastRead::Confirmed);
         settings.deletion_in_doubt.set(false);
+        if *settings.line.peek() == Line::Down {
+            settings.line.set(Line::Opening);
+        }
         if let Some(user_id) = user_id {
             settings.start_session(auth, user_id, generation);
         }
@@ -522,7 +639,7 @@ mod tests {
             auth.login(auth_response("u1"));
             assert!(settings.is_loading());
             assert!(settings
-                .install(&session, UserSettings::defaults("u1"))
+                .install(&session, UserSettings::defaults("u1"), 0)
                 .is_err());
             session.generation = auth.peek_session_generation();
             settings.loaded.set(false);
@@ -546,18 +663,18 @@ mod tests {
             let (mut settings, mut auth, session) = signed_in();
             let mut user = UserSettings::defaults("u1");
             user.scrobble_discovery_previews = true;
-            settings.install(&session, user.clone()).unwrap();
+            settings.install(&session, user.clone(), 0).unwrap();
             assert_eq!(settings.preview_history(), None);
             user.scrobble_discovery_generation = 3;
-            settings.install(&session, user.clone()).unwrap();
+            settings.install(&session, user.clone(), 0).unwrap();
             assert_eq!(settings.preview_history(), Some(3));
             settings.refresh_history();
             assert_eq!(settings.preview_history(), None);
             let mut stale = user.clone();
             stale.scrobble_discovery_generation = 1;
-            assert!(settings.install(&session, stale).is_err());
+            assert!(settings.install(&session, stale, 0).is_err());
             assert_eq!(settings.preview_history(), None);
-            settings.install(&session, user).unwrap();
+            settings.install(&session, user, 0).unwrap();
             assert_eq!(settings.preview_history(), Some(3));
             auth.login(auth_response("u2"));
             assert_eq!(settings.preview_history(), None);
@@ -579,7 +696,7 @@ mod tests {
             change.expected_user_id = None;
             assert!(bind_update(&mut change, &UserSettings::default()).is_err());
             assert!(settings
-                .install(&session, UserSettings::defaults("u2"))
+                .install(&session, UserSettings::defaults("u2"), 0)
                 .is_err());
             assert!(settings.get().is_none());
         });
@@ -611,51 +728,119 @@ mod tests {
                         ..UserSettings::defaults("u1")
                     })
                 },
+                not_asked,
             ))
             .unwrap();
             let next_read = *settings.fetch_generation.peek();
             assert_ne!(old_read, next_read);
             let repeated =
-                futures::executor::block_on(settings.save(&session, change, |_| async {
-                    panic!("an unchanged setting must not be sent")
-                }))
+                futures::executor::block_on(settings.save(
+                    &session,
+                    change,
+                    |_| async { panic!("an unchanged setting must not be sent") },
+                    not_asked,
+                ))
                 .unwrap();
             assert_eq!(repeated, result);
             assert_eq!(*settings.fetch_generation.peek(), next_read);
         });
     }
 
+    fn user(on: bool) -> UserSettings {
+        UserSettings {
+            auto_delete_enabled: on,
+            ..UserSettings::defaults("u1")
+        }
+    }
+
+    async fn not_asked() -> SaveResult {
+        panic!("the answer to the change was enough")
+    }
+
+    use OneStarDeletion::*;
+
     #[test]
     fn one_star_deletion_is_off_only_while_the_server_says_so() {
-        use OneStarDeletion::*;
         let dom = VirtualDom::new(|| rsx! {});
         dom.in_scope(ScopeId::ROOT, || {
             let (mut settings, _, session) = signed_in();
-            let user = |on| UserSettings {
-                auto_delete_enabled: on,
-                ..UserSettings::defaults("u1")
-            };
+            settings.line.set(Line::Open);
             settings.loaded.set(false);
             assert_eq!(settings.one_star_deletion(), Checking);
             settings.loaded.set(true);
             assert_eq!(settings.one_star_deletion(), Off);
-            settings.install(&session, user(true)).unwrap();
-            assert_eq!(settings.one_star_deletion(), On);
-
-            settings.install(&session, user(false)).unwrap();
+            settings.last_read.set(LastRead::Failed);
+            assert_eq!(settings.one_star_deletion(), Off, "nothing has changed since it was read");
+            settings.check_one_star();
+            assert_eq!(settings.one_star_deletion(), Checking, "asked again");
             settings.last_read.set(LastRead::Failed);
             assert_eq!(settings.one_star_deletion(), Unknown, "a failed read");
-            settings.refresh_silently();
-            assert_eq!(settings.one_star_deletion(), Checking, "asked again");
-            settings.install(&session, user(false)).unwrap();
+            settings.install(&session, user(false), 1).unwrap();
             assert_eq!(settings.one_star_deletion(), Off);
 
             let mut old = user(false);
             old.supports_settings_preconditions = false;
-            settings.install(&session, old).unwrap();
+            settings.install(&session, old, 1).unwrap();
             assert_eq!(settings.one_star_deletion(), Unknown, "an old server");
             settings.state.set(None);
             assert_eq!(settings.one_star_deletion(), Unknown, "never read");
+        });
+    }
+
+    #[test]
+    fn off_counts_only_while_a_change_would_be_heard_of() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let (mut settings, _, session) = signed_in();
+            settings.install(&session, user(false), 0).unwrap();
+            assert_eq!(settings.one_star_deletion(), Checking, "the line is not open yet");
+            settings.line_opened();
+            assert_eq!(settings.one_star_deletion(), Checking, "read before it opened");
+            settings.install(&session, user(false), 0).unwrap();
+            assert_eq!(settings.one_star_deletion(), Checking, "asked before it opened");
+            settings.install(&session, user(false), 1).unwrap();
+            assert_eq!(settings.one_star_deletion(), Off);
+
+            settings.line_closed();
+            assert_eq!(settings.one_star_deletion(), Unknown, "nobody would tell");
+            settings.check_one_star();
+            settings.install(&session, user(false), 2).unwrap();
+            assert_eq!(settings.one_star_deletion(), Unknown, "read, but without the line");
+            settings.line_opened();
+            settings.install(&session, user(false), 3).unwrap();
+            assert_eq!(settings.one_star_deletion(), Off);
+
+            settings.set_offline(true);
+            assert_eq!(settings.one_star_deletion(), Unknown, "Offline Only");
+            settings.set_offline(false);
+            assert_eq!(settings.one_star_deletion(), Checking);
+            settings.install(&session, user(false), 4).unwrap();
+            assert_eq!(settings.one_star_deletion(), Off);
+
+            let now = chrono::Utc::now().timestamp_millis();
+            settings.awake_ms.set(Some(now - 60_000));
+            assert_eq!(settings.one_star_deletion(), Checking, "the computer slept");
+            settings.stay_awake(now, false);
+            assert_eq!(settings.one_star_deletion(), Checking);
+            settings.install(&session, user(false), 5).unwrap();
+            settings.stay_awake(now + 5_000, false);
+            assert_eq!(settings.one_star_deletion(), Off);
+        });
+    }
+
+    #[test]
+    fn on_stays_on_until_the_server_says_otherwise() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let (mut settings, _, session) = signed_in();
+            settings.install(&session, user(true), 0).unwrap();
+            assert_eq!(settings.one_star_deletion(), On);
+            settings.line_closed();
+            settings.check_one_star();
+            assert_eq!(settings.one_star_deletion(), On);
+            settings.last_read.set(LastRead::Failed);
+            settings.set_offline(true);
+            assert_eq!(settings.one_star_deletion(), On);
         });
     }
 
@@ -664,10 +849,12 @@ mod tests {
         let dom = VirtualDom::new(|| rsx! {});
         dom.in_scope(ScopeId::ROOT, || {
             let (mut settings, _, session) = signed_in();
+            settings.line.set(Line::Open);
             let change = UpdateUserSettings {
                 auto_delete_enabled: Some(true),
                 ..Default::default()
             };
+            assert_eq!(settings.one_star_deletion(), Off);
             let seen = settings;
             let refused = futures::executor::block_on(settings.save(
                 &session,
@@ -685,22 +872,62 @@ mod tests {
                         ["auto_delete_enabled"],
                         "nothing else is written"
                     );
-                    assert_eq!(seen.one_star_deletion(), OneStarDeletion::Off);
-                    assert_eq!(seen.deletion_for_rating(), OneStarDeletion::Unknown);
+                    assert_eq!(seen.one_star_deletion(), Unknown);
+                    Err(rejected())
+                },
+                || async move {
+                    assert_eq!(seen.one_star_deletion(), Unknown);
                     Err(rejected())
                 },
             ));
             assert!(refused.is_err());
-            assert_eq!(settings.one_star_deletion(), OneStarDeletion::Off);
             assert_eq!(
-                settings.deletion_for_rating(),
-                OneStarDeletion::Unknown,
+                settings.one_star_deletion(),
+                Unknown,
                 "the server may have saved it before the connection was lost"
             );
-            settings
-                .install(&session, UserSettings::defaults("u1"))
-                .unwrap();
-            assert_eq!(settings.deletion_for_rating(), OneStarDeletion::Off);
+            settings.install(&session, user(false), 0).unwrap();
+            assert_eq!(settings.one_star_deletion(), Off);
+
+            let told = settings;
+            futures::executor::block_on(settings.save(
+                &session,
+                change,
+                |_| async move {
+                    told.check_one_star();
+                    Ok(user(false))
+                },
+                not_asked,
+            ))
+            .unwrap();
+            assert_eq!(
+                settings.one_star_deletion(),
+                Checking,
+                "another change was told of meanwhile"
+            );
+        });
+    }
+
+    #[test]
+    fn a_lost_answer_is_a_refusal_only_if_the_server_does_not_have_the_change() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            for (has, saved) in [(true, true), (false, false)] {
+                let (mut settings, _, session) = signed_in();
+                settings.line.set(Line::Open);
+                let change = UpdateUserSettings {
+                    auto_delete_enabled: Some(true),
+                    ..Default::default()
+                };
+                let result = futures::executor::block_on(settings.save(
+                    &session,
+                    change,
+                    |_| async { Err(rejected()) },
+                    || async move { Ok(user(has)) },
+                ));
+                assert_eq!(result.is_ok(), saved);
+                assert_eq!(settings.one_star_deletion(), OneStarDeletion::known(has));
+            }
         });
     }
 
@@ -717,22 +944,30 @@ mod tests {
             assert_eq!(change.expected_scrobble_discovery_generation, Some(0));
             let mut current = UserSettings::defaults("u1");
             current.scrobble_discovery_generation = 2;
-            settings.install(&session, current).unwrap();
+            settings.install(&session, current, 0).unwrap();
             let stale =
-                futures::executor::block_on(settings.save(&session, change.clone(), |_| async {
-                    panic!("a stale opt-in must not be retried")
-                }));
+                futures::executor::block_on(settings.save(
+                    &session,
+                    change.clone(),
+                    |_| async { panic!("a stale opt-in must not be retried") },
+                    not_asked,
+                ));
             assert!(stale.is_err());
             change.expected_scrobble_discovery_generation = Some(2);
             let late =
-                futures::executor::block_on(settings.save(&session, change, |_| async move {
-                    auth.login(auth_response("u1"));
-                    Ok(UserSettings {
-                        scrobble_discovery_previews: true,
-                        scrobble_discovery_generation: 3,
-                        ..UserSettings::defaults("u1")
-                    })
-                }));
+                futures::executor::block_on(settings.save(
+                    &session,
+                    change,
+                    |_| async move {
+                        auth.login(auth_response("u1"));
+                        Ok(UserSettings {
+                            scrobble_discovery_previews: true,
+                            scrobble_discovery_generation: 3,
+                            ..UserSettings::defaults("u1")
+                        })
+                    },
+                    not_asked,
+                ));
             assert!(late.is_err());
             assert!(settings.get().is_none());
         });

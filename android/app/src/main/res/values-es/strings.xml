@@ -588,8 +588,8 @@
     <string name="android_settings_auto_controls_sub">Según tus ajustes, dar una estrella puede hacer pública tu valoración o borrar la canción.</string>
     <string name="android_settings_auto_download">Descargas automáticas</string>
     <string name="android_settings_auto_drop_warning">En una propuesta nueva, este botón es «Descartar» y tampoco se puede deshacer.</string>
-    <string name="android_settings_auto_one_star">1★ y saltar</string>
-    <string name="android_settings_auto_one_star_warning">«1★ y saltar» puede borrar la canción si el borrado por una estrella está activado. No se puede deshacer en el coche ni en la notificación.</string>
+    <string name="android_settings_auto_one_star">1★ y omitir</string>
+    <string name="android_settings_auto_one_star_warning">«1★ y omitir» puede borrar la canción si el borrado por una estrella está activado. No se puede deshacer en el coche ni en la notificación.</string>
     <string name="android_settings_auto_track_radio">Radio de canción</string>
     <string name="android_settings_autopin_drive">Mix de viaje</string>
     <string name="android_settings_autopin_drive_sub">Mantén tu mix de viaje listo sin conexión</string>
@@ -1039,6 +1039,7 @@
     <string name="guard_checking_file">Comprobando archivo de biblioteca...</string>
     <string name="guard_checking_file_body">Verificando estado del archivo y playlists...</string>
     <string name="guard_hide_from_mixes">Ocultar de mis mixes</string>
+    <string name="guard_one_star_may_delete">Mientras el borrado por una estrella esté activado, las canciones con 1 estrella pueden borrarse cuando ningún otro oyente las proteja.</string>
     <string name="guard_protected_body">La canción seguirá en la biblioteca. La quitarás de tus favoritos y le darás 1 estrella.</string>
     <string name="library_added_to_playlist_toast">Añadido a \"%1$s\"</string>
     <string name="library_clear_filter">Limpiar filtro</string>

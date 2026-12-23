@@ -77,7 +77,7 @@ mod silent_sync;
 pub use collections::{Collections, OfflineCopy, PlaylistAddition};
 use collections::OfflineWork;
 use history::ScrobbleTracker;
-pub use one_star::OneStarSave;
+pub use one_star::{OneStar, OneStarSave};
 pub use playlist_imports::use_import_service;
 
 /// Authentication scheme persisted for Soulbeet server calls.
@@ -2519,9 +2519,7 @@ pub struct DesktopStudio {
     pub discovery_progress: Signal<Option<DiscoveryProgress>>,
     pub pending_drops: Signal<PendingDropQueue>,
     pub undo: ui::UndoHost,
-    pub ratings: ui::Ratings,
-    pub one_star: Signal<ui::OneStarDeletion>,
-    pub one_star_save: Signal<OneStarSave>,
+    pub one_star: OneStar,
     pub in_flight_triage: Signal<HashSet<String>>,
     pub optimistic_kept: Signal<HashSet<String>>,
     pub discovery_generating: Signal<bool>,
@@ -5244,6 +5242,7 @@ impl DesktopStudio {
 
             let initial = snap_rx.borrow_and_update().clone();
             studio.transfers_snapshot.set(initial);
+            studio.one_star.check();
 
             let import_sync_gen = Arc::new(AtomicU64::new(0));
             let domain_sync_gen = Arc::new(AtomicU64::new(0));
@@ -5308,10 +5307,17 @@ impl DesktopStudio {
                         }
                         let snap = snap_rx.borrow_and_update().clone();
                         if *studio.transfers_snapshot.peek() != snap {
+                            let line = studio.transfers_snapshot.peek().connected;
+                            if snap.connected != line {
+                                studio.one_star.adopt();
+                            }
                             studio.transfers_snapshot.set(snap);
                         }
                     }
                     ev_res = ev_rx.recv() => {
+                        if one_star::settings_may_have_changed(&ev_res) {
+                            studio.one_star.check();
+                        }
                         match ev_res {
                             Ok(TransferEvent::Imported { title, .. }) => {
                                 if gen_arc.load(Ordering::SeqCst) != my_gen || core.is_offline_only() {
@@ -5437,7 +5443,6 @@ impl DesktopStudio {
                                 if domain == StateDomain::Settings {
                                     let previous = studio.config.peek().endless_settings();
                                     studio.sync_endless_settings(player, previous, None, false, None);
-                                    studio.check_one_star();
                                 }
                                 if matches!(
                                     domain,
@@ -5534,7 +5539,8 @@ impl DesktopStudio {
                             Err(broadcast::error::RecvError::Closed) => break,
                         }
                     }
-                    _ = liveness_interval.tick() => {}
+                    // A line that has gone silent does not tell about it.
+                    _ = liveness_interval.tick() => studio.one_star.adopt(),
                     _ = boundary_interval.tick() => {
                         let cur_hour = chrono::Timelike::hour(&chrono::Local::now());
                         let now_ms = Utc::now().timestamp_millis();
@@ -6247,7 +6253,7 @@ impl DesktopStudio {
         let leaving = self.pending_drops.read();
         tracks.retain(|track| !leaving.leaves(track));
         for track in &mut tracks {
-            if let Some(rating) = self.ratings.shown(&track.id) {
+            if let Some(rating) = self.one_star.ratings.shown(&track.id) {
                 track.rating = rating;
             }
         }
@@ -8132,7 +8138,7 @@ impl DesktopStudio {
                     studio.in_flight_triage.write().clear();
                     studio.optimistic_kept.write().clear();
                     withdraw_removals(studio.undo);
-                    studio.forget_one_star();
+                    studio.one_star.forget();
                     studio.pending_drops.set(PendingDropQueue::default());
                     studio.endless_sync.set(EndlessSync::Loading);
                     studio.core.set(Some(core.clone()));
@@ -8248,7 +8254,7 @@ impl DesktopStudio {
         self.endless_settings_gen.peek().fetch_add(1, Ordering::SeqCst);
         // What can still be undone must not enter the shared outbox during a switch of accounts.
         withdraw_removals(self.undo);
-        self.forget_one_star();
+        self.one_star.forget();
         self.pending_drops.set(PendingDropQueue::default());
         self.in_flight_triage.write().clear();
         self.optimistic_kept.write().clear();
@@ -8791,13 +8797,13 @@ fn apply_desktop_remote_curation_patch(
     }
     let cleared_discovery = patch.kept == Some(true) || patch.dropped == Some(true);
     if patch.dropped == Some(true) {
-        studio.ratings.forget(song_id);
+        studio.one_star.ratings.forget(song_id);
     }
     // One star that waits for Undo is newer than what the server still has.
     let rating = patch
         .rating
         .map(|r| r.min(5))
-        .filter(|rating| studio.ratings.reported(song_id, *rating));
+        .filter(|rating| studio.one_star.ratings.reported(song_id, *rating));
 
     if patch.starred.is_some() || rating.is_some() || cleared_discovery {
         player.state_signal().write().apply_curation_update(
@@ -9895,9 +9901,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let discovery_progress = use_signal(|| None::<DiscoveryProgress>);
     let pending_drops = use_signal(PendingDropQueue::default);
     let undo = ui::use_undo_host();
-    let ratings = ui::use_ratings(undo);
-    let one_star = use_signal(ui::OneStarDeletion::default);
-    let one_star_save = use_signal(OneStarSave::default);
+    let one_star = one_star::use_one_star(core, undo);
     let in_flight_triage = use_signal(HashSet::<String>::new);
     let optimistic_kept = use_signal(HashSet::<String>::new);
     let discovery_generating = use_signal(|| false);
@@ -10082,9 +10086,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         discovery_progress,
         pending_drops,
         undo,
-        ratings,
         one_star,
-        one_star_save,
         in_flight_triage,
         optimistic_kept,
         discovery_generating,
@@ -10174,11 +10176,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     )
     .with_queue_notices(notices, controlled_device_id);
     ui::use_queue_undo_host(player_ctx, undo);
-    // Another device may have changed the setting while nothing could be heard of it.
     use_effect(move || {
-        let known_again = core.read().is_some() || offline_only();
-        if known_again && connect_status() != ui::ConnectHubStatus::Connecting {
-            studio.check_one_star();
+        let _ = offline_only();
+        if core.read().is_some() {
+            one_star.check();
         }
     });
 

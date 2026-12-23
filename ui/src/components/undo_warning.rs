@@ -30,6 +30,10 @@ pub(super) fn WarningSnackbar(
         Some(rest) if shortened => rest,
         _ => &warning.after,
     };
+    let (link, last_word) = match warning.link.rfind(' ') {
+        Some(space) => warning.link.split_at(space + 1),
+        None => ("", warning.link.as_str()),
+    };
 
     rsx! {
         div { class: "beet-undo-in pointer-events-auto relative overflow-hidden rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-lg",
@@ -47,10 +51,14 @@ pub(super) fn WarningSnackbar(
                 if let Some(OpenOneStarDeletion(open)) = open {
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-[4px] min-w-0 text-left text-[13px] leading-[18px] font-semibold text-beet-text-secondary hover:text-beet-text-primary transition-colors duration-150 cursor-pointer",
+                        class: "min-w-0 py-[4px] text-left break-words text-[13px] leading-[18px] font-semibold text-beet-text-secondary hover:text-beet-text-primary transition-colors duration-150 cursor-pointer",
                         onclick: move |_| open.call(()),
-                        span { class: "min-w-0 break-words", "{warning.link}" }
-                        IconChevronRight { size: 16 }
+                        "{link}"
+                        // The arrow goes to the next line with the last word, never without it.
+                        span { class: "inline-flex items-center gap-[4px]",
+                            "{last_word}"
+                            IconChevronRight { size: 16, class: "shrink-0 -my-[2px]" }
+                        }
                     }
                 } else {
                     span {}
@@ -122,8 +130,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_link_stands_only_where_the_setting_can_be_opened() {
-        assert!(html("Song", true).contains("One-star deletion"));
+        let with = html("Song", true);
+        assert!(with.contains(">One-star <span"), "{with}");
+        assert!(with.contains(">deletion<svg"), "The arrow stays with the last word: {with}");
         let without = html("Song", false);
-        assert!(!without.contains("One-star deletion") && without.contains("data-undo=\"true\""));
+        assert!(!without.contains(">deletion<") && without.contains("data-undo=\"true\""));
     }
 }

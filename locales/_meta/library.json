@@ -159,6 +159,9 @@
     "context": "The song has its earlier rating again",
     "android": "app"
   },
+  "undo.rating_waiting": {
+    "context": "The answer to a rating got lost, and the song could not be asked yet"
+  },
   "modal.ok": {
     "slot": "button",
     "max_chars": 10
@@ -1645,6 +1648,11 @@
   "guard.protected_body": {
     "slot": "body",
     "context": "Explain the favorite and rating changes before hiding a song",
+    "android": "app"
+  },
+  "guard.one_star_may_delete": {
+    "slot": "body",
+    "context": "Follows the text about hiding a song or an album, while one-star deletion is on or not known",
     "android": "app"
   },
   "guard.album_protected_body": {

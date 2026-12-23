@@ -40,5 +40,5 @@ pub use panel::{
 };
 pub use remote_access::RemoteAccessPanel;
 pub use security_status::SecurityStatusPanel;
-pub use setting_status::SettingStatus;
+pub use setting_status::{InPlaceOf, SettingStatus};
 pub use user_manager::{AccountPanel, UserManager};

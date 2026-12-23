@@ -25,7 +25,7 @@ use crate::source_picks::request_refusal;
 use crate::views::settings::{focus_settings_group, SettingsFocus};
 use crate::views::{
     LiveNotificationToast, NotificationsDrawer, SearchRouteQuery, SettingsTab, SharedBatchModal,
-    SsoLinkNotice,
+    SsoLinkNotice, StatsPlace,
 };
 use crate::web_player::{
     clear_persisted_web_session, is_remote_connect_device_active, use_studio, AcquireTrackState,
@@ -199,6 +199,7 @@ fn StudioShellContent() -> Element {
     let is_overlay_viewport = use_is_overlay_viewport();
     let mut back_history = use_signal(|| vec![route.clone()]);
     use_context_provider(|| StudioBackHistory(back_history));
+    let stats_place = use_context::<StatsPlace>();
 
     let mut prev_route = use_signal(|| route.clone());
     use_effect(use_reactive(&route, move |current_route| {
@@ -207,6 +208,7 @@ fn StudioShellContent() -> Element {
         if *prev_route.peek() == current_route {
             return;
         }
+        stats_place.pass(&current_route);
         let old_route = prev_route.peek().clone();
         prev_route.set(current_route.clone());
         let same_page_query_change =
@@ -750,6 +752,7 @@ fn StudioShellContent() -> Element {
             if let Some(modal_state) = current_guard_modal {
                 MultiListenerGuardModal {
                     preview: modal_state.preview,
+                    one_star: settings.one_star_deletion(),
                     track_title: modal_state.track.title,
                     track_artist: Some(modal_state.track.artist),
                     on_confirm: move |_| studio.confirm_guard_modal(auth, player),
@@ -760,6 +763,7 @@ fn StudioShellContent() -> Element {
             if let Some(deletion) = current_album_guard_modal {
                 AlbumDeleteGuardModal {
                     deletion,
+                    one_star: settings.one_star_deletion(),
                     on_confirm: move |_| studio.confirm_album_guard_modal(auth, player),
                     on_cancel: move |_| studio.album_guard_modal.set(None),
                 }

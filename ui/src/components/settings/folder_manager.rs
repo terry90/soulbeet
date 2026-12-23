@@ -15,6 +15,7 @@ use super::panel::{
     SETTINGS_INPUT_CLASS,
 };
 use super::save_setting::{use_setting_saver, SettingSaver};
+use super::setting_status::InPlaceOf;
 use crate::auth::use_auth;
 use crate::components::error_display::current_translator;
 use crate::{friendly_error, use_i18n, use_settings, IconLibrary, IconSparkles, Toggle};
@@ -338,6 +339,9 @@ fn SwitchRow(
     on: bool,
     disabled: bool,
     onclick: EventHandler<MouseEvent>,
+    /// Lies in the place of `detail`.
+    #[props(default)]
+    status: Option<Element>,
     children: Element,
 ) -> Element {
     rsx! {
@@ -345,7 +349,7 @@ fn SwitchRow(
             div { class: "flex items-center justify-between gap-4",
                 div { class: "min-w-0 space-y-1",
                     p { class: TITLE, "{title}" }
-                    p { id, class: DETAIL, "{detail}" }
+                    InPlaceOf { id, sentence: detail, status }
                     {children}
                 }
                 Toggle {
@@ -355,6 +359,30 @@ fn SwitchRow(
                     aria_describedby: id,
                 }
             }
+        }
+    }
+}
+
+/// A switch that saves by itself and says what became of it in its own row. A press on another
+/// one meanwhile is sent after it.
+#[component]
+fn SavedSwitch(
+    id: &'static str,
+    title: String,
+    detail: String,
+    on: bool,
+    disabled: bool,
+    change: Callback<bool, UpdateUserSettings>,
+    children: Element,
+) -> Element {
+    let saver = use_setting_saver();
+    rsx! {
+        {saver.said()}
+        SwitchRow {
+            id, title, detail, on, disabled,
+            onclick: move |_| saver.save(change.call(!on)),
+            status: saver.status(),
+            {children}
         }
     }
 }
@@ -370,7 +398,9 @@ fn LibraryBehaviorForm(
     let t = use_i18n();
     let settings = use_settings();
     let quality = use_setting_saver();
-    let sharing = use_setting_saver();
+    use_effect(move || settings.check_one_star());
+    let one_star = use_setting_saver();
+    let (deletion, one_star_status) = one_star.one_star();
     let unavailable = !confirmed.supports_settings_preconditions;
     let accept = confirmed.accept_shares;
     let ratings = confirmed.external_rating_sync_enabled;
@@ -444,37 +474,38 @@ fn LibraryBehaviorForm(
         }
         SettingsSection {
             title: t.settings_sharing_title(),
-            status: sharing.status(),
+            {one_star.said()}
             SettingList { allow_popover: true,
-                SwitchRow {
+                SavedSwitch {
                     id: "accept-shares-description",
                     title: t.settings_sharing_accept_title(),
                     detail: t.settings_sharing_accept_desc(),
                     on: accept, disabled: unavailable,
-                    onclick: move |_| sharing.save(UpdateUserSettings {
-                        accept_shares: Some(!accept),
+                    change: |on| UpdateUserSettings {
+                        accept_shares: Some(on),
                         ..Default::default()
-                    }),
+                    },
                 }
-                SwitchRow {
+                SavedSwitch {
                     id: "external-ratings-description",
                     title: t.settings_sharing_ext_ratings_title(),
                     detail: rating_rule(confirmed.discovery_promote_threshold),
                     on: ratings, disabled: unavailable,
-                    onclick: move |_| sharing.save(UpdateUserSettings {
-                        external_rating_sync_enabled: Some(!ratings),
+                    change: |on| UpdateUserSettings {
+                        external_rating_sync_enabled: Some(on),
                         ..Default::default()
-                    }),
+                    },
                     button { r#type: "button", class: LINK, onclick: move |_| on_open_ratings.call(()),
                         "{t.settings_sharing_change_rule()}"
                     }
                 }
                 OneStarRow {
-                    deletion: settings.one_star_deletion(),
-                    disabled: unavailable,
+                    deletion,
+                    disabled: unavailable || settings.is_offline(),
+                    status: one_star_status,
                     highlight: highlight_one_star,
                     class: "rounded-b-[11px]",
-                    on_change: move |on| sharing.save(UpdateUserSettings {
+                    on_change: move |on| one_star.save(UpdateUserSettings {
                         auto_delete_enabled: Some(on),
                         ..Default::default()
                     }),
@@ -559,7 +590,7 @@ mod tests {
                 let loaded = use_signal(|| true);
                 let auth = use_signal(|| None);
                 use_context_provider(|| crate::Auth::new(auth));
-                use_context_provider(|| crate::Settings::new(state, loaded));
+                use_context_provider(|| crate::Settings::new(state, loaded).with_open_line());
                 use_mix_drafts();
                 rsx! {
                     DiscoverySettingsForm {

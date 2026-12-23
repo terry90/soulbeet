@@ -3,6 +3,8 @@
 use dioxus::prelude::*;
 use shared::navidrome::LibraryStats;
 
+use crate::Route;
+
 #[derive(Clone)]
 pub(super) struct KeptStats {
     pub(super) stats: LibraryStats,
@@ -32,6 +34,18 @@ impl StatsPlace {
     pub(super) fn keep(mut self, place: KeptStats) {
         self.came_back.set(false);
         self.kept.set(Some(place));
+    }
+
+    /// The way back leads through Settings only. Any other page ends it.
+    pub(crate) fn pass(mut self, route: &Route) {
+        let on_the_way = match route {
+            Route::SettingsPage { .. } => true,
+            Route::LibraryPage { tab } => tab.as_deref() == Some("stats"),
+            _ => false,
+        };
+        if !on_the_way && self.kept.peek().is_some() {
+            self.kept.set(None);
+        }
     }
 
     /// The place, if the listener came back to it and did not open Stats anew.
@@ -121,6 +135,17 @@ mod tests {
             place.came_back.set(true);
             assert_eq!(place.take(Some("u1")).unwrap().top, 480);
             assert!(place.take(Some("u1")).is_none());
+
+            place.keep(left.clone());
+            place.pass(&Route::settings("library", Some("one-star")));
+            place.pass(&Route::LibraryPage { tab: Some("stats".into()) });
+            place.came_back.set(true);
+            assert_eq!(place.take(Some("u1")).unwrap().top, 480);
+
+            place.keep(left.clone());
+            place.pass(&Route::HomePage {});
+            place.came_back.set(true);
+            assert!(place.take(Some("u1")).is_none(), "by way of another page");
 
             place.keep(left);
             place.came_back.set(true);
