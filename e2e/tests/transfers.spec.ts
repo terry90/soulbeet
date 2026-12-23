@@ -930,53 +930,66 @@ test.describe('in German', () => {
     await expect(page.getByText('Download not found')).toHaveCount(0);
   });
 
-  test('a song says by its sign alone where it is in Search on a phone, and its name has the room', async ({
+  test('a song says where it is in Search on a phone by its sign alone, its name has the room and nothing moves', async ({
     context,
     page,
   }) => {
     await page.setViewportSize({ width: 320, height: 640 });
+    const say = texts('de');
+    const asked: string[] = [];
+    page.on('request', (request) => {
+      if (/\/api\/(acquire-and-play|auto-download)/.test(request.url())) asked.push(request.url());
+    });
     const send = await openTransfers(context, page, '/search');
     const over = { batch_label: 'Static Harbor - Glass Atlas' };
-    send(album('Glass Atlas', [
-      ['01 - Northern Line', 'Imported', { ...missed(), ...over }],
+    const songs = (first: unknown, more: object = {}) => album('Glass Atlas', [
+      ['01 - Northern Line', first, { ...more, ...over }],
       ['02 - Paper Lanterns', 'Imported', { ...listed, ...over }],
-    ]));
+    ]);
     const main = page.getByRole('main');
-    const [attention, inLibrary] = [texts('de')['activity.badge_attention']!, texts('de')['downloads.state_in_library']!];
-    // Every sign has its words for a screen reader and as a tooltip, and shows them from 640 px on.
-    const showsSigns = async (sign: Locator, words: string) => {
-      for (const width of [320, 390, 639, 640]) {
-        await page.setViewportSize({ width, height: 640 });
-        const text = sign.getByText(words, { exact: true });
-        if (width === 640) {
-          await expect(text).toBeVisible();
-        } else {
-          await expect(text).toBeHidden();
-          await expect(sign.locator('svg')).toBeVisible();
-          expect((await sign.boundingBox())!.width, `${words} at ${width}`).toBe(36);
-        }
-        await expect(sign).toHaveAttribute('title', words);
-      }
-      await page.setViewportSize({ width: 320, height: 640 });
-    };
-    const search = async (words: string) => {
+    const rowOf = async (words: string) => {
       await page.locator('#search-query').fill(words);
       await page.keyboard.press('Enter');
-      const found = main.locator('li, div.group').filter({ hasText: words })
-        .filter({ has: page.getByRole('button', { name: attention }) }).last();
+      const found = main.getByRole('listitem').filter({ has: page.getByText(words, { exact: true }) }).first();
       await expect(found).toBeVisible({ timeout: 45_000 });
-      await showsSigns(found.getByRole('button', { name: attention }), attention);
-      return found.getByText(words, { exact: true }).first();
+      return found;
     };
-    const width = async (name: Locator) => (await name.boundingBox())?.width ?? 0;
-    expect(await width(await search('Northern Line'))).toBeGreaterThan(80);
-    const name = await search('Glass Atlas');
-    expect(await width(name)).toBeGreaterThan(40);
-    await name.click();
-    const song = main.getByText('Paper Lanterns', { exact: true });
-    await expect(song).toBeVisible({ timeout: 45_000 });
-    expect(await width(song)).toBeGreaterThan(60);
-    await showsSigns(main.getByRole('img', { name: inLibrary }), inLibrary);
+    send(songs('InProgress'));
+    const song = await rowOf('Northern Line');
+    const name = song.getByText('Northern Line', { exact: true });
+    const coming = song.locator('button[aria-busy=true]');
+    await expect(coming).toBeVisible();
+    const before = [await name.boundingBox(), await coming.boundingBox()];
+    send(songs('Imported', missed()));
+    const signOf = (title: string) => page.getByRole('button', { name: `${say['search.view_transfer']!}: ${title}` });
+    const sign = song.locator(signOf('Northern Line'));
+    await expect(sign).toBeVisible();
+    expect([await name.boundingBox(), await sign.boundingBox()]).toEqual(before);
+    expect(before[0]!.width).toBeGreaterThan(80);
+
+    for (const width of [320, 390, 639, 640]) {
+      await page.setViewportSize({ width, height: 640 });
+      await expect(sign.locator('svg')).toBeVisible();
+      await expect(sign).toHaveText('');
+      expect((await sign.boundingBox())!.width, `${width}`).toBe(44);
+      await expect(song.getByText(say['activity.badge_attention']!, { exact: true })).toBeVisible();
+    }
+    await page.setViewportSize({ width: 320, height: 640 });
+    // The reason stands behind the dots, in the words of Transfers.
+    await song.locator('button[aria-haspopup="menu"]').click();
+    await expect(song.getByText(say['downloads.song_not_listed_hint']!)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await sign.click();
+    const drawer = page.getByTestId('downloads-drawer-panel');
+    await expect(drawer.getByText(say['downloads.song_not_listed_hint']!)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+
+    // Its album misses a song, so it leads there as well.
+    const record = await rowOf('Glass Atlas');
+    await expect(record.locator(signOf('Glass Atlas'))).toBeVisible();
+    expect((await record.getByText('Glass Atlas', { exact: true }).boundingBox())!.width).toBeGreaterThan(40);
+    expect(asked).toEqual([]);
   });
 
   test('a refused deletion is told in the language of the listener', async ({ context, page }) => {

@@ -27,8 +27,8 @@ use soulbeet_i18n::use_i18n;
 use ui::{
     bare_album, catalog_page, friendly_error, search_for_album, use_album_asks, use_catalog_search,
     use_focus_after_press, use_folder_answer, use_player, use_search_commands,
-    AlbumEditionsPickerModal, CatalogActions, CatalogAlbumPage, CatalogArtistPage, CatalogResults,
-    CatalogSlot, CatalogSongPage, DirectSearchPage, DownloadOptions, FolderCheck, MissedLine,
+    AlbumEditionsPickerModal, AskedSong, CatalogActions, CatalogAlbumPage, CatalogArtistPage,
+    CatalogResults, CatalogSlot, CatalogSongPage, DirectSearchPage, DownloadOptions, FolderCheck, MissedLine,
     PageMiss, Pending, PlayerTrack, ReleaseKind, SearchCommandSet, SearchField, SearchFilter,
     SearchHead, SearchPrefill, SearchReset, SearchTabs,
 };
@@ -971,8 +971,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             // It may be on its way without having been asked for here.
             CatalogSlot::Getting { .. } => {}
             CatalogSlot::InTransfers { .. } => studio.open_downloads_drawer(),
-            _ if folder.peek() == FolderCheck::Ready => albums.get(album),
-            _ => {}
+            _ if studio.holds_request(player) || folder.peek() != FolderCheck::Ready => {}
+            _ => albums.get(album),
         }
     });
 
@@ -1030,7 +1030,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     };
     let song_state = move |track: &CatalogTrack| {
         let (states, key) = (studio.acquire_states.read(), song_key(track));
-        let asked = states.get(&key).map(|state| (state.badge_in_search(), state.job_id.as_deref()));
+        let asked = states.get(&key).map(|state| AskedSong {
+            badge: &state.badge,
+            job: state.job_id.as_deref(),
+            is_unconfirmed: state.is_unconfirmed,
+        });
         let has_come = studio.acquired_songs.read().contains_key(&key);
         let mut state = ui::song_state(&on_its_way.read(), asked, has_come, track);
         // Transfers shows the requests of this page as well.

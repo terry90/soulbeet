@@ -25,8 +25,8 @@ use shared::vibe::{SimilarLibraryTrack, TrackSoundProfile, VibeFilter};
 use ui::{
     acquire_refusal, format_candidate_reason, friendly_error, web_cover_art_url,
     AcquireStageBadge, AlbumDeletions, Auth, ConnectHubStatus, DrawerTab, OtherDevice,
-    PendingDropQueue, PlayerContext, PlayerState, PlayerTrack, ShareInbox, ShareModalTarget,
-    SharedSongsRequest, WaitingSongs,
+    PendingDropQueue, PickHeld, PlayerContext, PlayerState, PlayerTrack, ShareInbox,
+    ShareModalTarget, SharedSongsRequest, WaitingSongs,
 };
 
 use crate::navidrome_web::{SubsonicAlbumSummary, SubsonicPlaylistSummary};
@@ -1795,6 +1795,7 @@ impl WebStudioContext {
         self.manual_choice_modal.set(None);
     }
 
+    /// Whether the song is on its way now.
     pub fn trigger_acquire(
         &mut self,
         auth: Auth,
@@ -1802,12 +1803,12 @@ impl WebStudioContext {
         req: AcquireAndPlayRequest,
         catalog_id: Option<String>,
         auto_play: bool,
-    ) {
+    ) -> bool {
         let catalog_id = catalog_id
             .map(|id| id.trim().to_string())
             .filter(|id| !id.is_empty());
         let state = AcquireTrackState::pending(req, catalog_id, auto_play, None);
-        self.submit_acquire(auth, player, state);
+        self.submit_acquire(auth, player, state)
     }
 
     pub fn retry_acquire(&mut self, auth: Auth, player: PlayerContext, key: &str) {
@@ -1821,12 +1822,24 @@ impl WebStudioContext {
         }
     }
 
-    /// Asks for a song once, however often and from wherever it is pressed until it is there.
-    fn submit_acquire(&mut self, auth: Auth, player: PlayerContext, mut state: AcquireTrackState) {
-        if player.offline_only() {
-            self.show_toast(active_translator().modal_offline_refused());
-            return;
+    /// Whether nothing can be asked for now, and says why. While the list of transfers is old, the
+    /// song may be on its way already.
+    pub fn holds_request(&mut self, player: PlayerContext) -> bool {
+        let is_old = !*self.outdated.peek() && self.list_freshness.peek().holds_requests();
+        let held = PickHeld::of(player.offline_only(), is_old);
+        if let Some(held) = held {
+            self.show_toast(held.why(active_translator()));
         }
+        held.is_some()
+    }
+
+    /// Asks for a song once, however often and from wherever it is pressed until it is there.
+    fn submit_acquire(
+        &mut self,
+        auth: Auth,
+        player: PlayerContext,
+        mut state: AcquireTrackState,
+    ) -> bool {
         let songs = ListedSongs::of(self.downloads.peek().values());
         let listed = songs.status(
             &state.request.artist,
@@ -1837,7 +1850,10 @@ impl WebStudioContext {
             .is_some_and(|badge| badge.opens_transfers())
         {
             self.open_downloads_drawer();
-            return;
+            return false;
+        }
+        if self.holds_request(player) {
+            return false;
         }
         let mut studio = *self;
         let request = Rc::clone(&state.request);
@@ -1850,7 +1866,7 @@ impl WebStudioContext {
         state.playback_device_id = studio.controlled_device_id.peek().clone();
         state.music_choice = Some(player.music_choice());
         if !begin_acquire(&mut studio.acquire_states.write(), &key, state) {
-            return;
+            return true;
         }
         // The reply has the ID that the buffered download events need.
         spawn_with_state(studio.acquire_states, async move {
@@ -1867,6 +1883,7 @@ impl WebStudioContext {
             );
             studio.apply_acquire_effect(player, effect);
         });
+        true
     }
 
     fn acquired_track(

@@ -10,7 +10,7 @@ use shared::search_norm::{album_dedup_key, canonical_artist_key};
 use shared::standing::{has_whole_album, Asked, OnItsWay};
 
 use super::catalog_view::{catalog_state, CatalogState};
-use super::{Pending, PickMessage, PickNotice};
+use super::{CatalogKind, Pending, PickMessage, PickNotice};
 use crate::i18n::active_translator;
 use crate::{album_failure, sleep_ms};
 
@@ -174,7 +174,7 @@ impl AlbumAsks {
             _ => None,
         });
         let listed = on_its_way.lists_album(asked, &album.artist, &album.title);
-        catalog_state(standing, why, listed)
+        catalog_state(CatalogKind::Album, standing, why, listed)
     }
 
     /// Asks once, however many times it is called before the album is there.

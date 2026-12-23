@@ -129,6 +129,7 @@ import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WaitingRemovalStore
 import org.soulbeet.app.data.WeatherConditionUi
 import org.soulbeet.app.data.allowsChanges
+import org.soulbeet.app.data.holdsRequests
 import org.soulbeet.app.data.deletionLooks
 import org.soulbeet.app.data.deletionWords
 import org.soulbeet.app.data.failureReason
@@ -508,7 +509,11 @@ sealed interface TrackAcquireState {
     ) : TrackAcquireState
 
     /** Downloaded, and what is left to do with it is on the Transfers list. */
-    data class NeedsAttention(override val request: InFlight) : TrackAcquireState
+    data class NeedsAttention(
+        override val request: InFlight,
+        /** Why nobody could say how it ended. */
+        val doubt: String? = null,
+    ) : TrackAcquireState
 
     data class Failed(
         val message: String,
@@ -8198,6 +8203,13 @@ class MainViewModel @JvmOverloads constructor(
         return !cfg.isConfigured
     }
 
+    /** Says so while the list of transfers is old. What is asked for may be on its way already. */
+    private fun isHeldByOldList(): Boolean {
+        val isHeld = _uiState.value.holdsRequests
+        if (isHeld) showNotice(localized(R.string.search_held_no_connection), isError = true)
+        return isHeld
+    }
+
     private fun setAlbumDownload(key: String, download: AlbumDownloadState) {
         _uiState.update { it.copy(albumDownloadStates = it.albumDownloadStates + (key to download)) }
     }
@@ -8223,6 +8235,7 @@ class MainViewModel @JvmOverloads constructor(
             }
             is CatalogSlot.Failed, CatalogSlot.Get -> Unit
         }
+        if (isHeldByOldList()) return
 
         val asked = AlbumDownloadState.InFlight(albumTitle = album.title, artist = album.artist, albumId = album.id)
         val core = coreClientProvider()
@@ -8379,6 +8392,7 @@ class MainViewModel @JvmOverloads constructor(
             }
             is CatalogSlot.Failed, CatalogSlot.Get -> Unit
         }
+        if (isHeldByOldList()) return
 
         val core = coreClientProvider()
         if (core != null && state.transferSnapshot?.connected != true) {
@@ -8429,7 +8443,8 @@ class MainViewModel @JvmOverloads constructor(
                             batchId = outcome.batchId,
                             jobId = outcome.jobId,
                         )
-                        if (reqId.isEmpty() || reqId !in heardEnds) {
+                        // Its end can come before this answer.
+                        if (reqId !in heardEnds) {
                             if (reqId.isNotEmpty()) {
                                 acquireRequests[reqId] = key to started
                                 outcome.jobId?.let { job ->
@@ -8508,9 +8523,13 @@ class MainViewModel @JvmOverloads constructor(
         val reqId = event.requestId.trim()
         val known = acquireRequests[reqId]
         val key = known?.first ?: resolveAcquireEventKey(currentStates, event).key
-        // The end of an earlier request says nothing about the one its row waits for now.
-        val asked = (currentStates[key] as? TrackAcquireState.InFlight)
-            ?.takeIf { it.requestId.isNullOrBlank() || it.requestId == reqId } ?: known?.second
+        val waiting = currentStates[key] as? TrackAcquireState.InFlight
+        val asked = when {
+            waiting == null -> known?.second
+            waiting.requestId == reqId || known == null && waiting.requestId.isNullOrBlank() -> waiting
+            // The end of an earlier request says nothing about the one its row waits for now.
+            else -> null
+        }
 
         // Events initiated on another device must never hijack Android playback, pop up the
         // manual source picker, or show unrelated failure notices. On Ready, silently sync
@@ -8610,9 +8629,10 @@ class MainViewModel @JvmOverloads constructor(
             FfiAcquireAndPlayStage.Unconfirmed -> {
                 val unconfirmed = request.copy(isUnconfirmed = true, plays = null)
                 if (known != null) acquireRequests[reqId] = key to unconfirmed
-                setTrackAcquire(key, TrackAcquireState.NeedsAttention(unconfirmed))
                 val look = localized(R.string.search_reason_on_its_way, request.title)
-                showNotice("${localized(R.string.search_state_not_confirmed)}. $look", isError = true)
+                val doubt = "${localized(R.string.search_state_not_confirmed)}. $look"
+                setTrackAcquire(key, TrackAcquireState.NeedsAttention(unconfirmed, doubt))
+                showNotice(doubt, isError = true)
             }
 
             is FfiAcquireAndPlayStage.Failed -> {
@@ -10474,9 +10494,8 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     private fun clearOrphanedInFlightStatesAfterRestart() {
-        acquireRequests.clear()
-        givesUp.values.forEach { it.cancel() }
-        givesUp.clear()
+        // The core still asks what became of a job.
+        acquireRequests.values.removeIf { (_, asked) -> asked.jobId == null }
         pendingAutoDownloadEvents.clear()
         _uiState.update { state ->
             val snap = state.transferSnapshot

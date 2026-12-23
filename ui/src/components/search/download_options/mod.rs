@@ -6,7 +6,7 @@
 
 use dioxus::prelude::*;
 use shared::source_pick::{LeftOut, Missing, NoAnswer, PickView, Service};
-use soulbeet_i18n::use_i18n;
+use soulbeet_i18n::{use_i18n, Translator};
 
 mod bar;
 mod card;
@@ -87,16 +87,29 @@ pub enum PickHeld {
     NoConnection,
 }
 
-/// `holds_requests` is what the list of transfers says of its connection.
+impl PickHeld {
+    /// `holds_requests` is what the list of transfers says of its connection.
+    pub fn of(offline_only: bool, holds_requests: bool) -> Option<Self> {
+        match (offline_only, holds_requests) {
+            (true, _) => Some(Self::OfflineOnly),
+            (false, true) => Some(Self::NoConnection),
+            (false, false) => None,
+        }
+    }
+
+    pub fn why(self, t: Translator) -> &'static str {
+        match self {
+            Self::OfflineOnly => t.modal_offline_refused(),
+            Self::NoConnection => t.search_held_no_connection(),
+        }
+    }
+}
+
 pub fn use_pick_held(
     offline_only: impl Fn() -> bool + 'static,
     holds_requests: impl Fn() -> bool + 'static,
 ) -> Memo<Option<PickHeld>> {
-    use_memo(move || match (offline_only(), holds_requests()) {
-        (true, _) => Some(PickHeld::OfflineOnly),
-        (false, true) => Some(PickHeld::NoConnection),
-        (false, false) => None,
-    })
+    use_memo(move || PickHeld::of(offline_only(), holds_requests()))
 }
 
 /// Shows what `pick` opened, and nothing while it is closed.
@@ -453,7 +466,7 @@ fn NobodyAnswered(
     };
     let held = held
         .filter(|_| button.is_some())
-        .map(|held| words::held(t, held));
+        .map(|held| held.why(t));
     rsx! {
         NoticeCard { title, detail, away: true, button, held }
     }
@@ -475,7 +488,7 @@ fn NothingFound(
     });
     let held = held
         .filter(|_| button.is_some())
-        .map(|held| words::held(t, held));
+        .map(|held| held.why(t));
     rsx! {
         NoticeCard { title, detail, button, held }
     }

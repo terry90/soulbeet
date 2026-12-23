@@ -10,7 +10,6 @@ use shared::source_pick::{
 use soulbeet_i18n::format::format_bytes;
 use soulbeet_i18n::Translator;
 
-use super::PickHeld;
 use crate::components::downloads::{problem_text, RowDetails, SourceFile};
 use crate::components::track_row::format_duration;
 use crate::failure_code_message;
@@ -65,13 +64,6 @@ pub(super) fn for_songs(t: Translator, missing: &Missing) -> (String, String, St
     let line = t.search_for_song(NAME);
     let (before, after) = line.split_once(NAME).unwrap_or((&line, ""));
     (before.to_string(), title.clone(), after.to_string())
-}
-
-pub(super) fn held(t: Translator, held: PickHeld) -> &'static str {
-    match held {
-        PickHeld::OfflineOnly => t.modal_offline_refused(),
-        PickHeld::NoConnection => t.search_held_no_connection(),
-    }
 }
 
 /// What a screen reader is told of while the page changes by itself.

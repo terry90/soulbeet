@@ -361,7 +361,7 @@ internal fun ColumnScope.SongEntries(
 ) {
     val held = slot is CatalogSlot.Getting || folder != FolderCheck.READY
     val isThere = slot is CatalogSlot.InTransfers
-    TransferEntry(slot, listed, actions)
+    TransferEntry(slot, listed, isAlbum = false, actions)
     if (slot != CatalogSlot.Ready && !isThere) {
         MenuEntry(
             icon = CloudPlay,
@@ -394,7 +394,7 @@ internal fun ColumnScope.AlbumEntries(
     onAlbumPage: Boolean,
 ) {
     val isThere = slot is CatalogSlot.InTransfers
-    TransferEntry(slot, listed, actions)
+    TransferEntry(slot, listed, isAlbum = true, actions)
     if (slot != CatalogSlot.Ready && !isThere) {
         MenuEntry(
             icon = Icons.Outlined.Download,
@@ -417,18 +417,30 @@ internal fun ColumnScope.AlbumEntries(
     }
 }
 
-/** Why it failed, and the way to its transfer when there is one. */
+/** Why it is not there yet, in the words of Transfers. */
 @Composable
-private fun TransferEntry(slot: CatalogSlot, listed: Boolean, actions: CatalogActions) {
-    if (slot is CatalogSlot.Failed) {
-        slot.reason?.let {
-            Text(
-                text = it,
-                style = LocalSoulbeetTypography.current.bodySm.copy(fontSize = 13.sp, lineHeight = 18.sp),
-                color = LocalSoulbeetColors.current.gold,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            )
-        }
+internal fun slotReason(slot: CatalogSlot, isAlbum: Boolean): String? = when (slot) {
+    is CatalogSlot.Failed -> slot.reason
+    is CatalogSlot.InTransfers -> when {
+        slot.reason != null -> slot.reason
+        slot.needsMatch -> stringResource(R.string.downloads_state_needs_match)
+        !slot.needsAttention -> null
+        isAlbum -> stringResource(R.string.downloads_songs_not_listed_hint)
+        else -> stringResource(R.string.downloads_song_not_listed_hint)
+    }
+    else -> null
+}
+
+/** Its reason, and the way to its transfer when there is one. */
+@Composable
+private fun TransferEntry(slot: CatalogSlot, listed: Boolean, isAlbum: Boolean, actions: CatalogActions) {
+    slotReason(slot, isAlbum)?.let {
+        Text(
+            text = it,
+            style = LocalSoulbeetTypography.current.bodySm.copy(fontSize = 13.sp, lineHeight = 18.sp),
+            color = LocalSoulbeetColors.current.gold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        )
     }
     if (slot is CatalogSlot.InTransfers || listed && (slot is CatalogSlot.Getting || slot is CatalogSlot.Failed)) {
         MenuEntry(Icons.Filled.CloudDownload, stringResource(R.string.search_view_transfer), actions.viewTransfers)

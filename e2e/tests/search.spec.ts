@@ -347,13 +347,15 @@ async function answerCatalog(page: Page, found: { tracks?: object[]; albums?: ob
     route.fulfill({ json: { query: 'tidal', provider: 'deezer', tracks: [], albums: [], artists: [], ...found } }));
 }
 
-/** The transfers are what a test says they are. `drop` ends the connection, and the app makes a new one. */
+/** The transfers are what a test says they are. `drop` ends the connection, and the app makes a new one, which brings no list
+ * while the server `isAway`. */
 async function answerTransfers(page: Page) {
   const open = new Set<WebSocketRoute>();
-  const list = { rows: [] as Row[], connections: 0 };
+  const list = { rows: [] as Row[], connections: 0, isAway: false };
   await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
-    open.add(socket);
     list.connections += 1;
+    if (list.isAway) return void socket.close();
+    open.add(socket);
     socket.onClose(() => open.delete(socket));
     setTimeout(() => socket.send(Buffer.from(JSON.stringify({ Snapshot: list.rows }))), 50);
   });
@@ -435,6 +437,36 @@ test('an album whose last message was lost is free after the connection came bac
   await row.getByRole('button', { name: /^More options for / }).click();
   await expect(row.getByText('Could not be added to your library')).toBeVisible();
   await expect(row.getByRole('menuitem', { name: 'View transfer' })).toBeVisible();
+});
+
+test('nothing is asked for while the list of transfers is old, and Search says why', async ({ context, page }) => {
+  const transfers = await answerTransfers(page);
+  transfers.rows = [file('Music\\Static Harbor\\Glass Atlas\\01 - Northern Line.flac')];
+  await answerCatalog(page, { tracks: [song('Northern Line'), song('Undertow')], albums: [record('Driftwood Codes')] });
+  await page.route('**/api/auto-download', (route) => route.fulfill({ json: { Accepted: { batch_id: 'batch-1' } } }));
+  await freshSession(context, page, 'search-old-list');
+  const asked = countDownloads(page);
+  await performSearch(page, 'northern line', 'ALL');
+  const coming = catalogRow(page, 'Northern Line');
+  await expect(isComing(coming)).toHaveAccessibleName('Downloading Northern Line, 42%');
+
+  transfers.isAway = true;
+  await transfers.drop();
+  await expect(coming).toContainText('Last update · 42%', { timeout: 15_000 });
+  const album = page.getByRole('button', { name: 'Download Driftwood Codes' });
+  const why = page.getByText('No connection to the server. You can download when it is back.');
+  for (const button of [page.getByRole('button', { name: 'Download and play Undertow' }), album]) {
+    await expect(why).toBeHidden({ timeout: 15_000 });
+    await button.click();
+    await expect(why).toBeVisible();
+  }
+  expect(asked).toEqual([]);
+
+  transfers.isAway = false;
+  await expect(isComing(coming)).toHaveAccessibleName('Downloading Northern Line, 42%', { timeout: 45_000 });
+  await album.click();
+  await expect(isComing(catalogRow(page, 'Driftwood Codes'))).toBeVisible();
+  expect(asked).toHaveLength(1);
 });
 
 test('the focus comes back to what opened a page, one page at a time', async ({ context, page }) => {

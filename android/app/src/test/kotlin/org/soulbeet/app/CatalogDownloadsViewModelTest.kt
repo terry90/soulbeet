@@ -90,7 +90,9 @@ class CatalogDownloadsViewModelTest {
     private fun TestScope.waitFor(what: String, done: () -> Boolean) {
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
         while (!done() && System.nanoTime() < end) {
-            testScheduler.advanceUntilIdle()
+            // Until idle would wait out the time after which a row is given up.
+            testScheduler.advanceTimeBy(250)
+            testScheduler.runCurrent()
             Thread.sleep(5)
         }
         assertTrue(what, done())
@@ -202,20 +204,21 @@ class CatalogDownloadsViewModelTest {
     private suspend fun TestScope.stillPlaysAfterItWasLost(song: FfiOnlineTrackMatch) {
         val vm = viewModel()
         fun MainViewModel.slot() = uiState.value.trackAcquireStates[acquireTrackKey(song)]
-        fun accepted(vm: MainViewModel) = waitFor("the answer") { (vm.slot() as? TrackAcquireState.InFlight)?.requestId == "req-1" }
+        fun accepted(request: String) = waitFor("the answer") { (vm.slot() as? TrackAcquireState.InFlight)?.requestId == request }
         fun FfiAcquireAndPlayEvent.known() = copy(recordingMbid = song.mbid.ifBlank { null })
         val before = vm.musicChoice()
         vm.pressRemoteTrack(song)
-        accepted(vm)
+        accepted("req-1")
         vm.lists(transferList(requests = mapOf("j-1" to FfiStanding.Failed(FfiTransferProblem.SOURCE_OFFLINE))))
         assertEquals("The source went offline", (vm.slot() as TrackAcquireState.Failed).message)
         vm.onAcquireAndPlayEvent(says(lost).known())
         assertEquals("The source took too long", (vm.slot() as TrackAcquireState.Failed).message)
+        answers[ACQUIRE] = STARTED.replace("req-1", "req-2").replace("j-1", "j-2")
         vm.pressRemoteTrack(song)
         waitFor("the second request") { downloads() == 2 }
-        accepted(vm)
+        accepted("req-2")
         assertEquals(listOf(true, true), requests.map { it.opt("play_now") })
-        vm.onAcquireAndPlayEvent(arrives("s-1").known())
+        vm.onAcquireAndPlayEvent(arrives("s-1").known().copy(requestId = "req-2"))
         waitFor("it never played") { vm.musicChoice() != before }
     }
 

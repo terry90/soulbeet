@@ -6,7 +6,7 @@ use soulbeet_i18n::use_i18n;
 
 use super::controller::PickHandle;
 use super::{words, PickHeld, BAR_ID, RESULT_ID};
-use crate::{ChangingWords, IconChevronRight, IconDownload};
+use crate::{use_held_ms, ChangingWords, IconChevronRight, IconDownload};
 
 /// The buttons, from the left. The link to Transfers comes after them.
 #[derive(Clone, Copy, PartialEq)]
@@ -58,7 +58,8 @@ pub(super) fn Bar(
     let t = use_i18n();
     let mut height = use_signal(|| 0.0);
     let is_other = view.other_source.is_some();
-    let why_held = held.map(|held| words::held(t, held).to_string());
+    let held_ms = use_held_ms();
+    let why_held = held.map(|held| held.why(t).to_string());
     let (said, actions) = match &view.bar {
         PickBar::Result(result) => {
             let actions = result_actions(result);
@@ -168,7 +169,7 @@ pub(super) fn Bar(
                             wide,
                             sending: view.sending,
                             held: held.is_some(),
-                            takes_press: move |()| pick.takes_press(action.kind()),
+                            takes_press: move |()| pick.takes_press(action.kind(), held_ms()),
                             onclick: move |()| match action {
                                 Action::Download { .. } => pick.download(),
                                 Action::SearchAgain => pick.search_again(),

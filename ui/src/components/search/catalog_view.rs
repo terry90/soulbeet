@@ -166,7 +166,12 @@ fn album_of(track: &CatalogTrack) -> Option<CatalogAlbum> {
 }
 
 /// `own` is why the own request went wrong.
-pub(super) fn catalog_state(standing: Standing, own: Option<String>, listed: bool) -> CatalogState {
+pub(super) fn catalog_state(
+    kind: CatalogKind,
+    standing: Standing,
+    own: Option<String>,
+    listed: bool,
+) -> CatalogState {
     let (slot, reason) = match standing {
         Standing::Free => (CatalogSlot::Get, None),
         Standing::Getting { percent } => (CatalogSlot::Getting { percent }, None),
@@ -181,42 +186,64 @@ pub(super) fn catalog_state(standing: Standing, own: Option<String>, listed: boo
             let slot = CatalogSlot::InTransfers {
                 needs_attention: left != Left::Imported,
             };
-            let needs_match = || active_translator().downloads_state_needs_match().to_string();
-            (slot, (left == Left::NeedsMatch).then(needs_match))
+            let t = active_translator();
+            // The words of Transfers.
+            let why = match (left, kind) {
+                (Left::NeedsMatch, _) => Some(t.downloads_state_needs_match()),
+                (Left::NotShown, CatalogKind::Song) => Some(t.downloads_song_not_listed_hint()),
+                (Left::NotShown, CatalogKind::Album) => Some(t.downloads_songs_not_listed_hint()),
+                (Left::Imported, _) => None,
+            };
+            (slot, why.map(str::to_string))
         }
     };
     CatalogState { slot, reason, listed }
 }
 
-/// What the slot of a song shows. `asked` is its own request with the job that works on it.
+/// The own request of a song.
+#[derive(Debug, Clone, Copy)]
+pub struct AskedSong<'a> {
+    pub badge: &'a AcquireStageBadge,
+    /// The job that works on it.
+    pub job: Option<&'a str>,
+    /// Nobody could say how it ended, so it may still come. Another download would bring it twice.
+    pub is_unconfirmed: bool,
+}
+
+/// What the slot of a song shows.
 pub fn song_state(
     on_its_way: &OnItsWay,
-    asked: Option<(&AcquireStageBadge, Option<&str>)>,
+    asked: Option<AskedSong>,
     in_library: bool,
     track: &CatalogTrack,
 ) -> CatalogState {
-    let left = asked.and_then(|(badge, _)| match badge {
+    let left = asked.and_then(|asked| match asked.badge {
+        _ if asked.is_unconfirmed => Some(Left::NotShown),
         AcquireStageBadge::NeedsAttention => Some(Left::NotShown),
         AcquireStageBadge::Imported => Some(Left::Imported),
         _ => None,
     });
-    let (asked, why) = match asked {
+    let job = asked.and_then(|asked| asked.job);
+    let (asked, why) = match asked.map(|asked| asked.badge) {
         None => (Asked::No, None),
-        Some((_, job)) if left.is_some() => (Asked::Failed(job), None),
-        Some((AcquireStageBadge::NeedsManualChoice { .. }, job)) => (Asked::Choose(job), None),
-        Some((AcquireStageBadge::Failed { message }, job)) => (Asked::Failed(job), message.clone()),
-        Some((_, job)) => (Asked::Running(job), None),
+        Some(AcquireStageBadge::Failed { message }) => (Asked::Failed(job), message.clone()),
+        Some(_) if left.is_some() => (Asked::Failed(job), None),
+        Some(AcquireStageBadge::NeedsManualChoice { .. }) => (Asked::Choose(job), None),
+        Some(_) => (Asked::Running(job), None),
     };
     let names = (track.artist.as_str(), track.title.as_str());
     let album = track.album_title.as_deref();
     let standing = on_its_way.song(asked, in_library, names, album);
     // Its request is over, and its files are on the list for longer than this page knows.
-    let standing = match (standing, left) {
-        (Standing::Failed(_), Some(left)) => Standing::InTransfers(left),
-        (standing, _) => standing,
-    };
     let listed = on_its_way.lists_song(asked, &track.artist, &track.title);
-    catalog_state(standing, why, listed)
+    let state = |standing, why| catalog_state(CatalogKind::Song, standing, why, listed);
+    match (standing, left) {
+        (Standing::Failed(_), Some(left)) => {
+            let known = state(Standing::InTransfers(left), None);
+            CatalogState { reason: why.or(known.reason), ..known }
+        }
+        (standing, _) => state(standing, why),
+    }
 }
 
 fn album_year(album: &CatalogAlbum) -> Option<String> {
@@ -1317,30 +1344,42 @@ mod tests {
             row("Static Harbor/Codes/01 Tidal Memory.flac", "j1", 42.0).unwrap(),
             row(live, "j2", 75.0).unwrap(),
         ];
-        let state = |rows: &[DownloadProgress], asked: Option<(&AcquireStageBadge, Option<&str>)>| {
+        let state = |rows: &[DownloadProgress], asked: Option<AskedSong>| {
             song_state(&OnItsWay::of(rows), asked, false, &track("Tidal Memory", None)).slot
         };
         let getting = |percent| CatalogSlot::Getting { percent };
+        fn by<'a>(badge: &'a AcquireStageBadge, job: Option<&'a str>) -> Option<AskedSong<'a>> {
+            Some(AskedSong { badge, job, is_unconfirmed: false })
+        }
         let asked = AcquireStageBadge::Acquiring { label: None };
-        assert_eq!(state(&rows, Some((&asked, Some("j2")))), getting(Some(75)));
+        assert_eq!(state(&rows, by(&asked, Some("j2"))), getting(Some(75)));
         assert_eq!(state(&rows, None), getting(Some(42)), "it came along with its album");
         assert_eq!(state(&rows[1..], None), CatalogSlot::Get, "the live version is another song");
-        assert_eq!(state(&rows[1..], Some((&asked, None))), getting(None));
+        assert_eq!(state(&rows[1..], by(&asked, None)), getting(None));
         let choose = AcquireStageBadge::NeedsManualChoice { message: None };
-        assert_eq!(state(&[], Some((&choose, Some("j1")))), CatalogSlot::Choose);
+        assert_eq!(state(&[], by(&choose, Some("j1"))), CatalogSlot::Choose);
         let failed = AcquireStageBadge::Failed { message: Some("Why".into()) };
-        let shown = song_state(&OnItsWay::default(), Some((&failed, None)), false, &track("X", None));
+        let shown = song_state(&OnItsWay::default(), by(&failed, None), false, &track("X", None));
         let reason = Some("Why".into());
-        let failed = CatalogState { slot: CatalogSlot::Failed, reason, listed: false };
-        assert_eq!(shown, failed, "Transfers has no row to lead to");
+        let not_downloaded = CatalogState { slot: CatalogSlot::Failed, reason, listed: false };
+        assert_eq!(shown, not_downloaded, "Transfers has no row to lead to");
         // It is imported, and its file can have any name.
-        let missed = Some((&AcquireStageBadge::NeedsAttention, Some("j1")));
+        let missed = by(&AcquireStageBadge::NeedsAttention, Some("j1"));
         let waits = |needs_attention| CatalogSlot::InTransfers { needs_attention };
         assert_eq!(state(&[], missed), waits(true));
-        assert_eq!(state(&[], Some((&AcquireStageBadge::Imported, None))), waits(false));
+        assert_eq!(state(&[], by(&AcquireStageBadge::Imported, None)), waits(false));
         assert_eq!(state(&rows, missed), getting(Some(42)), "it was asked for once more");
         let owned = song_state(&OnItsWay::default(), missed, true, &track("X", None)).slot;
         assert_eq!(owned, CatalogSlot::Ready);
+        // It leads to Transfers either way, and says what is known of it.
+        let doubt = Some(AskedSong { is_unconfirmed: true, ..by(&failed, Some("j1")).unwrap() });
+        let says = |asked| {
+            let state = song_state(&OnItsWay::default(), asked, false, &track("X", None));
+            assert_eq!(state.slot, waits(true));
+            state.reason.unwrap()
+        };
+        assert_eq!(says(doubt), "Why");
+        assert_eq!(says(missed), active_translator().downloads_song_not_listed_hint());
     }
 
     #[test]
@@ -1569,7 +1608,7 @@ mod tests {
         }
         thread_local! {
             static STATE: RefCell<CatalogState> = RefCell::new(catalog_state(
-                Standing::Failed(None), Some("Old".into()), false,
+                CatalogKind::Song, Standing::Failed(None), Some("Old".into()), false,
             ));
         }
         fn app() -> Element {
@@ -1583,7 +1622,7 @@ mod tests {
         dom.rebuild_in_place();
         settle(&mut dom);
         let mut say = |standing, why: Option<&str>| {
-            STATE.set(catalog_state(standing, why.map(str::to_string), false));
+            STATE.set(catalog_state(CatalogKind::Song, standing, why.map(str::to_string), false));
             dom.mark_dirty(ScopeId::APP);
             settle(&mut dom);
             dioxus_ssr::render(&dom)
