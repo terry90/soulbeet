@@ -623,3 +623,104 @@ async fn the_way_back_to_the_room_before_does_not_ask() {
     assert!(!room.asks("kitchen").await);
     assert!(!room.asks("browser").await);
 }
+
+impl Room {
+    /// What the kitchen reads first when it is back: whether it is the place of the music, and the
+    /// move that is still waited for.
+    async fn kitchen_reads(&mut self) -> (bool, Option<String>) {
+        let (conn, _, list, _) = self
+            .hub
+            .register(&self.user, "kitchen".into(), "kitchen".into(), DevicePlatform::Web)
+            .await;
+        self.conns.insert("kitchen", conn);
+        let ConnectServerEvent::DeviceList { devices, .. } = list else {
+            panic!("{list:?}");
+        };
+        let own = devices.into_iter().find(|device| device.device_id == "kitchen").unwrap();
+        let receipt = own.snapshot.and_then(|held| held.receipt).filter(|said| !said.settled);
+        (own.is_active, receipt.map(|receipt| receipt.move_id))
+    }
+
+    /// The browser has sent its music, and the connection of the kitchen breaks before it starts.
+    async fn breaks(&mut self, noticed: bool) {
+        self.moves("browser", "kitchen", Some("m1"), sample_snapshot("a", true)).await;
+        self.says("browser", written(0, sample_snapshot("a", false))).await;
+        self.says("kitchen", answers("m1", false, sample_snapshot("a", false))).await;
+        if noticed {
+            self.leave("kitchen").await;
+        }
+    }
+}
+
+fn waits_for(id: &str) -> (bool, Option<String>) {
+    (true, Some(id.into()))
+}
+
+/// Whether the server has noticed the break or not.
+#[tokio::test]
+async fn a_room_that_is_back_reads_that_the_listener_still_waits() {
+    for noticed in [false, true] {
+        let (mut room, _inboxes) = Room::new(&["browser", "kitchen", "phone"]).await;
+        room.breaks(noticed).await;
+        assert_eq!(room.kitchen_reads().await, waits_for("m1"), "noticed: {noticed}");
+        assert_eq!(room.kitchen_reads().await, waits_for("m1"), "a second break");
+        room.says("kitchen", answers("m1", true, sample_snapshot("a", true))).await;
+        assert!(room.of("kitchen").await.snapshot.unwrap().is_heard());
+    }
+}
+
+/// Play here, the same music on a third device, or other music anywhere.
+#[tokio::test]
+async fn a_room_that_is_back_reads_that_the_listener_chose_something_else() {
+    for noticed in [false, true] {
+        for (device, song) in [("browser", "a"), ("browser", "b"), ("phone", "a"), ("phone", "b")] {
+            let about = format!("noticed: {noticed}, {song} plays on {device}");
+            let (mut room, mut inboxes) = Room::new(&["browser", "kitchen", "phone"]).await;
+            room.breaks(noticed).await;
+            room.says(device, written(0, sample_snapshot(song, true))).await;
+            recv_for(&mut inboxes[0], device);
+            assert_eq!(room.kitchen_reads().await, (false, None), "{about}");
+            assert!(room.of(device).await.is_active, "{about}");
+
+            // It says that it holds the song. No list says that somebody waits for it.
+            room.says("kitchen", answers("m1", false, sample_snapshot("a", false))).await;
+            assert_eq!(room.of("kitchen").await.snapshot.unwrap().receipt, None, "{about}");
+            assert!(room.of(device).await.is_active, "{about}");
+        }
+    }
+}
+
+/// The music went to a third device, or the phone took it.
+#[tokio::test]
+async fn a_room_that_is_back_reads_that_the_music_went_elsewhere() {
+    for noticed in [false, true] {
+        for taken in [false, true] {
+            let (mut room, _inboxes) = Room::new(&["browser", "kitchen", "phone"]).await;
+            room.breaks(noticed).await;
+            if taken {
+                room.claims("phone").await;
+            } else {
+                room.moves("browser", "phone", Some("m2"), sample_snapshot("a", true)).await;
+            }
+            assert_eq!(room.kitchen_reads().await, (false, None), "{noticed} {taken}");
+        }
+    }
+}
+
+/// Play here, later Pause, and the tab is closed. Minutes later the kitchen has Wi-Fi again. Or the
+/// server was restarted. It is the only one there, so its place is the active one.
+#[tokio::test]
+async fn an_empty_room_waits_for_nothing() {
+    for noticed in [false, true] {
+        let (mut room, _inboxes) = Room::new(&["browser", "kitchen"]).await;
+        room.breaks(noticed).await;
+        room.says("browser", written(0, sample_snapshot("a", true))).await;
+        room.says("browser", written(0, sample_snapshot("a", false))).await;
+        room.leave("browser").await;
+        assert_eq!(room.kitchen_reads().await, (true, None), "noticed: {noticed}");
+    }
+    let (mut room, _inboxes) = Room::new(&["browser", "kitchen"]).await;
+    room.breaks(true).await;
+    room.hub = ConnectHub::new();
+    assert_eq!(room.kitchen_reads().await, (true, None), "a new server");
+}

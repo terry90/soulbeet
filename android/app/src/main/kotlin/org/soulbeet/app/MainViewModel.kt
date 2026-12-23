@@ -9674,6 +9674,7 @@ class MainViewModel @JvmOverloads constructor(
             setControlledDeviceInternal(null, clearDismissed = false)
             val command = FfiConnectCommand.TransferPlayback(fromDeviceId, music, moveId = null)
             connectController.enqueueConnectCommand(command, fromDeviceId)
+            connectController.askedHere()
         }
 
         override fun saysNotReached(deviceName: String) = showNotReached(deviceName)

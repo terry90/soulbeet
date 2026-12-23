@@ -7,7 +7,7 @@ use shared::client::{
     ConnectDevice, ConnectQueueItem, DevicePlatform as Platform, PlaybackSnapshot,
 };
 use shared::device_move::{
-    self, DeviceMove, DeviceTap, MoveAnswer, MoveArrivals, MoveEnd, MovePhase, MusicThere,
+    self, DeviceMove, DeviceTap, Moment, MoveAnswer, MoveArrivals, MoveEnd, MovePhase, MusicThere,
 };
 
 use crate::ffi::{FfiConnectDevice, FfiMoveReceipt, FfiPlaybackSnapshot};
@@ -309,6 +309,11 @@ pub fn numbers_of_equal_names(names: Vec<String>) -> Vec<Option<u32>> {
         .collect()
 }
 
+/// The clock of the phone counts sleep and nobody can set it, so it needs no second one.
+fn at(now_ms: u64) -> Moment {
+    Moment { running_ms: now_ms, wall_ms: 0 }
+}
+
 /// The moves that arrive at this device, and what it answers.
 #[derive(Default, uniffi::Object)]
 pub struct FfiMoveArrivals {
@@ -323,9 +328,36 @@ impl FfiMoveArrivals {
     }
 
     /// Music arrives. False when it is the same move once more, which must not start the song
-    /// again.
-    pub fn take(&self, move_id: Option<String>, sent: FfiPlaybackSnapshot) -> bool {
-        self.now().take(move_id.as_deref(), &as_said(sent))
+    /// again. `now_ms` is a clock that only runs forward, also while the device sleeps.
+    pub fn take(&self, move_id: Option<String>, sent: FfiPlaybackSnapshot, now_ms: u64) -> bool {
+        self.now().take(move_id.as_deref(), &as_said(sent), at(now_ms))
+    }
+
+    /// The music that arrived last was asked for on this device.
+    pub fn asked_here(&self) {
+        self.now().asked_here();
+    }
+
+    /// The connection to the other devices is lost. True when the song that was sent has not
+    /// started yet and has to be paused now.
+    pub fn lost(&self, song_id: Option<String>, playing: bool, starts: bool) -> bool {
+        self.now().lost(song_id.as_deref(), playing, starts)
+    }
+
+    /// The first list after a break. True when the song is still wanted here and has to start now.
+    pub fn back(
+        &self,
+        song_id: Option<String>,
+        here: String,
+        devices: Vec<FfiConnectDevice>,
+        now_ms: u64,
+    ) -> bool {
+        self.now().back(song_id.as_deref(), &here, &as_devices(devices), at(now_ms))
+    }
+
+    /// Music that is found only now must not start by itself.
+    pub fn holds(&self) -> bool {
+        self.now().holds()
     }
 
     /// Goes into every state of this device. `playing` means that the song can be heard, `held`

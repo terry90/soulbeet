@@ -5035,6 +5035,9 @@ impl DesktopStudio {
                                    disconnected_since: &mut Option<tokio::time::Instant>,
                                    was_connected: &mut bool| {
                 let became_connected = snap.connected && !*was_connected;
+                if !snap.connected {
+                    studio.moving(player).loses_the_others();
+                }
                 *was_connected = snap.connected;
                 if studio.sync_status.peek().connect_online != snap.connected {
                     studio.sync_status.write().connect_online = snap.connected;
@@ -9348,7 +9351,8 @@ fn apply_connect_command(
                 } else {
                     player.volume()
                 };
-                let next_status = if snapshot.is_playing {
+                let starts = snapshot.is_playing && !studio.device_moves.holds();
+                let next_status = if starts {
                     PlaybackStatus::Loading
                 } else {
                     PlaybackStatus::Paused
@@ -9380,21 +9384,21 @@ fn apply_connect_command(
                     studio.load_track(
                         player,
                         track,
-                        !snapshot.is_playing,
+                        !starts,
                         (start_pos > 0.0).then_some(start_pos),
                         true,
                         snapshot.active_play,
                     );
                     studio.checkpoint_session(player, false);
-                    if snapshot.is_playing {
+                    if starts {
                         studio.maybe_trigger_endless_refill(player);
                     }
                 }
                 studio.push_mini_snapshot(player);
                 // Avoid flashing `is_playing: false` while libmpv transitions from `Loading` to
-                // `Playing` when `snapshot.is_playing == true`; `MpvEvent::StateChanged(Playing)`
+                // `Playing` when `starts`; `MpvEvent::StateChanged(Playing)`
                 // publishes once playback begins.
-                if !snapshot.is_playing {
+                if !starts {
                     studio.publish_connect_snapshot(player);
                 }
             });

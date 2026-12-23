@@ -540,7 +540,9 @@ class SoulbeetConnectController internal constructor(
 
     internal fun enqueueConnectCommand(command: FfiConnectCommand, sender: String = "") {
         if (command is FfiConnectCommand.TransferPlayback) {
-            if (!arrivals.take(command.moveId, command.snapshot)) return
+            val askedHere = moves.open.value?.let { it.to == null } == true || tvConnect?.isClaiming == true
+            if (!arrivals.take(command.moveId, command.snapshot, moves.clock().toULong())) return
+            if (askedHere) arrivals.askedHere()
             moves.forget()
         }
         val gen = when (command) {
@@ -554,6 +556,27 @@ class SoulbeetConnectController internal constructor(
         ensureCommandWorkerRunning()
         val tvWasIdle = tvConnect != null && !mediaRepository.playbackState.value.tvPlaybackActive
         commandChannel.trySend(QueuedConnectCommand(command, gen, sender, tvWasIdle))
+    }
+
+    /** The music that has just arrived is what the listener asked for on this phone. */
+    internal fun askedHere() = arrivals.askedHere()
+
+    /** The connection to the other devices is lost. A song that was sent here and has not started yet waits. */
+    private fun losesTheOthers() {
+        appScope.launch(mainDispatcher) {
+            val now = mediaRepository.playbackState.value
+            if (arrivals.lost(now.currentTrackId, now.isPlaying, !now.isPlaying && now.playWhenReady)) playbackBridge.pause()
+        }
+    }
+
+    /** The first list after a break says whether somebody still waits for that song. */
+    private fun findsTheOthers(state: FfiConnectState) {
+        appScope.launch(mainDispatcher) {
+            val here = configProvider?.invoke()?.deviceId ?: return@launch
+            val now = mediaRepository.playbackState.value
+            val wanted = arrivals.back(now.currentTrackId, here, state.devices, moves.clock().toULong())
+            if (wanted && !now.playWhenReady) playbackBridge.play()
+        }
     }
 
     private fun registerVolumeObserver() {
@@ -739,6 +762,7 @@ class SoulbeetConnectController internal constructor(
                     val wasConnected = _connectState.value?.connected == true
                     _connectState.value = state
                     moves.listed(state)
+                    if (!state.connected) losesTheOthers() else if (state.devices.isNotEmpty()) findsTheOthers(state)
                     if (state.connected) {
                         _isConnectingConnectWs.value = false
                         if (!wasConnected) {
@@ -1534,16 +1558,18 @@ class SoulbeetConnectController internal constructor(
             ?: resolved.resolvedStartIndex.coerceIn(0, tracks.lastIndex)
 
         var applied = false
+        var starts = autoPlay
         withContext(mainDispatcher) {
             if (tvIdle() || commandGeneration.get() != expectedGeneration) return@withContext
             if (endless == false) {
                 playbackBridge.setEndlessEnabled(false)
             }
+            starts = autoPlay && !(transferredFrom != null && arrivals.holds())
             playbackBridge.playQueueAtPosition(
                 tracks = tracks,
                 startIndex = resolvedTrackIndex,
                 startPositionMs = startPositionMs.coerceAtLeast(0L),
-                autoPlay = autoPlay,
+                autoPlay = starts,
                 offlineIds = offlineIds,
                 sourceLabel = sourceLabel,
                 shuffle = shuffle,
@@ -1570,7 +1596,7 @@ class SoulbeetConnectController internal constructor(
             sender = transferredFrom ?: queued.sender,
             state = _connectState.value,
             action = if (transferredFrom != null) TvConnectAction.TRANSFER else TvConnectAction.LOAD_QUEUE,
-            started = queued.tvWasIdle && autoPlay,
+            started = queued.tvWasIdle && starts,
         )
         scheduleSnapshotPublish()
     }
