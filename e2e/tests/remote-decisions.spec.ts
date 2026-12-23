@@ -156,8 +156,8 @@ class Room {
 
 const player = (page: Page) => page.getByLabel('Audio player');
 const inPlayer = (page: Page, name: string) => player(page).getByRole('button', { name, exact: true });
-const drop = (page: Page) => inPlayer(page, 'Drop discovery track');
-const keep = (page: Page) => inPlayer(page, 'Keep discovery track in library');
+const drop = (page: Page) => inPlayer(page, 'Drop');
+const keep = (page: Page) => inPlayer(page, 'Keep');
 
 /** The kitchen plays the first song of the list and the other window controls it. */
 async function openTwoWindows(browser: Browser, context: BrowserContext, page: Page, baseURL: string) {
@@ -229,15 +229,15 @@ test('Keep and the favorite show in both windows and stay', async ({ baseURL, br
   const { kitchen, library, there } = await openTwoWindows(browser, context, page, baseURL!);
   try {
     await keep(page).click();
-    for (const window of [there, page]) await expect(inPlayer(window, 'Favorite track')).toBeVisible();
+    for (const window of [there, page]) await expect(inPlayer(window, 'Favorite')).toBeVisible();
     // Every state of the other window from here on still has to call it kept.
     for (const press of ['Pause', 'Play']) {
       await inPlayer(page, press).click();
       await expect(inPlayer(there, press === 'Pause' ? 'Play' : 'Pause')).toBeVisible();
       for (const window of [there, page]) await expect(drop(window)).toHaveCount(0);
     }
-    await inPlayer(page, 'Favorite track').click();
-    for (const window of [there, page]) await expect(inPlayer(window, 'Remove from favorites')).toBeVisible();
+    await inPlayer(page, 'Favorite').click();
+    for (const window of [there, page]) await expect(inPlayer(window, 'Favorited')).toBeVisible();
     expect(library.decisions).toEqual([{ what: 'keep', song: 's1' }, { what: 'star', song: 's1' }]);
   } finally {
     await kitchen.close();

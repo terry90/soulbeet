@@ -604,6 +604,8 @@ test('Undo brings a Drop back, and the next Drop sends the one before', async ({
   expect(sent).toEqual([]);
 
   await drop(page, 'Silver');
+  // The song that takes its place takes no press for 0.6 seconds.
+  await page.waitForTimeout(700);
   const pressed = await drop(page, 'Amber');
   await expect.poll(() => sent.map(({ id }) => id), { timeout: 2_000 }).toEqual(['Silver']);
   await expect.poll(() => sent.length, { intervals: [50] }).toBe(2);
