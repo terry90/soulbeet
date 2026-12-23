@@ -362,7 +362,7 @@ async fn without_an_answer_the_listener_decides_where_it_plays() {
     let gone = Sheet::new(open("cellar")).html();
     assert!(gone.contains(">Play here<") && !gone.contains(">Try again<"), "{gone}");
     let back = Sheet::new(Case { elsewhere: Some(kitchen(false, false)), ..open("here") }).html();
-    assert!(back.contains(">Play on Kitchen<"), "{back}");
+    assert!(back.contains(r#"text-[13px]">Play on Kitchen<"#), "{back}");
 }
 
 #[test]
@@ -419,6 +419,9 @@ fn a_press_on_a_row_that_is_off_counts_as_the_last_one() {
     sheet.press_after(r#"data-device="k""#);
     sheet.press_after(r#"data-device="b""#);
     assert!(done().is_empty());
+    later(600);
+    sheet.press_after(r#"data-device="b""#);
+    assert_eq!(done().len(), 1, "a press of its own counts");
 }
 
 #[test]
