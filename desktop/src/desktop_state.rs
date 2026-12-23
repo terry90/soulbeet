@@ -11534,6 +11534,13 @@ pub(crate) mod tests {
                 answer(songs);
                 let rows = asked_rows(songs, &without_it);
                 let badge = songs.badges.peek().get("low").cloned();
+                if badge == Some(AcquireStageBadge::Indexing) {
+                    assert!(
+                        !songs.ask("low"),
+                        "it would come twice while the library is read"
+                    );
+                    songs.badges.write().remove("low");
+                }
                 let is_free = songs.ask("low");
                 assert!(is_free, "it can be asked for again");
                 songs.refused.write().clear();
@@ -11555,7 +11562,7 @@ pub(crate) mod tests {
         let (rows, badge) = lost(&|songs| {
             assert_eq!(songs.follow("r1", &ready, &without_it, t), Some(SongEnd::Show));
         });
-        assert_eq!((rows, badge), (vec![], None));
+        assert_eq!((rows, badge), (vec![], Some(AcquireStageBadge::Indexing)));
 
         let (rows, badge) = lost(&|songs| {
             songs.follow("r1", &acquire_failed("transfer_timed_out", "transfer"), &without_it, t);
@@ -11588,7 +11595,7 @@ pub(crate) mod tests {
             songs.doubt("r1", &without_it, t);
             assert_eq!(songs.follow("r1", &ready, &without_it, t), Some(SongEnd::Show));
         });
-        assert_eq!((rows, badge), (vec![], None));
+        assert_eq!((rows, badge), (vec![], Some(AcquireStageBadge::Indexing)));
     }
 
     #[test]

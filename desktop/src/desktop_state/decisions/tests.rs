@@ -18,7 +18,10 @@ use tokio::sync::{mpsc, Semaphore};
 use ui::{FloatingNotice, PlayerState};
 
 use super::*;
-use crate::desktop_state::{load_pending_discovery_tracks, use_studio, DesktopConfig};
+use crate::desktop_state::{
+    handle_desktop_acquire_event, load_pending_discovery_tracks, use_studio, ActiveAcquireRequest,
+    DesktopConfig,
+};
 use crate::media_controls::MediaControlsBridge;
 use crate::waiting_removals::RemovalFile;
 
@@ -627,4 +630,48 @@ async fn a_late_check_of_another_song_does_not_replace_the_question() {
     // The side panel follows the music, and its song can take long.
     desk.with(|studio, _| studio.audit_delete_guard("slow".into()));
     assert!(found(&mut desk) == checked, "the dialog keeps its answer");
+}
+
+#[tokio::test]
+async fn a_song_that_is_there_is_no_longer_on_its_way_once_the_library_was_read() {
+    let mut desk = Desk::new().await;
+    desk.core
+        .set_navidrome_credentials(desk.music_server())
+        .await;
+    let core = desk.core.clone();
+    desk.with(|studio, player| {
+        assert!(studio.asked_songs().ask("low"));
+        let request = ActiveAcquireRequest {
+            row_key: "low".into(),
+            remote: serde_json::from_value(serde_json::json!({
+                "id": "low", "mbid": "", "title": "Low Water", "artist": "Mira Vale",
+                "album": "Harbor", "duration_secs": 214, "provider": "deezer",
+            }))
+            .unwrap(),
+            plays: None,
+            jobs: Vec::new(),
+            is_unconfirmed: false,
+        };
+        studio
+            .active_acquire_requests
+            .write()
+            .insert("r1".into(), request);
+        let ready = serde_json::from_value(serde_json::json!({
+            "request_id": "r1", "artist": "Mira Vale", "title": "Low Water",
+            "stage": {
+                "stage": "ready", "navidrome_song_id": null, "codec": null, "is_lossy": false,
+                "already_owned": false, "backend_id": null,
+            },
+        }))
+        .unwrap();
+        let mut studio = *studio;
+        spawn(async move {
+            handle_desktop_acquire_event(&mut studio, player, &core, ready).await;
+        });
+    });
+    desk.settle().await;
+    let added = ui::Translator(ui::Locale::En).search_added_named("Low Water");
+    assert_eq!(desk.notices, [added]);
+    let is_free = desk.with(|studio, _| studio.asked_songs().ask("low"));
+    assert!(is_free, "it can be asked for again");
 }
