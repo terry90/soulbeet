@@ -173,12 +173,12 @@ Moving an Endless song up among your own keeps it in the queue when you refresh 
 
 Soulbeet Connect provides live multi-device presence and playback handoff over WebSocket (`WS /api/ws/connect?device_id=<id>&name=<name>&platform=<platform>`). Each signed-in Web, Desktop, or Android client announces its device and publishes `PlaybackSnapshot` updates so you can transfer the active track, queue (`Up Next` and `Endless` provenance), Endless state, and playback position between devices from **Devices** in the player. Connect 2.0 remote control also supports `SetEndless` to toggle Endless mode on a remote device.
 
-On Android, reopening the app brings back the phone's queue and your place in the song. If Android stopped the player, the queue comes back paused. The phone automatically controls another device only when its own queue is empty and the other device is playing.
+On Android, reopening the app brings back the phone's queue and your place in the song. If Android stopped the player, the queue comes back paused. The phone automatically controls another device only when its own queue is empty and the other device is playing. If the widget or the notification showed another device while the app was closed, the app goes on with that one when you open it.
 
 **Devices** shows where the music is and every other place to listen:
 
 - Tap a device to move the music there, with its queue and your place in the song. Tap the browser, computer or phone you are using to bring it back. A paused song stays paused.
-- If the device has music of its own, Soulbeet asks which of the two should play. Nothing is replaced by a single tap.
+- If the device has music of its own, Soulbeet asks which of the two should play. Nothing is replaced by a single tap. A queue that you moved away is no longer its own: that device says **Nothing playing**, and one tap brings the music back. At most 500 songs of a queue travel, so with 500 or more Soulbeet still asks.
 - To use another device as it is, open its three dots and choose **Control without moving music**. The three dots of the device you are using have **Stop controlling**, and its own queue is still there.
 - While the music moves, it is paused where it was, and the player says **Moving to** with the name of the device. It says **Playing on** only once that device really plays the song. If no answer comes within ten seconds, the song stays paused where it was, and you choose **Play here** or **Try again**. Nothing starts by itself. An answer that comes later still counts, unless you chose something else meanwhile.
 - Two devices with the same name get a number. The pencil renames the device you are using.
