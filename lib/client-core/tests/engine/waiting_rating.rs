@@ -21,6 +21,8 @@ struct House {
     deletes: Mutex<Option<bool>>,
     /// It takes the next rating, but the answer gets lost.
     loses_answer: AtomicBool,
+    /// It takes no rating at all.
+    is_closed: AtomicBool,
     /// The song cannot be asked for its rating.
     is_silent: AtomicBool,
     file_is_gone: AtomicBool,
@@ -46,6 +48,9 @@ impl House {
 }
 
 async fn rate(State(house): State<Arc<House>>, Json(body): Json<Value>) -> impl IntoResponse {
+    if house.is_closed.load(Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let rating = body["req"]["rating"].as_u64().unwrap();
     let has = *house.rating.lock().await;
     if let Some(replaces) = body["req"]["replaces"].as_array().filter(|_| house.soulbeet == Soulbeet::Compares) {
@@ -79,8 +84,11 @@ async fn set_rating(
     State(house): State<Arc<House>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
+    if house.is_closed.load(Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     house.write(query["rating"].parse().unwrap()).await;
-    subsonic(json!({}))
+    subsonic(json!({})).into_response()
 }
 
 async fn bootstrap(State(house): State<Arc<House>>) -> impl IntoResponse {
@@ -107,6 +115,7 @@ impl Phone {
             soulbeet,
             deletes: Mutex::new(Some(true)),
             loses_answer: AtomicBool::new(false),
+            is_closed: AtomicBool::new(false),
             is_silent: AtomicBool::new(false),
             file_is_gone: AtomicBool::new(false),
         });
@@ -158,6 +167,15 @@ impl Phone {
     async fn give_as_before(&self, rating: u8) {
         self.give(rating).await;
         sqlx::query("UPDATE mutation_outbox SET payload_json = json_remove(payload_json, '$.replaces')")
+            .execute(self.core.pool())
+            .await
+            .unwrap();
+    }
+
+    /// Also while the computer sleeps: the clock goes on.
+    async fn time_passes(&self, secs: i64) {
+        sqlx::query("UPDATE mutation_outbox SET created_at = created_at - ?")
+            .bind(secs)
             .execute(self.core.pool())
             .await
             .unwrap();
@@ -295,6 +313,7 @@ async fn a_lost_answer_is_no_refusal() {
             phone.house.elsewhere(arrived).await;
             phone.core.set_offline_only(true);
             phone.give(3).await;
+            phone.time_passes(16).await;
             phone.comes_back().await;
             assert_eq!(phone.house.written().await, [2, 3]);
             assert!(phone.is_quiet().await);
@@ -404,6 +423,7 @@ async fn stars_after_a_keep_replace_the_one_star_that_the_keep_took_away() {
     .await
     .unwrap();
     phone.give(4).await;
+    phone.time_passes(16).await;
     phone.house.elsewhere(0).await;
     phone.comes_back().await;
     assert_eq!(phone.house.written().await, [4]);
@@ -430,5 +450,56 @@ async fn a_star_that_waited_for_undo_counts_from_what_the_listener_saw() {
         phone.comes_back().await;
         assert_eq!(phone.house.written().await, [1]);
         assert!(phone.is_quiet().await);
+    }
+}
+
+#[tokio::test]
+async fn what_the_listener_just_chose_wins_over_an_outdated_display() {
+    for soulbeet in EVERY_HOUSE {
+        for rating in [0, 2, 4, 5] {
+            let phone = Phone::that_saw(1, soulbeet).await;
+            phone.house.elsewhere(3).await;
+            phone.core.set_offline_only(false);
+            phone.give(rating).await;
+            phone.core.drain_outbox().await.unwrap();
+            assert_eq!(phone.house.written().await, [u64::from(rating)]);
+            assert!(phone.is_quiet().await);
+        }
+
+        // A file can go for one star, so that is always compared.
+        let phone = Phone::that_saw(0, soulbeet).await;
+        phone.house.elsewhere(3).await;
+        phone.core.set_offline_only(false);
+        phone.give(1).await;
+        phone.core.drain_outbox().await.unwrap();
+        assert!(phone.house.written().await.is_empty());
+        let told = phone.core.take_refused_ratings().await.unwrap();
+        assert_eq!(told, not_sent(1, 3, RatingRefusal::Newer));
+    }
+}
+
+#[tokio::test]
+async fn four_stars_that_waited_leave_a_newer_rating() {
+    for soulbeet in EVERY_HOUSE {
+        for why in ["time", "restart", "failed try", "clock set back"] {
+            let mut phone = Phone::that_saw(0, soulbeet).await;
+            phone.give(4).await;
+            phone.house.elsewhere(3).await;
+            match why {
+                "time" => phone.time_passes(16).await,
+                "restart" => phone.starts_again().await,
+                "clock set back" => phone.time_passes(-60).await,
+                _ => {
+                    phone.house.is_closed.store(true, Ordering::SeqCst);
+                    phone.comes_back().await;
+                    assert_eq!(phone.waiting().await, 1);
+                    phone.house.is_closed.store(false, Ordering::SeqCst);
+                }
+            }
+            phone.comes_back().await;
+            assert!(phone.house.written().await.is_empty(), "{why}");
+            let told = phone.core.take_refused_ratings().await.unwrap();
+            assert_eq!(told, not_sent(4, 3, RatingRefusal::Newer), "{why}");
+        }
     }
 }

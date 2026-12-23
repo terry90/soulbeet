@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use chrono::DateTime;
 use reqwest::header::HeaderMap;
@@ -36,6 +36,8 @@ const CREDENTIAL_RETRY_SECS: i64 = 300;
 /// Longer than the notice with Undo stands, so that Undo always comes in time. The end of the notice
 /// sends the change, and this does when the app is closed before.
 const UNDO_SECS: i64 = 10;
+/// A rating that is older than this when it is sent has waited.
+const JUST_RATED_SECS: i64 = 15;
 /// Between two tries once the server has stayed away for long, so that a phone can sleep.
 const AWAY_RETRY_SECS: i64 = 3600;
 
@@ -162,6 +164,8 @@ pub struct MutationOutbox {
     press_lock: Arc<TokioMutex<()>>,
     /// The rating on its way to the server. A newer one waits for it and does not replace it.
     sending: Arc<Mutex<Option<i64>>>,
+    /// Ratings given since the app started that nobody has tried to send.
+    untried: Arc<Mutex<HashSet<i64>>>,
 }
 
 /// Clears the mark also when the drain is dropped half-way.
@@ -201,6 +205,7 @@ impl MutationOutbox {
             drain_lock: Arc::new(TokioMutex::new(DrainState::default())),
             press_lock: Arc::default(),
             sending: Arc::default(),
+            untried: Arc::default(),
         }
     }
 
@@ -361,6 +366,9 @@ impl MutationOutbox {
         }
 
         let seq = res.last_insert_rowid();
+        if matches!(mutation, OutboxMutation::Rate { .. }) {
+            self.untried().insert(seq);
+        }
         refusals::decided_again(&mut tx, &mutation).await?;
         hearts::forget(&mut tx, replaced).await?;
 
@@ -1270,9 +1278,21 @@ impl MutationOutbox {
         .await?)
     }
 
-    /// Whether a rating that waited may be sent, or whether the song has a newer one by now. An older
-    /// server does not compare, and without one nobody else does, so the song is asked first.
-    /// `server` becomes the one that was asked for nothing.
+    fn untried(&self) -> MutexGuard<'_, HashSet<i64>> {
+        self.untried.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether this is what the listener chose just now: the first try, soon after the press, by a
+    /// clock that goes on while the computer sleeps.
+    fn was_just_rated(&self, row: &OutboxRow) -> bool {
+        let age = now_unix().saturating_sub(row.created_at);
+        self.untried().remove(&row.seq) && (0..JUST_RATED_SECS).contains(&age)
+    }
+
+    /// Whether a rating may be sent, or whether the song has a newer one by now. What the listener
+    /// chose just now wins, except for one star, which can cost the file. An older server does not
+    /// compare, and without one nobody else does, so the song is asked first. `server` becomes the
+    /// one that was asked for nothing.
     async fn check_rating(
         &self,
         row: &OutboxRow,
@@ -1280,6 +1300,9 @@ impl MutationOutbox {
         rating: u8,
         server: &mut Server,
     ) -> CoreResult<Result<CheckedRating, DispatchError>> {
+        if self.was_just_rated(row) && rating != 1 {
+            return Ok(Ok(CheckedRating::default()));
+        }
         let stored = ratings::replaces(&self.pool, row).await?;
         let is_doubtful = stored.as_ref().map_or(rating == 1, |replaces| !replaces.is_empty());
         let mut checked = CheckedRating {
