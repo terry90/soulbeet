@@ -1209,7 +1209,7 @@ pub fn StudioPlayerBar(
                         }
                     } else {
                         // On a narrow phone they reach over the two empty places, but only to be read.
-                        div { class: "min-w-0 flex-1 pointer-events-none max-[359px]:-mr-[96px]",
+                        div { class: "min-w-0 flex-1 pointer-events-none max-[360px]:-mr-[96px]",
                             p { class: "text-[14px] font-medium text-beet-text-secondary truncate leading-tight",
                                 "{t.player_ready_to_listen()}"
                             }
@@ -1235,7 +1235,7 @@ pub fn StudioPlayerBar(
                         },
                         // On the narrowest phones the name of the song needs this place, and the button is
                         // in the full player. On other narrow ones a message needs it.
-                        class: "max-[359px]:hidden",
+                        class: "max-[360px]:hidden",
                         class: if notice.is_some() { "max-[410px]:invisible" },
                         onmounted: move |evt| devices_button.set(Some(MenuTriggerRef(evt.data()))),
                         onclick: move |_| {

@@ -170,6 +170,7 @@ On Android, reopening the app brings back the phone's queue and your place in th
 - Choose **Control** to use your phone as a remote. Your phone's queue stays in place. When you have a song or queue to send, **Transfer** appears beside **Control** or just below it if space is tight.
 - Tap the phone's name or **Use local** to return to that queue. The other player keeps playing until you start playback on your phone.
 - **Play here** and **Play on this phone** bring the active device's queue to your phone, replacing the phone's queue. **Transfer** sends the current queue to another device.
+- On a phone narrower than 360 px, **Devices** is only in Now Playing, so that the small player has room for the name of the song.
 
 ### 1-Tap Acquire & Play and quality upgrades
 
