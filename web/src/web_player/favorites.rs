@@ -14,6 +14,7 @@ use ui::{
 };
 
 use super::hearts::{self, favorite_of, heart_key, Heart};
+use super::session::now_epoch_ms;
 use super::studio_context::WebStudioContext;
 use super::types::triage_guard_keys;
 use crate::navidrome_web::fetch_starred_tracks;
@@ -270,9 +271,10 @@ impl WebStudioContext {
         let mut studio = *self;
         let key = heart_key(&track).to_string();
         self.press_heart(auth, player, &track, false);
-        self.hearts.write().hold(&key);
+        self.hearts.write().hold(&key, now_epoch_ms());
+        self.store_heart(auth, &track);
         let title = track.title.clone();
-        let (sent, left) = (key.clone(), key.clone());
+        let (sent, left, left_track) = (key.clone(), key.clone(), track.clone());
         ui::offer_heart_back(
             self.undo,
             &key,
@@ -290,6 +292,7 @@ impl WebStudioContext {
             move || {
                 // It is also written down, for a page that opens before this arrives.
                 let request = (studio.hearts.write().release(&left)).map(star_request);
+                studio.store_heart(auth, &left_track);
                 if let Some(request) =
                     request.filter(|_| !player.state_signal().peek().offline_only)
                 {
@@ -570,17 +573,29 @@ impl WebStudioContext {
     }
 
     /// Shows what an earlier page of this listener left open. It is sent once the favorites are
-    /// known, because the server may have it already.
+    /// known, because the server may have it already. What waits for Undo in another page is left
+    /// to that page, and looked for again after that.
     fn bring_back_hearts(&mut self, auth: Auth, player: PlayerContext) {
         let Some(user) = auth.peek_user_id() else {
             return;
         };
-        for (track, starred) in hearts::stored(&user) {
+        let (open, held) = hearts::stored(&user);
+        for (track, starred) in open {
             if self.hearts.peek().get(heart_key(&track)).is_none() {
                 self.hearts.write().press(&track, starred, None);
                 self.show_heart(player, &track, starred, 0);
             }
         }
+        let Some(held) = held else { return };
+        let mut studio = *self;
+        let session = *self.session_gen.peek();
+        self.in_provider(async move {
+            ui::sleep_ms(held).await;
+            if session == *studio.session_gen.peek() {
+                studio.bring_back_hearts(auth, player);
+                studio.send_waiting_hearts(auth, player).await;
+            }
+        });
     }
 
     /// One after the other, and only until one finds that the server is still away.

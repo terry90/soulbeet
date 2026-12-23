@@ -9,7 +9,10 @@
 use serde::{Deserialize, Serialize};
 use ui::PlayerTrack;
 
-use super::session::PersistedPlayerTrack;
+use super::session::{now_epoch_ms, PersistedPlayerTrack};
+
+/// Undo stands for five seconds. The page that has it sends the heart right after that.
+const HELD_MS: i64 = ui::UNDO_MS as i64 + 2_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heart {
@@ -24,6 +27,8 @@ pub struct Heart {
     asked: bool,
     /// Undo can still take it back, so it is not sent yet.
     held: bool,
+    /// When Undo is over at the latest, for the other pages of this browser.
+    held_until_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -83,12 +88,13 @@ impl Hearts {
                 under_way: false,
                 asked: false,
                 held: false,
+                held_until_ms: None,
             });
             return true;
         };
         let heart = &mut self.open[nth];
         heart.wished = wished;
-        heart.held = false;
+        (heart.held, heart.held_until_ms) = (false, None);
         if !heart.asked && heart.track.starred == wished {
             self.open.remove(nth);
             return false;
@@ -97,16 +103,17 @@ impl Hearts {
     }
 
     /// Keeps the last press back until [`Self::release`] or the next press.
-    pub fn hold(&mut self, key: &str) {
+    pub fn hold(&mut self, key: &str, now_ms: i64) {
         if let Some(nth) = self.at(key) {
             self.open[nth].held = true;
+            self.open[nth].held_until_ms = Some(now_ms + HELD_MS);
         }
     }
 
     /// Undo is over. None when nothing is left to ask.
     pub fn release(&mut self, key: &str) -> Option<&Heart> {
         let nth = self.at(key)?;
-        self.open[nth].held = false;
+        (self.open[nth].held, self.open[nth].held_until_ms) = (false, None);
         Some(&self.open[nth])
     }
 
@@ -204,9 +211,18 @@ struct StoredHeart {
     user_id: String,
     song: PersistedPlayerTrack,
     wished: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_until_ms: Option<i64>,
 }
 
 impl StoredHeart {
+    /// How long another page still has Undo for it.
+    fn held_for(&self, now_ms: i64) -> Option<u32> {
+        let left = self.held_until_ms? - now_ms;
+        // A clock that was put back does not hold a heart for longer.
+        (left > 0).then(|| left.min(HELD_MS) as u32)
+    }
+
     /// The library may have given a Discovery song its own id since.
     fn is_for(&self, user_id: &str, track: &PlayerTrack) -> bool {
         let discovery_id = |id: &Option<String>| id.clone().filter(|id| !id.is_empty());
@@ -231,6 +247,7 @@ impl StoredHearts {
             user_id: user_id.to_string(),
             song: PersistedPlayerTrack::from(&heart.track),
             wished: heart.wished,
+            held_until_ms: heart.held_until_ms,
         });
     }
 
@@ -238,12 +255,18 @@ impl StoredHearts {
         self.0.retain(|stored| !stored.is_for(user_id, track));
     }
 
-    /// The open presses of one listener.
-    fn of_listener(&self, user_id: &str) -> Vec<(PlayerTrack, bool)> {
-        (self.0.iter())
-            .filter(|stored| stored.user_id == user_id)
-            .map(|stored| (stored.song.clone().into_player_track(), stored.wished))
-            .collect()
+    /// The open presses of one listener, without those that another page still has Undo for, and
+    /// how long the last of these stays so.
+    fn of_listener(&self, user_id: &str, now_ms: i64) -> (Vec<(PlayerTrack, bool)>, Option<u32>) {
+        let mut open = Vec::new();
+        let mut held = None;
+        for stored in self.0.iter().filter(|stored| stored.user_id == user_id) {
+            match stored.held_for(now_ms) {
+                None => open.push((stored.song.clone().into_player_track(), stored.wished)),
+                left => held = held.max(left),
+            }
+        }
+        (open, held)
     }
 }
 
@@ -254,9 +277,9 @@ pub(super) fn store(user_id: &str, track: &PlayerTrack, open: Option<&Heart>) {
     save(&hearts);
 }
 
-/// What an earlier page of this listener left open.
-pub(super) fn stored(user_id: &str) -> Vec<(PlayerTrack, bool)> {
-    load().of_listener(user_id)
+/// What an earlier page of this listener left open, see [`StoredHearts::of_listener`].
+pub(super) fn stored(user_id: &str) -> (Vec<(PlayerTrack, bool)>, Option<u32>) {
+    load().of_listener(user_id, now_epoch_ms())
 }
 
 #[cfg(feature = "web")]
@@ -428,13 +451,44 @@ mod tests {
         stored.keep("ben", &song("a", false), hearts.get("a"));
         let json = serde_json::to_string(&stored).unwrap();
         let mut stored: StoredHearts = serde_json::from_str(&json).unwrap();
-        let found = stored.of_listener("anna");
+        let found = stored.of_listener("anna", 0).0;
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].0.id.as_str(), found[0].1), ("a", false));
 
         stored.keep("anna", &song("a", false), None);
-        assert!(stored.of_listener("anna").is_empty());
-        assert_eq!(stored.of_listener("ben").len(), 1);
+        assert!(stored.of_listener("anna", 0).0.is_empty());
+        assert_eq!(stored.of_listener("ben", 0).0.len(), 1);
+    }
+
+    #[test]
+    fn another_page_leaves_a_heart_alone_as_long_as_undo_can_take_it_back() {
+        let mut hearts = Hearts::default();
+        let mut stored = StoredHearts::default();
+        let a = song("a", true);
+        hearts.press(&a, false, None);
+        hearts.hold("a", 10_000);
+        stored.keep("anna", &a, hearts.get("a"));
+        let json = serde_json::to_string(&stored).unwrap();
+        let stored: StoredHearts = serde_json::from_str(&json).unwrap();
+        let read = |now| {
+            let (open, held) = stored.of_listener("anna", now);
+            (open.len(), held)
+        };
+        assert_eq!(read(10_001), (0, Some(6_999)));
+        assert_eq!(read(17_000), (1, None), "that page did not send it");
+        assert_eq!(read(-90_000), (0, Some(7_000)), "the clock was put back");
+        assert_eq!(stored.of_listener("ben", 10_001), (Vec::new(), None));
+
+        // The window closes before that, so the next page sends it.
+        let mut stored = stored;
+        hearts.release("a");
+        stored.keep("anna", &a, hearts.get("a"));
+        assert_eq!(stored.of_listener("anna", 10_001).0.len(), 1);
+        // As pages before this one wrote it.
+        let json = serde_json::to_string(&stored).unwrap();
+        assert!(!json.contains("held"), "{json}");
+        let old: StoredHearts = serde_json::from_str(&json).unwrap();
+        assert_eq!(old, stored);
     }
 
     #[test]
@@ -486,7 +540,7 @@ mod tests {
         let stored: StoredHearts = serde_json::from_str(&json).unwrap();
 
         let mut later = Hearts::default();
-        let (found, wished) = stored.of_listener("anna").remove(0);
+        let (found, wished) = stored.of_listener("anna", 0).0.remove(0);
         later.press(&found, wished, None);
         let mut favorites = vec![song("b", true)];
         later.keep_in(&mut favorites, &[]);
@@ -502,7 +556,7 @@ mod tests {
         let mut hearts = Hearts::default();
         let a = song("a", true);
         hearts.press(&a, false, Some(4));
-        hearts.hold("a");
+        hearts.hold("a", 0);
         assert!(hearts.waiting().is_empty());
         assert_eq!(hearts.send("a"), None);
         let mut read = vec![song("a", true), song("b", true)];
@@ -518,7 +572,7 @@ mod tests {
         assert_eq!(hearts.get("a"), None);
 
         hearts.press(&a, false, Some(4));
-        hearts.hold("a");
+        hearts.hold("a", 0);
         assert!(!hearts.release("a").unwrap().wished);
         assert_eq!(hearts.waiting(), ["a"]);
         assert!(!hearts.send("a").unwrap().wished);
@@ -530,7 +584,7 @@ mod tests {
         hearts.press(&song("a", false), true, None);
         let sent = hearts.send("a").unwrap();
         hearts.press(&song("a", true), false, None);
-        hearts.hold("a");
+        hearts.hold("a", 0);
         assert_eq!(hearts.answered(&sent, "a").as_deref(), Some("a"));
         assert_eq!(hearts.send("a"), None);
         hearts.release("a");
