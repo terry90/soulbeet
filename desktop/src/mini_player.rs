@@ -431,7 +431,7 @@ fn SecondLine(snap: MiniPlayerSnapshot, on_action: EventHandler<MiniPlayerAction
                             role: "img",
                             title: "{preview_hint}",
                             aria_label: "{preview_hint}",
-                            class: "inline-flex items-center gap-1 h-4 px-1.5 max-w-[96px] leading-none rounded-full bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
+                            class: "inline-flex items-center gap-1 h-4 px-1.5 max-w-[96px] leading-4 rounded-full bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
                             IconDiscover { size: 10 }
                             span { class: "truncate", "{t.player_preview_badge()}" }
                         }
@@ -439,7 +439,7 @@ fn SecondLine(snap: MiniPlayerSnapshot, on_action: EventHandler<MiniPlayerAction
                     if let Some((shown, full)) = quality {
                         span {
                             title: (shown != full).then_some(full),
-                            class: "inline-flex items-center h-4 px-[5px] leading-none whitespace-nowrap rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold shrink-0",
+                            class: "inline-flex items-center h-4 px-[5px] leading-4 whitespace-nowrap rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold shrink-0",
                             "{shown}"
                         }
                     }
@@ -675,5 +675,16 @@ mod tests {
         let paused = MiniPlayerSnapshot { status: PlaybackStatus::Paused, ..shown.snap };
         let paused = html(&paused);
         assert!(paused.contains(">Controlling Kitchen</span>") && !paused.contains("beet-eq-bar"));
+    }
+
+    /// The line of the word is what `truncate` cuts, and a cedilla hangs out of one of 11 px.
+    #[test]
+    fn the_words_in_the_badges_have_a_line_of_16_px() {
+        let page = html(&MiniPlayerSnapshot { locale: Locale::Fr, ..playing(true, "FLAC · 16/44.1") });
+        assert!(page.contains("truncate\">Aperçu</span>") && page.contains(">FLAC</span>"), "{page}");
+        assert_eq!(page.matches(" h-4 px-").count(), 2);
+        assert_eq!(page.matches(" leading-4 rounded-full ").count(), 1);
+        assert_eq!(page.matches(" leading-4 whitespace-nowrap ").count(), 1);
+        assert!(!page.contains("leading-none"), "{page}");
     }
 }
