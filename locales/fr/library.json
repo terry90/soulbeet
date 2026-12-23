@@ -145,6 +145,7 @@
   "guard.checking_album": "Vérification des fichiers de l'album...",
   "guard.checking_album_body": "Vérification des titres sur disque et dans les playlists...",
   "guard.check_failed": "Impossible de vérifier l’album. Rien n’a été supprimé.",
+  "guard.song_check_failed": "Impossible de vérifier ce titre. Rien n’a été retiré.",
   "guard.inspecting_protection": "Vérification de la protection du foyer...",
   "guard.verifying_protection": "Vérification de la protection du foyer...",
   "track_row.ambiguous_match": "Meilleure correspondance ambiguë : choisissez une source",

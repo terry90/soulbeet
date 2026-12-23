@@ -10,7 +10,7 @@ use shared::client::{
 };
 use soulbeet_i18n::Translator;
 use ui::{
-    classify_album_guard_mode, classify_guard_mode, current_translator, friendly_error, song_ids,
+    classify_album_guard_mode, classify_guard_mode, current_translator, friendly_error_in, song_ids,
     AlbumDeletion, AlbumGuardModalMode, Auth, GuardModalMode, PendingDropItem, PlayerContext,
     PlayerTrack, Removal, SongDecision, SongRemovals,
 };
@@ -99,6 +99,8 @@ impl WebStudioContext {
         }
         let user = auth.peek_user_id();
         let mut studio = *self;
+        // The task runs above the provider of the language.
+        let t = current_translator();
         spawn_forever(async move {
             let (song_id, discovery_track_id) = (track.id.clone(), track.discovery_track_id.clone());
             let sent = if favorite {
@@ -115,7 +117,6 @@ impl WebStudioContext {
             if auth.peek_user_id() != user || studio.decisions.is_gone() {
                 return;
             }
-            let t = current_translator();
             match sent {
                 Ok(kept) => {
                     studio.show_kept(player, &track, &kept.song_id, favorite);
@@ -124,7 +125,7 @@ impl WebStudioContext {
                 }
                 Err(e) => {
                     studio.decisions.end_refused(&ids);
-                    let reason = friendly_error(&e);
+                    let reason = friendly_error_in(&e, t);
                     studio.show_toast(t.player_keep_failed(&track.title, &reason));
                 }
             }
@@ -183,6 +184,7 @@ impl WebStudioContext {
         studio.record_curation_override_with_discovery(&song_id, Some(starred), None, None);
 
         let user = auth.peek_user_id();
+        let t = current_translator();
         spawn_forever(async move {
             let sent = auth.call(api::curation_star(req)).await;
             if auth.peek_user_id() != user || studio.decisions.is_gone() {
@@ -203,7 +205,7 @@ impl WebStudioContext {
                     }
                     studio.sync_starred_list(&track, &song_id, starred, None);
                     if starred {
-                        studio.decisions.say(current_translator().player_favorited());
+                        studio.decisions.say(t.player_favorited());
                     }
                 }
                 Err(e) => {
@@ -217,8 +219,7 @@ impl WebStudioContext {
                         None,
                         None,
                     );
-                    let t = current_translator();
-                    let reason = friendly_error(&e);
+                    let reason = friendly_error_in(&e, t);
                     studio.show_toast(t.player_favorite_failed(&track.title, &reason));
                 }
             }
@@ -283,6 +284,7 @@ impl WebStudioContext {
             }
         }
 
+        let t = current_translator();
         spawn(async move {
             match auth.call(api::curation_rate(req)).await {
                 Ok(res) => {
@@ -348,7 +350,8 @@ impl WebStudioContext {
                             }
                         }
                     }
-                    studio.show_toast(format!("Rating failed: {}", friendly_error(&e)));
+                    let reason = friendly_error_in(&e, t);
+                    studio.show_toast(t.player_rating_failed(&track.title, &reason));
                 }
             }
         });
@@ -423,6 +426,7 @@ impl WebStudioContext {
             track,
             preview: None,
         }));
+        let t = current_translator();
         spawn(async move {
             let checked = auth.call(api::curation_guard_preview(song_id.clone())).await;
             // Cancelled, or another song is asked for by now.
@@ -441,8 +445,9 @@ impl WebStudioContext {
                     }
                 }
                 Err(e) => {
+                    warn!("song check failed: {e}");
                     studio.guard_modal.set(None);
-                    studio.show_toast(format!("Guard check failed: {}", friendly_error(&e)));
+                    studio.show_toast(t.guard_song_check_failed());
                 }
             }
         });
@@ -466,10 +471,11 @@ impl WebStudioContext {
             undo: self.undo,
             waiting: self.pending_drops,
         };
+        let t = current_translator();
         let offered = removals.offer(
             &item,
             removal,
-            current_translator(),
+            t,
             move || {
                 waiting_drops::forget(&user, &undone);
                 studio.unhide_song(&undone, removal);
@@ -478,9 +484,9 @@ impl WebStudioContext {
             move |_| async move {
                 match removal {
                     Removal::Drop | Removal::Delete => {
-                        studio.send_drop(auth, player, sent, removal).await;
+                        studio.send_drop(auth, player, sent, removal, t).await;
                     }
-                    Removal::Hide => studio.send_hide(auth, player, sent).await,
+                    Removal::Hide => studio.send_hide(auth, player, sent, t).await,
                 }
             },
             move || match removal {
@@ -519,13 +525,13 @@ impl WebStudioContext {
         player: PlayerContext,
         item: PendingDropItem,
         removal: Removal,
+        t: Translator,
     ) {
         let user_id = auth.peek_user_id().unwrap_or_default();
         let sent = auth
             .call(api::curation_drop(drop_request(&item, removal)))
             .await;
         if removal == Removal::Drop && sent.as_ref().is_err_and(may_still_arrive) {
-            let t = current_translator();
             self.show_toast(t.undo_drop_waiting(&item.title));
             return;
         }
@@ -559,13 +565,19 @@ impl WebStudioContext {
             }
             Err(e) => {
                 self.unhide_song(&item, removal);
-                let reason = friendly_error(&e);
-                self.show_toast(removal.failure(current_translator(), &item.title, &reason));
+                let reason = friendly_error_in(&e, t);
+                self.show_toast(removal.failure(t, &item.title, &reason));
             }
         }
     }
 
-    async fn send_hide(mut self, auth: Auth, player: PlayerContext, item: PendingDropItem) {
+    async fn send_hide(
+        mut self,
+        auth: Auth,
+        player: PlayerContext,
+        item: PendingDropItem,
+        t: Translator,
+    ) {
         let (star, rate) = hide_requests(&item);
         let unstarred = auth.call(api::curation_star(star)).await;
         let rated = auth.call(api::curation_rate(rate)).await;
@@ -576,8 +588,8 @@ impl WebStudioContext {
                 self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
             }
             Err(e) => {
-                let reason = friendly_error(&e);
-                self.show_toast(Removal::Hide.failure(current_translator(), &item.title, &reason));
+                let reason = friendly_error_in(&e, t);
+                self.show_toast(Removal::Hide.failure(t, &item.title, &reason));
             }
         }
     }
@@ -601,6 +613,7 @@ impl WebStudioContext {
         if found.is_empty() {
             return;
         }
+        let t = current_translator();
         let undo = self.undo;
         let is_open = |item: &PendingDropItem| undo.is_open(&item.undo_key());
         for item in found.iter().filter(|item| !is_open(item)) {
@@ -616,7 +629,7 @@ impl WebStudioContext {
             if !due.contains(&item) {
                 self.unhide_song(&item, Removal::Drop);
             } else if !self.undo.is_open(&item.undo_key()) {
-                self.send_drop(auth, player, item, Removal::Drop).await;
+                self.send_drop(auth, player, item, Removal::Drop, t).await;
             }
         }
     }
@@ -744,6 +757,7 @@ impl WebStudioContext {
         let mut studio = *self;
         let album_id = preview.album_id;
         let protect_only = mode == AlbumGuardModalMode::ProtectAll;
+        let t = current_translator();
         spawn(async move {
             let req = DropAlbumRequest {
                 album_id: album_id.clone(),
@@ -786,7 +800,9 @@ impl WebStudioContext {
                     if let Some(m) = studio.album_guard_modal.write().as_mut() {
                         m.busy = false;
                     }
-                    studio.show_toast(format!("Album deletion failed: {}", friendly_error(&e)));
+                    let reason = friendly_error_in(&e, t);
+                    let removal = if protect_only { Removal::Hide } else { Removal::Delete };
+                    studio.show_toast(removal.failure(t, &current_modal.album_name, &reason));
                 }
             }
         });

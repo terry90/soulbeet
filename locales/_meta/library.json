@@ -1630,6 +1630,9 @@
     "context": "Short message when an album could not be checked for other listeners before deleting it",
     "android": "app"
   },
+  "guard.song_check_failed": {
+    "context": "Short message when a song could not be checked for other listeners before removing it from the library"
+  },
   "modal.applying": {
     "slot": "status",
     "context": "Saving a non-destructive change",

@@ -2473,7 +2473,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
         if (result.resultCode != SessionResult.RESULT_SUCCESS && isCurrent()) {
             val message = result.extras.getString(AutoCustomActions.EXTRA_ERROR_MESSAGE)
-                ?: "I couldn’t save that change. Try again in a moment."
+                ?: localizedContext().getString(R.string.player_change_not_saved)
             session.sendError(controller, SessionError(result.resultCode, message))
         }
         return result

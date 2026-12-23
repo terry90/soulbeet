@@ -157,6 +157,7 @@
   "guard.checking_album": "Проверка файлов альбома...",
   "guard.checking_album_body": "Проверка треков на диске и в плейлистах...",
   "guard.check_failed": "Не удалось проверить альбом. Ничего не удалено.",
+  "guard.song_check_failed": "Не удалось проверить трек. Ничего не удалено.",
   "guard.inspecting_protection": "Проверка защиты слушателей...",
   "guard.verifying_protection": "Проверка защиты слушателей...",
   "track_row.ambiguous_match": "Лучшее совпадение неоднозначно: выберите источник",

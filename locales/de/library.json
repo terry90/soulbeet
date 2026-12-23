@@ -145,6 +145,7 @@
   "guard.checking_album": "Albumdateien werden geprüft...",
   "guard.checking_album_body": "Titel auf der Festplatte und in Playlists werden geprüft...",
   "guard.check_failed": "Das Album konnte nicht geprüft werden. Es wurde nichts gelöscht.",
+  "guard.song_check_failed": "Der Titel konnte nicht geprüft werden. Es wurde nichts entfernt.",
   "guard.inspecting_protection": "Haushaltsschutz wird geprüft...",
   "guard.verifying_protection": "Haushaltsschutz wird überprüft...",
   "track_row.ambiguous_match": "Bester Treffer war mehrdeutig: Quelle wählen",

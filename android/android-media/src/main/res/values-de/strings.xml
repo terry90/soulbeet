@@ -14,6 +14,7 @@
     <string name="auto_continue_listening">Weiterhören</string>
     <string name="auto_radio_no_similar">Keine ähnlichen Titel gefunden. Probier einen anderen.</string>
     <string name="errors_retry">Erneut versuchen</string>
+    <string name="player_change_not_saved">Die Änderung wurde nicht gespeichert. Versuche es gleich noch einmal.</string>
     <string name="player_failed_load">Titel lädt nicht</string>
     <string name="player_failed_load_detail">Dieser Titel konnte nicht geladen werden.</string>
     <string name="player_failed_missing">Nicht mehr vorhanden</string>

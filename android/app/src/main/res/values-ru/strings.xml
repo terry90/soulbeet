@@ -932,6 +932,7 @@
     <string name="discover_pick_of">%1$s из %2$d</string>
     <string name="discover_preview_pending">Этот трек ещё добавляется. Скоро его можно будет включить.</string>
     <string name="discover_saved_living_mix_toast">Живой микс «%1$s» сохранен</string>
+    <string name="discover_triage_skip">Дальше</string>
     <string name="downloads_adding_to_library">Добавление в медиатеку</string>
     <string name="downloads_already_in">Уже в медиатеке: %1$d</string>
     <string name="downloads_batch_cancelled">Отменено: %1$d</string>
@@ -1126,6 +1127,7 @@
         <item quantity="other">Убрано %1$d трека</item>
     </plurals>
     <string name="player_days_left_short">%1$d дн.</string>
+    <string name="player_decisions_failed">Часть решений не удалось сохранить. Эти треки снова такие, как были.</string>
     <string name="player_disc_badge">ОБЗОР</string>
     <string name="player_discovery_badge">Обзор</string>
     <string name="player_discovery_badge_urgent">Обзор · %1$s</string>
@@ -1149,7 +1151,9 @@
     <string name="player_move_down">Ниже</string>
     <string name="player_move_song">Переместить %1$s</string>
     <string name="player_move_up">Выше</string>
+    <string name="player_not_on_this_device">Не на этом устройстве</string>
     <string name="player_on_device_badge">На %1$s</string>
+    <string name="player_on_this_device">На этом устройстве</string>
     <string name="player_playing_from">Сейчас играет из</string>
     <string name="player_queue_empty_hint">Включите трек, чтобы начать новую очередь.</string>
     <string name="player_queue_empty_remote_hint">Включите любой трек, альбом или микс, чтобы слушать на %1$s.</string>

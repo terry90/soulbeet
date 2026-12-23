@@ -145,6 +145,7 @@
   "guard.checking_album": "Comprobando archivos del álbum...",
   "guard.checking_album_body": "Verificando canciones en disco y en playlists...",
   "guard.check_failed": "No se pudo comprobar el álbum. No se ha eliminado nada.",
+  "guard.song_check_failed": "No se pudo comprobar esta canción. No se ha quitado nada.",
   "guard.inspecting_protection": "Comprobando protección del hogar...",
   "guard.verifying_protection": "Verificando protección del hogar...",
   "track_row.ambiguous_match": "La mejor coincidencia es ambigua: elige una fuente",

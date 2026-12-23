@@ -145,6 +145,7 @@
   "guard.checking_album": "Checking album files...",
   "guard.checking_album_body": "Verifying tracks on disk and in playlists...",
   "guard.check_failed": "Couldn’t check the album. Nothing was deleted.",
+  "guard.song_check_failed": "Couldn’t check this song. Nothing was removed.",
   "guard.inspecting_protection": "Inspecting household listener protection...",
   "guard.verifying_protection": "Verifying household listener protection...",
   "track_row.ambiguous_match": "Best match was ambiguous: pick a source",

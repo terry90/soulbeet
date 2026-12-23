@@ -892,6 +892,7 @@
     <string name="discover_pick_of">%1$s de %2$d</string>
     <string name="discover_preview_pending">Esta canción aún se está añadiendo. Podrá sonar en un momento.</string>
     <string name="discover_saved_living_mix_toast">Mix dinámico «%1$s» guardado</string>
+    <string name="discover_triage_skip">Saltar</string>
     <string name="downloads_adding_to_library">Añadiendo a la biblioteca</string>
     <string name="downloads_already_in">%1$d ya en tu biblioteca</string>
     <string name="downloads_batch_cancelled">%1$d canceladas</string>
@@ -1070,6 +1071,7 @@
         <item quantity="other">Se quitaron %1$d canciones</item>
     </plurals>
     <string name="player_days_left_short">%1$d d rest.</string>
+    <string name="player_decisions_failed">Algunas decisiones no se pudieron guardar. Esas canciones vuelven a estar como antes.</string>
     <string name="player_disc_badge">DESC</string>
     <string name="player_discovery_badge">Descubrimiento</string>
     <string name="player_discovery_badge_urgent">Descubrimiento · %1$s</string>
@@ -1093,7 +1095,9 @@
     <string name="player_move_down">Bajar</string>
     <string name="player_move_song">Mover %1$s</string>
     <string name="player_move_up">Subir</string>
+    <string name="player_not_on_this_device">No está en este dispositivo</string>
     <string name="player_on_device_badge">En %1$s</string>
+    <string name="player_on_this_device">En este dispositivo</string>
     <string name="player_playing_from">Reproduciendo desde</string>
     <string name="player_queue_empty_hint">Reproduce una canción para empezar una cola nueva.</string>
     <string name="player_queue_empty_remote_hint">Reproduce una canción, álbum o mix para escuchar en %1$s.</string>
