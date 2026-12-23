@@ -278,7 +278,7 @@ class FirstSongsTest {
             vm.firstSongs.changeLink(link)
             assertEquals(link, vm.uiState.value.firstSongsLink)
             vm.disconnectSession()
-            vm.uiState.first { !it.hasLoadedLibrarySnapshot }
+            vm.disconnectSessionJob?.join()
             assertEquals("", vm.uiState.value.firstSongsLink)
             assertNull(vm.uiState.value.libraryStats)
         }

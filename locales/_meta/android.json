@@ -3313,10 +3313,9 @@
     "context": "Resolving shared external URL",
     "android": "app"
   },
-  "android_share_starting_playback": {
-    "slot": "android_status",
-    "max_chars": 32,
-    "context": "Starting playback of resolved shared track",
+  "android_share_getting_ready": {
+    "slot": "android_toast",
+    "context": "After Play now on a song shared from another app: it is downloaded first, then it plays. {title} is the song.",
     "android": "app"
   },
   "android_share_add_to_library": {

@@ -10,6 +10,7 @@ import coil.ImageLoaderFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +21,7 @@ import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.ShareNotificationManager
 import org.soulbeet.app.data.ShareNotificationStateStore
 import org.soulbeet.app.data.ShareNotificationWorkScheduler
+import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.WaitingRemovalStore
 import org.soulbeet.app.widget.SoulbeetGlanceWidget
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
@@ -49,6 +51,8 @@ class SoulbeetApplication : Application(), ImageLoaderFactory {
      * commits (e.g. 5-second Undo flushes) never leak ad-hoc scopes or cancel mid-write.
      */
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    internal val signOut = SignOut(appScope)
 
     internal val listeningHistory = ListeningHistory()
 
@@ -115,6 +119,7 @@ class SoulbeetApplication : Application(), ImageLoaderFactory {
         )
 
         connectController.goOnWithoutScreen()
+        finishSignOut()
 
         SoulbeetCoreProvider.registerInitializer {
             initializeCoreFromPreferences()
@@ -136,6 +141,14 @@ class SoulbeetApplication : Application(), ImageLoaderFactory {
                 }
             }.onFailure { android.util.Log.w("SoulbeetSync", "Could not resume downloads", it) }
         }
+    }
+
+    /** Takes up a sign-out that the last process did not live to end. */
+    internal fun finishSignOut(api: () -> SoulbeetApiClient = { SoulbeetApiClient() }): Job = signOut.finish {
+        val account = preferencesStore.leavingAccount() ?: return@finish
+        connectController.controlled.forget()
+        signOut.tellServer(api(), account)
+        forgetAccount(this, preferencesStore, shareNotificationStateStore)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

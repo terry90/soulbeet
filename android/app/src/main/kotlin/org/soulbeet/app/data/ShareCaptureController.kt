@@ -14,8 +14,6 @@ data class ShareCaptureUiState(
     val resolved: ResolvedShareUrlUi? = null,
     val errorMessage: String? = null,
     val isOfflineError: Boolean = false,
-    val isSubmittingAction: Boolean = false,
-    val actionStatusMessage: String? = null,
     val pendingSharedTextWhileSignedOut: String? = null,
     /** Opened from Library: a link is pasted instead of shared. */
     val isImport: Boolean = false,
@@ -232,43 +230,9 @@ class ShareCaptureController(
         }
     }
 
-    /** Null where [isListed] led the listener to the download that is there already. */
-    suspend fun addTrackToLibrary(
-        config: PersistedAppConfig,
-        track: ResolvedShareUrlUi.Track,
-        isListed: suspend () -> Boolean,
-    ): Result<String>? {
-        _state.update { it.copy(isSubmittingAction = true, actionStatusMessage = "Adding to library...") }
-        if (isListed()) return null
-        val outcome = apiClient.acquireAndPlay(
-            config = config,
-            artist = track.artist,
-            title = track.title,
-            album = track.album,
-            recordingMbid = track.recordingMbid,
-            durationSecs = track.durationSecs,
-            playNow = false,
-        )
-        return when (outcome) {
-            is AcquireAndPlayOutcome.AlreadyOwned -> {
-                dismiss()
-                Result.success("\"${track.title}\" is already in your library.")
-            }
-            is AcquireAndPlayOutcome.Started -> {
-                dismiss()
-                Result.success("Added \"${track.title}\" to downloads. It will appear in your library shortly.")
-            }
-            is AcquireAndPlayOutcome.Failed -> {
-                _state.update {
-                    it.copy(
-                        isSubmittingAction = false,
-                        actionStatusMessage = null,
-                        errorMessage = outcome.message,
-                    )
-                }
-                Result.failure(IllegalStateException(outcome.message))
-            }
-        }
+    /** Nothing was asked for, so the sheet of [track] stays. */
+    fun refuse(track: ResolvedShareUrlUi.Track, why: String) = _state.update {
+        if (it.isOpen && it.resolved == track) it.copy(errorMessage = why) else it
     }
 
     fun updateReview(change: (PlaylistReviewUi) -> PlaylistReviewUi) = _state.update { state ->

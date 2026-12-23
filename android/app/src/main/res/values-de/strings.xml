@@ -735,6 +735,7 @@
     <string name="android_share_everyone_has_track">Alle haben diesen Titel bereits in ihrer Mediathek.</string>
     <string name="android_share_finishing_library">Wird in deiner Mediathek fertiggestellt...</string>
     <string name="android_share_from_user">Von %1$s</string>
+    <string name="android_share_getting_ready">„%1$s“ spielt, sobald der Titel da ist.</string>
     <string name="android_share_has_of_total">Hat %1$s von %2$s</string>
     <string name="android_share_ineligible_fallback">Dieses Element kann nicht aus deiner persönlichen Mediathek geteilt werden.</string>
     <string name="android_share_load_error">Geteilte Musik konnte nicht geladen werden.</string>
@@ -764,7 +765,6 @@
     <string name="android_share_single_track_title">Geteilter Titel</string>
     <string name="android_share_skipped_fallback">Einige Titel können nicht geteilt werden und werden übersprungen.</string>
     <string name="android_share_someone">Jemand</string>
-    <string name="android_share_starting_playback">Wiedergabe startet...</string>
     <string name="android_share_status_failed">FEHLER</string>
     <string name="android_share_status_partial">TEILWEISE</string>
     <string name="android_share_status_shared">GETEILT</string>

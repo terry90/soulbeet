@@ -119,8 +119,11 @@ class TransferImportController(
         // The row itself asks about whatever is kept, without its matches.
         val job = readState().matchPickers[item]?.draft?.found?.job.takeIf { way != null }
         scope.launch {
-            val answer = ask { it.resolveImportChoice(item, choice, job) }
-            importing -= item
+            val answer = try {
+                ask { it.resolveImportChoice(item, choice, job) }
+            } finally {
+                importing -= item
+            }
             answer?.fold(
                 // Looking again without a choice takes none away.
                 onSuccess = { change(item) { it.copy(draft = it.draft?.copy(isSent = way != null)) } },

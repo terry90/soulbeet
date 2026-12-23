@@ -787,6 +787,7 @@
     <string name="android_share_everyone_has_track">У всех уже есть этот трек в медиатеке.</string>
     <string name="android_share_finishing_library">Завершаем добавление в медиатеку...</string>
     <string name="android_share_from_user">От %1$s</string>
+    <string name="android_share_getting_ready">«%1$s» заиграет, как только загрузится.</string>
     <string name="android_share_has_of_total">Есть %1$s из %2$s</string>
     <string name="android_share_ineligible_fallback">Этим элементом нельзя поделиться из вашей личной медиатеки.</string>
     <string name="android_share_load_error">Не удалось загрузить общую музыку.</string>
@@ -816,7 +817,6 @@
     <string name="android_share_single_track_title">Общий трек</string>
     <string name="android_share_skipped_fallback">Некоторые треки нельзя отправить, они будут пропущены.</string>
     <string name="android_share_someone">Кто-то</string>
-    <string name="android_share_starting_playback">Запуск воспроизведения...</string>
     <string name="android_share_status_failed">ОШИБКА</string>
     <string name="android_share_status_partial">ЧАСТИЧНО</string>
     <string name="android_share_status_shared">ОТПРАВЛЕНО</string>

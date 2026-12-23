@@ -301,6 +301,9 @@ class SoulbeetConnectController internal constructor(
     @Volatile
     private var ownDeviceId = ""
 
+    @Volatile
+    private var isLeaving = false
+
     /** The device this phone controls, also for a process without a screen. */
     /** Left on a screen or without one. */
     internal val leftDevices = LeftDevices()
@@ -536,6 +539,7 @@ class SoulbeetConnectController internal constructor(
             if (commandWorkerJob.get()?.isActive == true) return
             val job = appScope.launch(start = CoroutineStart.LAZY) {
                 for (queued in commandChannel) {
+                    if (isLeaving) continue
                     when (queued.command) {
                         is FfiConnectCommand.EnqueueNext,
                         is FfiConnectCommand.EnqueueLast,
@@ -561,6 +565,7 @@ class SoulbeetConnectController internal constructor(
     }
 
     internal fun enqueueConnectCommand(command: FfiConnectCommand, sender: String = "") {
+        if (isLeaving) return
         if (command is FfiConnectCommand.TransferPlayback) {
             val askedHere = moves.open.value?.let { it.to == null } == true || tvConnect?.isClaiming == true
             if (!arrivals.take(command.moveId, command.snapshot, moves.clock().toULong())) return
@@ -760,6 +765,7 @@ class SoulbeetConnectController internal constructor(
      * Safe to invoke repeatedly; skips re-attaching if already bound to the exact same instance.
      */
     fun attachCore(core: CoreClient) {
+        if (isLeaving) return
         attached.set(true)
         registerVolumeObserver()
         networkWatch?.start()
@@ -809,16 +815,18 @@ class SoulbeetConnectController internal constructor(
                 }
 
                 override fun onSyncCompleted(report: FfiSyncReport) {
+                    if (!attached.get()) return
                     mediaRepository.notifyMixesSynced()
                     _events.tryEmit(ConnectControllerEvent.SyncCompleted(report))
                 }
 
                 override fun onOutboxDrained(report: FfiDrainReport) {
+                    if (!attached.get()) return
                     _events.tryEmit(ConnectControllerEvent.OutboxDrained(report))
                 }
 
                 override fun onCacheChanged(stats: FfiCacheStats) {
-                    _cacheStats.value = stats
+                    if (attached.get()) _cacheStats.value = stats
                 }
             },
         )
@@ -831,6 +839,7 @@ class SoulbeetConnectController internal constructor(
                 }
 
                 override fun onTransferImported(item: String, title: String, batchId: String?) {
+                    if (!attached.get()) return
                     _events.tryEmit(ConnectControllerEvent.TransferImported(title))
                 }
 
@@ -949,6 +958,24 @@ class SoulbeetConnectController internal constructor(
             runCatching { target.clearTransferListener() }
             runCatching { target.setLibraryImportsListener(null) }
         }
+    }
+
+    /** The account signs out. Until [accountLeft] no device and no library gets through to this phone. */
+    fun leaveAccount() {
+        isLeaving = true
+        forgetDevices()
+    }
+
+    fun accountLeft() {
+        forgetDevices()
+        isLeaving = false
+    }
+
+    private fun forgetDevices() {
+        detachAndDisconnect()
+        controlled.forget()
+        leftDevices.clear()
+        known.forget()
     }
 
     fun cancelDialJobs(clearConnectState: Boolean = false) {

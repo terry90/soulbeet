@@ -47,7 +47,10 @@ class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResour
     override fun after() {
         try {
             runTest(dispatcher) {
-                models.forEach { it.viewModelScope.end() }
+                models.forEach {
+                    it.disconnectSessionJob?.cancelAndJoin()
+                    it.viewModelScope.end()
+                }
                 (ApplicationProvider.getApplicationContext<Application>() as? SoulbeetApplication)?.appScope?.end()
             }
         } finally {

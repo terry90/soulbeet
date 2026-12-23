@@ -250,7 +250,6 @@ fun ShareCaptureSheet(
 
                     Button(
                         onClick = { onPlayTrackNow(track) },
-                        enabled = !state.isSubmittingAction,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.leafSolid,
                             contentColor = colors.leafInk,
@@ -260,22 +259,9 @@ fun ShareCaptureSheet(
                             .fillMaxWidth()
                             .heightIn(min = 52.dp),
                     ) {
-                        if (state.isSubmittingAction) {
-                            CircularProgressIndicator(
-                                color = colors.leafInk,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                state.actionStatusMessage ?: stringResource(R.string.android_share_starting_playback),
-                                style = type.body,
-                            )
-                        } else {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.android_common_play_now), style = type.body)
-                        }
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.android_common_play_now), style = type.body)
                     }
 
                     OutlinedButton(
@@ -287,7 +273,6 @@ fun ShareCaptureSheet(
                                 onAddTrackToLibrary(track)
                             }
                         },
-                        enabled = !state.isSubmittingAction,
                         shape = SoulbeetShapes.full,
                         border = BorderStroke(1.dp, colors.borderDefault),
                         modifier = Modifier

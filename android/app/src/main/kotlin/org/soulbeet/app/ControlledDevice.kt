@@ -123,6 +123,16 @@ internal class ControlledDevice(
 
     private fun end() {
         ControlledPlayer.current.value?.let { left.leave(connectState(), ownDeviceId(), it.deviceId) }
+        letGo()
+    }
+
+    /** It belongs to an account that is signed out. */
+    fun forget() {
+        letGo()
+        _words.value = null
+    }
+
+    private fun letGo() {
         deviceReach.forget()
         repository.setRemoteControlling(false)
         ControlledPlayer.showNotReached(false)

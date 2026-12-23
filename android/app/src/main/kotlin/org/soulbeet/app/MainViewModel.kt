@@ -8,7 +8,6 @@ import android.view.accessibility.AccessibilityManager
 import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.work.WorkManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +18,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.sync.Mutex
@@ -143,7 +144,6 @@ import org.soulbeet.app.data.solvedText
 import org.soulbeet.app.data.withTransfers
 import org.soulbeet.app.data.words
 import org.soulbeet.app.tv.TvHandoff
-import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.normalizeMixSlug
 import org.soulbeet.app.tv.tvPlaybackActive
@@ -245,7 +245,6 @@ import org.soulbeet.media.endlessFeelToKey
 import org.soulbeet.media.isPlayableOffline
 import org.soulbeet.media.normalizeEndlessFeelKey
 import org.soulbeet.media.parseEndlessFeel
-import java.io.File
 import java.time.LocalTime
 import java.text.NumberFormat
 import java.util.concurrent.ConcurrentHashMap
@@ -1302,7 +1301,15 @@ class MainViewModel @JvmOverloads constructor(
     private val librarySnapshotGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val localeChangeGen = java.util.concurrent.atomic.AtomicLong(0L)
     internal var localePreferenceJob: Job? = null
+    private val signOut = soulbeetApp?.signOut ?: SignOut(appScope)
     internal var disconnectSessionJob: Job? = null
+
+    /** What the listener decided is written down here. Signing out waits for it. */
+    private val decisionScope =
+        CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext.job))
+
+    /** What runs as long as this screen. Everything else belongs to the account. */
+    private val lasting: Set<Job>
 
     private val hiddenTriageIds = MutableStateFlow<Set<String>>(emptySet())
 
@@ -1674,7 +1681,8 @@ class MainViewModel @JvmOverloads constructor(
         // Observe persisted preferences (OLED, Offline Only, Auto secondary action, recent searches).
         viewModelScope.launch {
             var previousConfig: PersistedAppConfig? = null
-            prefsStore.configFlow.collectLatest { cfg ->
+            prefsStore.configFlow.collectLatest { stored ->
+                val cfg = if (signOut.isRunning) stored.signedOut() else stored
                 val prev = previousConfig
                 previousConfig = cfg
                 _uiState.update {
@@ -1948,11 +1956,12 @@ class MainViewModel @JvmOverloads constructor(
                 if (state.showLyricsPanel && !state.lyricsFetched) setShowLyricsPanel(true)
                 // It also tells what the server refused meanwhile.
                 refreshOutboxAndCacheStats()
-                if (state.config.isConfigured) settleWaitingRemovals(state.config)
+                if (state.config.isConfigured) viewModelScope.launch { settleWaitingRemovals(state.config) }
             }
         }
         viewModelScope.launch {
             connectController.events.collect { event ->
+                if (signOut.isRunning) return@collect
                 when (event) {
                     is ConnectControllerEvent.SyncCompleted -> {
                         setFavoritesOutdated(false)
@@ -2040,6 +2049,8 @@ class MainViewModel @JvmOverloads constructor(
                 if (remote) undoHost.withdrawGroup(UNDO_QUEUE)
             }
         }
+
+        lasting = viewModelScope.coroutineContext.job.children.toSet()
 
         // Boot core & hydrate local SQLite + discovery cache before flipping isBooting = false.
         viewModelScope.launch {
@@ -2277,6 +2288,7 @@ class MainViewModel @JvmOverloads constructor(
         preloadedNavidrome: FfiNavidromeCredentials? = null,
     ) {
         try {
+            signOut.awaitEnd()
             val baseSnapshot = prefsStore.getSnapshot()
             val candidateConfig = baseSnapshot.copy(
                 serverUrl = serverUrl,
@@ -2332,6 +2344,7 @@ class MainViewModel @JvmOverloads constructor(
             val resolvedUser = resolvedUserFromBoot.ifBlank { username }
             val resolvedRole = resolvedRoleFromBoot.ifBlank { "user" }
             sessionGen.incrementAndGet()
+            followedBefore.value = null
             folderAnswer.forget()
             resetDiscoveryHistory()
             discoveryMixEditor.reset()
@@ -2460,249 +2473,144 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** From here on nothing of the account comes back. What is left to do ends without this screen as well. */
     fun disconnectSession() {
-        linkDeviceController.close()
-        resumeJob?.cancel()
-        val currentConfig = _uiState.value.config
+        if (!signOut.begin()) return
+        val account = _uiState.value.run { config.copy(offlineOnly = staysOffline) }
+        noteRemovals(account)
+        val savedLink = pendingDeepLinkSaveJob
+        leaveAccount()
+        disconnectSessionJob = signOut.run(
+            steps = { endAccount(account, savedLink) },
+            ended = { unsent -> unsent?.let(::showNotice) },
+        )
+    }
+
+    /** First whatever could still bring music, then the music. A decision that is being written down goes on. */
+    private fun leaveAccount() {
         sessionGen.incrementAndGet()
-        folderAnswer.forget()
-        resetDiscoveryHistory()
-        discoveryMixEditor.reset()
-        manualSyncJob?.cancel()
-        localePreferenceJob?.cancel()
-        localePreferenceJob = null
-        localeChangeGen.incrementAndGet()
         SoulbeetCoreProvider.getOrNull()?.let { core ->
             runCatching { core.setWeatherCoordinates(null, null) }
         }
-        disconnectSessionJob = viewModelScope.launch {
-            offlineMode.reset()
-            localSearchJob?.cancel()
-            localSearchGen.incrementAndGet()
-            remoteSearchJob?.cancel()
-            remoteSearchGen.incrementAndGet()
-            closeCatalogPages()
-            albumDownloadJobs.values.forEach { it.cancel() }
-            albumDownloadJobs.clear()
-            acquireRequestJobs.values.forEach { it.cancel() }
-            acquireRequestJobs.clear()
-            acquireRequests.clear()
-            givesUp.values.forEach { it.cancel() }
-            givesUp.clear()
-            pendingAutoDownloadEvents.clear()
-            sourcePicks.clear()
-            direct.clear()
-            lastObservedDomainRefreshEpoch = 0L
-            lastObservedNotificationsRefreshEpoch = 0L
-            pendingShareRoute = null
-            val priorSaveDeepLinkJob = pendingDeepLinkSaveJob
-            pendingDeepLinkSaveJob = null
-            priorSaveDeepLinkJob?.cancel()
-            shareInbox.reset()
-            sharedBatchJob?.cancel()
-            sharedBatchJob = null
-            sharedBatchGen.incrementAndGet()
-            sharedBatchActionJob?.cancel()
-            sharedBatchActionJob = null
-            sharedBatchActionGen.incrementAndGet()
-            sharedBatchPollJob?.cancel()
-            sharedBatchPollJob = null
-            containerDetailJob?.cancel()
-            containerDetailJob = null
-            containerDetailGeneration.incrementAndGet()
-            mixDetailJob?.cancel()
-            mixDetailJob = null
-            mixDetailGen.incrementAndGet()
-            albumGuardPreviewJob?.cancel()
-            albumGuardPreviewJob = null
-            albumGuardPreviewGen.incrementAndGet()
-            runningAlbumDeletions.clear()
-            libraryTracks.reset()
-            librarySnapshotGen.incrementAndGet()
-            discoveryMetaJob?.cancel()
-            discoveryMetaJob = null
-            discoverRefreshJob?.cancel()
-            discoverRefreshJob = null
-            discoverRefreshGen.incrementAndGet()
-            freshLocationMixesJob?.cancel()
-            freshLocationMixesJob = null
-            mixesBoundaryTimerJob?.cancel()
-            mixesBoundaryTimerJob = null
-            coreDomainSyncJob?.cancel()
-            coreDomainSyncJob = null
-            mixesDomainSyncJob?.cancel()
-            mixesDomainSyncJob = null
-            weatherMixesCoreSyncJob?.cancel()
-            weatherMixesCoreSyncJob = null
-            stopDiscoveryProgressPolling()
-            lastHandledTerminalProgressKey = null
-            mixesBoundaryRetryAttempt = 0
-            lastServerEpoch = null
-            appliedRevisions = null
-            mixesValidUntilUnixMs = null
-            mixesLastLocalHour = null
-            mixesLastLocalWeekday = null
-            mixesLastDateKey = null
-            contextualMixesGen.incrementAndGet()
-            cultureProfileGen.incrementAndGet()
-            steerJob?.cancel()
-            steerJob = null
-            steerJobGen.incrementAndGet()
-            cultureUpdateJob?.cancel()
-            cultureUpdateJob = null
-            lastDiscoveryConfigKey = null
-            lyricsJob?.cancel()
-            lyricsJob = null
-            lyricsFetchSeq++
-            activeTrackDetailsJob?.cancel()
-            activeTrackDetailsJob = null
-            activeTrackDetailsGen.incrementAndGet()
-            remoteSnapshotHydrator.clear(clearUiState = false)
-            remotePositionTickerJob?.cancel()
-            remotePositionTickerJob = null
-            _controlledDeviceId.value = null
-            followedBefore.value = null
-            automaticRemote = false
-            SoulbeetMediaRepository.shared.setRemoteControlling(false)
-            leftDevices.clear()
-            connectController.cancelDialJobs(clearConnectState = true)
-            transferSyncJob?.cancel()
-            transferSyncJob = null
-            coverArtWarmJob?.cancel()
-            coverArtWarmJob = null
-            pinOperationJobs.values.forEach { it.cancel() }
-            pinOperationJobs.clear()
-            pinLabels.clear()
-            ManualPinDownloads.clear()
-            shareController.reset()
-            connectController.known.forget()
-            pendingOriginDispatch = null
-            _uiState.update {
-                it.copy(
-                    playbackOrigin = PlaybackOrigin.NonMix,
-                    showSettingsSheet = false,
-                    showNowPlayingSheet = false,
-                    showConnectSheet = false,
-                    controlledDeviceId = null,
-                    awayDevice = null,
-                    knownDevices = emptyList(),
-                    remoteTrackDetails = null,
-                    remoteDiscoveryInfo = null,
-                    remoteQueueTracks = emptyList(),
-                    optimisticRemoteVolume = null,
-                    optimisticRemoteMuted = null,
-                    droppedThere = null,
-                    keptSongs = emptySet(),
-                    isConnectingConnectWs = false,
-                    isRefreshingDiscovery = false,
-                    pinningTargets = emptyMap(),
-                    unpinningTargets = emptySet(),
-                )
+        SoulbeetCoreProvider.markUnconfigured()
+        connectController.leaveAccount()
+        setControlledDeviceInternal(null, clearDismissed = true)
+        viewModelScope.coroutineContext.job.children.filter { it !in lasting }.forEach { it.cancel() }
+
+        linkDeviceController.close()
+        folderAnswer.forget()
+        resetDiscoveryHistory()
+        discoveryMixEditor.reset()
+        localeChangeGen.incrementAndGet()
+        offlineMode.reset()
+        localSearchGen.incrementAndGet()
+        remoteSearchGen.incrementAndGet()
+        closeCatalogPages()
+        albumDownloadJobs.clear()
+        acquireRequestJobs.clear()
+        acquireRequests.clear()
+        givesUp.clear()
+        pendingAutoDownloadEvents.clear()
+        sourcePicks.clear()
+        direct.clear()
+        lastObservedDomainRefreshEpoch = 0L
+        lastObservedNotificationsRefreshEpoch = 0L
+        pendingShareRoute = null
+        pendingDeepLinkSaveJob = null
+        shareInbox.reset()
+        sharedBatchGen.incrementAndGet()
+        sharedBatchActionGen.incrementAndGet()
+        containerDetailGeneration.incrementAndGet()
+        mixDetailGen.incrementAndGet()
+        albumGuardPreviewGen.incrementAndGet()
+        runningAlbumDeletions.clear()
+        libraryTracks.reset()
+        librarySnapshotGen.incrementAndGet()
+        discoverRefreshGen.incrementAndGet()
+        stopDiscoveryProgressPolling()
+        lastHandledTerminalProgressKey = null
+        mixesBoundaryRetryAttempt = 0
+        lastServerEpoch = null
+        appliedRevisions = null
+        mixesValidUntilUnixMs = null
+        mixesLastLocalHour = null
+        mixesLastLocalWeekday = null
+        mixesLastDateKey = null
+        contextualMixesGen.incrementAndGet()
+        cultureProfileGen.incrementAndGet()
+        steerJobGen.incrementAndGet()
+        lastDiscoveryConfigKey = null
+        lyricsFetchSeq++
+        activeTrackDetailsGen.incrementAndGet()
+        pinOperationJobs.clear()
+        pinLabels.clear()
+        ManualPinDownloads.clear()
+        shareController.reset()
+        pendingOriginDispatch = null
+        // One star that waits for Undo could delete a file, so it is not among what is sent now.
+        oneStarRatings.forgetAll()
+        oneStarController.forget()
+        mediaRepository.setPendingDropTrackIds(emptySet())
+        shareCaptureController.forget()
+        vibeStudioController.resetForLogout()
+        stopMusic()
+        clearScreens()
+    }
+
+    private suspend fun endAccount(account: PersistedAppConfig, savedLink: Job?): String? {
+        val lastChanges = handOverRemovals()
+        runCatching { prefsStore.beginSignOut() }
+        // The app may still be opening the library.
+        withTimeoutOrNull(SignOut.STEP_LIMIT_MS) { SoulbeetCoreProvider.initializeOrNull() }
+        val core = SoulbeetCoreProvider.getOrNull()
+        withTimeoutOrNull(SignOut.STEP_LIMIT_MS) {
+            runCatching { core?.disconnectWs() }
+            runCatching { core?.disconnectTransfersWs() }
+        }
+        val unsent = endRemovals(account, lastChanges)
+        decisionScope.coroutineContext.job.cancelChildren()
+        SoulbeetCoreProvider.clear(markUnconfigured = true)
+        // The service played from that library until now.
+        stopMusic()
+        withContext(ioDispatcher) {
+            withTimeoutOrNull(SignOut.STEP_LIMIT_MS) {
+                runCatching { core?.setSoulbeetAuth(org.soulbeet.core.FfiSoulbeetAuth.None) }
+                runCatching { core?.shutdown() }
             }
-            // One star that waits for Undo could delete a file, so it is not among what is sent now.
-            oneStarRatings.forgetAll()
-            oneStarController.forget()
-            val unsent = endRemovals(currentConfig)
-            mediaRepository.setPendingDropTrackIds(emptySet())
-            mediaBridge.cancelSleepTimer()
-            mediaBridge.stopAndClear()
-            SoulbeetMediaRepository.shared.clearActiveTrack()
-            shareCaptureController.forget()
-            vibeStudioController.resetForLogout()
+            runCatching { core?.close() }
+        }
+        signOut.tellServer(apiClient, account)
+        savedLink?.join()
+        forgetAccount(appContext, prefsStore, shareNotificationStateStore, ioDispatcher) { cancelShareNotificationWorkAction() }
+        connectController.accountLeft()
+        librarySnapshotGen.incrementAndGet()
+        clearScreens()
+        return unsent
+    }
 
-            withContext(ioDispatcher) {
-                // 1. Best-effort server logout
-                runCatching { apiClient.logout(currentConfig) }
+    private fun stopMusic() {
+        mediaBridge.cancelSleepTimer()
+        mediaBridge.stopAndClear()
+        SoulbeetMediaRepository.shared.clearActiveTrack()
+    }
 
-                // 2. Shutdown and release CoreClient + WS BEFORE clearing notification state/shade
-                //    so an in-flight worker or WS callback cannot re-post after cleanup.
-                SoulbeetCoreProvider.getOrNull()?.let { core ->
-                    connectController.detachAndDisconnect(core)
-                    runCatching { core.disconnectWs() }
-                    runCatching { core.disconnectTransfersWs() }
-                    runCatching { core.setSoulbeetAuth(org.soulbeet.core.FfiSoulbeetAuth.None) }
-                    runCatching { core.shutdown() }
-                }
-                SoulbeetCoreProvider.clear(closeExisting = true, markUnconfigured = true)
-
-                // 3. Cancel scheduled background sync, auto-cache, and share notification jobs
-                runCatching {
-                    val wm = WorkManager.getInstance(appContext)
-                    wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_PERIODIC_SYNC)
-                    wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_PERIODIC_AUTO_CACHE)
-                    wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_IMMEDIATE_OUTBOX_DRAIN)
-                    wm.cancelAllWorkByTag(SoulbeetWorkScheduler.TAG_OUTBOX_RETRY)
-                    wm.cancelAllWorkByTag(DiscoveryPlayWorker.TAG)
-                    wm.cancelUniqueWork(SoulbeetWorkScheduler.WORK_MANUAL_PINS)
-                    wm.cancelAllWorkByTag(SoulbeetWorkScheduler.TAG_PIN_RETRY)
-                }
-                runCatching { cancelShareNotificationWorkAction() }
-                runCatching { ShareNotificationManager.cancelAllShareNotifications(appContext) }
-                runCatching { priorSaveDeepLinkJob?.join() }
-                runCatching { shareNotificationStateStore.clearForSignOut() }
-
-                // 4. Wipe local SQLite mirror/outbox and offline caches so another user never sees previous account data
-                deleteCoreStore(appContext)
-                runCatching {
-                    File(appContext.filesDir, "audio_cache").listFiles()?.forEach { it.deleteRecursively() }
-                }
-                runCatching {
-                    File(appContext.cacheDir, "cover_art").listFiles()?.forEach { it.deleteRecursively() }
-                }
-                runCatching { discoveryCache.clear() }
-
-                // 5. Clear stored session credentials and per-user locale override
-                prefsStore.clearSession()
-                SoulbeetMediaRepository.shared.clearEndlessSettings()
-
-                // 6. Reset app locale to Auto/System before updating signed-out widget
-                LocaleManager.applyAppLocale(
-                    context = appContext,
-                    tag = null,
-                    ioDispatcher = ioDispatcher,
-                )
-
-                // 7. Clear Home Screen widget only after session is unconfigured and cleared
-                SoulbeetWidgetUpdater.clearToSignedOut(appContext)
-            }
-
-            transferSyncJob?.cancel()
-            transferSyncJob = null
-            pendingImportedTitles.clear()
-            connectController.cancelDialJobs(clearConnectState = true)
-            hiddenTriageIds.value = emptySet()
-            droppedSongs.value = emptySet()
-            queueTracksById = emptyMap()
-            decisions.endAll()
-            _uiState.update {
-                AppUiState(
-                    isBooting = false,
-                    hasLoadedLibrarySnapshot = false,
-                    hasLoadedDiscoveryMeta = false,
-                    hasLoadedCultureProfile = false,
-                    isCompletingInitialSync = false,
-                    isConnectingConnectWs = false,
-                    isLoadingQueue = false,
-                    contextualMixes = emptyList(),
-                    cultureProfile = null,
-                    config = it.config.copy(
-                        authKind = StoredAuthKind.NONE,
-                        authToken = "",
-                        username = "",
-                        navidrome = null,
-                        localePreference = null,
-                        endlessEnabled = true,
-                        endlessFeel = org.soulbeet.media.ENDLESS_FEEL_BALANCED,
-                        endlessBatchSize = DEFAULT_ENDLESS_BATCH_SIZE,
-                        endlessTriggerRemaining = DEFAULT_ENDLESS_TRIGGER_REMAINING,
-                        endlessIncludeDiscovery = false,
-                    ),
-                    liveWeatherLocationEnabled = it.config.liveWeatherLocationEnabled,
-                    shareNotificationsEnabled = it.shareNotificationsEnabled,
-                    shareNotificationPreferenceLoaded = it.shareNotificationPreferenceLoaded,
-                )
-            }
-            unsent?.let(::showNotice)
+    /** What the next sign-in has already shown stays. */
+    private fun clearScreens() {
+        pendingImportedTitles.clear()
+        hiddenTriageIds.value = emptySet()
+        droppedSongs.value = emptySet()
+        queueTracksById = emptyMap()
+        decisions.endAll()
+        _uiState.update {
+            AppUiState(
+                isBooting = false,
+                config = it.config.signedOut(),
+                liveWeatherLocationEnabled = it.config.liveWeatherLocationEnabled,
+                shareNotificationsEnabled = it.shareNotificationsEnabled,
+                shareNotificationPreferenceLoaded = it.shareNotificationPreferenceLoaded,
+                connecting = it.connecting,
+                failedSignIn = it.failedSignIn,
+            )
         }
     }
 
@@ -4772,7 +4680,7 @@ class MainViewModel @JvmOverloads constructor(
             is IncomingRoute.DevicePairingUri -> {
                 viewModelScope.launch {
                     // A phone that is just being disconnected is signed out in a moment.
-                    disconnectSessionJob?.join()
+                    signOut.awaitEnd()
                     val cfg = if (_uiState.value.isBooting) prefsStore.getSnapshot() else _uiState.value.config
                     if (cfg.isConfigured) {
                         val name = cfg.username.ifBlank { savedLanguageString(R.string.android_settings_connected_account) }
@@ -4949,19 +4857,22 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    fun playSharedTrackNow(track: ResolvedShareUrlUi.Track) {
-        shareCaptureController.dismiss()
-        val ownedId = track.alreadyOwnedSongId?.takeIf { it.isNotBlank() }
-        if (ownedId != null) {
-            val asked = musicChoice()
-            viewModelScope.launch { playAcquiredSongById(ownedId, track.title, asked) }
-            return
-        }
+    fun playSharedTrackNow(track: ResolvedShareUrlUi.Track) = askForShared(track, play = true)
+
+    fun addSharedTrackToLibrary(track: ResolvedShareUrlUi.Track) = askForShared(track, play = false)
+
+    /** Its sheet stays and says why when nothing came of the press. */
+    private fun askForShared(track: ResolvedShareUrlUi.Track, play: Boolean) {
         viewModelScope.launch {
             val match = track.asMatch()
-            if (!opensTransfersFor(match)) {
-                getRemoteTrack(match, play = true)
-                showNotice("Getting \"${track.title}\" ready to play...")
+            val listed = askTransfersList(listOf(match))
+            when (val answer = askForTrack(match, play, track.alreadyOwnedSongId?.takeIf(String::isNotBlank), listed)) {
+                is TrackAnswer.Nothing -> shareCaptureController.refuse(track, answer.why)
+                TrackAnswer.Opened -> shareCaptureController.dismiss()
+                TrackAnswer.Asked -> {
+                    shareCaptureController.dismiss()
+                    if (play) showNotice(localized(R.string.android_share_getting_ready, track.title))
+                }
             }
         }
     }
@@ -4982,17 +4893,6 @@ class MainViewModel @JvmOverloads constructor(
         provider = platform,
     )
 
-    /** Leads to a shared song that is on the list already, so that it is not downloaded once more. */
-    private suspend fun opensTransfersFor(match: FfiOnlineTrackMatch): Boolean {
-        val listed = askTransfersList(listOf(match))
-        val opens = _uiState.value.copy(listedSongs = listed).catalogStates.of(match) is CatalogSlot.InTransfers
-        if (opens) {
-            shareCaptureController.dismiss()
-            setShowTransfersSheet(true)
-        }
-        return opens
-    }
-
     fun addOwnedSharedTrackToQueue(songId: String) {
         shareCaptureController.dismiss()
         viewModelScope.launch {
@@ -5006,14 +4906,6 @@ class MainViewModel @JvmOverloads constructor(
             } else {
                 showNotice("Could not find track in local library", isError = true)
             }
-        }
-    }
-
-    fun addSharedTrackToLibrary(track: ResolvedShareUrlUi.Track) {
-        viewModelScope.launch {
-            shareCaptureController
-                .addTrackToLibrary(_uiState.value.config, track) { opensTransfersFor(track.asMatch()) }
-                ?.onSuccess { message -> showNotice(message) }
         }
     }
 
@@ -6568,7 +6460,7 @@ class MainViewModel @JvmOverloads constructor(
                 }.isSuccess
             }
         }
-        viewModelScope.launch {
+        decisionScope.launch {
             val saved = if (press == null) save() else heartPresses.save(press, save)
             decisions.end(song)
             if (!saved) {
@@ -6671,7 +6563,7 @@ class MainViewModel @JvmOverloads constructor(
                 group = if (action.mode == PendingDropMode.DropDiscovery) UNDO_DROPS else UNDO_DELETIONS,
                 alone = action.mode == PendingDropMode.DropDiscovery,
                 onUndo = { undoRemoval(action, there) },
-                onCommit = { if (there?.sent?.await() != false) commitDropMutation(action) },
+                onCommit = { if (there?.sent?.await() != false) commitDropMutation(action, accountOf(cfg)) },
                 onLeave = {
                     if (there?.sent?.await() != false) {
                         sendLastRemoval(cfg, action)
@@ -6717,32 +6609,46 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The app closes or the session ends, so the outbox is too late for what is still open. */
     private suspend fun sendLastRemoval(cfg: PersistedAppConfig, action: PendingDropAction) {
-        if (cfg.offlineOnly || !apiClient.sendRemoval(cfg, action)) return
+        if (leavesOffline || !apiClient.sendRemoval(cfg, action)) return
         waitingRemovals.forget(accountOf(cfg), action)
         if (action.leavesLists && action.trackId.isNotBlank()) {
             runCatching { coreClientProvider()?.deleteTracksLocal(listOf(action.trackId)) }
         }
     }
 
+    /** Offline only is on or was just switched on. A press before that asks nothing of the server any more. */
+    private val AppUiState.staysOffline: Boolean
+        get() = if (offlineChange?.saving == true) offlineChange.on else config.offlineOnly
+
+    @Volatile
+    private var leavesOffline = false
+
     /** Sends what can still be undone and writes it down until that got through. */
     private fun leaveRemovals(cfg: PersistedAppConfig): Job {
+        noteRemovals(cfg)
+        return handOverRemovals()
+    }
+
+    private fun noteRemovals(cfg: PersistedAppConfig) {
+        leavesOffline = _uiState.value.staysOffline
         _uiState.value.removals
             .filter { undoHost.isOpen(it.undoKey) }
             .forEach { waitingRemovals.remember(accountOf(cfg), it) }
-        return undoHost.leave().also { waitingRemovals.leaving = it }
     }
+
+    private fun handOverRemovals(): Job = undoHost.leave().also { waitingRemovals.leaving = it }
 
     /**
      * Gives the server what is left while the sign-in still counts. The library of this device goes
      * with the session, so what does not get through is given up. Returns what the listener has to
      * hear about that.
      */
-    private suspend fun endRemovals(cfg: PersistedAppConfig): String? {
+    private suspend fun endRemovals(cfg: PersistedAppConfig, leaving: Job): String? {
         val account = accountOf(cfg)
-        val leaving = leaveRemovals(cfg)
         val core = coreClientProvider()
         withTimeoutOrNull(UndoHost.LEAVE_LIMIT_MS) {
-            // Every press of a heart is written down first.
+            // Every press is written down first.
+            decisionScope.coroutineContext.job.children.toList().joinAll()
             heartPresses.afterThem { }
             runCatching { core?.drainOutboxLast() }
         }
@@ -6763,7 +6669,6 @@ class MainViewModel @JvmOverloads constructor(
         }
         val settled = noted.filter { it !in doubtful || there.containsKey(it) }
         settled.forEach { waitingRemovals.forget(account, it) }
-        _uiState.update { it.copy(removals = emptyList()) }
         val lost = changes + settled.count { there[it] != false }
         if (lost == 0) return null
         return LocalizedContext.wrapSaved(appContext).resources
@@ -6782,7 +6687,7 @@ class MainViewModel @JvmOverloads constructor(
             val (drops, others) = withContext(ioDispatcher) { waitingRemovals.ofAccount(account) }
                 .filterNot { waitsForUndo(it.ids) }
                 .partition { it.mode == PendingDropMode.DropDiscovery }
-            drops.forEach { commitDropMutation(it) }
+            drops.forEach { commitDropMutation(it, account) }
             // The next look at the app asks about the others, because each is told only once.
             if (cfg.offlineOnly || !SoulbeetApplication.isAppInForeground.value) return
             val there = others.filterNot { isOnItsWay(core, it) }.mapNotNull { action ->
@@ -6909,7 +6814,7 @@ class MainViewModel @JvmOverloads constructor(
         val prevState = _uiState.value
         val press = heartPresses.add(trackId, show)
         _uiState.update(show)
-        viewModelScope.launch {
+        decisionScope.launch {
             if (heartPresses.save(press, save)) {
                 settleHeart(trackId, starred)
                 return@launch
@@ -7110,7 +7015,7 @@ class MainViewModel @JvmOverloads constructor(
         }
         val before = showRating(trackId, clamped)
         if (core == null) return
-        viewModelScope.launch { saveRating(core, trackId, title, clamped, discoveryTrackId, press, before) }
+        decisionScope.launch { saveRating(core, trackId, title, clamped, discoveryTrackId, press, before) }
     }
 
     /** Shows a rating in every list and answers what was there before. */
@@ -7550,8 +7455,10 @@ class MainViewModel @JvmOverloads constructor(
         )
     }
 
-    internal suspend fun commitDropMutation(action: PendingDropAction) {
-        val account = accountOf(_uiState.value.config)
+    internal suspend fun commitDropMutation(
+        action: PendingDropAction,
+        account: String = accountOf(_uiState.value.config),
+    ) {
         val isDeletion = action.mode == PendingDropMode.DeleteFromLibrary
         try {
             if (isDeletion) waitingRemovals.remember(account, action)
@@ -8213,19 +8120,22 @@ class MainViewModel @JvmOverloads constructor(
         return isHeld
     }
 
-    /** Whether nothing can be downloaded with [cfg], which is told then. */
-    private fun isCatalogClosed(cfg: PersistedAppConfig): Boolean {
-        if (isHeldOffline()) return true
-        if (!cfg.isConfigured) showNotice(localized(R.string.errors_server_unreachable), isError = true)
-        return !cfg.isConfigured
+    /** Why nothing can be downloaded with [cfg]. */
+    private fun whyCatalogIsClosed(cfg: PersistedAppConfig): String? = when {
+        cfg.offlineOnly -> localized(R.string.modal_offline_refused)
+        !cfg.isConfigured -> localized(R.string.errors_server_unreachable)
+        else -> null
     }
 
-    /** Says so while the list of transfers is old. What is asked for may be on its way already. */
-    private fun isHeldByOldList(): Boolean {
-        val isHeld = _uiState.value.holdsRequests
-        if (isHeld) showNotice(localized(R.string.search_held_no_connection), isError = true)
-        return isHeld
-    }
+    /** Whether nothing can be downloaded with [cfg], which is told then. */
+    private fun isCatalogClosed(cfg: PersistedAppConfig): Boolean =
+        whyCatalogIsClosed(cfg)?.also { showNotice(it, isError = true) } != null
+
+    /** While the list of transfers is old, what is asked for may be on its way already. */
+    private fun whyListHolds(): String? =
+        if (_uiState.value.holdsRequests) localized(R.string.search_held_no_connection) else null
+
+    private fun isHeldByOldList(): Boolean = whyListHolds()?.also { showNotice(it, isError = true) } != null
 
     private fun setAlbumDownload(key: String, download: AlbumDownloadState) {
         _uiState.update { it.copy(albumDownloadStates = it.albumDownloadStates + (key to download)) }
@@ -8385,31 +8295,60 @@ class MainViewModel @JvmOverloads constructor(
         )
     }
 
-    /** Asks the server for a song once, however often it is pressed, and plays it only with [play]. */
+    /** Gets a song of the catalog. Its row says by itself that it is here or on its way. */
     fun getRemoteTrack(match: FfiOnlineTrackMatch, play: Boolean) {
-        val state = _uiState.value
+        val answer = askForTrack(match, play) as? TrackAnswer.Nothing ?: return
+        if (!answer.isInRow) showNotice(answer.why, isError = true)
+    }
+
+    /** What came of asking for a song. */
+    private sealed interface TrackAnswer {
+        data object Asked : TrackAnswer
+
+        /** It plays from the library, or its sources or Transfers opened. */
+        data object Opened : TrackAnswer
+
+        data class Nothing(val why: String, val isInRow: Boolean = false) : TrackAnswer
+    }
+
+    /**
+     * The one way to ask the server for a song: once, however often it is pressed. It plays only with [play].
+     * [ownedId] and [listed] tell of a song that has no row whether it is here or on its way.
+     */
+    private fun askForTrack(
+        match: FfiOnlineTrackMatch,
+        play: Boolean,
+        ownedId: String? = null,
+        listed: Map<String, FfiTransferState>? = null,
+    ): TrackAnswer {
+        val state = _uiState.value.let { if (listed == null) it else it.copy(listedSongs = listed) }
         val cfg = state.config
-        if (isCatalogClosed(cfg)) return
+        if (ownedId == null) whyCatalogIsClosed(cfg)?.let { return TrackAnswer.Nothing(it) }
         val key = acquireTrackKey(match)
-        when (state.catalogStates.of(match)) {
-            is CatalogSlot.Getting -> return
+        val slot = if (ownedId != null) CatalogSlot.Ready else state.catalogStates.of(match)
+        when (slot) {
+            is CatalogSlot.Getting -> return isOnItsWay
             CatalogSlot.Ready -> {
-                val asked = musicChoice().takeIf { play } ?: return
-                val songId = state.catalogStates.songId(match) ?: return
+                val songId = ownedId ?: state.catalogStates.songId(match)
+                if (!play || songId == null) {
+                    return TrackAnswer.Nothing(localized(R.string.search_already_in_library, match.title), isInRow = true)
+                }
+                val asked = musicChoice()
                 viewModelScope.launch { playAcquiredSongById(songId, match.title, asked) }
-                return
+                return TrackAnswer.Opened
             }
             CatalogSlot.Choose -> {
                 (state.trackAcquireStates[key] as? TrackAcquireState.NeedsManualChoice)?.let { openDownloadOptions(key, it) }
-                return
+                return TrackAnswer.Opened
             }
             is CatalogSlot.InTransfers -> {
                 setShowTransfersSheet(true)
-                return
+                return TrackAnswer.Opened
             }
             is CatalogSlot.Failed, CatalogSlot.Get -> Unit
         }
-        if (isHeldByOldList()) return
+        if (listed?.get(key) in RUNNING_TRANSFERS) return isOnItsWay
+        whyListHolds()?.let { return TrackAnswer.Nothing(it) }
 
         val core = coreClientProvider()
         if (core != null && state.transferSnapshot?.connected != true) {
@@ -8494,7 +8433,11 @@ class MainViewModel @JvmOverloads constructor(
                 acquireRequestJobs.remove(key)
             }
         }
+        return TrackAnswer.Asked
     }
+
+    private val isOnItsWay: TrackAnswer
+        get() = TrackAnswer.Nothing(localized(R.string.search_state_already_downloading), isInRow = true)
 
     /**
      * The song [asked] for is in the library, where it may always have been. It plays unless other music
@@ -8941,12 +8884,12 @@ class MainViewModel @JvmOverloads constructor(
     ): Boolean {
         val core = coreClientProvider()
         val track = prefetchedTrack ?: withContext(ioDispatcher) {
-            core?.getTrack(songId) ?: run {
+            runCatching { core?.getTrack(songId) }.getOrNull() ?: run {
                 runCatching { core?.syncSongById(songId) }.getOrNull()
             } ?: run {
                 pushWeatherCoordinatesToCore(core, _uiState.value.config)
                 runCatching { core?.let { SoulbeetWorkScheduler.syncLibrary(appContext, it) } }
-                core?.getTrack(songId)
+                runCatching { core?.getTrack(songId) }.getOrNull()
             }
         }
         refreshLibrarySnapshot()
@@ -9529,6 +9472,7 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         if (!tryAcquirePlaylistMutation()) return
+        val session = sessionGen.get()
         viewModelScope.launch {
             try {
                 val result = apiClient.createPlaylist(
@@ -9555,7 +9499,7 @@ class MainViewModel @JvmOverloads constructor(
                     },
                 )
             } finally {
-                _uiState.update { it.copy(playlistMutationInFlight = false) }
+                if (sessionGen.get() == session) _uiState.update { it.copy(playlistMutationInFlight = false) }
             }
         }
     }
@@ -9578,6 +9522,7 @@ class MainViewModel @JvmOverloads constructor(
         val state = _uiState.value
         val dialog = state.saveQueue ?: return
         if (dialog.saving || dialog.blocked != null || name.isBlank() || !tryAcquirePlaylistMutation()) return
+        val session = sessionGen.get()
         _uiState.update { it.copy(saveQueue = dialog.copy(saving = true, error = null)) }
         viewModelScope.launch {
             try {
@@ -9595,7 +9540,7 @@ class MainViewModel @JvmOverloads constructor(
                     },
                 )
             } finally {
-                _uiState.update { it.copy(playlistMutationInFlight = false) }
+                if (sessionGen.get() == session) _uiState.update { it.copy(playlistMutationInFlight = false) }
             }
         }
     }
@@ -9612,6 +9557,7 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         if (!tryAcquirePlaylistMutation()) return
+        val session = sessionGen.get()
         viewModelScope.launch {
             try {
                 val result = apiClient.updatePlaylist(
@@ -9656,7 +9602,7 @@ class MainViewModel @JvmOverloads constructor(
                     },
                 )
             } finally {
-                _uiState.update { it.copy(playlistMutationInFlight = false) }
+                if (sessionGen.get() == session) _uiState.update { it.copy(playlistMutationInFlight = false) }
             }
         }
     }
@@ -9668,6 +9614,7 @@ class MainViewModel @JvmOverloads constructor(
             return false
         }
         if (!tryAcquirePlaylistMutation()) return false
+        val session = sessionGen.get()
         _uiState.update { it.copy(deletingPlaylistId = playlistId) }
         viewModelScope.launch {
             try {
@@ -9720,7 +9667,7 @@ class MainViewModel @JvmOverloads constructor(
                     },
                 )
             } finally {
-                _uiState.update { state ->
+                if (sessionGen.get() == session) _uiState.update { state ->
                     state.copy(
                         playlistMutationInFlight = false,
                         deletingPlaylistId = if (state.deletingPlaylistId == playlistId) null else state.deletingPlaylistId,
@@ -9742,6 +9689,7 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         if (!tryAcquirePlaylistMutation()) return
+        val session = sessionGen.get()
         viewModelScope.launch {
             try {
                 val result = apiClient.addPlaylistTracks(cfg, playlist.id, songs.songIds)
@@ -9758,7 +9706,7 @@ class MainViewModel @JvmOverloads constructor(
                     },
                 )
             } finally {
-                _uiState.update { it.copy(playlistMutationInFlight = false) }
+                if (sessionGen.get() == session) _uiState.update { it.copy(playlistMutationInFlight = false) }
             }
         }
     }
@@ -9774,6 +9722,7 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         if (!tryAcquirePlaylistMutation()) return
+        val session = sessionGen.get()
         val openGen = containerDetailGeneration.get()
         var removedEntries: List<Pair<Int, FfiTrack>> = emptyList()
         _uiState.update { state ->
@@ -9831,7 +9780,7 @@ class MainViewModel @JvmOverloads constructor(
                     },
                 )
             } finally {
-                _uiState.update { it.copy(playlistMutationInFlight = false) }
+                if (sessionGen.get() == session) _uiState.update { it.copy(playlistMutationInFlight = false) }
             }
         }
     }
@@ -11734,6 +11683,8 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     private fun postNotice(next: UiNotice, durationMs: Long) {
+        // It would be about the account that is leaving.
+        if (signOut.isRunning) return
         bannerClearJob?.cancel()
         _uiState.update { it.copy(notice = next) }
         val timeout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -12093,6 +12044,14 @@ internal fun acquireTrackKey(
     val normAlbum = album?.trim().orEmpty().lowercase(java.util.Locale.ROOT)
     return "$normArtist::$normTitle::$normAlbum"
 }
+
+private val RUNNING_TRANSFERS = setOf(
+    FfiTransferState.QUEUED,
+    FfiTransferState.DOWNLOADING,
+    FfiTransferState.WAITING,
+    FfiTransferState.ORGANIZING,
+    FfiTransferState.ADDING,
+)
 
 internal fun acquireTrackKey(match: FfiOnlineTrackMatch): String = acquireTrackKey(
     mbid = match.mbid,
