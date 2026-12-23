@@ -26,6 +26,15 @@ pub struct OpenedLibrary {
     account: String,
     /// None for the library from before accounts had their own.
     folder: Option<String>,
+    #[serde(default)]
+    upgrading: bool,
+}
+
+impl OpenedLibrary {
+    /// Only for a session that was already signed in before libraries were separated.
+    pub fn from_legacy_session(account: &str) -> Self {
+        Self { account: key(account), folder: None, upgrading: true }
+    }
 }
 
 fn key(account: &str) -> String {
@@ -149,14 +158,19 @@ async fn folders(config: &ClientConfig) -> CoreResult<Vec<Option<String>>> {
     Ok(found)
 }
 
-/// The library at the places of `config` is from before accounts had their own. It stays with the
-/// first account that opens it, also after a restart.
-async fn by_address(config: &ClientConfig, key: &str) -> CoreResult<Option<String>> {
-    if !tokio::fs::try_exists(&apart(config, key)?.db_path).await? {
-        let pool = open_pool(&config.db_path).await?;
-        let is_own = claim(&pool, key).await?;
-        pool.close().await;
-        if is_own {
+/// A new sign-in must never inherit an unidentified library left behind at sign-out.
+async fn by_address(config: &ClientConfig, key: &str, upgrading: bool) -> CoreResult<Option<String>> {
+    if !tokio::fs::try_exists(&apart(config, key)?.db_path).await?
+        && tokio::fs::try_exists(&config.db_path).await?
+    {
+        if upgrading {
+            let pool = open_pool(&config.db_path).await?;
+            let is_own = claim(&pool, key).await?;
+            pool.close().await;
+            if is_own {
+                return Ok(None);
+            }
+        } else if look(&config.db_path, None).await?.owner.as_deref() == Some(key) {
             return Ok(None);
         }
     }
@@ -202,7 +216,7 @@ async fn by_server(
     if libraries.iter().any(is_of_address) {
         return Ok(Some(self::key(on_server)));
     }
-    by_address(config, key).await
+    Ok(Some(key.to_string()))
 }
 
 impl SoulbeetCore {
@@ -222,10 +236,10 @@ impl SoulbeetCore {
         let again = opened.filter(|opened| opened.account == account);
         let folder = match (on_server, again) {
             (Some(on_server), again) => by_server(&config, &account, on_server, again).await?,
-            (None, Some(again)) if folders(&config).await?.contains(&again.folder) => {
+            (None, Some(again)) if !again.upgrading && folders(&config).await?.contains(&again.folder) => {
                 again.folder.clone()
             }
-            _ => by_address(&config, &account).await?,
+            _ => by_address(&config, &account, again.is_some_and(|session| session.upgrading)).await?,
         };
         let config = places(&config, folder.as_deref())?;
         let pool = open_pool(&config.db_path).await?;
@@ -234,7 +248,7 @@ impl SoulbeetCore {
             set_cursor(&pool, ON_SERVER, on_server).await?;
         }
         let core = Self::with_pool(config, pool).await?;
-        Ok((core, OpenedLibrary { account, folder }))
+        Ok((core, OpenedLibrary { account, folder, upgrading: false }))
     }
 
     /// Where the library and the downloaded songs of this account are.

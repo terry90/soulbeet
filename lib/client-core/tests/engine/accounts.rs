@@ -72,6 +72,12 @@ async fn open(
     SoulbeetCore::init_for(cfg, account, on_server, opened).await.unwrap()
 }
 
+/// The saved session on an upgrade, before the server has named the library.
+async fn upgrade(state: &StubState, dir: &TempDir, account: &str) -> SoulbeetCore {
+    let saved = OpenedLibrary::from_legacy_session(account);
+    open(state, dir, account, None, Some(&saved)).await.0
+}
+
 async fn favorites(core: &SoulbeetCore) -> Vec<String> {
     let songs = core.list_starred_tracks().await.unwrap();
     songs.into_iter().map(|song| song.id).collect()
@@ -98,8 +104,12 @@ async fn the_library_of_the_last_release_stays_with_who_is_signed_in_and_nobody_
     start_stub_server(state.clone()).await;
     let file = library_of_beta_5(&dir).await;
 
-    for _start in 0..2 {
-        let anna = sign_in(&state, &dir, ANNA).await;
+    for start in 0..2 {
+        let anna = if start == 0 {
+            upgrade(&state, &dir, ANNA).await
+        } else {
+            sign_in(&state, &dir, ANNA).await
+        };
         assert_eq!(favorites(&anna).await, ["s1", "s2"]);
         assert_eq!(anna.pending_outbox().await.unwrap().len(), 1);
         assert!(anna.has_synced().await.unwrap());
@@ -124,6 +134,32 @@ async fn the_library_of_the_last_release_stays_with_who_is_signed_in_and_nobody_
 }
 
 #[tokio::test]
+async fn signing_in_after_a_signed_out_upgrade_never_claims_an_unidentified_library() {
+    for server_key in [None, Some("server-ben")] {
+        let dir = TempDir::new().unwrap();
+        let state = Arc::new(StubState::default());
+        start_stub_server(state.clone()).await;
+        let file = library_of_beta_5(&dir).await;
+        let mut opened = None;
+        for _ in 0..3 {
+            let (ben, library) = open(&state, &dir, BEN, server_key, opened.as_ref()).await;
+            assert!(favorites(&ben).await.is_empty());
+            assert!(!plays_from_disk(&ben, "s2").await);
+            assert!(ben.pending_outbox().await.unwrap().is_empty());
+            ben.drain_outbox().await.unwrap();
+            assert!(state.curation_log.lock().await.is_empty());
+            opened = Some(saved(library));
+        }
+        assert!(file.is_file());
+        // Restoring the original session still recovers the download and queued edit.
+        let anna = upgrade(&state, &dir, ANNA).await;
+        assert!(is_whole(&anna).await);
+        anna.drain_outbox().await.unwrap();
+        assert_eq!(*state.curation_log.lock().await, ["star:s1:true"]);
+    }
+}
+
+#[tokio::test]
 async fn each_account_finds_its_own_waiting_changes_again() {
     let dir = TempDir::new().unwrap();
     let state = Arc::new(StubState::default());
@@ -135,7 +171,7 @@ async fn each_account_finds_its_own_waiting_changes_again() {
     press(&before, "s1").await;
     drop(before);
 
-    let anna = sign_in(&state, &dir, ANNA).await;
+    let anna = upgrade(&state, &dir, ANNA).await;
     assert_eq!(favorites(&anna).await, ["s1"]);
     let ben = sign_in(&state, &dir, BEN).await;
     ben.sync_now(true).await.unwrap();
@@ -213,7 +249,7 @@ async fn a_server_under_another_address_opens_the_same_library() {
         let dir = TempDir::new().unwrap();
         let store = library_with_a_pin(&dir).await;
         if before == "opened by address" {
-            assert!(is_whole(&sign_in(&state, &dir, AT_HOME).await).await);
+            assert!(is_whole(&upgrade(&state, &dir, AT_HOME).await).await);
         }
         if before == "in a folder" {
             let like_it = TempDir::new().unwrap();
@@ -225,7 +261,11 @@ async fn a_server_under_another_address_opens_the_same_library() {
             std::fs::rename(store, dir.path().join(folder)).unwrap();
             sign_in(&state, &dir, BEN_AT_HOME).await;
         }
-        let anna = sign_in(&state, &dir, AT_HOME).await;
+        let anna = if before == "released" {
+            upgrade(&state, &dir, AT_HOME).await
+        } else {
+            sign_in(&state, &dir, AT_HOME).await
+        };
         assert!(is_whole(&anna).await, "{before}");
         meets_the_server(&state, &anna, KEY_OF_ANNA).await;
         drop(anna);
@@ -255,7 +295,7 @@ async fn nobody_else_opens_it_at_either_address() {
     start_stub_server(state.clone()).await;
     let dir = TempDir::new().unwrap();
     library_with_a_pin(&dir).await;
-    let anna = sign_in(&state, &dir, AT_HOME).await;
+    let anna = upgrade(&state, &dir, AT_HOME).await;
     meets_the_server(&state, &anna, KEY_OF_ANNA).await;
     drop(anna);
     for (account, key) in [
@@ -286,6 +326,7 @@ async fn a_server_that_does_not_name_the_account_goes_by_its_address() {
     start_stub_server(state.clone()).await;
     let dir = TempDir::new().unwrap();
     library_with_a_pin(&dir).await;
+    upgrade(&state, &dir, AT_HOME).await;
     for (account, whole) in [(AT_HOME, true), (AT_DOMAIN, false), (AT_HOME, true)] {
         let (anna, opened) = open(&state, &dir, account, None, None).await;
         anna.fetch_bootstrap().await.unwrap();
@@ -308,6 +349,7 @@ async fn of_two_libraries_of_an_account_the_one_that_would_be_missed_is_opened()
     start_stub_server(state.clone()).await;
     let dir = TempDir::new().unwrap();
     library_with_a_pin(&dir).await;
+    upgrade(&state, &dir, AT_HOME).await;
     let mut stores = Vec::new();
     for account in [AT_HOME, AT_DOMAIN] {
         let anna = sign_in(&state, &dir, account).await;
@@ -339,7 +381,7 @@ async fn of_two_libraries_that_would_be_missed_each_address_opens_its_own() {
     library_of_beta_5(&dir).await;
     // A heart waits at home. Then a song was kept on the device at the domain, before the server
     // said that both are the same account.
-    sign_in(&state, &dir, AT_HOME).await;
+    upgrade(&state, &dir, AT_HOME).await;
     let at_domain = sign_in(&state, &dir, AT_DOMAIN).await;
     sqlx::raw_sql(
         "INSERT INTO offline_pins (target_kind, target_id, pinned_at) VALUES ('track', 's9', 1);
@@ -372,6 +414,7 @@ async fn a_later_start_keeps_the_library_the_session_has_open() {
     start_stub_server(state.clone()).await;
     let dir = TempDir::new().unwrap();
     library_of_beta_5(&dir).await;
+    upgrade(&state, &dir, AT_HOME).await;
     open(&state, &dir, AT_HOME, Some(KEY_OF_ANNA), None).await;
     let at_domain = sign_in(&state, &dir, AT_DOMAIN).await;
     press(&at_domain, "s9").await;

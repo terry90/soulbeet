@@ -154,7 +154,7 @@ impl Desk {
             offline_only: false,
             cache_policy: CachePolicy::default(),
         };
-        let core = SoulbeetCore::init(config.clone()).await.unwrap();
+        let (core, _) = Self::signed_in(&config).open_library(config.clone()).await.unwrap();
         sqlx::query(
             "INSERT INTO tracks (id, title, artist_name, album_name, is_discovery, updated_at)
              VALUES (?, ?, 'Static Harbor', '', 1, 1), (?, 'Own Song', 'Static Harbor', '', 0, 1)",
@@ -208,6 +208,7 @@ impl Desk {
     fn signed_in(config: &ClientConfig) -> DesktopConfig {
         DesktopConfig {
             soulbeet_base_url: config.soulbeet_base_url.clone(),
+            auth_token: Some("token".into()),
             navidrome: config.navidrome.clone(),
             offline_only: config.offline_only,
             db_path: Some(config.db_path.clone()),

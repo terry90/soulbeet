@@ -121,6 +121,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_a_saved_session_from_before_the_upgrade_can_adopt_the_old_library() {
+        for signed_in in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.json");
+            let mut old = serde_json::json!({
+                "db_path": dir.path().join("client.db"),
+                "cache_dir": dir.path().join("audio"),
+                "cover_art_dir": dir.path().join("covers"),
+                "offline_only": true,
+            });
+            if signed_in {
+                old["soulbeet_base_url"] = "https://music.example".into();
+                old["auth_token"] = session("anna", "1").into();
+            }
+            std::fs::write(&path, old.to_string()).unwrap();
+            let mut cfg = DesktopConfig::load_from_path(&path).unwrap();
+            let legacy = SoulbeetCore::init(cfg.to_client_config()).await.unwrap();
+            legacy.enqueue_mutation(OutboxMutation::Star {
+                song_id: "s1".into(),
+                starred: true,
+                discovery_track_id: None,
+            }).await.unwrap();
+            legacy.pool().close().await;
+            if !signed_in {
+                cfg.soulbeet_base_url = Some("https://music.example".into());
+                cfg.auth_token = Some(session("ben", "2"));
+                cfg = cfg.signed_in(&told(None));
+            }
+            // The first save precedes opening the library, even if the app stops there.
+            for _ in 0..3 {
+                cfg.save_to_path(&path).unwrap();
+                cfg = DesktopConfig::load_from_path(&path).unwrap();
+                let (core, opened) = cfg.open_library(cfg.to_client_config()).await.unwrap();
+                assert_eq!(core.local_paths().0 == dir.path().join("client.db"), signed_in);
+                assert_eq!(core.pending_outbox().await.unwrap().len(), usize::from(signed_in));
+                cfg.library = Some(opened);
+                core.pool().close().await;
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_sign_in_that_was_cut_short_opens_the_same_library_at_every_start() {
         let dir = tempfile::tempdir().unwrap();
         let session_at = |url: &str, user: &str| DesktopConfig {

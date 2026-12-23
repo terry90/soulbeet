@@ -558,8 +558,16 @@ impl DesktopConfig {
 
     pub fn load_from_path(path: &Path) -> Result<Self, String> {
         let raw = std::fs::read_to_string(path).map_err(|e| format!("read config: {e}"))?;
-        let mut cfg: Self =
+        let json: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| format!("parse config JSON: {e}"))?;
+        // A new sign-in saves an explicit null before opening its library. Only older builds
+        // omitted the field, and only their saved session can identify the old library.
+        let legacy = json.get("library").is_none();
+        let mut cfg: Self =
+            serde_json::from_value(json).map_err(|e| format!("parse config JSON: {e}"))?;
+        if legacy && cfg.is_configured() {
+            cfg.library = Some(OpenedLibrary::from_legacy_session(&cfg.account()));
+        }
         if cfg.device_id.trim().is_empty() {
             cfg.device_id = default_device_id();
         }

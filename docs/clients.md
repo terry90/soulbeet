@@ -352,6 +352,8 @@ Desktop saves credentials in its configuration directory with `0600` permissions
 
 **Shared computers.** Use a separate operating system account for each listener. Desktop keeps pending offline changes in its local database after sign-out. Reconnect and let changes finish syncing before switching accounts.
 
+**Upgrading from beta 5 or earlier.** Stay signed in while upgrading so Desktop can keep your downloads and pending changes with your account. If you already signed out, Desktop preserves the old library on disk and starts a separate library at sign-in. It cannot verify who owned the old downloads or send those edits safely.
+
 ### System dependencies (Linux development)
 
 Running `cargo run -p desktop` locally during development requires development headers for `libmpv`, `libxdo`, WebKitGTK 4.1, GTK 3, D-Bus, and OpenSSL:
