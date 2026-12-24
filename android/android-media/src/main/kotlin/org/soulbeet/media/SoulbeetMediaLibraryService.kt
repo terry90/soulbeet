@@ -2946,7 +2946,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         override fun onPlaybackStateChanged(playbackState: Int) {
             val currentPlayer = player ?: return
             if (playbackState == Player.STATE_READY) repository.awaitingFullStream = false
-            if (playbackState == Player.STATE_IDLE && !isReloadingForTimeOffset) {
+            // After an error this comes late: the song may be open again by now.
+            val isIdle = playbackState == Player.STATE_IDLE && currentPlayer.playbackState == Player.STATE_IDLE
+            if (isIdle && !isReloadingForTimeOffset) {
                 if (!stageIdleStreamPosition(currentPlayer, effectivePositionMs(currentPlayer))) {
                     clearStreamBaseOffset()
                 }
@@ -3285,18 +3287,20 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     coreOrNull() !== core || !scrobbleTracker.awaitingClassification()
                 ) return@withContext false
                 if (preview == null) return@withContext true
-                if (preview) {
-                    confirmPreview(trackId)
+                // The queue may be older than the decision, and a song in the library has no row here.
+                val isAdded = !preview && context.isSeasonal
+                if (preview) confirmPreview(trackId) else scrobbleTracker.markLibraryTrack(trackId)
+                if (preview || isAdded) {
                     // The server does not say if the song is seasonal. Without its row here nobody is asked.
-                    val updated =
-                        if (row == null) context
-                        else context.copy(isPendingDiscovery = !row.isSeasonal, isSeasonal = row.isSeasonal)
+                    val updated = when {
+                        isAdded -> context.copy(isSeasonal = false)
+                        row == null -> context
+                        else -> context.copy(isPendingDiscovery = !row.isSeasonal, isSeasonal = row.isSeasonal)
+                    }
                     currentTrackContext = updated
                     repository.updateTrackContext(updated)
                     refreshActiveMetadata(updated)
                     publishControllerCustomLayouts(updated, repository.playbackState.value.librarySecondaryAction)
-                } else {
-                    scrobbleTracker.markLibraryTrack(trackId)
                 }
                 scrobbleTracker.onTick()?.let(::dispatchScrobbleEvent)
                 repository.updatePlay(scrobbleTracker.snapshot())

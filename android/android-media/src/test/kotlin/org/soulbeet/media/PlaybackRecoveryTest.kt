@@ -370,7 +370,11 @@ class PlaybackRecoveryTest {
     }
 
     /** The saved [copy] of "a" cannot be played here, and the server converts the song. */
-    private fun savedOriginal(copy: File, check: (List<Triple<String, FfiAudioQualityProfile, Boolean>>) -> Unit) {
+    private fun savedOriginal(
+        copy: File,
+        openMs: Long = 0L,
+        check: (List<Triple<String, FfiAudioQualityProfile, Boolean>>) -> Unit,
+    ) {
         val stream = wav()
         val downloads = CopyOnWriteArrayList<Triple<String, FfiAudioQualityProfile, Boolean>>()
         core.playbackSourceHandler = { _, _ -> FfiPlaybackSource.LocalFile(copy.path, "m4a", 683u) }
@@ -391,6 +395,9 @@ class PlaybackRecoveryTest {
                 ) {
                     starts += newPosition.positionMs
                 }
+
+                /** The service has opened the stream by now, and the end of the failed one is not told yet. */
+                override fun onPlayerError(error: PlaybackException) = Thread.sleep(openMs)
             })
             player.seekTo(12_000L)
             assertTrue(waitFor { player.isPlaying && player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO) })
@@ -426,6 +433,12 @@ class PlaybackRecoveryTest {
             waitFor(5_000L) { false }
             assertTrue(downloads.isEmpty())
         }
+    }
+
+    @Test
+    fun aStreamThatOpensAtOnceStartsAtThePlaceOfTheSongThatFailed() {
+        setOnline(true, unmetered = true)
+        savedOriginal(folder.newFile().apply { writeText("broken") }, openMs = 300L) {}
     }
 
     /** The next play of the song loads it anew. */
@@ -711,6 +724,11 @@ class PlaybackRecoveryTest {
 
             play(isSeasonal = false)
             settles(listOf("Keep", "Skip"), "a pick of the week still waits")
+
+            core.stagedOnServer -= "a"
+            play(isSeasonal = true)
+            assertTrue(waitFor { repository.playbackState.value.activePlay?.isPreview == false && !repository.playbackState.value.isSeasonal })
+            assertEquals("added since the queue was made", listOf("Add to favorites", "Track Radio"), buttons())
         }
     }
 
