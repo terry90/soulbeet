@@ -36,6 +36,8 @@ data class TrackActionContext(
     val isStarred: Boolean,
     val userRating: Int = 0,
     val discoveryTrackId: String? = null,
+    /** It came with a seasonal mix and is not in the library yet. Its heart adds it there. */
+    val isSeasonal: Boolean = false,
 )
 
 /** Late catalog IDs refine the write target without changing the displayed action. */
@@ -247,10 +249,11 @@ object AutoCustomActions {
                 },
             )
         } else {
-            val heartLabel = if (trackContext.isStarred) {
-                context?.getString(R.string.auto_action_unstar) ?: "Remove from favorites"
-            } else {
-                context?.getString(R.string.auto_action_star) ?: "Add to favorites"
+            val heartLabel = when {
+                trackContext.isStarred -> context?.getString(R.string.auto_action_unstar) ?: "Remove from favorites"
+                trackContext.isSeasonal ->
+                    context?.getString(R.string.auto_action_star_and_add) ?: "Add to favorites and library"
+                else -> context?.getString(R.string.auto_action_star) ?: "Add to favorites"
             }
             val heartButton = CommandButton.Builder()
                 .setDisplayName(heartLabel)
@@ -304,6 +307,7 @@ object AutoCustomActions {
             isPendingDiscovery = extras?.getBoolean(AutoBrowseTree.EXTRA_IS_DISCOVERY, false) ?: false,
             isStarred = extras?.getBoolean(AutoBrowseTree.EXTRA_IS_STARRED, false) ?: false,
             userRating = extras?.getInt(AutoBrowseTree.EXTRA_RATING, 0) ?: 0,
+            isSeasonal = extras?.getBoolean(AutoBrowseTree.EXTRA_IS_SEASONAL, false) ?: false,
         )
     }
 
@@ -313,6 +317,7 @@ object AutoCustomActions {
         if (original.trackId != context.trackId || original == context.copy(discoveryTrackId = null)) return item
         val extras = item.mediaMetadata.extras?.let { Bundle(it) } ?: Bundle()
         extras.putBoolean(AutoBrowseTree.EXTRA_IS_DISCOVERY, context.isPendingDiscovery)
+        extras.putBoolean(AutoBrowseTree.EXTRA_IS_SEASONAL, context.isSeasonal)
         extras.putBoolean(AutoBrowseTree.EXTRA_IS_STARRED, context.isStarred)
         extras.putInt(AutoBrowseTree.EXTRA_RATING, context.userRating)
         val metadata = item.mediaMetadata.buildUpon().setExtras(extras)
@@ -351,6 +356,8 @@ object AutoCustomActions {
         private val onRemoveTrackFromQueue: ((String) -> Boolean)? = null,
         private val onStartTrackRadio: suspend (String) -> Boolean = { true },
         private val onMutationEnqueued: () -> Unit = {},
+        /** The heart took a seasonal song into the library as well. */
+        private val onJoinedLibrary: () -> Unit = {},
         private val isCurrent: () -> Boolean = { true },
         private val canEnqueue: () -> Boolean = { true },
         private val contextProvider: () -> Context? = { null },
@@ -453,6 +460,7 @@ object AutoCustomActions {
                         isStarred = newStarred,
                         isPendingDiscovery = if (newStarred) false else current.isPendingDiscovery,
                         discoveryTrackId = discoveryId ?: currentTrackContextProvider()?.discoveryTrackId,
+                        isSeasonal = if (newStarred) false else current.isSeasonal,
                     )
                     if (stillCurrent()) {
                         onUpdateTrackContext(updated)
@@ -463,6 +471,7 @@ object AutoCustomActions {
                                 context = contextProvider(),
                             ),
                         )
+                        if (newStarred && current.isSeasonal) onJoinedLibrary()
                     }
                     notifyMutationEnqueued()
                     SessionResult(SessionResult.RESULT_SUCCESS)

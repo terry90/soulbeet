@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
@@ -17,8 +18,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaButtonReceiver
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -31,7 +34,9 @@ import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.AutoCustomActions
+import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.R as MediaR
 import org.soulbeet.media.SoulbeetMediaLibraryService
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.SoulbeetWorkScheduler
@@ -180,6 +185,7 @@ object WidgetSong {
     val PLAYING = ActionParameters.Key<Boolean>("playing")
     val PENDING = ActionParameters.Key<Boolean>("pending")
     val STARRED = ActionParameters.Key<Boolean>("starred")
+    val SEASONAL = ActionParameters.Key<Boolean>("seasonal")
 }
 
 /** Keep for a Discovery song, the heart for a song of the library. */
@@ -192,7 +198,7 @@ class WidgetContextAction : ActionCallback {
         val songId = parameters[WidgetSong.TRACK_ID].orEmpty()
         val pending = parameters[WidgetSong.PENDING] ?: false
         val starred = parameters[WidgetSong.STARRED] ?: false
-        decideFromWidget(
+        val isDone = decideFromWidget(
             context = context,
             glanceId = glanceId,
             songId = songId,
@@ -206,8 +212,15 @@ class WidgetContextAction : ActionCallback {
                     else -> FfiOutboxMutation.Star(songId, discoveryTrackId = null)
                 }
             },
-            after = { if (pending) it.copy(isPendingDiscovery = false) else it.copy(isStarred = !starred) },
+            after = {
+                if (pending) it.copy(isPendingDiscovery = false)
+                else it.copy(isStarred = !starred, isSeasonal = it.isSeasonal && starred)
+            },
         )
+        if (isDone && !pending && !starred && parameters[WidgetSong.SEASONAL] == true) {
+            val words = LocalizedContext.wrapSaved(context).getString(MediaR.string.auto_starred_and_added)
+            withContext(Dispatchers.Main) { Toast.makeText(context, words, Toast.LENGTH_SHORT).show() }
+        }
     }
 }
 
@@ -237,7 +250,10 @@ class WidgetDropAction : ActionCallback {
     }
 }
 
-/** Sends the decision to the player, or writes it down when the app does not run. */
+/** The screen may show a decision for the other device a moment after the press. */
+private const val SHOWN_WITHIN_MS = 1_000L
+
+/** Sends the decision to the player, or writes it down when the app does not run. False when it did not count. */
 @OptIn(UnstableApi::class)
 private suspend fun decideFromWidget(
     context: Context,
@@ -248,31 +264,39 @@ private suspend fun decideFromWidget(
     stillAsShown: (MediaPlaybackUiState) -> Boolean,
     mutation: (discoveryId: String?) -> FfiOutboxMutation?,
     after: (WidgetPlaybackSnapshot) -> WidgetPlaybackSnapshot,
-) {
-    if (songId.isBlank()) return
+): Boolean {
+    if (songId.isBlank()) return false
     ControlledPlayer.current.value?.let { there ->
-        val song = there.playback.takeIf { it.currentTrackId == songId && stillAsShown(it) } ?: return
-        return withContext(Dispatchers.Main) { there.decide(DecisionSong.of(song), decision) }
+        fun waits(playback: MediaPlaybackUiState) = playback.currentTrackId == songId && stillAsShown(playback)
+        val song = there.playback.takeIf(::waits) ?: return false
+        withContext(Dispatchers.Main) { there.decide(DecisionSong.of(song), decision) }
+        return withTimeoutOrNull(SHOWN_WITHIN_MS) {
+            ControlledPlayer.current.first { it == null || !waits(it.playback) }
+        } != null
     }
     val shown = shownBy(context, glanceId)
     val deviceName = shown?.deviceName.orEmpty()
     val playedHere = deviceName.isBlank()
     // A song that is dropped has to leave the queue of the device as well.
-    if (!playedHere && decision == SongDecision.DROP) return openNotReached(context, deviceName)
+    if (!playedHere && decision == SongDecision.DROP) {
+        openNotReached(context, deviceName)
+        return false
+    }
     val live = SoulbeetMediaRepository.shared.playbackState.value
     if (playedHere) ControlledPlayer.showNotReached(false)
     if (playedHere && !live.currentTrackId.isNullOrBlank()) {
-        if (live.currentTrackId != songId || !stillAsShown(live)) return
+        if (live.currentTrackId != songId || !stillAsShown(live)) return false
+        var isDone = false
         val handled = withWidgetMediaController(context) { controller ->
             runCatching {
                 val args = Bundle().apply { putString(AutoBrowseTree.EXTRA_TRACK_ID, songId) }
-                controller.sendCustomCommand(command, args).await()
+                isDone = controller.sendCustomCommand(command, args).await().resultCode == SessionResult.RESULT_SUCCESS
             }
         }
-        if (handled) return
+        if (handled) return isDone
     }
 
-    if (shown?.trackId != songId) return
+    if (shown?.trackId != songId) return false
     val written = withContext(Dispatchers.IO) {
         val core = SoulbeetCoreProvider.awaitOrNull() ?: return@withContext false
         val discoveryId = if (shown.isPendingDiscovery) {
@@ -286,7 +310,7 @@ private suspend fun decideFromWidget(
     }
     if (!written) {
         if (!playedHere) openNotReached(context, deviceName)
-        return
+        return false
     }
     runCatching {
         SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(context.applicationContext ?: context)
@@ -294,4 +318,5 @@ private suspend fun decideFromWidget(
     ControlledPlayer.showNotReached(false)
     val decided = after(shown).copy(notReached = false)
     SoulbeetWidgetUpdater.pushSnapshot(context = context, snapshot = decided, preserveTrackIfEmpty = false)
+    return true
 }

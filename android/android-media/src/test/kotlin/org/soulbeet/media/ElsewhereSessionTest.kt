@@ -136,6 +136,33 @@ class ElsewhereSessionTest {
     }
 
     @Test
+    fun theHeartOfASeasonalSongSaysWhatItDidThere() {
+        val seasonal = song.copy(isSeasonal = true)
+        val session = ElsewhereSession(context, kitchen(seasonal), openApp = null)
+        val controller = MediaController.Builder(context, session.session.token).buildAsync()
+        waitFor { controller.isDone }
+        val phone = controller.get()
+        fun line() = phone.mediaMetadata.artist.toString()
+        val heart = phone.customLayout.single()
+        assertEquals("Add to favorites and library", heart.displayName)
+
+        phone.sendCustomCommand(checkNotNull(heart.sessionCommand), android.os.Bundle.EMPTY)
+        waitFor { acts == listOf(ElsewhereAct.Favorite) }
+        assertEquals("nothing is saved yet", "Playing on Kitchen · Static Harbor", line())
+        session.show(kitchen(song.copy(isStarred = true)))
+        waitFor { line() == "Added to favorites and your library" }
+        shadowOf(Looper.getMainLooper()).idleFor(PassingWords.SHOWN_MS, TimeUnit.MILLISECONDS)
+        waitFor { line() == "Playing on Kitchen · Static Harbor" }
+
+        session.show(kitchen(seasonal))
+        session.show(kitchen(song.copy(isStarred = true)))
+        looks()
+        assertEquals("nobody pressed here", "Playing on Kitchen · Static Harbor", line())
+        phone.release()
+        session.release()
+    }
+
+    @Test
     fun theNotificationFollowsTheDeviceAndGoesWithIt() {
         val repository = SoulbeetMediaRepository.shared
         val service = Robolectric.buildService(SoulbeetMediaLibraryService::class.java).create()

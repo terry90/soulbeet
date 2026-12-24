@@ -10,6 +10,7 @@ import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SongDecisionLock
+import org.soulbeet.media.leavesWithSeason
 import org.soulbeet.media.waitsForDecision
 
 /** What a press on the buttons of a song asks for. */
@@ -39,9 +40,6 @@ enum class SongDecision {
     /** Afterwards the song is in the library. */
     val keeps: Boolean get() = this == KEEP || this == FAVORITE_AND_KEEP || this == ADD_TO_LIBRARY
 }
-
-/** It is not in the library and leaves with its season. */
-internal val FfiTrack.leavesWithSeason: Boolean get() = isDiscovery && isSeasonal
 
 /** A song as a place shows it. */
 data class DecisionSong(
@@ -77,6 +75,7 @@ data class DecisionSong(
             artist = shown.artist,
             isDiscovery = shown.isPendingDiscovery,
             isStarred = shown.isStarred,
+            isSeasonal = shown.isSeasonal,
         )
 
         /** A song that waits in Discovery. */
@@ -118,7 +117,7 @@ val AppUiState.playingSong: DecisionSong?
         val id = shown.currentTrackId ?: return null
         return DecisionSong.of(shown).copy(
             discoveryTrackId = effectiveDiscoveryInfo?.takeIf { it.songId == id }?.id,
-            isSeasonal = isSeasonal(id),
+            isSeasonal = shown.isSeasonal || isSeasonal(id),
         )
     }
 

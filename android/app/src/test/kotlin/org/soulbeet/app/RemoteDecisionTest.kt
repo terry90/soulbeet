@@ -30,6 +30,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.robolectric.shadows.ShadowToast
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.app.widget.WidgetContextAction
@@ -795,6 +796,23 @@ class RemoteDecisionTest {
         passes(NEXT_SONG_LOCK_MS)
         assertTrue("nothing goes to a device that is away", sent.isEmpty())
         assertEquals(1, core.enqueuedMutations.size)
+    }
+
+    @Test
+    fun theHeartOfASeasonalSongOnTheTvSaysThatItJoinsTheLibrary() = controlling {
+        fun shown() = checkNotNull(ControlledPlayer.current.value?.inNotification(app.resources) {}).song
+        controlTv(snapshot(listOf("a", "b"), pending = false))
+        vm.updateUiStateForTest {
+            it.copy(remoteTrackDetails = sampleTrack("a", "a", "Artist").copy(isDiscovery = true, isSeasonal = true))
+        }
+        runCurrent()
+        assertTrue("the notification names the heart after it", shown().isSeasonal && !shown().isPendingDiscovery)
+
+        pressWidget(WidgetContextAction(), WidgetSong.TRACK_ID to "a", WidgetSong.SEASONAL to true)
+        passes(NEXT_SONG_LOCK_MS)
+        assertEquals("a", (core.enqueuedMutations.single() as FfiOutboxMutation.Star).songId)
+        assertEquals("Added to favorites and your library", ShadowToast.getTextOfLatestToast())
+        assertTrue(shown().isStarred)
     }
 
     @Test

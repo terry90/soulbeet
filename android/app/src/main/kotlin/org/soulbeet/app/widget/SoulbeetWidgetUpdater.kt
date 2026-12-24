@@ -45,6 +45,8 @@ data class WidgetPlaybackSnapshot(
     val coverArtPath: String = "",
     val isPlaying: Boolean = false,
     val isPendingDiscovery: Boolean = false,
+    /** Its heart adds it to the library as well. */
+    val isSeasonal: Boolean = false,
     val isStarred: Boolean = false,
     /** The listener chose 1★ & Skip, so a Discovery song has Drop beside Keep. */
     val offersDrop: Boolean = false,
@@ -68,6 +70,7 @@ object SoulbeetWidgetPrefs {
     val KEY_COVER_ART_PATH: Preferences.Key<String> = stringPreferencesKey("widget_cover_art_path")
     val KEY_IS_PLAYING: Preferences.Key<Boolean> = booleanPreferencesKey("widget_is_playing")
     val KEY_IS_PENDING_DISCOVERY: Preferences.Key<Boolean> = booleanPreferencesKey("widget_is_pending_discovery")
+    val KEY_IS_SEASONAL: Preferences.Key<Boolean> = booleanPreferencesKey("widget_is_seasonal")
     val KEY_IS_STARRED: Preferences.Key<Boolean> = booleanPreferencesKey("widget_is_starred")
     val KEY_OFFERS_DROP: Preferences.Key<Boolean> = booleanPreferencesKey("widget_offers_drop")
     val KEY_SLEEP_TIMER_BADGE: Preferences.Key<String> = stringPreferencesKey("widget_sleep_timer_badge")
@@ -102,6 +105,7 @@ object SoulbeetWidgetPrefs {
         coverArtPath = prefs[KEY_COVER_ART_PATH].orEmpty(),
         isPlaying = prefs[KEY_IS_PLAYING] ?: false,
         isPendingDiscovery = prefs[KEY_IS_PENDING_DISCOVERY] ?: false,
+        isSeasonal = prefs[KEY_IS_SEASONAL] ?: false,
         isStarred = prefs[KEY_IS_STARRED] ?: false,
         offersDrop = prefs[KEY_OFFERS_DROP] ?: false,
         sleepTimerBadge = prefs[KEY_SLEEP_TIMER_BADGE].orEmpty(),
@@ -168,6 +172,7 @@ object SoulbeetWidgetUpdater {
             coverArtPath = coverArtPath,
             isPlaying = state.isPlaying,
             isPendingDiscovery = state.isPendingDiscovery,
+            isSeasonal = state.isSeasonal,
             isStarred = state.isStarred,
             offersDrop = state.librarySecondaryAction == LibrarySecondaryAction.DISLIKE_SKIP,
             sleepTimerBadge = sleepBadge,
@@ -314,6 +319,7 @@ object SoulbeetWidgetUpdater {
                                 this[SoulbeetWidgetPrefs.KEY_COVER_ART_PATH] = effective.coverArtPath
                                 this[SoulbeetWidgetPrefs.KEY_IS_PLAYING] = effective.isPlaying
                                 this[SoulbeetWidgetPrefs.KEY_IS_PENDING_DISCOVERY] = effective.isPendingDiscovery
+                                this[SoulbeetWidgetPrefs.KEY_IS_SEASONAL] = effective.isSeasonal
                                 this[SoulbeetWidgetPrefs.KEY_IS_STARRED] = effective.isStarred
                                 this[SoulbeetWidgetPrefs.KEY_OFFERS_DROP] = effective.offersDrop
                                 this[SoulbeetWidgetPrefs.KEY_SLEEP_TIMER_BADGE] = effective.sleepTimerBadge

@@ -430,6 +430,7 @@ private fun WidgetDecisions(context: Context, snapshot: WidgetPlaybackSnapshot, 
         WidgetSong.TRACK_ID to snapshot.trackId,
         WidgetSong.PENDING to snapshot.isPendingDiscovery,
         WidgetSong.STARRED to snapshot.isStarred,
+        WidgetSong.SEASONAL to snapshot.isSeasonal,
     )
     if (word == null) {
         WidgetCircle(
@@ -472,7 +473,8 @@ private fun WidgetDecisions(context: Context, snapshot: WidgetPlaybackSnapshot, 
         ) {
             Image(
                 provider = ImageProvider(icon),
-                contentDescription = word,
+                contentDescription =
+                    if (snapshot.isSeasonal && !snapshot.isStarred) context.getString(R.string.player_favorite_and_add) else word,
                 colorFilter = ColorFilter.tint(ColorProvider(tint)),
                 modifier = GlanceModifier.size(16.dp),
             )

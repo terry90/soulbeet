@@ -246,6 +246,7 @@ import org.soulbeet.media.SoulbeetWorkScheduler
 import org.soulbeet.media.endlessFeelToKey
 import org.soulbeet.media.isPlayableOffline
 import org.soulbeet.media.isSeasonal
+import org.soulbeet.media.leavesWithSeason
 import org.soulbeet.media.normalizeEndlessFeelKey
 import org.soulbeet.media.parseEndlessFeel
 import java.time.LocalTime
@@ -1007,6 +1008,7 @@ data class AppUiState(
                 queueTrackIds = queueIds,
                 currentIndex = activeRow,
                 isPendingDiscovery = snap?.isPendingDiscovery ?: (discInfo != null),
+                isSeasonal = details?.leavesWithSeason == true,
                 activePlay = snap?.activePlay?.takeIf { it.songId == snap.songId },
                 isStarred = details?.starred ?: snap?.starred ?: false,
                 userRating = details?.userRating?.toInt() ?: snap?.rating?.toInt() ?: 0,
@@ -6523,7 +6525,7 @@ class MainViewModel @JvmOverloads constructor(
                 _uiState.update {
                     restoreStarToggle(it, before, song.trackId, song.isStarred).copy(keptSongs = it.keptSongs - song.trackId)
                 }
-                showOnPlayer(song.trackId, isPending = song.isDiscovery, isStarred = song.isStarred)
+                showOnPlayer(song.trackId, song.isDiscovery, song.isStarred, song.isSeasonal)
                 showNotice(notKeptText(LocalizedContext.wrapSaved(appContext), song.title, song.isSeasonal), isError = true)
                 refreshLibrarySnapshot()
                 return@launch
@@ -6557,16 +6559,20 @@ class MainViewModel @JvmOverloads constructor(
                 keptSongs = starred.keptSongs + song.trackId,
             )
         }
-        showOnPlayer(song.trackId, isPending = false, isStarred = song.isStarred || favorite)
+        showOnPlayer(song.trackId, isPending = false, isStarred = song.isStarred || favorite, isSeasonal = false)
     }
 
-    private fun showOnPlayer(songId: String, isPending: Boolean, isStarred: Boolean) {
+    private fun showOnPlayer(songId: String, isPending: Boolean, isStarred: Boolean, isSeasonal: Boolean) {
         _uiState.update { state ->
             if (state.playback.currentTrackId != songId) return@update state
-            state.copy(playback = state.playback.copy(isPendingDiscovery = isPending, isStarred = isStarred))
+            state.copy(
+                playback = state.playback.copy(isPendingDiscovery = isPending, isStarred = isStarred, isSeasonal = isSeasonal),
+            )
         }
         _uiState.value.playback.takeIf { it.currentTrackId == songId }?.toTrackActionContext()?.let { shown ->
-            mediaRepository.updateTrackContext(shown.copy(isPendingDiscovery = isPending, isStarred = isStarred))
+            mediaRepository.updateTrackContext(
+                shown.copy(isPendingDiscovery = isPending, isStarred = isStarred, isSeasonal = isSeasonal),
+            )
         }
     }
 
@@ -6963,8 +6969,10 @@ class MainViewModel @JvmOverloads constructor(
         return true
     }
 
-    private fun showHeartInPlayer(trackId: String, starred: Boolean) =
-        showOnPlayer(trackId, isPending = !starred && _uiState.value.playback.isPendingDiscovery, isStarred = starred)
+    private fun showHeartInPlayer(trackId: String, starred: Boolean) {
+        val shown = _uiState.value.playback
+        showOnPlayer(trackId, !starred && shown.isPendingDiscovery, starred, !starred && shown.isSeasonal)
+    }
 
     private fun showHeartFailed(title: String, starred: Boolean, reason: Int) {
         val context = LocalizedContext.wrapSaved(appContext)
@@ -7052,7 +7060,8 @@ class MainViewModel @JvmOverloads constructor(
                 },
             )
         }
-        showOnPlayer(songId, isPending = pick?.isSeasonal != true, isStarred = _uiState.value.playback.isStarred)
+        val isSeasonal = pick?.isSeasonal == true
+        showOnPlayer(songId, isPending = !isSeasonal, _uiState.value.playback.isStarred, isSeasonal)
     }
 
     /** The song returns to the queue it left, and the next start has nothing to tell about it. */
@@ -11267,6 +11276,8 @@ class MainViewModel @JvmOverloads constructor(
                             isStarred = (latestState.currentTrackDetails ?: freshCurrentTrack).starred,
                             userRating = freshCurrentTrack.userRating.toInt(),
                             isPendingDiscovery = freshCurrentDiscovery?.isSeasonal == false,
+                            // A song that is not synced yet has no row, but its mix said it.
+                            isSeasonal = freshCurrentDiscovery?.isSeasonal ?: ctx.isSeasonal,
                             discoveryTrackId = freshCurrentDiscovery?.id,
                         ),
                     )

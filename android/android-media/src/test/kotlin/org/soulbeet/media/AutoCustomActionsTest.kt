@@ -117,6 +117,31 @@ class AutoCustomActionsTest {
     }
 
     @Test
+    fun theHeartOfASeasonalSongSaysThatItAddsItToTheLibrary() = runTest {
+        var current = TrackActionContext("a", isPendingDiscovery = false, isStarred = false, isSeasonal = true)
+        fun heart() = AutoCustomActions.buildCustomLayout(current).first()
+        assertEquals("Add to favorites and library", heart().displayName)
+        assertEquals("the same heart", R.drawable.ic_soulbeet_heart_outline, heart().iconResId)
+
+        var joined = 0
+        val handler = AutoCustomActions.ActionHandler(
+            core = FakeCoreClient(),
+            ioDispatcher = Dispatchers.Unconfined,
+            currentTrackContextProvider = { current },
+            onUpdateTrackContext = { current = requireNotNull(it) },
+            onRefreshCustomLayout = {},
+            onSkipToNext = { error("The song plays on") },
+            onJoinedLibrary = { joined++ },
+        )
+        val names = List(3) {
+            assertEquals(SessionResult.RESULT_SUCCESS, handler.handle(AutoCustomActions.ACTION_STAR_TOGGLE).resultCode)
+            heart().displayName.toString()
+        }
+        assertEquals(listOf("Remove from favorites", "Add to favorites", "Remove from favorites"), names)
+        assertEquals("only the first press took it there", 1, joined)
+    }
+
+    @Test
     fun aRetiredOccurrenceCannotWriteWhenTheIoThreadBecomesAvailable() = runTest {
         val core = FakeCoreClient()
         val song = TrackActionContext("a", isPendingDiscovery = false, isStarred = false)

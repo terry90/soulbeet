@@ -340,7 +340,10 @@ open class FakeCoreClient : CoreClient {
         pinned: Boolean,
         pinSource: String?,
     ): FfiDownloadOutcome = downloadTrackHandler(trackId, profile, pinned)
-    override suspend fun classifyDiscovery(trackId: String): Boolean? = getTrack(trackId)?.isDiscovery
+    /** Staged songs of the server that this phone has no Discovery row for. */
+    val stagedOnServer = mutableSetOf<String>()
+    override suspend fun classifyDiscovery(trackId: String): Boolean? =
+        if (trackId in stagedOnServer) true else getTrack(trackId)?.isDiscovery
     override suspend fun discoveryMixSettings(): FfiDiscoveryMixSettings? = null
     override suspend fun setDiscoveryMixSettings(
         expected: FfiDiscoveryMixSettings,

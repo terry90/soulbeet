@@ -51,6 +51,8 @@ internal class PlaybackPeriod(
     val generation: Long,
     val offsetSecs: Int,
     @Volatile var profile: FfiAudioQualityProfile? = null,
+    /** The server makes another format of it, also when the original is saved here. */
+    @Volatile var converted: Boolean = false,
 ) {
     @Volatile var pin: PinnedSource? = null
     var sequential = false
@@ -93,6 +95,8 @@ class SoulbeetDataSourceFactory(
         readTimeoutMs = DEFAULT_READ_TIMEOUT_MS,
     ),
     private val onResolvedOfflineState: ((trackId: String, isLocalFile: Boolean) -> Unit)? = null,
+    /** A song without a decoder here is streamed although it is saved. The profile is the one it plays in. */
+    private val onUnplayableCopy: (trackId: String, profile: FfiAudioQualityProfile) -> Unit = { _, _ -> },
 ) : DataSource.Factory {
 
     private val appContext = context.applicationContext
@@ -110,7 +114,7 @@ class SoulbeetDataSourceFactory(
     private val pendingPeriods = mutableMapOf<String, PlaybackPeriod>()
 
     /** Songs whose original this device has no decoder for, such as ALAC on most phones. */
-    private val converted = mutableSetOf<String>()
+    private val withoutDecoder = mutableSetOf<String>()
     private data class BufferKey(val url: String, val requiresSession: Boolean)
     private val buffers = LruCache<BufferKey, StreamBuffer>(MAX_PINNED_SOURCES)
     private var bufferPool = StreamBuffer.Pool()
@@ -180,7 +184,8 @@ class SoulbeetDataSourceFactory(
         val source = pin.source as? FfiPlaybackSource.StreamUrl ?: return false
         val buffer = buffers.get(BufferKey(source.url, pin.requiresSession)) ?: return false
         if (buffer.size <= 0L || (!allowPartial && !buffer.hasCompleteStream())) return false
-        pendingPeriods[trackId] = PlaybackPeriod(trackId, generation, period.offsetSecs, period.profile).also { it.pin = pin }
+        pendingPeriods[trackId] =
+            PlaybackPeriod(trackId, generation, period.offsetSecs, period.profile, period.converted).also { it.pin = pin }
         return true
     }
 
@@ -188,20 +193,31 @@ class SoulbeetDataSourceFactory(
     private fun isCurrentPeriod(trackId: String, period: PlaybackPeriod): Boolean =
         periods[trackId] === period
 
-    /** The format the server is asked for from now on. Null if it already was. */
+    /**
+     * The next load of the song asks the server for another format, and every later play too if there
+     * is [noDecoder] for it. False if the song already comes from there.
+     */
     @Synchronized
-    internal fun convertFromNowOn(trackId: String): FfiAudioQualityProfile? {
-        if (!converted.add(trackId)) return null
-        return (periods[trackId]?.profile ?: qualityProfileProvider()).converted()
+    internal fun convert(trackId: String, noDecoder: Boolean): Boolean {
+        val period = periods[trackId]?.takeUnless { it.converted } ?: return false
+        if (noDecoder) withoutDecoder += trackId
+        period.converted = true
+        return true
+    }
+
+    /** Its saved copy plays here now. */
+    @Synchronized
+    internal fun copyReplaced(trackId: String) {
+        withoutDecoder -= trackId
     }
 
     @Synchronized
-    private fun isConverted(trackId: String): Boolean = trackId in converted
+    private fun hasNoDecoder(trackId: String): Boolean = trackId in withoutDecoder
 
     @Synchronized
     fun clearAllPinnedSources() {
         generation++
-        converted.clear()
+        withoutDecoder.clear()
         periods.clear()
         pendingPeriods.clear()
         buffers.evictAll()
@@ -219,8 +235,9 @@ class SoulbeetDataSourceFactory(
         val pending = pendingPeriods.remove(trackId)
         // Auto can switch to raw on Wi-Fi. Navidrome only honors timeOffset on a transcode.
         val profile = pending?.profile ?: active?.profile
-        if (offsetSecs > 0 || profile != null) {
-            pendingPeriods[trackId] = PlaybackPeriod(trackId, generation, offsetSecs.coerceAtLeast(0), profile)
+        val converted = (pending ?: active)?.converted == true
+        if (offsetSecs > 0 || profile != null || converted) {
+            pendingPeriods[trackId] = PlaybackPeriod(trackId, generation, offsetSecs.coerceAtLeast(0), profile, converted)
         }
     }
 
@@ -244,7 +261,8 @@ class SoulbeetDataSourceFactory(
             periodFor = ::periodFor,
             bufferFor = ::bufferFor,
             isCurrentPeriod = ::isCurrentPeriod,
-            isConverted = ::isConverted,
+            hasNoDecoder = ::hasNoDecoder,
+            onUnplayableCopy = onUnplayableCopy,
             onResolvedOfflineState = onResolvedOfflineState,
         )
 
@@ -292,7 +310,8 @@ internal class SoulbeetDataSource(
     private val periodFor: (String, PlaybackPeriod?, Long) -> PlaybackPeriod = { id, _, _ -> PlaybackPeriod(id, 0L, 0) },
     private val bufferFor: (PlaybackPeriod, String, Boolean) -> StreamBuffer? = { _, _, _ -> null },
     private val isCurrentPeriod: (String, PlaybackPeriod) -> Boolean = { _, _ -> true },
-    private val isConverted: (String) -> Boolean = { false },
+    private val hasNoDecoder: (String) -> Boolean = { false },
+    private val onUnplayableCopy: (String, FfiAudioQualityProfile) -> Unit = { _, _ -> },
     private val onResolvedOfflineState: ((trackId: String, isLocalFile: Boolean) -> Unit)? = null,
 ) : DataSource {
 
@@ -434,7 +453,9 @@ internal class SoulbeetDataSource(
         }
 
         val source = pinned?.source ?: run {
-            val convert = isConverted(trackId)
+            val noDecoder = hasNoDecoder(trackId)
+            val convert = noDecoder || period.converted
+            period.converted = convert
             val resolved = try {
                 runBlocking {
                     withTimeoutOrNull(RESOLVE_SOURCE_TIMEOUT_MS) {
@@ -444,7 +465,12 @@ internal class SoulbeetDataSource(
                         val found = core.resolvePlaybackSourceWithOffline(trackId, profile, offlineOnly)
                         // A saved copy goes first, also the original that cannot be played here.
                         val isOriginal = found is FfiPlaybackSource.LocalFile && found.format != profile.format
-                        if (convert && isOriginal && !offlineOnly) core.resolveStreamSource(trackId, profile) else found
+                        if (convert && isOriginal && !offlineOnly) {
+                            core.resolveStreamSource(trackId, profile)
+                                .also { if (noDecoder) onUnplayableCopy(trackId, profile) }
+                        } else {
+                            found
+                        }
                     }
                 }
             } catch (e: InterruptedException) {

@@ -97,6 +97,7 @@ object AutoBrowseTree {
     const val CONTEXT_SEPARATOR: String = "|track:"
 
     const val EXTRA_IS_DISCOVERY: String = "org.soulbeet.media.extra.IS_DISCOVERY"
+    const val EXTRA_IS_SEASONAL: String = "org.soulbeet.media.extra.IS_SEASONAL"
     const val EXTRA_IS_STARRED: String = "org.soulbeet.media.extra.IS_STARRED"
     const val EXTRA_IS_OFFLINE_CACHED: String = "org.soulbeet.media.extra.IS_OFFLINE_CACHED"
     const val EXTRA_OFFLINE_ONLY: String = "org.soulbeet.media.extra.OFFLINE_ONLY"
@@ -500,6 +501,7 @@ object AutoBrowseTree {
     ): MediaItem {
         val extras = Bundle().apply {
             putBoolean(EXTRA_IS_DISCOVERY, track.waitsForDecision)
+            putBoolean(EXTRA_IS_SEASONAL, track.leavesWithSeason)
             putBoolean(EXTRA_IS_STARRED, track.starred)
             putBoolean(EXTRA_IS_OFFLINE_CACHED, isOfflineCached)
             if (offlineOnly) putBoolean(EXTRA_OFFLINE_ONLY, true)
