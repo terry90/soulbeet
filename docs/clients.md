@@ -446,7 +446,7 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 
 Install the same Android APK on Android TV or Google TV. Open Soulbeet from the TV launcher and enter the server address you use in your browser, including any path after the hostname. On a phone or computer that is already signed in, open **Settings > Account > Link a Device**. Enter the eight characters on the TV within 90 seconds and select **Link TV**. You can get a new code without typing the address again.
 
-Use the arrow keys to browse playlists and mixes. Press **OK** to play one. In **Now Playing**, use Previous, Play or Pause, and Next. Press **Back** to return to the same selection while the music continues. Select **Now Playing** or the playing card to reopen the player without restarting the music.
+Use the arrow keys to browse playlists and mixes. Press **OK** to play one. In **Now Playing**, use Previous, Play or Pause, and Next. Press **Back** to return to the same selection while the music continues. Select **Now Playing** or the playing card to reopen the player without restarting the music. The TV stays on while music plays in Soulbeet. After a pause, its own screensaver and standby times count again.
 
 If another device on your account is playing, choose **Play on this TV** to bring its queue and position to the TV. To pick an individual song, search, seek or change the queue, open **Devices** on your phone and tap the TV. If your phone has music too, choose the music that is already on the TV. The TV plays the audio. You can still start a playlist or mix with the remote when the phone is away.
 

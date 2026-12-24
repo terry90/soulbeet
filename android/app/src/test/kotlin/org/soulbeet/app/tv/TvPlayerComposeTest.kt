@@ -32,6 +32,7 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -130,6 +131,23 @@ class TvPlayerComposeTest {
             pressKey(Key.DirectionCenter)
         }
         compose.runOnIdle { assertEquals(listOf("toggle", "next", "previous"), actions) }
+    }
+
+    @Test
+    fun theTvStaysOnBetweenSongsAndMayTurnOffAfterAPause() {
+        compose.setContent {
+            view = LocalView.current
+            KeepTvOn(state.value.playback.tvPlaybackActive)
+        }
+        fun staysOnWith(playback: MediaPlaybackUiState): Boolean {
+            compose.runOnIdle { state.value = state.value.copy(playback = playback) }
+            return compose.runOnIdle { view.keepScreenOn }
+        }
+        assertTrue(staysOnWith(song.copy(playWhenReady = true)))
+        assertTrue(staysOnWith(song.copy(isPlaying = false, playWhenReady = true, isBuffering = true)))
+        assertFalse(staysOnWith(song.copy(isPlaying = false, playWhenReady = false)))
+        assertTrue(staysOnWith(song.copy(playWhenReady = true)))
+        assertFalse(staysOnWith(MediaPlaybackUiState()))
     }
 
     @Test
