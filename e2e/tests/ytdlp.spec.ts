@@ -166,7 +166,7 @@ test('a user who never takes lossy files is not offered them', async ({ context,
   await expect(page.getByText(`Lossy, from ${YOUTUBE}`)).toHaveCount(0);
 });
 
-test('a rate limit from YouTube shows on the status line', async ({ context, page }) => {
+test('listeners see the YouTube rate limit and only admins see its deadline', async ({ browser, context, page }) => {
   await freshSession(context, page, 'ytdlp-limited');
 
   // YouTube Music answers the search for this album with a rate limit.
@@ -175,10 +175,16 @@ test('a rate limit from YouTube shows on the status line', async ({ context, pag
   await expectNotDownloaded(card, 'No matching files were found.');
 
   await openServiceStatus(page);
-  await expect(
-    page.getByText('YOUTUBE MUSIC RATE-LIMITED · LOSSY', { exact: true }),
-  ).toBeVisible({ timeout: 30_000 });
-  await expect(
-    page.getByText(/^YouTube rate-limited this server until \d\d:\d\d UTC$/).first(),
-  ).toBeVisible();
+  const label = 'YOUTUBE MUSIC RATE-LIMITED · LOSSY';
+  const row = page.getByRole('listitem').filter({ hasText: label });
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  await expect(row).toContainText('The download backend is not available. Ask your server admin to check it.');
+  await expect(page.getByText('YouTube rate-limited this server until')).toHaveCount(0);
+  await asAdmin(browser, async (adminPage) => {
+    await openServiceStatus(adminPage);
+    const adminRow = adminPage.getByRole('listitem').filter({ hasText: label });
+    await expect(
+      adminRow.getByText(/^YouTube rate-limited this server until \d\d:\d\d UTC$/),
+    ).toBeVisible({ timeout: 30_000 });
+  });
 });
