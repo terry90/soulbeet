@@ -583,6 +583,8 @@
   "playlists.folder_missing_banner": "Avant l'importation, choisissez un dossier de musique dans Paramètres > Ma bibliothèque.",
   "playlists.edit_title": "Modifier la playlist",
   "playlists.save_as_title": "Enregistrer comme playlist",
+  "playlists.only_library_songs": "Seulement les titres de votre bibliothèque",
+  "playlists.no_library_songs": "Aucun de ces titres n’est encore dans votre bibliothèque",
   "playlists.new_title": "Nouvelle playlist",
   "playlists.creating": "Création...",
   "playlists.save_changes": "Enregistrer les modifications",

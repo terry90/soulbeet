@@ -2712,6 +2712,14 @@
     "context": "Under Share Album when every song of the album is still a suggestion",
     "android": "app"
   },
+  "playlists.only_library_songs": {
+    "context": "Under Save as Playlist or Add to playlist of a mix or an album: its songs that are not in the library would leave again, so they are left out",
+    "android": "app"
+  },
+  "playlists.no_library_songs": {
+    "context": "Under the same entry when it is off, because no song of the mix or album is in the library",
+    "android": "app"
+  },
   "library.empty_connected_playlists": {
     "slot": "body",
     "context": "Empty playlists state copy when connected to library",

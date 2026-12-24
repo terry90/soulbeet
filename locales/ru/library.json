@@ -661,6 +661,8 @@
   "playlists.folder_missing_banner": "Перед импортом выберите папку с музыкой в разделе «Настройки > Моя медиатека».",
   "playlists.edit_title": "Изменить плейлист",
   "playlists.save_as_title": "Сохранить как плейлист",
+  "playlists.only_library_songs": "Только треки из медиатеки",
+  "playlists.no_library_songs": "Этих треков ещё нет в медиатеке",
   "playlists.new_title": "Новый плейлист",
   "playlists.creating": "Создание...",
   "playlists.save_changes": "Сохранить изменения",

@@ -1621,7 +1621,9 @@
     <string name="playlists_importing">Импорт...</string>
     <string name="playlists_name_label">Название плейлиста</string>
     <string name="playlists_name_placeholder">Мой плейлист</string>
+    <string name="playlists_no_library_songs">Этих треков ещё нет в медиатеке</string>
     <string name="playlists_offline_save_hint">Выйдите в сеть, чтобы сохранять плейлисты.</string>
+    <string name="playlists_only_library_songs">Только треки из медиатеки</string>
     <string name="playlists_preview_btn">Предпросмотр</string>
     <string name="playlists_public_only_hint">Только публичные плейлисты. Имеющиеся треки добавятся сразу, а недостающие встанут в очередь загрузки.</string>
     <string name="playlists_queue_playlist_default">Плейлист из очереди</string>

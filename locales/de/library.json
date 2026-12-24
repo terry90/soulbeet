@@ -583,6 +583,8 @@
   "playlists.folder_missing_banner": "Wähle vor dem Import unter Einstellungen > Meine Mediathek einen Musikordner aus.",
   "playlists.edit_title": "Playlist bearbeiten",
   "playlists.save_as_title": "Als Playlist speichern",
+  "playlists.only_library_songs": "Nur Titel in deiner Mediathek",
+  "playlists.no_library_songs": "Keiner dieser Titel ist schon in deiner Mediathek",
   "playlists.new_title": "Neue Playlist",
   "playlists.creating": "Wird erstellt...",
   "playlists.save_changes": "Änderungen speichern",

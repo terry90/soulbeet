@@ -1511,7 +1511,9 @@
     <string name="playlists_importing">Importation...</string>
     <string name="playlists_name_label">Nom de la playlist</string>
     <string name="playlists_name_placeholder">Ma playlist</string>
+    <string name="playlists_no_library_songs">Aucun de ces titres n’est encore dans votre bibliothèque</string>
     <string name="playlists_offline_save_hint">Repassez en ligne pour enregistrer des playlists.</string>
+    <string name="playlists_only_library_songs">Seulement les titres de votre bibliothèque</string>
     <string name="playlists_preview_btn">Aperçu</string>
     <string name="playlists_public_only_hint">Playlists publiques uniquement. Les titres déjà présents sont ajoutés immédiatement et les manquants sont téléchargés automatiquement.</string>
     <string name="playlists_queue_playlist_default">Playlist de la file</string>

@@ -583,6 +583,8 @@
   "playlists.folder_missing_banner": "Elige una carpeta de música en Ajustes > Mi biblioteca antes de importar.",
   "playlists.edit_title": "Editar playlist",
   "playlists.save_as_title": "Guardar como playlist",
+  "playlists.only_library_songs": "Solo canciones de tu biblioteca",
+  "playlists.no_library_songs": "Ninguna de estas canciones está aún en tu biblioteca",
   "playlists.new_title": "Nueva playlist",
   "playlists.creating": "Creando...",
   "playlists.save_changes": "Guardar cambios",

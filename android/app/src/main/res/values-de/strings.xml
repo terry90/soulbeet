@@ -1511,7 +1511,9 @@
     <string name="playlists_importing">Importiere...</string>
     <string name="playlists_name_label">Playlist-Name</string>
     <string name="playlists_name_placeholder">Meine Playlist</string>
+    <string name="playlists_no_library_songs">Keiner dieser Titel ist schon in deiner Mediathek</string>
     <string name="playlists_offline_save_hint">Geh online, um Playlists zu speichern.</string>
+    <string name="playlists_only_library_songs">Nur Titel in deiner Mediathek</string>
     <string name="playlists_preview_btn">Vorschau</string>
     <string name="playlists_public_only_hint">Nur öffentliche Playlists. Vorhandene Titel werden sofort hinzugefügt und fehlende automatisch eingereiht.</string>
     <string name="playlists_queue_playlist_default">Warteschlangen-Playlist</string>
