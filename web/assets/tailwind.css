@@ -277,9 +277,6 @@
     white-space: nowrap;
     border-width: 0;
   }
-  .\!relative {
-    position: relative !important;
-  }
   .absolute {
     position: absolute;
   }
@@ -4402,6 +4399,10 @@
   .leading-\[14px\] {
     --tw-leading: 14px;
     line-height: 14px;
+  }
+  .leading-\[15px\] {
+    --tw-leading: 15px;
+    line-height: 15px;
   }
   .leading-\[16px\] {
     --tw-leading: 16px;
