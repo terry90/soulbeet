@@ -20,7 +20,7 @@ use soulbeet::navidrome::models::NativeSong;
 use soulbeet::{
     BeetsTrackInfo, DriverChoice, ImportMode, ImportOutcome, SkipReason, TagEdits,
 };
-use tracing::info;
+use tracing::{info, warn};
 
 use super::{
     can_trigger_scan, find_sidecars, is_inside_discovery, transfer_sidecars, trigger_and_wait_scan,
@@ -33,7 +33,7 @@ use crate::core::delete_guard::quota::deleting_app_in;
 use crate::core::delete_guard::{paths, rules, Guard, Origin};
 use crate::core::index::NavidromeOf;
 use crate::core::library::{album_not_found, SongFacts};
-use crate::folder_policy::PolicyRows;
+use crate::folder_policy::{below_stored, PolicyRows};
 use crate::import_queue::ImportQueue;
 use crate::models::discovery_playlist::DiscoveryTrackRow;
 
@@ -831,6 +831,7 @@ pub(crate) async fn retag_tracks(
 
     // Step 2 of the 2-scan dance when `relocate: true`.
     let mut any_relocated = false;
+    let mut season_moved = false;
     let mut new_paths: Vec<Option<PathBuf>> = vec![None; updated.len()];
     if req.relocate {
         if scan_outcome == ScanWaitOutcome::Completed {
@@ -870,8 +871,41 @@ pub(crate) async fn retag_tracks(
                             )
                             .await;
                         }
+                        let root = &item.track.folder_root;
+                        let stored = policy_folders
+                            .iter()
+                            .find(|f| f.user_id == ctx.user_id && f.path.as_ref() == Ok(root))
+                            .map_or(root, |f| &f.stored_path);
+                        match DiscoveryTrackRow::move_kept_in(
+                            guard.db,
+                            &ctx.user_id,
+                            &item.track.song.id,
+                            Some(&below_stored(stored, root, &item.track.file)),
+                            &below_stored(stored, root, &abs_new),
+                        )
+                        .await
+                        {
+                            Ok(slug) => season_moved |= slug.is_some(),
+                            Err(e) => warn!(
+                                "Could not store the new place of song {}: {e}",
+                                item.track.song.id
+                            ),
+                        }
                         new_paths[i] = Some(abs_new);
                     }
+                }
+            }
+            if season_moved {
+                // The playlist asks for the new path before the scan empties the old one.
+                if let Err(e) = crate::server_fns::discovery::reconcile_in(
+                    guard.db,
+                    navidrome,
+                    guard.music_path,
+                    &user,
+                )
+                .await
+                {
+                    warn!("Could not update the seasonal playlists of {user} after a move: {e}");
                 }
             }
             if any_relocated {
@@ -1620,6 +1654,73 @@ mod tests {
         let rematches = importer.rematches.lock().unwrap();
         assert_eq!(rematches.len(), 1);
         assert_eq!(rematches[0].2, ImportMode::Singleton);
+    }
+
+    #[tokio::test]
+    async fn a_song_kept_from_a_season_stays_in_its_mix_when_relocate_moves_the_file() {
+        use crate::core::discovery::test_support::{assert_polka_has, keep_from_polka};
+        use crate::core::jobs::runner::Acquire;
+
+        let lib = Library::new().await;
+        let db = &lib.db;
+        lib.song("polka-now", "alice/Act/Tune.flac", b"audio");
+        let music = lib.root.join("music");
+        // The folder is stored through a link, and Navidrome gave the kept file a new id.
+        let home = lib.root.join("home");
+        std::os::unix::fs::symlink(music.join("alice"), &home).unwrap();
+        sqlx::query("UPDATE folders SET path = ? WHERE id = 'alice-music'")
+            .bind(home.to_str().unwrap())
+            .execute(db)
+            .await
+            .unwrap();
+        let navi = NavidromeStub::start();
+        navi.answer("/rest/getUser", &[&user_body(true)]);
+        let scans = ["00", "00", "05", "05", "10"].map(|second| {
+            format!(
+                r#"{{"subsonic-response":{{"status":"ok","version":"1.16.1","scanStatus":{{"scanning":false,"count":2,"lastScan":"2026-11-14T21:00:{second}Z"}}}}}}"#
+            )
+        });
+        navi.answer("/rest/getScanStatus", &scans.each_ref().map(String::as_str));
+        keep_from_polka(db, &navi, "alice-music", &home.join("Act/Tune.flac")).await;
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        let guard = Guard::new(db, lib.fake.as_ref(), Some(&music));
+
+        // The stub importer moves no file.
+        let new = "Act/Album/01 Tune.flac";
+        lib.write(&format!("alice/{new}"), b"audio");
+        let (acquire, effects) = Acquire::for_test(db.clone());
+        effects.importer().script_relocate(Relocation {
+            now: vec![(1, new.into())],
+            failure: None,
+        });
+        let report = retag_tracks(
+            &guard,
+            &navidrome,
+            &acquire.queue,
+            &test_ctx("alice"),
+            &Origin::Ui,
+            RetagRequest {
+                selection: TrackSelection::Songs(vec!["polka-now".into()]),
+                mode: RetagMode::Direct(TagEdits {
+                    album: Some("Album".into()),
+                    ..Default::default()
+                }),
+                dry_run: false,
+                relocate: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(report.relocated, "{report:?}");
+        std::fs::remove_file(music.join("alice/Act/Tune.flac")).unwrap();
+
+        assert_polka_has(db, &navi, "alice-music", &format!("alice/{new}")).await;
+        let asked = navi.asked();
+        let last = |path: &str| asked.iter().rposition(|p| p == path).unwrap();
+        assert!(
+            last("/api/playlist/pl") < last("/rest/startScan"),
+            "the playlist asks for the new path before the scan empties the old one"
+        );
     }
 
     #[tokio::test]

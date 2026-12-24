@@ -94,7 +94,7 @@ A Seasonal Pack is a mix for a time of the year, such as Christmas or New Year's
 - **Remove from mix** deletes the downloaded song and does not suggest it again. Soulbeet looks for another song to take its place. Your library does not change.
 - **The heart** adds the song to your favorites and to your library. It stays in the mix too.
 - **Ratings from other apps** add the song to your library or take it out of the mix, by the [same rule](#ratings-from-other-apps) as for a Discovery pick.
-- **In Navidrome** each pack is a smart playlist of the songs in `Discovery/Seasonal/<slug>/` and the ones you added to your library from there. It is removed when the season is over or no such song is left.
+- **In Navidrome** each built-in pack is a smart playlist of the songs in `Discovery/Seasonal/<slug>/` and the ones you added to your library from there. It is removed when the season is over or no such song is left. A pack that you make or copy in the apps has no Navidrome playlist.
 - **Cultural Taste DNA and steering:** Each user has a `UserCultureProfile` (`home_country`, `preferred_languages`, `local_culture_ratio`, plus inferred regional weights and tags from listening history). You can steer any active Seasonal Pack between more local, balanced, or more international mixes.
 - **Seasonal listening** is excluded from the tracks used to build your regular Discovery mixes. Reported plays can still affect listening statistics and suggestions based on artists.
 

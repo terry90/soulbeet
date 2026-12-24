@@ -1200,10 +1200,76 @@ pub(crate) mod test_support {
     use async_trait::async_trait;
     use shared::failure::Failure;
     use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
+    use sqlx::SqlitePool;
     use tokio::sync::Notify;
 
-    use super::{claim_run, DiscoveryEffects, Replace};
+    use super::{claim_run, seasonal_pack_size_in, DiscoveryEffects, Replace};
     use crate::auth::UserId;
+    use crate::models::contextual::ContextualMixStateRow;
+    use crate::models::user_settings::{UpdateUserSettings, UserSettings};
+    use crate::test_navidrome::{native_playlist, NavidromeStub, DISCOVERY_RULES};
+
+    /// alice kept `file` from her seasonal mix "polka", whose playlist in `navi` is "pl".
+    /// Navidrome knows the file by another id than the staged one.
+    pub(crate) async fn keep_from_polka(
+        db: &SqlitePool,
+        navi: &NavidromeStub,
+        folder_id: &str,
+        file: &Path,
+    ) {
+        sqlx::query(
+            "INSERT INTO discovery_tracks
+             (id, song_id, title, artist, album, path, folder_id, profile, status, pack_slug,
+              promoted_path)
+             VALUES ('polka-pick', 'polka-staged', 'Tune', 'Act', 'Album', '/staged', ?,
+                     'Seasonal:polka', 'Promoted', 'polka', ?)",
+        )
+        .bind(folder_id)
+        .bind(file.to_str().unwrap())
+        .execute(db)
+        .await
+        .unwrap();
+        let update = UpdateUserSettings {
+            discovery_enabled: Some(true),
+            ..Default::default()
+        };
+        UserSettings::upsert_in(db, "alice", update).await.unwrap();
+        let mix = serde_json::json!({
+            "slug": "polka", "kind": "seasonal", "custom_name": "Polka", "theme_tags": ["polka"],
+        });
+        let mix = serde_json::from_value(mix).unwrap();
+        crate::core::contextual::upsert_mix_definition_in(db, &crate::core::test_ctx("alice"), mix)
+            .await
+            .unwrap();
+        ContextualMixStateRow::upsert_playlist_id_in(db, "alice", "polka", Some("pl"), None)
+            .await
+            .unwrap();
+        let playlist = native_playlist("pl", "Polka", 1, false, Some(DISCOVERY_RULES));
+        navi.answer("/api/playlist/pl", &[&playlist]);
+    }
+
+    /// The mix "polka" still counts the kept song, and its playlist asks for it at `path`.
+    pub(crate) async fn assert_polka_has(
+        db: &SqlitePool,
+        navi: &NavidromeStub,
+        folder_id: &str,
+        path: &str,
+    ) {
+        let now = chrono::Utc::now();
+        let size = seasonal_pack_size_in(db, "alice", folder_id, "polka", now).await.unwrap();
+        assert_eq!(size, 1, "no other song is needed in its place");
+        let sent = navi.posted("/api/playlist/pl");
+        let sent: serde_json::Value =
+            serde_json::from_str(sent.last().expect("the playlist was updated")).unwrap();
+        assert_eq!(
+            sent["rules"],
+            soulbeet::navidrome::filepath_rules_with_songs(
+                1,
+                "alice/Discovery/Seasonal/polka/",
+                &[(1, path.to_string())],
+            )
+        );
+    }
 
     /// Runs kept in a map under claim_run, generations and imports recorded, imports answering
     /// Ok unless `fail_imports` gave a failure, held when `hold_imports` asked for it.

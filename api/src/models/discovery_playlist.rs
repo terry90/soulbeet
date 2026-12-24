@@ -301,23 +301,25 @@ impl DiscoveryTrackRow {
             .collect())
     }
 
-    /// The songs of `user_id` kept as `song_id` have their file at `path` now. The seasonal mix one
-    /// of them came with.
+    /// Stores `to` as the place of the songs `user_id` kept as `song_id`, an id Navidrome may have
+    /// replaced since, or at `from`. Returns the seasonal mix one of them came with.
     pub(crate) async fn move_kept_in(
         db: &sqlx::SqlitePool,
         user_id: &str,
         song_id: &str,
-        path: &std::path::Path,
+        from: Option<&std::path::Path>,
+        to: &std::path::Path,
     ) -> Result<Option<String>, String> {
         let slugs: Vec<Option<String>> = sqlx::query_scalar(
             "UPDATE discovery_tracks SET promoted_path = ?
-             WHERE status = ? AND song_id = ?
+             WHERE status = ? AND (song_id = ? OR promoted_path = ?)
                AND folder_id IN (SELECT id FROM folders WHERE user_id = ?)
              RETURNING pack_slug",
         )
-        .bind(path.to_str())
+        .bind(to.to_str())
         .bind(DiscoveryStatus::Promoted.to_string())
         .bind(song_id)
+        .bind(from.and_then(std::path::Path::to_str))
         .bind(user_id)
         .fetch_all(db)
         .await

@@ -4503,8 +4503,8 @@ async fn kept_places_in(
     Ok(places)
 }
 
-/// Makes a Navidrome smart playlist of each active seasonal mix, with its staged songs and the ones
-/// kept from there, and deletes the playlists of mixes that are over.
+/// Gives each seasonal mix a Navidrome smart playlist of its staged and kept songs. Outside its
+/// window a mix gets no new one, and the one it has follows its songs until the last is gone.
 pub(crate) async fn reconcile_seasonal_playlists_in(
     db: &SqlitePool,
     navi: &NavidromeClient,
@@ -4552,7 +4552,9 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
                 .iter()
                 .any(|t| t.pack_slug.as_deref() == Some(def.slug.as_str()));
 
-        if active && has_songs {
+        let stored_id = state.and_then(|s| s.navidrome_playlist_id.as_deref());
+
+        if settings.discovery_seasonal_enabled && has_songs && (active || stored_id.is_some()) {
             let place = seasonal_root.child(&def.slug);
             let rules = filepath_rules_with_songs(
                 place.library_id,
@@ -4567,13 +4569,14 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
                 def.custom_name.as_deref(),
             );
             let comment = format!("soulbeet:contextual:{}", def.slug);
+            // None keeps the stored end: outside the window these dates may be next season's.
             let expires_at = def
                 .calendar_window
                 .as_ref()
+                .filter(|_| active)
                 .and_then(|w| w.cycle_dates(now.year(), now.month(), now.day()))
                 .map(|(_, _, exp)| exp);
 
-            let stored_id = state.and_then(|s| s.navidrome_playlist_id.as_deref());
             let existing = match stored_id {
                 Some(id) => match navi.get_native_playlist(id).await {
                     Ok(pl) => pl,
@@ -4611,6 +4614,7 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
                     }
                     (pl.id, false)
                 }
+                None if !active => continue,
                 None => {
                     let created_id = match navi
                         .create_smart_playlist(&playlist_name, &comment, &rules)
@@ -6280,54 +6284,88 @@ mod tests {
         assert_eq!(next, vec![]);
     }
 
-    #[tokio::test]
-    async fn the_navidrome_playlist_of_a_season_keeps_a_song_added_to_the_library() {
+    /// alice with the folder `music`/alice on this disk, holding the Christmas `picks`.
+    async fn alice_in_winter(music: &Path, picks: &[u32]) -> SqlitePool {
         let db = test_db::migrated().await;
         let folder = folder_of(&db, "alice").await;
-        let dir = tempfile::tempdir().unwrap();
-        let music = dir.path();
         sqlx::query("UPDATE folders SET path = ? WHERE id = ?")
             .bind(music.join("alice").to_str().unwrap())
             .bind(&folder)
             .execute(&db)
             .await
             .unwrap();
-        winter_pick(&db, &folder, music, 1).await;
-        winter_pick(&db, &folder, music, 2).await;
-        let file = music.join("alice/Act 2/Tune 2.flac");
+        for &n in picks {
+            winter_pick(&db, &folder, music, n).await;
+        }
+        db
+    }
+
+    fn audio_at(file: &Path) {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, b"audio").unwrap();
+        std::fs::write(file, b"audio").unwrap();
+    }
+
+    fn winter_folder_rules() -> serde_json::Value {
+        soulbeet::navidrome::filepath_rules(1, "alice/Discovery/Seasonal/winter_holiday/")
+    }
+
+    /// The Christmas folder of alice, and the song Navidrome lists at `path`.
+    fn winter_rules_with(path: &str) -> serde_json::Value {
+        serde_json::json!({
+            "any": [
+                { "all": winter_folder_rules()["all"] },
+                { "all": [{ "is": { "library_id": 1 } }, { "is": { "filepath": path } }] },
+            ],
+            "sort": "dateAdded",
+            "order": "desc",
+        })
+    }
+
+    async fn reconcile_winter(
+        db: &SqlitePool,
+        stub: &NavidromeStub,
+        now: &str,
+    ) -> Result<Vec<String>, String> {
+        let place = NavidromePlace { library_id: 1, path: "alice/Discovery".into() };
+        let now = now.parse().unwrap();
+        reconcile_seasonal_playlists_in(db, &stub.client(), "alice", &place, now).await
+    }
+
+    #[track_caller]
+    fn last_sent(stub: &NavidromeStub, endpoint: &str) -> serde_json::Value {
+        serde_json::from_str(stub.posted(endpoint).last().unwrap()).unwrap()
+    }
+
+    fn winter_playlist(rules: &serde_json::Value) -> String {
+        let rules = rules.to_string();
+        crate::test_navidrome::native_playlist("winter", "Christmas Mix", 1, false, Some(&rules))
+    }
+
+    async fn winter_state(db: &SqlitePool) -> ContextualMixStateRow {
+        ContextualMixStateRow::get_in(db, "alice", "winter_holiday").await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_navidrome_playlist_of_a_season_keeps_a_song_added_to_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path();
+        let db = alice_in_winter(music, &[1, 2]).await;
+        let file = music.join("alice/Act 2/Tune 2.flac");
+        audio_at(&file);
         keep_pick(&db, "alice-2", "Promoted", Some(&file)).await;
 
-        let place = NavidromePlace { library_id: 1, path: "alice/Discovery".into() };
         let staged = |n: u32| format!("alice/Discovery/Seasonal/winter_holiday/{n}.flac");
         let (one, two) = (staged(1), staged(2));
-        let folder_rules =
-            soulbeet::navidrome::filepath_rules(1, "alice/Discovery/Seasonal/winter_holiday/");
-        let rules_with = |path: &str| {
-            serde_json::json!({
-                "any": [
-                    { "all": folder_rules["all"] },
-                    { "all": [{ "is": { "library_id": 1 } }, { "is": { "filepath": path } }] },
-                ],
-                "sort": "dateAdded",
-                "order": "desc",
-            })
-        };
-        let dec = "2026-12-24T12:00:00Z".parse().unwrap();
-        let reconcile = |stub: &NavidromeStub, now: chrono::DateTime<Utc>| {
-            let (db, client, place) = (db.clone(), stub.client(), place.clone());
-            async move { reconcile_seasonal_playlists_in(&db, &client, "alice", &place, now).await }
-        };
-        let body = |stub: &NavidromeStub, endpoint: &str| -> serde_json::Value {
-            serde_json::from_str(stub.posted(endpoint).last().unwrap()).unwrap()
-        };
+        let dec = "2026-12-24T12:00:00Z";
 
         // Before the scan the folder still holds the song, and the new path is already asked for.
         let stub = plain_navidrome(music, &[("winter-1", &one, 1), ("winter-2", &two, 2)]);
         stub.answer("/api/playlist", &[r#"{"id":"winter"}"#]);
-        reconcile(&stub, dec).await.unwrap();
-        assert_eq!(body(&stub, "/api/playlist")["rules"], rules_with("alice/Act 2/Tune 2.flac"));
+        reconcile_winter(&db, &stub, dec).await.unwrap();
+        assert_eq!(
+            last_sent(&stub, "/api/playlist")["rules"],
+            winter_rules_with("alice/Act 2/Tune 2.flac")
+        );
 
         // No pick is left: the playlist stays for the kept song. The listener moved its file, and
         // Navidrome followed.
@@ -6335,39 +6373,86 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        cleanup_stale_seasonal_playlists_in(&db, &stub.client(), "alice", dec).await.unwrap();
+        cleanup_stale_seasonal_playlists_in(&db, &stub.client(), "alice", dec.parse().unwrap())
+            .await
+            .unwrap();
         let moved = music.join("alice/Polka");
         std::fs::create_dir(&moved).unwrap();
         std::fs::rename(&file, moved.join("Tune 2.flac")).unwrap();
         let stub = plain_navidrome(music, &[("winter-2", "alice/Polka/Tune 2.flac", 2)]);
-        let old = rules_with("alice/Act 2/Tune 2.flac").to_string();
-        let playlist = |rules| {
-            crate::test_navidrome::native_playlist("winter", "Christmas Mix", 1, false, Some(rules))
-        };
-        stub.answer("/api/playlist/winter", &[&playlist(&old)]);
-        reconcile(&stub, dec).await.unwrap();
+        let old = winter_rules_with("alice/Act 2/Tune 2.flac");
+        stub.answer("/api/playlist/winter", &[&winter_playlist(&old)]);
+        reconcile_winter(&db, &stub, dec).await.unwrap();
         assert_eq!(
-            body(&stub, "/api/playlist/winter"),
-            serde_json::json!({ "rules": rules_with("alice/Polka/Tune 2.flac") })
+            last_sent(&stub, "/api/playlist/winter"),
+            serde_json::json!({ "rules": winter_rules_with("alice/Polka/Tune 2.flac") })
         );
-        let stored = || async {
-            let state = ContextualMixStateRow::get_in(&db, "alice", "winter_holiday").await;
-            state.unwrap().unwrap().navidrome_playlist_id
-        };
+        let stored = || async { winter_state(&db).await.navidrome_playlist_id };
         assert_eq!(stored().await.as_deref(), Some("winter"));
 
         // A library that cannot be read changes nothing.
         let down = NavidromeStub::start();
         down.answer_with_status("/api/song", &[(503, "busy")]);
-        assert!(reconcile(&down, dec).await.is_err());
+        assert!(reconcile_winter(&db, &down, dec).await.is_err());
         assert_eq!(stored().await.as_deref(), Some("winter"));
 
         // The season is over: the playlist goes, the song stays in the library.
         let stub = plain_navidrome(music, &[("winter-2", "alice/Polka/Tune 2.flac", 2)]);
         stub.answer("/api/playlist/winter", &["{}"]);
-        reconcile(&stub, "2027-01-10T12:00:00Z".parse().unwrap()).await.unwrap();
+        reconcile_winter(&db, &stub, "2027-01-10T12:00:00Z").await.unwrap();
         assert_eq!(stored().await, None);
         assert!(moved.join("Tune 2.flac").exists());
+    }
+
+    #[tokio::test]
+    async fn a_song_added_to_the_library_in_the_grace_days_stays_in_the_navidrome_playlist() {
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path();
+        let db = alice_in_winter(music, &[7, 8]).await;
+        let staged = "alice/Discovery/Seasonal/winter_holiday/7.flac";
+        let stub = plain_navidrome(music, &[("winter-7", staged, 7)]);
+        stub.answer("/api/playlist", &[r#"{"id":"winter"}"#]);
+        reconcile_winter(&db, &stub, "2026-12-24T12:00:00Z").await.unwrap();
+        assert_eq!(last_sent(&stub, "/api/playlist")["rules"], winter_folder_rules());
+
+        // The window ended on 27 December. The songs and the playlist stay until 5 January.
+        let file = music.join("alice/Act 8/Tune 8.flac");
+        audio_at(&file);
+        keep_pick(&db, "alice-8", "Promoted", Some(&file)).await;
+        let stub = plain_navidrome(music, &[("winter-7", staged, 7)]);
+        stub.answer("/api/playlist/winter", &[&winter_playlist(&winter_folder_rules())]);
+        reconcile_winter(&db, &stub, "2026-12-28T12:00:00Z").await.unwrap();
+        let kept = winter_rules_with("alice/Act 8/Tune 8.flac");
+        assert_eq!(
+            last_sent(&stub, "/api/playlist/winter"),
+            serde_json::json!({ "rules": &kept })
+        );
+
+        // Soulbeet moves the file, which Navidrome knows by another id than the staged one.
+        let moved = music.join("alice/Polka/Tune 8.flac");
+        audio_at(&moved);
+        std::fs::remove_file(&file).unwrap();
+        let season =
+            DiscoveryTrackRow::move_kept_in(&db, "alice", "winter-n8", Some(&file), &moved).await;
+        assert_eq!(season.unwrap().as_deref(), Some("winter_holiday"));
+        let stub = plain_navidrome(music, &[("winter-7", staged, 7)]);
+        stub.answer("/api/playlist/winter", &[&winter_playlist(&kept)]);
+        let jan = "2027-01-03T12:00:00Z";
+        reconcile_winter(&db, &stub, jan).await.unwrap();
+        assert_eq!(
+            last_sent(&stub, "/api/playlist/winter"),
+            serde_json::json!({ "rules": winter_rules_with("alice/Polka/Tune 8.flac") })
+        );
+        let state = winter_state(&db).await;
+        assert_eq!(state.navidrome_playlist_id.as_deref(), Some("winter"));
+        assert_eq!(state.expires_at.as_deref(), Some("2027-01-05"), "not the next season's end");
+
+        // Deleted in Navidrome: no new one is made after the window.
+        let stub = plain_navidrome(music, &[("winter-7", staged, 7)]);
+        let gone = r#"{"error":"playlist(id:winter) not found"}"#;
+        stub.answer_with_status("/api/playlist/winter", &[(404, gone)]);
+        reconcile_winter(&db, &stub, jan).await.unwrap();
+        assert!(stub.posted("/api/playlist").is_empty());
     }
 
     #[tokio::test]
