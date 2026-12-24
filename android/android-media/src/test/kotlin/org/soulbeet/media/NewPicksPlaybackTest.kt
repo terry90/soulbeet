@@ -543,11 +543,22 @@ class NewPicksPlaybackTest {
                 controller.setMediaItem(row)
                 controller.prepare()
                 controller.play()
-                until("the picks play") { queue.startsWith("*x y") && exo.playbackState == Player.STATE_READY }
+                // The controller shows the single car row until the service expands it.
+                until("$id starts x and offers y") {
+                    queue == "*x y plays" && exo.playbackState == Player.STATE_READY &&
+                        controller.mediaItemCount == 2 && controller.currentMediaItemIndex == 0 &&
+                        controller.isCommandAvailable(Player.COMMAND_SEEK_TO_MEDIA_ITEM)
+                }
                 assertTrue("$id: the queue waits", repository.playbackState.value.queueWaits)
+
+                // Leave x each time so the previous start cannot satisfy the next wait.
+                controller.seekTo(1, 0L)
+                until("$id plays y and accepts a seek") {
+                    queue == "x *y plays" && exo.playbackState == Player.STATE_READY &&
+                        controller.currentMediaItemIndex == 1 &&
+                        controller.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                }
             }
-            controller.seekTo(1, 0L)
-            until("y plays") { queue.startsWith("x *y") }
             atTheEnd()
             shows("a *b c paused at 61")
         }
