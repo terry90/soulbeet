@@ -194,7 +194,7 @@ test.describe('a wide window', () => {
     const menu = page.getByRole('menu');
     await expect(menu.getByRole('menuitem', { name: 'Add to library' })).toBeVisible();
     await expect(menu.getByRole('menuitem').last()).toHaveText('Remove from mix');
-    await expect(menu.getByRole('menuitem', { name: /Delete|Drop|Keep|Share/ })).toHaveCount(0);
+    await expect(menu.getByRole('menuitem', { name: /Delete|Drop|Keep|Share|Playlist/ })).toHaveCount(0);
     await shot(page.locator('body'), 'web-row-menu');
     await menu.getByRole('menuitem', { name: 'Add to library' }).click();
     await more.click();
@@ -207,6 +207,7 @@ test.describe('a wide window', () => {
     await more.click();
     await expect(menu.getByRole('menuitem').last()).toHaveText('Delete from Library');
     await expect(menu.getByRole('menuitem', { name: /mix|Add to library/ })).toHaveCount(0);
+    await expect(menu.getByRole('menuitem', { name: 'Add to Playlist' })).toBeVisible();
     await page.keyboard.press('Escape');
 
     // The heart puts the song that plays into the library as well, and X asks first.
@@ -222,6 +223,29 @@ test.describe('a wide window', () => {
     await says(places(panel), /^Remove$/, /^Favorited$/, /^Radio$/);
     expect(await boxes(places(panel)), 'nothing moves under the pointer').toEqual(before);
     await expect(row(page, 'Winter Cranes')).toBeVisible();
+  });
+
+  test('only the songs in the library go into a playlist', async ({ context, page }) => {
+    const server = await openMix(context, page);
+    const saved: string[][] = [];
+    await page.route('**/api/playlists/create', (route) => {
+      saved.push(route.request().postDataJSON().song_ids);
+      return route.fulfill({ json: { id: 'p1', name: 'Winter', comment: '', public: false, song_count: 1, duration: 60 } });
+    });
+    const save = page.getByRole('menuitem', { name: 'Save as Playlist' });
+    await page.getByRole('button', { name: 'Mix actions' }).click();
+    await expect(save).toContainText('Only songs in your library');
+    await shot(page.locator('body'), 'web-mix-menu');
+    await save.click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Create Playlist' }).click();
+    await expect.poll(() => saved).toEqual([['c2']]);
+
+    server.asked.push('drop c2');
+    await page.reload();
+    await expect(row(page, 'Winter Cranes')).toBeVisible({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'Mix actions' }).click();
+    await expect(save).toBeDisabled();
+    await expect(save).toContainText('None of these songs are in your library yet');
   });
 
   test('a heart in the Tracks of the Library goes out when the server does not take the song', async ({ context, page }) => {
@@ -256,6 +280,6 @@ test.describe('a wide window', () => {
     const menu = page.getByRole('menu');
     await expect(menu.getByRole('menuitem', { name: 'Add to library' })).toBeVisible();
     await expect(menu.getByRole('menuitem').last()).toHaveText('Remove from mix');
-    await expect(menu.getByRole('menuitem', { name: /Delete|Drop|Keep|Share/ })).toHaveCount(0);
+    await expect(menu.getByRole('menuitem', { name: /Delete|Drop|Keep|Share|Playlist/ })).toHaveCount(0);
   });
 });

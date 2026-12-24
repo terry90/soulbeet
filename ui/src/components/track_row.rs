@@ -362,6 +362,8 @@ pub fn TrackRow(
     }
     let song_ids = song.as_ref().map(|song| song.ids.clone());
     let seasonal = song.clone().filter(|song| song.seasonal).zip(on_decide);
+    let on_add_to_playlist =
+        on_add_to_playlist.filter(|_| song.as_ref().is_none_or(DecisionSong::in_library));
     // A song kept here holds the places of its buttons as long as the row shows it.
     let decision = song.zip(on_decide).filter(|(song, _)| {
         picked.peek().as_ref().is_some_and(|ids| song.is(ids))
@@ -403,10 +405,11 @@ pub fn TrackRow(
         .map(str::to_string);
 
     // A song may wait although nothing says so yet.
-    let is_owned = matches!(state, TrackRowState::Owned { .. })
-        && in_album
-            .as_ref()
-            .is_none_or(|facts| facts.waiting == WaitingSongs::Known);
+    let is_known = in_album
+        .as_ref()
+        .is_none_or(|facts| facts.waiting == WaitingSongs::Known);
+    let is_owned = matches!(state, TrackRowState::Owned { .. }) && is_known;
+    let on_add_to_playlist = on_add_to_playlist.filter(|_| is_known);
     let seasonal = seasonal.filter(|_| is_owned);
     let can_share = is_owned && seasonal.is_none() && on_share.is_some();
     let can_delete_from_library = is_owned && seasonal.is_none() && on_drop.is_some();
@@ -1400,6 +1403,7 @@ mod tests {
                             on_drop: |_| {},
                             on_share: |_| {},
                             on_add_to_queue: |_| {},
+                            on_add_to_playlist: |_| {},
                         }
                     }
                 },
@@ -1419,11 +1423,12 @@ mod tests {
         assert!(at("Add to Queue") < at("Add to library"), "{html}");
         assert!(at("Add to library") < at("role=\"separator\""), "{html}");
         assert!(at("role=\"separator\"") < at("Remove from mix"), "{html}");
-        assert_eq!(html.matches("role=\"menuitem\"").count(), 3, "nothing to share or delete: {html}");
+        assert_eq!(html.matches("role=\"menuitem\"").count(), 3, "nothing to share, delete or put into a playlist: {html}");
         assert!(html.contains("Add Paper Cranes to favorites"), "the heart stays: {html}");
 
         let html = open(added);
         assert!(html.contains("Delete from Library") && html.contains("Share"), "{html}");
+        assert!(html.contains("Add to Playlist"), "{html}");
         assert!(!html.contains("Add to library") && !html.contains("Remove from mix"), "{html}");
     }
 

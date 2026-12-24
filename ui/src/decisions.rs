@@ -107,9 +107,14 @@ impl DecisionSong {
         self.ids.iter().any(|id| ids.contains(id))
     }
 
+    /// Only such a song can go into a playlist: any other would leave it again.
+    pub fn in_library(&self) -> bool {
+        !(self.discovery || self.seasonal)
+    }
+
     /// A New pick that is still being added has no ID yet, so nothing can be decided about it.
     pub fn is_ready(&self) -> bool {
-        !(self.discovery || self.seasonal) || !self.ids.is_empty()
+        self.in_library() || !self.ids.is_empty()
     }
 }
 

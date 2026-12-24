@@ -237,8 +237,7 @@ pub(super) fn LibrarySong(
             on_rate: move |stars| studio.rate_track(player, song(), stars),
             on_share: move |()| studio.open_share_track(&song.peek()),
             on_inspect: move |()| studio.inspect_track(song()),
-            on_add_to_playlist: (!track.is_discovery)
-                .then(|| EventHandler::new(move |()| studio.open_add_to_playlist(song()))),
+            on_add_to_playlist: move |()| studio.open_add_to_playlist(song()),
         }
     }
 }

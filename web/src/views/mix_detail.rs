@@ -11,7 +11,7 @@ use ui::i18n::{
 };
 use ui::{
     format_duration, format_mix_sleeve_tag_localized, friendly_error, mix_sleeve_theme,
-    render_mix_sleeve_stage, use_i18n, use_player, CollectionActions, DecisionSong, FactLine,
+    render_mix_sleeve_stage, songs_for_playlist, use_i18n, use_player, CollectionActions, DecisionSong, FactLine,
     IconListPlus, IconRefreshCw, MixSleeveLayout, PlayerTrack, SongDecision, StudioMenuItem,
     TrackRow, TrackRowState, SONG_ROWS,
 };
@@ -355,11 +355,6 @@ pub fn MixDetailPage(slug: String) -> Element {
                         .collect();
                     drop(committed_drops);
                     drop(pending_drops);
-                    let playable_ids: Vec<String> = tracks
-                        .iter()
-                        .map(|t| t.id.clone())
-                        .filter(|id| !id.trim().is_empty())
-                        .collect();
                     let total_secs: u32 = tracks.iter().filter_map(|t| t.duration_secs).sum();
                     let facts: Vec<String> = [
                         Some(t.mix_card_tracks_upper(tracks.len() as u64)),
@@ -376,7 +371,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                     let slug_for_shuffle = summary.slug.clone();
                     let slug_for_rows = summary.slug.clone();
                     let save_title = title.clone();
-                    let save_ids = playable_ids.clone();
+                    let (save_ids, save_hint) = songs_for_playlist(t, &tracks);
                     let is_seasonal = summary.kind == ContextualMixKind::Seasonal;
                     let cur_steering = summary.steering.unwrap_or(CultureSteering::Balanced);
                     let country_code = summary
@@ -502,6 +497,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                         StudioMenuItem {
                                             icon: rsx! { IconListPlus { size: 16 } },
                                             label: t.mix_detail_save_as_playlist(),
+                                            hint: save_hint.map(str::to_string),
                                             disabled: save_ids.is_empty(),
                                             on_pick: move |()| studio.open_create_playlist(save_title.clone(), save_ids.clone()),
                                         }

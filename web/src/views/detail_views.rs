@@ -13,7 +13,7 @@ use shared::recommendation::SeedRadioRequest;
 use shared::standing::OnItsWay;
 use soulbeet_i18n::{use_i18n, use_locale_signal, Locale, Translator};
 use ui::{
-    format_duration, friendly_error, number_column, use_album_asks, use_album_facts,
+    format_duration, friendly_error, number_column, songs_for_playlist, use_album_asks, use_album_facts,
     use_collection_presses, use_player, web_cover_art_url, CatalogSlot, ChangingWords,
     AlbumEditionsPickerModal, AlbumFactLine, AlbumFactLineLoading, AlbumRowsLoading, IconActivity, IconCheck,
     IconRefreshCw, IconSlidersHorizontal,
@@ -533,11 +533,8 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                     let tracks_for_shuffle = display_tracks.clone();
                     let pl_for_edit = pl.clone();
                     let pl_for_dup = pl.clone();
-                    let dup_song_ids: Vec<String> = display_tracks
-                        .iter()
-                        .map(|t| t.id.clone())
-                        .filter(|sid| !sid.is_empty())
-                        .collect();
+                    let (dup_song_ids, dup_hint) = songs_for_playlist(t, &display_tracks);
+                    let nothing_to_copy = dup_song_ids.is_empty() && !display_tracks.is_empty();
 
                     let mix_slug = pl.mix_sleeve(&studio.contextual_mixes.read());
                     let pl_cover_url = pl.cover_art_url(400);
@@ -629,8 +626,8 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                         StudioMenuItem {
                                             icon: rsx! { IconCopy { size: 16 } },
                                             label: t.library_duplicate(),
-                                            hint: busy_mutation().then(|| t.library_playlist_change_running().to_string()),
-                                            disabled: busy_mutation(),
+                                            hint: busy_mutation().then(|| t.library_playlist_change_running()).or(dup_hint).map(str::to_string),
+                                            disabled: busy_mutation() || nothing_to_copy,
                                             on_pick: move |()| {
                                                 if busy_mutation() {
                                                     return;
@@ -1070,11 +1067,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                         0 => String::new(),
                         count => count.to_string(),
                     };
-                    let alb_ids: Vec<String> = display_tracks
-                        .iter()
-                        .map(|t| t.id.clone())
-                        .filter(|sid| !sid.is_empty())
-                        .collect();
+                    let (alb_ids, playlist_hint) = songs_for_playlist(t, &display_tracks);
                     let no_songs = display_tracks.is_empty().then(|| t.library_album_empty().to_string());
 
                     rsx! {
@@ -1144,7 +1137,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                         StudioMenuItem {
                                             icon: rsx! { IconListPlus { size: 16 } },
                                             label: t.track_row_add_to_playlist(),
-                                            hint: no_songs.clone(),
+                                            hint: no_songs.clone().or(playlist_hint.map(str::to_string)),
                                             disabled: alb_ids.is_empty(),
                                             on_pick: move |()| studio.open_add_to_playlist(alb_name.clone(), alb_ids.clone()),
                                         }

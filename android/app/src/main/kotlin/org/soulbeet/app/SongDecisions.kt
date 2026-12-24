@@ -53,6 +53,9 @@ data class DecisionSong(
     /** It came with a seasonal mix and is not in the library yet. */
     val isSeasonal: Boolean = false,
 ) {
+    /** Only such a song can go into a playlist: any other would leave it again. */
+    val isInLibrary: Boolean get() = !isDiscovery && !isSeasonal
+
     val ids: Set<String> get() = setOfNotNull(trackId, discoveryTrackId).filterTo(HashSet()) { it.isNotBlank() }
 
     fun isSameAs(other: DecisionSong): Boolean = ids.any { it in other.ids }

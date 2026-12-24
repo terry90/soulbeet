@@ -866,11 +866,12 @@ fun TrackRow(
                             )
                         }
                         val canShare = onShareClick != null && !isPendingDiscovery && !isUnownedCatalog
+                        val onAddToPlaylist = onAddToPlaylistClick?.takeIf { song?.isInLibrary != false }
                         val hasPrimaryMenuItems = onPlayNextClick != null ||
                             onAddToQueueClick != null ||
                             onStartRadioClick != null ||
                             onSoundProfileClick != null ||
-                            onAddToPlaylistClick != null ||
+                            onAddToPlaylist != null ||
                             onGoToAlbumClick != null ||
                             onGoToArtistClick != null ||
                             canShare
@@ -937,7 +938,7 @@ fun TrackRow(
                                     onSoundProfileClick?.let {
                                         MenuEntry(Icons.Rounded.GraphicEq, stringResource(R.string.android_track_sound_title), it)
                                     }
-                                    onAddToPlaylistClick?.let {
+                                    onAddToPlaylist?.let {
                                         MenuEntry(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist), it)
                                     }
                                     seasonal?.let {

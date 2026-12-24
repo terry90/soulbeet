@@ -65,6 +65,7 @@ import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.LocalPageEnd
 import org.soulbeet.app.ui.components.TrackRow
+import org.soulbeet.app.ui.components.forPlaylist
 import org.soulbeet.app.ui.screens.AlbumEditionsSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.MixDetailSheet
@@ -287,6 +288,35 @@ class CollectionSheetsTest {
     }
 
     @Test
+    fun onlyTheSongsOfTheLibraryGoIntoAPlaylistAndTheMenuSaysSo() {
+        val only = "Only songs in your library"
+        val none = "None of these songs are in your library yet"
+        val staged = tracks.map { it.copy(isDiscovery = true, isSeasonal = true) }
+        assertEquals(tracks.drop(1).map { it.id }, fromMix.forPlaylist())
+        assertEquals(emptyList<String>(), staged.forPlaylist())
+
+        mixDetail.value = MixDetailUi(mix, fromMix, isLoading = false)
+        showMix()
+        open("Mix actions", "mix-menu-some")
+        assertEquals("Save as Playlist, $only", entries()[1])
+        compose.runOnIdle { mixDetail.value = MixDetailUi(mix, staged, isLoading = false) }
+        compose.waitForIdle()
+        compose.saveScreen("mix-menu-none")
+        assertEquals("(Save as Playlist, $none)", entries()[1])
+    }
+
+    @Test
+    fun anAlbumWithSongsThatMayLeaveSaysSoUnderAddToPlaylist() {
+        detail.value = album.copy(tracks = fromMix)
+        showContainer()
+        open("Album actions", "album-menu-some")
+        assertEquals("Add to Playlist, Only songs in your library", entries()[1])
+        compose.runOnIdle { detail.value = album.copy(tracks = fromMix.take(1)) }
+        compose.waitForIdle()
+        assertEquals("(Add to Playlist, None of these songs are in your library yet)", entries()[1])
+    }
+
+    @Test
     fun aMixSaysWhyItCannotBeRefreshedOrSaved() {
         state.value = AppUiState(config = PersistedAppConfig(offlineOnly = true))
         showMix()
@@ -448,20 +478,19 @@ class CollectionSheetsTest {
         compose.onAllNodes(hasClickAction() and hasContentDescription("Track options"))[nth].performClick()
         compose.waitForIdle()
         picture?.let(compose::saveScreen)
-        // A press closes the menu, and this one does nothing here.
-        return entries().also { named("Add to Playlist").performClick() }
+        return entries()
     }
 
     @Test
     fun aSeasonalSongOfAMixIsAddedOrRemovedFromItsDots() {
         mixDetail.value = MixDetailUi(mix, fromMix, isLoading = false)
         showMix()
-        assertEquals(listOf("Add to Playlist", "Add to library", "Remove from mix"), songMenu(0, "mix-song-menu"))
+        assertEquals("it would leave a playlist again", listOf("Add to library", "Remove from mix"), songMenu(0, "mix-song-menu"))
+        named("Add to library").performClick()
         assertEquals(listOf("Add to Playlist", "Share with Household"), songMenu(1))
-        for (entry in listOf("Add to library", "Remove from mix")) {
-            compose.onAllNodes(hasClickAction() and hasContentDescription("Track options"))[0].performClick()
-            named(entry).performClick()
-        }
+        named("Add to Playlist").performClick()
+        songMenu(0)
+        named("Remove from mix").performClick()
         compose.runOnIdle { assertEquals(listOf("ADD_TO_LIBRARY s0", "REMOVE s0"), done) }
     }
 
@@ -510,11 +539,19 @@ class CollectionSheetsTest {
         detail.value = album.copy(tracks = fromMix)
         showContainer()
         val library = "Remove from library"
-        assertTrue(songMenu(0).let { "Add to library" in it && it.last() == "Remove from mix" && library !in it })
-        assertTrue(songMenu(1).let { it.last() == library && "Remove from mix" !in it && "Add to library" !in it })
+        // The menu goes with its row.
+        fun closed(menu: List<String>) = menu.also {
+            val shown = detail.value
+            for (next in listOf(shown.copy(tracks = emptyList()), shown)) {
+                compose.runOnIdle { detail.value = next }
+                compose.waitForIdle()
+            }
+        }
+        assertTrue(closed(songMenu(0)).let { "Add to library" in it && it.last() == "Remove from mix" && library !in it })
+        assertTrue(closed(songMenu(1)).let { it.last() == library && "Remove from mix" !in it && "Add to library" !in it })
         compose.runOnIdle { detail.value = playlist.copy(tracks = fromMix, kind = ContainerKind.SMART_PLAYLIST) }
-        assertTrue(songMenu(0).let { "Add to library" in it && it.last() == "Remove from mix" })
-        assertTrue(songMenu(1).none { it.startsWith("Remove") })
+        assertTrue(closed(songMenu(0)).let { "Add to library" in it && it.last() == "Remove from mix" })
+        assertTrue(closed(songMenu(1)).none { it.startsWith("Remove") })
         compose.runOnIdle { detail.value = playlist.copy(tracks = fromMix) }
         // As a sheet: it is too long for a menu beside its dots.
         compose.onAllNodes(hasClickAction() and hasContentDescription("Track options"))[0].performClick()

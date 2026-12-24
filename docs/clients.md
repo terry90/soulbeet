@@ -300,6 +300,8 @@ When you remove an offline copy, you have five seconds to choose **Undo** or pre
 - **Playlist:** edit, duplicate or delete it. Smart playlists and playlists of other listeners can only be duplicated.
 - **Mix:** refresh it or save it as a playlist. A playlist of yours stays yours, even if you give it the name of a mix.
 
+Only songs in your library can go into a playlist, because other songs of a mix leave again. **Add to Playlist** is not offered for such a song until you add it to your library. If you save a mix or add an album, those songs are left out and the menu says so.
+
 When the window is too short for the menu, it opens as a sheet.
 
 ### Multi-Listener Deletion Guard

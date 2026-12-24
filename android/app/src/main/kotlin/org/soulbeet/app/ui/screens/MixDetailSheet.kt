@@ -81,6 +81,8 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.PlaylistArtwork
+import org.soulbeet.app.ui.components.forPlaylist
+import org.soulbeet.app.ui.components.playlistHint
 import org.soulbeet.app.ui.components.PreparingPulseDot
 import org.soulbeet.app.ui.components.PreparingStatusChip
 import org.soulbeet.app.ui.components.TextFieldDialogProperties
@@ -287,13 +289,14 @@ internal fun MixDetailSheet(
                             val empty = stringResource(
                                 if (detail.isLoading) R.string.android_mix_loading_tracks else R.string.android_mix_empty_tracks,
                             ).takeUnless { hasTracks }
+                            val canSave = detail.tracks.forPlaylist().isNotEmpty()
                             MenuEntry(
                                 Icons.Outlined.Refresh, stringResource(R.string.mix_detail_refresh_mix),
                                 onRefreshMix, hint = offline, enabled = online,
                             )
                             MenuEntry(
                                 Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.mix_detail_save_as_playlist),
-                                { showSaveDialog = true }, hint = offline ?: empty, enabled = online && hasTracks,
+                                { showSaveDialog = true }, hint = offline ?: empty ?: playlistHint(detail.tracks), enabled = online && canSave,
                             )
                             OfflineRemovalEntry(downloadProgress) { onRemoveOfflineCopy(pinTarget, mixTitle) }
                         }
