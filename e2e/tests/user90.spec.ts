@@ -1,7 +1,6 @@
 // The second instance starts with the beets config from issue #90, which
-// loads no metadata source. The user must see why imports cannot work, every
-// download must be refused with that reason, and fixing the file on disk must
-// clear it without a restart.
+// loads no metadata source. Listeners see that imports are blocked, and admins
+// see why. Fixing the file on disk must clear the warning without a restart.
 
 import { expect, test } from '@playwright/test';
 import { copyFileSync, renameSync } from 'node:fs';
@@ -17,6 +16,7 @@ import {
   searchTrackSources,
   sourceCards,
 } from '../helpers/app.js';
+import { asAdmin } from '../helpers/backends.js';
 import { e2eRoot, user90BrokenConfig, user90ConfigDirOnHost } from '../helpers/env.js';
 import { maritime } from '../fixtures/dataset.js';
 
@@ -38,7 +38,7 @@ function installConfig(source: string): void {
   renameSync(staged, target);
 }
 
-test('a broken config is visible and refuses downloads', async ({ context, page }) => {
+test('a broken config blocks downloads and only admins see the cause', async ({ browser, context, page }) => {
   installConfig(user90BrokenConfig);
   await freshSession(context, page, 'user90-broken');
 
@@ -47,7 +47,12 @@ test('a broken config is visible and refuses downloads', async ({ context, page 
     timeout: HEALTH_CHANGE_MS,
   });
   const banner = page.getByRole('link', { name: 'Check service status' }).locator('..');
-  await expect(banner.getByText(BROKEN, { exact: true })).toBeVisible();
+  await expect(banner.getByText('The importer needs attention.', { exact: true })).toBeVisible();
+  await expect(page.getByText(BROKEN)).toHaveCount(0);
+  await asAdmin(browser, async (adminPage) => {
+    const adminBanner = adminPage.getByRole('link', { name: 'Check service status' }).locator('..');
+    await expect(adminBanner.getByText(BROKEN, { exact: true })).toBeVisible({ timeout: HEALTH_CHANGE_MS });
+  });
 
   await performSearch(page, maritime.title, 'TRACK');
   const row = catalogRow(page, maritime.title);
