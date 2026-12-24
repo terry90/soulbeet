@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutoutPadding
@@ -85,6 +86,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
@@ -297,6 +299,36 @@ internal fun PlayerSheetSystemBars() {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
         }
+    }
+}
+
+/**
+ * [title] stands in the middle of the whole row, whatever stands at its ends. One that needs more
+ * room moves over before it is cut.
+ */
+@Composable
+private fun CenteredRow(
+    start: @Composable () -> Unit,
+    end: @Composable RowScope.() -> Unit,
+    modifier: Modifier = Modifier,
+    title: @Composable () -> Unit,
+) = Layout(
+    contents = listOf(start, title, { Row(verticalAlignment = Alignment.CenterVertically, content = end) }),
+    modifier = modifier,
+) { (first, middle, last), constraints ->
+    val width = constraints.maxWidth
+    val loose = constraints.copy(minWidth = 0, minHeight = 0)
+    val left = first.single().measure(loose)
+    val right = last.single().measure(loose)
+    val free = (width - left.width - right.width).coerceAtLeast(0)
+    val even = (width - 2 * maxOf(left.width, right.width)).coerceIn(0, free)
+    val text = middle.single().measure(loose.copy(minWidth = even, maxWidth = free))
+    val height = maxOf(left.height, text.height, right.height)
+    layout(width, height) {
+        left.placeRelative(0, (height - left.height) / 2)
+        val x = ((width - text.width) / 2).coerceAtMost(width - right.width - text.width).coerceAtLeast(left.width)
+        text.placeRelative(x, (height - text.height) / 2)
+        right.placeRelative(width - right.width, (height - right.height) / 2)
     }
 }
 
@@ -525,28 +557,118 @@ fun NowPlayingSheet(
             }
 
             val header: @Composable () -> Unit = {
-                Row(
+                CenteredRow(
                     modifier = Modifier.reachingOut(17.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    start = {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = stringResource(R.string.android_player_collapse_cd),
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                    },
+                    end = {
+                        // Where the sleep timer stands for music that plays here.
+                        if (signOnly) strip()
+                        if (!isRemote) {
+                            if (sleepTimer.isActive) {
+                                val sleepActiveCd = stringResource(
+                                    R.string.android_sleep_timer_active_cd,
+                                    sleepTimer.formatHumanRemaining(),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .widthIn(min = 48.dp, max = 128.dp)
+                                        .clip(SoulbeetShapes.full)
+                                        .clickable { showSleepTimerSheet = true }
+                                        .semantics {
+                                            contentDescription = sleepActiveCd
+                                        },
+                                    contentAlignment = Alignment.CenterEnd,
+                                ) {
+                                    Surface(
+                                        color = colors.accentSurface,
+                                        shape = SoulbeetShapes.full,
+                                        border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
+                                        modifier = Modifier.height(30.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Bedtime,
+                                                contentDescription = null,
+                                                tint = colors.accentText,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = sleepTimer.formatCompactLabel(),
+                                                style = type.monoXs,
+                                                color = colors.accentText,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = { showSleepTimerSheet = true },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Bedtime,
+                                        contentDescription = stringResource(R.string.android_sleep_timer_title),
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (activeTrackId == null) {
+                            Spacer(Modifier.size(48.dp))
+                        } else key(activeTrackId) {
+                            DotsMenu(
+                                label = stringResource(R.string.android_common_more_options_item_cd, pb.title),
+                                title = pb.title,
+                                subtitle = listOf(
+                                    pb.artist,
+                                    stringResource(if (onThisDevice) R.string.player_on_this_device else R.string.player_not_on_this_device),
+                                ).filter { it.isNotBlank() }.joinToString(" · "),
+                                named = true,
+                                dotsToEnd = 17.dp,
+                            ) {
+                                // A song that is not in the library yet can be neither in a playlist nor shared.
+                                if (!pb.isPendingDiscovery && trackDetails?.isDiscovery != true) {
+                                    MenuEntry(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist), onAddToPlaylist)
+                                    MenuEntry(Icons.Rounded.Share, stringResource(R.string.android_comp_share_household), onShareTrack)
+                                }
+                                onOpenTrackSoundProfile?.let {
+                                    MenuEntry(Icons.Rounded.GraphicEq, stringResource(R.string.android_track_sound_title), { it(signalChainText) })
+                                }
+                                if (pb.album.isNotBlank()) {
+                                    MenuEntry(Icons.Rounded.Album, stringResource(R.string.android_comp_go_to_album), onClickTitleOrAlbum)
+                                }
+                                if (pb.artist.isNotBlank()) {
+                                    MenuEntry(Icons.Rounded.Person, stringResource(R.string.android_comp_go_to_artist), onClickArtist)
+                                }
+                            }
+                        }
+                    },
                 ) {
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.KeyboardArrowDown,
-                            contentDescription = stringResource(R.string.android_player_collapse_cd),
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    }
-
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                         modifier = Modifier
-                            .weight(1f)
                             .clip(SoulbeetShapes.xs)
                             .clickable(enabled = pb.currentTrackId != null || isRemote, onClick = onClickPlayingFrom)
                             .heightIn(min = 48.dp)
@@ -569,97 +691,6 @@ fun NowPlayingSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                        }
-                    }
-
-                    // Where the sleep timer stands for music that plays here.
-                    if (signOnly) strip()
-                    if (!isRemote) {
-                        if (sleepTimer.isActive) {
-                            val sleepActiveCd = stringResource(
-                                R.string.android_sleep_timer_active_cd,
-                                sleepTimer.formatHumanRemaining(),
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .widthIn(min = 48.dp, max = 128.dp)
-                                    .clip(SoulbeetShapes.full)
-                                    .clickable { showSleepTimerSheet = true }
-                                    .semantics {
-                                        contentDescription = sleepActiveCd
-                                    },
-                                contentAlignment = Alignment.CenterEnd,
-                            ) {
-                                Surface(
-                                    color = colors.accentSurface,
-                                    shape = SoulbeetShapes.full,
-                                    border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
-                                    modifier = Modifier.height(30.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Bedtime,
-                                            contentDescription = null,
-                                            tint = colors.accentText,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Text(
-                                            text = sleepTimer.formatCompactLabel(),
-                                            style = type.monoXs,
-                                            color = colors.accentText,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            IconButton(
-                                onClick = { showSleepTimerSheet = true },
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Bedtime,
-                                    contentDescription = stringResource(R.string.android_sleep_timer_title),
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                        }
-                    }
-                    if (activeTrackId == null) {
-                        Spacer(Modifier.size(48.dp))
-                    } else key(activeTrackId) {
-                        DotsMenu(
-                            label = stringResource(R.string.android_common_more_options_item_cd, pb.title),
-                            title = pb.title,
-                            subtitle = listOf(
-                                pb.artist,
-                                stringResource(if (onThisDevice) R.string.player_on_this_device else R.string.player_not_on_this_device),
-                            ).filter { it.isNotBlank() }.joinToString(" · "),
-                            named = true,
-                            dotsToEnd = 17.dp,
-                        ) {
-                            // A song that still waits can be neither in a playlist nor shared.
-                            if (!pb.isPendingDiscovery) {
-                                MenuEntry(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist), onAddToPlaylist)
-                                MenuEntry(Icons.Rounded.Share, stringResource(R.string.android_comp_share_household), onShareTrack)
-                            }
-                            onOpenTrackSoundProfile?.let {
-                                MenuEntry(Icons.Rounded.GraphicEq, stringResource(R.string.android_track_sound_title), { it(signalChainText) })
-                            }
-                            if (pb.album.isNotBlank()) {
-                                MenuEntry(Icons.Rounded.Album, stringResource(R.string.android_comp_go_to_album), onClickTitleOrAlbum)
-                            }
-                            if (pb.artist.isNotBlank()) {
-                                MenuEntry(Icons.Rounded.Person, stringResource(R.string.android_comp_go_to_artist), onClickArtist)
-                            }
                         }
                     }
                 }
