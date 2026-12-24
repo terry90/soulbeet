@@ -23,7 +23,8 @@ async fn seed_library(mut conn: SqliteConnection) {
             VALUES ('t', 'saved.flac', 'flac', 100, 1, 1);
          INSERT INTO offline_pins (target_kind, target_id, pinned_at) VALUES ('track', 't', 1);
          INSERT INTO mutation_outbox (idempotency_key, kind, song_id, payload_json, created_at)
-            VALUES ('pending', 'star', 't', '{}', 1);",
+            VALUES ('pending', 'star', 't', '{}', 1),
+                   ('rating', 'rate', 'r', '{\"kind\":\"rate\",\"song_id\":\"r\",\"rating\":1}', 1);",
     )
     .execute(&mut conn)
     .await
@@ -71,6 +72,20 @@ async fn verify_library(path: &Path) {
         .await
         .unwrap();
         assert_eq!(saved, ("saved.flac".into(), 1, "pending".into()));
+        let rating: crate::models::OutboxRow =
+            sqlx::query_as("SELECT * FROM mutation_outbox WHERE idempotency_key = 'rating' AND dead_letter = 0")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::from_str::<crate::OutboxMutation>(&rating.payload_json).unwrap(),
+            crate::OutboxMutation::Rate {
+                song_id: "r".into(),
+                rating: 1,
+                discovery_track_id: None,
+            }
+        );
+        assert_eq!(crate::ratings::replaces(&pool, &rating).await.unwrap(), None);
         pool.close().await;
     }
 }
@@ -92,6 +107,8 @@ async fn playback_session_preserves_occurrence_across_upgrade_and_restart() {
     session.queue_track_ids = vec!["t".into(), "u".into(), "t".into()];
     session.shuffle_order = vec![2, 0, 1];
     session.endless_indices = vec![2];
+    session.pick_indices = vec![0, 1];
+    session.updated_at = 1_700_000_100;
     session.current_index = 2;
     session.active_play = Some(ActiveDiscoveryPlay {
         play_id: "play-2".into(),
@@ -122,6 +139,13 @@ async fn playback_session_preserves_occurrence_across_upgrade_and_restart() {
     session.current_index = 0;
     save_playback_session(&pool, &session).await.unwrap();
     assert_eq!(load_playback_session(&pool).await.unwrap().unwrap(), session);
+
+    // A version that knows nothing of the picks saves another queue, then this one comes back.
+    sqlx::query("UPDATE playback_session SET queue_json = '[\"v\"]', updated_at = 1700000200")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(load_playback_session(&pool).await.unwrap().unwrap().pick_indices.is_empty());
 }
 
 #[tokio::test]
@@ -204,4 +228,53 @@ async fn unknown_migration_checksum_is_still_rejected() {
             MigrateError::VersionMismatch(20261225000000)
         ))
     ));
+}
+
+#[tokio::test]
+async fn tracks_starred_at_upgrade_preserves_starred_and_orders_new_stars_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("client_core.db");
+    let mut conn = old_connection(&path).await;
+    conn.ensure_migrations_table().await.unwrap();
+    for migration in MIGRATOR.iter().take_while(|m| m.version < 20261230000003) {
+        conn.apply(migration).await.unwrap();
+    }
+    seed_library(conn).await;
+    verify_library(&path).await;
+
+    // Pre-upgrade starred track keeps starred = true with starred_at = None until synced.
+    let pool = open_pool(&path).await.unwrap();
+    let initial = list_starred_tracks(&pool).await.unwrap();
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0].id, "t");
+    assert_eq!(initial[0].starred_at, None);
+
+    // Backfill server timestamp on old track and add a newer starred track.
+    let mut old_backfilled = initial[0].clone();
+    old_backfilled.starred_at = Some(1_700_000_000_000);
+    old_backfilled.updated_at = 9_999_999_999;
+    upsert_track(&pool, &old_backfilled, false).await.unwrap();
+    // Clear the seeded pending outbox row so the backfill applies cleanly.
+    pool.execute("DELETE FROM mutation_outbox").await.unwrap();
+    upsert_track(&pool, &old_backfilled, false).await.unwrap();
+
+    let mut newer = old_backfilled.clone();
+    newer.id = "t-newer".into();
+    newer.title = "Zebra Song".into();
+    newer.starred = true;
+    newer.starred_at = Some(1_700_000_500_000);
+    newer.updated_at = 9_999_999_999;
+    upsert_track(&pool, &newer, false).await.unwrap();
+    pool.close().await;
+
+    // Second restart preserves starred_at and newest-first order.
+    let pool = open_pool(&path).await.unwrap();
+    let after_restart = list_starred_tracks(&pool).await.unwrap();
+    assert_eq!(
+        after_restart.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec!["t-newer", "t"]
+    );
+    assert_eq!(after_restart[0].starred_at, Some(1_700_000_500_000));
+    assert_eq!(after_restart[1].starred_at, Some(1_700_000_000_000));
+    pool.close().await;
 }

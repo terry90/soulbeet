@@ -1,17 +1,21 @@
 //! Adaptive 3-pane Studio Shell chrome: Left Sidebar Rail (240px on `lg+`),
-//! Responsive Mobile Bottom Navigation (`< lg`), and Sticky Top Bar (`Ctrl+K`, Offline Pill).
+//! Responsive Mobile Bottom Navigation (`< lg`), and Sticky Top Bar (`Ctrl+K`, Offline only).
 
 use dioxus::prelude::*;
+use shared::playlist_mix::playlist_mix;
 use shared::recommendation::{ContextualMixKind, ContextualMixSummary};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    IconActivity, IconBell, IconCommand, IconDiscover, IconHome, IconLibrary, IconListMusic,
+    IconActivity, IconBell, IconDiscover, IconHome, IconLibrary, IconListMusic,
     IconLogOut, IconPlus, IconRadio, IconSearch, IconSettings, IconSparkles, Logo,
-    OfflineTogglePill,
+    OfflineShown, SearchMore,
 };
 
+use crate::components::offline_pair::{OfflineBox, OfflineSlot, SECTION_TITLE};
+
 use super::format_mix_title;
+use super::palette_key::{use_palette_key, PaletteKey, PaletteKeys};
 
 /// Primary navigation sections of the Refined Midnight Studio shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,37 +114,20 @@ impl PlaylistCategory {
     }
 }
 
-/// Classifies a Navidrome playlist by matching its ID against Soulbeet's active contextual mixes
-/// first, then falling back to exact Soulbeet comment prefixes and smart-playlist metadata.
+/// Classifies a Navidrome playlist with the shared rule in `shared::playlist_mix`.
 pub fn classify_playlist_category(
     playlist_id: &str,
     comment: Option<&str>,
+    of_another: bool,
     is_smart: bool,
     contextual_mixes: &[ContextualMixSummary],
 ) -> PlaylistCategory {
-    if !playlist_id.is_empty() {
-        if let Some(mix) = contextual_mixes
-            .iter()
-            .find(|m| m.navidrome_playlist_id.as_deref() == Some(playlist_id))
-        {
-            return match mix.kind {
-                ContextualMixKind::Seasonal => PlaylistCategory::Seasonal,
-                ContextualMixKind::Rolling => PlaylistCategory::Discovery,
-                ContextualMixKind::Moment => PlaylistCategory::MomentMix,
-            };
-        }
-    }
-
-    let comment_lower = comment.unwrap_or("").trim().to_ascii_lowercase();
-    if comment_lower.starts_with("soulbeet:contextual:")
-        || comment_lower.contains("soulbeet:contextual:")
-    {
-        return PlaylistCategory::Seasonal;
-    }
-    if comment_lower.starts_with("soulbeet discovery")
-        || comment_lower.contains("soulbeet discovery")
-    {
-        return PlaylistCategory::Discovery;
+    if let Some(mix) = playlist_mix(playlist_id, comment, of_another, contextual_mixes) {
+        return match mix.kind {
+            ContextualMixKind::Seasonal => PlaylistCategory::Seasonal,
+            ContextualMixKind::Rolling => PlaylistCategory::Discovery,
+            ContextualMixKind::Moment => PlaylistCategory::MomentMix,
+        };
     }
     if is_smart {
         PlaylistCategory::Smart
@@ -149,18 +136,14 @@ pub fn classify_playlist_category(
     }
 }
 
-/// Classifies a mirrored Desktop `LocalPlaylist` using its stored `kind`, `comment`, and `is_smart`.
-pub fn classify_local_playlist_category(
-    kind: &str,
-    comment: Option<&str>,
-    is_smart: bool,
-) -> PlaylistCategory {
+/// Classifies a mirrored Desktop `LocalPlaylist`: client-core stored it by the same rule.
+pub fn classify_local_playlist_category(kind: &str, is_smart: bool) -> PlaylistCategory {
     match kind.trim().to_ascii_lowercase().as_str() {
         "seasonal" => PlaylistCategory::Seasonal,
         "discovery" | "rolling" => PlaylistCategory::Discovery,
         "moment" => PlaylistCategory::MomentMix,
-        "smart" => PlaylistCategory::Smart,
-        _ => classify_playlist_category("", comment, is_smart, &[]),
+        _ if is_smart => PlaylistCategory::Smart,
+        _ => PlaylistCategory::User,
     }
 }
 
@@ -248,9 +231,8 @@ fn localize_prep_badge(raw: Option<&str>, t: Translator) -> String {
 pub fn StudioSidebar(
     active: StudioNavSection,
     on_navigate: EventHandler<StudioNavSection>,
-    offline_only: bool,
-    on_toggle_offline: EventHandler<bool>,
-    #[props(default)] show_offline_toggle: bool,
+    #[props(default)] offline: OfflineShown,
+    #[props(default)] on_go_online: Option<EventHandler<()>>,
     #[props(default)] active_transfers_count: usize,
     #[props(default)] needs_attention_count: usize,
     #[props(default)] pinned_seasonal: Option<ContextualMixSummary>,
@@ -379,19 +361,7 @@ pub fn StudioSidebar(
                 }
             }
 
-            // Offline Mode Pill (Desktop only, where local offline storage exists)
-            if show_offline_toggle {
-                div { class: "px-3 pb-3 border-b border-beet-border-subtle shrink-0",
-                    OfflineTogglePill {
-                        offline_only,
-                        on_toggle: move |next| on_toggle_offline.call(next),
-                        compact: true,
-                        class: "w-full justify-center".to_string(),
-                    }
-                }
-            } else {
-                div { class: "border-b border-beet-border-subtle shrink-0" }
-            }
+            div { class: "border-b border-beet-border-subtle shrink-0" }
 
             // Pinned Seasonal Pack + Scrollable Mixes & Playlists
             div { class: "flex-1 overflow-y-auto studio-scrollbar px-3 py-3 space-y-4",
@@ -641,6 +611,8 @@ pub fn StudioSidebar(
                 }
             }
 
+            OfflineBox { shown: offline, on_go_online }
+
             // Account Footer
             div { class: "p-3 border-t border-beet-border-subtle flex items-center justify-between gap-2 shrink-0",
                 div { class: "min-w-0 flex-1",
@@ -675,13 +647,13 @@ pub fn StudioSidebar(
 }
 
 /// Sticky Center-Stage Top Bar with clickable `Ctrl+K` Command Palette trigger,
-/// global `OfflineTogglePill`, live Activity & Attention badge, and mobile Settings / Sign Out access.
+/// Offline only, live Activity & Attention badge, and mobile Settings / Sign Out access.
 #[component]
 pub fn StudioTopBar(
     active: StudioNavSection,
-    offline_only: bool,
-    on_toggle_offline: EventHandler<bool>,
-    #[props(default)] show_offline_toggle: bool,
+    /// For an app that has Offline only.
+    #[props(default)] offline: Option<OfflineShown>,
+    #[props(default)] on_go_online: Option<EventHandler<()>>,
     on_open_palette: EventHandler<()>,
     on_open_downloads: EventHandler<()>,
     #[props(default)] on_downloads_toggle_mounted: Option<EventHandler<std::rc::Rc<MountedData>>>,
@@ -693,23 +665,25 @@ pub fn StudioTopBar(
     #[props(default)] notifications_open: bool,
     #[props(default)] on_toggle_notifications: Option<EventHandler<()>>,
     #[props(default)] on_notifications_toggle_mounted: Option<EventHandler<std::rc::Rc<MountedData>>>,
-    #[props(default)] culture_badge: Option<String>,
-    #[props(default)] culture_tooltip: Option<String>,
-    #[props(default)] on_open_culture: Option<EventHandler<()>>,
     #[props(default)] hide_search_bar: bool,
 ) -> Element {
     let t = use_i18n();
     let settings_active = active == StudioNavSection::Settings;
+    let palette_name = use_palette_key().unwrap_or(PaletteKey::Unknown).tooltip(t);
 
     rsx! {
         header { class: "bg-beet-canvas shrink-0 z-20 overflow-hidden safe-top",
-            div { class: "h-[60px] lg:h-[56px] border-b border-beet-border-subtle pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:pl-[calc(1.5rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.5rem+env(safe-area-inset-right,0px))] flex items-center justify-between gap-2 sm:gap-3",
+            div { class: "h-[60px] lg:h-[56px] border-b border-beet-border-subtle pl-[calc(14px+env(safe-area-inset-left,0px))] pr-[calc(14px+env(safe-area-inset-right,0px))] sm:pl-[calc(1.5rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.5rem+env(safe-area-inset-right,0px))] flex items-center justify-between gap-[8px] sm:gap-3",
                 // Left: Mobile Logo + Section Title (title shown on sm+ so 390px mobile stays uncrowded)
             div { class: "flex items-center gap-2 sm:gap-2.5 min-w-0 max-w-[180px] lg:max-w-[240px] shrink-0",
-                div { class: "lg:hidden w-[32px] h-[32px] shrink-0 flex items-center justify-center",
+                // Its box has 2 px without ink, so the ink stands on the page margin.
+                div { class: "lg:hidden w-[32px] h-[32px] -ml-[2px] shrink-0 flex items-center justify-center",
                     Logo { size: 32, class: "w-[32px] h-[32px] shrink-0 block".to_string() }
                 }
-                span { class: "hidden sm:block min-w-0 truncate text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
+                span {
+                    id: offline.is_some().then_some(SECTION_TITLE),
+                    tabindex: offline.is_some().then_some("-1"),
+                    class: "hidden sm:block min-w-0 truncate text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary outline-none",
                     "{active.label(t)}"
                 }
             }
@@ -719,63 +693,71 @@ pub fn StudioTopBar(
                 button {
                     r#type: "button",
                     aria_label: "{t.nav_open_command_palette()}",
-                    class: "flex-1 min-w-0 max-w-md min-h-[44px] h-[44px] lg:min-h-[36px] lg:h-[36px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default hover:border-beet-border-strong text-beet-text-tertiary hover:text-beet-text-secondary flex items-center justify-between gap-2 overflow-hidden transition-colors cursor-pointer",
+                    title: "{palette_name}",
+                    class: "flex-1 min-w-0 max-w-md min-h-[44px] h-[44px] lg:min-h-[36px] lg:h-[36px] pl-[10px] pr-[5px] md:pl-[12px] md:pr-[7px] rounded-[8px] bg-beet-surface border border-beet-border-default hover:border-beet-border-strong text-beet-text-tertiary hover:text-beet-text-secondary flex items-center justify-between gap-2 overflow-hidden transition-colors cursor-pointer",
+                    // It takes the room first, and the slot beside it what is left.
+                    class: if offline.is_some() { "max-lg:grow-[1000]" },
                     onclick: move |_| on_open_palette.call(()),
-                    span { class: "flex items-center gap-2 min-w-0 overflow-hidden text-[13px]",
-                        span { class: "shrink-0 inline-flex", IconSearch { size: 15 } }
-                        span { class: "md:hidden truncate", "{t.nav_search_short()}" }
+                    // On a phone a word without room falls to a second line, and only the icon is seen.
+                    span { class: "flex max-md:flex-wrap items-center gap-x-[6px] md:gap-x-[8px] h-[20px] min-w-0 overflow-hidden text-[13px] leading-[20px]",
+                        span { class: "shrink-0 inline-flex items-center h-[20px]", IconSearch { size: 15 } }
+                        span { class: "md:hidden whitespace-nowrap", "{t.nav_search_short()}" }
                         span { class: "hidden md:inline truncate", "{t.nav_search_placeholder()}" }
                     }
-                    span { class: "hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[10px] font-semibold text-beet-text-secondary shrink-0",
-                        IconCommand { size: 10 }
-                        "K"
+                    span { class: "hidden md:inline-flex items-center px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle font-semibold text-beet-text-secondary shrink-0",
+                        PaletteKeys {}
                     }
                 }
             } else {
                 div { class: "flex-1" }
             }
 
-            // Right: Compact Command Palette (on /search), Culture Pill, Offline Toggle, Active Transfers, Notifications, Mobile Settings & Sign Out
-            div { class: "flex items-center gap-1.5 sm:gap-2 shrink-0",
+            // On a phone the field of Search lies over this place, and the dots have Go online.
+            if let Some(shown) = offline {
+                div { class: if hide_search_bar { "hidden sm:contents" } else { "contents" },
+                    OfflineSlot { shown, on_go_online }
+                }
+            }
+
+            // Right: Compact Command Palette (on /search), Active Transfers, Notifications, Mobile Settings & Sign Out
+            // On a phone Search has its field here, and the rest is behind one menu.
+            if hide_search_bar {
+                SearchMore {
+                    offline: offline.unwrap_or_default(),
+                    on_go_online,
+                    active_transfers_count,
+                    needs_attention_count,
+                    unread_notifications,
+                    on_transfers_from: move |dots| {
+                        if let Some(from) = &on_downloads_toggle_mounted {
+                            from.call(dots);
+                        }
+                    },
+                    on_open_downloads,
+                    on_notifications_from: move |dots| {
+                        if let Some(from) = &on_notifications_toggle_mounted {
+                            from.call(dots);
+                        }
+                    },
+                    on_toggle_notifications,
+                    on_open_palette,
+                    on_open_settings,
+                }
+            }
+            div {
+                class: "items-center gap-[8px] shrink-0",
+                class: if hide_search_bar { "hidden sm:flex" } else { "flex" },
                 if hide_search_bar {
                     button {
                         r#type: "button",
                         aria_label: "{t.nav_open_command_palette()}",
-                        title: "{t.nav_command_palette_shortcut()}",
+                        title: "{palette_name}",
                         class: "inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] h-[44px] lg:min-w-0 lg:min-h-[36px] lg:h-[36px] px-3 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high tabular-nums-mono text-[11px] font-semibold cursor-pointer transition-colors shrink-0",
                         onclick: move |_| on_open_palette.call(()),
-                        IconCommand { size: 12 }
-                        "K"
+                        span { class: "lg:hidden inline-flex", IconSearch { size: 16 } }
+                        span { class: "hidden lg:inline-flex", PaletteKeys {} }
                     }
                 }
-                if let Some(badge) = culture_badge.as_deref().filter(|b| !b.is_empty()) {
-                    if let Some(open_culture) = on_open_culture {
-                        button {
-                            r#type: "button",
-                            title: culture_tooltip.as_deref().unwrap_or_else(|| t.nav_open_taste_weather()),
-                            aria_label: culture_tooltip.as_deref().unwrap_or_else(|| t.nav_open_taste_weather()),
-                            class: "hidden xl:inline-flex items-center px-3 h-[36px] rounded-full bg-beet-surface-low border border-beet-border-subtle hover:bg-beet-surface-high hover:border-beet-border-default hover:text-beet-text-primary tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary transition-colors cursor-pointer shrink-0",
-                            onclick: move |_| open_culture.call(()),
-                            "{badge}"
-                        }
-                    } else {
-                        span { class: "hidden xl:inline-flex items-center px-3 h-[36px] rounded-full bg-beet-surface-low border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary shrink-0",
-                            "{badge}"
-                        }
-                    }
-                }
-
-                if show_offline_toggle {
-                    div { class: "lg:hidden shrink-0",
-                        OfflineTogglePill {
-                            offline_only,
-                            on_toggle: move |next| on_toggle_offline.call(next),
-                            compact: true,
-                            height_class: Some("min-h-[44px] h-[44px]".to_string()),
-                        }
-                    }
-                }
-
                 button {
                     r#type: "button",
                     aria_label: "{t.nav_active_transfers_drawer()}",
@@ -789,35 +771,23 @@ pub fn StudioTopBar(
                             cb.call(evt.data());
                         }
                     },
+                    // The chips beside it stay where they are, so it has the room for each of its words.
+                    class: "inline-flex items-center justify-center gap-[4px] md:gap-1.5 h-[44px] w-[44px] md:w-auto md:max-w-[180px] xl:max-w-none md:px-3 lg:min-h-[36px] lg:h-[36px] rounded-full border text-[12px] cursor-pointer transition-[color,background-color,border-color,filter] shrink-0",
                     class: if needs_attention_count > 0 {
-                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] lg:min-w-0 lg:min-h-[36px] lg:h-[36px] max-w-[180px] xl:max-w-none px-3 rounded-full bg-beet-gold-surface border border-beet-gold/45 hover:border-beet-gold/65 hover:brightness-110 text-beet-gold tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
+                        "bg-beet-gold-surface border-beet-gold/45 hover:border-beet-gold/65 hover:brightness-110 text-beet-gold"
                     } else if active_transfers_count > 0 {
-                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] lg:min-w-0 lg:min-h-[36px] lg:h-[36px] max-w-[160px] xl:max-w-none px-3 rounded-full bg-beet-accent-surface border border-beet-accent/35 hover:border-beet-accent/50 hover:brightness-110 text-beet-accent-text tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
+                        "bg-beet-accent-surface border-beet-accent/35 hover:border-beet-accent/50 hover:brightness-110 text-beet-accent-text"
                     } else {
-                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] w-[44px] md:w-auto md:max-w-[150px] xl:max-w-none md:px-3 lg:min-w-0 lg:min-h-[36px] lg:h-[36px] rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-medium cursor-pointer transition-colors shrink-0"
+                        "bg-beet-surface border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high"
                     },
                     onclick: move |_| on_open_downloads.call(()),
                     IconActivity { size: 15 }
-                    if needs_attention_count > 0 {
-                        span { class: "md:hidden leading-none", "{needs_attention_count}" }
-                        if active_transfers_count > 0 {
-                            span { class: "hidden md:inline xl:hidden min-w-0 truncate",
-                                "{t.nav_attention_pill(needs_attention_count)}"
-                            }
-                            span { class: "hidden xl:inline min-w-0 truncate",
-                                "{t.nav_attention_active_pill(needs_attention_count, active_transfers_count)}"
-                            }
-                        } else {
-                            span { class: "hidden md:inline min-w-0 truncate",
-                                "{t.nav_attention_pill(needs_attention_count)}"
-                            }
+                    if needs_attention_count + active_transfers_count > 0 {
+                        span { class: "md:hidden leading-none tabular-nums-mono font-semibold",
+                            if needs_attention_count > 0 { "{needs_attention_count}" } else { "{active_transfers_count}" }
                         }
-                    } else if active_transfers_count > 0 {
-                        span { class: "md:hidden leading-none", "{active_transfers_count}" }
-                        span { class: "hidden md:inline min-w-0 truncate", "{t.nav_active_pill(active_transfers_count)}" }
-                    } else {
-                        span { class: "hidden md:inline min-w-0 truncate", "{t.nav_transfers_pill()}" }
                     }
+                    TransfersWord { attention: needs_attention_count, active: active_transfers_count }
                 }
 
                 if let Some(notif_cb) = on_toggle_notifications {
@@ -833,11 +803,11 @@ pub fn StudioTopBar(
                             t.nav_notifications_aria().to_string()
                         };
                         let bell_cls = if notifications_open {
-                            "relative min-w-[44px] min-h-[44px] w-[44px] h-[44px] lg:min-w-[36px] lg:min-h-[36px] lg:w-[36px] lg:h-[36px] rounded-full inline-flex items-center justify-center bg-beet-accent-surface border border-beet-accent/45 text-beet-accent-text transition-colors cursor-pointer shrink-0"
+                            "bg-beet-accent-surface border-beet-accent/45 text-beet-accent-text"
                         } else if unread_notifications > 0 {
-                            "relative min-w-[44px] min-h-[44px] w-[44px] h-[44px] lg:min-w-[36px] lg:min-h-[36px] lg:w-[36px] lg:h-[36px] rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0"
+                            "bg-beet-surface border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high"
                         } else {
-                            "relative min-w-[44px] min-h-[44px] w-[44px] h-[44px] lg:min-w-[36px] lg:min-h-[36px] lg:w-[36px] lg:h-[36px] rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0"
+                            "bg-beet-surface border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high"
                         };
                         rsx! {
                             button {
@@ -850,9 +820,10 @@ pub fn StudioTopBar(
                                         cb.call(evt.data());
                                     }
                                 },
-                                class: "{bell_cls}",
+                                // On wide screens its 44 px reach over the circle.
+                                class: "relative size-[44px] lg:size-[36px] lg:before:absolute lg:before:inset-[-5px] lg:before:rounded-full rounded-full border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 {bell_cls}",
                                 onclick: move |_| notif_cb.call(()),
-                                IconBell { size: 17 }
+                                IconBell { size: 18 }
                                 if unread_notifications > 0 {
                                     span {
                                         "data-testid": "notifications-unread-badge",
@@ -922,6 +893,7 @@ pub fn StudioMobileNav(
     rsx! {
         nav {
             aria_label: "{t.nav_mobile_aria()}",
+            "data-bottom-bar": "",
             class: "lg:hidden bg-beet-sunken shrink-0 z-30 safe-bottom",
             div { class: "h-[58px] border-t border-beet-border-subtle pl-[calc(0.375rem+env(safe-area-inset-left,0px))] pr-[calc(0.375rem+env(safe-area-inset-right,0px))] flex items-center justify-around",
             for section in tabs {
@@ -946,7 +918,7 @@ pub fn StudioMobileNav(
                             key: "mob-{section.href()}",
                             href: "{section.href()}",
                             aria_current: if is_active { Some("page") } else { None },
-                            class: "flex-1 min-w-0 px-0.5 flex flex-col items-center justify-center gap-0.5 min-h-[48px] h-12 rounded-[8px] transition-colors cursor-pointer {cls}",
+                            class: "flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 min-h-[48px] h-12 rounded-[8px] transition-colors cursor-pointer {cls}",
                             onclick: move |evt| {
                                 evt.prevent_default();
                                 on_navigate.call(section);
@@ -967,12 +939,50 @@ pub fn StudioMobileNav(
                                     }
                                 }
                             }
-                            span { class: "text-[10px] font-medium leading-tight tracking-[-0.015em] truncate max-w-full", "{section.label(t)}" }
+                            // As large as the longest word of all languages has room for.
+                            span { class: "text-[10px] min-[360px]:text-[11px] min-[390px]:text-[12px] font-medium leading-tight tracking-[-0.015em] truncate max-w-full", "{section.label(t)}" }
                         }
                     }
                 }
             }
             }
+        }
+    }
+}
+
+/// The word of the button for Transfers, with room for the others it can have.
+#[component]
+fn TransfersWord(attention: usize, active: usize) -> Element {
+    const COUNT: &str = "tabular-nums-mono font-semibold";
+    let t = use_i18n();
+    let both = attention > 0 && active > 0;
+    let words = [
+        (
+            t.nav_transfers_pill().to_string(),
+            "font-medium",
+            attention + active == 0,
+        ),
+        (
+            t.nav_active_pill(active.max(1)),
+            COUNT,
+            attention == 0 && active > 0,
+        ),
+        (t.nav_attention_pill(attention.max(1)), COUNT, attention > 0),
+    ];
+    rsx! {
+        span { class: "hidden md:grid min-w-0 justify-items-center", class: if both { "xl:hidden" },
+            for (at, (word, look, is_shown)) in words.into_iter().enumerate() {
+                span {
+                    key: "{at}",
+                    class: "col-start-1 row-start-1 max-w-full truncate {look}",
+                    class: if !is_shown { "invisible" },
+                    aria_hidden: (!is_shown).then_some("true"),
+                    "{word}"
+                }
+            }
+        }
+        if both {
+            span { class: "hidden xl:inline min-w-0 truncate {COUNT}", "{t.nav_attention_active_pill(attention, active)}" }
         }
     }
 }
@@ -1020,31 +1030,31 @@ mod tests {
         ];
 
         assert_eq!(
-            classify_playlist_category("pl-seasonal", None, false, &mixes),
+            classify_playlist_category("pl-seasonal", None, false, false, &mixes),
             PlaylistCategory::Seasonal
         );
         assert_eq!(
-            classify_playlist_category("pl-rolling", None, false, &mixes),
+            classify_playlist_category("pl-rolling", None, false, false, &mixes),
             PlaylistCategory::Discovery
         );
         assert_eq!(
-            classify_playlist_category("pl-moment", None, false, &mixes),
+            classify_playlist_category("pl-moment", None, false, false, &mixes),
             PlaylistCategory::MomentMix
         );
         assert_eq!(
-            classify_playlist_category("other", Some("soulbeet:contextual:summer"), true, &mixes),
+            classify_playlist_category("other", Some("soulbeet:contextual:summer"), false, true, &mixes),
             PlaylistCategory::Seasonal
         );
         assert_eq!(
-            classify_playlist_category("other", Some("Soulbeet Discovery: Comfort Zone"), true, &mixes),
+            classify_playlist_category("other", Some("Soulbeet discovery (Conservative)"), false, true, &mixes),
             PlaylistCategory::Discovery
         );
         assert_eq!(
-            classify_playlist_category("other", Some("Custom smart rule"), true, &mixes),
+            classify_playlist_category("other", Some("Custom smart rule"), false, true, &mixes),
             PlaylistCategory::Smart
         );
         assert_eq!(
-            classify_playlist_category("other", None, false, &mixes),
+            classify_playlist_category("other", None, false, false, &mixes),
             PlaylistCategory::User
         );
     }
@@ -1056,8 +1066,6 @@ mod tests {
                 StudioSidebar {
                     active: StudioNavSection::Home,
                     on_navigate: |_| {},
-                    offline_only: false,
-                    on_toggle_offline: |_| {},
                     playlists: vec![
                         SidebarPlaylistItem {
                             id: "m1".into(),
@@ -1109,14 +1117,49 @@ mod tests {
     }
 
     #[test]
+    fn offline_only_stands_above_the_account_and_the_web_has_no_room_for_it() {
+        let html = |offline: Option<OfflineShown>| {
+            let mut dom = VirtualDom::new_with_props(
+                |offline: Option<OfflineShown>| rsx! {
+                    StudioSidebar {
+                        active: StudioNavSection::Home,
+                        on_navigate: |_| {},
+                        offline: offline.unwrap_or_default(),
+                        username: "Listener",
+                        on_logout: |_| {},
+                    }
+                    StudioTopBar {
+                        active: StudioNavSection::Home,
+                        offline,
+                        on_open_palette: |_| {},
+                        on_open_downloads: |_| {},
+                    }
+                },
+                offline,
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let on = html(Some(OfflineShown::On));
+        let (list, account) = (on.find("Connect Navidrome"), on.find("Listener"));
+        let words = on.find("Offline only");
+        assert!(list < words && words < account, "{on}");
+        assert_eq!(on.matches("Offline only</p>").count(), 2, "{on}");
+        assert!(on.contains(SECTION_TITLE), "{on}");
+
+        let web = html(None);
+        for gone in ["Go online", "Offline only", "grow-[1000]", SECTION_TITLE] {
+            assert!(!web.contains(gone), "{gone}: {web}");
+        }
+    }
+
+    #[test]
     fn sidebar_with_only_pinned_seasonal_does_not_show_connect_navidrome_prompt() {
         let mut dom = VirtualDom::new(|| {
             rsx! {
                 StudioSidebar {
                     active: StudioNavSection::Home,
                     on_navigate: |_| {},
-                    offline_only: false,
-                    on_toggle_offline: |_| {},
                     pinned_seasonal: Some(sample_mix("pl-seasonal", ContextualMixKind::Seasonal)),
                     playlists: vec![SidebarPlaylistItem {
                         id: "pl-seasonal".into(),
@@ -1147,8 +1190,6 @@ mod tests {
                 StudioSidebar {
                     active: StudioNavSection::Home,
                     on_navigate: |_| {},
-                    offline_only: false,
-                    on_toggle_offline: |_| {},
                     navidrome_connected: true,
                     on_logout: |_| {},
                 }
@@ -1201,16 +1242,12 @@ mod tests {
                     StudioSidebar {
                         active: StudioNavSection::Home,
                         on_navigate: |_| {},
-                        offline_only: false,
-                        on_toggle_offline: |_| {},
                         active_transfers_count: 1,
                         needs_attention_count: 2,
                         on_logout: |_| {},
                     }
                     StudioTopBar {
                         active: StudioNavSection::Home,
-                        offline_only: false,
-                        on_toggle_offline: |_| {},
                         on_open_palette: |_| {},
                         on_open_downloads: |_| {},
                         on_open_settings: Some(EventHandler::new(|_| {})),
@@ -1237,8 +1274,6 @@ mod tests {
                 StudioSidebar {
                     active: StudioNavSection::Home,
                     on_navigate: |_| {},
-                    offline_only: false,
-                    on_toggle_offline: |_| {},
                     playlists_loading: true,
                     playlists: vec![SidebarPlaylistItem {
                         id: "unclassified-mix".into(),
@@ -1284,8 +1319,6 @@ mod tests {
                     StudioSidebar {
                         active: StudioNavSection::Home,
                         on_navigate: |_| {},
-                        offline_only: false,
-                        on_toggle_offline: |_| {},
                         pinned_seasonal: Some(seasonal),
                         playlists: vec![
                             SidebarPlaylistItem {
@@ -1353,8 +1386,6 @@ mod tests {
                     StudioSidebar {
                         active: StudioNavSection::Home,
                         on_navigate: |_| {},
-                        offline_only: false,
-                        on_toggle_offline: |_| {},
                         pinned_seasonal: Some(seasonal),
                         on_logout: |_| {},
                     }
@@ -1382,8 +1413,6 @@ mod tests {
                             StudioSidebar {
                                 active: StudioNavSection::Home,
                                 on_navigate: |_| {},
-                                offline_only: false,
-                                on_toggle_offline: |_| {},
                                 playlists: vec![SidebarPlaylistItem {
                                     id: "m1".into(),
                                     name: "Comfort Zone".into(),

@@ -4,13 +4,13 @@
 
 ### Build your library and discover new music
 
-Start with a playlist or a folder of music, then listen on the web, desktop, Android or Android Auto in English, French, German, Spanish or Russian. Jump Back In on Home now remembers the song and position you left in each recent album, playlist or mix across your players.
+Start with a playlist or a folder of music, then listen on the web, desktop, Android or Android Auto in English, French, German, Spanish or Russian. Jump Back In on Home now remembers the song and position you left in each recent album, playlist or mix across your players. Android and desktop can now connect to servers that require hybrid post-quantum key exchange (`X25519MLKEM768`).
 
-- **Simpler settings**: Find everyday controls in General and fine-tune volume and the queue in Advanced. In Discovery, choose how many songs go into each mix and how long to keep them for review. Your existing choices carry over.
-- **Discovery**: New listeners get three weekly mixes once there’s enough listening history. Previews stay out of your history unless you choose to count them, even if you drop the song later.
-- **Your library**: Start with a public playlist or scan a folder. Imports leave existing files and tags untouched by default. Library care can find duplicates, fill in missing covers and improve audio quality.
-- **Desktop listening**: Open a synced mix from the sidebar, browse albums while the music plays and control playback from the macOS menu bar.
-- **Android listening**: Take favorites and your Drive Mix offline. Downloads count toward the limit you choose. Your phone keeps your queue and place when you reconnect.
+- **Simpler settings**: Find everyday controls in General and fine-tune volume and the queue in Advanced. In Discovery, choose how many songs go into each mix and how long to keep them for review. Playback settings say what counts for this device and what follows your account. Admins add and manage people in one place. Your existing choices carry over.
+- **Discovery**: New listeners get three weekly mixes once there’s enough listening history. Drop, Keep or Favorite & keep a new song right where it plays, with Undo for a dropped one. Previews stay out of your history unless you choose to count them, even if you drop the song later.
+- **Your library**: Start with a public playlist or scan a folder. In Activity > Imports, compare recordings for a playlist track, enter a MusicBrainz link or edit the tags yourself. Folder imports leave existing files and tags untouched by default. Transfers puts what needs you first, then failed downloads and what is still on its way. Library Care can find duplicates, fill in missing covers and improve audio quality.
+- **Desktop listening**: Open a synced mix from the sidebar, browse albums while the music plays and control playback from the macOS menu bar. Turn on Offline only to play the music saved on your computer.
+- **Android listening**: Take favorites and your Drive Mix offline within your download limit. Your phone keeps your queue and place when you reconnect. Add a shared song to a playlist from its preview. Scroll to the last song or listener even with large text in landscape. On Android TV, start a playlist or mix with the remote or pick a song on your phone with Soulbeet Connect.
 
 [Explore the players and setup options](https://github.com/terry90/soulbeet/blob/master/docs/clients.md)
 

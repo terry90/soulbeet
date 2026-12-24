@@ -493,6 +493,13 @@ pub struct LibrarySongsPage {
     pub total: u64,
 }
 
+/// What a listener wrote about a playlist. The playlists that Soulbeet fills itself carry its mark
+/// in the same place, and a copy with that mark would be taken for the mix.
+pub fn listener_comment(comment: &str) -> Option<&str> {
+    let comment = comment.trim();
+    (!comment.is_empty() && crate::playlist_mix::mix_mark(comment).is_none()).then_some(comment)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,5 +559,21 @@ mod tests {
 
         let decoded: LibrarySongsQuery = serde_json::from_str("{}").unwrap();
         assert_eq!(decoded, query);
+    }
+
+    #[test]
+    fn a_comment_with_the_mark_of_a_mix_is_not_the_listeners() {
+        for own in ["For long drives", "Soulbeet found these", "The best of Soulbeet Discovery"] {
+            assert_eq!(listener_comment(&format!("  {own} ")), Some(own));
+        }
+        for marked in [
+            "",
+            "  ",
+            "soulbeet:contextual:rainy_day",
+            "soulbeet:contextual:drive offline_priority",
+            "Soulbeet discovery (Adventurous)",
+        ] {
+            assert_eq!(listener_comment(marked), None, "{marked}");
+        }
     }
 }

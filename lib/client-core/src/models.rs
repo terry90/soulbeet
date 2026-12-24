@@ -1,7 +1,11 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use shared::catalog_search::{CatalogRows, CatalogSection};
 pub use shared::client::ActiveDiscoveryPlay;
+pub use shared::device_move::MoveReceipt;
+
+use crate::parse_catalog_provider;
 
 /// OpenSubsonic connection parameters scoped to a user (no plaintext password stored).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,6 +247,8 @@ pub struct LocalTrack {
     pub cover_art_id: Option<String>,
     pub path: Option<String>,
     pub starred: bool,
+    #[serde(default)]
+    pub starred_at: Option<i64>,
     pub user_rating: i64,
     pub play_count: i64,
     pub last_played_at: Option<i64>,
@@ -501,6 +507,31 @@ pub struct OutboxRow {
     pub dead_letter: bool,
 }
 
+/// A Keep that the server would not take. The song is what it was before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedDecision {
+    pub song_id: String,
+    pub discovery_track_id: Option<String>,
+    pub title: String,
+    pub artist: String,
+    /// It waits in Discovery again.
+    pub waits_again: bool,
+}
+
+/// What a dropped song was called, beside the change in its `payload_json`: the library forgets
+/// the song at once. Changes of an earlier version do not have it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+pub struct DroppedSong {
+    pub title: String,
+    pub artist: String,
+}
+
+impl OutboxRow {
+    pub fn dropped_song(&self) -> Option<DroppedSong> {
+        serde_json::from_str(&self.payload_json).ok()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DrainReport {
     pub replayed: usize,
@@ -533,6 +564,30 @@ pub struct LibraryStats {
     pub playlist_count: u64,
     pub starred_track_count: u64,
     pub pending_discovery_count: u64,
+    /// Whether the whole library was read from the server once. Until then no songs means nothing.
+    pub read_whole: bool,
+    /// `None` until the server has said it.
+    pub navidrome: Option<NavidromeLink>,
+}
+
+/// What the server said about the listener's Navidrome when it was last asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NavidromeLink {
+    Linked,
+    NotLinked,
+    /// The server has no Navidrome at all.
+    NotSetUp,
+}
+
+impl NavidromeLink {
+    pub(crate) fn of(boot: &ClientBootstrapDto) -> Self {
+        match &boot.navidrome {
+            Some(_) => Self::Linked,
+            None if boot.capabilities.navidrome_missing => Self::NotSetUp,
+            None => Self::NotLinked,
+        }
+    }
 }
 
 /// Sort key for paginated local library track listings.
@@ -635,6 +690,24 @@ pub struct RemoteCatalogResults {
     pub tracks: Vec<RemoteCatalogTrack>,
     pub albums: Vec<RemoteCatalogAlbum>,
     pub artists: Vec<RemoteCatalogArtist>,
+    /// Left out above because the library has them.
+    pub owned_tracks: usize,
+    pub owned_albums: usize,
+    pub unanswered: Vec<CatalogSection>,
+}
+
+impl RemoteCatalogResults {
+    pub fn rows(&self) -> CatalogRows {
+        CatalogRows {
+            provider: parse_catalog_provider(Some(&self.provider)).unwrap_or_default(),
+            tracks: self.tracks.len(),
+            albums: self.albums.len(),
+            artists: self.artists.len(),
+            owned_tracks: self.owned_tracks,
+            owned_albums: self.owned_albums,
+            unanswered: self.unanswered.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -650,6 +723,11 @@ pub struct RemoteArtistDetail {
     pub others: Vec<RemoteCatalogArtist>,
     pub top_tracks: Vec<RemoteCatalogTrack>,
     pub albums: Vec<RemoteCatalogAlbum>,
+    /// Whether every album and every single the artist has is among `albums`.
+    #[serde(default)]
+    pub albums_complete: bool,
+    #[serde(default)]
+    pub singles_complete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -763,6 +841,9 @@ pub struct PersistedPlaybackSession {
     /// Raw indices of generated occurrences, including repeated track IDs.
     #[serde(default)]
     pub endless_indices: Vec<u32>,
+    /// Raw indices of the songs that were started as New picks.
+    #[serde(default)]
+    pub pick_indices: Vec<u32>,
     #[serde(
         default,
         deserialize_with = "ActiveDiscoveryPlay::deserialize_optional",
@@ -797,8 +878,9 @@ pub struct ClientBootstrapDto {
     pub capabilities: shared::client::ServerCapabilities,
     #[serde(default = "default_promote_threshold")]
     pub promote_threshold: u8,
+    /// None from a server that does not say.
     #[serde(default)]
-    pub auto_delete_enabled: bool,
+    pub auto_delete_enabled: Option<bool>,
     #[serde(default)]
     pub discovery_enabled: bool,
     #[serde(default)]
@@ -807,6 +889,8 @@ pub struct ClientBootstrapDto {
     pub scrobble_discovery_generation: Option<i64>,
     #[serde(default)]
     pub locale: Option<String>,
+    #[serde(default)]
+    pub account_key: Option<String>,
 }
 
 fn default_promote_threshold() -> u8 {
@@ -879,6 +963,11 @@ pub struct PlaybackSnapshotDto {
     pub volume: f32,
     #[serde(default)]
     pub is_pending_discovery: bool,
+    /// The favorite and the rating of the current song. Older senders leave them out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starred: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<u8>,
     #[serde(
         default,
         deserialize_with = "ActiveDiscoveryPlay::deserialize_optional",
@@ -905,6 +994,17 @@ pub struct PlaybackSnapshotDto {
     pub suffix: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
+    /// The answer of this device to the music that was last sent to it. Older versions leave it out.
+    #[serde(
+        default,
+        deserialize_with = "MoveReceipt::deserialize_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub receipt: Option<MoveReceipt>,
+    /// The music that is left on this device plays or waits on another one now. Only the server
+    /// writes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved_away: bool,
 }
 
 impl PlaybackSnapshotDto {
@@ -977,6 +1077,9 @@ pub enum ConnectCommandDto {
     TransferPlayback {
         from_device_id: String,
         snapshot: PlaybackSnapshotDto,
+        /// The device answers with it in its next `PlaybackSnapshotDto::receipt`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        move_id: Option<String>,
     },
     SetMute {
         muted: bool,
@@ -992,12 +1095,19 @@ pub enum ConnectCommandDto {
     },
     EnqueueNext {
         song_ids: Vec<String>,
+        /// How many copies of each song this device was just told to remove. They return to their
+        /// places. An older sender leaves it out, an older receiver plays the songs next.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        taken_out: Option<usize>,
     },
     EnqueueLast {
         song_ids: Vec<String>,
     },
     RemoveFromQueue {
         index: usize,
+        /// The song in that row. An older sender leaves it out, an older receiver ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        song_id: Option<String>,
     },
     SetEndless {
         enabled: bool,
@@ -1031,6 +1141,8 @@ pub enum ConnectClientMessageDto {
     TransferTo {
         target_device_id: String,
         snapshot: PlaybackSnapshotDto,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        move_id: Option<String>,
     },
 }
 
@@ -1140,6 +1252,21 @@ mod tests {
     }
 
     #[test]
+    fn a_remove_command_keeps_the_name_of_its_song_on_the_way_to_the_apps() {
+        for json in [
+            r#"{"type":"remove_from_queue","index":3,"song_id":"a"}"#,
+            r#"{"type":"remove_from_queue","index":3}"#,
+        ] {
+            let command: ConnectCommandDto = serde_json::from_str(json).unwrap();
+            let app = crate::ffi::FfiConnectCommand::from(command.clone());
+            let back = ConnectCommandDto::try_from(app).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), json);
+            let shared: shared::client::ConnectCommand = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&shared).unwrap(), serde_json::to_string(&command).unwrap());
+        }
+    }
+
+    #[test]
     fn connect_2_dtos_wire_compatible_with_shared() {
         let dto_snap = PlaybackSnapshotDto {
             song_id: Some("s1".into()),
@@ -1156,6 +1283,8 @@ mod tests {
             queue_window_start: 100,
             volume: 0.75,
             is_pending_discovery: false,
+            starred: Some(true),
+            rating: Some(4),
             active_play: Some(ActiveDiscoveryPlay {
                 play_id: "play-1".into(),
                 song_id: "s1".into(),
@@ -1187,6 +1316,8 @@ mod tests {
             endless: true,
             suffix: Some("flac".into()),
             content_type: Some("audio/flac".into()),
+            receipt: Some(MoveReceipt { move_id: "m0".into(), settled: true }),
+            moved_away: true,
         };
         assert_eq!(dto_snap.true_queue_index(), 100);
         assert_eq!(dto_snap.active_queue_track_row(), Some(0));
@@ -1195,13 +1326,16 @@ mod tests {
         let msg = ConnectClientMessageDto::TransferTo {
             target_device_id: "phone-1".into(),
             snapshot: dto_snap.clone(),
+            move_id: Some("m1".into()),
         };
         let wire = serde_json::to_string(&msg).unwrap();
         let parsed: shared::client::ConnectClientMessage = serde_json::from_str(&wire).unwrap();
         assert!(matches!(
             parsed,
-            shared::client::ConnectClientMessage::TransferTo { target_device_id, snapshot }
+            shared::client::ConnectClientMessage::TransferTo { target_device_id, snapshot, move_id }
                 if target_device_id == "phone-1"
+                    && move_id.as_deref() == Some("m1")
+                    && snapshot.receipt == dto_snap.receipt
                     && snapshot.active_play == dto_snap.active_play
                     && snapshot.queue_endless == [false, true]
                     && snapshot.shuffle
@@ -1213,6 +1347,8 @@ mod tests {
                     && snapshot.queue_tracks_offset == 100
                     && snapshot.true_queue_index() == 100
                     && snapshot.active_queue_track_row() == Some(0)
+                    && snapshot.starred == Some(true)
+                    && snapshot.rating == Some(4)
         ));
 
         let rename_wire = serde_json::to_string(&ConnectClientMessageDto::RenameDevice {
@@ -1237,11 +1373,12 @@ mod tests {
             ConnectCommandDto::JumpToQueueIndex { index: 2 },
             ConnectCommandDto::EnqueueNext {
                 song_ids: vec!["a".into()],
+                taken_out: Some(2),
             },
             ConnectCommandDto::EnqueueLast {
                 song_ids: vec!["b".into()],
             },
-            ConnectCommandDto::RemoveFromQueue { index: 1 },
+            ConnectCommandDto::RemoveFromQueue { index: 1, song_id: None },
             ConnectCommandDto::SetEndless { enabled: true },
             ConnectCommandDto::ReplaceUpcoming {
                 song_ids: vec!["c".into(), "d".into()],

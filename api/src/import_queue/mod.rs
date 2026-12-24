@@ -14,9 +14,9 @@ pub(crate) mod test_support;
 pub(crate) use choice::{musicbrainz_id, nothing_to_retry, validate_tag_overrides_for_mode};
 pub use prune::start_library_prune;
 pub use reaper::{reap_orphaned_downloads_in, start_orphan_reaper, ReapReport};
-pub(crate) use retry::stamp_tags_on_files;
+pub(crate) use retry::{stamp_tags_on_files, RetryKey};
 pub use retry::{
-    discard_import_for, forget_retries, forget_terminal_retries, import_choices_for,
+    discard_import_for, discard_reviewed_for, import_choices_for, preview_discard_for,
     retry_import_for, Discarded, FileLeft,
 };
 pub(crate) use rows::import_failure;
@@ -29,7 +29,7 @@ use crate::core::library_import::tag_edits::PendingTagEdits;
 use crate::core::tracks::cow::FolderMutationLocks;
 use crate::ledger::{
     self, ArchivalTarget, DuplicateRule, ImportDone, IndexWait, JobEvent, Replacement, SlotResult,
-    StoredImport,
+    StoredImport, Untold,
 };
 use crate::server_fns::download::monitor::{source_changed, FileStamp};
 use crate::server_fns::download::utils::is_inside;
@@ -54,7 +54,7 @@ use tokio::sync::{oneshot, watch};
 use tracing::{info, warn};
 
 use replace::{Removals, Settled};
-use retry::{keeps_retry, skipped_duplicate, RetryStore};
+use retry::{keeps_retry, skipped_duplicate, Recorded, RetryStore};
 use rows::{row_with_state, rows_for_done, rows_with_state};
 
 const WORKER_STOPPED: &str = "import worker stopped";
@@ -388,6 +388,10 @@ pub trait QueueDeps: Send + Sync {
     /// to SQLite. Used before deleting `CopyOnly` staged files after a
     /// successful import so a crash never leaves the ledger behind disk state.
     async fn ledger_applied(&self) {}
+    /// Holds `jobs` back from the wait for Navidrome until their rows are out.
+    fn untold(&self, _jobs: HashSet<String>) -> Option<Untold> {
+        None
+    }
     /// Best-effort trigger for a Navidrome library scan when a partial import
     /// imported some items while keeping its ledger slots in `NeedsDecision`.
     fn trigger_scan(&self, _user: &UserId) {}
@@ -1664,6 +1668,23 @@ impl Shared {
         }
     }
 
+    /// `RetryStore::record`, with what it let go told to the ledger and to the listener. Under the
+    /// emit lock, so that no newer row of the same item is overwritten. Returns the evicted jobs,
+    /// whose files `cleanup_evicted` deletes.
+    async fn keep(&self, job: &Arc<ImportJob>, keep: bool) -> Vec<Arc<ImportJob>> {
+        let Recorded { dropped, evicted, ended } = self.retries.record(job, keep);
+        self.dismiss(dropped);
+        if let Some(owner) = job.owner.as_ref().filter(|_| !ended.is_empty()) {
+            warn!(
+                "{} kept imports of user {} made room for a newer one",
+                evicted.len(),
+                owner.user_id
+            );
+            self.deps.emit(&owner.user_id, DownloadEvent::Progress(ended)).await;
+        }
+        evicted
+    }
+
     /// Deletes staged files belonging to whole jobs evicted by `MAX_JOBS_PER_USER`,
     /// skipping any path still referenced by a remaining kept, queued, or in-flight job.
     pub(super) async fn cleanup_evicted(&self, evicted: Vec<Arc<ImportJob>>) {
@@ -1746,6 +1767,8 @@ impl Shared {
                 },
                 candidates: vec![],
                 missing_tags: true,
+                job: None,
+                files: None,
             });
             updated.missing_tags = true;
             choices = Some(Arc::new(updated));
@@ -1754,6 +1777,11 @@ impl Shared {
             true => Some(Arc::new(last_run(job, &outcome.result))),
             false => job.last_run.clone(),
         };
+        let untold = (job.owner.as_ref()).and_then(|owner| {
+            let slots = owner.rows.iter().filter_map(|row| row.job.as_ref());
+            self.deps
+                .untold(slots.map(|slot| slot.job.clone()).collect())
+        });
 
         if let Some((imported_files, remaining_files)) = partial {
             let originals = job.originals();
@@ -1802,9 +1830,7 @@ impl Shared {
                 let mut deferred_emit: Option<(UserId, Vec<DownloadProgress>)> = None;
                 let mut deferred_kept: Option<Arc<ImportJob>> = None;
                 let mut scan_user: Option<UserId> = None;
-                let (evicted, dropped) = if let Some((user_id, imp_rows, skip_rows)) =
-                    partitioned_rows
-                {
+                let evicted = if let Some((user_id, imp_rows, skip_rows)) = partitioned_rows {
                     let settled_job = ImportJob {
                         stamps: stamps_for(&imported_files),
                         files: imported_files.clone(),
@@ -1829,14 +1855,18 @@ impl Shared {
                         ..job.clone()
                     });
                     // Clear old retry entries for the already-imported rows.
-                    let rec_imp = self
-                        .retries
-                        .record_with_attention(&Arc::new(settled_job.clone()), false, false);
+                    let mut evicted = self.keep(&Arc::new(settled_job.clone()), false).await;
 
                     let done_imp_rows = rows_for_done(&imp_rows, &settled_job, &outcome);
                     if let Some(import) = settled_job.stored() {
-                        let done =
-                            ledger_end(library, import, done_imp_rows.clone(), &outcome, false);
+                        let done = ledger_end(
+                            library,
+                            import,
+                            done_imp_rows.clone(),
+                            &outcome,
+                            item_slots(job, &outcome.result),
+                            false,
+                        );
                         self.deps.record(JobEvent::ImportDone(Box::new(done)));
                     }
 
@@ -1854,8 +1884,6 @@ impl Shared {
 
                     let mut all_rows = done_imp_rows;
                     all_rows.extend(done_skip_rows);
-                    let mut dropped = rec_imp.dropped;
-                    let mut evicted = rec_imp.evicted;
                     if copy_only_partial_cleanup {
                         // Defer inserting kept_job into retries until CopyOnly cleanup completes
                         // (under the second emit_lock alongside deferred_emit) so a fast retry
@@ -1863,16 +1891,12 @@ impl Shared {
                         deferred_kept = Some(kept_job);
                         deferred_emit = Some((user_id, all_rows));
                     } else {
-                        let rec_skip = self
-                            .retries
-                            .record_with_attention(&kept_job, has_remaining, true);
-                        dropped.extend(rec_skip.dropped);
-                        evicted.extend(rec_skip.evicted);
+                        evicted.extend(self.keep(&kept_job, has_remaining).await);
                         self.deps
                             .emit(&user_id, DownloadEvent::Progress(all_rows))
                             .await;
                     }
-                    (evicted, dropped)
+                    evicted
                 } else {
                     let files = if remaining_files.is_empty() {
                         job.files.clone()
@@ -1887,14 +1911,11 @@ impl Shared {
                         last_run,
                         ..job.clone()
                     });
-                    let (evicted, dropped) = if copy_only_partial_cleanup {
+                    let evicted = if copy_only_partial_cleanup {
                         deferred_kept = Some(kept_job.clone());
-                        (Vec::new(), Vec::new())
+                        Vec::new()
                     } else {
-                        let rec = self
-                            .retries
-                            .record_with_attention(&kept_job, has_remaining, true);
-                        (rec.evicted, rec.dropped)
+                        self.keep(&kept_job, has_remaining).await
                     };
                     if let Some(owner) = &kept_job.owner {
                         let rows = if has_remaining {
@@ -1907,8 +1928,14 @@ impl Shared {
                             // whenever skipped files remain so retries survive restart and stay
                             // protected from the orphan reaper, while still recording IndexWait
                             // and triggering a Navidrome scan for the imported items.
-                            let mut done =
-                                ledger_end(library, import, rows.clone(), &outcome, has_remaining);
+                            let mut done = ledger_end(
+                                library,
+                                import,
+                                rows.clone(),
+                                &outcome,
+                                item_slots(job, &outcome.result),
+                                has_remaining,
+                            );
                             if has_remaining {
                                 done.next = ledger::JobState::NeedsDecision;
                                 if done.index.is_some() {
@@ -1925,9 +1952,8 @@ impl Shared {
                                 .await;
                         }
                     }
-                    (evicted, dropped)
+                    evicted
                 };
-                self.dismiss(dropped);
                 (evicted, deferred_emit, deferred_kept, scan_user)
             };
 
@@ -1952,11 +1978,7 @@ impl Shared {
             if deferred_kept.is_some() || deferred_emit.is_some() {
                 let _emit = self.emit_lock.lock().await;
                 if let Some(kept_job) = deferred_kept {
-                    let rec = self
-                        .retries
-                        .record_with_attention(&kept_job, has_remaining, true);
-                    self.dismiss(rec.dropped);
-                    evicted.extend(rec.evicted);
+                    evicted.extend(self.keep(&kept_job, has_remaining).await);
                 }
                 if let Some((user_id, rows)) = deferred_emit {
                     self.deps
@@ -1964,6 +1986,7 @@ impl Shared {
                         .await;
                 }
             }
+            drop(untold);
             self.cleanup_evicted(evicted).await;
             self.clear_in_flight(library);
             state.send_replace(JobState::Done(Box::new(outcome)));
@@ -1975,15 +1998,6 @@ impl Shared {
             last_run,
             ..job.clone()
         });
-        let needs_attention = keep
-            && matches!(
-                outcome.result.outcome,
-                ImportOutcome::Skipped(_)
-                    | ImportOutcome::Failed {
-                        kind: FailKind::AsIsMissingTags | FailKind::ChoiceInvalid,
-                        ..
-                    }
-            );
         let copy_only_imported = job.cleanup_root.is_some()
             && job.placement == ImportPlacement::CopyOnly
             && matches!(outcome.result.outcome, ImportOutcome::Imported { .. });
@@ -1994,14 +2008,13 @@ impl Shared {
         // DownloadState::Imported so callers never observe stale staging files.
         let (evicted, deferred_emit) = {
             let _emit = self.emit_lock.lock().await;
-            let recorded = self
-                .retries
-                .record_with_attention(&job, keep, needs_attention);
+            let evicted = self.keep(&job, keep).await;
             let mut deferred_emit = None;
             if let Some(owner) = &job.owner {
                 let rows = rows_for_done(&owner.rows, &job, &outcome);
                 if let Some(import) = job.stored() {
-                    let done = ledger_end(library, import, rows.clone(), &outcome, keep);
+                    let slots = item_slots(&job, &outcome.result);
+                    let done = ledger_end(library, import, rows.clone(), &outcome, slots, keep);
                     self.deps.record(JobEvent::ImportDone(Box::new(done)));
                 }
                 if copy_only_imported {
@@ -2012,8 +2025,7 @@ impl Shared {
                         .await;
                 }
             }
-            self.dismiss(recorded.dropped);
-            (recorded.evicted, deferred_emit)
+            (evicted, deferred_emit)
         };
 
         // Every owned download job has a cleanup root (`process::import_job`). A promote has
@@ -2048,6 +2060,7 @@ impl Shared {
                 prune_source_ancestors(&job, root).await;
             }
         }
+        drop(untold);
         self.cleanup_evicted(evicted).await;
         if let Some(wait) = outcome.retry_in {
             let queue = ImportQueue {
@@ -2371,31 +2384,67 @@ fn last_run(job: &ImportJob, result: &ImportResult) -> KeptRun {
     }
 }
 
+/// The slot of `job` each item of `result` is the file of, in the items' order. None unless beets
+/// names a file of its own among the job's for every item.
+fn item_slots(job: &ImportJob, result: &ImportResult) -> Option<Vec<JobSlot>> {
+    let ImportOutcome::Imported { items, .. } = &result.outcome else {
+        return None;
+    };
+    let rows = &job.owner.as_ref()?.rows;
+    let named = result.imported_source_paths.len();
+    if items.is_empty() || named != items.len() || rows.len() != job.files.len() {
+        return None;
+    }
+    let mut files: HashMap<PathBuf, JobSlot> = (job.files.iter().zip(rows))
+        .filter_map(|(file, row)| Some((where_it_was(file), row.job.clone()?)))
+        .collect();
+    (result.imported_source_paths.iter())
+        .map(|file| files.remove(&where_it_was(file)))
+        .collect()
+}
+
+/// `file` without the links of its folder, or as it is when the folder is gone. beets may have moved
+/// the file itself.
+fn where_it_was(file: &Path) -> PathBuf {
+    let folder = file
+        .parent()
+        .and_then(|dir| std::fs::canonicalize(dir).ok());
+    match (folder, file.file_name()) {
+        (Some(folder), Some(name)) => folder.join(name),
+        _ => file.to_path_buf(),
+    }
+}
+
 /// How `import` ended for the ledger, its `rows` sent: the state its slots go
 /// to after `done`'s outcome, kept for a retry when `keep`, the index wait of an
 /// import into `library`, and each slot's result, an imported one with what the run
-/// replaced.
+/// replaced and, in `slots`, whose file each of its items is.
 fn ledger_end(
     library: &Path,
     import: StoredImport,
     rows: Vec<DownloadProgress>,
     done: &JobOutcome,
+    slots: Option<Vec<JobSlot>>,
     keep: bool,
 ) -> ImportDone {
     let outcome = &done.result.outcome;
     let (next, index) = match (outcome, import.sources.first()) {
         // An import that ran had a source.
-        (ImportOutcome::Imported { items, .. }, Some(first)) if !items.is_empty() => (
-            ledger::JobState::Indexing,
-            Some(IndexWait {
-                import: first.display().to_string(),
-                library: library.to_path_buf(),
-                items: items.clone(),
-                since: chrono::Utc::now().timestamp(),
-                baseline: None,
-                checked: None,
-            }),
-        ),
+        (ImportOutcome::Imported { items, .. }, Some(first))
+            if rows::waits_for_index(outcome, &import.sources) =>
+        {
+            (
+                ledger::JobState::Indexing,
+                Some(IndexWait {
+                    import: first.display().to_string(),
+                    library: library.to_path_buf(),
+                    items: items.clone(),
+                    since: chrono::Utc::now().timestamp(),
+                    baseline: None,
+                    checked: None,
+                }),
+            )
+        }
         // beets left no report of what it imported (D14).
         (ImportOutcome::Imported { .. }, _) => (ledger::JobState::Done, None),
         _ if keep => (ledger::JobState::NeedsDecision, None),
@@ -2414,6 +2463,7 @@ fn ledger_end(
                     listed: None,
                     replaced: done.replaced.clone(),
                     not_replaced: done.not_replaced.clone(),
+                    slots: slots.clone(),
                 };
                 (slot.clone(), result)
             })
@@ -2561,6 +2611,10 @@ impl QueueDeps for LiveDeps {
 
     async fn ledger_applied(&self) {
         let _ = ledger::LEDGER.applied().await;
+    }
+
+    fn untold(&self, jobs: HashSet<String>) -> Option<Untold> {
+        Some(ledger::LEDGER.untold(jobs))
     }
 
     fn trigger_scan(&self, user: &UserId) {
@@ -3223,6 +3277,7 @@ mod tests {
                     listed: None,
                     replaced: vec![],
                     not_replaced: vec![],
+                    slots: None,
                 },
             )]
         };
@@ -3270,6 +3325,63 @@ mod tests {
                     .map(|w| (w.library.clone(), w.items.len())),
                 (next == LedgerState::Indexing).then(|| (std::fs::canonicalize(&lib).unwrap(), 1))
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_import_keeps_whose_file_each_of_its_items_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let batch = tmp.path().join("dl/Winter Songs [3333cccc]");
+        let songs = ["a", "b", "c"];
+        // The items in beets' order, the files it names for them, those it skipped, and whose they are.
+        type Case<'a> = (&'a [usize], &'a [usize], &'a [usize], Option<Vec<u32>>);
+        let cases: [Case; 5] = [
+            (&[2, 0, 1], &[2, 0, 1], &[], Some(vec![2, 0, 1])),
+            (&[2, 0], &[2, 0], &[1], Some(vec![2, 0])),
+            (&[2, 0, 1], &[], &[], None),
+            (&[2, 0, 1], &[2, 0, 0], &[], None),
+            (&[], &[], &[], None),
+        ];
+        for (n, (items, named, skipped, expected)) in cases.into_iter().enumerate() {
+            let files = songs.map(|song| file(&batch, &format!("{song}.flac")));
+            let paths = |of: &[usize]| of.iter().map(|&at| files[at].clone()).collect::<Vec<_>>();
+            let (queue, stub, deps) = queue(StubImporter::new());
+            stub.script(ImportResult {
+                outcome: ImportOutcome::Imported {
+                    untagged: false,
+                    warnings: vec![],
+                    items: (items.iter())
+                        .map(|&at| ImportedItem {
+                            path: format!("Marrow Choir/{}.flac", songs[at]).into(),
+                            ..holy_night()
+                        })
+                        .collect(),
+                    failure: None,
+                },
+                imported_source_paths: paths(named),
+                skipped_source_paths: paths(skipped),
+                ..imported()
+            });
+            let lib = tmp.path().join(format!("lib-{n}"));
+            let mut album = owned(job(batch.clone(), &lib), &alice(), &songs);
+            album.mode = ImportMode::Album;
+            album.files = files.to_vec();
+            album.placement = ImportPlacement::CopyOnly;
+            finish(queue.submit(album).await).await;
+            let done = (deps.ledger_events().into_iter())
+                .find_map(|event| match event {
+                    JobEvent::ImportDone(done) if !done.results.is_empty() => Some(done),
+                    _ => None,
+                })
+                .expect("an import that ended");
+            for (_, result) in &done.results {
+                let SlotResult::Imported { slots, .. } = result else {
+                    panic!("{result:?}")
+                };
+                let slots = (slots.as_ref())
+                    .map(|slots| slots.iter().map(|slot| slot.slot).collect::<Vec<_>>());
+                assert_eq!(slots, expected, "{n}");
+            }
         }
     }
 
@@ -3391,31 +3503,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clearing_a_kept_row_dismisses_its_slot() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (queue, stub, deps) = queue(StubImporter::new());
-        stub.script(no_match(1));
-        finish(
-            queue
-                .submit(owned(
-                    job(file(tmp.path(), "dl/a.flac"), &tmp.path().join("lib")),
-                    &alice(),
-                    &["a"],
-                ))
-                .await,
-        )
-        .await;
-        queue.forget_retries(&alice(), &["a".to_string()]);
-        assert_eq!(
-            deps.ledger_events().last(),
-            Some(&JobEvent::Dismiss(vec![JobSlot {
-                job: "j1".into(),
-                slot: 0
-            }]))
-        );
-    }
-
-    #[tokio::test]
     async fn a_skipped_duplicate_of_an_mcp_job_is_not_kept_and_its_copy_is_deleted() {
         let tmp = tempfile::tempdir().unwrap();
         let (queue, stub, deps) = queue(StubImporter::new());
@@ -3524,7 +3611,7 @@ mod tests {
             nothing_to_retry()
         );
         let discarded = queue.discard(&alice(), "a").await.unwrap();
-        assert_eq!(discarded.job.sources, vec![source.clone()]);
+        assert_eq!(discarded.items, ["a"]);
         assert_eq!(discarded.files_left, vec![]);
         assert!(!source.exists() && !tmp.path().join("dl/X [1f2e3d4c]").exists());
         assert!(tmp.path().join("dl").exists());
@@ -3845,6 +3932,8 @@ mod tests {
             kind: shared::download::MatchKind::Album,
             candidates: vec![candidate("MusicBrainz", "rel-cd2")],
             missing_tags: false,
+            job: None,
+            files: None,
         };
         stub.script(ImportResult {
             outcome: ImportOutcome::Imported {
@@ -4167,6 +4256,8 @@ mod tests {
             kind: shared::download::MatchKind::Album,
             candidates: vec![candidate("MusicBrainz", "rel-cd2")],
             missing_tags: false,
+            job: None,
+            files: None,
         };
         stub.script(ImportResult {
             outcome: ImportOutcome::Imported {
@@ -4283,6 +4374,8 @@ mod tests {
             kind: shared::download::MatchKind::Album,
             candidates: vec![candidate("MusicBrainz", "rel-fallback")],
             missing_tags: false,
+            job: None,
+            files: None,
         };
         stub.script(ImportResult {
             outcome: ImportOutcome::Imported {

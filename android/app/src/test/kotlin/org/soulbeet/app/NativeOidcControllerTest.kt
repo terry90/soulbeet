@@ -1,5 +1,7 @@
 package org.soulbeet.app
 
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -20,8 +22,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.soulbeet.app.data.NativeOidcController
 import org.soulbeet.app.data.PendingOidcFlow
+import org.soulbeet.app.data.SignInFailure
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -52,9 +58,12 @@ class NativeOidcControllerTest {
             nowMs = { 1_000_000L },
         )
 
-        val urlResult = controller.startSignIn("https://music.example.com/")
-        assertTrue(urlResult.isSuccess)
-        val loginUrl = urlResult.getOrThrow()
+        var loginUrl = ""
+        val started = controller.startSignIn("https://music.example.com/") { url ->
+            loginUrl = url
+            true
+        }
+        assertTrue(started.isSuccess)
         assertTrue(loginUrl.startsWith("https://music.example.com/api/auth/oidc/login?"))
         assertTrue(loginUrl.contains("native_redirect=soulbeet%3A%2F%2Fauth%2Fcallback"))
         assertTrue(loginUrl.contains("code_challenge="))
@@ -71,7 +80,22 @@ class NativeOidcControllerTest {
         assertTrue(mismatch.isFailure)
         assertNull("Pending flow must be cleared even on mismatch", stored)
         assertFalse(controller.state.value.isAwaitingBrowser)
-        assertNotNull(controller.state.value.error)
+        assertEquals(SignInFailure.BrowserStopped, SignInFailure.of(mismatch.exceptionOrNull()!!))
+    }
+
+    @Test
+    fun withoutABrowserNothingIsWaitedForAndNothingIsKept() = runTest {
+        var stored: PendingOidcFlow? = null
+        val controller = NativeOidcController(
+            apiClient = SoulbeetApiClient(),
+            savePendingFlow = { stored = it },
+            readPendingFlow = { stored },
+            clearPendingFlow = { stored = null },
+        )
+        val started = controller.startSignIn("https://music.example.com") { false }
+        assertEquals(SignInFailure.BrowserStopped, SignInFailure.of(started.exceptionOrNull()!!))
+        assertFalse(controller.state.value.isAwaitingBrowser)
+        assertNull(stored)
     }
 
     @Test
@@ -126,7 +150,7 @@ class NativeOidcControllerTest {
             nowMs = { 5_000_000L },
         )
 
-        controller.startSignIn("https://music.example.com")
+        controller.startSignIn("https://music.example.com") { true }
         val savedFlow = requireNotNull(stored)
 
         val res = controller.handleCallback(
@@ -156,7 +180,7 @@ class NativeOidcControllerTest {
             nowMs = { now },
         )
 
-        controller.startSignIn("https://music.example.com")
+        controller.startSignIn("https://music.example.com") { true }
         assertTrue(controller.state.value.isAwaitingBrowser)
         controller.onResumedWithoutCallback()
         assertFalse(controller.state.value.isAwaitingBrowser)
@@ -170,6 +194,82 @@ class NativeOidcControllerTest {
             deviceName = "Pixel 8",
         )
         assertTrue(res.isFailure)
-        assertTrue(controller.state.value.error.orEmpty().contains("expired", ignoreCase = true))
+        assertEquals(SignInFailure.BrowserStopped, SignInFailure.of(res.exceptionOrNull()!!))
+    }
+
+    private fun answerTo(chain: Interceptor.Chain, status: Int, body: String) = Response.Builder()
+        .request(chain.request())
+        .protocol(Protocol.HTTP_1_1)
+        .code(status)
+        .message("x")
+        .body(body.toResponseBody("application/json".toMediaType()))
+        .build()
+
+    private fun controllerFor(answer: (Interceptor.Chain) -> Response) = NativeOidcController(
+        apiClient = SoulbeetApiClient(OkHttpClient.Builder().addInterceptor(Interceptor(answer)).build()),
+        savePendingFlow = {},
+        readPendingFlow = { null },
+        clearPendingFlow = {},
+    )
+
+    @Test
+    fun aRetryAsksOnceForTheOptionsAndNeverSignsIn() = runTest {
+        val asked = CopyOnWriteArrayList<String>()
+        val retryArrived = CountDownLatch(1)
+        val letGo = CountDownLatch(1)
+        val controller = controllerFor { chain ->
+            asked += "${chain.request().method} ${chain.request().url.encodedPath}"
+            if (asked.size == 1) {
+                answerTo(chain, 503, "<html>")
+            } else {
+                retryArrived.countDown()
+                letGo.await(10, TimeUnit.SECONDS)
+                answerTo(chain, 200, """{"sso_provider":"Example ID","proxy_auth_enabled":false}""")
+            }
+        }
+        controller.probeServerOptions("https://music.example.com")
+        assertTrue(controller.state.value.optionsFailed)
+        assertFalse(controller.state.value.isProbingOptions)
+        // Typing the same address again is no retry.
+        controller.probeServerOptions("https://music.example.com/")
+        assertEquals(1, asked.size)
+
+        val retry = launch { controller.probeServerOptions("https://music.example.com", retry = true) }
+        runCurrent()
+        retryArrived.await(10, TimeUnit.SECONDS)
+        // The row keeps its button while it asks again, and a second press asks nothing.
+        assertTrue(controller.state.value.isProbingOptions && controller.state.value.optionsFailed)
+        controller.probeServerOptions("https://music.example.com", retry = true)
+        letGo.countDown()
+        retry.join()
+        assertEquals(listOf("GET /api/auth/options", "GET /api/auth/options"), asked)
+        assertFalse(controller.state.value.optionsFailed)
+        assertEquals("Example ID", controller.state.value.ssoProviderName)
+    }
+
+    @Test
+    fun anAnswerOfAnEarlierServerIsIgnored() = runTest {
+        val arrived = CountDownLatch(1)
+        val letGo = CountDownLatch(1)
+        val controller = controllerFor { chain ->
+            if (chain.request().url.host == "old.example.com") {
+                arrived.countDown()
+                letGo.await(10, TimeUnit.SECONDS)
+                answerTo(chain, 200, """{"sso_provider":"Old ID"}""")
+            } else {
+                answerTo(chain, 503, "")
+            }
+        }
+        val earlier = launch { controller.probeServerOptions("https://old.example.com") }
+        runCurrent()
+        arrived.await(10, TimeUnit.SECONDS)
+        controller.probeServerOptions("https://new.example.com")
+        letGo.countDown()
+        earlier.join()
+        with(controller.state.value) {
+            assertEquals("https://new.example.com", probedServerUrl)
+            assertNull(ssoProviderName)
+            assertTrue(optionsFailed)
+        }
     }
 }

@@ -5,15 +5,22 @@
 //! audio telemetry), `souvlaki` (Linux MPRIS2 / macOS MediaPlayer Now Playing / Windows SMTC),
 //! and the floating `360×110px` always-on-top Mini-Player window.
 
+mod album_editions;
 mod assets;
 mod audio_mpv;
 mod auth_handoff;
 mod desktop_state;
+mod library_imports;
 mod local_album;
 mod media_controls;
 mod mini_player;
+mod offline_button;
+mod playback_cause;
+mod playlist_imports;
+mod source_picks;
 mod vibe_api;
 mod views;
+mod waiting_removals;
 mod window_chrome;
 
 #[cfg(any(target_os = "macos", test))]
@@ -24,25 +31,28 @@ use std::collections::HashSet;
 use client_core::{ShareTrackEntry, ShareTracksRequest, ShareTracksResponse};
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, LogicalSize, WindowBuilder};
-use shared::client::ConnectDevice;
 use soulbeet_i18n::{use_i18n, Translator};
 use tracing_subscriber::EnvFilter;
 use ui::{
-    classify_local_playlist_category, use_player, CommandPalette, DrawerTab, IconCheck, IconDisc3,
-    IconListMusic, IconLoader, IconMusic, IconPlus, IconShare2, Modal, MultiListenerGuardModal,
-    PaletteCategory, PaletteCommand, PlayerTrack, ShareModalTarget, ShortcutsModal,
-    StudioMobileNav, StudioNavSection, StudioPlayerBar, StudioRightDrawer, StudioSidebar,
-    StudioTopBar, UndoSnackbar,
+    use_player, AlbumDeleteGuardModal, CommandPalette, ConfirmModal, DrawerTab, IconDisc3,
+    IconListMusic, IconMusic, IconPlus, IconShare2, ListHint, LiveShareCard, Modal, MoveMusic,
+    MultiListenerGuardModal, NotificationsDrawer, PaletteCategory, PaletteCommand, PickNoticeCard,
+    ShareButton, ShareModalTarget, ShareOutcome, SharePeople, SharePeopleState, SharePerson,
+    SharedSongs, ShortcutsModal, SongDecision, StudioMobileNav, StudioNavSection, StudioPlayerBar,
+    StudioRightDrawer, StudioSidebar, StudioTopBar,
 };
 
 use crate::assets::StudioAssets;
 use crate::audio_mpv::ensure_c_numeric_locale;
 use crate::desktop_state::{
-    fail_closed_guard_preview, use_desktop_studio, DesktopConfig, DesktopStudioProvider,
+    play_inspected, use_desktop_studio, use_shared_songs_requests, DesktopConfig,
+    DesktopStudioProvider, PlaylistAddition,
 };
 use crate::views::settings::{settings_commands, SettingsTarget};
 use crate::views::{
-    ActivityView, DiscoverView, HomeView, LibraryView, SearchView, SettingsView, SetupView,
+    care_command, ActivityTab, ActivityView, CatalogEditions, DesktopTransfersDrawer, DiscoverView,
+    HomeView,
+    LibraryView, SearchView, SettingsView, SetupView,
 };
 use crate::window_chrome::DesktopWindowFrame;
 
@@ -127,6 +137,7 @@ fn DesktopRoot() -> Element {
     rsx! {
         DesktopWindowFrame { oled_mode, show_brand_logo: !is_configured,
             if !is_configured {
+                ui::FloatingNotice { notices: studio.notices }
                 SetupView {}
             } else {
                 DesktopShell {}
@@ -141,6 +152,14 @@ fn DesktopShell() -> Element {
     let mut studio = use_desktop_studio();
     let player = use_player();
     views::home::use_resume_recorder(studio, player);
+    let mut transfers_open = use_signal(|| false);
+    let picks = source_picks::use_source_picks(transfers_open);
+    let mut settings_target = use_signal(|| None::<SettingsTarget>);
+    ui::use_search_commands_provider();
+    views::search::use_catalog(use_callback(move |()| {
+        settings_target.set(Some(SettingsTarget::Library));
+        studio.active_section.set(StudioNavSection::Settings);
+    }));
     // Menu bar status item and app menu "Mini Player" (Shift+Cmd+M). Unconditional on every
     // render: the cfg is compile time, so the hook order never changes.
     #[cfg(target_os = "macos")]
@@ -150,17 +169,16 @@ fn DesktopShell() -> Element {
     let active_section = (studio.active_section)();
     let active_drawer = (studio.active_drawer)();
     let offline_only = player.offline_only();
+    let offline_shown = studio.offline.shown(offline_only);
     let sync_st = studio.sync_status.read().clone();
-    let transfers_snap = studio.transfers_snapshot.read().clone();
-    let total_active_badge =
-        sync_st.pending_outbox_count + transfers_snap.active_count as usize;
-    let needs_attention_badge = transfers_snap.needs_attention_count as usize;
+    let (active_transfers, open_transfers) = studio.transfer_counts();
+    let total_active_badge = sync_st.pending_outbox_count + active_transfers;
+    let library_imports = library_imports::use_library_imports_provider();
+    let needs_attention_badge = open_transfers + library_imports.open_songs();
     let sidebar_playlists = studio.sidebar_playlists();
     let connect_devices = studio.connect_devices.read().clone();
     let controlled_device_id = studio.controlled_device_id.read().clone();
     let mini_open = (studio.mini_player_open)();
-    let pending_drop_active = studio.pending_drops.read().active().cloned();
-    let status_toast = studio.status_toast.read().clone();
     let guard_modal_track = studio.guard_modal_track.read().clone();
     let guard_preview = studio.guard_preview.read().clone();
     let guard_loading = (studio.guard_loading)();
@@ -172,14 +190,19 @@ fn DesktopShell() -> Element {
     let sound_profile_offline = (studio.inspector_sound_profile_offline)();
     let mut save_queue_ids = use_signal(|| None::<Vec<String>>);
     let mut shortcuts_open = use_signal(|| false);
-    let mut settings_target = use_signal(|| None::<SettingsTarget>);
-    let mut status_toast_gen = use_signal(|| 0u64);
-    use_effect(move || {
-        if studio.status_toast.read().is_some() {
-            let next = status_toast_gen.peek().wrapping_add(1);
-            status_toast_gen.set(next);
-        }
+    let mut transfers_toggle = use_signal(|| None);
+    let shared_songs = studio.inbox.songs.read().clone();
+    let shared_songs_requests = use_shared_songs_requests();
+    let navigate = use_callback(move |section: StudioNavSection| {
+        settings_target.set(None);
+        studio.activity_tab.set(ActivityTab::default());
+        studio.active_section.set(section);
     });
+    let open_one_star = use_callback(move |()| {
+        settings_target.set(Some(SettingsTarget::OneStar));
+        studio.active_section.set(StudioNavSection::Settings);
+    });
+    use_context_provider(|| ui::OpenOneStarDeletion(open_one_star));
 
     // Auto-fetch Track Sound Profile (online with offline client-core fallback) whenever
     // the Inspector tab is open and the target track changes.
@@ -212,15 +235,21 @@ fn DesktopShell() -> Element {
         }
     });
 
-    let mut palette_commands = build_palette_commands_localized(
-        offline_only,
-        mini_open,
-        cfg.replaygain,
+    let mut palette_commands = build_palette_commands(offline_only, mini_open, cfg.replaygain, t);
+    let controlled_name = player.remote_device_name().unwrap_or_default();
+    palette_commands.extend(ui::device_commands(
+        t,
+        ui::ThisDevice::Computer,
+        &studio.device_moves.known(),
         &connect_devices,
         &cfg.device_id,
-        controlled_device_id.as_deref(),
-        t,
-    );
+        controlled_device_id.as_deref().map(|id| (id, controlled_name.as_str())),
+        player.snapshot().song_to_move().is_some(),
+    ));
+
+    if let Some(track) = player.current_track() {
+        palette_commands.extend(PaletteCommand::decisions(t, &track));
+    }
 
     let has_server = studio.has_soulbeet_server();
     palette_commands.extend(settings_commands(
@@ -228,6 +257,11 @@ fn DesktopShell() -> Element {
         has_server,
         has_server && studio.discovery_history.read().is_some(),
     ));
+
+    if has_server && !offline_only {
+        let after = palette_commands.iter().position(|c| c.id == "nav.library");
+        palette_commands.insert(after.map_or(0, |at| at + 1), care_command(t));
+    }
 
     // Clean up window keyboard listener when DesktopShell unmounts (e.g. on Disconnect).
     use_drop(move || {
@@ -258,11 +292,17 @@ fn DesktopShell() -> Element {
                     const role = active ? active.getAttribute("role") : null;
                     const lowerRole = role ? role.toLowerCase() : "";
                     const editable = !!(active && active.isContentEditable);
-                    const dialogOpen = !!document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]:not([inert])');
                     const ctrlOrMeta = !!(evt.ctrlKey || evt.metaKey);
                     const key = evt.key || "";
+                    const isUndo = ctrlOrMeta && !evt.shiftKey && !evt.altKey && key.toLowerCase() === "z";
+                    if (isUndo && evt.repeat) return;
+                    // The notice lies in front of drawers and sheets, only a native dialog covers it.
+                    const nativeDialogOpen = !!document.querySelector("dialog[open]");
+                    const dialogOpen = nativeDialogOpen
+                        || (!isUndo && !!document.querySelector('[role="dialog"][aria-modal="true"]:not([inert])'));
 
-                    const handled = (ctrlOrMeta && key.toLowerCase() === "k")
+                    const handled = isUndo
+                        || (ctrlOrMeta && key.toLowerCase() === "k")
                         || key === "Escape"
                         || (!ctrlOrMeta && !evt.altKey && (
                             key === " "
@@ -275,6 +315,8 @@ fn DesktopShell() -> Element {
                             || "sSpPxXlLqQiIrRmM12345".includes(key)
                         ));
                     if (!handled) return;
+                    // A key that is held down decides once.
+                    if (evt.repeat && "sSpPxXrR".includes(key)) return;
 
                     const upperTag = (tag || "").toUpperCase();
                     const isEscape = key === "Escape";
@@ -326,6 +368,7 @@ fn DesktopShell() -> Element {
                         role,
                         editable,
                         dialog_open: dialogOpen,
+                        native_dialog_open: nativeDialogOpen,
                     });
                 };
                 window.addEventListener("keydown", window.__soulbeetKeyHandler);
@@ -344,6 +387,10 @@ fn DesktopShell() -> Element {
                     .get("dialog_open")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                let native_dialog_open = val
+                    .get("native_dialog_open")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let cmdk_open = *st.cmdk_open.peek();
 
                 if ui::should_ignore_shortcut_target(
@@ -358,6 +405,10 @@ fn DesktopShell() -> Element {
                     continue;
                 }
 
+                if ui::is_undo_chord(key, ctrl, shift, alt) {
+                    st.undo.undo_latest();
+                    continue;
+                }
                 if ctrl && key.eq_ignore_ascii_case("k") {
                     st.cmdk_open.toggle();
                     continue;
@@ -367,12 +418,24 @@ fn DesktopShell() -> Element {
                         shortcuts_open.set(false);
                     } else if *st.cmdk_open.peek() {
                         st.cmdk_open.set(false);
+                    } else if st.offline.has_question() {
+                        st.offline.close_question();
                     } else if st.share_modal.peek().is_some() {
                         if !*st.share_submitting.peek() {
                             st.share_modal.set(None);
                         }
                     } else if st.guard_modal_track.peek().is_some() {
                         st.guard_modal_track.set(None);
+                    } else if *st.inbox.is_open.peek() {
+                        // Its own menu closes first, and its window by itself.
+                        if !native_dialog_open {
+                            st.inbox.close();
+                        }
+                    } else if *transfers_open.peek() {
+                        // A dialog over the drawer closes by itself.
+                        if !native_dialog_open {
+                            transfers_open.set(false);
+                        }
                     } else if !dialog_open && st.active_drawer.peek().is_some() {
                         st.active_drawer.set(None);
                     }
@@ -384,7 +447,10 @@ fn DesktopShell() -> Element {
 
                 match key {
                     "?" => shortcuts_open.toggle(),
-                    "/" => st.active_section.set(StudioNavSection::Search),
+                    "/" => {
+                        st.active_section.set(StudioNavSection::Search);
+                        ui::focus_search_field();
+                    }
                     " " => player.toggle_play_pause(),
                     "ArrowUp" => {
                         let cur = player.state_signal().peek().volume;
@@ -416,25 +482,25 @@ fn DesktopShell() -> Element {
                     "i" | "I" => st.toggle_drawer(DrawerTab::Inspector),
                     "s" | "S" => {
                         if let Some(track) = player.current_track() {
-                            let next = !track.starred;
-                            st.star_track(player, track, next);
+                            let decision = SongDecision::heart(&track);
+                            st.decide(player, track, decision);
                         }
                     }
                     "p" | "P" => {
                         if let Some(track) = player.current_track() {
                             if track.is_discovery {
-                                st.keep_track(player, track);
+                                st.decide(player, track, SongDecision::Keep);
                             }
                         }
                     }
                     "x" | "X" => {
                         if let Some(track) = player.current_track() {
-                            st.drop_track(player, track);
+                            st.decide(player, track, SongDecision::Drop);
                         }
                     }
                     "r" | "R" => {
                         if let Some(track) = player.current_track() {
-                            st.start_local_radio(player, track);
+                            st.decide(player, track, SongDecision::Radio);
                         }
                     }
                     "1" | "2" | "3" | "4" | "5" => {
@@ -458,15 +524,10 @@ fn DesktopShell() -> Element {
                 // Left 240px Sidebar Rail
                 StudioSidebar {
                     active: active_section,
-                    on_navigate: move |sec| {
-                        if sec == StudioNavSection::Settings {
-                            settings_target.set(None);
-                        }
-                        studio.active_section.set(sec);
-                    },
-                    offline_only,
-                    on_toggle_offline: move |next| player.set_offline_only(next),
-                    show_offline_toggle: true,
+                    on_navigate: navigate,
+                    navidrome_connected: studio.config.read().navidrome.is_some(),
+                    offline: offline_shown,
+                    on_go_online: move |()| player.set_offline_only(false),
                     active_transfers_count: total_active_badge,
                     needs_attention_count: needs_attention_badge,
                     playlists: sidebar_playlists,
@@ -478,30 +539,29 @@ fn DesktopShell() -> Element {
                 }
 
                 // Center Stage (Sticky Top Bar + Scrolling View)
-                div { class: "flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden",
+                div { class: "relative flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden",
                     StudioTopBar {
                         active: active_section,
-                        offline_only,
-                        on_toggle_offline: move |next| player.set_offline_only(next),
-                        show_offline_toggle: true,
+                        offline: Some(offline_shown),
+                        on_go_online: move |()| player.set_offline_only(false),
                         hide_search_bar: active_section == StudioNavSection::Search,
                         on_open_palette: move |_| studio.cmdk_open.set(true),
-                        on_open_downloads: move |_| studio.active_section.set(StudioNavSection::Activity),
+                        on_open_downloads: move |_| transfers_open.toggle(),
+                        unread_notifications: studio.inbox.unread(),
+                        notifications_open: (studio.inbox.is_open)(),
+                        on_toggle_notifications: Some(EventHandler::new(move |_| studio.inbox.toggle())),
+                        on_notifications_toggle_mounted: Some(EventHandler::new(move |bell| {
+                            studio.inbox.bell.set(Some(bell));
+                        })),
+                        on_downloads_toggle_mounted: move |toggle| transfers_toggle.set(Some(toggle)),
                         on_open_settings: Some(EventHandler::new(move |_| {
                             settings_target.set(None);
                             studio.active_section.set(StudioNavSection::Settings);
                         })),
                         on_logout: Some(EventHandler::new(move |_| studio.disconnect_server(player))),
-                        active_transfers_count: total_active_badge,
+                        // What the drawer lists. Changes that wait for the server are on the page.
+                        active_transfers_count: active_transfers,
                         needs_attention_count: needs_attention_badge,
-                        culture_badge: Some(t.library_desktop_volume_badge(
-                            localized_replaygain_label(cfg.replaygain, t),
-                        )),
-                        culture_tooltip: Some(t.library_desktop_volume_tooltip().to_string()),
-                        on_open_culture: Some(EventHandler::new(move |_| {
-                            settings_target.set(Some(SettingsTarget::Volume));
-                            studio.active_section.set(StudioNavSection::Settings);
-                        })),
                     }
 
                     main { class: "flex-1 overflow-y-auto studio-scrollbar",
@@ -509,8 +569,8 @@ fn DesktopShell() -> Element {
                             StudioNavSection::Home => rsx! { HomeView {} },
                             StudioNavSection::Discover => rsx! { DiscoverView {} },
                             StudioNavSection::Search => rsx! { SearchView {} },
-                            StudioNavSection::Library => rsx! { LibraryView {} },
-                            StudioNavSection::Activity => rsx! { ActivityView {} },
+                            StudioNavSection::Library => rsx! { LibraryView { settings: settings_target } },
+                            StudioNavSection::Activity => rsx! { ActivityView { drawer_is_open: transfers_open() } },
                             StudioNavSection::Settings => rsx! { SettingsView { target: settings_target } },
                         }
                     }
@@ -530,33 +590,26 @@ fn DesktopShell() -> Element {
                     guard_preview: guard_preview.clone(),
                     guard_loading,
                     on_refresh_guard: move |song_id| studio.audit_delete_guard(song_id),
-                    on_open_guard_modal: move |track: ui::PlayerTrack| {
-                        let id = track.id.clone();
-                        studio.guard_preview.set(Some(fail_closed_guard_preview(
-                            id.clone(),
-                            t.guard_inspecting_protection().into(),
-                        )));
-                        studio.guard_modal_track.set(Some(track));
-                        studio.audit_delete_guard(id);
+                    on_open_guard_modal: move |track| {
+                        studio.decide(player, track, SongDecision::Remove);
                     },
-                    on_keep: move |track| studio.keep_track(player, track),
-                    on_drop: move |track| studio.drop_track(player, track),
+                    on_decide: move |(track, decision)| studio.decide(player, track, decision),
                     on_rate: move |(track, rating)| studio.rate_track(player, track, rating),
-                    on_start_radio: move |track| studio.start_local_radio(player, track),
+                    on_start_radio: move |track| studio.decide(player, track, SongDecision::Radio),
                     on_share: move |track| studio.open_share_track(&track),
-                    on_play_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
-                        player.play_track(track);
+                    on_play_inspected: Some(EventHandler::new(move |track| {
+                        play_inspected(studio.notices, player, track);
                     })),
                     on_play_next_inspected: Some(EventHandler::new(move |track: ui::PlayerTrack| {
-                        let title = track.title.clone();
-                        player.enqueue_next(track);
-                        studio.show_notice(t.library_playing_next_toast(&title));
+                        if studio.has_song_to_play(&track) {
+                            player.enqueue_next(track);
+                        }
                     })),
                     on_add_to_queue_inspected: Some(EventHandler::new(
                         move |track: ui::PlayerTrack| {
-                            let title = track.title.clone();
-                            player.enqueue_last(track);
-                            studio.show_notice(t.library_added_queue_toast(&title));
+                            if studio.has_song_to_play(&track) {
+                                player.enqueue_last(track);
+                            }
                         },
                     )),
                     on_artist_click: Some(EventHandler::new(move |artist: String| {
@@ -574,9 +627,7 @@ fn DesktopShell() -> Element {
                             .filter(|id| !id.trim().is_empty())
                             .collect();
                         if ids.is_empty() {
-                            studio
-                                .status_toast
-                                .set(Some(t.playlists_no_playable_queue().into()));
+                            studio.notices.show(t.playlists_no_playable_queue().into());
                         } else {
                             save_queue_ids.set(Some(ids));
                         }
@@ -619,6 +670,36 @@ fn DesktopShell() -> Element {
                 }
             }
 
+            DesktopTransfersDrawer {
+                is_open: transfers_open,
+                return_focus_to: transfers_toggle,
+                on_open_activity: move |()| studio.open_activity(ActivityTab::Transfers),
+            }
+            NotificationsDrawer {
+                inbox: studio.inbox,
+                covers: ui::CoverArtMode::Desktop,
+                offline: offline_shown,
+                on_go_online: move |()| player.set_offline_only(false),
+            }
+            LiveShareCard { inbox: studio.inbox }
+            if let Some(request) = shared_songs {
+                SharedSongs {
+                    key: "{request:?}",
+                    inbox: studio.inbox,
+                    request,
+                    requests: shared_songs_requests,
+                    covers: ui::CoverArtMode::Desktop,
+                    on_open_album: move |id| studio.open_album_detail(id),
+                }
+            }
+            ui::PageNotices {
+                PickNoticeCard {
+                    notice: picks.notice,
+                    on_view_transfers: move |_| picks.view_transfers(),
+                    on_pick_source: move |query| picks.pick_source.call(query),
+                }
+            }
+
             // Persistent 84px Studio Bottom Player Bar (+ Desktop Mini-Player Pop-Out)
             StudioPlayerBar {
                 preview_can_count: (studio.preview_can_count)(),
@@ -647,28 +728,31 @@ fn DesktopShell() -> Element {
                     studio.open_album_by_name(album);
                 })),
                 connect_devices,
+                devices_open: studio.devices_open,
                 connect_status: (studio.connect_status)(),
                 local_device_id: cfg.device_id.clone(),
                 controlled_device_id: controlled_device_id.clone(),
                 acquiring_in_flight: sync_st.syncing,
-                on_keep: move |track| studio.keep_track(player, track),
-                on_drop: move |track| studio.drop_track(player, track),
-                on_star: move |(track, starred)| studio.star_track(player, track, starred),
+                on_decide: move |(track, decision)| studio.decide(player, track, decision),
                 on_rate: move |(track, rating)| studio.rate_track(player, track, rating),
-                on_start_radio: move |track| studio.start_local_radio(player, track),
                 on_share: move |track| studio.open_share_track(&track),
-                on_claim_active_device: Some(EventHandler::new(move |_| {
-                    studio.claim_connect_active(player);
-                })),
-                on_transfer_to_device: Some(EventHandler::new(move |dev_id| {
-                    studio.transfer_playback_to(player, dev_id);
-                })),
-                on_control_device: Some(EventHandler::new(move |dev_id| {
-                    studio.set_controlled_device(player, dev_id);
-                })),
+                on_add_to_playlist: move |track| studio.open_add_to_playlist(track),
+                this_device: ui::ThisDevice::Computer,
+                own_device_name: cfg.device_name.clone(),
+                moves: studio.device_moves,
+                on_device: move |act| studio.moving(player).does(act),
+                on_open_status: move |()| {
+                    settings_target.set(Some(SettingsTarget::Account));
+                    studio.active_section.set(StudioNavSection::Settings);
+                },
+                on_go_online: move |()| player.set_offline_only(false),
                 on_rename_device: Some(EventHandler::new(move |name| {
                     studio.rename_connect_device(name);
                 })),
+                on_open_settings: move |_| {
+                    settings_target.set(None);
+                    studio.active_section.set(StudioNavSection::Settings);
+                },
                 mini_player_open: mini_open,
                 on_toggle_mini_player: Some(EventHandler::new(move |_| {
                     studio.toggle_mini_player(player);
@@ -678,49 +762,27 @@ fn DesktopShell() -> Element {
             // Compact Mobile Navigation on narrow windows (< 1024px, below Player Bar)
             StudioMobileNav {
                 active: active_section,
-                on_navigate: move |sec| {
-                    if sec == StudioNavSection::Settings {
-                        settings_target.set(None);
-                    }
-                    studio.active_section.set(sec);
-                },
+                on_navigate: navigate,
             }
 
-            // Floating 5-second Undo Snackbar for Pending Discovery Drops (or brief status toast)
-            if let Some(pending) = pending_drop_active {
-                {
-                    let key_id = pending.key.clone();
-                    let msg = pending.snackbar_message();
-                    rsx! {
-                        div { class: "fixed bottom-[152px] lg:bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
-                            UndoSnackbar {
-                                message: msg,
-                                duration_ms: 5000,
-                                key_id: Some(key_id.clone()),
-                                on_undo: move |_| studio.undo_active_drop(),
-                                on_dismiss: move |_| studio.expire_active_drop(key_id.clone()),
-                            }
-                        }
-                    }
-                }
-            } else if let Some(msg) = status_toast {
-                div { class: "fixed bottom-[152px] lg:bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
-                    UndoSnackbar {
-                        message: msg,
-                        action_label: t.modal_ok().to_string(),
-                        duration_ms: 3500,
-                        key_id: Some(format!("status-toast-{}", status_toast_gen())),
-                        on_undo: move |_| studio.status_toast.set(None),
-                        on_dismiss: move |_| studio.status_toast.set(None),
-                    }
-                }
-            }
+            ui::FloatingNotice { notices: studio.notices }
+            desktop_state::ImportNotice {}
+
+            CatalogEditions {}
 
             // Shared Add-to-Playlist Picker Modal
-            if let Some(track) = studio.add_to_playlist_track.read().clone() {
+            if let Some(songs) = studio.collections.add_to_playlist.read().clone() {
                 AddToPlaylistModal {
-                    track,
-                    on_close: move |_| studio.add_to_playlist_track.set(None),
+                    songs,
+                    on_close: move |_| studio.collections.add_to_playlist.set(None),
+                }
+            }
+            if let Some(deletion) = studio.collections.album_deletions.read().open().cloned() {
+                AlbumDeleteGuardModal {
+                    deletion,
+                    one_star: studio.one_star.deletion(),
+                    on_confirm: move |_| studio.confirm_album_deletion(player),
+                    on_cancel: move |_| studio.collections.album_deletions.write().leave(),
                 }
             }
 
@@ -742,9 +804,19 @@ fn DesktopShell() -> Element {
                 }
             }
 
+            if let Some(question) = studio.offline.question() {
+                ConfirmModal {
+                    title: t.modal_offline_ask().to_string(),
+                    message: question.words(t),
+                    confirm_label: t.modal_offline_turn_on().to_string(),
+                    on_confirm: move |_| studio.agree_to_offline_only(player),
+                    on_cancel: move |_| studio.offline.close_question(),
+                }
+            }
+
             // Save Queue as Playlist Modal
             if let Some(ids) = save_queue_ids.read().clone() {
-                SaveQueuePlaylistModal {
+                SaveQueue {
                     song_ids: ids,
                     on_close: move |_| save_queue_ids.set(None),
                 }
@@ -754,27 +826,18 @@ fn DesktopShell() -> Element {
             if let Some(track) = guard_modal_track {
                 {
                     let track_confirm = track.clone();
-                    let preview = guard_preview
-                        .filter(|p| p.song_id == track.id)
-                        .unwrap_or_else(|| {
-                            fail_closed_guard_preview(
-                                track.id.clone(),
-                                t.guard_verifying_protection().into(),
-                            )
-                        });
-                    let preview_confirm = preview.clone();
+                    let preview = studio.guard_modal_found.read().clone();
+                    let found = preview.clone();
                     rsx! {
                         MultiListenerGuardModal {
                             preview,
+                            one_star: studio.one_star.deletion(),
                             track_title: track.title.clone(),
                             track_artist: Some(track.artist.clone()),
-                            busy: guard_loading,
                             on_confirm: move |_| {
-                                studio.confirm_library_remove(
-                                    player,
-                                    track_confirm.clone(),
-                                    preview_confirm.clone(),
-                                );
+                                if let Some(preview) = found.clone() {
+                                    studio.confirm_library_remove(player, track_confirm.clone(), preview);
+                                }
                             },
                             on_cancel: move |_| studio.guard_modal_track.set(None),
                         }
@@ -807,7 +870,8 @@ fn DesktopShell() -> Element {
                         }
                         "nav.search" => studio.active_section.set(StudioNavSection::Search),
                         "nav.library" => studio.active_section.set(StudioNavSection::Library),
-                        "nav.activity" => studio.active_section.set(StudioNavSection::Activity),
+                        "nav.library_care" => studio.open_library_tab(ui::LibrarySection::Care),
+                        "nav.activity" => studio.open_activity(ActivityTab::Transfers),
                         "nav.settings" => {
                             settings_target.set(None);
                             studio.active_section.set(StudioNavSection::Settings);
@@ -822,21 +886,23 @@ fn DesktopShell() -> Element {
                             let next = studio.config.peek().replaygain.cycle();
                             studio.set_replaygain(next);
                         }
-                        "mode.offline" => player.toggle_offline_only(),
+                        "mode.offline" => player.set_offline_only(!offline_only),
                         "sync.now" => studio.sync_now(false),
                         "drawer.queue" => studio.toggle_drawer(DrawerTab::Queue),
                         "drawer.lyrics" => studio.toggle_drawer(DrawerTab::Lyrics),
                         "drawer.inspector" => studio.toggle_drawer(DrawerTab::Inspector),
-                        "connect.claim" => studio.claim_connect_active(player),
-                        "connect.local" => studio.set_controlled_device(player, None),
                         other => {
-                            if let Some(target) = SettingsTarget::command(other) {
+                            if other.starts_with("curate.") {
+                                if let Some(track) = player.current_track() {
+                                    if let Some(decision) = PaletteCommand::decision(other, &track) {
+                                        studio.decide(player, track, decision);
+                                    }
+                                }
+                            } else if let Some(target) = SettingsTarget::command(other) {
                                 settings_target.set(Some(target));
                                 studio.active_section.set(StudioNavSection::Settings);
-                            } else if let Some(dev_id) = other.strip_prefix("connect.control:") {
-                                studio.set_controlled_device(player, Some(dev_id.to_string()));
-                            } else if let Some(dev_id) = other.strip_prefix("connect.transfer:") {
-                                studio.transfer_playback_to(player, dev_id.to_string());
+                            } else if let Some(act) = ui::device_command(other) {
+                                studio.moving(player).does(act);
                             }
                         }
                     }
@@ -865,36 +931,13 @@ fn localized_replaygain_label(mode: audio_mpv::ReplayGainMode, t: Translator) ->
     }
 }
 
-#[cfg(test)]
 fn build_palette_commands(
     offline_only: bool,
     mini_open: bool,
     rg: audio_mpv::ReplayGainMode,
-    connect_devices: &[ConnectDevice],
-    local_device_id: &str,
-    controlled_device_id: Option<&str>,
-) -> Vec<PaletteCommand> {
-    build_palette_commands_localized(
-        offline_only,
-        mini_open,
-        rg,
-        connect_devices,
-        local_device_id,
-        controlled_device_id,
-        Translator(soulbeet_i18n::Locale::En),
-    )
-}
-
-fn build_palette_commands_localized(
-    offline_only: bool,
-    mini_open: bool,
-    rg: audio_mpv::ReplayGainMode,
-    connect_devices: &[ConnectDevice],
-    local_device_id: &str,
-    controlled_device_id: Option<&str>,
     t: Translator,
 ) -> Vec<PaletteCommand> {
-    let mut commands = vec![
+    vec![
         PaletteCommand {
             id: "nav.home".into(),
             label: t.palette_go_home().into(),
@@ -1081,86 +1124,11 @@ fn build_palette_commands_localized(
             shortcut: Some("I".into()),
             keywords: vec!["codec".into(), "flac".into()],
         },
-    ];
-
-    let remote_active = connect_devices
-        .iter()
-        .any(|d| d.is_active && d.device_id != local_device_id);
-    if remote_active || controlled_device_id.is_some() {
-        commands.push(PaletteCommand {
-            id: "connect.claim".into(),
-            label: t.palette_connect_play_here().into(),
-            subtitle: Some(t.palette_connect_play_here_desktop_sub().into()),
-            category: PaletteCategory::Playback,
-            shortcut: None,
-            keywords: vec![
-                "connect".into(),
-                "local".into(),
-                "claim".into(),
-                "device".into(),
-            ],
-        });
-    }
-    if controlled_device_id.is_some() {
-        commands.push(PaletteCommand {
-            id: "connect.local".into(),
-            label: t.palette_connect_return_local().into(),
-            subtitle: Some(t.palette_connect_return_local_desktop_sub().into()),
-            category: PaletteCategory::Playback,
-            shortcut: None,
-            keywords: vec![
-                "connect".into(),
-                "local".into(),
-                "disconnect".into(),
-                "remote".into(),
-            ],
-        });
-    }
-
-    for dev in connect_devices
-        .iter()
-        .filter(|d| d.device_id != local_device_id)
-    {
-        let dev_kw = dev.name.to_lowercase();
-        let is_controlled = controlled_device_id == Some(dev.device_id.as_str());
-        commands.push(PaletteCommand {
-            id: format!("connect.control:{}", dev.device_id),
-            label: t.palette_connect_control_device(&dev.name),
-            subtitle: Some(if is_controlled {
-                t.palette_connect_controlling_sub().into()
-            } else {
-                t.palette_connect_control_desktop_sub().into()
-            }),
-            category: PaletteCategory::Playback,
-            shortcut: None,
-            keywords: vec![
-                "connect".into(),
-                "remote".into(),
-                "control".into(),
-                dev_kw.clone(),
-            ],
-        });
-        commands.push(PaletteCommand {
-            id: format!("connect.transfer:{}", dev.device_id),
-            label: t.palette_connect_transfer_device(&dev.name),
-            subtitle: Some(t.palette_connect_transfer_desktop_sub().into()),
-            category: PaletteCategory::Playback,
-            shortcut: None,
-            keywords: vec![
-                "connect".into(),
-                "transfer".into(),
-                "handoff".into(),
-                "cast".into(),
-                dev_kw,
-            ],
-        });
-    }
-
-    commands
+    ]
 }
 
 #[component]
-fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element {
+fn AddToPlaylistModal(songs: PlaylistAddition, on_close: EventHandler<()>) -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
@@ -1180,14 +1148,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
         .playlists
         .read()
         .iter()
-        .filter(|item| {
-            let cat = classify_local_playlist_category(
-                &item.playlist.kind,
-                item.playlist.comment.as_deref(),
-                item.playlist.is_smart,
-            );
-            !item.playlist.is_smart && !cat.is_soulbeet_mix()
-        })
+        .filter(|item| item.is_editable())
         .cloned()
         .collect();
 
@@ -1202,7 +1163,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
             .collect()
     };
 
-    let track_id_create = track.id.clone();
+    let ids_create = songs.song_ids.clone();
 
     rsx! {
         Modal {
@@ -1213,7 +1174,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                         "{t.track_row_add_to_playlist()}"
                     }
                     p { class: "text-[12px] text-beet-text-secondary truncate mt-0.5",
-                        "{track.title} · {track.artist}"
+                        "{songs.title} · {songs.artist}"
                     }
                 }
             },
@@ -1234,13 +1195,13 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                         "{t.playlists_quick_create()}"
                     }
                     div { class: "flex items-center gap-2",
-                        input {
+                        ui::KeptInput {
                             r#type: "text",
                             value: "{new_name}",
                             placeholder: t.playlists_new_name_placeholder(),
                             disabled: !can_edit,
                             class: "flex-1 h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none disabled:opacity-50",
-                            oninput: move |evt| new_name.set(evt.value()),
+                            oninput: move |evt: FormEvent| new_name.set(evt.value()),
                         }
                         button {
                             r#type: "button",
@@ -1253,9 +1214,10 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                                         name,
                                         None,
                                         Some(false),
-                                        Some(vec![track_id_create.clone()]),
+                                        Some(ids_create.clone()),
                                         false,
                                         Some(on_close),
+                                        None,
                                     );
                                 }
                             },
@@ -1274,12 +1236,12 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                     }
 
                     if editable_playlists.len() > 5 {
-                        input {
+                        ui::KeptInput {
                             r#type: "text",
                             value: "{filter_text}",
                             placeholder: t.playlists_filter_placeholder(),
                             class: "w-full h-8 px-3 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-[12px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none",
-                            oninput: move |evt| filter_text.set(evt.value()),
+                            oninput: move |evt: FormEvent| filter_text.set(evt.value()),
                         }
                     }
 
@@ -1297,7 +1259,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                                 {
                                     let pid = item.playlist.id.clone();
                                     let pname = item.playlist.name.clone();
-                                    let tid = track.id.clone();
+                                    let ids = songs.song_ids.clone();
                                     rsx! {
                                         button {
                                             key: "pick-pl-{item.playlist.id}",
@@ -1308,7 +1270,7 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
                                                 studio.add_tracks_to_playlist(
                                                     pid.clone(),
                                                     pname.clone(),
-                                                    vec![tid.clone()],
+                                                    ids.clone(),
                                                     Some(on_close),
                                                 );
                                             },
@@ -1334,98 +1296,44 @@ fn AddToPlaylistModal(track: PlayerTrack, on_close: EventHandler<()>) -> Element
 }
 
 #[component]
-fn SaveQueuePlaylistModal(song_ids: Vec<String>, on_close: EventHandler<()>) -> Element {
+fn SaveQueue(song_ids: Vec<String>, on_close: EventHandler<()>) -> Element {
     let t = use_i18n();
     let mut studio = use_desktop_studio();
     let player = use_player();
-    let offline_only = player.offline_only();
     let has_server = studio
         .config
         .read()
         .soulbeet_base_url
         .as_deref()
         .is_some_and(|u| !u.trim().is_empty());
-    let mut name = use_signal(move || t.playlists_queue_playlist_default().to_string());
-    let mut is_public = use_signal(|| false);
-    let mutating = (studio.playlist_mutating)();
-    let can_submit = !offline_only && has_server && !mutating && !name().trim().is_empty();
-    let track_count = song_ids.len();
+    let blocked = if !has_server {
+        Some(t.playlists_connect_save_hint())
+    } else if player.offline_only() {
+        Some(t.playlists_offline_save_hint())
+    } else {
+        None
+    };
+    let mut error = use_signal(|| None::<String>);
 
     rsx! {
-        Modal {
-            on_close: move |_| on_close.call(()),
-            header: rsx! {
-                div { class: "min-w-0",
-                    h2 { class: "text-base font-semibold text-beet-text-primary",
-                        "{t.playlists_save_queue_title()}"
-                    }
-                    p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                        "{t.playlists_tracks_in_queue(track_count as u64)}"
-                    }
-                }
+        ui::SaveQueueDialog {
+            song_count: song_ids.len(),
+            saving: (studio.playlist_mutating)(),
+            error: error(),
+            blocked: blocked.map(str::to_string),
+            on_save: move |name| {
+                error.set(None);
+                studio.create_playlist(
+                    name,
+                    None,
+                    Some(false),
+                    Some(song_ids.clone()),
+                    false,
+                    Some(on_close),
+                    Some(EventHandler::new(move |problem| error.set(Some(problem)))),
+                );
             },
-            div { class: "space-y-4",
-                if !has_server {
-                    div { class: "p-3 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-[12px] text-beet-crimson-text",
-                        "{t.playlists_connect_save_hint()}"
-                    }
-                } else if offline_only {
-                    div { class: "p-3 rounded-[10px] bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary",
-                        "{t.playlists_offline_save_hint()}"
-                    }
-                }
-
-                label { class: "block space-y-1.5",
-                    span { class: "text-[12px] text-beet-text-secondary", "{t.playlists_name_label()}" }
-                    input {
-                        r#type: "text",
-                        value: "{name}",
-                        placeholder: t.playlists_queue_playlist_default(),
-                        disabled: mutating,
-                        class: "w-full h-10 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[14px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none disabled:opacity-50",
-                        oninput: move |evt| name.set(evt.value()),
-                    }
-                }
-
-                label { class: "inline-flex items-center gap-2.5 text-[13px] text-beet-text-secondary cursor-pointer",
-                    input {
-                        r#type: "checkbox",
-                        checked: is_public(),
-                        disabled: mutating,
-                        class: "accent-beet-leaf-solid cursor-pointer",
-                        onchange: move |evt| is_public.set(evt.checked()),
-                    }
-                    span { "{t.playlists_public_desktop_label()}" }
-                }
-
-                div { class: "flex justify-end gap-2.5 pt-2",
-                    button {
-                        r#type: "button",
-                        class: "px-4 py-2 text-sm font-medium rounded-[10px] bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer",
-                        onclick: move |_| on_close.call(()),
-                        "{t.modal_cancel()}"
-                    }
-                    button {
-                        r#type: "button",
-                        disabled: !can_submit,
-                        class: "px-4 py-2 text-sm font-semibold rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-[filter] cursor-pointer",
-                        onclick: move |_| {
-                            let trimmed = name().trim().to_string();
-                            if !trimmed.is_empty() {
-                                studio.create_playlist(
-                                    trimmed,
-                                    None,
-                                    Some(is_public()),
-                                    Some(song_ids.clone()),
-                                    false,
-                                    Some(on_close),
-                                );
-                            }
-                        },
-                        if mutating { "{t.modal_saving()}" } else { "{t.playlists_save_playlist_btn()}" }
-                    }
-                }
-            }
+            on_close,
         }
     }
 }
@@ -1567,32 +1475,6 @@ pub(crate) fn format_recipient_batch_line(summary: &RecipientBatchSummary) -> St
     format_recipient_batch_line_localized(summary, Translator(soulbeet_i18n::Locale::En))
 }
 
-pub(crate) fn format_share_toast_message_localized(
-    resp: &ShareTracksResponse,
-    t: Translator,
-) -> String {
-    if resp.shared_count > 0 && resp.failed_count == 0 {
-        if resp.already_in_library_count > 0 {
-            t.share_toast_shared_and_already(resp.shared_count, resp.already_in_library_count)
-        } else {
-            t.share_toast_shared(resp.shared_count)
-        }
-    } else if resp.shared_count > 0 && resp.failed_count > 0 {
-        t.share_toast_shared_and_failed(resp.shared_count, resp.failed_count)
-    } else if resp.already_in_library_count > 0 && resp.failed_count == 0 {
-        t.share_toast_already(resp.already_in_library_count)
-    } else if resp.failed_count > 0 {
-        t.share_toast_failed(resp.failed_count)
-    } else {
-        t.share_toast_no_changes().to_string()
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn format_share_toast_message(resp: &ShareTracksResponse) -> String {
-    format_share_toast_message_localized(resp, Translator(soulbeet_i18n::Locale::En))
-}
-
 pub(crate) fn share_modal_target_key(target: &ShareModalTarget) -> String {
     match target {
         ShareModalTarget::Track { song_id, .. } => format!("track-{song_id}"),
@@ -1634,13 +1516,10 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
         let song_id = query_song_id.clone();
         let album_id = query_album_id.clone();
         async move {
-            if !has_srv {
-                return Err(t.share_desktop_connect_hint().to_string());
+            if !has_srv || offline {
+                return None;
             }
-            if offline {
-                return Err(t.share_desktop_offline_hint().to_string());
-            }
-            studio.list_share_recipients(song_id, album_id).await
+            Some(studio.list_share_recipients(song_id, album_id).await)
         }
     });
 
@@ -1656,7 +1535,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
 
     // Prune any selected recipient IDs that no longer exist or already own all tracks.
     use_effect(move || match &*recipients_res.read() {
-        Some(Ok(recipients)) => {
+        Some(Some(Ok(recipients))) => {
             let valid_ids: HashSet<String> = recipients
                 .iter()
                 .filter(|r| !r.already_has_all())
@@ -1667,7 +1546,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                 selected_ids.write().retain(|id| valid_ids.contains(id));
             }
         }
-        Some(Err(_)) if !selected_ids.peek().is_empty() => {
+        Some(Some(Err(_)) | None) if !selected_ids.peek().is_empty() => {
             selected_ids.write().clear();
         }
         _ => {}
@@ -1700,8 +1579,51 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
         ),
     };
 
+    let no_server = ListHint {
+        title: t.activity_shares_no_server().to_string(),
+        line: t.share_desktop_connect_hint().to_string(),
+        has_button: false,
+    };
+    let no_recipients = ListHint {
+        title: t.share_no_recipients_title().to_string(),
+        line: t.share_no_recipients_desktop_body().to_string(),
+        has_button: false,
+    };
+    let people = if !has_server {
+        SharePeopleState::Nobody {
+            title: no_server.title.clone(),
+            line: no_server.line.clone(),
+        }
+    } else if offline_only {
+        SharePeopleState::OfflineOnly
+    } else {
+        match &*recipients_res.read() {
+            None | Some(None) => SharePeopleState::Loading,
+            Some(Some(Err(err))) => SharePeopleState::Failed {
+                reason: err.clone(),
+                trying_again: *recipients_res.state().read() == UseResourceState::Pending,
+            },
+            Some(Some(Ok(recipients))) if recipients.is_empty() => SharePeopleState::Nobody {
+                title: no_recipients.title.clone(),
+                line: no_recipients.line.clone(),
+            },
+            Some(Some(Ok(recipients))) => SharePeopleState::Known(
+                recipients
+                    .iter()
+                    .map(|recipient| SharePerson {
+                        id: recipient.user_id.clone(),
+                        name: recipient.username.clone(),
+                        has_all: recipient.already_has_all(),
+                        partial: (recipient.owned_track_count.zip(recipient.total_track_count))
+                            .filter(|_| recipient.has_partial())
+                            .map(|(owned, total)| (owned as usize, total as usize)),
+                    })
+                    .collect(),
+            ),
+        }
+    };
     let available_recipient_ids: Vec<String> = match &*recipients_res.read() {
-        Some(Ok(recipients)) => recipients
+        Some(Some(Ok(recipients))) => recipients
             .iter()
             .filter(|r| !r.already_has_all())
             .map(|r| r.user_id.clone())
@@ -1715,7 +1637,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
 
     let run_share = move |_| {
         let current_available: Vec<String> = match &*recipients_res.peek() {
-            Some(Ok(recipients)) => recipients
+            Some(Some(Ok(recipients))) => recipients
                 .iter()
                 .filter(|r| !r.already_has_all())
                 .map(|r| r.user_id.clone())
@@ -1746,10 +1668,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
         error.set(None);
         spawn(async move {
             match studio.share_tracks(request).await {
-                Ok(resp) => {
-                    studio.show_notice(format_share_toast_message_localized(&resp, t));
-                    response.set(Some(resp));
-                }
+                Ok(resp) => response.set(Some(resp)),
                 Err(msg) => error.set(Some(msg)),
             }
             sharing.set(false);
@@ -1763,6 +1682,10 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                 button {
                     r#type: "button",
                     class: "h-9 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter]",
+                    onmounted: move |event: MountedEvent| async move {
+                        // Share had the focus and is gone.
+                        let _ = event.set_focus(true).await;
+                    },
                     onclick: move |_| on_close.call(()),
                     "{t.modal_done()}"
                 }
@@ -1782,22 +1705,13 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                     },
                     "{t.modal_cancel()}"
                 }
-                button {
-                    r#type: "button",
-                    disabled: !can_share,
-                    class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter,opacity] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
-                    onclick: run_share,
-                    if sharing() {
-                        IconLoader { size: 14 }
-                        span { "{t.share_sharing()}" }
-                    } else {
-                        IconShare2 { size: 14 }
-                        if selected_count > 1 {
-                            span { "{t.share_share_with_n(selected_count as u64)}" }
-                        } else {
-                            span { "{t.share_share_btn()}" }
-                        }
-                    }
+                ShareButton {
+                    class: "min-h-[36px] py-[6px] rounded-[10px]",
+                    sharing: sharing(),
+                    ready: can_share,
+                    selected: selected_count,
+                    available: available_recipient_ids.len(),
+                    on_share: run_share,
                 }
             }
         }
@@ -1843,34 +1757,21 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                     }
                 }
 
-                if let Some(err) = error() {
-                    div { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3.5 py-2.5 text-[12px] text-beet-crimson-text break-words",
-                        "{err}"
-                    }
-                }
-
-                // Result view or recipient selector
-                if let Some(resp) = response.read().clone() {
-                    div { class: "space-y-3",
-                        div { class: "flex flex-wrap items-center gap-2",
-                            if resp.shared_count > 0 {
-                                span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[11px] font-medium tabular-nums-mono",
-                                    IconCheck { size: 12 }
-                                    "{t.share_shared_pill(resp.shared_count)}"
-                                }
-                            }
-                            if resp.already_in_library_count > 0 {
-                                span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary text-[11px] font-medium tabular-nums-mono",
-                                    "{t.share_batch_already(resp.already_in_library_count)}"
-                                }
-                            }
-                            if resp.failed_count > 0 {
-                                span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text text-[11px] font-medium tabular-nums-mono",
-                                    "{t.share_batch_failed(resp.failed_count)}"
-                                }
-                            }
-                        }
-
+                SharePeople {
+                    people,
+                    is_album,
+                    chosen: selected_ids,
+                    sharing: sharing(),
+                    error: error(),
+                    on_retry: move |_| recipients_res.restart(),
+                    on_go_online: move |_| player.set_offline_only(false),
+                    room_for_hints: vec![no_server, no_recipients],
+                    outcome: response.read().as_ref().map(|resp| ShareOutcome {
+                        shared: resp.shared_count,
+                        already: resp.already_in_library_count,
+                        failed: resp.failed_count,
+                    }),
+                    if let Some(resp) = response.read().as_ref() {
                         if !is_album {
                             div { class: "space-y-1.5",
                                 for entry in resp.entries.iter() {
@@ -1898,7 +1799,7 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                             {
                                 let summaries = summarize_by_recipient(&resp.entries);
                                 rsx! {
-                                    div { class: "space-y-1.5 max-h-60 overflow-y-auto studio-scrollbar pr-1",
+                                    div { class: "space-y-1.5",
                                         for summary in summaries.iter() {
                                             {
                                                 let line = format_recipient_batch_line_localized(summary, t);
@@ -1932,161 +1833,6 @@ fn DesktopShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> El
                         if let Some(scan) = resp.scan_status.as_deref() {
                             p { class: "text-[11px] text-beet-text-tertiary tabular-nums-mono",
                                 "{t.share_navidrome_scan(scan)}"
-                            }
-                        }
-                    }
-                } else {
-                    match &*recipients_res.read() {
-                        None => rsx! {
-                            div { class: "py-6 flex items-center justify-center gap-2 text-[13px] text-beet-text-tertiary",
-                                IconLoader { size: 15 }
-                                span { "{t.share_loading_recipients()}" }
-                            }
-                        },
-                        Some(Err(err_msg)) => rsx! {
-                            div { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-3.5 text-[12px] text-beet-crimson-text space-y-2",
-                                p { "{err_msg}" }
-                                if has_server && !offline_only {
-                                    button {
-                                        r#type: "button",
-                                        class: "h-7 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary text-[11px] cursor-pointer",
-                                        onclick: move |_| recipients_res.restart(),
-                                        "{t.modal_retry()}"
-                                    }
-                                }
-                            }
-                        },
-                        Some(Ok(recipients)) if recipients.is_empty() => rsx! {
-                            div { class: "rounded-[10px] bg-beet-surface border border-beet-border-subtle p-5 text-center space-y-1.5",
-                                p { class: "text-[13px] font-medium text-beet-text-primary",
-                                    "{t.share_no_recipients_title()}"
-                                }
-                                p { class: "text-[12px] text-beet-text-tertiary leading-relaxed",
-                                    "{t.share_no_recipients_desktop_body()}"
-                                }
-                            }
-                        },
-                        Some(Ok(recipients)) => {
-                            let shareable_ids: Vec<String> = recipients
-                                .iter()
-                                .filter(|r| !r.already_has_all())
-                                .map(|r| r.user_id.clone())
-                                .collect();
-                            let all_selected = !shareable_ids.is_empty()
-                                && shareable_ids.iter().all(|id| selected_ids.read().contains(id));
-                            let everyone_has_it = shareable_ids.is_empty();
-                            rsx! {
-                                div { class: "space-y-2.5",
-                                    div { class: "flex items-center justify-between text-[12px]",
-                                        span { class: "font-medium text-beet-text-secondary",
-                                            "{t.share_share_with_label()}"
-                                        }
-                                        if shareable_ids.len() > 1 {
-                                            button {
-                                                r#type: "button",
-                                                disabled: sharing(),
-                                                class: "text-beet-accent-text hover:underline cursor-pointer text-[11px] disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
-                                                onclick: move |_| {
-                                                    if *sharing.peek() {
-                                                        return;
-                                                    }
-                                                    if all_selected {
-                                                        selected_ids.write().clear();
-                                                    } else {
-                                                        selected_ids.set(shareable_ids.iter().cloned().collect());
-                                                    }
-                                                },
-                                                if all_selected { "{t.modal_clear_all()}" } else { "{t.modal_select_all()}" }
-                                            }
-                                        }
-                                    }
-
-                                    div { class: "space-y-1.5 max-h-56 overflow-y-auto studio-scrollbar pr-1",
-                                        for recip in recipients.iter() {
-                                            {
-                                                let uid = recip.user_id.clone();
-                                                let already_has = recip.already_has_all();
-                                                let partial_label = if recip.has_partial() {
-                                                    recip
-                                                        .owned_track_count
-                                                        .zip(recip.total_track_count)
-                                                        .map(|(owned, total)| t.share_has_of_total(owned, total))
-                                                } else {
-                                                    None
-                                                };
-                                                if already_has {
-                                                    rsx! {
-                                                        div {
-                                                            key: "share-recip-{recip.user_id}",
-                                                            class: "flex items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] border bg-beet-surface/60 border-beet-border-subtle text-beet-text-tertiary opacity-75 cursor-default",
-                                                            div { class: "flex items-center gap-2.5 min-w-0",
-                                                                IconCheck { size: 14, class: "text-beet-leaf-text shrink-0".to_string() }
-                                                                span { class: "text-[13px] font-medium truncate",
-                                                                    "{recip.username}"
-                                                                }
-                                                            }
-                                                            span { class: "inline-flex items-center px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[11px] font-medium text-beet-text-secondary shrink-0",
-                                                                "{t.share_already_in_library()}"
-                                                            }
-                                                        }
-                                                    }
-                                                } else {
-                                                    let is_checked = selected_ids.read().contains(&uid);
-                                                    let row_cls = if is_checked {
-                                                        "bg-beet-leaf-surface/50 border-beet-leaf-solid/40 text-beet-text-primary"
-                                                    } else {
-                                                        "bg-beet-surface hover:bg-beet-surface-high border-beet-border-subtle text-beet-text-secondary"
-                                                    };
-                                                    rsx! {
-                                                        label {
-                                                            key: "share-recip-{recip.user_id}",
-                                                            class: "flex items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] border transition-colors cursor-pointer {row_cls}",
-                                                            div { class: "flex items-center gap-2.5 min-w-0",
-                                                                input {
-                                                                    r#type: "checkbox",
-                                                                    class: "rounded accent-beet-leaf-solid cursor-pointer shrink-0",
-                                                                    checked: is_checked,
-                                                                    disabled: sharing(),
-                                                                    onchange: move |_| {
-                                                                        let mut set = selected_ids.write();
-                                                                        if set.contains(&uid) {
-                                                                            set.remove(&uid);
-                                                                        } else {
-                                                                            set.insert(uid.clone());
-                                                                        }
-                                                                    },
-                                                                }
-                                                                span { class: "text-[13px] font-medium truncate",
-                                                                    "{recip.username}"
-                                                                }
-                                                            }
-                                                            div { class: "flex items-center gap-2 shrink-0",
-                                                                if let Some(partial) = partial_label {
-                                                                    span { class: "inline-flex items-center px-2 py-0.5 rounded-full bg-beet-gold/10 border border-beet-gold/30 text-[11px] font-medium text-beet-gold tabular-nums-mono",
-                                                                        "{partial}"
-                                                                    }
-                                                                }
-                                                                if is_checked {
-                                                                    IconCheck { size: 14, class: "text-beet-leaf-text shrink-0".to_string() }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    if everyone_has_it {
-                                        p { class: "text-[12px] text-beet-text-tertiary",
-                                            if is_album {
-                                                "{t.share_everyone_has_album()}"
-                                            } else {
-                                                "{t.share_everyone_has_track()}"
-                                            }
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
@@ -2178,52 +1924,6 @@ mod share_modal_tests {
     }
 
     #[test]
-    fn formats_share_toast_messages_for_all_outcomes() {
-        let shared_only = ShareTracksResponse {
-            batch_id: "b1".into(),
-            dry_run: false,
-            shared_count: 3,
-            already_in_library_count: 0,
-            failed_count: 0,
-            scan_status: None,
-            entries: Vec::new(),
-        };
-        assert_eq!(format_share_toast_message(&shared_only), "Shared 3 tracks.");
-
-        let mixed = ShareTracksResponse {
-            shared_count: 1,
-            already_in_library_count: 2,
-            ..shared_only.clone()
-        };
-        assert_eq!(
-            format_share_toast_message(&mixed),
-            "Shared 1 track (2 already in library)."
-        );
-
-        let already = ShareTracksResponse {
-            shared_count: 0,
-            already_in_library_count: 1,
-            failed_count: 0,
-            ..shared_only.clone()
-        };
-        assert_eq!(
-            format_share_toast_message(&already),
-            "Track is already in recipient's library."
-        );
-
-        let failed = ShareTracksResponse {
-            shared_count: 0,
-            already_in_library_count: 0,
-            failed_count: 2,
-            ..shared_only
-        };
-        assert_eq!(
-            format_share_toast_message(&failed),
-            "Share failed for 2 tracks."
-        );
-    }
-
-    #[test]
     fn derives_distinct_modal_keys_and_intersects_selected_recipients() {
         let track_target = ShareModalTarget::Track {
             song_id: "s-42".into(),
@@ -2249,61 +1949,5 @@ mod share_modal_tests {
             intersect_selected_recipients(&selected, &available),
             vec!["u-bob".to_string()]
         );
-    }
-
-    #[test]
-    fn build_palette_commands_includes_dynamic_connect_actions() {
-        let devices = vec![
-            ConnectDevice {
-                device_id: "desk-1".into(),
-                name: "Studio Desk".into(),
-                platform: shared::client::DevicePlatform::Desktop,
-                is_active: false,
-                last_seen_unix: 100,
-                snapshot: None,
-            },
-            ConnectDevice {
-                device_id: "phone-1".into(),
-                name: "Pixel Phone".into(),
-                platform: shared::client::DevicePlatform::Android,
-                is_active: true,
-                last_seen_unix: 100,
-                snapshot: None,
-            },
-        ];
-
-        let cmds = build_palette_commands(
-            false,
-            false,
-            audio_mpv::ReplayGainMode::Track,
-            &devices,
-            "desk-1",
-            Some("phone-1"),
-        );
-        let ids: Vec<&str> = cmds.iter().map(|c| c.id.as_str()).collect();
-        assert!(ids.contains(&"connect.claim"));
-        assert!(ids.contains(&"connect.local"));
-        assert!(cmds
-            .iter()
-            .any(|c| c.id == "connect.local" && c.label == "Connect: Return to local control"));
-        assert!(ids.contains(&"connect.control:phone-1"));
-        assert!(ids.contains(&"connect.transfer:phone-1"));
-        assert!(!ids.contains(&"connect.control:desk-1"));
-        assert!(!ids.contains(&"connect.transfer:desk-1"));
-
-        // When no remote device is active and none controlled, claim and return-to-local are omitted.
-        let mut local_active = devices;
-        local_active[0].is_active = true;
-        local_active[1].is_active = false;
-        let cmds_local = build_palette_commands(
-            false,
-            false,
-            audio_mpv::ReplayGainMode::Track,
-            &local_active,
-            "desk-1",
-            None,
-        );
-        assert!(!cmds_local.iter().any(|c| c.id == "connect.claim"));
-        assert!(!cmds_local.iter().any(|c| c.id == "connect.local"));
     }
 }

@@ -1379,14 +1379,15 @@ pub fn view(
             let item_count = items.len();
             let mean_match =
                 items.iter().map(|i| i.match_score).sum::<f64>() / item_count as f64;
-            let mean_quality =
-                items.iter().map(|i| i.quality_score).sum::<f64>() / item_count as f64;
+            let quality_score = soulbeet::matching::score::group_quality(
+                items.iter().map(|i| (is_lossless_item(i), i.quality_score)),
+            );
             let completeness = match group.expected_count.filter(|&n| n > 0) {
                 Some(expected) => (item_count as f64 / f64::from(expected)).min(1.0),
                 None => (item_count as f64 / group.items.len().max(1) as f64).min(1.0),
             };
             let score =
-                soulbeet::matching::score::group_score(mean_match, completeness, mean_quality);
+                soulbeet::matching::score::group_score(mean_match, completeness, quality_score);
             DownloadableGroup {
                 item_count,
                 total_size: items.iter().filter_map(|item| item.size).sum(),

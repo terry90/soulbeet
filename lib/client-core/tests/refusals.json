@@ -1,0 +1,101 @@
+{
+  "final": {
+    "code": 409,
+    "data": {
+      "ServerError": {
+        "code": 409,
+        "details": {
+          "cause": null,
+          "code": "unknown_handle",
+          "message": "No song with this id",
+          "retry": "not_retryable",
+          "retry_after_seconds": null,
+          "stage": "library_check",
+          "user_action": null
+        },
+        "message": "No song with this id"
+      }
+    },
+    "message": "error running server function: No song with this id (details: Some(\n    Object {\n        \"cause\": Null,\n        \"code\": String(\"unknown_handle\"),\n        \"message\": String(\"No song with this id\"),\n        \"retry\": String(\"not_retryable\"),\n        \"retry_after_seconds\": Null,\n        \"stage\": String(\"library_check\"),\n        \"user_action\": Null,\n    },\n))"
+  },
+  "final_with_400_seconds": {
+    "code": 409,
+    "data": {
+      "ServerError": {
+        "code": 409,
+        "details": {
+          "cause": null,
+          "code": "unknown_handle",
+          "message": "No song with this id",
+          "retry": "not_retryable",
+          "retry_after_seconds": 400,
+          "stage": "library_check",
+          "user_action": null
+        },
+        "message": "No song with this id"
+      }
+    },
+    "message": "error running server function: No song with this id (details: Some(\n    Object {\n        \"cause\": Null,\n        \"code\": String(\"unknown_handle\"),\n        \"message\": String(\"No song with this id\"),\n        \"retry\": String(\"not_retryable\"),\n        \"retry_after_seconds\": Number(400),\n        \"stage\": String(\"library_check\"),\n        \"user_action\": Null,\n    },\n))"
+  },
+  "later": {
+    "code": 409,
+    "data": {
+      "ServerError": {
+        "code": 409,
+        "details": {
+          "cause": null,
+          "code": "already_running",
+          "message": "A rating sync is already running for this account",
+          "retry": "same_source_later",
+          "retry_after_seconds": null,
+          "stage": "input",
+          "user_action": null
+        },
+        "message": "A rating sync is already running for this account"
+      }
+    },
+    "message": "error running server function: A rating sync is already running for this account (details: Some(\n    Object {\n        \"cause\": Null,\n        \"code\": String(\"already_running\"),\n        \"message\": String(\"A rating sync is already running for this account\"),\n        \"retry\": String(\"same_source_later\"),\n        \"retry_after_seconds\": Null,\n        \"stage\": String(\"input\"),\n        \"user_action\": Null,\n    },\n))"
+  },
+  "later_in_400_seconds": {
+    "code": 409,
+    "data": {
+      "ServerError": {
+        "code": 409,
+        "details": {
+          "cause": null,
+          "code": "delete_daily_limit",
+          "message": "At most 100 tracks a day can be deleted through connected apps, and 50 were deleted in the last 24 hours. 1 more can be deleted from 2025-10-09 09:00:00 UTC.",
+          "retry": "same_source_later",
+          "retry_after_seconds": 400,
+          "stage": "delete",
+          "user_action": null
+        },
+        "message": "At most 100 tracks a day can be deleted through connected apps, and 50 were deleted in the last 24 hours. 1 more can be deleted from 2025-10-09 09:00:00 UTC."
+      }
+    },
+    "message": "error running server function: At most 100 tracks a day can be deleted through connected apps, and 50 were deleted in the last 24 hours. 1 more can be deleted from 2025-10-09 09:00:00 UTC. (details: Some(\n    Object {\n        \"cause\": Null,\n        \"code\": String(\"delete_daily_limit\"),\n        \"message\": String(\"At most 100 tracks a day can be deleted through connected apps, and 50 were deleted in the last 24 hours. 1 more can be deleted from 2025-10-09 09:00:00 UTC.\"),\n        \"retry\": String(\"same_source_later\"),\n        \"retry_after_seconds\": Number(400),\n        \"stage\": String(\"delete\"),\n        \"user_action\": Null,\n    },\n))"
+  },
+  "not_deleted": {
+    "code": 409,
+    "data": {
+      "ServerError": {
+        "code": 409,
+        "details": {
+          "cause": {
+            "raw": "Read-only file system (os error 30)",
+            "service": "filesystem",
+            "status": null
+          },
+          "code": "delete_failed",
+          "message": "Could not delete the file",
+          "retry": "same_source_later",
+          "retry_after_seconds": null,
+          "stage": "delete",
+          "user_action": null
+        },
+        "message": "Could not delete the file"
+      }
+    },
+    "message": "error running server function: Could not delete the file (details: Some(\n    Object {\n        \"cause\": Object {\n            \"raw\": String(\"Read-only file system (os error 30)\"),\n            \"service\": String(\"filesystem\"),\n            \"status\": Null,\n        },\n        \"code\": String(\"delete_failed\"),\n        \"message\": String(\"Could not delete the file\"),\n        \"retry\": String(\"same_source_later\"),\n        \"retry_after_seconds\": Null,\n        \"stage\": String(\"delete\"),\n        \"user_action\": Null,\n    },\n))"
+  }
+}

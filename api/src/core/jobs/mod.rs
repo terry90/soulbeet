@@ -411,7 +411,13 @@ pub(crate) async fn ensure_with_origin(
     };
     let mut batch_id = None;
     let mut replaced: Vec<String> = Vec::new();
-    if !wanting.is_empty() {
+    // An import's batch also keeps the places of the tracks refused.
+    let refuses = |results: &[Option<EnsureItem>]| {
+        for_playlist
+            && origin == BatchOrigin::Import
+            && (results.iter()).any(|r| matches!(r, Some(EnsureItem::Refused(..))))
+    };
+    if !wanting.is_empty() || refuses(&results) {
         // Without a label given, the writer names the batch after the jobs it takes.
         let batch = NewJobBatch {
             id: uuid::Uuid::new_v4().to_string(),
@@ -483,6 +489,9 @@ pub(crate) async fn ensure_with_origin(
                     EnsureItem::Refused(failure, with_reference(facts))
                 }
             });
+        }
+        if refuses(&results) {
+            batch_id = Some(id);
         }
     }
     // Every item has its answer: one looked up, or one that waited for its job.
@@ -675,11 +684,7 @@ pub(crate) async fn job_view(
 
 /// What a failed slot failed with: its index failure, else its row's failure.
 pub(crate) fn slot_failure(slot: &SlotView) -> Option<&Failure> {
-    let row = slot.row.as_ref()?;
-    match &row.index {
-        Some(IndexState::Failed(f)) => Some(f),
-        _ => row.failure.as_ref(),
-    }
+    slot.row.as_ref()?.last_failure()
 }
 
 /// The failed slot whose failure is the job's: the first in slot order that carries one.

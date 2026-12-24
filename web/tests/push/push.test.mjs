@@ -615,3 +615,90 @@ test("reusing a subscription does not register a duplicate or revoke a newer one
   assert.equal((await api.unsubscribe("https://push.example/current")).unsubscribed, true);
   assert.equal(removals, 1);
 });
+
+// A browser that keeps its subscription, signed up with `key` unless that is null.
+function browserWithAlerts({ key = "AQID", permission = "granted" } = {}) {
+  const calls = { prompts: 0, subscribed: 0, removed: 0 };
+  let current = null;
+  const signUp = (applicationServerKey) => {
+    current = {
+      endpoint: `https://push.example/${calls.subscribed}`,
+      options: { applicationServerKey },
+      getKey: () => new Uint8Array([7, 8, 9]).buffer,
+      async unsubscribe() {
+        calls.removed++;
+        current = null;
+        return true;
+      },
+    };
+    return current;
+  };
+  if (key) signUp(new Uint8Array(Buffer.from(key, "base64")).buffer);
+  const client = loadPushClient({
+    permission,
+    requestPermissionImpl(set) {
+      calls.prompts++;
+      set("granted");
+      return Promise.resolve("granted");
+    },
+    registration: {
+      pushManager: {
+        getSubscription: async () => current,
+        async subscribe({ applicationServerKey }) {
+          calls.subscribed++;
+          return signUp(applicationServerKey);
+        },
+      },
+    },
+  });
+  return { ...client, calls, endBySettings: () => (current = null) };
+}
+
+test("alerts that were turned off stay off, and turning them on again needs no prompt", async () => {
+  const { api, calls } = browserWithAlerts();
+  const { endpoint, subscribed } = await api.getStatus("AQID");
+  assert.equal(subscribed, true);
+  assert.equal((await api.unsubscribe(endpoint)).unsubscribed, true);
+
+  for (let look = 0; look < 2; look++) {
+    const status = await api.getStatus("AQID");
+    assert.equal(status.subscribed, false);
+    assert.equal(status.keyMismatch, false);
+    assert.equal(status.permission, "granted");
+  }
+  assert.equal(calls.subscribed, 0);
+  assert.equal((await api.subscribe("AQID")).ok, true);
+  assert.equal(calls.prompts, 0);
+});
+
+test("a changed key is replaced only when the listener turns alerts on again", async () => {
+  const { api, calls } = browserWithAlerts();
+  const changed = await api.getStatus("BAUG");
+  assert.equal(changed.keyMismatch, true);
+  assert.equal(changed.subscribed, false);
+  assert.deepEqual(calls, { prompts: 0, subscribed: 0, removed: 0 });
+
+  assert.equal((await api.subscribe("BAUG")).ok, true);
+  assert.deepEqual(calls, { prompts: 0, subscribed: 1, removed: 1 });
+  const now = await api.getStatus("BAUG");
+  assert.equal(now.keyMismatch, false);
+  assert.equal(now.subscribed, true);
+});
+
+test("a blocked browser is never asked, and alerts work again once the listener allows them", async () => {
+  const { api, calls, setPermission, endBySettings } = browserWithAlerts({ permission: "denied" });
+  endBySettings();
+  assert.equal((await api.getStatus("AQID")).permission, "denied");
+  const refused = await api.subscribe("AQID");
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error, "denied");
+  assert.deepEqual(calls, { prompts: 0, subscribed: 0, removed: 0 });
+
+  setPermission("granted");
+  const back = await api.getStatus("AQID");
+  assert.equal(back.permission, "granted");
+  assert.equal(back.subscribed, false);
+  assert.equal(calls.subscribed, 0);
+  assert.equal((await api.subscribe("AQID")).ok, true);
+  assert.equal((await api.getStatus("AQID")).subscribed, true);
+});

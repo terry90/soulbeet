@@ -18,8 +18,12 @@ pub struct AdminSession(pub UserCtx);
 
 /// A signed-in user, also one whose session may do nothing but set a new
 /// password (`security::password_change_required`). Only reading who is
-/// signed in and changing the password take it.
+/// signed in and changing the password take it, and making a pairing code,
+/// which refuses such a session with its reason.
 pub struct PasswordChangeSession(pub UserCtx);
+
+/// Names the account a page stands for. Its cookie belongs to whoever signed in last, in any tab.
+pub const ACCOUNT_HEADER: &str = "x-soulbeet-account";
 
 #[cfg(feature = "server")]
 pub const SESSION_GONE: &str = "Session ended: the account no longer exists";
@@ -236,6 +240,39 @@ fn session_token(
     Ok(None)
 }
 
+/// Refuses a request that names another account than `user_id`. A beacon and a socket carry no
+/// header, so they name it in the address, as `account`.
+#[cfg(feature = "server")]
+pub(super) fn check_named_account(
+    user_id: &str,
+    headers: &axum::http::HeaderMap,
+    uri: &axum::http::Uri,
+) -> Result<(), dioxus::prelude::ServerFnError> {
+    let in_header = headers
+        .get(ACCOUNT_HEADER)
+        .map(|named| String::from_utf8_lossy(named.as_bytes()));
+    let in_address = || {
+        uri.query()?
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("account="))
+    };
+    super::check_account(user_id, in_header.as_deref().or_else(in_address))
+}
+
+/// The signed-in user of a request, unless it names somebody else.
+#[cfg(feature = "server")]
+async fn session_of(
+    token: Option<&str>,
+    parts: &axum::http::request::Parts,
+    db: &SqlitePool,
+    key: &SecretKey,
+) -> Result<UserCtx, (StatusCode, String)> {
+    let ctx = load_session(token, db, key).await?;
+    check_named_account(&ctx.user_id, &parts.headers, &parts.uri)
+        .map_err(|_| (StatusCode::FORBIDDEN, super::ACCOUNT_CHANGED.to_string()))?;
+    Ok(ctx)
+}
+
 #[cfg(feature = "server")]
 impl<S> FromRequestParts<S> for AuthSession
 where
@@ -248,7 +285,7 @@ where
         _state: &S,
     ) -> Result<Self, Self::Rejection> {
         let token = session_token(parts)?;
-        load_session(token.as_deref(), &DB, crate::secret_key::current())
+        session_of(token.as_deref(), parts, &DB, crate::secret_key::current())
             .await
             .map(AuthSession)
     }
@@ -445,6 +482,43 @@ mod tests {
             load(Some(&token), &db).await.unwrap_err(),
             (StatusCode::UNAUTHORIZED, SESSION_STALE.to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn a_page_of_another_account_is_refused_and_older_clients_are_not() {
+        let db = db_with_user().await;
+        let token = create_token("u1", 0).unwrap();
+        let ask = |address: &str, named: Option<&str>| {
+            let mut request = axum::http::Request::builder().uri(address);
+            if let Some(named) = named {
+                request = request.header(ACCOUNT_HEADER, named);
+            }
+            let (parts, ()) = request.body(()).unwrap().into_parts();
+            let (db, token) = (db.clone(), token.clone());
+            async move {
+                let ctx = session_of(Some(&token), &parts, &db, &key()).await;
+                ctx.map(|ctx| ctx.user_id)
+            }
+        };
+        let refused = Err((
+            StatusCode::FORBIDDEN,
+            crate::server_fns::ACCOUNT_CHANGED.to_string(),
+        ));
+        let path = "/api/curation/drop";
+        for (address, named, answer) in [
+            (path, None, Ok("u1".to_string())),
+            (path, Some("u1"), Ok("u1".to_string())),
+            (path, Some("ann"), refused.clone()),
+            (path, Some(""), refused.clone()),
+            (
+                "/api/curation/drop?account=u1",
+                None,
+                Ok("u1".to_string()),
+            ),
+            ("/api/curation/drop?a=b&account=ann", None, refused),
+        ] {
+            assert_eq!(ask(address, named).await, answer, "{address} {named:?}");
+        }
     }
 
     #[tokio::test]

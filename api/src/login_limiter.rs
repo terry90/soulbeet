@@ -54,6 +54,14 @@ pub enum LoginBlock {
     Server { retry_after: Duration },
 }
 
+impl LoginBlock {
+    pub fn retry_after(self) -> Duration {
+        match self {
+            LoginBlock::Account { retry_after } | LoginBlock::Server { retry_after } => retry_after,
+        }
+    }
+}
+
 impl fmt::Display for LoginBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (what, retry_after) = match self {

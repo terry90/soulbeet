@@ -1,17 +1,22 @@
-// Mobile showcase screenshot (390x844 @ 2x -> 780x1688): Studio Home with
-// crisp cover art, active mini player bar, and 5-tab bottom navigation.
-
 import { expect, test } from '@playwright/test';
-import { openSeededStudio, save, startSeededPlayback } from './save.js';
+import { openSeededStudio, save } from './save.js';
 
-test('mobile Studio Home with 5-tab nav and mini player', async ({ page }) => {
+// The README uses native Android captures. Keep the browser views in Playwright's output.
+test('mobile web Home and Now Playing show the same song', async ({ page }, testInfo) => {
   const outside = await openSeededStudio(page);
-  await startSeededPlayback(page);
+  await page.getByRole('button', { name: 'Play Glass Atlas', exact: true }).tap();
+  const mini = page.getByRole('button', { name: 'Expand Now Playing' });
+  await expect(mini).toContainText('Paper Lanterns');
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  await save(page, 'mobile-web-home', testInfo.outputDir);
 
-  await page.getByRole('link', { name: 'Home', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Jump Back In' })).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByRole('button', { name: 'Pause' }).first()).toBeVisible({ timeout: 15_000 });
-  await save(page, 'mobile');
+  await mini.tap();
+  const player = page.getByRole('dialog', { name: 'Now Playing' });
+  await expect(player.getByRole('heading', { name: 'Paper Lanterns' })).toBeVisible();
+  await expect(player.getByRole('button', { name: 'Glass Atlas' })).toBeVisible();
+  const progress = player.getByRole('slider', { name: 'Seek playback position' });
+  await expect.poll(async () => Number(await progress.inputValue())).toBeGreaterThanOrEqual(6);
+  await save(page, 'mobile-web-player', testInfo.outputDir);
 
   expect(outside).toEqual([]);
 });

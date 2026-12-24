@@ -58,10 +58,10 @@ Important notes for custom configs:
 Soulbeet runs every import through a small driver, `lib/soulbeet/src/beets/import.py`, with the Python that runs beets. The driver runs beets' own `beet` command line with the flags below and notes the matches beets weighed, so a skipped import can be finished with one of them (see [Skipped imports](#skipped-imports)). It also leaves out of the files the tags beets has no value for (see [Tags with no value](beets-plugins.md#tags-with-no-value)). It supports beets 2.8 to 2.11; with a beets it cannot hook into, Soulbeet marks beets as broken.
 
 Default `beet import` flags used:
--   `-v`: Verbose output. The last lines of it (20 lines, 2 KiB) are shown under "beets output" on rows that carry a note: skipped, failed, or imported with a warning
+-   `-v`: Verbose output. The last lines of it (20 lines, 2 KiB) are shown under "Importer output" in the details of a download that was skipped, failed, or imported with a warning
 -   `-c [config]`: The config file
 -   `-q`: Quiet mode (no user interaction)
--   `--noincremental`: Import a folder again even if beets saw it before, so "Retry import" always runs
+-   `--noincremental`: Import a folder again even if beets saw it before, so "Try matching again" always runs
 -   `--noresume`: Ignore beets' saved progress from an interrupted run
 -   `-s`: Singleton mode, passed for single-track downloads (omitted for album downloads unless `BEETS_ALBUM_MODE=false`)
 -   `-l [library_path]`: The music folder's library database (see [Library databases](#library-databases))
@@ -70,16 +70,44 @@ Default `beet import` flags used:
 
 ## Skipped imports
 
-In quiet mode beets skips files it cannot match closely, and the row says "No close match". Soulbeet keeps the downloaded files and the row offers:
--   **Retry import**: the same import again, for example after you changed the beets config.
+In quiet mode, beets skips files it cannot match confidently. Soulbeet keeps the download. For a playlist, open **Activity > Imports** and find the track under **Needs a match** in **Playlist Imports**. You can finish the import there even if the list of **Transfers** has not loaded yet. While the page says **Reconnecting…**, the buttons of this list wait. Every other download is under **Needs a match** in **Transfers**.
 
-When beets handled the import as one task (one track, or one album folder that beets reads as one album) and Soulbeet could read the matches beets weighed for it, the row also offers the two choices below. Otherwise it offers only Retry import.
--   **Show matches**: the matches beets weighed for that import, with their score and what differs. Pick one, or paste a MusicBrainz link or ID (a recording for singletons, a release in album mode), then click **Import with this match**. beets applies exactly that match (`-S <id>`), however low its score.
--   **Import as-is**: beets imports the files with their own tags (`-A`) and looks nothing up. Every file needs artist and title tags, and in album mode an album tag too. If one lacks them, nothing is imported and the row names the files that lack them: beets would file untagged music under empty names, and with `duplicate_action: remove` a second untagged import would replace the first.
+Press **Choose match** to compare the recordings or editions beets found, best first. Nothing is chosen for you. Check the year, the version, how many tracks match and what differs, select a match and press **Import selected edition** (**Import selected song** for a single track). Soulbeet applies it (`-S <id>`) even when beets would have skipped it. If the import is refused, the reason is shown under the button and your choice stays.
+
+If none of the matches fits, open **Other ways to import**:
+
+-   **Use a MusicBrainz link** takes the link or ID of a release for an album, or of a recording for a track.
+-   **Edit tags** lets you enter the artist, album and year yourself.
+-   **Import tracks separately** looks up each track of an album by itself.
+
+What you typed stays when you close the matches or switch between these ways. Only the way whose button you press is used.
+
+An album of which only a part was downloaded usually ends up here. beets finds the right release, and the shipped configuration (`match.max_rec.missing_tracks: low`) still leaves the decision to you whenever tracks are missing. Choose the edition to import the tracks you have as a part of that album. [Album mode](#album-mode-beets_album_mode) shows how to let beets accept incomplete albums by itself.
+
+Open the three dots of the download for other ways to finish it. Its kept folder and the output of beets are under **Details**.
+
+-   **Try matching again** runs beets again on the same download, for example after a configuration change.
+-   **Import with current tags** keeps the file’s own tags and skips lookup (`-A`). Each track needs an artist and title, plus an album name in album mode. If tags are missing, open **Choose match** and **Edit tags** to enter them before importing. This check prevents beets from filing unrelated songs under the same empty name and replacing one when `duplicate_action: remove` is enabled.
+-   **Cancel album downloads**, in **Transfers**, stops the songs of the album that are still downloading. It is only there while some are.
+-   **Discard downloaded files…**, in **Transfers**, lists the files it would delete. Nothing is deleted until you confirm that list. If the files change while you look at it, Soulbeet shows the new list and asks again. Songs already in your library stay. For a playlist track, this skips the track without adding it to the playlist.
+
+**Clear history** under **Completed** only takes finished and cancelled songs off the list. It never deletes music, and imports that still need a match stay where they are.
+
+For a playlist, choosing a download source comes earlier. **Skip** at that stage cancels the search before a file is downloaded.
+
+## After the import
+
+beets moves a finished download into your library folder, and Navidrome then has to notice it. Until it does, **Transfers** says **Adding to library**. A song is **In library** only once Navidrome lists that very file, by its path and its size, never by its title. Each song of an album is looked for by itself, so the ones Navidrome lists are **In library** even when another one is missing. **Already in library** means that the library had the song before the download, so beets left it out. A server that is not connected to Navidrome has nobody to ask, and says **Imported**.
+
+If Navidrome does not list a song after its scan, the download stands under **Needs attention**. Its files are in your library folder and may be the only copy, so nothing there offers to discard them. **Check library again** asks Navidrome once more for the songs it did not list, with a new scan where one is needed. It never searches, downloads, imports or changes a file, and pressing it again while it runs starts nothing. If the song still does not show, look at the library path that Navidrome reads and at the permissions of the file. **Details** says why the last check found nothing, and when that was.
+
+Imports from an earlier Soulbeet version do not say which song each file belongs to. Their songs are still **In library** or missing together, as they were in that version.
+
+Like a failed download, a song that misses is kept by the pages and apps that were open when that happened. A page forgets it when it is loaded again. The desktop app and the Android app keep it when their connection drops or they go offline, until they are closed, you sign out, or they use another server. When the server no longer remembers the import, the row says that it cannot be checked any more.
 
 ## Existing library import
 
-Choose **Import from disk** on Home or **Import music** under **Settings > My Library**. Scan the folder, then check whether the preview describes files in your personal library or copies from an external folder. The server checks the folder path, including any subfolder you enter. If you are not an administrator, choose a subfolder inside an approved import location. It cannot overlap another listener’s library.
+Choose **New import** on Home, in Library, under **Activity > Imports** or under **Settings > My Library**. Scan the folder, then check whether the preview describes files in your personal library or copies from an external folder. The server checks the folder path, including any subfolder you enter. If you are not an administrator, choose a subfolder inside an approved import location. It cannot overlap another listener’s library.
 
 For a personal folder, the default is **Leave files untouched**. An external folder only supports **Tag & Organize** and the preview shows that the files will be copied.
 
@@ -91,8 +119,10 @@ For a personal folder, the default is **Leave files untouched**. An external fol
 ### Reviewing an import
 
 -   Running an import again skips files already indexed in the folder's beets database. **Enrich In-Place** revisits indexed tracks to fill in missing metadata.
--   **Uncertain matches go to the Match Picker**: any album or track that beets cannot match confidently in quiet mode is surfaced in the **Match Picker** on the **Activity** page, where you can review candidate MusicBrainz releases, pick a match (or paste a MusicBrainz ID/URL), or import it as-is.
--   **Skipping and cancelling** leave skipped source files on disk. Check Activity for work already completed before cancellation.
+-   **Every client shows the same import.** The website and the desktop app list imports under **Activity > Imports**, Android at the top of **Transfers**. The server does the work, so you can close the app. A restart of the server pauses the import, and **Resume** goes on where it stopped. Android only shows imports that are running or need you.
+-   **Songs that need you** appear one at a time, under **Needs a match** or **Failed**. **Choose match** opens the picker with the MusicBrainz releases that come close, a field for a MusicBrainz link or ID, and the current tags. **Try again** repeats the lookup. The number on Activity and Transfers counts these songs together with the downloads that need you.
+-   **Remove from list** only takes a song off the list. Its file stays where it is.
+-   **Pause** stops after the album or song that is being imported. **Cancel remaining import** ends the import: everything already imported stays, and no file is deleted.
 
 ## Image tiers
 
@@ -126,7 +156,7 @@ Each Discovery profile folder (`Discovery/Balanced` and the others) has a librar
 
 ### When the library database is locked
 
-A lock can also come from another program that has the database open, such as a `beet` command you started or a backup tool. When an import finds the database locked, its row says "The beets library database is locked" and when Soulbeet tries again: it imports the files again by itself after 1, 5 and 15 minutes. **Retry import** works during that time too. When the last try still finds it locked, close the other program or move the data folder to a local disk, then click **Retry import**. A restart starts the tries over, from the 1 minute wait.
+A lock can also come from another program that has the database open, such as a `beet` command you started or a backup tool. When an import finds the database locked, it is under **Failed**, and its **Details** say "The beets library database is locked" and when Soulbeet tries again: it imports the files again by itself after 1, 5 and 15 minutes. **Try again** works during that time too. When the last try still finds it locked, close the other program or move the data folder to a local disk, then press **Try again**. A restart starts the tries over, from the 1 minute wait.
 
 ### Interacting with your library
 

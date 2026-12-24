@@ -153,6 +153,7 @@ pub async fn change_password(
     current_password: String,
     password: String,
 ) -> Result<(), ServerFnError> {
+    super::guard::check_named_account(&auth.0.user_id, &headers, &uri)?;
     let session = SessionCookie::for_request(&headers, &uri)?;
     let user = models::user::User::find_by_id(&auth.0.user_id)
         .await
@@ -221,9 +222,13 @@ pub async fn set_user_password(user_id: String, password: String) -> Result<(), 
 pub(crate) async fn delete_user_in(
     db: &sqlx::SqlitePool,
     queue: &crate::import_queue::ImportQueue,
+    actor_id: &str,
     user_id: &str,
 ) -> Result<(), ServerFnError> {
     use models::user::User;
+    if actor_id == user_id {
+        return Err(refusal_error(models::user::OWN_ACCOUNT));
+    }
     User::deletable_in(db, user_id)
         .await
         .map_err(user_change_error)?;
@@ -235,9 +240,15 @@ pub(crate) async fn delete_user_in(
         .map_err(user_change_error)
 }
 
-#[delete("/api/users/delete", _: AdminSession)]
+#[delete("/api/users/delete", auth: AdminSession)]
 pub async fn delete_user(user_id: String) -> Result<(), ServerFnError> {
-    delete_user_in(&crate::db::DB, &crate::import_queue::IMPORT_QUEUE, &user_id).await?;
+    delete_user_in(
+        &crate::db::DB,
+        &crate::import_queue::IMPORT_QUEUE,
+        &auth.0.user_id,
+        &user_id,
+    )
+    .await?;
     crate::security::note_user_deleted(&user_id);
     evict_navidrome_client(&user_id).await;
     Ok(())
@@ -483,7 +494,7 @@ mod tests {
             std::fs::canonicalize(lib.root.join("music/alice/Discovery/Explore")).unwrap();
         let staged = std::fs::canonicalize(&alices).unwrap();
         let (queue, stub) = stub_queue();
-        delete_user_in(&lib.db, &queue, "alice").await.unwrap();
+        delete_user_in(&lib.db, &queue, "bob", "alice").await.unwrap();
         // Its item leaves the profile folder's library too.
         assert_eq!(stub.forgets_once(1).await, vec![(profile, staged)]);
         assert!(!alices.exists());
@@ -510,12 +521,20 @@ mod tests {
         lib.pending_track("t1", "admin-music", "Explore", &file, None)
             .await;
         let (queue, stub) = stub_queue();
-        assert_eq!(
-            code(delete_user_in(&lib.db, &queue, &admin).await),
-            REFUSAL_CODE
-        );
+        lib.write("admin/A/own.flac", b"audio");
+        // The last admin, asked by somebody else and by the admin, who is refused with another one too.
+        for (actor, reason) in [("bob", models::user::LAST_ADMIN), (admin.as_str(), models::user::OWN_ACCOUNT)] {
+            match delete_user_in(&lib.db, &queue, actor, &admin).await {
+                Err(ServerFnError::ServerError { code, message, .. }) => {
+                    assert_eq!((code, message.as_str()), (REFUSAL_CODE, reason));
+                }
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+            User::set_role_in(&lib.db, "bob", Role::Admin).await.unwrap();
+        }
         assert!(stub.forgets().is_empty());
-        assert!(file.exists());
+        assert!(file.exists() && lib.root.join("music/admin/A/own.flac").exists());
         assert_eq!(lib.track_status("t1").await, "Pending");
+        assert!(User::find_by_id_in(&lib.db, &admin).await.unwrap().is_some());
     }
 }

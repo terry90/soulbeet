@@ -675,7 +675,7 @@ fn relative_inside(path: &str) -> Option<&Path> {
     named.then_some(p)
 }
 
-fn resolve_song_path(
+pub(super) fn resolve_song_path(
     song: &NativeSong,
     music_path: Option<&Path>,
     learned: &[NavidromeLibraryRow],
@@ -779,13 +779,9 @@ fn walk_dir(
         }
     }
 
-    if audio_count > 0 {
-        let fid = deepest_folder(&canonical_dir, roots_by_depth).or_else(|| {
-            roots_by_depth
-                .iter()
-                .find(|(r, _)| *r == canonical_dir)
-                .map(|(_, id)| id.clone())
-        });
+    // Loose songs in the folder root share no album, so no cover is ever missing or added there.
+    if audio_count > 0 && depth > 0 {
+        let fid = deepest_folder(&canonical_dir, roots_by_depth);
         if let Some(folder_id) = fid {
             out.album_dirs.insert(
                 canonical_dir,

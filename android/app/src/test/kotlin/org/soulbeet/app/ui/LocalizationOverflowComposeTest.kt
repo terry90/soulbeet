@@ -31,6 +31,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -54,20 +55,18 @@ import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.DiscoveryHistoryState
 import org.soulbeet.app.R
-import org.soulbeet.app.TriageCardItem
 import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.ListeningStylePortraitUi
+import org.soulbeet.app.data.OfflineShown
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.YourSoundPortraitUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetTheme
-import org.soulbeet.app.ui.components.DiscoveryCurationRow
 import org.soulbeet.app.ui.screens.Appearance
 import org.soulbeet.app.ui.screens.AutomaticDownloads
 import org.soulbeet.app.ui.screens.CarControls
-import org.soulbeet.app.ui.screens.CompactTriageStrip
 import org.soulbeet.app.ui.screens.DailyMixSegmentedSwitch
 import org.soulbeet.app.ui.screens.DailyMixTab
 import org.soulbeet.app.ui.screens.DownloadQuality
@@ -82,7 +81,6 @@ import org.soulbeet.app.ui.screens.VolumeSettings
 import org.soulbeet.app.ui.screens.VolumeSwitch
 import org.soulbeet.app.ui.screens.YourSoundView
 import org.soulbeet.core.FfiDiscoveryHistory
-import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.media.ENDLESS_FEEL_BALANCED
 import org.soulbeet.media.LocalizedContext
 
@@ -163,43 +161,6 @@ class LocalizationOverflowComposeTest {
                     "maxLineWidth=$maxLineWidth, bounds=$bounds)",
                 ellipsized || clippedHorizontally || layout.didOverflowHeight,
             )
-        }
-    }
-
-    @Test
-    fun discoveryCurationRowFitsWithoutOverflowAcrossAllLocalesAndFontScales() {
-        var activeLocale by mutableStateOf("en")
-        var activeScale by mutableFloatStateOf(1.0f)
-
-        composeRule.setContent {
-            LocalizedViewport(localeTag = activeLocale, fontScale = activeScale) {
-                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
-                    DiscoveryCurationRow(
-                        onDrop = {},
-                        onStarAndKeep = {},
-                        onKeep = {},
-                    )
-                }
-            }
-        }
-
-        val expectedByLocale = mapOf(
-            "en" to listOf("Drop", "Keep"),
-            "fr" to listOf("Ignorer", "Garder"),
-            "de" to listOf("Verwerfen", "Behalten"),
-            "es" to listOf("Descartar", "Guardar"),
-            "ru" to listOf("Убрать", "Оставить"),
-        )
-
-        for ((locale, labels) in expectedByLocale) {
-            for (scale in fontScales) {
-                activeLocale = locale
-                activeScale = scale
-                composeRule.waitForIdle()
-                labels.forEach { label ->
-                    assertTextFitsWithoutOverflow(label, locale, scale)
-                }
-            }
         }
     }
 
@@ -469,8 +430,8 @@ class LocalizationOverflowComposeTest {
             LocalizedViewport(localeTag = activeLocale, fontScale = activeScale) {
                 OnboardingScreen(
                     initialServerUrl = "https://music.example.com",
-                    isConnecting = false,
-                    errorMessage = null,
+                    connecting = null,
+                    failed = null,
                     onConnectPassword = { _, _, _ -> },
                     onConnectToken = { _, _, _ -> },
                 )
@@ -535,7 +496,8 @@ class LocalizationOverflowComposeTest {
                 ) {
                     YourSoundView(
                         vibeState = sampleVibeState,
-                        isOfflineOnly = false,
+                        offline = OfflineShown.ONLINE,
+                        onGoOnline = {},
                         artAuthority = "org.soulbeet.app.art",
                         onOpenPlayAMood = {},
                         onJumpToEra = {},
@@ -552,7 +514,7 @@ class LocalizationOverflowComposeTest {
             "fr" to listOf("ADN musical", "Mixer", "62% Confort", "38% Exploration", "Époques favorites", "Toucher pour mixer", "1990s", "42% · 410"),
             "de" to listOf("Musik-DNA", "Mixen", "62% Komfort", "38% Entdeckung", "Lieblingsären", "Tippen zum Mixen", "1990s", "42% · 410"),
             "es" to listOf("ADN musical", "Mezclar", "62% Confort", "38% Exploración", "Épocas favoritas", "Toca para mezclar", "1990s", "42% · 410"),
-            "ru" to listOf("Музыкальная ДНК", "Микс", "62% Привычное", "38% Открытия", "Любимые эпохи", "Нажмите для микса", "1990s", "42% · 410"),
+            "ru" to listOf("Ваш звук", "Микс", "62% Привычное", "38% Открытия", "Любимые эпохи", "Нажмите для микса", "1990s", "42% · 410"),
         )
 
         for ((locale, labels) in expectedByLocale) {
@@ -569,66 +531,43 @@ class LocalizationOverflowComposeTest {
     }
 
     @Test
-    fun compactTriageStripFitsWithoutOverflowAcrossAllLocalesAndFontScales() {
+    fun favoritesLineNamesItsButtonsInWordsOrForScreenReadersInEveryLanguage() {
         var activeLocale by mutableStateOf("en")
         var activeScale by mutableFloatStateOf(1.0f)
-
-        val sampleItem = TriageCardItem(
-            discovery = FfiDiscoveryTrack(
-                id = "disc-1",
-                songId = "song-1",
-                artist = "Khruangbin",
-                title = "Time (You and I)",
-                album = "Mordechai",
-                folderPath = null,
-                profileSlug = "fresh_picks",
-                mixSlug = "weekly_radar",
-                status = "pending",
-                createdAt = "2026-12-01T12:00:00Z",
-                expiresAt = null,
-                reasonJson = null,
-                excludeFromCoreTaste = false,
-                updatedAt = 1_700_000_000L,
-            ),
-            track = null,
-            isOfflineCached = false,
-        )
 
         composeRule.setContent {
             LocalizedViewport(localeTag = activeLocale, fontScale = activeScale) {
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    CompactTriageStrip(
-                        item = sampleItem,
-                        artAuthority = "org.soulbeet.app.art",
-                        isPlaying = false,
-                        isActionInFlight = false,
-                        canSkip = true,
-                        onPreview = {},
-                        onDrop = {},
-                        onKeep = {},
-                        onSkip = {},
+                    org.soulbeet.app.ui.screens.FavoritesLine(
+                        count = 42,
+                        held = false,
+                        refreshFailed = false,
+                        actions = org.soulbeet.app.ui.screens.FavoritesActions({}, {}, {}, {}),
                     )
                 }
             }
         }
 
         val expectedByLocale = mapOf(
-            "en" to Triple("Drop", "Keep", "Skip"),
-            "fr" to Triple("Ignorer", "Garder", "Passer"),
-            "de" to Triple("Verwerfen", "Behalten", "Überspringen"),
-            "es" to Triple("Descartar", "Guardar", "Saltar"),
-            "ru" to Triple("Убрать", "Оставить", "Дальше"),
+            "en" to Pair("Play All", "Shuffle"),
+            "fr" to Pair("Tout lire", "Aléatoire"),
+            "de" to Pair("Alle abspielen", "Zufall"),
+            "es" to Pair("Reproducir todo", "Aleatorio"),
+            "ru" to Pair("Слушать все", "Перемешать"),
         )
 
-        for ((locale, triple) in expectedByLocale) {
-            val (dropLabel, keepLabel, skipCd) = triple
+        for ((locale, pair) in expectedByLocale) {
             for (scale in fontScales) {
                 activeLocale = locale
                 activeScale = scale
                 composeRule.waitForIdle()
-                assertTextFitsWithoutOverflow(dropLabel, locale, scale)
-                assertTextFitsWithoutOverflow(keepLabel, locale, scale)
-                composeRule.onNodeWithContentDescription(skipCd, useUnmergedTree = true).assertIsDisplayed()
+                for (label in pair.toList()) {
+                    if (composeRule.onAllNodesWithText(label, useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
+                        composeRule.onNodeWithContentDescription(label).assertIsDisplayed()
+                    } else {
+                        assertTextFitsWithoutOverflow(label, locale, scale)
+                    }
+                }
             }
         }
     }

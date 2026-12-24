@@ -311,7 +311,13 @@ mod appkit {
             let track = player.current_track();
             let has_track = track.is_some();
             let can_play = has_track || player.queue_len() > 0;
-            let play_label = if player.status().is_active() {
+            let retry = player.state_signal().read().playback_notice().is_some_and(|notice| {
+                notice.failure().and_then(ui::PlaybackFailure::action)
+                    == Some(ui::FailureAction::Retry)
+            });
+            let play_label = if retry {
+                t.errors_retry()
+            } else if player.status().is_active() {
                 t.player_pause()
             } else {
                 t.player_play()

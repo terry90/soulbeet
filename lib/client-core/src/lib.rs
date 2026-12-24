@@ -1,21 +1,37 @@
+mod accounts;
 mod audio_storage;
 pub mod auto_browse;
 pub mod cache;
+pub mod catalog;
+mod collections;
 pub mod connect;
 pub mod db;
+mod deletions;
+mod diagnosis;
 mod discovery_play;
 pub mod endless;
 pub mod error;
 pub mod ffi;
+mod ffi_moves;
+mod hearts;
 mod history;
+mod insights;
+mod library_imports;
 pub mod locale;
 mod mixes;
+mod ratings;
+mod refusals;
 pub mod resume;
 pub mod models;
 pub mod notifications;
+mod one_star;
 pub mod outbox;
+pub mod playlist_import;
+mod playlist_imports;
 pub mod search;
 pub mod share;
+pub mod source_pick;
+pub mod sources;
 pub mod subsonic;
 pub mod sync;
 pub mod transfers;
@@ -23,19 +39,28 @@ pub mod transfers;
 pub use crate::endless::{EndlessEngine, EndlessSettings, EndlessState, EndlessSync};
 pub use crate::ffi::FfiDiscoveryHistory as DiscoveryHistory;
 pub use crate::ffi::FfiDiscoveryPlay as DiscoveryPlay;
+pub use crate::accounts::OpenedLibrary;
+pub use crate::deletions::{DeletionRefusal, RefusedDeletion};
+pub use crate::hearts::{HeartRefusal, RefusedHeart};
+pub use crate::library_imports::{LibraryImportsClient, Refused as ImportRequestRefused};
 pub use crate::mixes::{
     FfiDiscoveryMix as DiscoveryMix, FfiDiscoveryMixSettings as DiscoveryMixSettings,
 };
 pub use crate::models::ActiveDiscoveryPlay;
 pub use crate::notifications::NotificationsClient;
+pub use crate::playlist_import::PlaylistImportClient;
+pub use crate::playlist_imports::PlaylistImportsClient;
+pub use crate::ratings::{RatingRefusal, RefusedRating};
 pub use crate::share::{
     ShareClient, ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient,
     ShareTargetCheck, ShareTrackEntry, ShareTracksRequest, ShareTracksResponse,
 };
 pub use crate::transfers::{
-    TransferEvent, TransferGroup, TransferItem, TransferSnapshot, TransferState, TransfersClient,
+    error_details, FollowedRequest, TransferEvent, TransferItem, TransferSnapshot, TransferState,
+    TransfersClient,
 };
 pub use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
+pub use shared::transfers::ListedSongs;
 
 uniffi::setup_scaffolding!();
 
@@ -45,7 +70,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Client;
+use shared::handoff::{CreatePairingResponse, PairingStatusResponse};
 use shared::metadata::CatalogProvider;
+use shared::waiting::FoundSources;
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
 
@@ -61,12 +88,13 @@ use crate::models::{
     ConnectCommandDto, DrainReport, LibraryStats, LocalAlbum, LocalArtist, LocalDiscoveryTrack,
     LocalPlaylist, LocalTrack, NavidromeCredentials, OfflineTrackEntry, OutboxMutation, OutboxRow,
     OutboxSummary, PersistedPlaybackSession, PinRecord, PinTarget, PlaybackSnapshotDto,
-    PlaybackSource, RemoteAlbumDetail, RemoteArtistDetail, RemoteCatalogAlbum,
+    PlaybackSource, RefusedDecision, RemoteAlbumDetail, RemoteArtistDetail, RemoteCatalogAlbum,
     RemoteCatalogResults, SearchResults, SoulbeetAuth, SyncReport, TrackListQuery, TrackPage,
     VoiceMatchResult,
 };
 use crate::outbox::MutationOutbox;
 use crate::search::SearchEngine;
+use crate::sources::SourcesClient;
 use crate::sync::SyncEngine;
 
 /// Unified offline-first Soulbeet client engine shared across Desktop and Android (via UniFFI).
@@ -88,11 +116,15 @@ pub struct SoulbeetCore {
     mix_settings: tokio::sync::Mutex<Option<mixes::ConfirmedSettings>>,
     search: SearchEngine,
     share: ShareClient,
+    sources: SourcesClient,
+    playlist_import: PlaylistImportClient,
     notifications: NotificationsClient,
     endless: EndlessEngine,
     auto_browse: AutoBrowseEngine,
     connect: Arc<ConnectClient>,
     transfers: Arc<TransfersClient>,
+    library_imports: LibraryImportsClient,
+    playlist_imports: PlaylistImportsClient,
 }
 
 pub(crate) fn normalize_base_url(url: Option<String>) -> Option<String> {
@@ -103,20 +135,40 @@ pub(crate) fn normalize_base_url(url: Option<String>) -> Option<String> {
         .map(str::to_string)
 }
 
-// Never replay a session or request body such as a password change through a redirect.
-fn api_http_client_builder() -> reqwest::ClientBuilder {
+// Desktop also links ring via Dioxus. Select one provider for reqwest and WebSockets.
+fn ensure_tls_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    }
+}
+
+/// Shared native API client. Never replay a session or request body through a redirect.
+pub fn api_http_client_builder() -> reqwest::ClientBuilder {
+    ensure_tls_provider();
     Client::builder()
+        .use_rustls_tls()
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(30))
         .referer(false)
         .redirect(reqwest::redirect::Policy::none())
 }
 
+#[cfg(test)]
+fn test_http_client() -> Client {
+    api_http_client_builder().build().unwrap()
+}
+
 impl SoulbeetCore {
-    pub async fn init(mut config: ClientConfig) -> CoreResult<Self> {
+    pub async fn init(config: ClientConfig) -> CoreResult<Self> {
+        let pool = db::open_pool(&config.db_path).await?;
+        Self::with_pool(config, pool).await
+    }
+
+    async fn with_pool(mut config: ClientConfig, pool: SqlitePool) -> CoreResult<Self> {
+        outbox::end_earlier_deletions(&pool, &config.db_path).await?;
         config.soulbeet_base_url = normalize_base_url(config.soulbeet_base_url);
         let runtime = tokio::runtime::Handle::current();
-        let pool = db::open_pool(&config.db_path).await?;
+        sync::settle_playlists(&pool).await?;
         let locale = Arc::new(LocaleState::load_from_db(&pool).await?);
         let http = api_http_client_builder().build()?;
         let subsonic_http =
@@ -180,6 +232,8 @@ impl SoulbeetCore {
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         )?;
+        let playlist_import =
+            PlaylistImportClient::new(config.soulbeet_base_url.clone(), soulbeet_auth.clone())?;
         let notifications = NotificationsClient::new(
             http.clone(),
             config.soulbeet_base_url.clone(),
@@ -194,11 +248,27 @@ impl SoulbeetCore {
         .with_offline_only(offline_only.clone())
         .with_audio_storage(cache.audio_storage.clone())
         .with_locale_state(locale.clone());
-        let transfers = Arc::new(TransfersClient::new(
+        let transfers = Arc::new(
+            TransfersClient::new(
+                http.clone(),
+                config.soulbeet_base_url.clone(),
+                soulbeet_auth.clone(),
+            )
+            .with_one_star(sync.one_star.clone()),
+        );
+        let sources = transfers.sources();
+        let playlist_imports = PlaylistImportsClient::new(
+            http.clone(),
+            config.soulbeet_base_url.clone(),
+            soulbeet_auth.clone(),
+        );
+        let library_imports = LibraryImportsClient::new(
             http,
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
-        ));
+            runtime.clone(),
+        );
+        library_imports.follow(&transfers);
         let auto_browse = AutoBrowseEngine::new(pool.clone())
             .with_audio_storage(cache.audio_storage.clone())
             .with_locale_state(locale.clone());
@@ -208,6 +278,7 @@ impl SoulbeetCore {
             config.platform,
             soulbeet_auth.clone(),
         ));
+        runtime.spawn(outbox.clone().send_when_connected(connect.subscribe_state()));
 
         Ok(Self {
             pool,
@@ -227,11 +298,15 @@ impl SoulbeetCore {
             mix_settings: tokio::sync::Mutex::new(None),
             search,
             share,
+            sources,
+            playlist_import,
             notifications,
             endless,
             auto_browse,
             connect,
             transfers,
+            library_imports,
+            playlist_imports,
         })
     }
 
@@ -264,6 +339,10 @@ impl SoulbeetCore {
         &self.share
     }
 
+    pub fn playlist_import_client(&self) -> &PlaylistImportClient {
+        &self.playlist_import
+    }
+
     pub fn notifications_client(&self) -> &NotificationsClient {
         &self.notifications
     }
@@ -282,6 +361,15 @@ impl SoulbeetCore {
 
     pub fn transfers_client(&self) -> &TransfersClient {
         &self.transfers
+    }
+
+    pub fn library_imports(&self) -> &LibraryImportsClient {
+        &self.library_imports
+    }
+
+    /// The songs of playlist imports.
+    pub fn playlist_imports(&self) -> &PlaylistImportsClient {
+        &self.playlist_imports
     }
 
     pub fn is_offline_only(&self) -> bool {
@@ -306,11 +394,17 @@ impl SoulbeetCore {
         if let Err(err) = self.replace_auth(auth).await {
             tracing::warn!("Could not clear Discovery history on session change: {err}");
         }
+        self.library_imports.sign_in().await;
     }
 
     pub async fn set_navidrome_credentials(&self, mut creds: NavidromeCredentials) {
         creds.resolve_against_server(self.config.soulbeet_base_url.as_deref());
         *self.navidrome.write().await = Some(creds);
+    }
+
+    /// The account has a music server, so there are songs to ask for.
+    pub async fn has_music_server(&self) -> bool {
+        self.navidrome.read().await.is_some()
     }
 
     pub async fn clear_navidrome_credentials(&self) {
@@ -453,7 +547,8 @@ impl SoulbeetCore {
         if self.is_offline_only() {
             return Err(CoreError::Offline("sync disabled in offline_only mode".into()));
         }
-        self.sync.sync(force_full).await
+        let never = AtomicBool::new(false);
+        self.sync_now_cancellable(force_full, &never).await
     }
 
     pub async fn sync_now_cancellable(
@@ -464,7 +559,9 @@ impl SoulbeetCore {
         if self.is_offline_only() {
             return Err(CoreError::Offline("sync disabled in offline_only mode".into()));
         }
-        self.sync.sync_cancellable(force_full, cancelled).await
+        let report = self.sync.sync_cancellable(force_full, cancelled).await?;
+        self.outbox.server_is_back(cancelled).await?;
+        Ok(report)
     }
 
     /// Fetches a single song (and its parent album when available) from Navidrome and persists
@@ -514,6 +611,11 @@ impl SoulbeetCore {
 
     pub async fn list_tracks_by_playlist(&self, playlist_id: &str) -> CoreResult<Vec<LocalTrack>> {
         db::list_tracks_for_playlist(&self.pool, playlist_id).await
+    }
+
+    /// The Navidrome name of the listener whose playlists are stored, also while offline.
+    pub async fn listener(&self) -> CoreResult<Option<String>> {
+        sync::last_listener(&self.pool).await
     }
 
     pub async fn list_playlists(&self) -> CoreResult<Vec<LocalPlaylist>> {
@@ -596,6 +698,14 @@ impl SoulbeetCore {
         db::list_starred_tracks(&self.pool).await
     }
 
+    pub async fn list_starred_tracks_filtered(
+        &self,
+        offline_only: bool,
+        limit: Option<i64>,
+    ) -> CoreResult<Vec<LocalTrack>> {
+        db::list_starred_tracks_filtered(&self.pool, offline_only, limit).await
+    }
+
     pub async fn list_discovery_triage(
         &self,
         pending_only: bool,
@@ -614,6 +724,16 @@ impl SoulbeetCore {
 
     pub async fn library_stats(&self) -> CoreResult<LibraryStats> {
         db::library_stats(&self.pool).await
+    }
+
+    /// The whole library was fetched at least once, so a list without songs is really empty.
+    pub async fn has_synced(&self) -> CoreResult<bool> {
+        Ok(db::get_cursor(&self.pool, sync::CURSOR_LAST_FULL_SYNC).await?.is_some())
+    }
+
+    /// What the Stats section of Library shows, counted in the local copy.
+    pub async fn library_insights(&self) -> CoreResult<shared::navidrome::LibraryStats> {
+        insights::library_insights(&self.pool).await
     }
 
     // --- Playback, Cache & Cover Art ---
@@ -831,12 +951,31 @@ impl SoulbeetCore {
         self.outbox.enqueue(mutation).await
     }
 
+    /// A rating that waited for Undo. The listener gave it to a song that showed `saw`, and the song
+    /// may have another one by now.
+    pub async fn enqueue_rating(&self, rating: OutboxMutation, saw: u8) -> CoreResult<i64> {
+        self.outbox.enqueue_rating(rating, saw).await
+    }
+
     pub async fn enqueue_mutation_with_key(
         &self,
         mutation: OutboxMutation,
         idempotency_key: String,
     ) -> CoreResult<i64> {
         self.outbox.enqueue_with_key(mutation, idempotency_key).await
+    }
+
+    /// Sends a mutation past the outbox. If it fails nothing is kept and nothing changed here.
+    pub async fn send_mutation_now(&self, mutation: &OutboxMutation) -> CoreResult<()> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline("offline only".into()));
+        }
+        self.outbox.send_now(mutation).await
+    }
+
+    /// Gives up the Drops and deletions that wait when the session ends. Returns their songs.
+    pub async fn discard_removals(&self) -> CoreResult<Vec<String>> {
+        self.outbox.discard_removals().await
     }
 
     pub async fn outbox_summary(&self) -> CoreResult<OutboxSummary> {
@@ -855,8 +994,54 @@ impl SoulbeetCore {
         self.outbox.retry_dead_letters().await
     }
 
+    pub async fn take_refused_decisions(&self) -> CoreResult<Vec<RefusedDecision>> {
+        self.outbox.take_refused_decisions().await
+    }
+
+    /// The hearts that went back since the last call, each told once.
+    pub async fn take_refused_hearts(&self) -> CoreResult<Vec<RefusedHeart>> {
+        hearts::take_refused(&self.pool).await
+    }
+
+    /// The songs the server did not delete, each told once. They are in the library again.
+    pub async fn take_refused_deletions(&self) -> CoreResult<Vec<RefusedDeletion>> {
+        deletions::take_refused(&self.pool).await
+    }
+
+    /// The ratings that waited and were not sent, each told once. The songs keep what they have.
+    pub async fn take_refused_ratings(&self) -> CoreResult<Vec<RefusedRating>> {
+        ratings::take_refused(&self.pool).await
+    }
+
+    /// Takes a song out of the favorites here and tells the server once Undo is over, see
+    /// [`Self::send_heart`]. Undo is a press that puts the heart on again.
+    pub async fn take_heart_off_with_undo(&self, song_id: &str) -> CoreResult<()> {
+        self.outbox.enqueue_with_undo(song_id).await
+    }
+
+    /// Undo is over: the heart goes out with the next [`Self::drain_outbox`].
+    pub async fn send_heart(&self, song_id: &str) -> CoreResult<()> {
+        hearts::release(&self.pool, song_id).await
+    }
+
+    /// Whether the heart of a song is newer here than what a message of the server says about it.
+    pub async fn is_heart_ahead(&self, song_id: &str) -> CoreResult<bool> {
+        hearts::is_ahead(&self.pool, song_id).await
+    }
+
+    /// Sends what waited for the server without its pause.
+    pub async fn send_waiting(&self) -> CoreResult<DrainReport> {
+        self.outbox.server_is_back(&AtomicBool::new(false)).await?;
+        self.outbox.drain().await
+    }
+
     pub async fn drain_outbox(&self) -> CoreResult<DrainReport> {
         self.outbox.drain().await
+    }
+
+    /// Tries everything once more before the session ends, whenever its next turn would have been.
+    pub async fn drain_outbox_last(&self, cancelled: &AtomicBool) -> CoreResult<DrainReport> {
+        self.outbox.drain_last(cancelled).await
     }
 
     pub async fn drain_outbox_cancellable(
@@ -920,7 +1105,18 @@ impl SoulbeetCore {
                 "remote album download disabled in offline_only mode".into(),
             ));
         }
-        self.search.download_remote_album(album).await
+        let batch = self.search.download_remote_album(album).await?;
+        self.transfers.refresh_waiting();
+        Ok(batch)
+    }
+
+    pub fn sources(&self) -> CoreResult<&SourcesClient> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "sources are not searched in offline_only mode".into(),
+            ));
+        }
+        Ok(&self.sources)
     }
 
     pub fn auto_root_tabs(&self) -> Vec<AutoBrowseNode> {
@@ -1034,9 +1230,10 @@ impl SoulbeetCore {
         &self,
         target_device_id: String,
         snapshot: PlaybackSnapshotDto,
+        move_id: Option<String>,
     ) -> CoreResult<()> {
         self.connect
-            .transfer_playback_to(target_device_id, snapshot)
+            .transfer_playback_to(target_device_id, snapshot, move_id)
             .await
     }
 
@@ -1148,6 +1345,15 @@ impl SoulbeetCore {
         self.notifications.mark_notifications_read(ids, all).await
     }
 
+    pub async fn mark_all_notifications_read(&self, up_to: Option<&str>) -> CoreResult<u64> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "notifications disabled in offline_only mode".into(),
+            ));
+        }
+        self.notifications.mark_all_notifications_read(up_to).await
+    }
+
     pub async fn dismiss_notifications(&self, ids: &[String], all: bool) -> CoreResult<u64> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(
@@ -1183,6 +1389,31 @@ impl SoulbeetCore {
         self.transfers.connect().await
     }
 
+    /// Asks for the list of transfers now instead of at the end of the pause before the next
+    /// attempt. Resolves once that attempt is over, to whether the list is up to date.
+    pub async fn retry_transfers_now(&self) -> bool {
+        self.transfers.retry_now().await
+    }
+
+    /// See [`TransfersClient::follow`].
+    pub async fn follow_request(&self, request: FollowedRequest) {
+        self.transfers.follow(request).await;
+        // Its new try takes the place of one that waits.
+        self.transfers.refresh_waiting();
+    }
+
+    /// What was found for the song or album of `job_id`, or none when it waits no more.
+    pub async fn waiting_sources(&self, job_id: &str) -> CoreResult<Option<FoundSources>> {
+        self.sources()?.waiting_sources(job_id).await
+    }
+
+    /// Takes it off the list without a download.
+    pub async fn dismiss_waiting(&self, job_id: &str) -> CoreResult<()> {
+        self.transfers
+            .dismiss_waiting(self.sources()?, job_id)
+            .await
+    }
+
     pub async fn disconnect_transfers_ws(&self) {
         self.transfers.disconnect().await;
     }
@@ -1191,18 +1422,31 @@ impl SoulbeetCore {
         self.transfers.snapshot().await
     }
 
-    pub async fn cancel_download(
-        &self,
-        id: &str,
-        source: &str,
-        backend: Option<&str>,
-    ) -> CoreResult<()> {
+    /// The songs on the list, to find those a catalog names.
+    pub async fn listed_songs(&self) -> ListedSongs {
+        self.transfers.listed_songs().await
+    }
+
+    pub async fn stop_downloads(&self, items: &[String]) -> CoreResult<()> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(
                 "cancel download disabled in offline_only mode".into(),
             ));
         }
-        self.transfers.cancel_download(id, source, backend).await
+        self.transfers.stop_downloads(items).await
+    }
+
+    pub async fn check_library(&self, items: &[String]) -> CoreResult<()> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "library check disabled in offline_only mode".into(),
+            ));
+        }
+        self.transfers.check_library(items).await
+    }
+
+    pub async fn forget_looks(&self) {
+        self.transfers.forget_looks().await;
     }
 
     pub async fn fetch_import_choices(
@@ -1217,26 +1461,62 @@ impl SoulbeetCore {
         self.transfers.fetch_import_choices(item).await
     }
 
+    pub async fn job_diagnostics(
+        &self,
+        job_id: &str,
+    ) -> CoreResult<shared::download::JobDiagnostics> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "diagnostics disabled in offline_only mode".into(),
+            ));
+        }
+        self.transfers.job_diagnostics(job_id).await
+    }
+
     pub async fn resolve_import_choice(
         &self,
         item: &str,
         choice: shared::download::ImportChoice,
+        job: Option<String>,
     ) -> CoreResult<()> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(
                 "match picker disabled in offline_only mode".into(),
             ));
         }
-        self.transfers.resolve_import_choice(item, choice).await
+        self.transfers
+            .resolve_import_choice(item, choice, job)
+            .await
     }
 
-    pub async fn discard_transfers(&self, items: &[String]) -> CoreResult<()> {
+    pub async fn clear_transfer_history(&self, items: &[String]) -> u32 {
+        self.transfers.clear_history(items).await
+    }
+
+    pub async fn dismiss_transfers(&self, items: &[String]) -> u32 {
+        self.transfers.dismiss(items).await
+    }
+
+    pub async fn preview_discard(&self, item: &str) -> CoreResult<shared::download::DiscardReply> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(
-                "discard transfers disabled in offline_only mode".into(),
+                "discarding downloads disabled in offline_only mode".into(),
             ));
         }
-        self.transfers.discard_transfers(items).await
+        self.transfers.preview_discard(item).await
+    }
+
+    pub async fn discard_downloads(
+        &self,
+        item: &str,
+        scope: &str,
+    ) -> CoreResult<shared::download::DiscardReply> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "discarding downloads disabled in offline_only mode".into(),
+            ));
+        }
+        self.transfers.discard_downloads(item, scope).await
     }
 
     pub async fn change_password(
@@ -1252,6 +1532,31 @@ impl SoulbeetCore {
         self.transfers
             .change_password(current_password, new_password)
             .await
+    }
+
+    fn online_for_pairing(&self) -> CoreResult<()> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "linking a device disabled in offline_only mode".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Makes a one-time code that signs this listener in on another device.
+    pub async fn create_pairing_code(&self) -> CoreResult<CreatePairingResponse> {
+        self.online_for_pairing()?;
+        self.transfers.create_pairing_code().await
+    }
+
+    pub async fn pairing_status(&self, id: &str) -> CoreResult<PairingStatusResponse> {
+        self.online_for_pairing()?;
+        self.transfers.pairing_status(id).await
+    }
+
+    pub async fn revoke_pairing_code(&self, id: &str) -> CoreResult<()> {
+        self.online_for_pairing()?;
+        self.transfers.revoke_pairing_code(id).await
     }
 
     // --- Endless Continuation, Radio & Sonic Availability ---

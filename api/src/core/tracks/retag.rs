@@ -1168,6 +1168,8 @@ mod tests {
             kind: MatchKind::Album,
             candidates: vec![candidate("MusicBrainz", release_id)],
             missing_tags: false,
+            job: None,
+            files: None,
         }
     }
 

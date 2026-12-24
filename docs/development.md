@@ -19,6 +19,18 @@ Start with the tests closest to the change, then cover the clients and services 
 
 For changes to Android seeking, buffering or stream reuse, run the [seek checks](#verifying-android-seeks). For Android player UI changes, [check the layout](#checking-the-android-player-layout) on the candidate build.
 
+### Verifying queue and playlist confirmations
+
+On Android, web and desktop, add a track to the queue and immediately open **Add to Playlist**. Check that the first message clears, only one confirmation appears after saving, and the last row stays reachable. Try two actions in quick succession. Check that the second message replaces the first and gets its own timeout. Taps and clicks should reach the controls underneath. Try the same flow with a shared song and while controlling another device.
+
+Web and desktop share `ui::FloatingNotice`. Use the player’s enqueue methods for listener actions. The player supplies feedback once, so menus should just dispatch the action. Connect replays dispatch silently. For a native dialog, check that only its live region announces the message. Keep actions such as Undo accessible separately.
+
+### Testing native HTTPS
+
+The shared Rust HTTP and WebSocket clients use rustls with AWS-LC. Android uses bundled Conscrypt for OkHttp and keeps the platform trust manager. Run `cargo test --locked -p client-core --test tls` and `(cd android && ./gradlew :android-media:testDebugUnitTest --tests '*SoulbeetHttpTest' --tests '*SameOriginHttpDataSourceTest')`. The loopback servers test TLS 1.3 with only `X25519MLKEM768`, conventional TLS 1.3, TLS 1.2 and rejection of an untrusted certificate.
+
+For a device check, use a test server with a trusted certificate. Check the negotiated group in the proxy log for sign-in, library refresh, artwork, direct and proxied streams, and a Connect reconnect. Seek on both streams, reopen with the saved account and repeat on a conventional HTTPS server. Keep request bodies, cookies and signed URLs out of the logs.
+
 ### Testing upgrades
 
 Keep committed SQL files in `api/migrations/` and `lib/client-core/migrations/` unchanged. SQLx checks the entire file, including comments. Give each new migration a version higher than the last one in its directory. A preview APK can already have applied a migration before a release is tagged.
@@ -88,7 +100,7 @@ docker compose -f docker-compose.dev.yml up --build
 
 ### Published image builds
 
-The image workflow builds the server once per architecture. The tier builds use the same commit, build ID and `SOURCE_DATE_EPOCH=0` so they can reuse the server cache. The end-to-end build shares the epoch because Docker includes it in the cache key for `WORKDIR`.
+The image workflow builds the server once per architecture. The tier builds use the same commit, build ID and `SOURCE_DATE_EPOCH=0` so they can reuse the server cache. The end-to-end build shares the epoch because Docker includes it in the cache key for `WORKDIR`. On GitHub the browser tests run side by side in several legs, and those that change the whole instance have a leg of their own; `npx playwright test` in `e2e/` still runs all of them.
 
 The published images use the Unix epoch for the image creation time and rewritten file timestamps. Docker may show a creation date in 1970. Check the `org.opencontainers.image.created` and `org.opencontainers.image.revision` labels for the build time and source commit. The Dockerfile keeps the epoch out of the installation commands and precompiles Python bytecode with hashes so it remains valid after export.
 
@@ -173,9 +185,18 @@ Prerequisites: `cargo-ndk` (`cargo install cargo-ndk`), Rust Android targets (`a
    ./gradlew testDebugUnitTest :app:assembleDebug
    ```
 
+### Checking Android TV
+
+Build the usual APK with the ABI of the test device. For the Android TV x86_64 emulator use `./scripts/build-android-core.sh --profile debug --abis x86_64` before assembling. The phone launcher and the Leanback launcher use the same activity. Check a landscape phone separately to confirm it still shows the phone UI.
+
+1. Upgrade a paired TV in place and reopen it twice. Check the existing account, device name and paused queue. Also try a fresh install from the TV launcher. Use the remote to enter the server address, retry an expired code and pair with a new one.
+2. With no second player, play a playlist and a mix. Try Previous, Play or Pause, Next and the remote's media keys. Press Back, confirm the same card has focus, then reopen the player without restarting the song. Check a long row, large text and a long translation.
+3. Start playback elsewhere on the same account. Verify that the TV waits for **Play on this TV** and picks up the queue and position. From **Devices**, control the TV, load an individual track and change the queue. Disconnect and reconnect the controller.
+4. Leave the app during playback, then while paused. Check that playback continues in the first case and the idle TV drops out of Devices in the second. Reopen, select the device name, cancel sign-out, then confirm sign-out on a disposable account.
+
 ### Verifying Android seeks
 
-The Android CI job runs `SameOriginHttpDataSourceTest` against a loopback HTTP server. The tests count requests and check the returned audio bytes, offsets, session changes and Offline Only behavior. Run them from `android/` with `./gradlew :android-media:testDebugUnitTest --tests '*SameOriginHttpDataSourceTest'`.
+The Android CI job runs `SameOriginHttpDataSourceTest` against a loopback HTTP server. The tests count requests and check the returned audio bytes, offsets, session changes and Offline only behavior. Run them from `android/` with `./gradlew :android-media:testDebugUnitTest --tests '*SameOriginHttpDataSourceTest'`.
 
 For a device check, use a test account with queue prefetch downloads disabled and a server that logs the track ID, offset, status, range and bytes sent. Keep tokens and full URLs out of logs. Use a short song that fits in the player buffer followed by a longer one. Record initial requests separately and check both songs after each drag.
 
@@ -211,26 +232,50 @@ Check the installed app with system bars visible. Try 400 × 400, 560 × 465, 59
 
 At 560 × 320 dp, control another player and open Library. With a 24 dp side cutout and 24 dp bars at the top and bottom, scroll to a playlist. At both normal and 150% text size, check that the playlist row fits above the player and opens on tap. Check the same row with three-button navigation on the side. The device name should be visible beside the arrow, and tapping it should open Devices.
 
-At 320 × 560 dp with a 48 dp cutout and a 24 dp gesture bar, check that all five rating stars fit above the local playback controls. When controlling another player, check both timestamps and the full volume control, then scroll to the ratings. At 400 × 400 dp, open the preview explanation, check that the cover and title stay clear of it, dismiss it and scroll to Keep and Drop.
+On Android, open a shared song, tap **Play Now**, then open **Add to Playlist** from Now Playing. With six editable playlists at 390 × 844 dp, check that the entire last row fits on first open at normal and 150% text size. Try an immediate upward swipe, background the app and reopen it. Repeat with a longer list, scroll to the end and tap the last row. Check that the selected playlist gains the song once. Repeat directly from the shared song and from a song menu in a shared album. Queue a song and immediately open the picker. Check that the queue confirmation clears and that no rows move. After a successful save, check the playlist name below the status bar and tap through the confirmation. Repeat with a failed save and check that retry works.
 
-Check that Previous, Play or Pause, and Next stay visible while scrolling. Drag the seek bar, scroll vertically starting on it, then open Lyrics. Repeat while controlling another device and check the volume. Close the player and compare the divider gaps, both with a song loaded and after clearing the queue. With no local song, only the tabs should remain. An idle remote player keeps its name and a muted Play icon without a seek bar or format badge.
+Check list sheets at 560 × 320 dp and 150% text. Open a seasonal mix, swipe up from its heading and play the last song. Repeat after returning from the background. From a scrolled playlist, open an album and check that its heading is visible. Select the last recipient in Share, check that Share remains reachable, then check Done on the result. In Download options, let one of several songs be refused and check that its next step stays in reach below the list, also after ten seconds and at 320 × 640 dp. Open New Playlist and scroll to Description. In the removal confirmation, scroll past a long list of listeners and cancel.
+
+Check **Hide from my mixes** on a shared song and album at normal and 150% text. On a 390 dp phone, the full label should fit on one line with Cancel below it. Check the German label at 320 dp. Verify that the explanation mentions the one-star rating and that hiding an album shows the total number of songs. Test both actions with sample music.
+
+For new Android sheets, use `SheetList` with `sheetSection` for the heading and `items` for the rows. Use `SheetContent` when an action needs to stay visible while the list scrolls. Call `FloatingNotice` inside the sheet for temporary messages. It floats below the status bar in a separate window so it never changes the scroll range. Verify that only the front sheet shows a message and that all visible rows stay in place as it appears and disappears. Add a case to `SheetScrollingTest` that checks the final row’s complete bounds and taps it.
+
+At 320 × 560 dp with a 48 dp cutout and a 24 dp gesture bar, check that all five rating stars fit above the local playback controls. When controlling another player, check both timestamps and the full volume control, then scroll to the ratings. At 400 × 400 dp, open the preview explanation, check that the cover and title stay clear of it, dismiss it and scroll to Drop, Favorite & keep and Keep. At normal text size the cover shrinks far enough there to show them and the stars without scrolling.
+
+Play new songs on one client and control it from another. Press **Drop** twice quickly: one song leaves, on both. Press **Undo**, then Previous: the song is back at its place. Press **Keep** and pause: it stays kept on both. Turn off the network of either client for a few seconds: the buttons go pale in their places and work again after it. Close the client that plays: control ends after a minute with a message. `e2e/tests/remote-decisions.spec.ts` does the same with two browser windows, and `RemoteDecisionTest` and `TvConnectTest` cover the phone and a TV without its screen.
+
+Check that Previous, Play or Pause, and Next stay visible while scrolling. Drag the seek bar, scroll vertically starting on it, then open Lyrics. The line that is sung must be whole, and the seek bar, the choices and the stars must still be reachable, also at 320 × 488 and 400 × 400 dp and on a website of 360 × 512 px. Repeat while controlling another device and check the volume. Close the player and compare the divider gaps, both with a song loaded and after clearing the queue. With no local song, only the tabs should remain. An idle remote player keeps its name and a muted Play icon without a seek bar or format badge.
 
 On the mini-player, hold a sideways swipe from the title across Play. The whole row should stay highlighted, even if you reverse direction. Return to the start and release. The song and queue should stay put. Repeat from Play and finish a left swipe to advance once. Check that dragging the seek bar never lights the song row. With a mouse, point at the cover, each button and the empty space between them. The empty space should stay clear. Repeat at 560 × 320 with three-button navigation and 150% text to check the space for the title.
 
 ## Refreshing the screenshots
 
-The pictures in [screenshots](../screenshots) (`home.png`, `onboarding.png`, `vibe.png`, `library-care.png`, `discover.png`, `search.png`, `album.png`, `dashboard.png`, `downloads.png`, `settings.png`, `mobile.png`) are taken on the e2e stub stack, so they need no running Soulbeet, no account, and no real external service. The specs register their own account, search the stub MusicBrainz for "Night Garden" (fixture albums kept for the pictures), and stage the rest in the browser: drawn covers, the downloads panel part way through an album, a Navidrome library for the dashboard and its health, a personal library folder, and the version check. The downloader and beets report their real health.
+### Android
 
-1. Build the app (the stack runs the release binary) from the repository root:
+The README opens with two captures from the [Android app](#android-and-android-auto-android). Use a portrait emulator with a sample library and album art. Set `ANDROID_SERIAL` to that emulator's serial from `adb devices`. The current pair uses a 1080 × 2322 display at 390 dpi with gesture navigation.
+
+1. Start a track on Home. Wait for artwork to load and any temporary messages to clear. Capture the full screen with the mini player and all four tabs visible.
    ```bash
-   npm ci && npx @tailwindcss/cli -i ./web/assets/input.css -o ./web/assets/tailwind.css
-   dx bundle --package web --release
+   adb -s "$ANDROID_SERIAL" exec-out screencap -p > screenshots/mobile.png
    ```
-2. Start the stub stack and take the pictures:
+2. Tap the title in the mini player to open Now Playing. Keep the same track and display settings.
    ```bash
-   cd e2e && npm ci && npx playwright install chromium
-   scripts/dev-stack.sh up
-   npm run screenshots
-   scripts/dev-stack.sh down
+   adb -s "$ANDROID_SERIAL" exec-out screencap -p > screenshots/mobile-player.png
    ```
-   The stack needs a Python 3.11 interpreter, as in the image (`PYTHON=/path/to/python3.11` if it is not `python3.11` on the PATH).
+3. Check both images side by side for matching artwork, song and rating. Check for private details, clipped controls and notifications before committing. Update the README alt text if the sample changes.
+
+### Web
+
+The desktop gallery uses the [seeded local build](#seeded-local-dev-build). Its sample library and mock Navidrome provide the albums, artwork and playback. Playwright stages the service checks, transfers and library statistics in the browser.
+
+Install the web build tools, `sqlite3` and `ffmpeg`. From the repository root, run
+
+```bash
+npm ci
+(cd e2e && npm ci && npx playwright install chromium)
+./scripts/dev-seeded.sh up --local-only --build
+(cd e2e && E2E_BASE_URL=http://127.0.0.1:9766 npm run screenshots)
+./scripts/dev-seeded.sh down
+```
+
+The mobile web test saves its images under `e2e/test-results/` so refreshing the web gallery leaves the Android screenshots intact.

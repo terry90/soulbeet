@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use reqwest::redirect::Policy;
 use serde::de::DeserializeOwned;
+use shared::catalog_search::CatalogSection;
 use shared::metadata::{
     AlbumWithTracks, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist,
     CatalogProvider, CatalogTrack, UnifiedCatalogSearch,
@@ -17,7 +18,7 @@ use super::models::{
     Envelope, PlaylistResponse, PlaylistTrackItem, RadioTrack,
 };
 use crate::catalog_rank::{
-    clean_release_date, dedup_and_order_artist_albums, dedup_artist_top_tracks,
+    clean_release_date, date_albums, dedup_and_order_artist_albums, dedup_artist_top_tracks,
     format_duration_secs, map_record_type, pick_url, rank_and_dedup_deezer_albums,
     rank_and_dedup_deezer_artists, rank_and_dedup_deezer_tracks,
 };
@@ -42,6 +43,9 @@ const ALBUM_TRACKS_PAGE_SIZE: usize = 50;
 
 /// Maximum extra `/album/{id}/tracks` pages fetched per album detail request.
 const MAX_ALBUM_TRACK_PAGES: usize = 20;
+
+/// Albums read of an artist's discography.
+const ALBUMS_LIMIT: usize = 100;
 
 /// Maximum total tracks collected for a single Deezer album detail.
 const MAX_ALBUM_TRACKS: usize = 1000;
@@ -85,7 +89,7 @@ fn bound_cache_fragment(raw: &str) -> String {
     format!("{prefix}:sha256:{hex}")
 }
 
-fn search_cache_fragment(query: &str) -> String {
+pub(crate) fn search_cache_fragment(query: &str) -> String {
     let folded = fold_search_text(query);
     let raw = if folded.is_empty() {
         query.trim().to_lowercase()
@@ -111,9 +115,10 @@ fn interactive_pace(pace: Pace) -> Pace {
 }
 
 /// Deezer's keyless public API, reduced to the calls discovery and catalog search need.
+#[derive(Clone)]
 pub struct DeezerClient {
-    http: PoliteClient,
-    interactive_http: PoliteClient,
+    http: Arc<PoliteClient>,
+    interactive_http: Arc<PoliteClient>,
     base_url: String,
     pace: Pace,
     cache: Arc<dyn KnowledgeCache>,
@@ -130,8 +135,8 @@ impl DeezerClient {
             PoliteClient::new(base_url, "Deezer", interactive_pace(pace))?
                 .with_quota_check(is_quota_error);
         Ok(Self {
-            http,
-            interactive_http,
+            http: Arc::new(http),
+            interactive_http: Arc::new(interactive_http),
             base_url: base_url.trim_end_matches('/').to_string(),
             pace,
             cache,
@@ -149,8 +154,8 @@ impl DeezerClient {
             PoliteClient::without_redirects(base_url, "Deezer", interactive_pace(pace))?
                 .with_quota_check(is_quota_error);
         Ok(Self {
-            http,
-            interactive_http,
+            http: Arc::new(http),
+            interactive_http: Arc::new(interactive_http),
             base_url: base_url.trim_end_matches('/').to_string(),
             pace,
             cache,
@@ -487,12 +492,51 @@ impl DeezerClient {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        self.artist_albums_with(&self.http, id, limit).await
+    }
+
+    async fn artist_albums_with(
+        &self,
+        http: &PoliteClient,
+        id: u64,
+        limit: usize,
+    ) -> Result<Vec<DeezerArtistAlbum>, KnowledgeError> {
         let key = format!("kc1:deezer:artist_albums:{id}:{limit}");
         cached(self.cache.as_ref(), &key, TTL_DEEZER_DETAIL, async {
-            self.list(&format!("/artist/{id}/albums?limit={limit}"))
+            self.list_with(http, &format!("/artist/{id}/albums?limit={limit}"))
                 .await
         })
         .await
+    }
+
+    /// Deezer finds albums without their dates, so those of the first artists come from their
+    /// discographies. One that takes longer than a moment goes on for the next search, and until
+    /// then its albums go without their year.
+    async fn date_found_albums(&self, albums: &mut [CatalogAlbum]) {
+        const ARTISTS: usize = 2;
+        const WAIT: Duration = Duration::from_millis(300);
+        let mut artists: Vec<String> = Vec::new();
+        for id in albums.iter().filter_map(|album| album.artist_id.as_ref()) {
+            if !artists.contains(id) {
+                artists.push(id.clone());
+            }
+        }
+        let asked = artists.into_iter().take(ARTISTS).filter_map(|artist| {
+            let id = artist.strip_prefix("deezer:artist:")?.parse().ok()?;
+            let client = self.clone();
+            let albums = tokio::spawn(async move {
+                let http = &client.interactive_http;
+                client.artist_albums_with(http, id, ALBUMS_LIMIT).await
+            });
+            Some(async move {
+                let found = tokio::time::timeout(WAIT, albums).await;
+                let found = found.ok().and_then(Result::ok).and_then(Result::ok);
+                (artist, found.unwrap_or_default())
+            })
+        });
+        for (artist, discography) in futures::future::join_all(asked).await {
+            date_albums(albums, &artist, &discography);
+        }
     }
 
     pub async fn artist_top_tracks(
@@ -539,6 +583,7 @@ impl DeezerClient {
                 tracks: Vec::new(),
                 albums: Vec::new(),
                 artists: Vec::new(),
+                unanswered: Vec::new(),
             });
         }
 
@@ -548,41 +593,30 @@ impl DeezerClient {
             self.search_artists_with(&self.interactive_http, trimmed, 15),
         );
 
-        let (raw_tracks, raw_albums, raw_artists) = match (tracks_res, albums_res, artists_res) {
-            (Err(e_tracks), Err(_), Err(_)) => return Err(e_tracks),
-            (tracks_res, albums_res, artists_res) => {
-                let raw_tracks = match tracks_res {
-                    Ok(v) => v,
-                    Err(e) => {
-                        tracing::warn!("Deezer unified track search failed (continuing with partial results): {e}");
-                        Vec::new()
-                    }
-                };
-                let raw_albums = match albums_res {
-                    Ok(v) => v,
-                    Err(e) => {
-                        tracing::warn!("Deezer unified album search failed (continuing with partial results): {e}");
-                        Vec::new()
-                    }
-                };
-                let raw_artists = match artists_res {
-                    Ok(v) => v,
-                    Err(e) => {
-                        tracing::warn!("Deezer unified artist search failed (continuing with partial results): {e}");
-                        Vec::new()
-                    }
-                };
-                (raw_tracks, raw_albums, raw_artists)
-            }
-        };
+        let (raw_tracks, raw_albums, raw_artists, unanswered) =
+            match (tracks_res, albums_res, artists_res) {
+                (Err(e_tracks), Err(_), Err(_)) => return Err(e_tracks),
+                (tracks, albums, artists) => {
+                    let mut unanswered = Vec::new();
+                    (
+                        heard(CatalogSection::Tracks, tracks, &mut unanswered),
+                        heard(CatalogSection::Albums, albums, &mut unanswered),
+                        heard(CatalogSection::Artists, artists, &mut unanswered),
+                        unanswered,
+                    )
+                }
+            };
 
+        let mut albums = rank_and_dedup_deezer_albums(trimmed, raw_albums, limit);
+        self.date_found_albums(&mut albums).await;
         Ok(UnifiedCatalogSearch {
             query: trimmed.to_string(),
             provider: CatalogProvider::Deezer,
             fallback_used: false,
             tracks: rank_and_dedup_deezer_tracks(trimmed, raw_tracks, limit),
-            albums: rank_and_dedup_deezer_albums(trimmed, raw_albums, limit),
+            albums,
             artists: rank_and_dedup_deezer_artists(trimmed, raw_artists, limit),
+            unanswered,
         })
     }
 
@@ -667,7 +701,6 @@ impl DeezerClient {
         &self,
         id: u64,
     ) -> Result<Option<ArtistCatalog>, KnowledgeError> {
-        const ALBUMS_LIMIT: usize = 100;
         const TOP_TRACKS_LIMIT: usize = 25;
 
         let Some(detail) = self.artist_detail(id).await? else {
@@ -965,6 +998,19 @@ impl DeezerClient {
             }),
         }
     }
+}
+
+/// The rows of one kind, or a note that Deezer said nothing about it.
+fn heard<T>(
+    section: CatalogSection,
+    answer: Result<Vec<T>, KnowledgeError>,
+    unanswered: &mut Vec<CatalogSection>,
+) -> Vec<T> {
+    answer.unwrap_or_else(|e| {
+        tracing::warn!("Deezer did not answer about {section:?}, going on without: {e}");
+        unanswered.push(section);
+        Vec::new()
+    })
 }
 
 /// Code 4 is Deezer's quota answer, sent with HTTP 200.
@@ -1367,6 +1413,8 @@ mod tests {
             Some("Agents Of Fortune")
         );
         assert_eq!(unified.albums[0].title, "Agents Of Fortune");
+        // The search itself does not date its albums. The discography is known already here.
+        assert_eq!(unified.albums[0].release_date.as_deref(), Some("1976-05-21"));
         assert_eq!(unified.artists[0].name, "Blue Öyster Cult");
         assert_eq!(seen.lock().unwrap().len(), 7);
     }
@@ -1393,6 +1441,91 @@ mod tests {
             ttls[0].0
         );
         assert!(ttls[0].0.len() <= 220, "cache key too long: {}", ttls[0].0.len());
+    }
+
+    #[tokio::test]
+    async fn found_albums_are_dated_from_their_artists_and_stay_without_a_discography() {
+        use crate::test_http::serve_fn;
+
+        let (base, seen) = serve_fn(|req| match req.target.as_str() {
+            t if t.starts_with("/search/album?") => ok(r#"{
+                "data": [
+                    {"id": 1, "title": "Harbor", "artist": {"id": 7, "name": "Static Harbor"}},
+                    {"id": 2, "title": "Harbor Lights (Deluxe)", "artist": {"id": 7, "name": "Static Harbor"}},
+                    {"id": 3, "title": "Harbor", "artist": {"id": 8, "name": "Mira Vale"}},
+                    {"id": 4, "title": "Quiet Harbor", "artist": {"id": 7, "name": "Static Harbor"}}
+                ]
+            }"#),
+            t if t.starts_with("/search/") => ok(r#"{"data": []}"#),
+            "/artist/7/albums?limit=100" => ok(r#"{
+                "data": [
+                    {"id": 1, "title": "Harbor", "release_date": "2019-05-10"},
+                    {"id": 9, "title": "Harbor Lights", "release_date": "2021-02-01"},
+                    {"id": 10, "title": "Quiet Harbor (Remastered)", "release_date": "2022-04-08"},
+                    {"id": 11, "title": "Quiet Harbor", "release_date": "2009-04-08"}
+                ]
+            }"#),
+            "/artist/8/albums?limit=100" => Reply { status: 404, body: String::new() },
+            other => panic!("unexpected target: {other}"),
+        });
+        let dz = client(&base);
+        let found = dz.search_unified("harbor", 10).await.unwrap();
+        let mut dated: Vec<_> = (found.albums.iter())
+            .map(|album| (album.id.as_str(), album.release_date.as_deref()))
+            .collect();
+        dated.sort_unstable();
+        assert_eq!(
+            dated,
+            [
+                ("deezer:album:1", Some("2019-05-10")),
+                ("deezer:album:2", Some("2021-02-01")),
+                ("deezer:album:3", None),
+                ("deezer:album:4", None),
+            ],
+            "nobody knows which of the two years a third edition has"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 5, "one discography for each artist");
+    }
+
+    #[tokio::test]
+    async fn a_slow_discography_holds_nothing_back_and_dates_the_next_search() {
+        use crate::test_http::serve_fn;
+        use std::sync::mpsc;
+        use std::sync::Mutex;
+
+        let (answer, wait) = mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let (base, seen) = serve_fn(move |req| match req.target.as_str() {
+            t if t.starts_with("/search/album?") => ok(r#"{
+                "data": [{"id": 1, "title": "Harbor", "artist": {"id": 7, "name": "Static Harbor"}}]
+            }"#),
+            t if t.starts_with("/search/") => ok(r#"{"data": []}"#),
+            _ => {
+                let _ = wait.lock().unwrap().recv();
+                ok(r#"{"data": [{"id": 1, "title": "Harbor", "release_date": "2019-05-10"}]}"#)
+            }
+        });
+        let dz = client(&base);
+        let search = || async { dz.search_unified("harbor", 10).await.unwrap().albums };
+        let found = tokio::time::timeout(Duration::from_millis(1000), search()).await;
+        let found = found.expect("the search waits for the years");
+        assert_eq!(found[0].release_date, None);
+
+        answer.send(()).unwrap();
+        for _ in 0..100 {
+            if seen.lock().unwrap().iter().any(|req| req.target.starts_with("/artist/7")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut found = search().await;
+        for _ in 0..10 {
+            if found[0].release_date.is_some() {
+                break;
+            }
+            found = search().await;
+        }
+        assert_eq!(found[0].release_date.as_deref(), Some("2019-05-10"));
     }
 
     #[tokio::test]
@@ -1427,6 +1560,7 @@ mod tests {
         assert!(res.albums.is_empty());
         assert_eq!(res.artists.len(), 1);
         assert_eq!(res.artists[0].name, "Daft Punk");
+        assert_eq!(res.unanswered, [CatalogSection::Albums]);
     }
 
     #[tokio::test]

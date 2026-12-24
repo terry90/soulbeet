@@ -79,6 +79,7 @@ class OfflineSyncWorker(
                     )
                 }
                 SoulbeetMediaRepository.shared.notifyMixesSynced()
+                core.nextPinRetryAt()?.let { SoulbeetWorkScheduler.enqueueManualPins(applicationContext, at = it) }
                 if (retry) return Result.retry()
             }
             if (runAutoCache && !core.isOfflineOnly()) {
@@ -165,6 +166,7 @@ class OfflineSyncWorker(
 object SoulbeetWorkScheduler {
 
     const val WORK_MANUAL_PINS: String = "soulbeet_manual_pins"
+    const val TAG_PIN_RETRY: String = "soulbeet_pin_retry"
     const val TAG_OUTBOX_RETRY: String = "soulbeet_outbox_retry"
     const val WORK_PERIODIC_SYNC: String = "soulbeet_periodic_sync"
     const val WORK_PERIODIC_AUTO_CACHE: String = "soulbeet_periodic_auto_cache"
@@ -241,9 +243,10 @@ object SoulbeetWorkScheduler {
 
     /**
      * User-requested transfers use any connected network, with the selected quality
-     * re-evaluated for each batch. Automatic rules remain separately constrained.
+     * re-evaluated for each batch. Automatic rules remain separately constrained. With [at],
+     * in seconds since 1970, the songs that failed are asked for again then.
      */
-    fun enqueueManualPins(context: Context, onlyIfIdle: Boolean = false) {
+    fun enqueueManualPins(context: Context, onlyIfIdle: Boolean = false, at: Long? = null) {
         val request = OneTimeWorkRequestBuilder<OfflineSyncWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setInputData(
@@ -254,13 +257,15 @@ object SoulbeetWorkScheduler {
                     .build(),
             )
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.SECONDS)
-            .build()
+        if (at != null) request.setInitialDelay(secondsUntil(at), TimeUnit.SECONDS).addTag(TAG_PIN_RETRY)
         WorkManager.getInstance(context).enqueueUniqueWork(
-            WORK_MANUAL_PINS,
-            if (onlyIfIdle) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.APPEND_OR_REPLACE,
-            request,
+            if (at == null) WORK_MANUAL_PINS else "${TAG_PIN_RETRY}_$at",
+            if (onlyIfIdle || at != null) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.APPEND_OR_REPLACE,
+            request.build(),
         )
     }
+
+    private fun secondsUntil(at: Long): Long = (at - System.currentTimeMillis() / 1000L).coerceAtLeast(0L)
 
     suspend fun syncLibrary(context: Context, core: CoreClient, forceFull: Boolean = false): FfiSyncReport =
         syncAndSchedulePins(core, forceFull) { enqueueManualPins(context) }
@@ -272,7 +277,9 @@ object SoulbeetWorkScheduler {
         forceFull: Boolean,
         schedule: () -> Unit,
     ): FfiSyncReport = core.syncNow(forceFull).also {
-        if (!core.isOfflineOnly() && core.listPinnedTargets().isNotEmpty()) schedule()
+        if (ManualPinDownloads.restore(core) && !core.isOfflineOnly()) schedule()
+        // It only succeeds with a music server, which can have been connected on another device.
+        SoulbeetMediaRepository.shared.forgetFailure(PlaybackFailure.NO_SERVER)
     }
 
     suspend fun drainOutbox(context: Context, core: CoreClient): FfiDrainReport =
@@ -307,8 +314,7 @@ object SoulbeetWorkScheduler {
         // Keep future deadlines off the immediate chain: a new edit for a different
         // song must never wait behind another song's retry. Coalesce identical wakeups.
         if (deadline != null) {
-            val delay = (deadline - System.currentTimeMillis() / 1000L).coerceAtLeast(0L)
-            request.setInitialDelay(delay, TimeUnit.SECONDS).addTag(TAG_OUTBOX_RETRY)
+            request.setInitialDelay(secondsUntil(deadline), TimeUnit.SECONDS).addTag(TAG_OUTBOX_RETRY)
         }
         WorkManager.getInstance(context).enqueueUniqueWork(
             if (deadline == null) WORK_IMMEDIATE_OUTBOX_DRAIN else "${TAG_OUTBOX_RETRY}_$deadline",

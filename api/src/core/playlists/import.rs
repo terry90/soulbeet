@@ -5,17 +5,19 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use shared::backends::{delivery, Delivery};
+use shared::download::MatchChoices;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::playlist_import::{
-    CommitPlaylistImportRequest, CommitPlaylistImportResponse, ExternalPlaylist,
-    ImportJobCandidate, ImportJobSummary, ImportMatchStatus, ImportPreviewTrack,
-    PlaylistImportPreview, PlaylistImportTarget, ResolvedShareUrl,
+    CommitPlaylistImportRequest, CommitPlaylistImportResponse, CommitPlaylistImportTrack,
+    ExternalPlaylist, ImportJobCandidate, ImportJobSummary, ImportMatchStatus, ImportPreviewTrack,
+    PlaylistImportPreview, PlaylistImportTarget, ResolvedShareUrl, HISTORY_STATES,
 };
 use soulbeet::playlist_import::share_url::{resolve_share_text, ResolvedExternalShare};
 use soulbeet::playlist_import::{resolve_playlist_url, PlaylistImportError, MAX_PLAYLIST_TRACKS};
 use tracing::warn;
 
 use super::fill::{self, PlaylistTarget};
+use super::import_outcomes::outcome_of;
 use super::NewPlaylist;
 use crate::auth::UserCtx;
 use crate::core::acquire::AUTO_SELECT_SCORE_THRESHOLD;
@@ -28,13 +30,15 @@ use crate::core::jobs::retry::{
 use crate::core::jobs::runner::Acquire;
 use crate::core::jobs::{
     allowed, ensure_with_origin, job_failure, job_not_found, job_view, recent_failures, untried,
-    untried_given, views_of, EnsureItem, EnsureRefusal, RetryMode, Wanted,
+    untried_given, views_of, EnsureItem, EnsureRefusal, Ensured, RetryMode, Wanted,
 };
 use crate::core::library::{find, navidrome_for, MatchKind, Reference};
 use crate::core::sources::{candidate_id, parse_candidate_id};
+use crate::import_queue::RetryKey;
 use crate::ledger::store;
-use crate::ledger::{BatchOrigin, JobOptions, JobState, Pick, SourceFilters, TERMINAL_SQL};
+use crate::ledger::{BatchOrigin, JobKind, JobOptions, JobState, Pick, SourceFilters};
 use crate::server_fns::download::failover::MAX_SOURCES_PER_TRACK;
+use crate::server_fns::{PlaylistImportDecision, PlaylistImportOutcome};
 use crate::services::NavidromeLookupError;
 
 const PREVIEW_LOOKUP_CONCURRENCY: usize = 8;
@@ -174,10 +178,10 @@ pub(crate) async fn preview_external_playlist(
         Err(e) => return Err(e.failure(Stage::LibraryCheck, e.to_string())),
     };
 
-    let library_checked = navi.is_some();
+    let linked = navi.is_some();
     let total = external.tracks.len();
 
-    let tracks = if let Some(navi) = navi {
+    let tracks: Vec<ImportPreviewTrack> = if let Some(navi) = navi {
         let mut results: Vec<(usize, ImportPreviewTrack)> =
             futures::stream::iter(external.tracks.into_iter().enumerate().map(|(index, t)| {
                 let navi = navi.clone();
@@ -189,6 +193,7 @@ pub(crate) async fn preview_external_playlist(
                         recording_mbid: t.recording_mbid.clone(),
                         duration_s: t.duration_s,
                     };
+                    let mut lookup_failed = false;
                     let (match_status, matched_song_id, matched_label) =
                         match find(&navi, &reference).await {
                             Ok(found) => match found.matches.into_iter().next() {
@@ -214,6 +219,7 @@ pub(crate) async fn preview_external_playlist(
                                     "Playlist preview library lookup failed for {} - {}: {}",
                                     t.artist, t.title, failure.message
                                 );
+                                lookup_failed = true;
                                 (ImportMatchStatus::Missing, None, None)
                             }
                         };
@@ -229,6 +235,7 @@ pub(crate) async fn preview_external_playlist(
                             match_status,
                             matched_song_id,
                             matched_label,
+                            lookup_failed,
                         },
                     )
                 }
@@ -251,10 +258,13 @@ pub(crate) async fn preview_external_playlist(
                 match_status: ImportMatchStatus::Missing,
                 matched_song_id: None,
                 matched_label: None,
+                lookup_failed: false,
             });
         }
         out
     };
+    // A library that answered for no track at all was not checked.
+    let library_checked = linked && !tracks.iter().all(|track| track.lookup_failed);
 
     Ok(PlaylistImportPreview {
         platform: external.platform,
@@ -264,6 +274,69 @@ pub(crate) async fn preview_external_playlist(
         truncated_note: external.truncated_note,
         library_checked,
         tracks,
+    })
+}
+
+/// A submitted track as the library and the backends look for it.
+pub(super) fn wanted_track(track: CommitPlaylistImportTrack) -> Result<Wanted, Failure> {
+    let artist = track.artist.trim().to_string();
+    let title = track.title.trim().to_string();
+    if artist.is_empty() || title.is_empty() {
+        return Err(invalid_input(
+            "Every selected track must have an artist and a title.",
+        ));
+    }
+    let album = track
+        .album
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty());
+    let recording_mbid = track
+        .recording_mbid
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty());
+    Ok(Wanted::Track(Reference {
+        artist,
+        title,
+        album,
+        recording_mbid,
+        duration_s: track.duration_s.filter(|&d| d > 0),
+    }))
+}
+
+/// Starts the downloads of an import, one answer per item in order.
+pub(super) async fn ensure_import(
+    acquire: &Arc<Acquire>,
+    navidrome: &dyn NavidromeOf,
+    ctx: &UserCtx,
+    folder_id: &str,
+    label: Option<String>,
+    items: Vec<Wanted>,
+    for_playlist: bool,
+) -> Result<Ensured, Failure> {
+    let options = JobOptions {
+        pick: Pick::Auto,
+        min_score: AUTO_SELECT_SCORE_THRESHOLD,
+        filters: SourceFilters::default(),
+        max_sources: MAX_SOURCES_PER_TRACK as u32,
+        replace: None,
+    };
+    ensure_with_origin(
+        acquire,
+        navidrome,
+        ctx,
+        Some(folder_id),
+        label,
+        items,
+        options,
+        for_playlist,
+        None,
+        BatchOrigin::Import,
+    )
+    .await
+    .map_err(|refusal| match refusal {
+        EnsureRefusal::Call(c) => c.failure,
+        EnsureRefusal::Token(t) => t.failure,
+        EnsureRefusal::Taken { failure, .. } => failure,
     })
 }
 
@@ -344,28 +417,7 @@ pub(crate) async fn commit_playlist_import(
 
     let mut items = Vec::with_capacity(req.tracks.len());
     for track in req.tracks {
-        let artist = track.artist.trim().to_string();
-        let title = track.title.trim().to_string();
-        if artist.is_empty() || title.is_empty() {
-            return Err(invalid_input(
-                "Every selected track must have an artist and a title.",
-            ));
-        }
-        let album = track
-            .album
-            .map(|a| a.trim().to_string())
-            .filter(|a| !a.is_empty());
-        let recording_mbid = track
-            .recording_mbid
-            .map(|m| m.trim().to_string())
-            .filter(|m| !m.is_empty());
-        items.push(Wanted::Track(Reference {
-            artist,
-            title,
-            album,
-            recording_mbid,
-            duration_s: track.duration_s.filter(|&d| d > 0),
-        }));
+        items.push(wanted_track(track)?);
     }
 
     let navi = navidrome_for(navidrome, ctx, Stage::Playlist).await?;
@@ -376,32 +428,16 @@ pub(crate) async fn commit_playlist_import(
             .map_err(|r| r.failure())?;
     }
 
-    let options = JobOptions {
-        pick: Pick::Auto,
-        min_score: AUTO_SELECT_SCORE_THRESHOLD,
-        filters: SourceFilters::default(),
-        max_sources: MAX_SOURCES_PER_TRACK as u32,
-        replace: None,
-    };
-
-    let mut ensured = ensure_with_origin(
+    let mut ensured = ensure_import(
         acquire,
         navidrome,
         ctx,
-        Some(&folder.id),
+        &folder.id,
         Some(batch_label),
         items,
-        options,
         true,
-        None,
-        BatchOrigin::Import,
     )
-    .await
-    .map_err(|refusal| match refusal {
-        EnsureRefusal::Call(c) => c.failure,
-        EnsureRefusal::Token(t) => t.failure,
-        EnsureRefusal::Taken { failure, .. } => failure,
-    })?;
+    .await?;
 
     // Re-acquire the playlist mutex only for the actual playlist creation/update.
     // If re-validation or playlist creation fails after jobs were created, cancel those newly
@@ -443,6 +479,10 @@ pub(crate) async fn commit_playlist_import(
             EnsureItem::Refused(..) => refused += 1,
         }
     }
+    let keeps_order = ensured.batch_id.is_some();
+    let outcomes = (ensured.items.iter().enumerate())
+        .map(|(position, item)| outcome_of(position, item, keeps_order))
+        .collect();
 
     crate::events::notify_user(
         &ctx.id(),
@@ -459,10 +499,11 @@ pub(crate) async fn commit_playlist_import(
         queued_for_download,
         already_running,
         refused,
+        outcomes,
     })
 }
 
-async fn cancel_created_jobs(acquire: &Acquire, ctx: &UserCtx, items: &[EnsureItem]) {
+pub(super) async fn cancel_created_jobs(acquire: &Acquire, ctx: &UserCtx, items: &[EnsureItem]) {
     for item in items {
         if let EnsureItem::Created { job_id, .. } = item {
             if let Err(err) = cancel(acquire, ctx, job_id).await {
@@ -571,13 +612,21 @@ pub(crate) async fn list_import_jobs(
             Vec::new()
         };
 
+        let (error, failure) = if view.job.state == JobState::NeedsDecision {
+            let undecided = (view.slots.iter()).find(|slot| slot.state == JobState::NeedsDecision);
+            (undecided.and_then(|slot| slot.row.as_ref()?.error.clone()), None)
+        } else {
+            let failure = job_failure(&view);
+            (failure.as_ref().map(|f| f.message.clone()), failure)
+        };
         summaries.push(ImportJobSummary {
             job_id: view.job.id.clone(),
             batch_id: view.job.batch_id.clone(),
             artist,
             title,
             state: view.job.state.as_str().to_string(),
-            error: job_failure(&view).map(|f| f.message),
+            error,
+            failure,
             candidates,
         });
     }
@@ -628,24 +677,104 @@ pub(crate) async fn resolve_import_job_choice(
     }
 }
 
-/// Hides the current revision of each finished import. A playlist may still need the job's
-/// result, even if it belongs to a different batch or has not yet stored its order.
+async fn waiting_track<'a>(
+    acquire: &Acquire,
+    ctx: &UserCtx,
+    job_id: &'a str,
+) -> Result<RetryKey<'a>, Failure> {
+    let job = store::job_record(&acquire.db, job_id, &ctx.id())
+        .await
+        .map_err(|e| database_failure(Stage::Import, e))?
+        .filter(|j| j.origin == BatchOrigin::Import && j.kind == JobKind::Track)
+        .ok_or_else(job_not_found)?;
+    if job.state != JobState::NeedsDecision {
+        return Err(crate::import_queue::nothing_to_retry().failure);
+    }
+    Ok(RetryKey::TrackJob(job_id))
+}
+
+pub(crate) async fn playlist_import_choices(
+    acquire: &Acquire,
+    ctx: &UserCtx,
+    job_id: &str,
+) -> Result<MatchChoices, Failure> {
+    let key = waiting_track(acquire, ctx, job_id).await?;
+    acquire
+        .queue
+        .choices_by(&ctx.id(), key)
+        .map_err(|e| e.failure)
+}
+
+pub(crate) async fn decide_playlist_import(
+    acquire: &Acquire,
+    ctx: &UserCtx,
+    job_id: &str,
+    decision: PlaylistImportDecision,
+) -> Result<PlaylistImportOutcome, Failure> {
+    let key = waiting_track(acquire, ctx, job_id).await?;
+    let result = match decision {
+        PlaylistImportDecision::Import(choice) => acquire
+            .queue
+            .retry_by(&ctx.id(), key, choice)
+            .await
+            .map(|()| PlaylistImportOutcome::Importing),
+        PlaylistImportDecision::Discard => {
+            acquire.queue.discard_by(&ctx.id(), key).await.map(|d| {
+                PlaylistImportOutcome::Dismissed {
+                    files_left: d.files_left.len(),
+                }
+            })
+        }
+    };
+    // A refusal can also change the job when the staged file has disappeared.
+    acquire
+        .ledger
+        .applied()
+        .await
+        .map_err(|e| database_failure(Stage::Import, e))?;
+    result.map_err(|e| e.failure)
+}
+
+/// Takes every import that is history off the list.
 pub(crate) async fn clear_finished_import_jobs(
     acquire: &Acquire,
     ctx: &UserCtx,
 ) -> Result<u64, Failure> {
-    let user_id = ctx.id().to_string();
-    let cleared = sqlx::query(&format!(
+    hide_import_jobs(acquire, ctx, &HISTORY_STATES, None).await
+}
+
+/// Takes one failed import off the list, until it is retried.
+pub(crate) async fn dismiss_import_job(
+    acquire: &Acquire,
+    ctx: &UserCtx,
+    job_id: &str,
+) -> Result<bool, Failure> {
+    let hidden = hide_import_jobs(acquire, ctx, &["failed"], Some(job_id)).await?;
+    Ok(hidden > 0)
+}
+
+/// Hides the current revision of each import in one of `states`, or of `only`. A playlist may
+/// still need the job's result, even if it belongs to a different batch or has not yet stored its
+/// order.
+async fn hide_import_jobs(
+    acquire: &Acquire,
+    ctx: &UserCtx,
+    states: &[&str],
+    only: Option<&str>,
+) -> Result<u64, Failure> {
+    let states = states.join("', '");
+    let hidden = sqlx::query(&format!(
         "UPDATE jobs SET import_cleared_seq = user_seq \
-         WHERE user_id = ? AND state IN {TERMINAL_SQL} AND import_cleared_seq IS NOT user_seq \
-           AND batch_id IN (SELECT id FROM batches WHERE user_id = ? AND origin = 'import')"
+         WHERE user_id = ?1 AND state IN ('{states}') AND import_cleared_seq IS NOT user_seq \
+           AND id = COALESCE(?2, id) \
+           AND batch_id IN (SELECT id FROM batches WHERE user_id = ?1 AND origin = 'import')"
     ))
-    .bind(&user_id)
-    .bind(&user_id)
+    .bind(ctx.id().to_string())
+    .bind(only)
     .execute(&acquire.db)
     .await
     .map_err(|e| database_failure(Stage::Input, e))?;
-    Ok(cleared.rows_affected())
+    Ok(hidden.rows_affected())
 }
 
 /// Retry the library scan for a song already imported. For a failed or cancelled
@@ -763,6 +892,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preview_marks_a_song_the_library_did_not_answer_for() {
+        let external = |titles: &[&str]| ExternalPlaylist {
+            platform: PlaylistPlatform::Deezer,
+            source_url: "https://www.deezer.com/playlist/908622995".into(),
+            title: "Test".into(),
+            description: None,
+            tracks: (titles.iter())
+                .map(|title| ExternalTrack {
+                    artist: "Marrow Choir".into(),
+                    title: title.to_string(),
+                    album: None,
+                    duration_s: None,
+                    recording_mbid: None,
+                })
+                .collect(),
+            truncated_note: None,
+        };
+        let navi = NavidromeStub::start();
+        navi.answer_when("/api/song", "title=Marrow+Choir+Snow", 500, "busy");
+        navi.answer_when("/api/song", "title=Marrow+Choir+Embers", 200, "[]");
+        let ctx = test_ctx("alice");
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        let preview = preview_external_playlist(&navidrome, &ctx, external(&["Snow", "Embers"]))
+            .await
+            .unwrap();
+        assert!(preview.library_checked);
+        let failed: Vec<bool> = preview.tracks.iter().map(|t| t.lookup_failed).collect();
+        assert_eq!(failed, [true, false]);
+
+        // With no answer at all, the library was not checked.
+        let preview = preview_external_playlist(&navidrome, &ctx, external(&["Snow"]))
+            .await
+            .unwrap();
+        assert!(!preview.library_checked);
+    }
+
+    #[tokio::test]
     async fn preview_works_without_navidrome_link() {
         let external = ExternalPlaylist {
             platform: PlaylistPlatform::Deezer,
@@ -875,6 +1041,7 @@ mod tests {
                     recording_mbid: None,
                 },
             ],
+            request_id: None,
         };
 
         let resp = commit_playlist_import(&acq, &NavidromeFor(Ok(navi.client())), &ctx, req)
@@ -943,6 +1110,7 @@ mod tests {
                 duration_s: Some(312),
                 recording_mbid: None,
             }],
+            request_id: None,
         };
 
         let err = commit_playlist_import(&acq, &NavidromeFor(Ok(navi.client())), &ctx, req)
@@ -971,7 +1139,7 @@ mod tests {
             .execute(&acq.db)
             .await
             .unwrap();
-        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 1);
+        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 0);
         retry_import_job(&acq, &ctx, &job).await.unwrap();
         let after = view_of(&acq, &job).await;
         assert_eq!(after.job.state, JobState::Indexing);
@@ -1065,6 +1233,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn clearing_playlist_history_leaves_every_track_that_still_needs_someone() {
+        use crate::core::jobs::test_support::{
+            batch_of_downloads, fail_slot, index_failed_track_job, settle_done, view_of,
+        };
+        use crate::core::sources::server_restarted_search;
+
+        let (acq, _effects) = Acquire::for_alice().await;
+        let ctx = test_ctx("alice");
+        let (_, jobs) = batch_of_downloads(&acq, 4).await;
+        let missed_scan = index_failed_track_job(&acq).await;
+        sqlx::query("UPDATE batches SET origin = 'import' WHERE user_id = 'alice'")
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        settle_done(&acq, &jobs[0], HOLY.0).await;
+        acq.ledger.record(crate::ledger::JobEvent::Ended {
+            job: jobs[1].clone(),
+            state: JobState::Cancelled,
+            failure: None,
+        });
+        fail_slot(&acq, &jobs[2], server_restarted_search()).await;
+
+        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 2);
+        let left = list_import_jobs(&acq, &ctx).await.unwrap();
+        // A client says why in its own words, from the kind of the failure.
+        let failed = left.iter().find(|job| job.job_id == jobs[2]).unwrap();
+        assert_eq!(failed.failure, Some(server_restarted_search()));
+        assert_eq!(
+            failed.error.as_ref(),
+            failed.failure.as_ref().map(|failure| &failure.message)
+        );
+        let mut left: Vec<String> = left.into_iter().map(|job| job.job_id).collect();
+        left.sort();
+        let mut unresolved = vec![jobs[2].clone(), jobs[3].clone(), missed_scan];
+        unresolved.sort();
+        assert_eq!(left, unresolved);
+
+        // One by one, only a failed track goes, and only for its owner.
+        let bob = test_ctx("bob");
+        assert!(!dismiss_import_job(&acq, &bob, &jobs[2]).await.unwrap());
+        assert!(!dismiss_import_job(&acq, &ctx, &jobs[3]).await.unwrap());
+        assert!(dismiss_import_job(&acq, &ctx, &jobs[2]).await.unwrap());
+        let left = list_import_jobs(&acq, &ctx).await.unwrap();
+        assert!(left.len() == 2 && left.iter().all(|job| job.job_id != jobs[2]));
+        assert_eq!(view_of(&acq, &jobs[2]).await.job.state, JobState::Failed);
+    }
+
+    #[tokio::test]
     async fn cancelled_and_failed_imports_without_usable_results_expire_and_settle_empty() {
         use crate::core::jobs::test_support::{batch_of_downloads, fail_slot, index_failed_track_job};
         use crate::core::sources::server_restarted_search;
@@ -1094,7 +1310,7 @@ mod tests {
             failure: None,
         });
         fail_slot(&acq, &jobs[1], server_restarted_search()).await;
-        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 3);
+        assert_eq!(clear_finished_import_jobs(&acq, &ctx).await.unwrap(), 1);
 
         let expiry = chrono::Utc::now().timestamp() + JOB_KEPT_SECS;
         assert_eq!(acq.ledger.prune(expiry - 60).await.unwrap().jobs, 0);
@@ -1116,6 +1332,153 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn playlist_decisions_require_the_owners_waiting_import_and_take_it_once() {
+        use crate::core::jobs::test_support::{kept_track_job_with, no_match_with_files, view_of};
+        use shared::download::ImportChoice;
+        use PlaylistImportDecision::{Discard, Import};
+
+        let (acq, effects) = Acquire::for_alice().await;
+        let alice = test_ctx("alice");
+        let bob = test_ctx("bob");
+        let job = kept_track_job_with(&acq, &effects, no_match_with_files(2)).await;
+        let view = view_of(&acq, &job).await;
+        assert!(playlist_import_choices(&acq, &alice, &job).await.is_err());
+        assert!(decide_playlist_import(&acq, &alice, &job, Discard)
+            .await
+            .is_err());
+        sqlx::query("UPDATE batches SET origin = 'import' WHERE id = ?")
+            .bind(&view.job.batch_id)
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        assert!(playlist_import_choices(&acq, &bob, &job).await.is_err());
+        assert!(decide_playlist_import(&acq, &bob, &job, Discard)
+            .await
+            .is_err());
+        let listed = list_import_jobs(&acq, &alice).await.unwrap();
+        assert_eq!(listed[0].state, "needs_decision");
+        assert_eq!(
+            listed[0].error.as_deref(),
+            Some("No close match (2 candidates)")
+        );
+        assert!(listed[0].candidates.is_empty());
+
+        let invalid = Import(ImportChoice::MusicBrainz("bad link".into()));
+        let failure = decide_playlist_import(&acq, &alice, &job, invalid)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code, FailureCode::InvalidInput);
+        let matches = playlist_import_choices(&acq, &alice, &job).await.unwrap();
+        assert_eq!(matches.candidates.len(), 2);
+
+        let file = crate::core::jobs::test_support::undeletable_kept_file(&acq);
+        let (a, b) = tokio::join!(
+            decide_playlist_import(&acq, &alice, &job, Discard),
+            decide_playlist_import(&acq, &alice, &job, Discard),
+        );
+        assert_ne!(a.is_ok(), b.is_ok());
+        assert_eq!(
+            a.or(b).unwrap(),
+            PlaylistImportOutcome::Dismissed { files_left: 1 }
+        );
+        assert!(acq.download_base.join(file).exists());
+        assert_eq!(
+            store::job_state(&acq.db, &job).await,
+            Some(JobState::Dismissed)
+        );
+        assert!(playlist_import_choices(&acq, &alice, &job).await.is_err());
+        let retry = Import(ImportChoice::Auto);
+        assert!(decide_playlist_import(&acq, &alice, &job, retry)
+            .await
+            .is_err());
+        assert_eq!(effects.importer().calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn discarding_a_playlist_download_from_transfers_ends_its_import() {
+        use crate::core::jobs::test_support::{
+            in_progress, kept_track_job_with, no_match_with_files,
+        };
+        use shared::download::DiscardOutcome;
+
+        let (acq, effects) = Acquire::for_alice().await;
+        let alice = test_ctx("alice");
+        let job = kept_track_job_with(&acq, &effects, no_match_with_files(2)).await;
+        sqlx::query("UPDATE batches SET origin = 'import'")
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        let item = in_progress(&job, "Song Number 1").item;
+        let kept = || RetryKey::Item(&item);
+        let shown = (acq.queue.preview_discard(&alice.id(), kept()).await).unwrap();
+        let done = (acq.queue)
+            .discard_reviewed(&alice.id(), kept(), &shown.scope)
+            .await;
+        assert!(matches!(done, Ok(DiscardOutcome::Discarded(r)) if r.deleted == 1));
+        acq.ledger.applied().await.unwrap();
+
+        let listed = list_import_jobs(&acq, &alice).await.unwrap();
+        assert_eq!(listed[0].state, "dismissed");
+        assert!(playlist_import_choices(&acq, &alice, &job).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn playlist_decision_reports_a_missing_download_before_the_list_is_refreshed() {
+        use crate::core::jobs::test_support::{kept_track_job_with, no_match_with_files, view_of};
+        use shared::download::ImportChoice;
+
+        let (acq, effects) = Acquire::for_alice().await;
+        let alice = test_ctx("alice");
+        let job = kept_track_job_with(&acq, &effects, no_match_with_files(0)).await;
+        let view = view_of(&acq, &job).await;
+        sqlx::query("UPDATE batches SET origin = 'import' WHERE id = ?")
+            .bind(&view.job.batch_id)
+            .execute(&acq.db)
+            .await
+            .unwrap();
+
+        let matches = playlist_import_choices(&acq, &alice, &job).await.unwrap();
+        assert!(matches.candidates.is_empty());
+        let kept = view.slots[0].kept.as_ref().unwrap();
+        std::fs::remove_file(&kept.files[0]).unwrap();
+        let decision = PlaylistImportDecision::Import(ImportChoice::AsIs);
+        let err = decide_playlist_import(&acq, &alice, &job, decision)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, FailureCode::ImportFilesGone);
+        assert_eq!(
+            list_import_jobs(&acq, &alice).await.unwrap()[0].state,
+            "failed"
+        );
+        assert_eq!(effects.importer().calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn playlist_decisions_stay_visible_ahead_of_newer_source_choices() {
+        use crate::core::jobs::test_support::{
+            choosing_track_job, kept_track_job_with, no_match_with_files,
+        };
+
+        let (acq, effects) = Acquire::for_alice().await;
+        let job = kept_track_job_with(&acq, &effects, no_match_with_files(1)).await;
+        let source = choosing_track_job(&acq).await;
+        sqlx::query("UPDATE batches SET origin = 'import'")
+            .execute(&acq.db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE jobs SET updated_at = updated_at + 1000 WHERE id = ?")
+            .bind(&source)
+            .execute(&acq.db)
+            .await
+            .unwrap();
+
+        let listed = store::visible_import_jobs(&acq.db, &test_ctx("alice").id(), 0, 1)
+            .await
+            .unwrap();
+        assert_eq!(listed[0].id, job);
     }
 
     #[tokio::test]

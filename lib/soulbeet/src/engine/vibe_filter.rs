@@ -13,7 +13,7 @@ use shared::recommendation::{ArtistRef, PlayedArtist, PlayedTrack, TrackRef};
 use shared::vibe::{
     AudioAnalysisTier, DecadeFacet, FavoriteEraPortrait, ListeningStylePortrait, RhythmStat,
     RisingArtistPortrait, SignatureSoundPortrait, SimilarLibraryTrack, StyleFacet,
-    TrackSoundProfile, VibeFeel, VibeFilter, VibePreset, VibeRotation, YourSoundPortrait,
+    TrackSoundProfile, VibeFeel, VibeFilter, VibeRotation, YourSoundPortrait,
 };
 
 use crate::engine::moment_mix::{sequence_owned_two_opt, SeqNode};
@@ -97,55 +97,6 @@ pub const fn determine_audio_tier(
     } else {
         AudioAnalysisTier::LibraryOnly
     }
-}
-
-/// Curated 1-tap default mood presets so new users can tap once and play immediately
-/// without touching a single slider.
-pub fn curated_vibe_presets() -> Vec<VibePreset> {
-    vec![
-        VibePreset {
-            id: "late_night_calm".to_string(),
-            title: "Late Night Calm".to_string(),
-            subtitle: "Unhurried, low-key tracks for quiet hours".to_string(),
-            filter: VibeFilter {
-                energy_max: Some(45),
-                bpm_max: Some(105),
-                feels: vec![VibeFeel::Chill, VibeFeel::LateNight],
-                ..Default::default()
-            },
-        },
-        VibePreset {
-            id: "upbeat_sunny".to_string(),
-            title: "Upbeat & Sunny".to_string(),
-            subtitle: "Bright, lively tracks to lift the room".to_string(),
-            filter: VibeFilter {
-                energy_min: Some(60),
-                bpm_min: Some(100),
-                feels: vec![VibeFeel::Upbeat],
-                ..Default::default()
-            },
-        },
-        VibePreset {
-            id: "focus_instrumental".to_string(),
-            title: "Focus Instrumental".to_string(),
-            subtitle: "Steady, wordless grooves for deep work".to_string(),
-            filter: VibeFilter {
-                energy_min: Some(15),
-                energy_max: Some(65),
-                feels: vec![VibeFeel::Instrumental],
-                ..Default::default()
-            },
-        },
-        VibePreset {
-            id: "deep_cuts".to_string(),
-            title: "Deep Cuts".to_string(),
-            subtitle: "Beloved tracks you have not played in a while".to_string(),
-            filter: VibeFilter {
-                rotation: VibeRotation::Rediscover,
-                ..Default::default()
-            },
-        },
-    ]
 }
 
 /// Evaluates `filter` in a single O(N) pass over `tracks` while looking up optional audio
@@ -1001,7 +952,7 @@ where
         RhythmStat {
             label: "Favorites".to_string(),
             value: format_with_commas(u64::from(favorites_count)),
-            detail: Some("Starred & top rated".to_string()),
+            detail: Some("Hearts & top ratings".to_string()),
         },
         fourth_stat,
     ];
@@ -1754,6 +1705,7 @@ mod tests {
     use super::*;
     use std::time::Instant;
     use chrono::TimeZone;
+    use shared::vibe::quick_moods;
 
     fn sample_meta(
         bpm: f32,
@@ -1876,9 +1828,9 @@ mod tests {
             ),
         );
 
-        let late_night_preset = &curated_vibe_presets()[0].filter;
-        let upbeat_preset = &curated_vibe_presets()[1].filter;
-        let deep_cuts_preset = &curated_vibe_presets()[3].filter;
+        let late_night_preset = &quick_moods()[0].filter;
+        let upbeat_preset = &quick_moods()[1].filter;
+        let deep_cuts_preset = &quick_moods()[3].filter;
 
         // Tier 1: FullAudio
         let full_calm = evaluate_vibe_candidates(
@@ -2279,7 +2231,7 @@ mod tests {
             &[(MT_UPBEAT, 0.85)],
         );
 
-        let presets = curated_vibe_presets();
+        let presets = quick_moods();
         let late_night = &presets[0].filter;
         let upbeat_sunny = &presets[1].filter;
         let focus_inst = &presets[2].filter;

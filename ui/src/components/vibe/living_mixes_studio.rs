@@ -17,7 +17,7 @@ use crate::{
     mix_sleeve_theme, render_mix_sleeve_stage, IconCheck, IconChevronDown, IconChevronUp,
     IconClock, IconCloudLightning, IconCloudRain, IconCopy, IconLoader, IconPencil, IconPlay,
     IconPlus, IconRefreshCw, IconSlidersHorizontal, IconSnowflake, IconSun, IconTrash2,
-    IconWifiOff, MixSleeveLayout, Modal,
+    MixSleeveLayout, Modal, OfflineMessage,
 };
 
 use super::{
@@ -80,6 +80,7 @@ pub fn LivingMixesStudio(
     is_admin: bool,
     #[props(default)] current_user_id: Option<String>,
     #[props(default)] offline_mode: bool,
+    #[props(default)] on_go_online: EventHandler<()>,
     #[props(default)] toggling_slug: Option<String>,
     #[props(default)] mutating: bool,
     #[props(default)] mutation_error: Option<String>,
@@ -108,17 +109,7 @@ pub fn LivingMixesStudio(
 
     if offline_mode {
         return rsx! {
-            div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-6 flex items-start gap-3.5",
-                IconWifiOff { size: 20, class: "text-beet-gold shrink-0 mt-0.5".to_string() }
-                div { class: "space-y-1 min-w-0",
-                    h2 { class: "text-[16px] font-bold text-beet-text-primary",
-                        "{t.vibe_studio_offline_title()}"
-                    }
-                    p { class: "text-[13px] text-beet-text-secondary leading-relaxed",
-                        "{t.vibe_studio_offline_body()}"
-                    }
-                }
-            }
+            OfflineMessage { line: t.vibe_studio_offline_body(), on_go_online }
         };
     }
 
@@ -894,13 +885,13 @@ fn EditLivingMixModal(
                         class: "block text-[12px] font-semibold text-beet-text-primary",
                         "{t.vibe_modal_mix_name()}"
                     }
-                    input {
+                    crate::KeptInput {
                         id: "edit-living-mix-name",
                         r#type: "text",
                         maxlength: "80",
                         value: "{title}",
                         class: "w-full h-10 px-3 rounded-[9px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary",
-                        oninput: move |evt| title.set(evt.value()),
+                        oninput: move |evt: FormEvent| title.set(evt.value()),
                     }
                 }
 
@@ -910,14 +901,14 @@ fn EditLivingMixModal(
                         class: "block text-[12px] font-semibold text-beet-text-primary",
                         "{t.vibe_modal_short_note()}"
                     }
-                    input {
+                    crate::KeptInput {
                         id: "edit-living-mix-note",
                         r#type: "text",
                         maxlength: "160",
                         value: "{subtitle}",
                         placeholder: "{t.vibe_modal_short_note_placeholder()}",
                         class: "w-full h-10 px-3 rounded-[9px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary",
-                        oninput: move |evt| subtitle.set(evt.value()),
+                        oninput: move |evt: FormEvent| subtitle.set(evt.value()),
                     }
                 }
 
@@ -993,14 +984,14 @@ fn EditLivingMixModal(
                                                 class: "block text-[11px] text-beet-text-tertiary mb-1",
                                                 "{t.vibe_modal_start_hour()}"
                                             }
-                                            input {
+                                            crate::KeptInput {
                                                 id: "edit-mix-start-hour",
                                                 r#type: "number",
                                                 min: "0",
                                                 max: "23",
                                                 value: "{custom_start}",
                                                 class: "w-full h-8 px-2.5 rounded-[7px] bg-beet-surface border border-beet-border-default tabular-nums-mono text-[12px] text-beet-text-primary",
-                                                oninput: move |evt| {
+                                                oninput: move |evt: FormEvent| {
                                                     if let Ok(v) = evt.value().parse::<u8>() {
                                                         custom_start.set(v.min(23));
                                                     }
@@ -1013,14 +1004,14 @@ fn EditLivingMixModal(
                                                 class: "block text-[11px] text-beet-text-tertiary mb-1",
                                                 "{t.vibe_modal_end_hour()}"
                                             }
-                                            input {
+                                            crate::KeptInput {
                                                 id: "edit-mix-end-hour",
                                                 r#type: "number",
                                                 min: "0",
                                                 max: "23",
                                                 value: "{custom_end}",
                                                 class: "w-full h-8 px-2.5 rounded-[7px] bg-beet-surface border border-beet-border-default tabular-nums-mono text-[12px] text-beet-text-primary",
-                                                oninput: move |evt| {
+                                                oninput: move |evt: FormEvent| {
                                                     if let Ok(v) = evt.value().parse::<u8>() {
                                                         custom_end.set(v.min(23));
                                                     }

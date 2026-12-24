@@ -207,6 +207,7 @@ impl CacheManager {
         let _guard = self.cache_lock.lock().await;
         self.sweep_orphaned_parts().await;
         let (evicted, _) = self.trim_audio_locked(0, Trim::Temporary).await?;
+        self.note_kept_downloads_locked(|kept| kept.retry_failed()).await?;
         Ok(evicted)
     }
 
@@ -355,7 +356,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let cache = CacheManager::new(
             crate::db::open_pool(Path::new(":memory:")).await.unwrap(),
-            Client::new(),
+            crate::test_http_client(),
             temp.path().join("audio"),
             temp.path().join("art"),
             CachePolicy {

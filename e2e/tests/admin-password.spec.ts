@@ -28,6 +28,10 @@ test('the shipped admin password signs in only to choose a new one', async ({ br
   await expect(page.getByRole('link', { name: 'Settings' })).toHaveCount(0);
   // The server refuses the session everything else, not just the page.
   expect((await page.request.get('/api/users')).status()).toBe(403);
+  // A code would sign another device in, so the refusal says what to do first.
+  const code = await page.request.post('/api/auth/pairing/create');
+  expect(code.status()).toBe(403);
+  expect(JSON.stringify(await code.json())).toContain('"reason":"choose_password"');
 
   await page.getByPlaceholder('Current password', { exact: true }).fill(shippedAdmin.password);
   await page.getByPlaceholder('New password', { exact: true }).fill(admin.password);

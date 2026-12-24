@@ -1,412 +1,249 @@
-//! Track and album curation mutations (`keep_track`, `star_track`, `rate_track`,
-//! `drop_track`, delete guard modals, and pending-drop queue operations) on `WebStudioContext`.
+//! Track and album curation mutations (`decide`, `rate_track`, delete guard modals, and
+//! pending-drop queue operations) on `WebStudioContext`.
 
+use dioxus::core::spawn_forever;
+use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
+use futures::future::{join_all, select, Either};
 use shared::client::{
-    CurationAction, DropAlbumRequest, DropTrackRequest, KeepTrackRequest, RateTrackRequest,
-    StarTrackRequest,
+    CurationAction, DropAlbumRequest, DropTrackRequest, KeepTrackRequest, NavidromeSessionInfo,
+    RateTrackRequest, StarTrackRequest,
 };
+use soulbeet_i18n::Translator;
+use shared::failure::is_from_a_proxy;
 use ui::{
-    classify_album_guard_mode, classify_guard_mode, friendly_error, AlbumGuardModalMode, Auth,
-    GuardModalMode, PendingDropItem, PlayerContext, PlayerTrack,
+    album_deletion_words, classify_album_guard_mode, classify_guard_mode, current_translator,
+    deletion_failure_words, deletion_looks, deletion_progress, failure_reason, friendly_error_in,
+    is_gone, leaves_open_what_happened, not_removed_notice, server_is_away, sleep_ms, song_ids,
+    still_in_library, AlbumDeletion, AlbumGuardModalMode, Auth, DecisionSong, GuardModalMode,
+    Notices, OneStarDeletion, PendingDropItem, PlayerContext, PlayerTrack, QueueCut, RatingEnd,
+    RatingStep, Removal, SongDecision, SongRemovals,
 };
 
-use super::studio_context::WebStudioContext;
-use super::types::{
-    triage_guard_keys, AlbumGuardLoading, AlbumGuardModalState, GuardModalState,
-};
+use super::studio_context::{spawn_with_state, WebStudioContext};
+use super::triage::{drop_standing, DropStanding};
+use super::types::GuardModalState;
+use super::waiting_removals;
+
+fn drop_request(item: &PendingDropItem, removal: Removal) -> DropTrackRequest {
+    DropTrackRequest {
+        song_id: item.song_id.clone(),
+        discovery_track_id: item.discovery_track_id.clone(),
+        confirm_delete: removal == Removal::Delete,
+        reason: None,
+    }
+}
+
+fn hide_requests(item: &PendingDropItem) -> (StarTrackRequest, RateTrackRequest) {
+    let star = StarTrackRequest {
+        song_id: item.song_id.clone(),
+        starred: false,
+        discovery_track_id: None,
+    };
+    let rate = RateTrackRequest {
+        song_id: item.song_id.clone(),
+        rating: 1,
+        discovery_track_id: None,
+        replaces: None,
+    };
+    (star, rate)
+}
+
+/// The song in the library, or the pick that has none yet.
+fn rating_key(track: &PlayerTrack) -> &str {
+    if track.id.is_empty() {
+        track.discovery_track_id.as_deref().unwrap_or_default()
+    } else {
+        &track.id
+    }
+}
+
+/// One star never replaces a rating that the listener did not see.
+fn rate_request(track: &PlayerTrack, rating: u8, saw: Option<u8>) -> RateTrackRequest {
+    RateTrackRequest {
+        song_id: track.id.clone(),
+        rating,
+        discovery_track_id: track.discovery_track_id.clone(),
+        replaces: saw.filter(|_| rating == 1).map(|saw| vec![saw]),
+    }
+}
+
+/// The rating a song has, or `None` if it did not say.
+async fn read_rating(info: Option<NavidromeSessionInfo>, song_id: &str) -> Option<u8> {
+    #[cfg(feature = "web")]
+    if let Some(info) = info {
+        let song = crate::navidrome_web::fetch_song(&info, song_id).await;
+        return song.ok().flatten().map(|song| song.rating.min(5));
+    }
+    #[cfg(not(feature = "web"))]
+    let _ = (info, song_id);
+    None
+}
+
+/// The server was not reached or the session ended, so it said nothing about the song itself.
+fn may_still_arrive(error: &ServerFnError) -> bool {
+    match error {
+        ServerFnError::Request(_) => true,
+        ServerFnError::ServerError { code, .. } => {
+            matches!(code, 401 | 429) || is_from_a_proxy(*code)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a deletion can have happened although it got no answer. A server that asks to slow down
+/// did nothing.
+fn may_be_deleted(error: &ServerFnError) -> bool {
+    match error {
+        ServerFnError::ServerError { code: 429, .. } => false,
+        ServerFnError::Deserialization(_) => true,
+        _ => may_still_arrive(error),
+    }
+}
+
+/// Whether the server still has a song that was to be deleted. None if it cannot tell now.
+async fn server_still_has(auth: Auth, song_id: &str) -> Option<bool> {
+    match &auth.call(api::curation_guard_preview(song_id.to_string())).await {
+        Ok(preview) => still_in_library(Ok(preview)),
+        Err(ServerFnError::ServerError { details, .. }) => still_in_library(Err(details.as_ref())),
+        Err(_) => None,
+    }
+}
 
 impl WebStudioContext {
-    pub fn keep_track(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
-        let mut studio = *self;
-        let title = track.title.clone();
-        let disc_id = track.discovery_track_id.clone();
-        let orig_song_id = track.id.clone();
-        let prev_is_discovery = track.is_discovery;
-        let prev_days_remaining = track.days_remaining;
-        let guard_keys = triage_guard_keys(disc_id.as_deref(), &orig_song_id);
-
-        // Synchronous dual-key in-flight guard blocks rapid double-clicks across surfaces
-        if guard_keys
-            .iter()
-            .any(|k| self.in_flight_triage.peek().contains(k))
-        {
+    /// Every button, key and menu entry that decides about a song ends here.
+    pub fn decide(
+        &mut self,
+        auth: Auth,
+        player: PlayerContext,
+        track: PlayerTrack,
+        decision: SongDecision,
+    ) {
+        if !DecisionSong::from(&track).is_ready() {
+            self.show_toast(current_translator().discover_preview_pending());
             return;
         }
-        if !guard_keys.is_empty() {
-            let mut in_flight = self.in_flight_triage.write();
-            for key in &guard_keys {
-                in_flight.insert(key.clone());
-            }
+        if self.says_device_is_away(player, &track) {
+            return;
         }
-        {
-            let mut kept = self.optimistic_kept.write();
-            for key in &guard_keys {
-                kept.insert(key.clone());
-            }
+        let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
+        // Keeping a song that was just dropped takes the Drop back first.
+        let undoes = matches!(decision, SongDecision::Keep | SongDecision::FavoriteAndKeep)
+            && matches!(self.drop_standing(&track), DropStanding::Undoable(_));
+        if !undoes && !self.decisions.takes(&ids, decision) {
+            return;
         }
+        match decision {
+            SongDecision::Drop if track.is_discovery => self.drop_pick(auth, player, track),
+            SongDecision::Drop | SongDecision::Remove => self.ask_to_remove(auth, track),
+            SongDecision::Keep => self.keep_pick(auth, player, track, false),
+            SongDecision::FavoriteAndKeep => self.keep_pick(auth, player, track, true),
+            SongDecision::Favorite(true) if track.is_discovery => {
+                self.keep_pick(auth, player, track, true)
+            }
+            SongDecision::Favorite(on) => self.star_track(auth, player, track, on),
+            SongDecision::Radio => self.start_radio(auth, player, track),
+        }
+    }
 
-        // Immediate optimistic UI update (0ms card removal; never stamps fake star ratings!)
-        // Preserve `discovery_track_id` until server confirmation so rollback can always match.
-        if !orig_song_id.is_empty() {
-            player.state_signal().write().apply_curation_update(
-                &orig_song_id,
-                None,
-                None,
-                true,
-            );
-            self.record_curation_override_with_discovery(
-                &orig_song_id,
-                None,
-                None,
-                Some(false),
-            );
-        }
-        if let Some(ref did) = disc_id {
-            if !did.is_empty() && *did != orig_song_id {
-                player
-                    .state_signal()
-                    .write()
-                    .apply_curation_update(did, None, None, true);
-            }
-        }
-        {
-            let mut inspected = self.inspected_track.write();
-            if let Some(t) = inspected.as_mut() {
-                let matches = (!orig_song_id.is_empty() && t.id == orig_song_id)
-                    || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                if matches {
-                    t.is_discovery = false;
-                    t.days_remaining = None;
-                }
-            }
-        }
-
-        let req = KeepTrackRequest {
-            song_id: orig_song_id.clone(),
-            discovery_track_id: disc_id.clone(),
-            target_folder_id: None,
+    /// The song plays on a device that cannot be reached. Then nothing is decided about it.
+    pub(super) fn says_device_is_away(mut self, player: PlayerContext, track: &PlayerTrack) -> bool {
+        let Some(device) = player.waits_for_device_of(track) else {
+            return false;
         };
+        self.show_toast(current_translator().player_connect_not_reached(&device));
+        true
+    }
 
-        spawn(async move {
-            match auth.call(api::curation_keep(req)).await {
-                Ok(res) => {
-                    let effective_id = if !res.song_id.is_empty() {
-                        res.song_id.clone()
-                    } else if !orig_song_id.is_empty() {
-                        orig_song_id.clone()
-                    } else {
-                        disc_id.clone().unwrap_or_default()
-                    };
-                    if !effective_id.is_empty() {
-                        player.state_signal().write().apply_curation_update(
-                            &effective_id,
-                            None,
-                            None,
-                            true,
-                        );
-                        studio.record_curation_override_with_discovery(
-                            &effective_id,
-                            None,
-                            None,
-                            Some(false),
-                        );
-                    }
-                    {
-                        let mut st = player.state_signal();
-                        let mut w = st.write();
-                        w.finalize_promoted_discovery(&effective_id, disc_id.as_deref());
-                        if !orig_song_id.is_empty() && orig_song_id != effective_id {
-                            w.finalize_promoted_discovery(&orig_song_id, disc_id.as_deref());
-                        }
-                    }
-                    studio.finalize_inspected_promoted_discovery(
-                        &effective_id,
-                        &orig_song_id,
-                        disc_id.as_deref(),
-                    );
-                    studio.prune_triage_entry(&effective_id, disc_id.as_deref());
-                    {
-                        let mut kept = studio.optimistic_kept.write();
-                        for key in &guard_keys {
-                            kept.remove(key);
-                        }
-                        kept.remove(&effective_id);
-                    }
-                    if !guard_keys.is_empty() {
-                        let mut in_flight = studio.in_flight_triage.write();
-                        for key in &guard_keys {
-                            in_flight.remove(key);
-                        }
-                    }
-                    if res.archival_upgrade_queued {
-                        studio.show_toast(format!(
-                            "Kept \"{title}\" in library · archival FLAC upgrade queued"
-                        ));
-                    } else {
-                        studio.show_toast(format!("Kept \"{title}\" in permanent library"));
-                    }
+    /// Keeps a Discovery song, `favorite` also as a favorite. The song counts as kept only after
+    /// the server has said so.
+    fn keep_pick(
+        &mut self,
+        auth: Auth,
+        player: PlayerContext,
+        track: PlayerTrack,
+        favorite: bool,
+    ) {
+        match self.drop_standing(&track) {
+            DropStanding::None => {}
+            DropStanding::Undoable(key) if self.undo.undo(&key) => {}
+            DropStanding::Undoable(_) | DropStanding::Sent => return,
+        }
+        let decision = if favorite {
+            SongDecision::FavoriteAndKeep
+        } else {
+            SongDecision::Keep
+        };
+        let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
+        if !self.decisions.begin(&ids, decision) {
+            return;
+        }
+        let user = auth.peek_user_id();
+        let mut studio = *self;
+        // The task runs above the provider of the language.
+        let t = current_translator();
+        spawn_forever(async move {
+            let (song_id, discovery_track_id) = (track.id.clone(), track.discovery_track_id.clone());
+            let sent = if favorite {
+                let req = StarTrackRequest { song_id, starred: true, discovery_track_id };
+                auth.call(api::curation_star(req)).await
+            } else {
+                let req = KeepTrackRequest {
+                    song_id,
+                    discovery_track_id,
+                    target_folder_id: None,
+                };
+                auth.call(api::curation_keep(req)).await
+            };
+            if auth.peek_user_id() != user || studio.decisions.is_gone() {
+                return;
+            }
+            match sent {
+                Ok(kept) => {
+                    studio.show_kept(player, &track, &kept.song_id, favorite);
+                    studio.decisions.end_kept(&ids);
+                    studio.decisions.say(if favorite { t.player_favorited() } else { t.player_kept() });
                 }
                 Err(e) => {
-                    {
-                        let mut kept = studio.optimistic_kept.write();
-                        for key in &guard_keys {
-                            kept.remove(key);
-                        }
-                    }
-                    if !guard_keys.is_empty() {
-                        let mut in_flight = studio.in_flight_triage.write();
-                        for key in &guard_keys {
-                            in_flight.remove(key);
-                        }
-                    }
-                    if prev_is_discovery {
-                        if !orig_song_id.is_empty() {
-                            studio.record_curation_override_with_discovery(
-                                &orig_song_id,
-                                None,
-                                None,
-                                Some(true),
-                            );
-                        }
-                        player.state_signal().write().restore_discovery_state(
-                            &orig_song_id,
-                            disc_id.as_deref(),
-                            prev_days_remaining,
-                        );
-                        let mut inspected = studio.inspected_track.write();
-                        if let Some(t) = inspected.as_mut() {
-                            let matches = (!orig_song_id.is_empty() && t.id == orig_song_id)
-                                || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                            if matches {
-                                t.is_discovery = true;
-                                t.discovery_track_id = disc_id.clone();
-                                t.days_remaining = prev_days_remaining;
-                            }
-                        }
-                    }
-                    studio.show_toast(format!("Keep failed: {}", friendly_error(&e)));
+                    studio.decisions.end_refused(&ids);
+                    let reason = friendly_error_in(&e, t);
+                    studio.show_toast(t.player_keep_failed(&track.title, &reason));
                 }
             }
         });
     }
 
-    pub fn star_track(
+    /// The song is a library song now, everywhere it is shown.
+    pub(super) fn show_kept(
         &mut self,
-        auth: Auth,
         player: PlayerContext,
-        track: PlayerTrack,
-        starred: bool,
+        track: &PlayerTrack,
+        kept_id: &str,
+        favorite: bool,
     ) {
-        let mut studio = *self;
-        let song_id = track.id.clone();
-        let disc_id = track.discovery_track_id.clone();
-        let title = track.title.clone();
-        let track_for_list = track.clone();
-        let is_disc_promote = starred && track.is_discovery;
-        let prev_days_remaining = track.days_remaining;
-        let guard_keys = triage_guard_keys(disc_id.as_deref(), &song_id);
-
-        if is_disc_promote {
-            if guard_keys
-                .iter()
-                .any(|k| self.in_flight_triage.peek().contains(k))
+        let pick = track.discovery_track_id.as_deref();
+        let ids = song_ids(Some(kept_id), &track.id);
+        let starred = favorite.then_some(true);
+        for id in &ids {
             {
-                return;
+                let mut state = player.state_signal();
+                let mut state = state.write();
+                state.apply_curation_update(id, starred, None, true);
+                state.finalize_promoted_discovery(id, pick);
             }
-            if !guard_keys.is_empty() {
-                let mut in_flight = self.in_flight_triage.write();
-                for key in &guard_keys {
-                    in_flight.insert(key.clone());
-                }
-            }
-            let mut kept = self.optimistic_kept.write();
-            for key in &guard_keys {
-                kept.insert(key.clone());
-            }
+            self.record_curation_override_with_discovery(id, starred, None, Some(false));
         }
-
-        let req = StarTrackRequest {
-            song_id: song_id.clone(),
-            starred,
-            discovery_track_id: disc_id.clone(),
-        };
-
-        // Optimistic UI update across player + visible TrackRows + triage deck (never stamps fake stars!)
-        // Preserve `discovery_track_id` until server confirmation so error rollback always matches.
-        if !song_id.is_empty() {
-            player.state_signal().write().apply_curation_update(
-                &song_id,
-                Some(starred),
-                None,
-                is_disc_promote,
-            );
-            studio.record_curation_override_with_discovery(
-                &song_id,
-                Some(starred),
-                None,
-                is_disc_promote.then_some(false),
-            );
+        let kept_id = ids.first().map_or("", String::as_str);
+        if favorite {
+            self.hearts.write().changed_elsewhere();
+            self.place_in_favorites(track, kept_id, true, 0);
         }
-        if is_disc_promote {
-            if let Some(ref did) = disc_id {
-                if !did.is_empty() && *did != song_id {
-                    player.state_signal().write().apply_curation_update(
-                        did,
-                        Some(starred),
-                        None,
-                        true,
-                    );
-                }
-            }
-            let mut inspected = self.inspected_track.write();
-            if let Some(t) = inspected.as_mut() {
-                let matches = (!song_id.is_empty() && t.id == song_id)
-                    || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                if matches {
-                    t.starred = starred;
-                    t.is_discovery = false;
-                    t.days_remaining = None;
-                }
-            }
-        }
+        self.finalize_inspected_promoted_discovery(kept_id, &track.id, pick);
+        self.prune_triage_entry(kept_id, pick);
+    }
 
-        spawn(async move {
-            match auth.call(api::curation_star(req)).await {
-                Ok(res) => {
-                    let final_starred = res.starred.unwrap_or(starred);
-                    let effective_id = if !res.song_id.is_empty() {
-                        res.song_id.clone()
-                    } else {
-                        song_id.clone()
-                    };
-                    let promoted = res.promoted_discovery || is_disc_promote;
-                    if !effective_id.is_empty() {
-                        player.state_signal().write().apply_curation_update(
-                            &effective_id,
-                            Some(final_starred),
-                            None,
-                            promoted,
-                        );
-                        studio.record_curation_override_with_discovery(
-                            &effective_id,
-                            Some(final_starred),
-                            None,
-                            promoted.then_some(false),
-                        );
-                        studio.sync_starred_list(
-                            &track_for_list,
-                            &effective_id,
-                            final_starred,
-                            None,
-                        );
-                    }
-                    if promoted {
-                        {
-                            let mut st = player.state_signal();
-                            let mut w = st.write();
-                            w.finalize_promoted_discovery(&effective_id, disc_id.as_deref());
-                            if !song_id.is_empty() && song_id != effective_id {
-                                w.finalize_promoted_discovery(&song_id, disc_id.as_deref());
-                            }
-                        }
-                        studio.finalize_inspected_promoted_discovery(
-                            &effective_id,
-                            &song_id,
-                            disc_id.as_deref(),
-                        );
-                        studio.prune_triage_entry(&effective_id, disc_id.as_deref());
-                        if res.archival_upgrade_queued {
-                            studio.show_toast(format!(
-                                "Favorited & kept \"{title}\" · archival FLAC upgrade queued"
-                            ));
-                        } else {
-                            studio.show_toast(format!(
-                                "Favorited & kept \"{title}\" in permanent library"
-                            ));
-                        }
-                    } else if res.archival_upgrade_queued {
-                        studio.show_toast(format!(
-                            "Starred \"{title}\" · archival FLAC upgrade queued"
-                        ));
-                    }
-                    if is_disc_promote {
-                        {
-                            let mut kept = studio.optimistic_kept.write();
-                            for key in &guard_keys {
-                                kept.remove(key);
-                            }
-                            kept.remove(&effective_id);
-                        }
-                        if !guard_keys.is_empty() {
-                            let mut in_flight = studio.in_flight_triage.write();
-                            for key in &guard_keys {
-                                in_flight.remove(key);
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    if is_disc_promote {
-                        {
-                            let mut kept = studio.optimistic_kept.write();
-                            for key in &guard_keys {
-                                kept.remove(key);
-                            }
-                        }
-                        if !guard_keys.is_empty() {
-                            let mut in_flight = studio.in_flight_triage.write();
-                            for key in &guard_keys {
-                                in_flight.remove(key);
-                            }
-                        }
-                        if song_id.is_empty() {
-                            if let Some(ref did) = disc_id {
-                                if !did.is_empty() {
-                                    player.state_signal().write().apply_curation_update(
-                                        did,
-                                        Some(!starred),
-                                        None,
-                                        false,
-                                    );
-                                }
-                            }
-                        }
-                        player.state_signal().write().restore_discovery_state(
-                            &song_id,
-                            disc_id.as_deref(),
-                            prev_days_remaining,
-                        );
-                        let mut inspected = studio.inspected_track.write();
-                        if let Some(t) = inspected.as_mut() {
-                            let matches = (!song_id.is_empty() && t.id == song_id)
-                                || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                            if matches {
-                                t.starred = !starred;
-                                t.is_discovery = true;
-                                t.discovery_track_id = disc_id.clone();
-                                t.days_remaining = prev_days_remaining;
-                            }
-                        }
-                    }
-                    if !song_id.is_empty() {
-                        player.state_signal().write().apply_curation_update(
-                            &song_id,
-                            Some(!starred),
-                            None,
-                            false,
-                        );
-                        studio.record_curation_override_with_discovery(
-                            &song_id,
-                            Some(!starred),
-                            None,
-                            is_disc_promote.then_some(true),
-                        );
-                    }
-                    studio.show_toast(format!("Star failed: {}", friendly_error(&e)));
-                }
-            }
-        });
+    fn one_star_deletion(&self) -> OneStarDeletion {
+        (self.settings).map_or(OneStarDeletion::Unknown, |settings| settings.one_star_deletion())
     }
 
     pub fn rate_track(
@@ -416,162 +253,202 @@ impl WebStudioContext {
         track: PlayerTrack,
         rating: u8,
     ) {
+        if self.says_device_is_away(player, &track) {
+            return;
+        }
         let mut studio = *self;
-        let song_id = track.id.clone();
-        let disc_id = track.discovery_track_id.clone();
-        let prev_rating = track.rating;
-        let clamped_rating = rating.min(5);
-        let req = RateTrackRequest {
-            song_id: song_id.clone(),
-            rating: clamped_rating,
-            discovery_track_id: disc_id.clone(),
-        };
+        let rating = rating.min(5);
+        let key = rating_key(&track).to_string();
+        // A pick that waits in Discovery is never deleted for its stars.
+        let deletion =
+            (!track.is_discovery && !track.id.is_empty()).then(|| self.one_star_deletion());
 
         // Pure 1-5 star rating everywhere (never promotes or drops discovery tracks!)
-        if !song_id.is_empty() {
-            player.state_signal().write().apply_curation_update(
-                &song_id,
-                None,
-                Some(clamped_rating),
-                false,
-            );
-            studio.record_curation_override(&song_id, None, Some(clamped_rating));
-        } else if let Some(ref did) = disc_id {
-            if !did.is_empty() {
-                player.state_signal().write().apply_curation_update(
-                    did,
-                    None,
-                    Some(clamped_rating),
-                    false,
+        let step = self.ratings.press(&key, track.rating, rating, deletion);
+        if step == RatingStep::Same {
+            return;
+        }
+        self.show_rating(player, &track, rating);
+        match (step, deletion) {
+            (RatingStep::Wait, _) => {}
+            (RatingStep::Hold, Some(deletion)) => {
+                let request = rate_request(&track, rating, self.ratings.replaced(&key));
+                let undone = track.clone();
+                let user = auth.peek_user_id();
+                let leaving_user = user.clone();
+                self.ratings.hold(
+                    &key,
+                    deletion.warning(current_translator(), &track.title),
+                    move |before| studio.show_rating(player, &undone, before),
+                    move || async move {
+                        if auth.peek_user_id() == user {
+                            studio.send_rating(auth, player, track).await;
+                        }
+                    },
+                    move || {
+                        // Another account may have taken over, and its songs are not meant.
+                        if let Some(user) = leaving_user.filter(|user| auth.peek_user_id().as_ref() == Some(user)) {
+                            crate::beacon::send("/api/curation/rate", &user, &request);
+                        }
+                    },
                 );
             }
+            _ => {
+                let task = self.send_rating(auth, player, track);
+                dioxus::core::Runtime::current()
+                    .in_scope(self.session_gen.origin_scope(), || spawn(task));
+            }
         }
-        studio.set_triage_rating(&song_id, disc_id.as_deref(), clamped_rating);
+    }
+
+    /// Shows a rating everywhere on this page. Nothing is sent.
+    fn show_rating(&mut self, player: PlayerContext, track: &PlayerTrack, rating: u8) {
+        let (song_id, disc_id) = (&track.id, &track.discovery_track_id);
+        let key = rating_key(track);
+        if !key.is_empty() {
+            player
+                .state_signal()
+                .write()
+                .apply_curation_update(key, None, Some(rating), false);
+        }
+        self.record_curation_override(song_id, None, Some(rating));
+        self.set_triage_rating(song_id, disc_id.as_deref(), rating);
         {
-            let mut stars = studio.starred_tracks.write();
+            let mut stars = self.starred_tracks.write();
             if let Some(slot) = stars
                 .iter_mut()
-                .find(|t| !song_id.is_empty() && t.id == song_id)
+                .find(|t| !song_id.is_empty() && t.id == *song_id)
             {
-                slot.rating = clamped_rating;
+                slot.rating = rating;
             }
         }
-        {
-            let mut inspected = studio.inspected_track.write();
-            if let Some(t) = inspected.as_mut() {
-                let matches = (!song_id.is_empty() && t.id == song_id)
-                    || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                if matches {
-                    t.rating = clamped_rating;
-                }
+        let mut inspected = self.inspected_track.write();
+        if let Some(t) = inspected.as_mut() {
+            let matches = (!song_id.is_empty() && t.id == *song_id)
+                || (disc_id.is_some() && t.discovery_track_id == *disc_id);
+            if matches {
+                t.rating = rating;
             }
         }
+    }
 
-        spawn(async move {
-            match auth.call(api::curation_rate(req)).await {
+    /// Sends the rating the listener wants now, and again if that changed on the way.
+    async fn send_rating(mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
+        let key = rating_key(&track).to_string();
+        let session = *self.session_gen.peek();
+        while let Some(rating) = self.ratings.send(&key) {
+            let request = rate_request(&track, rating, self.ratings.replaced(&key));
+            let answer = auth.call(api::curation_rate(request)).await;
+            if *self.session_gen.peek() != session {
+                return;
+            }
+            let end = match &answer {
+                Ok(res) => {
+                    let is_newer = res.action == CurationAction::NewerRatingKept;
+                    let confirmed = res.rating.unwrap_or(if is_newer { 0 } else { rating }).min(5);
+                    self.ratings.answered(&key, rating, confirmed)
+                }
+                Err(e) if may_still_arrive(e) && !track.id.is_empty() => {
+                    let has = self.rating_without_answer(&track, &key, rating, session).await;
+                    if *self.session_gen.peek() != session {
+                        return;
+                    }
+                    match has {
+                        Some(has) => self.ratings.found(&key, rating, has),
+                        None => self.ratings.refused(&key, rating),
+                    }
+                }
+                Err(_) => self.ratings.refused(&key, rating),
+            };
+            match answer {
                 Ok(res) => {
                     let effective_id = if !res.song_id.is_empty() {
                         res.song_id.clone()
                     } else {
-                        song_id.clone()
+                        track.id.clone()
                     };
-                    let final_rating = res.rating.unwrap_or(clamped_rating).min(5);
+                    if res.action == CurationAction::NewerRatingKept {
+                        let t = current_translator();
+                        self.show_toast(t.player_rating_newer_kept(&track.title));
+                    }
+                    // Whatever the listener chose since then is newer than this answer.
+                    let final_rating = match end {
+                        RatingEnd::Settled(has) => Some(has),
+                        _ => None,
+                    };
+                    // An open press on the heart is newer than this answer.
+                    let starred = res
+                        .starred
+                        .filter(|_| self.hearts.peek().get(&effective_id).is_none());
                     if !effective_id.is_empty() {
                         player.state_signal().write().apply_curation_update(
                             &effective_id,
-                            res.starred,
-                            Some(final_rating),
+                            starred,
+                            final_rating,
                             false,
                         );
-                        studio.record_curation_override(
-                            &effective_id,
-                            res.starred,
-                            Some(final_rating),
-                        );
-                        let mut stars = studio.starred_tracks.write();
+                        self.record_curation_override(&effective_id, starred, final_rating);
+                        let mut stars = self.starred_tracks.write();
                         if let Some(slot) = stars.iter_mut().find(|t| t.id == effective_id) {
-                            slot.rating = final_rating;
-                            if let Some(s) = res.starred {
+                            slot.rating = final_rating.unwrap_or(slot.rating);
+                            if let Some(s) = starred {
                                 slot.starred = s;
                             }
                         }
                     }
-                    studio.set_triage_rating(&effective_id, disc_id.as_deref(), final_rating);
-                }
-                Err(e) => {
-                    if !song_id.is_empty() {
-                        player.state_signal().write().apply_curation_update(
-                            &song_id,
-                            None,
-                            Some(prev_rating),
-                            false,
-                        );
-                        studio.record_curation_override(&song_id, None, Some(prev_rating));
-                        let mut stars = studio.starred_tracks.write();
-                        if let Some(slot) = stars.iter_mut().find(|t| t.id == song_id) {
-                            slot.rating = prev_rating;
-                        }
-                    } else if let Some(ref did) = disc_id {
-                        if !did.is_empty() {
-                            player.state_signal().write().apply_curation_update(
-                                did,
-                                None,
-                                Some(prev_rating),
-                                false,
-                            );
-                        }
+                    if let Some(rating) = final_rating {
+                        let disc_id = track.discovery_track_id.as_deref();
+                        self.set_triage_rating(&effective_id, disc_id, rating);
                     }
-                    studio.set_triage_rating(&song_id, disc_id.as_deref(), prev_rating);
-                    {
-                        let mut inspected = studio.inspected_track.write();
-                        if let Some(t) = inspected.as_mut() {
-                            let matches = (!song_id.is_empty() && t.id == song_id)
-                                || (disc_id.is_some() && t.discovery_track_id == disc_id);
-                            if matches {
-                                t.rating = prev_rating;
-                            }
-                        }
-                    }
-                    studio.show_toast(format!("Rating failed: {}", friendly_error(&e)));
                 }
+                Err(e) => match end {
+                    RatingEnd::Settled(has) => self.show_rating(player, &track, has),
+                    RatingEnd::Back(before) => {
+                        self.show_rating(player, &track, before);
+                        let t = current_translator();
+                        let reason = friendly_error_in(&e, t);
+                        self.show_toast(t.player_rating_failed(&track.title, &reason));
+                    }
+                    RatingEnd::Again | RatingEnd::Held | RatingEnd::Gone => {}
+                },
             }
-        });
+            if end != RatingEnd::Again {
+                return;
+            }
+        }
     }
 
-    fn sync_starred_list(
-        &mut self,
+    /// The answer to a rating got lost. Asks the song what it has until it says so, or until the
+    /// server or the listener has made that idle.
+    async fn rating_without_answer(
+        mut self,
         track: &PlayerTrack,
-        effective_id: &str,
-        starred: bool,
-        rating: Option<u8>,
-    ) {
-        if effective_id.is_empty() {
-            return;
-        }
-        let mut list = self.starred_tracks.write();
-        if starred {
-            if let Some(existing) = list.iter_mut().find(|t| t.id == effective_id) {
-                existing.starred = true;
-                if let Some(r) = rating {
-                    existing.rating = r.min(5);
-                }
-            } else {
-                let mut added = track.clone();
-                added.id = effective_id.to_string();
-                added.starred = true;
-                added.is_discovery = false;
-                added.discovery_track_id = None;
-                if let Some(r) = rating {
-                    added.rating = r.min(5);
-                }
-                list.insert(0, added);
+        key: &str,
+        sent: u8,
+        session: u64,
+    ) -> Option<u8> {
+        for (try_no, pause) in [1, 2, 4, 8, 15, 30, 30, 30, 30, 30].into_iter().enumerate() {
+            let read = read_rating(self.navidrome_info(), &track.id).await;
+            if let Some(has) = self.ratings.known_without_answer(key, sent).or(read) {
+                return Some(has);
             }
-        } else {
-            list.retain(|t| t.id != effective_id);
+            if try_no == 0 && *self.session_gen.peek() == session {
+                self.show_toast(current_translator().undo_rating_waiting(&track.title));
+            }
+            for _ in 0..pause {
+                ui::sleep_ms(1_000).await;
+                if *self.session_gen.peek() != session {
+                    return None;
+                }
+                if let Some(has) = self.ratings.known_without_answer(key, sent) {
+                    return Some(has);
+                }
+            }
         }
+        None
     }
 
-    fn prune_triage_entry(&mut self, song_id: &str, discovery_track_id: Option<&str>) {
+    pub(super) fn prune_triage_entry(&mut self, song_id: &str, discovery_track_id: Option<&str>) {
         self.triage_tracks.write().retain(|t| {
             let match_song = !song_id.is_empty() && t.song_id.as_deref() == Some(song_id);
             let match_disc = discovery_track_id
@@ -581,327 +458,521 @@ impl WebStudioContext {
         });
     }
 
-    /// Context-aware drop/remove:
-    /// - Pending Discovery: captures queue position for Undo, skips immediately if playing,
-    ///   hides optimistically, and shows 5s Undo snackbar.
-    /// - Permanent Library: opens loading modal immediately while `curation_guard_preview` resolves.
-    pub fn drop_track(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
-        if track.is_discovery {
-            let prior_idx = if !track.id.is_empty() {
-                player
-                    .state_signal()
-                    .peek()
-                    .queue
-                    .iter()
-                    .position(|t| t.id == track.id)
-            } else {
-                None
-            };
-            if !track.id.is_empty() {
-                player.remove_track_from_queue(&track.id);
-            }
-            let displaced = self.pending_drops.write().stage_drop(
-                track.id.clone(),
-                track.discovery_track_id.clone(),
-                track.title.clone(),
-                track.artist.clone(),
-            );
-            if let Some(idx) = prior_idx {
-                if let Some(active_key) = self
-                    .pending_drops
-                    .peek()
-                    .active()
-                    .map(|item| item.key.clone())
-                {
-                    self.dropped_queue_backup
-                        .set(Some((active_key, idx, track.clone())));
-                }
-            } else {
-                self.dropped_queue_backup.set(None);
-            }
-            if let Some(prev) = displaced {
-                self.commit_pending_drop(auth, prev);
-            }
-            return;
-        }
+    fn drop_standing(&self, track: &PlayerTrack) -> DropStanding {
+        drop_standing(&self.pending_drops.peek(), |key| self.undo.is_open(key), track)
+    }
 
-        if track.id.is_empty() {
+    /// A Discovery song leaves at once and can be brought back for five seconds.
+    fn drop_pick(&mut self, auth: Auth, player: PlayerContext, track: PlayerTrack) {
+        let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
+        // A second press must not cut short the time to undo the first.
+        if self.drop_standing(&track) == DropStanding::None
+            && self.decisions.begin(&ids, SongDecision::Drop)
+        {
+            self.remove_with_undo(auth, player, track, Removal::Drop);
+        }
+    }
+
+    /// For a library song the delete guard asks first.
+    fn ask_to_remove(&mut self, auth: Auth, track: PlayerTrack) {
+        if track.id.is_empty()
+            || self.decisions.is_locked()
+            || self.pending_drops.peek().waits(&PendingDropItem::from(&track))
+        {
             return;
         }
         let mut studio = *self;
         let song_id = track.id.clone();
-        studio.guard_modal.set(None);
-        studio.guard_modal_loading.set(Some(track.clone()));
-        spawn(async move {
-            match auth.call(api::curation_guard_preview(song_id)).await {
+        studio.guard_modal.set(Some(GuardModalState {
+            track,
+            preview: None,
+        }));
+        let t = current_translator();
+        spawn_with_state(self.guard_modal, async move {
+            let checked = auth.call(api::curation_guard_preview(song_id.clone())).await;
+            // Cancelled, or another song is asked for by now.
+            if !studio
+                .guard_modal
+                .peek()
+                .as_ref()
+                .is_some_and(|asked| asked.track.id == song_id && asked.preview.is_none())
+            {
+                return;
+            }
+            match checked {
                 Ok(preview) => {
-                    // Respect user cancelling the loading modal before preview returned.
-                    if studio
-                        .guard_modal_loading
-                        .peek()
-                        .as_ref()
-                        .is_some_and(|t| t.id == track.id)
-                    {
-                        studio.guard_modal_loading.set(None);
-                        studio.guard_modal.set(Some(GuardModalState {
-                            track,
-                            preview,
-                            busy: false,
-                        }));
+                    if let Some(asked) = studio.guard_modal.write().as_mut() {
+                        asked.preview = Some(preview);
                     }
                 }
                 Err(e) => {
-                    if studio
-                        .guard_modal_loading
-                        .peek()
-                        .as_ref()
-                        .is_some_and(|t| t.id == track.id)
-                    {
-                        studio.guard_modal_loading.set(None);
-                    }
-                    studio.show_toast(format!("Guard check failed: {}", friendly_error(&e)));
-                }
-            }
-        });
-    }
-
-    pub fn undo_pending_drop(&mut self, player: PlayerContext) {
-        let restored = self.pending_drops.write().undo_active();
-        if let Some(restored) = restored {
-            if let Some((backup_key, idx, track)) = self.dropped_queue_backup.write().take() {
-                if backup_key == restored.key {
-                    player.insert_track_at(idx, track);
-                }
-            }
-            self.show_toast(format!("Restored \"{}\"", restored.title));
-        }
-    }
-
-    /// Commits the active pending drop ONLY if its toast key matches `key`, preventing a
-    /// stale timer from committing a subsequent drop.
-    pub fn dismiss_and_commit_active_drop(&mut self, auth: Auth, key: String) {
-        let item = self.pending_drops.write().commit_active_if_key(&key);
-        if let Some(item) = item {
-            self.commit_pending_drop(auth, item);
-        }
-    }
-
-    /// Awaits any staged pending-discovery drop right before sign-out so the user's drop
-    /// is never silently discarded when their session ends.
-    pub async fn flush_pending_drops_now(&mut self, auth: Auth) {
-        let item = self.pending_drops.write().drain_active();
-        if let Some(item) = item {
-            let req = DropTrackRequest {
-                song_id: item.song_id.clone(),
-                discovery_track_id: item.discovery_track_id.clone(),
-                confirm_delete: false,
-                reason: None,
-            };
-            let _ = auth.call(api::curation_drop(req)).await;
-            self.pending_drops.write().finish_committed(&item);
-        }
-    }
-
-    pub fn commit_pending_drop(&mut self, auth: Auth, item: PendingDropItem) {
-        let mut studio = *self;
-        let req = DropTrackRequest {
-            song_id: item.song_id.clone(),
-            discovery_track_id: item.discovery_track_id.clone(),
-            confirm_delete: false,
-            reason: None,
-        };
-        spawn(async move {
-            match auth.call(api::curation_drop(req)).await {
-                Ok(_) => {
-                    studio.prune_triage_entry(&item.song_id, item.discovery_track_id.as_deref());
-                    studio.notify_mix_drop_committed(
-                        &item.song_id,
-                        item.discovery_track_id.as_deref(),
-                    );
-                    studio.pending_drops.write().finish_committed(&item);
-                }
-                Err(e) => {
-                    studio.pending_drops.write().restore_failed(&item);
-                    studio.show_toast(format!(
-                        "Could not drop \"{}\": {}",
-                        item.title,
-                        friendly_error(&e)
-                    ));
-                }
-            }
-        });
-    }
-
-    /// Executes the Multi-Listener Delete Guard modal confirmation cleanly per mode:
-    /// - `ListenerProtected`: directly calls `curation_star(false)` + `curation_rate(1)` so
-    ///   Navidrome persists the unstar+1★ AND there is zero TOCTOU disk-deletion hazard.
-    /// - `PermanentDelete`: calls `curation_drop(confirm_delete: true)` and handles
-    ///   `ConfirmationRequired` / `DeletedFromLibrary` / `ProtectedAndUnstarred`.
-    /// - `PendingDiscovery`: calls `curation_drop(confirm_delete: false)` and prunes triage.
-    /// - `HardBlocked`: closes cleanly with zero mutation.
-    pub fn confirm_guard_modal(&mut self, auth: Auth, player: PlayerContext) {
-        let Some(current_modal) = self.guard_modal.peek().clone() else {
-            return;
-        };
-        if current_modal.busy {
-            return;
-        }
-
-        let mode = classify_guard_mode(&current_modal.preview);
-        if mode == GuardModalMode::HardBlocked {
-            self.guard_modal.set(None);
-            return;
-        }
-
-        if let Some(m) = self.guard_modal.write().as_mut() {
-            m.busy = true;
-        }
-
-        let mut studio = *self;
-        let track = current_modal.track;
-
-        spawn(async move {
-            match mode {
-                GuardModalMode::ListenerProtected => {
-                    let unstar = auth
-                        .call(api::curation_star(StarTrackRequest {
-                            song_id: track.id.clone(),
-                            starred: false,
-                            discovery_track_id: None,
-                        }))
-                        .await;
-                    let rate_down = auth
-                        .call(api::curation_rate(RateTrackRequest {
-                            song_id: track.id.clone(),
-                            rating: 1,
-                            discovery_track_id: None,
-                        }))
-                        .await;
-                    match (unstar, rate_down) {
-                        (Ok(_), Ok(_)) => {
-                            studio.guard_modal.set(None);
-                            if !track.id.is_empty() {
-                                player.state_signal().write().apply_curation_update(
-                                    &track.id,
-                                    Some(false),
-                                    Some(1),
-                                    false,
-                                );
-                                studio.record_curation_override(&track.id, Some(false), Some(1));
-                                studio.starred_tracks.write().retain(|t| t.id != track.id);
-                                if player.is_track_current(&track.id) {
-                                    player.next();
-                                }
-                            }
-                            studio.notify_mix_drop_committed(
-                                &track.id,
-                                track.discovery_track_id.as_deref(),
-                            );
-                            studio.show_toast(
-                                "File kept for other listeners: unstarred & hidden from your mixes",
-                            );
-                        }
-                        (Err(e), _) | (_, Err(e)) => {
-                            if let Some(m) = studio.guard_modal.write().as_mut() {
-                                m.busy = false;
-                            }
-                            studio.show_toast(format!(
-                                "Could not hide track: {}",
-                                friendly_error(&e)
-                            ));
-                        }
-                    }
-                }
-                GuardModalMode::PermanentDelete | GuardModalMode::PendingDiscovery => {
-                    let req = DropTrackRequest {
-                        song_id: track.id.clone(),
-                        discovery_track_id: track.discovery_track_id.clone(),
-                        confirm_delete: mode == GuardModalMode::PermanentDelete,
-                        reason: None,
-                    };
-                    match auth.call(api::curation_drop(req)).await {
-                        Ok(res) => match res.action {
-                            CurationAction::ConfirmationRequired => {
-                                if let Some(m) = studio.guard_modal.write().as_mut() {
-                                    m.busy = false;
-                                    if let Some(updated_preview) = res.guard_preview {
-                                        m.preview = updated_preview;
-                                    }
-                                }
-                                studio.show_toast(res.message);
-                            }
-                            CurationAction::DroppedDiscovery => {
-                                studio.guard_modal.set(None);
-                                studio.prune_triage_entry(
-                                    &track.id,
-                                    track.discovery_track_id.as_deref(),
-                                );
-                                if !track.id.is_empty() {
-                                    studio.mark_song_deleted(&track.id);
-                                    player.remove_track_from_queue(&track.id);
-                                }
-                                studio.notify_mix_drop_committed(
-                                    &track.id,
-                                    track.discovery_track_id.as_deref(),
-                                );
-                                studio.show_toast(res.message);
-                            }
-                            CurationAction::DeletedFromLibrary => {
-                                studio.guard_modal.set(None);
-                                if !track.id.is_empty() {
-                                    studio.mark_song_deleted(&track.id);
-                                    studio.starred_tracks.write().retain(|t| t.id != track.id);
-                                    player.remove_track_from_queue(&track.id);
-                                }
-                                studio.notify_mix_drop_committed(
-                                    &track.id,
-                                    track.discovery_track_id.as_deref(),
-                                );
-                                studio.show_toast(res.message);
-                            }
-                            CurationAction::ProtectedAndUnstarred => {
-                                studio.guard_modal.set(None);
-                                if !track.id.is_empty() {
-                                    player.state_signal().write().apply_curation_update(
-                                        &track.id,
-                                        Some(false),
-                                        Some(1),
-                                        false,
-                                    );
-                                    studio.record_curation_override(
-                                        &track.id,
-                                        Some(false),
-                                        Some(1),
-                                    );
-                                    studio.starred_tracks.write().retain(|t| t.id != track.id);
-                                    if player.is_track_current(&track.id) {
-                                        player.next();
-                                    }
-                                }
-                                studio.notify_mix_drop_committed(
-                                    &track.id,
-                                    track.discovery_track_id.as_deref(),
-                                );
-                                studio.show_toast(res.message);
-                            }
-                            _ => {
-                                studio.guard_modal.set(None);
-                                studio.show_toast(res.message);
-                            }
-                        },
-                        Err(e) => {
-                            if let Some(m) = studio.guard_modal.write().as_mut() {
-                                m.busy = false;
-                            }
-                            studio.show_toast(format!("Action failed: {}", friendly_error(&e)));
-                        }
-                    }
-                }
-                GuardModalMode::HardBlocked => {
+                    warn!("song check failed: {e}");
                     studio.guard_modal.set(None);
+                    studio.show_toast(t.guard_song_check_failed());
                 }
             }
         });
+    }
+
+    /// Hides the song and takes it out of the queue. The server hears of it when Undo is over.
+    fn remove_with_undo(
+        &mut self,
+        auth: Auth,
+        player: PlayerContext,
+        track: PlayerTrack,
+        removal: Removal,
+    ) {
+        let mut studio = *self;
+        let item = PendingDropItem::from(&track);
+        let user_id = auth.peek_user_id().unwrap_or_default();
+        let (user, leaving) = (user_id.clone(), user_id.clone());
+        let (undone, sent, left) = (item.clone(), item.clone(), item.clone());
+        let removals = SongRemovals {
+            player,
+            undo: self.undo,
+            waiting: self.pending_drops,
+            listener: move || auth.peek_user_id().unwrap_or_default(),
+        };
+        if let Some(device) = removals.plays_on(&item).filter(|d| !self.reaches_device(&d.id)) {
+            self.show_toast(current_translator().player_connect_not_reached(&device.name));
+            return;
+        }
+        let t = current_translator();
+        let offered = removals.offer(
+            &item,
+            removal,
+            t,
+            move |in_queue, there| {
+                waiting_removals::forget(&user, &undone);
+                studio.unhide_song(&undone, removal);
+                let in_queue = there
+                    .map_or(in_queue, |device| studio.bring_back(&undone.song_id, &device));
+                let ids = song_ids(undone.discovery_track_id.as_deref(), &undone.song_id);
+                studio.decisions.undone(&ids);
+                studio.show_toast(removal.undone(t, &undone.title, in_queue));
+            },
+            move |cut| async move {
+                match removal {
+                    Removal::Drop => studio.send_drop(auth, player, sent, removal, cut, t).await,
+                    Removal::Delete => {
+                        studio.send_drop(auth, player, sent.clone(), removal, cut, t).await;
+                        if studio.pending_drops.peek().waits(&sent) {
+                            studio.in_provider(studio.find_out(auth, player, sent));
+                        }
+                    }
+                    Removal::Hide => studio.send_hide(auth, player, sent, cut, t).await,
+                }
+            },
+            move |may_send| {
+                let taken = match removal {
+                    _ if !may_send => false,
+                    Removal::Drop | Removal::Delete => {
+                        crate::beacon::send("/api/curation/drop", &leaving, &drop_request(&left, removal))
+                    }
+                    Removal::Hide => {
+                        let (star, rate) = hide_requests(&left);
+                        crate::beacon::send("/api/curation/star", &leaving, &star)
+                            & crate::beacon::send("/api/curation/rate", &leaving, &rate)
+                    }
+                };
+                if !taken {
+                    waiting_removals::remember(&leaving, &left, removal);
+                }
+                async {}
+            },
+        );
+        match removal {
+            _ if !offered => {}
+            Removal::Drop => {
+                waiting_removals::remember(&user_id, &item, removal);
+                self.mark_song_deleted(&item.song_id);
+            }
+            Removal::Delete => self.mark_song_deleted(&item.song_id),
+            Removal::Hide => {}
+        }
+    }
+
+    fn unhide_song(&mut self, item: &PendingDropItem, removal: Removal) {
+        self.pending_drops.write().show(item);
+        if removal != Removal::Hide {
+            self.deleted_song_ids.write().retain(|id| *id != item.song_id);
+        }
+        self.decisions.came_back();
+    }
+
+    /// Nothing was removed, so the song is back in the lists and in the queue it left.
+    fn bring_back_here(
+        &mut self,
+        player: PlayerContext,
+        item: &PendingDropItem,
+        removal: Removal,
+        cut: Option<QueueCut>,
+    ) {
+        item.ids().for_each(|id| player.song_is_back(id));
+        self.unhide_song(item, removal);
+        if let Some(cut) = cut {
+            player.restore_to_queue(cut);
+        }
+    }
+
+    async fn send_drop(
+        mut self,
+        auth: Auth,
+        player: PlayerContext,
+        item: PendingDropItem,
+        removal: Removal,
+        cut: Option<QueueCut>,
+        t: Translator,
+    ) {
+        let user_id = auth.peek_user_id().unwrap_or_default();
+        let sent = auth
+            .call(api::curation_drop(drop_request(&item, removal)))
+            .await;
+        let unheard = sent.as_ref().is_err_and(may_still_arrive);
+        if unheard && removal == Removal::Drop {
+            self.show_toast(t.undo_drop_waiting(&item.title));
+            return;
+        }
+        if removal == Removal::Delete && sent.as_ref().is_err_and(may_be_deleted) {
+            waiting_removals::remember(&user_id, &item, removal);
+            if let Some(cut) = cut {
+                self.pending_drops.write().keep_place(&item.song_id, cut);
+            }
+            return;
+        }
+        if !unheard {
+            waiting_removals::forget(&user_id, &item);
+        }
+        match sent {
+            // Kept somewhere else in the meantime.
+            Ok(result) if result.action == CurationAction::ConfirmationRequired => {
+                self.bring_back_here(player, &item, removal, cut);
+                let reason = t.errors_code_import_already_in_library();
+                self.show_toast(removal.failure(t, &item.title, reason));
+            }
+            Ok(result) if result.action == CurationAction::DeletedFromLibrary => {
+                self.say_deleted(&item, t);
+            }
+            Ok(result) => {
+                match result.action {
+                    CurationAction::ProtectedAndUnstarred => {
+                        item.ids().for_each(|id| player.song_is_back(id));
+                        self.unhide_song(&item, removal);
+                        self.lower_song(player, &item.song_id);
+                        let mut message = t.library_kept_hidden_toast(&item.title);
+                        if self.one_star_deletion().may_delete() {
+                            message = format!("{message}. {}", t.guard_one_star_may_delete());
+                        }
+                        self.show_toast(message);
+                    }
+                    _ => {
+                        self.prune_triage_entry(&item.song_id, item.discovery_track_id.as_deref());
+                    }
+                }
+                self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
+                if removal == Removal::Drop {
+                    self.close_inspected_pick(&item.song_id, item.discovery_track_id.as_deref());
+                }
+                self.pending_drops.write().show(&item);
+            }
+            Err(e) => {
+                self.bring_back_here(player, &item, removal, cut);
+                self.show_toast(removal.failure(t, &item.title, &failure_reason(&e, t)));
+            }
+        }
+    }
+
+    fn say_deleted(&mut self, item: &PendingDropItem, t: Translator) {
+        self.starred_tracks.write().retain(|t| t.id != item.song_id);
+        self.show_toast(t.library_album_deleted_toast(&item.title));
+        self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
+        self.pending_drops.write().show(item);
+    }
+
+    /// Asks about a deletion without an answer until the server tells what became of it.
+    async fn find_out(self, auth: Auth, player: PlayerContext, item: PendingDropItem) {
+        let pauses = ui::deletion_looks(true).iter().copied();
+        for pause in pauses.chain(std::iter::repeat(30_000)) {
+            ui::sleep_ms(pause).await;
+            self.settle_waiting_removals(auth, player).await;
+            if !self.pending_drops.peek().waits(&item) {
+                return;
+            }
+        }
+    }
+
+    async fn send_hide(
+        mut self,
+        auth: Auth,
+        player: PlayerContext,
+        item: PendingDropItem,
+        cut: Option<QueueCut>,
+        t: Translator,
+    ) {
+        let user_id = auth.peek_user_id().unwrap_or_default();
+        let (star, rate) = hide_requests(&item);
+        let unstarred = auth.call(api::curation_star(star)).await;
+        let now = auth.peek_user_id();
+        if now.as_ref() != Some(&user_id) {
+            // The one star would come from whoever signed in since.
+            waiting_removals::remember(&user_id, &item, Removal::Hide);
+            if let (None, Err(e)) = (now, unstarred) {
+                self.bring_back_here(player, &item, Removal::Hide, cut);
+                self.show_toast(Removal::Hide.failure(t, &item.title, &failure_reason(&e, t)));
+            }
+            return;
+        }
+        let rated = auth.call(api::curation_rate(rate)).await;
+        let sent = unstarred.and(rated);
+        if !sent.as_ref().is_err_and(may_still_arrive) {
+            waiting_removals::forget(&user_id, &item);
+        }
+        match sent {
+            Ok(_) => {
+                self.unhide_song(&item, Removal::Hide);
+                self.lower_song(player, &item.song_id);
+                self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
+            }
+            Err(e) => {
+                if auth.session_ended() {
+                    waiting_removals::remember(&user_id, &item, Removal::Hide);
+                }
+                self.bring_back_here(player, &item, Removal::Hide, cut);
+                self.show_toast(Removal::Hide.failure(t, &item.title, &failure_reason(&e, t)));
+            }
+        }
+    }
+
+    /// No favorite any more and one star, as the server has it now.
+    fn lower_song(&mut self, player: PlayerContext, song_id: &str) {
+        player
+            .state_signal()
+            .write()
+            .apply_curation_update(song_id, Some(false), Some(1), false);
+        self.record_curation_override(song_id, Some(false), Some(1));
+        self.starred_tracks.write().retain(|t| t.id != song_id);
+    }
+
+    /// The page goes away. What is still open leaves with it, and a deletion without an answer is
+    /// written down so that the next start can say if it got lost. When somebody else signed in,
+    /// the server has refused all of it, so every note stays with `user_id`.
+    pub(super) fn leave_removals(self, auth: Auth, user_id: &str) {
+        let is_replaced = auth.peek_user_id().is_some_and(|now| now != user_id);
+        for (item, removal) in self.pending_drops.peek().waiting() {
+            if removal == Removal::Delete || is_replaced {
+                waiting_removals::remember(user_id, item, removal);
+            }
+        }
+        drop(self.undo.leave());
+    }
+
+    /// Ends the session after sending what can still be undone. What did not get through is given
+    /// up, and `told` says so on the page that follows.
+    pub async fn sign_out(mut self, mut auth: Auth, told: Notices) -> Result<(), ServerFnError> {
+        let user_id = auth.peek_user_id().unwrap_or_default();
+        for (item, removal) in self.pending_drops.peek().waiting() {
+            waiting_removals::remember(&user_id, item, removal);
+        }
+        // One star that waits for Undo could delete a file, so it is not among what is sent now.
+        self.ratings.take_back_all();
+        self.undo.flush().await;
+        // A deletion may have arrived without an answer. All are asked about in the same second, and
+        // without a word from the server the note stays for this listener.
+        let asked = waiting_removals::of_listener(&user_id).0.into_iter().map(|(item, removal)| async move {
+            let there = match removal {
+                Removal::Delete => {
+                    let asked = Box::pin(server_still_has(auth, &item.song_id));
+                    match select(asked, Box::pin(ui::sleep_ms(1_000))).await {
+                        Either::Left((there, _)) => there,
+                        Either::Right(_) => None,
+                    }
+                }
+                _ => Some(true),
+            };
+            (item, removal, there)
+        });
+        let mut unsent = Vec::new();
+        for (item, removal, there) in join_all(asked).await {
+            match there {
+                Some(true) => unsent.push((item, removal)),
+                Some(false) => {
+                    waiting_removals::forget(&user_id, &item);
+                }
+                None => {}
+            }
+        }
+        // Offline sign-out never blocks, hence the short timeout.
+        crate::push_bridge::best_effort_unregister_push_on_server(1500).await;
+        let ended = auth.logout().await;
+        if ended.is_err() {
+            // The session goes on, and so do its Drops.
+            for (item, removal) in waiting_removals::of_listener(&user_id).0 {
+                if removal != Removal::Drop {
+                    waiting_removals::forget(&user_id, &item);
+                }
+            }
+            return ended;
+        }
+        unsent.retain(|(item, _)| waiting_removals::forget(&user_id, item));
+        self.pending_drops.set(Default::default());
+        crate::push_bridge::unsubscribe_local_best_effort();
+        super::clear_persisted_web_session();
+        if let Some(text) = not_removed_notice(current_translator(), &unsent) {
+            told.show(text);
+        }
+        ended
+    }
+
+    /// Runs whenever the server can be reached again. Drops that did not get through go out now.
+    /// Deletions never do: the listener only hears which ones did not happen.
+    pub(super) async fn settle_waiting_removals(mut self, auth: Auth, player: PlayerContext) {
+        let Some(user_id) = auth.peek_user_id() else {
+            return;
+        };
+        let (mut found, wait) = waiting_removals::of_listener(&user_id);
+        if found.is_empty() {
+            return;
+        }
+        let t = current_translator();
+        // What this page sent itself waits for nobody, so a deletion that did arrive is told now.
+        let sent_here = |(item, removal): &(PendingDropItem, Removal)| {
+            *removal == Removal::Delete
+                && self.pending_drops.peek().waits(item)
+                && !self.undo.is_open(&item.undo_key())
+        };
+        let asked: Vec<_> = found.iter().filter(|removal| sent_here(removal)).cloned().collect();
+        for (item, removal) in asked {
+            if server_still_has(auth, &item.song_id).await == Some(false) {
+                if waiting_removals::forget(&user_id, &item) {
+                    self.say_deleted(&item, t);
+                }
+                found.retain(|other| *other != (item.clone(), removal));
+            }
+        }
+        let undo = self.undo;
+        let is_open = |item: &PendingDropItem| undo.is_open(&item.undo_key());
+        for (item, removal) in &found {
+            if *removal == Removal::Drop && !is_open(item) {
+                self.pending_drops.write().hide(item.clone(), *removal);
+                self.mark_song_deleted(&item.song_id);
+                item.ids().for_each(|id| player.song_is_gone(id));
+            }
+        }
+        ui::sleep_ms(wait).await;
+        let (due, _) = waiting_removals::of_listener(&user_id);
+        let mut lost = Vec::new();
+        for (item, removal) in found {
+            if auth.peek_user_id().as_ref() != Some(&user_id) {
+                return;
+            }
+            if self.undo.is_open(&item.undo_key()) {
+                continue;
+            }
+            if removal == Removal::Drop {
+                if due.contains(&(item.clone(), removal)) {
+                    self.send_drop(auth, player, item, removal, None, t).await;
+                } else {
+                    self.unhide_song(&item, removal);
+                }
+                continue;
+            }
+            // The page may only have missed the answer. Then the song is gone.
+            let there = match removal {
+                Removal::Delete => server_still_has(auth, &item.song_id).await,
+                _ => Some(true),
+            };
+            let Some(there) = there else { continue };
+            // Another tab may have asked as well. The one that takes the note away says it.
+            let is_mine = waiting_removals::forget(&user_id, &item);
+            if there {
+                let place = self.pending_drops.write().show(&item);
+                self.bring_back_here(player, &item, removal, place);
+                if is_mine {
+                    lost.push((item, removal));
+                }
+            } else if is_mine && self.pending_drops.peek().waits(&item) {
+                self.say_deleted(&item, t);
+            } else {
+                self.pending_drops.write().show(&item);
+            }
+        }
+        if let Some(text) = not_removed_notice(t, &lost) {
+            self.show_toast(text);
+        }
+    }
+
+    /// Carries out what the delete guard found for the song. Songs other listeners keep are only
+    /// lowered for this one, so nothing can reach the file.
+    pub fn confirm_guard_modal(&mut self, auth: Auth, player: PlayerContext) {
+        // Nothing can be confirmed before the check has answered.
+        let Some(asked) = self.guard_modal.peek().clone() else {
+            return;
+        };
+        let (mut track, Some(preview)) = (asked.track, asked.preview) else {
+            return;
+        };
+        self.guard_modal.set(None);
+        // The device can have gone since the question was asked.
+        if self.says_device_is_away(player, &track) {
+            return;
+        }
+        let removal = match classify_guard_mode(&preview) {
+            GuardModalMode::HardBlocked => return,
+            GuardModalMode::ListenerProtected => Removal::Hide,
+            GuardModalMode::PermanentDelete => Removal::Delete,
+            GuardModalMode::PendingDiscovery => Removal::Drop,
+        };
+        if track.discovery_track_id.is_none() {
+            track.discovery_track_id = preview.discovery_track_id;
+        }
+        self.remove_with_undo(auth, player, track, removal);
+    }
+
+    fn forget_deleted_song(&mut self, player: PlayerContext, song_id: &str) {
+        self.mark_song_deleted(song_id);
+        self.starred_tracks.write().retain(|t| t.id != song_id);
+        player.song_is_gone(song_id);
+        player.remove_track_from_queue(song_id);
+        self.notify_mix_drop_committed(song_id, None);
+    }
+
+    /// Shows the song again everywhere. Navidrome gives a file that comes back its old ID.
+    pub(super) fn song_returned(&mut self, song_id: &str) {
+        if self.deleted_song_ids.peek().iter().any(|id| id == song_id) {
+            self.deleted_song_ids.write().retain(|id| id != song_id);
+        }
+    }
+
+    /// The Library has changed. What was deleted here can be in it again, from wherever it came.
+    pub(super) async fn find_returned(mut self, auth: Auth) {
+        let change = *self.library_rev.peek();
+        let songs = self.deleted_song_ids.peek().clone();
+        for song_id in songs.iter().rev() {
+            if self.pending_drops.peek().is_hidden(song_id) {
+                continue;
+            }
+            let there = server_still_has(auth, song_id).await;
+            if *self.library_rev.peek() != change {
+                return;
+            }
+            // It can have been deleted again meanwhile.
+            if there == Some(true) && !self.pending_drops.peek().is_hidden(song_id) {
+                self.song_returned(song_id);
+            }
+        }
+        let albums = self.deleted_album_ids.peek().clone();
+        for album_id in albums.iter().rev() {
+            let found = auth.call(api::curation_album_guard_preview(album_id.clone())).await;
+            if *self.library_rev.peek() != change {
+                return;
+            }
+            let there = found.is_ok_and(|album| {
+                album.deletable_tracks + album.pending_discovery_tracks + album.protected_tracks > 0
+            });
+            if there {
+                self.deleted_album_ids.write().retain(|id| id != album_id);
+            }
+        }
     }
 
     pub fn mark_song_deleted(&mut self, song_id: &str) {
@@ -947,80 +1018,56 @@ impl WebStudioContext {
             return;
         }
         let mut studio = *self;
-        let loading_id = album_id.clone();
-        studio.album_guard_modal.set(None);
-        studio.album_guard_modal_loading.set(Some(AlbumGuardLoading {
-            album_id: album_id.clone(),
-            album_name,
-            artist,
-        }));
-        spawn(async move {
-            match auth.call(api::curation_album_guard_preview(album_id)).await {
-                Ok(preview) => {
-                    if studio
-                        .album_guard_modal_loading
-                        .peek()
-                        .as_ref()
-                        .is_some_and(|l| l.album_id == loading_id)
-                    {
-                        studio.album_guard_modal_loading.set(None);
-                        studio.album_guard_modal.set(Some(AlbumGuardModalState {
-                            preview,
-                            busy: false,
-                        }));
-                    }
-                }
-                Err(e) => {
-                    if studio
-                        .album_guard_modal_loading
-                        .peek()
-                        .as_ref()
-                        .is_some_and(|l| l.album_id == loading_id)
-                    {
-                        studio.album_guard_modal_loading.set(None);
-                        studio.show_toast(format!("Guard check failed: {}", friendly_error(&e)));
-                    }
-                }
+        let mut albums = self.album_deletions;
+        if !albums.write().ask(AlbumDeletion::asked(album_id.clone(), album_name, artist)) {
+            return;
+        }
+        spawn_with_state(albums, async move {
+            let checked = auth
+                .call(api::curation_album_guard_preview(album_id.clone()))
+                .await;
+            if let Err(e) = &checked {
+                warn!("album check failed: {e}");
+            }
+            let failed = checked.is_err();
+            if albums.write().checked(&album_id, checked.ok()) && failed {
+                studio.show_toast(current_translator().guard_check_failed());
             }
         });
     }
 
+    /// Whoever leaves the page meant to leave the question too. A deletion that runs goes on.
+    pub fn leave_removal_dialogs(&mut self) {
+        if self.guard_modal.peek().is_some() {
+            self.guard_modal.set(None);
+        }
+        if self.album_deletions.peek().open().is_some() {
+            self.album_deletions.write().leave();
+        }
+    }
+
     /// Executes the confirmed action from `AlbumDeleteGuardModal`.
     pub fn confirm_album_guard_modal(&mut self, auth: Auth, player: PlayerContext) {
-        let Some(current_modal) = self.album_guard_modal.peek().clone() else {
+        let mut albums = self.album_deletions;
+        let Some((AlbumDeletion { album_id, album_name, .. }, preview)) = albums.write().start()
+        else {
             return;
         };
-        if current_modal.busy {
-            return;
-        }
-        let mode = classify_album_guard_mode(&current_modal.preview);
-        if mode == AlbumGuardModalMode::HardBlocked {
-            self.album_guard_modal.set(None);
-            return;
-        }
-
-        if let Some(m) = self.album_guard_modal.write().as_mut() {
-            m.busy = true;
-        }
-
+        let protect_only = classify_album_guard_mode(&preview) == AlbumGuardModalMode::ProtectAll;
         let mut studio = *self;
-        let album_id = current_modal.preview.album_id.clone();
-        let protect_only = mode == AlbumGuardModalMode::ProtectAll;
-        spawn(async move {
+        spawn_with_state(albums, async move {
             let req = DropAlbumRequest {
                 album_id: album_id.clone(),
                 confirm_delete: true,
                 protect_only,
                 reason: None,
             };
-            match auth.call(api::curation_drop_album(req)).await {
+            let t = current_translator();
+            let err = match auth.call(api::curation_drop_album(req)).await {
                 Ok(res) => {
-                    studio.album_guard_modal.set(None);
+                    albums.write().answer(&album_id, None);
                     for sid in &res.deleted_song_ids {
-                        studio.mark_song_deleted(sid);
-                        studio.starred_tracks.write().retain(|t| t.id != *sid);
-                        player.remove_track_from_queue(sid);
-                        studio.notify_mix_drop_committed(sid, None);
+                        studio.forget_deleted_song(player, sid);
                     }
                     for sid in &res.protected_song_ids {
                         player.state_signal().write().apply_curation_update(
@@ -1036,21 +1083,68 @@ impl WebStudioContext {
                         }
                         studio.notify_mix_drop_committed(sid, None);
                     }
-                    if res.protected_tracks == 0
-                        && res.blocked_tracks == 0
-                        && (res.deleted_tracks > 0 || res.dropped_discovery_tracks > 0)
-                    {
-                        studio.mark_album_deleted(&res.album_id);
+                    let deleted = res.deleted_song_ids.len();
+                    let kept = res.protected_song_ids.len() + res.blocked_song_ids.len();
+                    if kept == 0 {
+                        studio.mark_album_deleted(&album_id);
                     }
-                    studio.show_toast(res.message);
+                    studio.show_toast(album_deletion_words(t, &album_name, deleted, deleted + kept));
+                    return;
                 }
-                Err(e) => {
-                    if let Some(m) = studio.album_guard_modal.write().as_mut() {
-                        m.busy = false;
+                Err(err) => err,
+            };
+            let mut found = Some(preview.clone());
+            let mut gone = Vec::new();
+            let looks = leaves_open_what_happened(&err);
+            if looks {
+                albums.write().look(&album_id);
+                for pause in deletion_looks(server_is_away(&err) && !protect_only) {
+                    sleep_ms(*pause).await;
+                    let checked = auth.call(api::curation_album_guard_preview(album_id.clone())).await;
+                    let album_is_gone = checked.as_ref().is_err_and(is_gone);
+                    // What the first check found can be too much by now.
+                    found = checked.ok();
+                    if found.is_none() && !album_is_gone {
+                        continue;
                     }
-                    studio.show_toast(format!("Album deletion failed: {}", friendly_error(&e)));
+                    let over;
+                    (gone, over) = deletion_progress(&preview, found.as_ref());
+                    if over {
+                        albums.write().answer(&album_id, None);
+                        for sid in &gone {
+                            studio.forget_deleted_song(player, sid);
+                        }
+                        let songs = preview.tracks.len();
+                        if gone.len() == songs {
+                            studio.mark_album_deleted(&album_id);
+                        }
+                        studio.show_toast(album_deletion_words(t, &album_name, gone.len(), songs));
+                        return;
+                    }
                 }
             }
+            for sid in &gone {
+                studio.forget_deleted_song(player, sid);
+            }
+            let still_there = looks && found.is_some();
+            albums.write().answer(&album_id, found);
+            let words = deletion_failure_words(t, &album_name, &failure_reason(&err, t), still_there);
+            studio.show_toast(words);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_star_says_what_the_listener_saw() {
+        let track = PlayerTrack {
+            id: "a".into(),
+            ..PlayerTrack::default()
+        };
+        assert_eq!(rate_request(&track, 1, Some(0)).replaces, Some(vec![0]));
+        assert_eq!(rate_request(&track, 3, Some(0)).replaces, None);
     }
 }

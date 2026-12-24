@@ -9,10 +9,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ContentDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.core.FfiAudioQualityProfile
@@ -24,6 +24,7 @@ import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.util.concurrent.TimeUnit
 
 /**
  * Thrown by [SoulbeetDataSource] when offline mode is active and the requested track is not
@@ -63,7 +64,7 @@ internal class PlaybackPeriod(
  * its background loader thread:
  * - [FfiPlaybackSource.LocalFile] reads private files via [FileDataSource] and documents in
  *   the listener's chosen folder via [ContentDataSource].
- * - [FfiPlaybackSource.StreamUrl] without custom headers streams via [DefaultHttpDataSource] with
+ * - [FfiPlaybackSource.StreamUrl] without custom headers streams via [OkHttpDataSource] with
  *   cross-protocol redirects disabled; streams carrying custom auth headers in
  *   [FfiPlaybackSource.StreamUrl.headers] stream via [SameOriginHttpDataSource], which injects
  *   those headers and blocks cross-origin redirects (scheme, host, or port changes) and redirects
@@ -79,11 +80,13 @@ class SoulbeetDataSourceFactory(
     private val qualityProfileProvider: () -> FfiAudioQualityProfile = {
         FfiAudioQualityProfile.CellularOpus160
     },
-    private val httpDataSourceFactory: HttpDataSource.Factory = DefaultHttpDataSource.Factory()
-        .setUserAgent("SoulbeetAndroid/1.0")
-        .setConnectTimeoutMs(DEFAULT_CONNECT_TIMEOUT_MS)
-        .setReadTimeoutMs(DEFAULT_READ_TIMEOUT_MS)
-        .setAllowCrossProtocolRedirects(false),
+    private val httpDataSourceFactory: HttpDataSource.Factory = OkHttpDataSource.Factory(
+        SoulbeetHttp.default.newBuilder()
+            .connectTimeout(DEFAULT_CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(DEFAULT_READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            .followSslRedirects(false)
+            .build(),
+    ).setUserAgent("SoulbeetAndroid/1.0"),
     private val authenticatedHttpDataSourceFactory: HttpDataSource.Factory = SameOriginHttpDataSource.Factory(
         userAgent = "SoulbeetAndroid/1.0",
         connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
@@ -375,7 +378,9 @@ internal class SoulbeetDataSource(
             throw IOException("Could not check playback session", e)
         } ?: throw IOException("Timed out checking playback session")
         if (core.isOfflineOnly()) throw OfflineTrackUnavailableException("Offline mode enabled during seek")
-        if (headers.isEmpty()) throw StreamPolicyException("Playback session unavailable", dataSpec)
+        if (headers.isEmpty()) {
+            throw StreamPolicyException("Playback session unavailable", dataSpec, PlaybackFailure.NO_SERVER)
+        }
         return headers
     }
 
@@ -470,7 +475,7 @@ internal class SoulbeetDataSource(
                 } else {
                     httpDataSourceFactory
                 }
-                val httpSource = factory.createDataSource()
+                val httpSource = AnswerCheckDataSource(factory.createDataSource())
                 for (header in headers) {
                     httpSource.setRequestProperty(header.name, header.value)
                 }

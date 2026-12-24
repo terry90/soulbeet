@@ -307,30 +307,6 @@ class ShareNotificationManagerTest {
             lastChildNotifIdCancel,
         )
 
-        // cancelForBatch cancels matching batch; keeps summary when 2+ children remain, clears when <= 1 remain
-        val batchCancelThree = ShareNotificationManager.computeBatchCancellations(
-            active = listOf(mediaPlayback, child1, child2, child3, summary),
-            batchId = "b-1",
-        )
-        assertEquals(
-            listOf(ShareNotificationManager.CancellationTarget("share:b-1", child1.id)),
-            batchCancelThree,
-        )
-        val batchCancelTwo = ShareNotificationManager.computeBatchCancellations(
-            active = listOf(mediaPlayback, child1, child2, summary),
-            batchId = "b-1",
-        )
-        assertEquals(
-            listOf(
-                ShareNotificationManager.CancellationTarget("share:b-1", child1.id),
-                ShareNotificationManager.CancellationTarget(
-                    ShareNotificationManager.SUMMARY_TAG,
-                    ShareNotificationManager.SUMMARY_NOTIFICATION_ID,
-                ),
-            ),
-            batchCancelTwo,
-        )
-
         // cancelAllShareNotifications skips mediaPlayback
         val allShareCancel = ShareNotificationManager.computeAllShareCancellations(
             active = listOf(mediaPlayback, child1, child2, summary),
@@ -397,8 +373,8 @@ class ShareNotificationManagerTest {
         assertNotNull(summary3)
         assertEquals("3 new shared items", summary3.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString())
 
-        // Edge case 1: tapping notif1 cancels notif1 ONLY and updates summary for notif2 + notif3
-        ShareNotificationManager.cancelForBatch(context, "b-1")
+        // Edge case 1: reading notif1 cancels notif1 ONLY and updates summary for notif2 + notif3
+        ShareNotificationManager.cancelForNotificationId(context, "n-1")
         assertEquals(null, shadowNm.getNotification("share:b-1", ShareNotificationManager.notificationIdFor("n-1")))
         assertNotNull(shadowNm.getNotification("share:b-2", ShareNotificationManager.notificationIdFor("n-2")))
         assertNotNull(shadowNm.getNotification("share:b-3", ShareNotificationManager.notificationIdFor("n-3")))

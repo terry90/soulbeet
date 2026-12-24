@@ -1,6 +1,6 @@
 [package]
 name = "soulbeet-i18n"
-version = "1.0.0-beta-4"
+version = "1.0.0-beta-5"
 edition = "2021"
 description = "Compile-time verified internationalization catalog and formatting utilities for Soulbeet."
 

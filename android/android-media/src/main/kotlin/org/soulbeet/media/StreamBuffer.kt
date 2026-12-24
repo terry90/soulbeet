@@ -6,6 +6,7 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpUtil
 import java.io.EOFException
 import java.io.IOException
 import java.util.BitSet
@@ -158,7 +159,9 @@ internal class BufferedStreamDataSource(
             spec.subrange(position - spec.position)
         }
         upstreamOpen = true
-        val length = upstream.open(request)
+        // Media3's OkHttp source reports an unknown length for chunked byte ranges.
+        val length = upstream.open(request).takeIf { it >= 0L }
+            ?: HttpUtil.getContentLength(null, upstream.responseHeaders["Content-Range"]?.firstOrNull())
         upstreamEnd = if (length < 0L) C.LENGTH_UNSET.toLong() else position + length
         if (request.length < 0L && upstreamEnd >= 0L) {
             buffer.setLength(upstreamEnd)

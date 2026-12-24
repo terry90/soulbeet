@@ -6,9 +6,12 @@ use crate::{
     auth::{self, PasswordProof, RegistrationMode, NO_PASSWORD},
     base_url::{explain_request_with_proxy, BaseUrl, BaseUrlError, SchemeSource},
     config::CONFIG,
-    login_limiter::{Budget, LoginLimiter, LOGIN_LIMITER},
+    login_limiter::{Budget, LoginBlock, LoginLimiter, LOGIN_LIMITER},
     models,
-    server_fns::{rate_limited_error, refusal_error, server_error, unauthorized_error},
+    server_fns::{
+        rate_limited_error, refusal_error, refusal_error_with, server_error, sign_in_wait_error,
+        unauthorized_error, unavailable_error,
+    },
     AuthSession, PasswordChangeSession,
 };
 
@@ -189,9 +192,10 @@ impl SessionCookie {
         let session = Self::for_request_with_proxy(headers, uri, public_url, trust_proxy)?;
         let proxied_https = trust_proxy && request_forwarded_https(headers);
         if session.secure && browser_on_plain_http(headers) && !proxied_https {
-            return Err(refusal_error(format!(
-                "This server requires HTTPS for sign-in cookies. Open {base} instead, or update PUBLIC_URL for local HTTP access."
-            )));
+            return Err(refusal_error_with(
+                format!("This server requires HTTPS for sign-in cookies. Open {base} instead, or update PUBLIC_URL for local HTTP access."),
+                shared::sign_in::SignInRefusal::HttpsRequired,
+            ));
         }
         Ok(session)
     }
@@ -329,6 +333,25 @@ pub(crate) enum NavidromeAuthResult {
     NotConfigured,
 }
 
+/// How long a sign-in waits for Navidrome. The website and the apps give up on
+/// a sign-in after 20 seconds, and the answer has to reach them before.
+#[cfg(feature = "server")]
+const SIGN_IN_NAVIDROME_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Navidrome's verdict for a sign-in. One that hangs counts as one that is
+/// down, so an account's own password still signs in.
+#[cfg(feature = "server")]
+async fn for_a_sign_in(
+    verdict: impl std::future::Future<Output = NavidromeAuthResult>,
+) -> NavidromeAuthResult {
+    tokio::time::timeout(SIGN_IN_NAVIDROME_LIMIT, verdict)
+        .await
+        .unwrap_or_else(|_| {
+            tracing::warn!("Navidrome gave no verdict in time during a sign-in");
+            NavidromeAuthResult::Unreachable
+        })
+}
+
 /// Try to authenticate against this server's Navidrome with the given
 /// credentials.
 #[cfg(feature = "server")]
@@ -404,6 +427,11 @@ enum Credentials {
     },
 }
 
+#[cfg(feature = "server")]
+fn on_hold(block: LoginBlock) -> ServerFnError {
+    sign_in_wait_error(block, block.retry_after())
+}
+
 /// Decides a sign-in. The limiter admits the attempt by name, then counts it
 /// against the server's budget for names with or without an account before
 /// Navidrome is asked; a failed verification is recorded, and a success
@@ -418,6 +446,10 @@ enum Credentials {
 ///
 /// For an account linked to Navidrome, Navidrome's refusal is final; its
 /// local password counts only while Navidrome is unreachable or not set up.
+///
+/// Without Navidrome's verdict a password that is not the local one may still
+/// be right, so it is not called wrong. Navidrome is asked about every name
+/// and every name gets this answer, which tells nothing about its account.
 #[cfg(feature = "server")]
 async fn authenticate_in(
     db: &sqlx::SqlitePool,
@@ -440,7 +472,7 @@ async fn authenticate_in(
     }
     let attempt = limiter
         .begin(username, clock())
-        .map_err(rate_limited_error)?;
+        .map_err(on_hold)?;
 
     let user = match models::user::User::find_by_name_in(db, username)
         .await
@@ -459,7 +491,7 @@ async fn authenticate_in(
         Some(_) => Budget::Account,
         None => Budget::NoAccount,
     };
-    let attempt = attempt.count(budget, clock()).map_err(rate_limited_error)?;
+    let attempt = attempt.count(budget, clock()).map_err(on_hold)?;
 
     let result = navidrome.await;
     if matches!(result, NavidromeAuthResult::Success) {
@@ -472,7 +504,12 @@ async fn authenticate_in(
         !(refused_by_navidrome && u.navidrome_token.is_some()) && u.password_matches(password)
     }) else {
         attempt.failed(clock());
-        return Err(unauthorized_error("Invalid username or password"));
+        return Err(match result {
+            NavidromeAuthResult::Unreachable => {
+                unavailable_error("This sign-in cannot be checked right now. Try again in a moment.")
+            }
+            _ => unauthorized_error("Invalid username or password"),
+        });
     };
     attempt.succeeded();
     // Without Navidrome the status stays Unknown ("not configured") so the UI
@@ -682,7 +719,7 @@ pub async fn login(username: String, password: String) -> Result<AuthResponse, S
         username,
         &password,
         Instant::now,
-        try_navidrome_auth(username, &password),
+        for_a_sign_in(try_navidrome_auth(username, &password)),
     )
     .await?;
 
@@ -997,8 +1034,14 @@ pub(crate) async fn sign_out_with_headers_in(
     Ok(())
 }
 
-#[post("/api/auth/logout", cookies: Cookies, headers: HeaderMap)]
+#[post("/api/auth/logout", cookies: Cookies, headers: HeaderMap, uri: Uri)]
 pub async fn logout() -> Result<(), ServerFnError> {
+    let token = super::guard::extract_session_token(Some(&cookies), &headers);
+    let signed_in = token
+        .and_then(|token| crate::auth::verify_token(crate::secret_key::current(), &token).ok());
+    if let Some(claims) = signed_in {
+        super::guard::check_named_account(&claims.sub, &headers, &uri)?;
+    }
     sign_out_with_headers_in(
         &cookies,
         &headers,
@@ -1284,6 +1327,22 @@ pub(crate) async fn apply_proxy_auth_login(
     }
 }
 
+/// What Navidrome's verdict means for a reverse proxy sign-in, which waits for
+/// it no longer than one with a password.
+#[cfg(feature = "server")]
+async fn proxy_sign_in_status(
+    verdict: impl std::future::Future<Output = NavidromeAuthResult>,
+) -> shared::system::NavidromeStatus {
+    use shared::system::NavidromeStatus;
+
+    match for_a_sign_in(verdict).await {
+        NavidromeAuthResult::Success => NavidromeStatus::Connected,
+        NavidromeAuthResult::AuthFailed => NavidromeStatus::InvalidCredentials,
+        NavidromeAuthResult::Unreachable => NavidromeStatus::Offline,
+        NavidromeAuthResult::NotConfigured => NavidromeStatus::Unknown,
+    }
+}
+
 /// Authenticates a user from a trusted reverse proxy header (such as `Remote-User` or
 /// `X-Authentik-Username`) when both `TRUST_PROXY_AUTH_HEADER` and `TRUST_PROXY_AUTH_CIDRS`
 /// are configured and the TCP peer IP matches the CIDR allowlist.
@@ -1332,12 +1391,7 @@ pub async fn proxy_login() -> Result<AuthResponse, ServerFnError> {
     let rename_allowed = CONFIG.navidrome_url().is_none();
     let navidrome_proxy_header_configured = CONFIG.navidrome_proxy_user_header().is_some();
 
-    let navidrome_status = match try_navidrome_proxy_auth(&username).await {
-        NavidromeAuthResult::Success => NavidromeStatus::Connected,
-        NavidromeAuthResult::AuthFailed => NavidromeStatus::InvalidCredentials,
-        NavidromeAuthResult::Unreachable => NavidromeStatus::Offline,
-        NavidromeAuthResult::NotConfigured => NavidromeStatus::Unknown,
-    };
+    let navidrome_status = proxy_sign_in_status(try_navidrome_proxy_auth(&username)).await;
 
     let (user, sync_libraries) = match apply_proxy_auth_login(
         &DB,
@@ -1530,6 +1584,13 @@ mod tests {
         }
     }
 
+    fn details(e: &ServerFnError) -> Option<serde_json::Value> {
+        match e {
+            ServerFnError::ServerError { details, .. } => details.clone(),
+            other => panic!("unexpected error {other:?}"),
+        }
+    }
+
     async fn sign_in(
         db: &sqlx::SqlitePool,
         limiter: &LoginLimiter,
@@ -1656,7 +1717,11 @@ mod tests {
                     .await
                     .err()
                     .unwrap();
-                assert_eq!(code(&refused), 401, "{password:?}, {result:?}");
+                let expected = match result {
+                    NavidromeAuthResult::Unreachable => 503,
+                    _ => 401,
+                };
+                assert_eq!(code(&refused), expected, "{password:?}, {result:?}");
             }
         }
 
@@ -1675,6 +1740,61 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(signed_in, Credentials::Local { user, .. } if user.id == sso.id));
+    }
+
+    #[tokio::test]
+    async fn without_a_verdict_no_password_is_called_wrong_and_no_name_told_from_another() {
+        let db = test_db::migrated().await;
+        // Bob changed his password in Navidrome, ann never linked, carol has
+        // only her Navidrome password, and nobody knows ghost here yet.
+        linked_bob(&db, "before").await;
+        User::create_in(&db, "ann", "own").await.unwrap();
+        let carol = User::create_oidc_in(&db, "carol", "https://id.example.com", "sub-carol")
+            .await
+            .unwrap();
+        User::link_navidrome_in(&db, &carol.id, "enc", "connected")
+            .await
+            .unwrap();
+        let now = Instant::now();
+        for (result, status) in [
+            (NavidromeAuthResult::Unreachable, 503),
+            (NavidromeAuthResult::AuthFailed, 401),
+            (NavidromeAuthResult::NotConfigured, 401),
+        ] {
+            let limiter = LoginLimiter::new();
+            let mut answers = std::collections::BTreeSet::new();
+            for name in ["bob", "ann", "carol", "ghost"] {
+                for _ in 0..=FREE_FAILURES {
+                    let err = sign_in(&db, &limiter, name, "typed", now, result)
+                        .await
+                        .err()
+                        .unwrap();
+                    assert_eq!(code(&err), status, "{name}, {result:?}");
+                    answers.insert(format!("{err:?}"));
+                }
+                // It counts like any other failure, and the wait keeps its own answer.
+                let held = sign_in(&db, &limiter, name, "typed", now, result)
+                    .await
+                    .err()
+                    .unwrap();
+                assert_eq!(code(&held), RATE_LIMITED_CODE, "{name}, {result:?}");
+            }
+            assert_eq!(answers.len(), 1, "{answers:?}");
+        }
+
+        // The stored password still signs in meanwhile.
+        for (name, password) in [("bob", "before"), ("ann", "own")] {
+            let signed_in = sign_in(
+                &db,
+                &LoginLimiter::new(),
+                name,
+                password,
+                now,
+                NavidromeAuthResult::Unreachable,
+            )
+            .await;
+            assert!(matches!(signed_in, Ok(Credentials::Local { .. })), "{name}");
+        }
     }
 
     #[tokio::test]
@@ -1739,6 +1859,11 @@ mod tests {
         .unwrap();
         assert_eq!(code(&held), RATE_LIMITED_CODE);
         assert!(held.to_string().contains("for this account"), "{held}");
+        // The seconds alone: a client learns no more about the name.
+        assert_eq!(
+            details(&held),
+            Some(serde_json::json!({"reason": "wait", "seconds": 2}))
+        );
 
         for i in FREE_FAILURES + 1..NO_ACCOUNT_FAILURES_PER_MINUTE {
             let err = sign_in(
@@ -2483,6 +2608,24 @@ mod tests {
         assert!(lines.iter().all(|line| !line.contains('\n')), "{lines:?}");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_in_does_not_wait_long_for_a_navidrome_that_hangs() {
+        // Takes the connection and never answers.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", silent.local_addr().unwrap());
+
+        let asked = tokio::time::Instant::now();
+        let password = for_a_sign_in(navidrome_auth_at(&url, "ann", "right")).await;
+        assert!(matches!(password, NavidromeAuthResult::Unreachable));
+        assert!(asked.elapsed().as_secs() < 10, "{:?}", asked.elapsed());
+
+        let asked = tokio::time::Instant::now();
+        let proxy =
+            proxy_sign_in_status(navidrome_proxy_auth_at(&url, "Remote-User", "ann")).await;
+        assert_eq!(proxy, shared::system::NavidromeStatus::Offline);
+        assert!(asked.elapsed().as_secs() < 10, "{:?}", asked.elapsed());
+    }
+
     #[tokio::test]
     async fn a_prehijacked_row_is_refused_and_left_alone() {
         let db = test_db::migrated().await;
@@ -3033,6 +3176,10 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(code(&untrusted), REFUSAL_CODE);
+        assert_eq!(
+            details(&untrusted),
+            Some(serde_json::json!({"reason": "https_required"}))
+        );
 
         // Forwarded header with proto=https when proxy headers are trusted.
         let forwarded = headers(&[

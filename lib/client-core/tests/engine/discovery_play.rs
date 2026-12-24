@@ -145,7 +145,7 @@ async fn hidden_paths_wait_for_the_pending_map_without_sending_or_incrementing()
 #[tokio::test]
 async fn unresolved_legacy_plays_never_become_ordinary_because_of_a_keep() {
     let dir = TempDir::new().unwrap();
-    let (stub, _, _, core, _) = fixture(&dir).await;
+    let (stub, _, _, core, play) = fixture(&dir).await;
     sqlx::query(
         "INSERT INTO tracks (id, title, artist_name, album_name, updated_at)
                  VALUES ('s1', 'Title', 'Artist', 'Album', 1)",
@@ -166,7 +166,7 @@ async fn unresolved_legacy_plays_never_become_ordinary_because_of_a_keep() {
         .unwrap();
     }
     let first = core.drain_outbox().await.unwrap();
-    assert_eq!(first.remaining, 1);
+    assert_eq!(first.remaining, 2, "no sync has said what they are");
     assert!(first.next_retry_at.is_some());
     core.enqueue_mutation(OutboxMutation::Keep {
         song_id: "s1".into(),
@@ -175,7 +175,11 @@ async fn unresolved_legacy_plays_never_become_ordinary_because_of_a_keep() {
     })
     .await
     .unwrap();
-    assert_eq!(core.drain_outbox().await.unwrap().remaining, 0);
+    assert_eq!(core.drain_outbox().await.unwrap().remaining, 1);
+    assert_eq!(*stub.curation_log.lock().await, ["keep:s1"]);
+    let synced = &play.expected_session_id;
+    client_core::db::set_cursor(core.pool(), "discovery_map", synced).await.unwrap();
+    assert_eq!(core.drain_outbox().await.unwrap().remaining, 0, "it is not in the library");
     assert_eq!(*stub.curation_log.lock().await, ["keep:s1"]);
 }
 

@@ -1,0 +1,63 @@
+package org.soulbeet.app
+
+import android.app.Application
+import androidx.lifecycle.viewModelScope
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.rules.ExternalResource
+import org.soulbeet.app.data.AppPreferencesStore
+import java.util.UUID
+
+/**
+ * Main for tests with a [MainViewModel]. Its start reads settings on a real thread and comes back to
+ * Main, also after a test that is over, so Main is given back only once everything has ended.
+ * Somebody looks at the app meanwhile.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResource() {
+    private val models = mutableListOf<MainViewModel>()
+
+    fun own(model: MainViewModel) = model.also { models += it }
+
+    /**
+     * Waits until the start is over and all that is stored has arrived. The settings come once more
+     * after the start and would take the place of an account that a test puts in.
+     */
+    suspend fun started(model: MainViewModel) {
+        model.uiState.first { !it.isBooting }
+        val name = "Phone ${UUID.randomUUID()}"
+        AppPreferencesStore(ApplicationProvider.getApplicationContext()).setDeviceName(name)
+        model.uiState.first { it.config.deviceName == name }
+    }
+
+    override fun before() {
+        Dispatchers.setMain(dispatcher)
+        SoulbeetApplication.setForegroundForTesting(true)
+    }
+
+    override fun after() {
+        try {
+            runTest(dispatcher) {
+                models.forEach {
+                    it.disconnectSessionJob?.cancelAndJoin()
+                    it.viewModelScope.end()
+                }
+                (ApplicationProvider.getApplicationContext<Application>() as? SoulbeetApplication)?.appScope?.end()
+            }
+        } finally {
+            SoulbeetApplication.setForegroundForTesting(false)
+            Dispatchers.resetMain()
+        }
+    }
+
+    private suspend fun CoroutineScope.end() = coroutineContext.job.cancelAndJoin()
+}

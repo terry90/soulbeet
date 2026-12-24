@@ -2,6 +2,7 @@ package org.soulbeet.media
 
 import android.content.Context
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
@@ -17,7 +18,10 @@ import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.corebindings.CoreClient
 import java.util.UUID
 
-/** Track Radio is the default. Listeners can opt into a one-star rating and skip in Settings. */
+/**
+ * The second button. Track Radio is the default. Listeners can opt into a one-star rating and skip
+ * in Settings, and on a Discovery song that button is Drop.
+ */
 enum class LibrarySecondaryAction {
     DISLIKE_SKIP,
     START_RADIO,
@@ -90,8 +94,30 @@ internal class TrackActionBindings(
     }
 }
 
+/**
+ * The approved time lock: a decision that changed the song puts the next one under the finger, and
+ * for this long no press counts there.
+ */
+class SongDecisionLock(private val now: () -> Long = SystemClock::elapsedRealtime) {
+    @Volatile
+    private var until = 0L
+
+    val isClosed: Boolean get() = now() < until
+
+    fun close(forMs: Long = NEXT_SONG_LOCK_MS) {
+        until = now() + forMs
+    }
+
+    companion object {
+        const val NEXT_SONG_LOCK_MS = 600L
+    }
+}
+
 @OptIn(UnstableApi::class)
 object AutoCustomActions {
+
+    /** Connection hint of the controller behind the app's own screens. */
+    const val HINT_APP_SCREENS: String = "org.soulbeet.media.hint.APP_SCREENS"
 
     const val ACTION_KEEP_DISCOVERY: String = "org.soulbeet.media.action.KEEP_DISCOVERY"
     const val ACTION_SKIP_DISCOVERY: String = "org.soulbeet.media.action.SKIP_DISCOVERY"
@@ -99,6 +125,8 @@ object AutoCustomActions {
     const val ACTION_STAR_TOGGLE: String = "org.soulbeet.media.action.STAR_TOGGLE"
     const val ACTION_DISLIKE_SKIP: String = "org.soulbeet.media.action.DISLIKE_SKIP"
     const val ACTION_START_RADIO: String = "org.soulbeet.media.action.START_RADIO"
+
+    internal val MOVES_THE_BUTTONS = setOf(ACTION_KEEP_DISCOVERY, ACTION_DROP_DISCOVERY, ACTION_DISLIKE_SKIP)
 
     const val EXTRA_PLAYBACK_ONLY: String = "org.soulbeet.media.extra.PLAYBACK_ONLY"
     const val ACTION_SET_ENDLESS: String = "org.soulbeet.media.action.SET_ENDLESS"
@@ -109,6 +137,10 @@ object AutoCustomActions {
     const val ACTION_ENQUEUE_NEXT: String = "org.soulbeet.media.action.ENQUEUE_NEXT"
     const val ACTION_ENQUEUE_LAST: String = "org.soulbeet.media.action.ENQUEUE_LAST"
     const val ACTION_REPLACE_UPCOMING: String = "org.soulbeet.media.action.REPLACE_UPCOMING"
+    const val ACTION_CUT_QUEUE: String = "org.soulbeet.media.action.CUT_QUEUE"
+    const val ACTION_RESTORE_QUEUE_CUT: String = "org.soulbeet.media.action.RESTORE_QUEUE_CUT"
+    const val ACTION_FORGET_QUEUE_CUT: String = "org.soulbeet.media.action.FORGET_QUEUE_CUT"
+    const val ACTION_LEAVE_PICKS: String = "org.soulbeet.media.action.LEAVE_PICKS"
     const val ACTION_PREPARE_PINNED_SHUFFLE: String = "org.soulbeet.media.action.PREPARE_PINNED_SHUFFLE"
     const val ACTION_SET_SLEEP_TIMER: String = "org.soulbeet.media.action.SET_SLEEP_TIMER"
     const val ACTION_EXTEND_SLEEP_TIMER: String = "org.soulbeet.media.action.EXTEND_SLEEP_TIMER"
@@ -121,6 +153,8 @@ object AutoCustomActions {
     const val EXTRA_INDEX: String = "org.soulbeet.extra.INDEX"
     const val EXTRA_FROM_INDEX: String = "org.soulbeet.extra.FROM_INDEX"
     const val EXTRA_TO_INDEX: String = "org.soulbeet.extra.TO_INDEX"
+    const val EXTRA_CUT_KEY: String = "org.soulbeet.extra.CUT_KEY"
+    const val EXTRA_CUT_UP_NEXT: String = "org.soulbeet.extra.CUT_UP_NEXT"
     const val EXTRA_MEDIA_ITEMS: String = "org.soulbeet.extra.MEDIA_ITEMS"
     const val EXTRA_START_INDEX: String = "org.soulbeet.extra.START_INDEX"
     const val EXTRA_EXPECTED_COUNT: String = "org.soulbeet.extra.EXPECTED_COUNT"
@@ -129,6 +163,7 @@ object AutoCustomActions {
     const val EXTRA_SLEEP_END_OF_TRACK: String = "org.soulbeet.extra.SLEEP_END_OF_TRACK"
 
     val COMMAND_KEEP_DISCOVERY: SessionCommand = SessionCommand(ACTION_KEEP_DISCOVERY, Bundle.EMPTY)
+    val COMMAND_DROP_DISCOVERY: SessionCommand = SessionCommand(ACTION_DROP_DISCOVERY, Bundle.EMPTY)
     val COMMAND_SKIP_DISCOVERY: SessionCommand = SessionCommand(ACTION_SKIP_DISCOVERY, Bundle.EMPTY)
     val COMMAND_STAR_TOGGLE: SessionCommand = SessionCommand(ACTION_STAR_TOGGLE, Bundle.EMPTY)
     val COMMAND_DISLIKE_SKIP: SessionCommand = SessionCommand(ACTION_DISLIKE_SKIP, Bundle.EMPTY)
@@ -141,12 +176,21 @@ object AutoCustomActions {
     val COMMAND_ENQUEUE_NEXT: SessionCommand = SessionCommand(ACTION_ENQUEUE_NEXT, Bundle.EMPTY)
     val COMMAND_ENQUEUE_LAST: SessionCommand = SessionCommand(ACTION_ENQUEUE_LAST, Bundle.EMPTY)
     val COMMAND_REPLACE_UPCOMING: SessionCommand = SessionCommand(ACTION_REPLACE_UPCOMING, Bundle.EMPTY)
+    val COMMAND_CUT_QUEUE: SessionCommand = SessionCommand(ACTION_CUT_QUEUE, Bundle.EMPTY)
+    val COMMAND_RESTORE_QUEUE_CUT: SessionCommand = SessionCommand(ACTION_RESTORE_QUEUE_CUT, Bundle.EMPTY)
+    val COMMAND_FORGET_QUEUE_CUT: SessionCommand = SessionCommand(ACTION_FORGET_QUEUE_CUT, Bundle.EMPTY)
+    val COMMAND_LEAVE_PICKS: SessionCommand = SessionCommand(ACTION_LEAVE_PICKS, Bundle.EMPTY)
     val COMMAND_PREPARE_PINNED_SHUFFLE: SessionCommand = SessionCommand(ACTION_PREPARE_PINNED_SHUFFLE, Bundle.EMPTY)
     val COMMAND_SET_SLEEP_TIMER: SessionCommand = SessionCommand(ACTION_SET_SLEEP_TIMER, Bundle.EMPTY)
     val COMMAND_EXTEND_SLEEP_TIMER: SessionCommand = SessionCommand(ACTION_EXTEND_SLEEP_TIMER, Bundle.EMPTY)
     val COMMAND_CANCEL_SLEEP_TIMER: SessionCommand = SessionCommand(ACTION_CANCEL_SLEEP_TIMER, Bundle.EMPTY)
 
-    val PHONE_COMMANDS = listOf(COMMAND_KEEP_DISCOVERY, COMMAND_STAR_TOGGLE, COMMAND_START_RADIO)
+    val PHONE_COMMANDS = listOf(
+        COMMAND_KEEP_DISCOVERY,
+        COMMAND_DROP_DISCOVERY,
+        COMMAND_STAR_TOGGLE,
+        COMMAND_START_RADIO,
+    )
 
     val QUEUE_AND_TIMER_COMMANDS: List<SessionCommand> = listOf(
         COMMAND_SET_ENDLESS,
@@ -157,6 +201,10 @@ object AutoCustomActions {
         COMMAND_ENQUEUE_NEXT,
         COMMAND_ENQUEUE_LAST,
         COMMAND_REPLACE_UPCOMING,
+        COMMAND_CUT_QUEUE,
+        COMMAND_RESTORE_QUEUE_CUT,
+        COMMAND_FORGET_QUEUE_CUT,
+        COMMAND_LEAVE_PICKS,
         COMMAND_PREPARE_PINNED_SHUFFLE,
         COMMAND_SET_SLEEP_TIMER,
         COMMAND_EXTEND_SLEEP_TIMER,
@@ -183,25 +231,34 @@ object AutoCustomActions {
                     .setSessionCommand(bind(COMMAND_KEEP_DISCOVERY))
                     .setEnabled(true)
                     .build(),
-                CommandButton.Builder(CommandButton.ICON_NEXT)
-                    .setDisplayName(context?.getString(R.string.auto_action_skip) ?: "Skip")
-                    .setSessionCommand(bind(COMMAND_SKIP_DISCOVERY))
-                    .setEnabled(true)
-                    .build(),
+                when (secondaryLibraryAction) {
+                    LibrarySecondaryAction.DISLIKE_SKIP -> CommandButton.Builder()
+                        .setDisplayName(context?.getString(R.string.auto_action_drop) ?: "Drop")
+                        .setIconResId(R.drawable.ic_soulbeet_thumb_down)
+                        .setSessionCommand(bind(COMMAND_DROP_DISCOVERY))
+                        .setEnabled(true)
+                        .build()
+
+                    LibrarySecondaryAction.START_RADIO -> CommandButton.Builder(CommandButton.ICON_NEXT)
+                        .setDisplayName(context?.getString(R.string.auto_action_skip) ?: "Skip")
+                        .setSessionCommand(bind(COMMAND_SKIP_DISCOVERY))
+                        .setEnabled(true)
+                        .build()
+                },
             )
         } else {
-            val starLabel = if (trackContext.isStarred) {
-                context?.getString(R.string.auto_action_unstar) ?: "Unstar"
+            val heartLabel = if (trackContext.isStarred) {
+                context?.getString(R.string.auto_action_unstar) ?: "Remove from favorites"
             } else {
-                context?.getString(R.string.auto_action_star) ?: "Star"
+                context?.getString(R.string.auto_action_star) ?: "Add to favorites"
             }
-            val starButton = CommandButton.Builder()
-                .setDisplayName(starLabel)
+            val heartButton = CommandButton.Builder()
+                .setDisplayName(heartLabel)
                 .setIconResId(
                     if (trackContext.isStarred) {
-                        R.drawable.ic_soulbeet_star_filled
+                        R.drawable.ic_soulbeet_heart_filled
                     } else {
-                        R.drawable.ic_soulbeet_star_outline
+                        R.drawable.ic_soulbeet_heart_outline
                     },
                 )
                 .setSessionCommand(bind(COMMAND_STAR_TOGGLE))
@@ -209,7 +266,7 @@ object AutoCustomActions {
                 .build()
 
             if (!allowRadio && secondaryLibraryAction == LibrarySecondaryAction.START_RADIO) {
-                return listOf(starButton)
+                return listOf(heartButton)
             }
             val secondaryButton = when (secondaryLibraryAction) {
                 LibrarySecondaryAction.DISLIKE_SKIP -> CommandButton.Builder()
@@ -227,7 +284,7 @@ object AutoCustomActions {
                     .build()
             }
 
-            listOf(starButton, secondaryButton)
+            listOf(heartButton, secondaryButton)
         }
     }
 

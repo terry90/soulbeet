@@ -2,6 +2,7 @@ use api::{get_deletion_blocks, get_navidrome_music_path_problem, get_unreadable_
 use dioxus::prelude::*;
 use shared::navidrome::{BlockedDeletion, UnreadableListener};
 use soulbeet_i18n::use_i18n;
+use std::{cell::Cell, rc::Rc};
 
 use super::panel::{
     BadgeTone, LoadError, Loading, SectionTitle, SettingBadge, SettingList, SettingRow,
@@ -13,7 +14,8 @@ use crate::friendly_error;
 /// What auto-delete kept and why; for admins also a NAVIDROME_MUSIC_PATH that is no folder and
 /// the accounts the deletion check cannot read.
 /// Stays completely quiet (hidden) when there are no active blocks, warnings, or unreadable accounts,
-/// unless auto-delete is currently enabled.
+/// unless auto-delete is currently enabled. Once shown it stays until the page is left, so that
+/// nothing moves under the finger that turned auto-delete off.
 #[component]
 pub fn DeletionChecksPanel() -> Element {
     let t = use_i18n();
@@ -42,6 +44,7 @@ pub fn DeletionChecksPanel() -> Element {
         }
     });
 
+    let shown = use_hook(|| Rc::new(Cell::new(false)));
     let mp = music_path.read().clone().flatten();
     let kept_val = kept.read().clone();
     let unreadable_val = unreadable.read().clone();
@@ -52,7 +55,10 @@ pub fn DeletionChecksPanel() -> Element {
         || matches!(&unreadable_val, Some(Ok(Some(l))) if !l.is_empty())
         || matches!(&unreadable_val, Some(Err(_)));
 
-    if !auto_delete_on && !has_warning {
+    if auto_delete_on || has_warning {
+        shown.set(true);
+    }
+    if !shown.get() {
         return rsx! {};
     }
 
@@ -195,16 +201,17 @@ mod tests {
         let kept = vec![BlockedDeletion {
             title: "Silent Night".into(),
             artist: "Marrow Choir".into(),
-            message: "Another listener rated, starred or kept this track in a playlist".into(),
+            message: "Another listener rated this track or has it in their favorites or a playlist"
+                .into(),
         }];
         let html = render_kept(kept);
         assert!(
             html.contains(
-                "Silent Night - Marrow Choir: Another listener rated, starred or kept this track in a playlist"
+                "Silent Night - Marrow Choir: Another listener rated this track or has it in their favorites or a playlist"
             ),
             "{html}"
         );
-        assert!(render_kept(vec![]).contains("Auto-delete is not keeping any track."));
+        assert!(render_kept(vec![]).contains("No song with one star was kept."));
     }
 
     #[test]

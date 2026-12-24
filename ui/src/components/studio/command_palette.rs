@@ -7,7 +7,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::{IconArrowRight, IconCommand, IconSearch};
+use super::discovery_decision::Face;
+use crate::{IconArrowRight, IconCommand, IconSearch, PlayerTrack, SongDecision};
 
 static NEXT_PALETTE_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -69,6 +70,50 @@ impl PaletteCommand {
         }
     }
 
+    /// What can be decided about the song that plays, with the words, the icons and the order of
+    /// its buttons.
+    pub fn decisions(t: Translator, track: &PlayerTrack) -> Vec<Self> {
+        SongDecision::all_for(track)
+            .into_iter()
+            .map(|decision| {
+                let face = Face::from(decision);
+                let keywords: &[&str] = match decision {
+                    SongDecision::Drop | SongDecision::Remove => &["drop delete remove skip"],
+                    SongDecision::FavoriteAndKeep => &["star favorite love keep save promote"],
+                    SongDecision::Keep => &["keep promote save discovery"],
+                    SongDecision::Favorite(_) => &["star favorite love"],
+                    SongDecision::Radio => &["radio seed similar"],
+                };
+                Self {
+                    id: decision_command(decision, track),
+                    label: match decision {
+                        SongDecision::Favorite(false) => t.player_unfavorite_track(),
+                        _ => face.word(t),
+                    }
+                    .into(),
+                    subtitle: Some(format!("{} · {}", track.title, track.artist)),
+                    category: match decision {
+                        SongDecision::Radio => PaletteCategory::Mixes,
+                        _ => PaletteCategory::Curation,
+                    },
+                    shortcut: match decision {
+                        SongDecision::Radio => Some('R'),
+                        _ => face.shortcut(),
+                    }
+                    .map(String::from),
+                    keywords: keywords.iter().map(|&s| s.to_owned()).collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// The decision behind a command of [`Self::decisions`]. `None` when another song plays now.
+    pub fn decision(id: &str, track: &PlayerTrack) -> Option<SongDecision> {
+        SongDecision::all_for(track)
+            .into_iter()
+            .find(|decision| decision_command(*decision, track) == id)
+    }
+
     pub fn advanced_settings(t: Translator, history_available: bool) -> Vec<Self> {
         let section = Some(t.settings_tab_advanced());
         let mut commands = vec![
@@ -107,6 +152,38 @@ impl PaletteCommand {
         }
         commands
     }
+}
+
+const DECISION_COMMANDS: [(&str, SongDecision); 7] = [
+    ("curate.drop", SongDecision::Drop),
+    ("curate.favorite_keep", SongDecision::FavoriteAndKeep),
+    ("curate.keep", SongDecision::Keep),
+    ("curate.remove", SongDecision::Remove),
+    ("curate.favorite", SongDecision::Favorite(true)),
+    ("curate.unfavorite", SongDecision::Favorite(false)),
+    ("curate.radio", SongDecision::Radio),
+];
+
+/// Names the song too, so that a command never acts on another one.
+fn decision_command(decision: SongDecision, track: &PlayerTrack) -> String {
+    let name = DECISION_COMMANDS
+        .iter()
+        .find(|(_, known)| *known == decision)
+        .map_or("curate", |(name, _)| name);
+    format!("{name}:{}", track.id)
+}
+
+fn command_icon(id: &str) -> Option<Face> {
+    let (name, _) = id.split_once(':')?;
+    DECISION_COMMANDS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, decision)| Face::from(*decision))
+}
+
+/// Ctrl+Z or Cmd+Z, without Shift, which asks for the opposite.
+pub fn is_undo_chord(key: &str, ctrl_or_meta: bool, shift: bool, alt: bool) -> bool {
+    ctrl_or_meta && !shift && !alt && key.eq_ignore_ascii_case("z")
 }
 
 /// Pure guard deciding whether a global window `keydown` event should be ignored.
@@ -152,6 +229,13 @@ pub fn should_ignore_shortcut_target(
             || r.eq_ignore_ascii_case("listbox")
             || r.eq_ignore_ascii_case("option")
     }) {
+        return true;
+    }
+
+    // Tabs and choices move with the arrows themselves.
+    if key.starts_with("Arrow")
+        && role.is_some_and(|r| r.eq_ignore_ascii_case("tab") || r.eq_ignore_ascii_case("radio"))
+    {
         return true;
     }
 
@@ -368,7 +452,7 @@ fn CommandPaletteDialog(
                     // Search Input Header
                     div { class: "flex items-center gap-3 px-4 h-14 border-b border-beet-border-subtle bg-beet-surface-low",
                         IconSearch { size: 18, class: "text-beet-text-tertiary".to_string() }
-                        input {
+                        crate::KeptInput {
                             id: "{id}-input",
                             r#type: "text",
                             aria_label: t.palette_placeholder(),
@@ -378,7 +462,7 @@ fn CommandPaletteDialog(
                             placeholder: t.palette_placeholder(),
                             autocomplete: "off",
                             class: "beet-pill-input min-w-0 flex-1 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none",
-                            oninput: move |evt| {
+                            oninput: move |evt: FormEvent| {
                                 query.set(evt.value());
                                 selected_idx.set(0);
                             },
@@ -465,6 +549,9 @@ fn CommandPaletteDialog(
                                             div { class: "flex items-center gap-2.5 min-w-0",
                                                 span { class: "px-1.5 py-0.5 rounded bg-beet-sunken text-beet-text-tertiary tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider shrink-0",
                                                     "{cmd.category.label_localized(t)}"
+                                                }
+                                                if let Some(face) = command_icon(&cmd.id) {
+                                                    {face.icon(16, "shrink-0")}
                                                 }
                                                 div { class: "min-w-0",
                                                     p { class: "text-[14px] font-medium text-beet-text-primary {label_layout}",
@@ -557,6 +644,11 @@ mod tests {
         assert!(should_ignore_shortcut_target("BUTTON", None, false, false, false, " ", false));
         assert!(should_ignore_shortcut_target("A", None, false, false, false, " ", false));
         assert!(should_ignore_shortcut_target("DIV", Some("button"), false, false, false, " ", false));
+        // Arrows that move between tabs or choices do not seek as well
+        assert!(should_ignore_shortcut_target("BUTTON", Some("tab"), false, false, false, "ArrowRight", false));
+        assert!(should_ignore_shortcut_target("BUTTON", Some("radio"), false, false, false, "ArrowLeft", false));
+        assert!(!should_ignore_shortcut_target("BUTTON", Some("tab"), false, false, false, "s", false));
+        assert!(!should_ignore_shortcut_target("BUTTON", None, false, false, false, "ArrowRight", false));
         // Non-Space shortcuts still work when a regular button has focus
         assert!(!should_ignore_shortcut_target("BUTTON", None, false, false, false, "s", false));
 
@@ -567,6 +659,12 @@ mod tests {
         // Ctrl+K passes through when palette itself is open (to close) or no dialog is open
         assert!(!should_ignore_shortcut_target("INPUT", None, false, true, true, "k", true));
         assert!(!should_ignore_shortcut_target("INPUT", None, false, false, false, "K", true));
+
+        // Undo belongs to a text field while one is in use
+        assert!(is_undo_chord("Z", true, false, false));
+        assert!(!is_undo_chord("z", true, true, false) && !is_undo_chord("z", false, false, false));
+        assert!(should_ignore_shortcut_target("INPUT", None, false, false, false, "z", true));
+        assert!(!should_ignore_shortcut_target("BUTTON", None, false, false, false, "z", true));
 
         // Escape always passes through
         assert!(!should_ignore_shortcut_target("INPUT", None, false, true, false, "Escape", false));
@@ -595,6 +693,43 @@ mod tests {
         }
         let unsupported = PaletteCommand::advanced_settings(t, false);
         assert!(filter_palette_commands(&unsupported, "scrobble").is_empty());
+    }
+
+    #[test]
+    fn the_song_that_plays_offers_its_buttons_and_no_command_acts_on_another_song() {
+        let t = Translator(Locale::En);
+        let mut song = PlayerTrack {
+            id: "s1".into(),
+            title: "Moth Lantern".into(),
+            artist: "Ada Fenwick".into(),
+            is_discovery: true,
+            ..Default::default()
+        };
+        let labels = |song: &PlayerTrack| {
+            PaletteCommand::decisions(t, song)
+                .into_iter()
+                .map(|cmd| (cmd.label, cmd.shortcut.unwrap_or_default()))
+                .collect::<Vec<_>>()
+        };
+        let named = |words: &[(&str, &str)]| {
+            words.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(&song),
+            named(&[("Drop", "X"), ("Favorite &\u{a0}keep", "S"), ("Keep", "P"), ("Radio", "R")])
+        );
+        let commands = PaletteCommand::decisions(t, &song);
+        assert!(commands.iter().all(|cmd| command_icon(&cmd.id).is_some()));
+        assert_eq!(PaletteCommand::decision(&commands[0].id, &song), Some(SongDecision::Drop));
+
+        let other = PlayerTrack { id: "s2".into(), ..song.clone() };
+        assert_eq!(PaletteCommand::decision(&commands[0].id, &other), None);
+
+        song.is_discovery = false;
+        assert_eq!(PaletteCommand::decision(&commands[0].id, &song), None);
+        assert_eq!(labels(&song), named(&[("Remove", "X"), ("Favorite", "S"), ("Radio", "R")]));
+        song.starred = true;
+        assert_eq!(labels(&song)[1].0, "Remove from favorites");
     }
 
     #[test]

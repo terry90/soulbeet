@@ -29,6 +29,12 @@
     "context": "Android Auto custom action to keep a discovery track",
     "android": "media"
   },
+  "auto_action_drop": {
+    "slot": "auto_action",
+    "max_chars": 16,
+    "context": "Android Auto custom action to drop a discovery track",
+    "android": "media"
+  },
   "auto_action_skip": {
     "slot": "auto_action",
     "max_chars": 16,
@@ -37,13 +43,13 @@
   },
   "auto_action_star": {
     "slot": "auto_action",
-    "max_chars": 16,
+    "max_chars": 24,
     "context": "Android Auto custom action to star the current track",
     "android": "media"
   },
   "auto_action_unstar": {
     "slot": "auto_action",
-    "max_chars": 18,
+    "max_chars": 24,
     "context": "Android Auto custom action to remove star from the current track",
     "android": "media"
   },
@@ -57,6 +63,18 @@
     "slot": "auto_action",
     "max_chars": 20,
     "context": "Android Auto custom action to start track radio from current track",
+    "android": "media"
+  },
+  "auto_action_play_all": {
+    "slot": "auto_action",
+    "max_chars": 20,
+    "context": "Play the complete Starred list in order in Android Auto",
+    "android": "media"
+  },
+  "auto_action_shuffle": {
+    "slot": "auto_action",
+    "max_chars": 20,
+    "context": "Shuffle the Starred list in Android Auto",
     "android": "media"
   },
   "auto_continue_listening": {
@@ -104,11 +122,6 @@
     "slot": "android_auto_group",
     "max_chars": 24,
     "context": "Android Auto For You section header for resuming the last session"
-  },
-  "auto_group_quick_stations": {
-    "slot": "android_auto_group",
-    "max_chars": 24,
-    "context": "Android Auto Radio section header for shuffle and mood stations"
   },
   "auto_group_genres": {
     "slot": "android_auto_group",
@@ -183,37 +196,28 @@
   "auto_browse_starred_favorites": {
     "slot": "android_auto_item",
     "max_chars": 24,
-    "context": "Android Auto playlist entry for starred favorite tracks"
+    "context": "The list of favorites in the car and as the name of what plays",
+    "android": "media"
   },
-  "auto_browse_mood_upbeat": {
-    "slot": "android_auto_item",
-    "max_chars": 20,
-    "context": "Android Auto upbeat mood radio station title"
-  },
-  "auto_browse_mood_upbeat_sub": {
+  "auto_browse_mood_late_night_calm_sub": {
     "slot": "android_auto_subtitle",
     "max_chars": 32,
-    "context": "Android Auto upbeat mood radio station subtitle"
+    "context": "Android Auto line under the quick mood Late Night Calm"
   },
-  "auto_browse_mood_chill": {
-    "slot": "android_auto_item",
-    "max_chars": 20,
-    "context": "Android Auto chill mood radio station title"
-  },
-  "auto_browse_mood_chill_sub": {
+  "auto_browse_mood_upbeat_sunny_sub": {
     "slot": "android_auto_subtitle",
     "max_chars": 32,
-    "context": "Android Auto chill mood radio station subtitle"
+    "context": "Android Auto line under the quick mood Upbeat & Sunny"
   },
-  "auto_browse_mood_late_night": {
-    "slot": "android_auto_item",
-    "max_chars": 20,
-    "context": "Android Auto late night mood radio station title"
-  },
-  "auto_browse_mood_late_night_sub": {
+  "auto_browse_mood_focus_instrumental_sub": {
     "slot": "android_auto_subtitle",
     "max_chars": 32,
-    "context": "Android Auto late night mood radio station subtitle"
+    "context": "Android Auto line under the quick mood Focus Instrumental"
+  },
+  "auto_browse_mood_deep_cuts_sub": {
+    "slot": "android_auto_subtitle",
+    "max_chars": 32,
+    "context": "Android Auto line under the quick mood Deep Cuts"
   },
   "auto_browse_genre_radio": {
     "slot": "android_auto_item",
@@ -274,30 +278,6 @@
     "context": "Android bottom navigation tab label for Library",
     "android": "app"
   },
-  "android_topbar_offline": {
-    "slot": "android_badge",
-    "max_chars": 14,
-    "context": "Top app bar pill shown when Offline Only mode is active",
-    "android": "app"
-  },
-  "android_topbar_offline_active_cd": {
-    "slot": "android_a11y",
-    "max_chars": 64,
-    "context": "Accessibility description for Offline toggle when offline mode is active",
-    "android": "app"
-  },
-  "android_topbar_online_cd": {
-    "slot": "android_a11y",
-    "max_chars": 64,
-    "context": "Accessibility description for Offline toggle when online",
-    "android": "app"
-  },
-  "android_topbar_connect_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for Connect devices button",
-    "android": "app"
-  },
   "android_topbar_notifications_cd": {
     "slot": "android_a11y",
     "max_chars": 32,
@@ -340,12 +320,6 @@
     "context": "Now Playing utility button label for playback queue",
     "android": "app"
   },
-  "android_player_preview": {
-    "slot": "android_badge",
-    "max_chars": 14,
-    "context": "Compact pill badge indicating a pending discovery preview track",
-    "android": "app"
-  },
   "android_player_preview_cd": {
     "slot": "android_a11y",
     "max_chars": 64,
@@ -356,24 +330,6 @@
     "slot": "android_pill_action",
     "max_chars": 18,
     "context": "Compact pill button to transfer remote playback onto this phone",
-    "android": "app"
-  },
-  "android_player_local": {
-    "slot": "android_pill_action",
-    "max_chars": 12,
-    "context": "Compact pill button to switch back to local playback",
-    "android": "app"
-  },
-  "android_player_listening_on": {
-    "slot": "android_banner",
-    "max_chars": 40,
-    "context": "Banner text showing active playback on another Connect device",
-    "android": "app"
-  },
-  "android_player_controlling": {
-    "slot": "android_banner",
-    "max_chars": 40,
-    "context": "Banner text showing remote control of a paused Connect device",
     "android": "app"
   },
   "android_player_nothing_playing": {
@@ -424,76 +380,10 @@
     "context": "Accessibility description for collapsing the Now Playing sheet",
     "android": "app"
   },
-  "android_player_playing_from": {
-    "slot": "android_eyebrow",
-    "max_chars": 24,
-    "context": "Small uppercase header above the playback source name in Now Playing",
-    "android": "app"
-  },
-  "android_player_remote_control": {
-    "slot": "android_eyebrow",
-    "max_chars": 24,
-    "context": "Small uppercase header in Now Playing when controlling a remote device",
-    "android": "app"
-  },
-  "android_player_star_cd": {
-    "slot": "android_a11y",
-    "max_chars": 24,
-    "context": "Accessibility description for starring/favoriting a track",
-    "android": "app"
-  },
-  "android_player_unstar_cd": {
-    "slot": "android_a11y",
-    "max_chars": 28,
-    "context": "Accessibility description for removing a track from favorites",
-    "android": "app"
-  },
-  "android_player_star_and_keep_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for starring and keeping a discovery track",
-    "android": "app"
-  },
-  "android_player_keep_discovery_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for mini player Keep discovery button",
-    "android": "app"
-  },
   "android_player_remove_library_cd": {
     "slot": "android_a11y",
     "max_chars": 32,
     "context": "Accessibility description for removing a track from the library",
-    "android": "app"
-  },
-  "android_player_add_playlist_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for adding a track to a playlist",
-    "android": "app"
-  },
-  "android_player_share_cd": {
-    "slot": "android_a11y",
-    "max_chars": 24,
-    "context": "Accessibility description for sharing a track",
-    "android": "app"
-  },
-  "android_player_track_radio_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for starting track radio",
-    "android": "app"
-  },
-  "android_curation_drop": {
-    "slot": "android_curation_pill",
-    "max_chars": 14,
-    "context": "Discovery curation pill button label to drop/discard a track",
-    "android": "app"
-  },
-  "android_curation_keep": {
-    "slot": "android_curation_pill",
-    "max_chars": 14,
-    "context": "Discovery curation pill button label to keep a track",
     "android": "app"
   },
   "android_sleep_timer_title": {
@@ -550,40 +440,10 @@
     "context": "Short minutes unit label on sleep timer preset tiles",
     "android": "app"
   },
-  "android_endless_title": {
-    "slot": "android_section_title",
-    "max_chars": 20,
-    "context": "Queue sheet Endless playback section title",
-    "android": "app"
-  },
-  "android_endless_title_count": {
-    "slot": "android_section_title",
-    "max_chars": 28,
-    "context": "Queue sheet Endless playback title with track count",
-    "android": "app"
-  },
-  "android_endless_paused_repeat": {
-    "slot": "android_hint",
-    "max_chars": 48,
-    "context": "Hint shown when Endless playback is paused because Repeat is enabled",
-    "android": "app"
-  },
   "android_endless_description": {
     "slot": "android_hint",
     "max_chars": 64,
     "context": "Short description of Endless playback when disabled",
-    "android": "app"
-  },
-  "android_endless_loading": {
-    "slot": "android_hint",
-    "max_chars": 48,
-    "context": "Loading status while fetching Endless tracks",
-    "android": "app"
-  },
-  "android_endless_refresh_cd": {
-    "slot": "android_a11y",
-    "max_chars": 36,
-    "context": "Accessibility description for refreshing Endless tracks",
     "android": "app"
   },
   "android_endless_feel_tight": {
@@ -608,36 +468,6 @@
     "slot": "android_sheet_title",
     "max_chars": 20,
     "context": "Up Next queue sheet title",
-    "android": "app"
-  },
-  "android_queue_clear": {
-    "slot": "android_button",
-    "max_chars": 20,
-    "context": "Button to clear the playback queue",
-    "android": "app"
-  },
-  "android_queue_empty": {
-    "slot": "android_empty_state",
-    "max_chars": 28,
-    "context": "Empty state text when the queue has no tracks",
-    "android": "app"
-  },
-  "android_connect_title": {
-    "slot": "android_sheet_title",
-    "max_chars": 24,
-    "context": "Connect Devices bottom sheet title",
-    "android": "app"
-  },
-  "android_connect_use_local": {
-    "slot": "android_pill_action",
-    "max_chars": 18,
-    "context": "Pill button to switch back to local device control",
-    "android": "app"
-  },
-  "android_connect_play_phone": {
-    "slot": "android_pill_action",
-    "max_chars": 24,
-    "context": "Pill button to transfer playback onto this Android phone",
     "android": "app"
   },
   "android_common_play": {
@@ -674,18 +504,6 @@
     "slot": "android_button",
     "max_chars": 16,
     "context": "Shuffle playback button label",
-    "android": "app"
-  },
-  "android_common_download": {
-    "slot": "android_button",
-    "max_chars": 18,
-    "context": "Download for offline button label",
-    "android": "app"
-  },
-  "android_common_downloaded": {
-    "slot": "android_button",
-    "max_chars": 18,
-    "context": "Downloaded offline state label",
     "android": "app"
   },
   "android_common_share": {
@@ -782,36 +600,6 @@
     "slot": "android_button",
     "max_chars": 16,
     "context": "Generic Clear button label",
-    "android": "app"
-  },
-  "android_common_apply": {
-    "slot": "android_button",
-    "max_chars": 16,
-    "context": "Generic Apply button label",
-    "android": "app"
-  },
-  "android_common_use": {
-    "slot": "android_button",
-    "max_chars": 14,
-    "context": "Use match candidate button label",
-    "android": "app"
-  },
-  "android_common_get": {
-    "slot": "android_button",
-    "max_chars": 14,
-    "context": "Compact download source CTA label",
-    "android": "app"
-  },
-  "android_common_discard": {
-    "slot": "android_button",
-    "max_chars": 16,
-    "context": "Discard failed transfer button label",
-    "android": "app"
-  },
-  "android_common_view": {
-    "slot": "android_button",
-    "max_chars": 14,
-    "context": "View notification banner CTA",
     "android": "app"
   },
   "android_common_loading": {
@@ -922,12 +710,6 @@
     "context": "Badge or heading indicating item is in user library",
     "android": "app"
   },
-  "android_common_in_library": {
-    "slot": "android_badge",
-    "max_chars": 20,
-    "context": "Compact badge indicating track is owned in library",
-    "android": "app"
-  },
   "android_common_in_library_upper": {
     "slot": "android_badge",
     "max_chars": 20,
@@ -937,25 +719,25 @@
   "android_common_queued": {
     "slot": "android_badge",
     "max_chars": 16,
-    "context": "Queued status pill",
-    "android": "app"
-  },
-  "android_common_incomplete": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Incomplete download status pill",
-    "android": "app"
-  },
-  "android_common_skip": {
-    "slot": "android_curation_pill",
-    "max_chars": 16,
-    "context": "Discovery curation skip button",
+    "context": "Waiting for offline downloads or mix preparation to start",
     "android": "app"
   },
   "android_plural_tracks": {
     "slot": "android_subtitle",
     "max_chars": 24,
     "context": "Track count label",
+    "android": "app"
+  },
+  "android_added_to_library": {
+    "context": "Short message when a download has arrived",
+    "android": "app"
+  },
+  "android_starting_radio": {
+    "context": "Message when the radio of a song starts",
+    "android": "app"
+  },
+  "android_plural_added_to_library": {
+    "context": "Short message when several downloads have arrived",
     "android": "app"
   },
   "android_plural_tracks_upper": {
@@ -976,6 +758,10 @@
     "context": "Filtered library track count with formatted number",
     "android": "app"
   },
+  "android_plural_matches_found": {
+    "context": "Only read out, once the releases to choose from for a downloaded album or song were found",
+    "android": "app"
+  },
   "android_plural_formatted_tracks": {
     "slot": "android_subtitle",
     "max_chars": 32,
@@ -986,12 +772,6 @@
     "slot": "android_subtitle",
     "max_chars": 24,
     "context": "Album count label",
-    "android": "app"
-  },
-  "android_plural_songs_match": {
-    "slot": "android_subtitle",
-    "max_chars": 36,
-    "context": "Play a Mood live matching count",
     "android": "app"
   },
   "android_plural_target_songs": {
@@ -1016,18 +796,6 @@
     "slot": "android_subtitle",
     "max_chars": 28,
     "context": "Endless refill threshold remaining count",
-    "android": "app"
-  },
-  "android_plural_transfers_attention": {
-    "slot": "android_banner",
-    "max_chars": 140,
-    "context": "Transfers banner when manual match selection is needed",
-    "android": "app"
-  },
-  "android_plural_more_tracks": {
-    "slot": "android_subtitle",
-    "max_chars": 32,
-    "context": "Overflow track count in collection preview",
     "android": "app"
   },
   "android_plural_share_with_users": {
@@ -1108,13 +876,19 @@
   "android_widget_star": {
     "slot": "android_widget",
     "max_chars": 16,
-    "context": "Widget unstarred button label",
+    "context": "Widget button that makes the song a favorite",
     "android": "app"
   },
   "android_widget_starred": {
     "slot": "android_widget",
     "max_chars": 16,
-    "context": "Widget starred button label",
+    "context": "Widget button of a song that is a favorite",
+    "android": "app"
+  },
+  "android_widget_not_reached": {
+    "slot": "android_widget",
+    "max_chars": 26,
+    "context": "In place of the artist after a press on the widget that did not reach the controlled device",
     "android": "app"
   },
   "android_notif_channel_shared_music": {
@@ -1199,39 +973,6 @@
     "slot": "android_status",
     "max_chars": 48,
     "context": "Home loading state while initial sync runs",
-    "android": "app"
-  },
-  "android_home_loading_studio": {
-    "slot": "android_status",
-    "max_chars": 40,
-    "context": "Home loading state",
-    "android": "app"
-  },
-  "android_home_loading_sub": {
-    "slot": "android_subtitle",
-    "max_chars": 84,
-    "context": "Home loading subtitle",
-    "android": "app"
-  },
-  "android_home_empty_title": {
-    "slot": "android_empty_state",
-    "max_chars": 32,
-    "context": "Home empty state title",
-    "android": "app"
-  },
-  "android_home_empty_body": {
-    "slot": "android_subtitle",
-    "max_chars": 132,
-    "context": "Home empty state description",
-    "android": "app",
-    "protected_terms": [
-      "Navidrome"
-    ]
-  },
-  "android_home_sync_now_cta": {
-    "slot": "android_button",
-    "max_chars": 36,
-    "context": "Home empty state sync button",
     "android": "app"
   },
   "android_mix_badge_seasonal": {
@@ -1420,24 +1161,6 @@
     "context": "Fresh Discovery section heading",
     "android": "app"
   },
-  "android_discover_pending_upper": {
-    "slot": "android_badge",
-    "max_chars": 24,
-    "context": "Pending discovery tracks uppercase badge",
-    "android": "app"
-  },
-  "android_discover_syncing_upper": {
-    "slot": "android_badge",
-    "max_chars": 22,
-    "context": "Syncing uppercase status badge",
-    "android": "app"
-  },
-  "android_discover_loading_upper": {
-    "slot": "android_badge",
-    "max_chars": 20,
-    "context": "Loading uppercase status badge",
-    "android": "app"
-  },
   "android_discover_syncing_tracks": {
     "slot": "android_status",
     "max_chars": 44,
@@ -1582,6 +1305,9 @@
     "context": "Offline message inside Taste & Weather dialog",
     "android": "app"
   },
+  "android_mix_needs_server": {
+    "android": "app"
+  },
   "android_discover_taste_error": {
     "slot": "android_subtitle",
     "max_chars": 84,
@@ -1669,13 +1395,7 @@
   "android_library_cat_starred": {
     "slot": "android_category_chip",
     "max_chars": 16,
-    "context": "Library category chip: Starred",
-    "android": "app"
-  },
-  "android_library_cat_discovery": {
-    "slot": "android_category_chip",
-    "max_chars": 18,
-    "context": "Library category chip: Discovery",
+    "context": "Library section with the favorites",
     "android": "app"
   },
   "android_library_cat_cached": {
@@ -1732,18 +1452,6 @@
     "context": "Track sort: Duration",
     "android": "app"
   },
-  "android_library_playing_cached_only": {
-    "slot": "android_subtitle",
-    "max_chars": 52,
-    "context": "Offline Only Mode active subtitle",
-    "android": "app"
-  },
-  "android_library_streaming_plus_cache": {
-    "slot": "android_subtitle",
-    "max_chars": 52,
-    "context": "Online streaming + offline cache subtitle",
-    "android": "app"
-  },
   "android_library_offline_cache_header": {
     "slot": "android_eyebrow",
     "max_chars": 40,
@@ -1768,18 +1476,6 @@
     "context": "Empty user playlists notice",
     "android": "app"
   },
-  "android_library_filter_tracks_hint": {
-    "slot": "android_input_placeholder",
-    "max_chars": 52,
-    "context": "Tracks tab filter placeholder",
-    "android": "app"
-  },
-  "android_library_clear_filter_cd": {
-    "slot": "android_a11y",
-    "max_chars": 28,
-    "context": "Accessibility label to clear tracks filter",
-    "android": "app"
-  },
   "android_library_sort_asc_cd": {
     "slot": "android_a11y",
     "max_chars": 28,
@@ -1792,34 +1488,22 @@
     "context": "Accessibility label for descending sort",
     "android": "app"
   },
-  "android_library_asc_short": {
-    "slot": "android_badge",
-    "max_chars": 8,
-    "context": "Compact ascending sort indicator",
-    "android": "app"
-  },
-  "android_library_desc_short": {
-    "slot": "android_badge",
-    "max_chars": 8,
-    "context": "Compact descending sort indicator",
-    "android": "app"
-  },
   "android_library_syncing_tracks": {
     "slot": "android_status",
     "max_chars": 36,
     "context": "Syncing tracks loading state",
     "android": "app"
   },
-  "android_library_no_tracks_match": {
-    "slot": "android_empty_state",
-    "max_chars": 64,
-    "context": "Empty filtered tracks state",
-    "android": "app"
-  },
   "android_library_no_downloads_offline": {
     "slot": "android_empty_state",
-    "max_chars": 116,
-    "context": "Empty tracks state in Offline Only mode",
+    "max_chars": 48,
+    "context": "Title in place of the downloaded tracks while there are none",
+    "android": "app"
+  },
+  "android_library_no_downloads_offline_hint": {
+    "slot": "android_empty_state",
+    "max_chars": 96,
+    "context": "Line below the title android_library_no_downloads_offline",
     "android": "app"
   },
   "android_library_refresh_done": {
@@ -1834,6 +1518,12 @@
     "context": "Library refresh failed",
     "android": "app"
   },
+  "android_library_refresh_failed_short": {
+    "slot": "android_status",
+    "max_chars": 32,
+    "context": "In the line above the tracks, beside Retry, when it is not known when the last refresh was",
+    "android": "app"
+  },
   "android_library_refresh_offline": {
     "slot": "android_status",
     "max_chars": 90,
@@ -1844,18 +1534,6 @@
     "slot": "android_empty_state",
     "max_chars": 90,
     "context": "Saved library could not be opened on this device. Shown with Retry.",
-    "android": "app"
-  },
-  "android_library_no_tracks_synced": {
-    "slot": "android_empty_state",
-    "max_chars": 48,
-    "context": "Empty tracks state when library has no synced tracks",
-    "android": "app"
-  },
-  "android_library_load_more_tracks": {
-    "slot": "android_button",
-    "max_chars": 52,
-    "context": "Pagination button to load more library tracks",
     "android": "app"
   },
   "android_library_syncing_artists": {
@@ -1894,22 +1572,10 @@
     "context": "Empty albums list message",
     "android": "app"
   },
-  "android_library_syncing_starred": {
-    "slot": "android_status",
-    "max_chars": 44,
-    "context": "Syncing starred tracks state",
-    "android": "app"
-  },
   "android_library_loading_starred": {
     "slot": "android_status",
     "max_chars": 44,
-    "context": "Loading starred tracks state",
-    "android": "app"
-  },
-  "android_library_empty_starred": {
-    "slot": "android_empty_state",
-    "max_chars": 48,
-    "context": "Empty starred tracks message",
+    "context": "Favorites while they load",
     "android": "app"
   },
   "android_library_empty_discovery": {
@@ -1960,10 +1626,20 @@
     "context": "Accessibility label for album overflow button",
     "android": "app"
   },
+  "android_library_artist_actions_cd": {
+    "slot": "android_a11y",
+    "max_chars": 28,
+    "context": "Accessibility label for artist overflow button",
+    "android": "app"
+  },
   "android_library_delete_album": {
     "slot": "android_menu_item",
     "max_chars": 24,
     "context": "Album delete action and confirmation button",
+    "android": "app"
+  },
+  "android_library_editions_failed": {
+    "context": "Title of the album editions list when the server could not be asked. Retry is below it",
     "android": "app"
   },
   "android_library_empty_playlist_tracks": {
@@ -2044,18 +1720,6 @@
     "context": "Search filter chip: All",
     "android": "app"
   },
-  "android_search_placeholder_offline": {
-    "slot": "android_input_placeholder",
-    "max_chars": 44,
-    "context": "Search input placeholder when offline",
-    "android": "app"
-  },
-  "android_search_placeholder_online": {
-    "slot": "android_input_placeholder",
-    "max_chars": 48,
-    "context": "Search input placeholder when online",
-    "android": "app"
-  },
   "android_search_clear_cd": {
     "slot": "android_a11y",
     "max_chars": 28,
@@ -2068,124 +1732,16 @@
     "context": "Recent searches section heading",
     "android": "app"
   },
-  "android_search_quick_moods": {
+  "android_search_your_mixes": {
     "slot": "android_section_title",
     "max_chars": 32,
-    "context": "Quick moods and genres heading in Search",
-    "android": "app"
-  },
-  "android_search_telemetry_offline": {
-    "slot": "android_eyebrow",
-    "max_chars": 52,
-    "context": "Search telemetry strip when offline",
-    "android": "app"
-  },
-  "android_search_telemetry_searching": {
-    "slot": "android_eyebrow",
-    "max_chars": 64,
-    "context": "Search telemetry strip while remote catalog search runs",
-    "android": "app"
-  },
-  "android_search_telemetry_catalog": {
-    "slot": "android_eyebrow",
-    "max_chars": 64,
-    "context": "Search telemetry strip with local and catalog counts",
-    "android": "app"
-  },
-  "android_search_artists_upper": {
-    "slot": "android_eyebrow",
-    "max_chars": 20,
-    "context": "Search subheading: Artists",
-    "android": "app"
-  },
-  "android_search_tracks_upper": {
-    "slot": "android_eyebrow",
-    "max_chars": 16,
-    "context": "Search subheading: Tracks",
-    "android": "app"
-  },
-  "android_search_albums_upper": {
-    "slot": "android_eyebrow",
-    "max_chars": 16,
-    "context": "Search subheading: Albums",
-    "android": "app"
-  },
-  "android_search_playlists_upper": {
-    "slot": "android_eyebrow",
-    "max_chars": 18,
-    "context": "Search subheading: Playlists",
-    "android": "app"
-  },
-  "android_search_searching_library": {
-    "slot": "android_status",
-    "max_chars": 40,
-    "context": "Searching offline library status",
-    "android": "app"
-  },
-  "android_search_searching": {
-    "slot": "android_status",
-    "max_chars": 20,
-    "context": "Generic searching status",
-    "android": "app"
-  },
-  "android_search_catalog": {
-    "slot": "android_section_title",
-    "max_chars": 18,
-    "context": "Remote catalog search heading",
-    "android": "app"
-  },
-  "android_search_searching_catalog": {
-    "slot": "android_status",
-    "max_chars": 40,
-    "context": "Searching remote catalog status",
-    "android": "app"
-  },
-  "android_search_catalog_hint": {
-    "slot": "android_subtitle",
-    "max_chars": 112,
-    "context": "Catalog section helper hint",
+    "context": "Heading above the listener's mixes in Search",
     "android": "app"
   },
   "android_search_no_matches": {
     "slot": "android_empty_state",
     "max_chars": 56,
     "context": "No search results state",
-    "android": "app"
-  },
-  "android_search_deep_showing": {
-    "slot": "android_subtitle",
-    "max_chars": 64,
-    "context": "Footer when MusicBrainz deep search is active",
-    "android": "app",
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
-  "android_search_deep_cta": {
-    "slot": "android_button",
-    "max_chars": 84,
-    "context": "Button to trigger MusicBrainz deep catalog search",
-    "android": "app",
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
-  "android_search_pick_source": {
-    "slot": "android_pill_action",
-    "max_chars": 22,
-    "context": "Pill action to open manual source picker",
-    "android": "app"
-  },
-  "android_search_acquire": {
-    "slot": "android_pill_action",
-    "max_chars": 16,
-    "context": "Pill action to acquire remote track",
-    "android": "app"
-  },
-  "android_search_back_to_artist_cd": {
-    "slot": "android_a11y",
-    "max_chars": 28,
-    "context": "Accessibility label for back to artist button",
     "android": "app"
   },
   "android_search_back_to_name": {
@@ -2198,24 +1754,6 @@
     "slot": "android_a11y",
     "max_chars": 24,
     "context": "Accessibility label to open artist sheet",
-    "android": "app"
-  },
-  "android_search_open_album_cd": {
-    "slot": "android_a11y",
-    "max_chars": 24,
-    "context": "Accessibility label to open album sheet",
-    "android": "app"
-  },
-  "android_search_retry_download": {
-    "slot": "android_button",
-    "max_chars": 32,
-    "context": "Retry album download button",
-    "android": "app"
-  },
-  "android_search_download_album": {
-    "slot": "android_button",
-    "max_chars": 28,
-    "context": "Download remote album button",
     "android": "app"
   },
   "android_search_loading_tracklist": {
@@ -2236,22 +1774,10 @@
     "context": "Loading remote artist catalog",
     "android": "app"
   },
-  "android_search_other_artists_upper": {
-    "slot": "android_eyebrow",
-    "max_chars": 24,
-    "context": "Artist disambiguation row heading",
-    "android": "app"
-  },
   "android_search_top_tracks": {
     "slot": "android_section_title",
     "max_chars": 28,
     "context": "Remote artist top tracks heading",
-    "android": "app"
-  },
-  "android_search_discography": {
-    "slot": "android_section_title",
-    "max_chars": 20,
-    "context": "Remote artist discography heading",
     "android": "app"
   },
   "android_search_artist_empty": {
@@ -2260,46 +1786,34 @@
     "context": "Empty remote artist catalog message",
     "android": "app"
   },
-  "android_search_pick_a_source": {
-    "slot": "android_sheet_title",
-    "max_chars": 28,
-    "context": "Manual source picker sheet title",
-    "android": "app"
-  },
   "android_search_search_again": {
     "slot": "android_button",
     "max_chars": 24,
     "context": "Re-run source search button",
     "android": "app"
   },
-  "android_search_finding_sources": {
-    "slot": "android_status",
-    "max_chars": 44,
-    "context": "Source search in-progress state",
+  "android_search_no_auto_match": {
+    "slot": "android_hint",
+    "max_chars": 90,
+    "context": "First line of Download options, opened because the automatic choice found nothing",
     "android": "app"
   },
-  "android_search_previous_matches_upper": {
-    "slot": "android_eyebrow",
-    "max_chars": 56,
-    "context": "Heading for cached unavailable source matches",
+  "android_search_only_lossy": {
+    "slot": "android_hint",
+    "max_chars": 120,
+    "context": "First line of Download options, opened because only lossy files were found",
     "android": "app"
   },
-  "android_search_search_sources_again": {
-    "slot": "android_button",
-    "max_chars": 32,
-    "context": "Button to re-search download sources",
+  "android_search_only_part_found": {
+    "slot": "android_hint",
+    "max_chars": 100,
+    "context": "First line of Download options, opened because the automatic choice misses songs of the album",
     "android": "app"
   },
-  "android_search_no_sources": {
-    "slot": "android_empty_state",
-    "max_chars": 52,
-    "context": "Empty source picker message",
-    "android": "app"
-  },
-  "android_search_tracks_of_expected": {
-    "slot": "android_subtitle",
-    "max_chars": 36,
-    "context": "Source candidate track completeness",
+  "android_search_previous_matches": {
+    "slot": "android_section_title",
+    "max_chars": 60,
+    "context": "Above the dimmed matches of an earlier search that cannot be downloaded now",
     "android": "app"
   },
   "android_mix_steering_more_local": {
@@ -2370,7 +1884,7 @@
   },
   "android_mix_awaiting_body": {
     "slot": "android_subtitle",
-    "max_chars": 88,
+    "max_chars": 96,
     "context": "Body when mix awaits first fill",
     "android": "app"
   },
@@ -2590,141 +2104,6 @@
     "context": "Card accent color: Coral",
     "android": "app"
   },
-  "android_mood_library_mixer_title": {
-    "slot": "android_section_title",
-    "max_chars": 36,
-    "context": "Play a Mood heading when audio scan is library-only",
-    "android": "app"
-  },
-  "android_mood_subtitle": {
-    "slot": "android_subtitle",
-    "max_chars": 96,
-    "context": "Play a Mood header subtitle",
-    "android": "app"
-  },
-  "android_mood_tuning_title": {
-    "slot": "android_banner",
-    "max_chars": 44,
-    "context": "Banner title when tuning an existing Living Mix",
-    "android": "app"
-  },
-  "android_mood_tuning_sub": {
-    "slot": "android_subtitle",
-    "max_chars": 84,
-    "context": "Banner subtitle when tuning an existing Living Mix",
-    "android": "app"
-  },
-  "android_mood_stop_tuning_cd": {
-    "slot": "android_a11y",
-    "max_chars": 48,
-    "context": "Accessibility label to exit Living Mix tuning",
-    "android": "app"
-  },
-  "android_mood_offline": {
-    "slot": "android_subtitle",
-    "max_chars": 104,
-    "context": "Offline notice in Play a Mood",
-    "android": "app"
-  },
-  "android_mood_quick_moods": {
-    "slot": "android_section_title",
-    "max_chars": 28,
-    "context": "Quick Moods preset grid heading",
-    "android": "app"
-  },
-  "android_mood_fine_tune": {
-    "slot": "android_section_title",
-    "max_chars": 28,
-    "context": "Fine-tune card heading",
-    "android": "app"
-  },
-  "android_mood_tier_full": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Audio analysis tier badge: full audio",
-    "android": "app"
-  },
-  "android_mood_tier_basic": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Audio analysis tier badge: basic scan",
-    "android": "app"
-  },
-  "android_mood_tier_library": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Audio analysis tier badge: library tags only",
-    "android": "app"
-  },
-  "android_mood_energy": {
-    "slot": "android_label",
-    "max_chars": 16,
-    "context": "Energy range slider heading",
-    "android": "app"
-  },
-  "android_mood_energy_any": {
-    "slot": "android_label",
-    "max_chars": 22,
-    "context": "Energy range when unconstrained",
-    "android": "app"
-  },
-  "android_mood_energy_range": {
-    "slot": "android_label",
-    "max_chars": 28,
-    "context": "Energy range from low word to high word",
-    "android": "app"
-  },
-  "android_mood_energy_quiet": {
-    "slot": "android_label",
-    "max_chars": 14,
-    "context": "Energy level: Quiet",
-    "android": "app"
-  },
-  "android_mood_energy_mellow": {
-    "slot": "android_label",
-    "max_chars": 14,
-    "context": "Energy level: Mellow",
-    "android": "app"
-  },
-  "android_mood_energy_warm": {
-    "slot": "android_label",
-    "max_chars": 14,
-    "context": "Energy level: Warm",
-    "android": "app"
-  },
-  "android_mood_energy_lively": {
-    "slot": "android_label",
-    "max_chars": 14,
-    "context": "Energy level: Lively",
-    "android": "app"
-  },
-  "android_mood_energy_electric": {
-    "slot": "android_label",
-    "max_chars": 14,
-    "context": "Energy level: Electric",
-    "android": "app"
-  },
-  "android_mood_pace": {
-    "slot": "android_label",
-    "max_chars": 14,
-    "context": "Pace BPM range slider heading",
-    "android": "app"
-  },
-  "android_mood_pace_any": {
-    "slot": "android_label",
-    "max_chars": 20,
-    "context": "Pace range when unconstrained",
-    "android": "app"
-  },
-  "android_mood_bpm_range": {
-    "slot": "android_label",
-    "max_chars": 18,
-    "context": "BPM range label",
-    "android": "app",
-    "protected_terms": [
-      "BPM"
-    ]
-  },
   "android_mood_bpm_single": {
     "slot": "android_label",
     "max_chars": 14,
@@ -2733,144 +2112,6 @@
     "protected_terms": [
       "BPM"
     ]
-  },
-  "android_mood_feel": {
-    "slot": "android_label",
-    "max_chars": 16,
-    "context": "Feel chips heading",
-    "android": "app"
-  },
-  "android_mood_feel_unlock_hint": {
-    "slot": "android_hint",
-    "max_chars": 96,
-    "context": "Hint shown while audio analysis is under 40 tracks",
-    "android": "app"
-  },
-  "android_mood_styles": {
-    "slot": "android_label",
-    "max_chars": 16,
-    "context": "Style chips heading",
-    "android": "app"
-  },
-  "android_mood_era": {
-    "slot": "android_label",
-    "max_chars": 14,
-    "context": "Era chips heading",
-    "android": "app"
-  },
-  "android_mood_any_era": {
-    "slot": "android_chip",
-    "max_chars": 20,
-    "context": "Any Era chip label",
-    "android": "app"
-  },
-  "android_mood_rotation": {
-    "slot": "android_label",
-    "max_chars": 16,
-    "context": "Rotation chips heading",
-    "android": "app"
-  },
-  "android_mood_feel_acoustic": {
-    "slot": "android_chip",
-    "max_chars": 18,
-    "context": "Feel chip: Acoustic",
-    "android": "app"
-  },
-  "android_mood_feel_instrumental": {
-    "slot": "android_chip",
-    "max_chars": 18,
-    "context": "Feel chip: Instrumental",
-    "android": "app"
-  },
-  "android_mood_feel_vocals": {
-    "slot": "android_chip",
-    "max_chars": 16,
-    "context": "Feel chip: Vocals",
-    "android": "app"
-  },
-  "android_mood_feel_danceable": {
-    "slot": "android_chip",
-    "max_chars": 18,
-    "context": "Feel chip: Danceable",
-    "android": "app"
-  },
-  "android_mood_feel_chill": {
-    "slot": "android_chip",
-    "max_chars": 16,
-    "context": "Feel chip: Chill",
-    "android": "app"
-  },
-  "android_mood_feel_warm": {
-    "slot": "android_chip",
-    "max_chars": 16,
-    "context": "Feel chip: Warm",
-    "android": "app"
-  },
-  "android_mood_feel_upbeat": {
-    "slot": "android_chip",
-    "max_chars": 16,
-    "context": "Feel chip: Upbeat",
-    "android": "app"
-  },
-  "android_mood_feel_melancholic": {
-    "slot": "android_chip",
-    "max_chars": 18,
-    "context": "Feel chip: Melancholic",
-    "android": "app"
-  },
-  "android_mood_feel_moody": {
-    "slot": "android_chip",
-    "max_chars": 18,
-    "context": "Feel chip: Moody",
-    "android": "app"
-  },
-  "android_mood_feel_late_night": {
-    "slot": "android_chip",
-    "max_chars": 18,
-    "context": "Feel chip: Late Night",
-    "android": "app"
-  },
-  "android_mood_feel_party": {
-    "slot": "android_chip",
-    "max_chars": 16,
-    "context": "Feel chip: Party",
-    "android": "app"
-  },
-  "android_mood_feel_intimate": {
-    "slot": "android_chip",
-    "max_chars": 16,
-    "context": "Feel chip: Intimate",
-    "android": "app"
-  },
-  "android_mood_feel_high_energy": {
-    "slot": "android_chip",
-    "max_chars": 20,
-    "context": "Feel chip: High Energy",
-    "android": "app"
-  },
-  "android_mood_rotation_all": {
-    "slot": "android_chip",
-    "max_chars": 20,
-    "context": "Rotation chip: All Library",
-    "android": "app"
-  },
-  "android_mood_rotation_favorites": {
-    "slot": "android_chip",
-    "max_chars": 16,
-    "context": "Rotation chip: Favorites",
-    "android": "app"
-  },
-  "android_mood_rotation_unheard": {
-    "slot": "android_chip",
-    "max_chars": 20,
-    "context": "Rotation chip: Unheard",
-    "android": "app"
-  },
-  "android_mood_rotation_rediscover": {
-    "slot": "android_chip",
-    "max_chars": 20,
-    "context": "Rotation chip: Rediscover",
-    "android": "app"
   },
   "android_mood_weather_rainy": {
     "slot": "android_chip",
@@ -2894,48 +2135,6 @@
     "slot": "android_chip",
     "max_chars": 14,
     "context": "Weather trigger chip: Sunny",
-    "android": "app"
-  },
-  "android_mood_finding_songs": {
-    "slot": "android_status",
-    "max_chars": 44,
-    "context": "Play a Mood live preview loading state",
-    "android": "app"
-  },
-  "android_mood_pick_to_preview": {
-    "slot": "android_subtitle",
-    "max_chars": 48,
-    "context": "Play a Mood initial prompt before preview loads",
-    "android": "app"
-  },
-  "android_mood_update_mix": {
-    "slot": "android_button",
-    "max_chars": 22,
-    "context": "Update tuned Living Mix button",
-    "android": "app"
-  },
-  "android_mood_save_mix": {
-    "slot": "android_button",
-    "max_chars": 20,
-    "context": "Save current mood as Living Mix button",
-    "android": "app"
-  },
-  "android_mood_no_matches": {
-    "slot": "android_empty_state",
-    "max_chars": 56,
-    "context": "Zero matches message in Play a Mood",
-    "android": "app"
-  },
-  "android_mood_relax_filters": {
-    "slot": "android_button",
-    "max_chars": 28,
-    "context": "Relax mood filters button",
-    "android": "app"
-  },
-  "android_mood_preview_upper": {
-    "slot": "android_eyebrow",
-    "max_chars": 16,
-    "context": "Preview track list heading in Play a Mood",
     "android": "app"
   },
   "android_mood_edit_living_mix": {
@@ -3046,12 +2245,6 @@
     "context": "Compact Mix CTA button in Your Sound header",
     "android": "app"
   },
-  "android_sound_offline_title": {
-    "slot": "android_empty_state",
-    "max_chars": 32,
-    "context": "Your Sound offline title",
-    "android": "app"
-  },
   "android_sound_offline_body": {
     "slot": "android_subtitle",
     "max_chars": 112,
@@ -3097,7 +2290,7 @@
   "android_sound_stat_favorites": {
     "slot": "android_stat_label",
     "max_chars": 24,
-    "context": "Your Sound stat: Starred Favorites",
+    "context": "Your Sound stat: number of favorites",
     "android": "app"
   },
   "android_sound_stat_explored": {
@@ -3376,12 +2569,6 @@
     "context": "Endless playback section title in Settings",
     "android": "app"
   },
-  "android_settings_endless_sub": {
-    "slot": "android_option_sub",
-    "max_chars": 76,
-    "context": "Endless playback toggle description",
-    "android": "app"
-  },
   "android_settings_endless_feel": {
     "slot": "android_label",
     "max_chars": 28,
@@ -3451,13 +2638,13 @@
   "android_settings_autopin_starred": {
     "slot": "android_option",
     "max_chars": 24,
-    "context": "Auto-pin toggle: Starred Tracks",
+    "context": "Auto-pin toggle for the favorites",
     "android": "app"
   },
   "android_settings_autopin_starred_sub": {
     "slot": "android_option_sub",
     "max_chars": 60,
-    "context": "Auto-pin Starred Tracks subtitle",
+    "context": "Below the auto-pin toggle for the favorites",
     "android": "app"
   },
   "android_settings_autopin_radar": {
@@ -3510,8 +2697,16 @@
   },
   "android_settings_auto_controls_sub": {
     "slot": "android_option_sub",
-    "max_chars": 128,
-    "context": "Android Auto secondary action description",
+    "max_chars": 260,
+    "context": "Warning under the Android Auto shortcut while 1 star and skip is chosen",
+    "android": "app"
+  },
+  "android_settings_auto_one_star_warning": {
+    "context": "Warning under the Android Auto shortcut chips, shown only while \"1★ & Skip\" is chosen. Keep the name of the chip as in android_settings_auto_one_star.",
+    "android": "app"
+  },
+  "android_settings_auto_drop_warning": {
+    "context": "Second sentence of the same warning. A new pick is a song from Discovery that waits for a decision. Drop is the name of the button, as in android_curation_drop.",
     "android": "app"
   },
   "android_settings_auto_one_star": {
@@ -3562,12 +2757,6 @@
     "context": "Share notifications toggle subtitle",
     "android": "app"
   },
-  "android_settings_notif_perm_ask": {
-    "slot": "android_banner",
-    "max_chars": 120,
-    "context": "Notification permission banner when runtime prompt is available",
-    "android": "app"
-  },
   "android_settings_notif_perm_blocked": {
     "slot": "android_banner",
     "max_chars": 140,
@@ -3576,12 +2765,6 @@
     "protected_terms": [
       "Soulbeet"
     ]
-  },
-  "android_settings_allow_notifs": {
-    "slot": "android_button",
-    "max_chars": 32,
-    "context": "Button to request OS notification permission",
-    "android": "app"
   },
   "android_settings_open_android_settings": {
     "slot": "android_button",
@@ -3718,6 +2901,15 @@
       "Soulbeet"
     ]
   },
+  "android_settings_folder_refused": {
+    "android": "app"
+  },
+  "android_settings_folder_saved": {
+    "android": "app"
+  },
+  "android_settings_folder_default": {
+    "android": "app"
+  },
   "android_settings_folder_hint_shared": {
     "slot": "android_hint",
     "max_chars": 172,
@@ -3838,7 +3030,7 @@
   "android_onboarding_link_instructions": {
     "slot": "android_subtitle",
     "max_chars": 112,
-    "context": "Instructions to open Link a Device on desktop/web",
+    "context": "Instructions to open Link a Device on any device that is signed in",
     "android": "app"
   },
   "android_onboarding_scan_qr": {
@@ -3870,7 +3062,7 @@
   },
   "android_onboarding_http_warning": {
     "slot": "android_hint",
-    "max_chars": 104,
+    "max_chars": 76,
     "context": "Cleartext HTTP warning",
     "android": "app"
   },
@@ -3896,6 +3088,12 @@
     "slot": "android_button",
     "max_chars": 36,
     "context": "Generic OIDC browser sign-in button",
+    "android": "app"
+  },
+  "android_onboarding_browser_hint": {
+    "slot": "android_hint",
+    "max_chars": 72,
+    "context": "What the browser button does, above it at rest",
     "android": "app"
   },
   "android_onboarding_signin_password": {
@@ -4003,6 +3201,12 @@
     "context": "No camera hardware message in QR scanner",
     "android": "app"
   },
+  "android_qr_already_signed_in": {
+    "slot": "android_toast",
+    "max_chars": 128,
+    "context": "Message after opening a pairing link in an app that is signed in; nothing else happens",
+    "android": "app"
+  },
   "android_qr_enter_code_instead": {
     "slot": "android_button",
     "max_chars": 32,
@@ -4088,40 +3292,10 @@
     "context": "Server transfers sheet title",
     "android": "app"
   },
-  "android_transfers_live": {
-    "slot": "android_badge",
-    "max_chars": 14,
-    "context": "Transfers WebSocket connected badge",
-    "android": "app"
-  },
-  "android_transfers_connecting": {
-    "slot": "android_badge",
-    "max_chars": 16,
-    "context": "Transfers WebSocket connecting badge",
-    "android": "app"
-  },
-  "android_transfers_disconnected": {
-    "slot": "android_badge",
-    "max_chars": 16,
-    "context": "Transfers WebSocket disconnected badge",
-    "android": "app"
-  },
-  "android_transfers_clear_finished": {
-    "slot": "android_button",
-    "max_chars": 24,
-    "context": "Clear finished transfers button",
-    "android": "app"
-  },
   "android_transfers_offline_sub": {
     "slot": "android_empty_state",
     "max_chars": 104,
     "context": "Offline message inside TransfersSheet",
-    "android": "app"
-  },
-  "android_transfers_empty_title": {
-    "slot": "android_empty_state",
-    "max_chars": 32,
-    "context": "Empty transfers state title",
     "android": "app"
   },
   "android_transfers_empty_sub": {
@@ -4130,118 +3304,10 @@
     "context": "Empty transfers state description",
     "android": "app"
   },
-  "android_transfers_connecting_msg": {
-    "slot": "android_status",
-    "max_chars": 40,
-    "context": "Connecting status in TransfersSheet",
-    "android": "app"
-  },
-  "android_transfers_disconnected_title": {
-    "slot": "android_empty_state",
-    "max_chars": 36,
-    "context": "Disconnected error title in TransfersSheet",
-    "android": "app"
-  },
-  "android_transfers_disconnected_sub": {
-    "slot": "android_subtitle",
-    "max_chars": 100,
-    "context": "Disconnected error description in TransfersSheet",
-    "android": "app"
-  },
   "android_transfers_reconnect": {
     "slot": "android_button",
     "max_chars": 20,
     "context": "Reconnect button in TransfersSheet",
-    "android": "app"
-  },
-  "android_transfers_group_progress": {
-    "slot": "android_subtitle",
-    "max_chars": 52,
-    "context": "Transfer group progress summary",
-    "android": "app"
-  },
-  "android_transfers_hide_picker": {
-    "slot": "android_button",
-    "max_chars": 24,
-    "context": "Collapse match picker button",
-    "android": "app"
-  },
-  "android_transfers_choose_match": {
-    "slot": "android_button",
-    "max_chars": 24,
-    "context": "Expand match picker button",
-    "android": "app"
-  },
-  "android_transfers_match_picker": {
-    "slot": "android_section_title",
-    "max_chars": 32,
-    "context": "Match picker card heading",
-    "android": "app"
-  },
-  "android_transfers_match_picker_sub": {
-    "slot": "android_subtitle",
-    "max_chars": 84,
-    "context": "Match picker instructions",
-    "android": "app"
-  },
-  "android_transfers_import_as_is": {
-    "slot": "android_button",
-    "max_chars": 24,
-    "context": "Import without MusicBrainz tagging button",
-    "android": "app"
-  },
-  "android_transfers_loading_matches": {
-    "slot": "android_status",
-    "max_chars": 44,
-    "context": "Loading Beets match candidates",
-    "android": "app"
-  },
-  "android_transfers_load_matches_error": {
-    "slot": "android_error",
-    "max_chars": 64,
-    "context": "Error loading Beets match candidates",
-    "android": "app"
-  },
-  "android_transfers_no_auto_matches": {
-    "slot": "android_empty_state",
-    "max_chars": 128,
-    "context": "No automatic MusicBrainz matches message",
-    "android": "app",
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
-  "android_transfers_mb_placeholder": {
-    "slot": "android_input_placeholder",
-    "max_chars": 36,
-    "context": "Manual MusicBrainz release ID placeholder",
-    "android": "app",
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
-  "android_transfers_matched_tracks": {
-    "slot": "android_subtitle",
-    "max_chars": 32,
-    "context": "Matched track ratio on release candidate",
-    "android": "app"
-  },
-  "android_transfers_differs": {
-    "slot": "android_subtitle",
-    "max_chars": 44,
-    "context": "Fields that differ on release match candidate",
-    "android": "app"
-  },
-  "android_transfers_cancel_cd": {
-    "slot": "android_a11y",
-    "max_chars": 28,
-    "context": "Accessibility label to cancel active transfer",
-    "android": "app"
-  },
-  "android_transfers_discard_cd": {
-    "slot": "android_a11y",
-    "max_chars": 28,
-    "context": "Accessibility label to discard transfer",
     "android": "app"
   },
   "android_share_send_to": {
@@ -4259,52 +3325,15 @@
     "context": "Resolving shared external URL",
     "android": "app"
   },
-  "android_share_starting_playback": {
-    "slot": "android_status",
-    "max_chars": 32,
-    "context": "Starting playback of resolved shared track",
+  "android_share_getting_ready": {
+    "slot": "android_toast",
+    "context": "After Play now on a song shared from another app: it is downloaded first, then it plays. {title} is the song.",
     "android": "app"
   },
   "android_share_add_to_library": {
     "slot": "android_button",
     "max_chars": 24,
     "context": "Add shared track to library button",
-    "android": "app"
-  },
-  "android_share_kind_album": {
-    "slot": "android_badge",
-    "max_chars": 12,
-    "context": "Collection kind pill: Album",
-    "android": "app"
-  },
-  "android_share_kind_playlist": {
-    "slot": "android_badge",
-    "max_chars": 14,
-    "context": "Collection kind pill: Playlist",
-    "android": "app"
-  },
-  "android_share_collection_stats": {
-    "slot": "android_subtitle",
-    "max_chars": 72,
-    "context": "Shared collection track breakdown",
-    "android": "app"
-  },
-  "android_share_importing": {
-    "slot": "android_status",
-    "max_chars": 20,
-    "context": "Importing shared playlist state",
-    "android": "app"
-  },
-  "android_share_import_playlist": {
-    "slot": "android_button",
-    "max_chars": 28,
-    "context": "Import shared collection as playlist CTA",
-    "android": "app"
-  },
-  "android_share_unsupported_link": {
-    "slot": "android_empty_state",
-    "max_chars": 184,
-    "context": "Fallback error when external link cannot be resolved",
     "android": "app"
   },
   "android_share_search_in_soulbeet": {
@@ -4343,7 +3372,7 @@
   "android_share_no_recipients": {
     "slot": "android_empty_state",
     "max_chars": 132,
-    "context": "No household share recipients message",
+    "context": "What others need to receive music, under the title No recipients available",
     "android": "app"
   },
   "android_share_skipped_fallback": {
@@ -4526,6 +3555,11 @@
     "context": "Empty share history: All",
     "android": "app"
   },
+  "android_share_empty_all_hint": {
+    "slot": "android_empty_state",
+    "context": "Line under the title of the empty share history: All",
+    "android": "app"
+  },
   "android_share_empty_received": {
     "slot": "android_empty_state",
     "max_chars": 44,
@@ -4572,36 +3606,6 @@
     "slot": "android_a11y",
     "max_chars": 40,
     "context": "Accessibility label to dismiss in-app share banner",
-    "android": "app"
-  },
-  "android_share_mark_all_read": {
-    "slot": "android_button",
-    "max_chars": 22,
-    "context": "Notifications inbox mark all read button",
-    "android": "app"
-  },
-  "android_share_refresh_notifs_cd": {
-    "slot": "android_a11y",
-    "max_chars": 40,
-    "context": "Accessibility label to refresh notifications inbox",
-    "android": "app"
-  },
-  "android_share_checking_shared": {
-    "slot": "android_status",
-    "max_chars": 44,
-    "context": "Loading state in Notifications inbox",
-    "android": "app"
-  },
-  "android_share_inbox_empty_body": {
-    "slot": "android_empty_state",
-    "max_chars": 92,
-    "context": "Empty notifications inbox subtitle",
-    "android": "app"
-  },
-  "android_share_dismiss_notif_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility label to dismiss a notification item",
     "android": "app"
   },
   "android_share_loading_shared": {
@@ -4718,18 +3722,6 @@
     "context": "Accessibility label for star rating badge",
     "android": "app"
   },
-  "android_comp_keep_upper": {
-    "slot": "android_badge",
-    "max_chars": 12,
-    "context": "Swipe reveal label: Keep",
-    "android": "app"
-  },
-  "android_comp_drop_upper": {
-    "slot": "android_badge",
-    "max_chars": 12,
-    "context": "Swipe reveal label: Drop",
-    "android": "app"
-  },
   "android_comp_not_cached": {
     "slot": "android_subtitle",
     "max_chars": 44,
@@ -4748,18 +3740,6 @@
     "context": "Track row acquire uppercase pill",
     "android": "app"
   },
-  "android_comp_drop_discovery_cd": {
-    "slot": "android_a11y",
-    "max_chars": 36,
-    "context": "Accessibility label for drop discovery icon button",
-    "android": "app"
-  },
-  "android_comp_keep_discovery_cd": {
-    "slot": "android_a11y",
-    "max_chars": 36,
-    "context": "Accessibility label for keep discovery icon button",
-    "android": "app"
-  },
   "android_comp_track_options_cd": {
     "slot": "android_a11y",
     "max_chars": 28,
@@ -4770,6 +3750,12 @@
     "slot": "android_menu_item",
     "max_chars": 24,
     "context": "Track menu action: Start Radio",
+    "android": "app"
+  },
+  "android_radio_only_here": {
+    "slot": "android_status",
+    "max_chars": 80,
+    "context": "Track Radio was pressed while the phone controls another device",
     "android": "app"
   },
   "android_comp_go_to_album": {
@@ -4796,46 +3782,16 @@
     "context": "Accessibility label for star rating button",
     "android": "app"
   },
-  "android_comp_dropped_track": {
-    "slot": "android_toast",
-    "max_chars": 48,
-    "context": "Undo banner message for dropped discovery track",
-    "android": "app"
-  },
-  "android_comp_dropped_track_from": {
-    "slot": "android_toast",
-    "max_chars": 64,
-    "context": "Undo banner message for dropped track with source",
-    "android": "app"
-  },
-  "android_comp_deleting_track": {
-    "slot": "android_toast",
-    "max_chars": 64,
-    "context": "Undo banner message for hard library delete",
-    "android": "app"
-  },
-  "android_comp_hiding_track": {
-    "slot": "android_toast",
-    "max_chars": 64,
-    "context": "Undo banner message for unstar & hide",
-    "android": "app"
-  },
-  "android_comp_undo_upper": {
-    "slot": "android_button",
-    "max_chars": 14,
-    "context": "Undo action button in drop undo banner",
-    "android": "app"
-  },
   "android_comp_cancel_queued_dl_cd": {
     "slot": "android_a11y",
     "max_chars": 64,
     "context": "Accessibility label to cancel queued offline download",
     "android": "app"
   },
-  "android_comp_remove_incomplete_dl_cd": {
+  "android_comp_rest_dl_cd": {
     "slot": "android_a11y",
     "max_chars": 64,
-    "context": "Accessibility label to remove incomplete download",
+    "context": "Accessibility label to download the songs of an offline copy that are missing",
     "android": "app"
   },
   "android_comp_cancel_dl_target_cd": {
@@ -4854,30 +3810,6 @@
     "slot": "android_a11y",
     "max_chars": 52,
     "context": "Accessibility label to start offline download",
-    "android": "app"
-  },
-  "android_comp_cancel_dl_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility label to cancel download",
-    "android": "app"
-  },
-  "android_comp_remove_dl_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility label to remove download",
-    "android": "app"
-  },
-  "android_comp_downloading_progress": {
-    "slot": "android_button",
-    "max_chars": 36,
-    "context": "Offline download progress button text",
-    "android": "app"
-  },
-  "android_comp_downloading": {
-    "slot": "android_button",
-    "max_chars": 22,
-    "context": "Indeterminate offline download button text",
     "android": "app"
   },
   "android_comp_seasonal_spotlight": {
@@ -4949,22 +3881,15 @@
     "context": "Household protection callout heading",
     "android": "app"
   },
-  "android_guard_protected_listeners_body": {
-    "slot": "android_subtitle",
-    "max_chars": 160,
-    "context": "Household protection explanation",
-    "android": "app"
-  },
   "android_guard_active_upper": {
     "slot": "android_eyebrow",
     "max_chars": 32,
     "context": "Deletion guard callout heading",
     "android": "app"
   },
-  "android_guard_active_body": {
-    "slot": "android_subtitle",
-    "max_chars": 136,
-    "context": "Deletion guard fallback explanation",
+  "android_guard_check_failed": {
+    "slot": "body",
+    "context": "Reason deletion is unavailable when the listener check fails. The effects of hiding are explained separately.",
     "android": "app"
   },
   "android_guard_drop_track_btn": {
@@ -4977,12 +3902,6 @@
     "slot": "android_button",
     "max_chars": 24,
     "context": "Confirm hard delete track button",
-    "android": "app"
-  },
-  "android_guard_hide_mixes_btn": {
-    "slot": "android_button",
-    "max_chars": 28,
-    "context": "Confirm unstar & hide button",
     "android": "app"
   },
   "android_guard_album_delete_all_title": {
@@ -5026,12 +3945,6 @@
     "protected_terms": [
       "Beets"
     ]
-  },
-  "android_guard_album_protect_body": {
-    "slot": "android_dialog_body",
-    "max_chars": 188,
-    "context": "Album all-protected explanation",
-    "android": "app"
   },
   "android_guard_album_blocked_body": {
     "slot": "android_dialog_body",
@@ -5219,12 +4132,6 @@
     "context": "Fallback artist subtitle in Now Playing when no track is loaded",
     "android": "app"
   },
-  "android_player_cached_upper": {
-    "slot": "android_badge",
-    "max_chars": 14,
-    "context": "Uppercase pill badge indicating a track is available in local offline cache",
-    "android": "app"
-  },
   "android_player_mute_remote_cd": {
     "slot": "android_a11y",
     "max_chars": 44,
@@ -5261,95 +4168,11 @@
     "context": "Button label in Lyrics panel to fetch lyrics for the current track",
     "android": "app"
   },
-  "android_queue_shuffled_upper": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Uppercase suffix in Up Next queue subtitle when shuffle is active",
-    "android": "app"
-  },
-  "android_queue_loading_upper": {
-    "slot": "android_status",
-    "max_chars": 30,
-    "context": "Uppercase Up Next queue subtitle while queue tracks are loading",
-    "android": "app"
-  },
   "android_queue_loading": {
     "slot": "android_status",
     "max_chars": 30,
     "context": "Loading message inside Up Next queue sheet body",
     "android": "app"
-  },
-  "android_queue_move_up_cd": {
-    "slot": "android_a11y",
-    "max_chars": 36,
-    "context": "Accessibility description for moving a track up in the playback queue",
-    "android": "app"
-  },
-  "android_queue_move_down_cd": {
-    "slot": "android_a11y",
-    "max_chars": 36,
-    "context": "Accessibility description for moving a track down in the playback queue",
-    "android": "app"
-  },
-  "android_queue_remove_cd": {
-    "slot": "android_a11y",
-    "max_chars": 36,
-    "context": "Accessibility description for removing a track from the playback queue",
-    "android": "app"
-  },
-  "android_endless_disc_badge": {
-    "slot": "android_badge",
-    "max_chars": 12,
-    "context": "Short uppercase pill badge marking a staged Discovery track in Endless queue",
-    "android": "app"
-  },
-  "android_endless_promote_cd": {
-    "slot": "android_a11y",
-    "max_chars": 48,
-    "context": "Accessibility description for promoting an Endless track into the manual Up Next queue",
-    "android": "app"
-  },
-  "android_queue_remove_item_cd": {
-    "slot": "android_a11y",
-    "max_chars": 48,
-    "context": "Accessibility description for removing a named track from the queue",
-    "android": "app"
-  },
-  "android_connect_status_connected": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Connect sheet status pill when WebSocket is connected",
-    "android": "app"
-  },
-  "android_connect_status_connecting": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Connect sheet status pill while WebSocket is connecting",
-    "android": "app"
-  },
-  "android_connect_status_disconnected": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Connect sheet status pill when WebSocket is disconnected",
-    "android": "app"
-  },
-  "android_connect_connecting_msg": {
-    "slot": "android_status",
-    "max_chars": 48,
-    "context": "Connect sheet loading status message",
-    "android": "app",
-    "protected_terms": [
-      "Soulbeet Connect"
-    ]
-  },
-  "android_connect_offline_msg": {
-    "slot": "android_empty_state",
-    "max_chars": 96,
-    "context": "Connect sheet message when Offline Only Mode is enabled",
-    "android": "app",
-    "protected_terms": [
-      "Soulbeet Connect"
-    ]
   },
   "android_connect_disconnected_msg": {
     "slot": "android_empty_state",
@@ -5359,111 +4182,6 @@
     "protected_terms": [
       "Soulbeet Connect"
     ]
-  },
-  "android_connect_only_device_msg": {
-    "slot": "android_empty_state",
-    "max_chars": 96,
-    "context": "Connect sheet message when no other devices are online",
-    "android": "app",
-    "protected_terms": [
-      "Soulbeet Connect"
-    ]
-  },
-  "android_connect_this_device": {
-    "slot": "android_label",
-    "max_chars": 24,
-    "context": "Parenthetical tag next to the current phone name in Connect Devices sheet",
-    "android": "app"
-  },
-  "android_connect_state_playing": {
-    "slot": "android_status",
-    "max_chars": 18,
-    "context": "Playback status label in Connect device row when playing",
-    "android": "app"
-  },
-  "android_connect_state_paused": {
-    "slot": "android_status",
-    "max_chars": 18,
-    "context": "Playback status label in Connect device row when paused",
-    "android": "app"
-  },
-  "android_connect_state_active": {
-    "slot": "android_status",
-    "max_chars": 16,
-    "context": "Device status label in Connect device row when active with no track",
-    "android": "app"
-  },
-  "android_connect_state_idle": {
-    "slot": "android_status",
-    "max_chars": 16,
-    "context": "Device status label in Connect device row when idle",
-    "android": "app"
-  },
-  "android_connect_rename_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for renaming this device in Connect sheet",
-    "android": "app"
-  },
-  "android_connect_device_name_placeholder": {
-    "slot": "android_input",
-    "max_chars": 28,
-    "context": "Placeholder for the inline device rename input field in Connect sheet",
-    "android": "app"
-  },
-  "android_connect_save_name_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for saving the edited device name",
-    "android": "app"
-  },
-  "android_connect_cancel_rename_cd": {
-    "slot": "android_a11y",
-    "max_chars": 32,
-    "context": "Accessibility description for cancelling inline device rename",
-    "android": "app"
-  },
-  "android_connect_badge_active": {
-    "slot": "android_badge",
-    "max_chars": 14,
-    "context": "Uppercase badge on current phone in Connect sheet when active",
-    "android": "app"
-  },
-  "android_connect_badge_this_phone": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Uppercase badge on current phone in Connect sheet when not active",
-    "android": "app"
-  },
-  "android_connect_badge_controlling": {
-    "slot": "android_badge",
-    "max_chars": 18,
-    "context": "Uppercase pill label on a remote Connect device currently being controlled",
-    "android": "app"
-  },
-  "android_connect_action_control": {
-    "slot": "android_pill_action",
-    "max_chars": 16,
-    "context": "Pill button label to start controlling a remote Connect device",
-    "android": "app"
-  },
-  "android_connect_action_transfer": {
-    "slot": "android_pill_action",
-    "max_chars": 16,
-    "context": "Pill button label to transfer playback to a remote Connect device",
-    "android": "app"
-  },
-  "android_connect_platform_desktop": {
-    "slot": "android_label",
-    "max_chars": 16,
-    "context": "Device platform label for Desktop in Connect sheet",
-    "android": "app"
-  },
-  "android_connect_platform_web": {
-    "slot": "android_label",
-    "max_chars": 12,
-    "context": "Device platform label for Web in Connect sheet",
-    "android": "app"
   },
   "android_settings_search": {
     "slot": "android_title",
@@ -5709,6 +4427,186 @@
     "slot": "setting_description",
     "max_chars": 72,
     "context": "Listener settings",
+    "android": "app"
+  },
+  "android_tv_mixes": {
+    "slot": "android_section_title",
+    "max_chars": 24,
+    "context": "Shelf of mixes on Android TV",
+    "android": "app",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "android_tv_now_playing": {
+    "slot": "android_button",
+    "max_chars": 22,
+    "context": "Reopen the full TV player from the home screen",
+    "android": "app"
+  },
+  "android_tv_play_here": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Move the active queue and playback position to this TV",
+    "android": "app"
+  },
+  "android_tv_playing_on": {
+    "slot": "android_banner",
+    "max_chars": 36,
+    "context": "Name of the device currently playing music before a transfer to the TV",
+    "android": "app"
+  },
+  "android_tv_control_hint": {
+    "slot": "android_hint",
+    "max_chars": 100,
+    "context": "Android TV tip using the Devices and Control labels from the phone player",
+    "android": "app"
+  },
+  "android_tv_empty": {
+    "slot": "android_empty_state",
+    "max_chars": 96,
+    "context": "TV home when there are no playable playlists or mixes",
+    "android": "app"
+  },
+  "android_tv_sign_in": {
+    "slot": "android_title",
+    "max_chars": 28,
+    "context": "Title for entering the server address on Android TV",
+    "android": "app"
+  },
+  "android_tv_server_hint": {
+    "slot": "android_hint",
+    "max_chars": 96,
+    "context": "First step of Android TV sign-in, before a code is generated",
+    "android": "app",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "android_tv_continue": {
+    "slot": "android_button",
+    "max_chars": 16,
+    "context": "Move from the TV server address to the pairing keypad",
+    "android": "app"
+  },
+  "android_tv_invalid_address": {
+    "slot": "android_error",
+    "max_chars": 56,
+    "context": "TV prompt when the server address is invalid",
+    "android": "app"
+  },
+  "android_tv_link_title": {
+    "slot": "android_title",
+    "max_chars": 26,
+    "context": "Title above pairing instructions on Android TV",
+    "android": "app"
+  },
+  "android_tv_link_steps": {
+    "slot": "android_hint",
+    "max_chars": 112,
+    "context": "Guide the listener to Settings and Account on a device that is signed in",
+    "android": "app",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "android_tv_link_code": {
+    "slot": "android_hint",
+    "max_chars": 84,
+    "context": "Use the Link a Device label in the web app, then type the code on the TV",
+    "android": "app"
+  },
+  "android_tv_link_expiry": {
+    "slot": "android_hint",
+    "max_chars": 48,
+    "context": "Lifetime of a code generated in the browser",
+    "android": "app"
+  },
+  "android_tv_link": {
+    "slot": "android_button",
+    "max_chars": 20,
+    "context": "Submit a complete pairing code from the TV keypad",
+    "android": "app"
+  },
+  "android_tv_erase": {
+    "slot": "android_a11y",
+    "max_chars": 36,
+    "context": "Accessibility label for backspace on the TV keypad",
+    "android": "app"
+  },
+  "android_tv_transferred_from": {
+    "slot": "android_toast",
+    "max_chars": 44,
+    "context": "Source of a queue just transferred to the TV",
+    "android": "app"
+  },
+  "android_tv_controlled_from": {
+    "slot": "android_toast",
+    "max_chars": 44,
+    "context": "Source of a remote playback command on the TV",
+    "android": "app"
+  },
+  "android_tv_transfer_failed": {
+    "slot": "android_error",
+    "max_chars": 108,
+    "context": "When taking over playback from another device fails",
+    "android": "app"
+  },
+  "android_tv_name": {
+    "slot": "android_label",
+    "max_chars": 22,
+    "context": "Default name of the TV in Soulbeet Connect",
+    "android": "app"
+  },
+  "android_tv_play_failed": {
+    "slot": "android_error",
+    "max_chars": 72,
+    "context": "When a TV playback request fails",
+    "android": "app"
+  },
+  "android_tv_connect_unavailable": {
+    "slot": "android_status",
+    "max_chars": 72,
+    "context": "Automatic reconnection to Soulbeet Connect on TV",
+    "android": "app",
+    "protected_terms": [
+      "Soulbeet Connect"
+    ]
+  },
+  "android_age_now": {
+    "slot": "android_subtitle",
+    "max_chars": 28,
+    "context": "Under a minute since a message about shared music came, after the artist",
+    "android": "app"
+  },
+  "android_age_minutes": {
+    "slot": "android_subtitle",
+    "max_chars": 28,
+    "context": "Minutes since a message about shared music came, after the artist",
+    "android": "app"
+  },
+  "android_age_hours": {
+    "slot": "android_subtitle",
+    "max_chars": 28,
+    "context": "Hours since a message about shared music came, after the artist",
+    "android": "app"
+  },
+  "android_age_yesterday": {
+    "slot": "android_subtitle",
+    "max_chars": 28,
+    "context": "One day since a message about shared music came, after the artist",
+    "android": "app"
+  },
+  "android_age_days": {
+    "slot": "android_subtitle",
+    "max_chars": 28,
+    "context": "Two to six days since a message about shared music came, after the artist",
+    "android": "app"
+  },
+  "android_settings_notif_channel_blocked": {
+    "slot": "android_banner",
+    "max_chars": 90,
+    "context": "Under the switch for shared music alerts when only the channel, named as in android_notif_channel_shared_music, is turned off in Android",
     "android": "app"
   }
 }

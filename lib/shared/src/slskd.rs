@@ -693,6 +693,10 @@ impl FileEntry {
             job_id: None,
             request: self.batch_id.as_deref().and_then(request_of_batch),
             index: None,
+            library_check: None,
+            import_sent: false,
+            check_sent: false,
+            asked_album: None,
         };
         match failure {
             Some(failure) if pending => crate::download::DownloadProgress {
@@ -894,6 +898,16 @@ fn rejection(text: &str) -> (FailureCode, RetryAdvice) {
             RetryAdvice::OtherSource,
         ),
         _ => (FailureCode::TransferRejectedOther, RetryAdvice::OtherSource),
+    }
+}
+
+/// Code and retry advice for the message slskd gives a file it did not queue,
+/// `Error: {reason}`. None when the reason is none that a peer gives.
+pub fn enqueue_refusal(message: &str) -> Option<(FailureCode, RetryAdvice)> {
+    let text = message.to_lowercase();
+    match rejection(text.strip_prefix("error: ").unwrap_or(&text)) {
+        (FailureCode::TransferRejectedOther, _) => None,
+        known => Some(known),
     }
 }
 

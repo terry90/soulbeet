@@ -262,13 +262,21 @@ pub async fn list_batches_for_user(
     list_batches_for_user_in(&DB, user_id, limit).await
 }
 
+/// The newest `limit` imports, and every older one that is not over or has songs that need their
+/// listener.
 pub async fn list_batches_for_user_in(
     db: &SqlitePool,
     user_id: &str,
     limit: u32,
 ) -> Result<Vec<LibraryImportBatch>, String> {
-    let query =
-        format!("{BATCH_SELECT} WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?");
+    let query = format!(
+        "{BATCH_SELECT} WHERE user_id = ?1 AND ( \
+             status IN ('queued', 'running', 'paused') \
+             OR needs_decision_units > 0 OR failed_units > 0 \
+             OR rowid IN (SELECT rowid FROM library_import_batches WHERE user_id = ?1 \
+                          ORDER BY created_at DESC, rowid DESC LIMIT ?2)) \
+         ORDER BY created_at DESC, rowid DESC"
+    );
     let rows = sqlx::query_as::<_, BatchRow>(&query)
         .bind(user_id)
         .bind(i64::from(limit))
@@ -860,15 +868,17 @@ pub(crate) async fn update_item_result_with_remaining_tx(
 
 /// Resets any batches left `running` or `queued` by a previous server process to `paused`,
 /// resets `importing` items on active/paused batches to `pending`, and recovers `importing`
-/// items on terminal batches (`completed`, `cancelled`, `failed`) to `needs_decision` while
-/// recalculating their batch counters so no item is ever orphaned.
+/// items on terminal batches (`completed`, `cancelled`, `failed`) to `needs_decision` so no item
+/// is ever orphaned. The counters of all these batches are recalculated.
 pub async fn recover_interrupted_in(db: &SqlitePool) -> Result<(u64, u64), String> {
-    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    // The lock comes first: a read before a write fails at once when another task writes between.
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
 
-    let terminal_batch_ids: Vec<(String,)> = sqlx::query_as(
-        "SELECT DISTINCT batch_id FROM library_import_items \
-         WHERE status = 'importing' \
-           AND batch_id IN (SELECT id FROM library_import_batches WHERE status IN ('completed', 'cancelled', 'failed'))",
+    let changed: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT batch_id FROM library_import_items WHERE status = 'importing'",
     )
     .fetch_all(&mut *tx)
     .await
@@ -894,7 +904,7 @@ pub async fn recover_interrupted_in(db: &SqlitePool) -> Result<(u64, u64), Strin
     .await
     .map_err(|e| e.to_string())?;
 
-    for (batch_id,) in &terminal_batch_ids {
+    for batch_id in &changed {
         recalc_batch_counters_tx(&mut tx, batch_id).await?;
     }
 
@@ -912,4 +922,122 @@ pub async fn recover_interrupted_in(db: &SqlitePool) -> Result<(u64, u64), Strin
         batches_res.rows_affected(),
         active_items_res.rows_affected() + terminal_items_res.rows_affected(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection::test_util::behind_a_writer;
+
+    async fn library(dir: &tempfile::TempDir) -> (SqlitePool, String) {
+        let db = crate::db::test_db::migrated_file(dir.path()).await;
+        let folder = crate::core::folder_of(&db, "alice").await;
+        (db, folder)
+    }
+
+    async fn batch((db, folder): &(SqlitePool, String), id: &str, items: usize) {
+        let batch = NewLibraryImportBatch {
+            id: id.into(),
+            user_id: "alice".into(),
+            target_folder_id: folder.clone(),
+            target_path: "/music/alice".into(),
+            source_path: "/music/alice".into(),
+            mode: LibraryImportMode::TagInPlace,
+            status: LibraryImportBatchStatus::Running,
+            total_units: items as u64,
+            total_files: items as u64,
+            already_indexed_files: 0,
+            origin: LibraryImportOrigin::Ui,
+        };
+        let items: Vec<_> = (0..items)
+            .map(|seq| NewLibraryImportItem {
+                id: format!("{id}-{seq}"),
+                seq: seq as u64,
+                source_path: format!("/music/alice/{seq}.flac"),
+                display_name: format!("{seq}.flac"),
+                is_album_dir: false,
+                audio_files: vec![],
+            })
+            .collect();
+        create_batch_with_items_in(db, &batch, &items)
+            .await
+            .unwrap();
+    }
+
+    async fn ends(db: &SqlitePool, batch: &str, item: &str, status: LibraryImportItemStatus) {
+        update_item_result_in(db, batch, item, status, None, None, None)
+            .await
+            .unwrap();
+    }
+
+    // Other startup tasks already write. The recovery reads first, so a plain BEGIN fails here.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_interrupted_import_is_recovered_while_another_startup_task_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library(&dir).await;
+        batch(&library, "b1", 0).await;
+        let (db, _) = library;
+
+        let recovered = behind_a_writer(&db, {
+            let db = db.clone();
+            async move { recover_interrupted_in(&db).await }
+        })
+        .await;
+
+        assert_eq!(recovered, Ok((1, 0)));
+        let batch = get_batch_in(&db, "b1").await.unwrap().unwrap();
+        assert_eq!(batch.status, LibraryImportBatchStatus::Paused);
+    }
+
+    #[tokio::test]
+    async fn a_restart_while_a_song_is_tried_again_does_not_leave_it_among_the_open_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library(&dir).await;
+        batch(&library, "b1", 3).await;
+        let (db, _) = library;
+        ends(&db, "b1", "b1-0", LibraryImportItemStatus::Imported).await;
+        ends(&db, "b1", "b1-1", LibraryImportItemStatus::Failed).await;
+        assert!(claim_item_for_resolve_in(&db, "b1-1").await.unwrap());
+
+        recover_interrupted_in(&db).await.unwrap();
+
+        let batch = get_batch_in(&db, "b1").await.unwrap().unwrap();
+        let counted = (
+            batch.completed_units,
+            batch.imported_units,
+            batch.failed_units,
+        );
+        assert_eq!(counted, (1, 1, 0));
+        let failed = Some(LibraryImportItemStatus::Failed);
+        let (_, listed) = list_items_for_batch_in(&db, "b1", failed, 50, 0)
+            .await
+            .unwrap();
+        assert_eq!(listed, 0);
+    }
+
+    #[tokio::test]
+    async fn an_old_import_stays_on_the_list_as_long_as_it_is_not_over_or_needs_its_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library(&dir).await;
+        let db = &library.0;
+        for id in ["over", "open", "paused", "new-1", "new-2"] {
+            batch(&library, id, 1).await;
+            let (item, status) = match id {
+                "open" => (LibraryImportItemStatus::NeedsDecision, "completed"),
+                "paused" => (LibraryImportItemStatus::Pending, "paused"),
+                _ => (LibraryImportItemStatus::Imported, "completed"),
+            };
+            ends(db, id, &format!("{id}-0"), item).await;
+            sqlx::query("UPDATE library_import_batches SET status = ? WHERE id = ?")
+                .bind(status)
+                .bind(id)
+                .execute(db)
+                .await
+                .unwrap();
+        }
+
+        let listed = list_batches_for_user_in(db, "alice", 2).await.unwrap();
+        let ids: Vec<&str> = listed.iter().map(|batch| batch.id.as_str()).collect();
+        assert_eq!(ids, ["new-2", "new-1", "paused", "open"]);
+    }
 }

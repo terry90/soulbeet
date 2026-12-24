@@ -373,36 +373,6 @@ object ShareNotificationManager {
     }
 
     /**
-     * Cancels any active share notification for [batchId], updates the group summary if 2+ other
-     * child share notifications remain, or cancels the summary when 1 or fewer remain.
-     */
-    fun cancelForBatch(context: Context, batchId: String) {
-        val cleanBatchId = batchId.trim()
-        if (cleanBatchId.isEmpty()) return
-        val nm = context.getSystemService(NotificationManager::class.java) ?: return
-        val active = readActiveNotificationInfos(nm)
-        val targets = computeBatchCancellations(active, cleanBatchId)
-        for (target in targets) {
-            nm.cancel(target.tag, target.id)
-        }
-        if (targets.isNotEmpty()) {
-            val cancelledKeys = targets.mapTo(HashSet()) { it.tag to it.id }
-            val remainingChildren = active.filter { info ->
-                isShareChild(info) && (info.tag to info.id) !in cancelledKeys
-            }
-            if (remainingChildren.size >= 2) {
-                val lines = remainingChildren.map { formatSummaryLine(it.title, it.text) }
-                postSummaryNotification(
-                    context = context,
-                    count = remainingChildren.size,
-                    lines = lines,
-                    silent = true,
-                )
-            }
-        }
-    }
-
-    /**
      * Cancels every active Soulbeet share notification (children and summary) without affecting
      * unrelated notifications such as Media3 playback controls.
      */
@@ -512,30 +482,6 @@ object ShareNotificationManager {
         var remainingChildren = 0
         for (child in children) {
             if (child.notificationIdExtra == notificationId) {
-                toCancel.add(CancellationTarget(child.tag, child.id))
-            } else {
-                remainingChildren++
-            }
-        }
-        if (toCancel.isNotEmpty() && remainingChildren <= 1) {
-            for (summary in summaries) {
-                toCancel.add(CancellationTarget(summary.tag, summary.id))
-            }
-        }
-        return toCancel
-    }
-
-    internal fun computeBatchCancellations(
-        active: List<ActiveNotificationInfo>,
-        batchId: String,
-    ): List<CancellationTarget> {
-        val targetTag = tagForBatch(batchId)
-        val summaries = active.filter(::isShareSummary)
-        val children = active.filter(::isShareChild)
-        val toCancel = ArrayList<CancellationTarget>()
-        var remainingChildren = 0
-        for (child in children) {
-            if (child.tag == targetTag) {
                 toCancel.add(CancellationTarget(child.tag, child.id))
             } else {
                 remainingChildren++

@@ -1,0 +1,26 @@
+[
+  {
+    "id": "late_night_calm",
+    "title": "Late Night Calm",
+    "subtitle": "Unhurried, low-key tracks for quiet hours",
+    "filter": { "energy_max": 45, "bpm_max": 105, "feels": ["chill", "late_night"] }
+  },
+  {
+    "id": "upbeat_sunny",
+    "title": "Upbeat & Sunny",
+    "subtitle": "Bright, lively tracks to lift the room",
+    "filter": { "energy_min": 60, "bpm_min": 100, "feels": ["upbeat"] }
+  },
+  {
+    "id": "focus_instrumental",
+    "title": "Focus Instrumental",
+    "subtitle": "Steady, wordless grooves for deep work",
+    "filter": { "energy_min": 15, "energy_max": 65, "feels": ["instrumental"] }
+  },
+  {
+    "id": "deep_cuts",
+    "title": "Deep Cuts",
+    "subtitle": "Beloved tracks you have not played in a while",
+    "filter": { "rotation": "rediscover" }
+  }
+]

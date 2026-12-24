@@ -6,25 +6,27 @@ use shared::replaygain::{sanitize_preamp_db, ReplayGainMode, MAX_PREAMP_DB, MIN_
 use shared::system::{HealthLevel, StorageHealth};
 use ui::settings::{
     AccountPanel, AppConfigManager, BadgeTone, ConnectedAppsPanel, ConnectionStatusPanel,
-    DeletionChecksPanel, DiscoverySettingsPanel, FolderAdminPanel, LibrarySettingsPanel,
-    LinkDevicePanel, NavidromeAdminServicePanel, NumberStepper, RemoteAccessPanel,
-    SecurityStatusPanel, SegmentOption, SegmentedControl, SettingBadge, SettingList, SettingRow,
-    SettingsSection, Toggle, UserManager,
+    DeletionChecksPanel, DiscoverySettingsPanel, FolderAdminPanel, InPlaceOf, LibrarySettingsPanel,
+    LinkDevicePanel, NavidromeAdminServicePanel, NumberStepper, RemoteAccessPanel, ScopeLabel,
+    SecurityStatusPanel, SegmentOption, SegmentedControl, SettingBadge, SettingChoiceRow,
+    SettingLink, SettingList, SettingRow, SettingScope, SettingStatus, SettingSwitchRow,
+    SettingsSection, UserManager,
 };
 use ui::{
     friendly_error, use_player, use_settings, use_system_health, IconDiscover, IconLibrary,
     IconLoader, IconLogOut, IconRefreshCw, IconSettings, IconSlidersHorizontal,
-    SystemReadinessPanel,
+    SystemReadinessPanel, SystemStatus, Toggle,
 };
 
 use crate::views::{set_web_oled_mode, OledMode};
-use crate::web_player::clear_persisted_web_session;
 
+mod alerts;
 mod audio;
 mod navigation;
 mod playback;
 
-use navigation::{destination, focus_element, SettingsNavigation};
+use alerts::BrowserAlertsPanel;
+use navigation::{destination, focus_element, focus_in_the_middle, SettingsNavigation};
 pub(crate) use navigation::{SettingsFocus, SettingsTab};
 use playback::{use_playback_edits, AdvancedPanel, GeneralPlayback, SettingsFeedback};
 
@@ -49,6 +51,10 @@ pub fn SsoLinkResultPage(code: String) -> Element {
 }
 
 pub(crate) fn focus_settings_group(key: SettingsFocus) {
+    if key == SettingsFocus::OneStar {
+        focus_in_the_middle(ui::settings::ONE_STAR_SWITCH_ID);
+        return;
+    }
     let id = match key {
         SettingsFocus::Mixes(Some(profile)) => format!("mix-{}", profile.name()),
         _ => key.id().to_owned(),
@@ -161,12 +167,13 @@ fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
                     match active {
                         SettingsTab::General => rsx! {
                             AppearancePanel { ready }
-                            BrowserNotificationsPanel {}
+                            BrowserAlertsPanel {}
                             GeneralPlayback {}
                             div { class: "sm:hidden", SessionSignOutPanel {} }
                         },
                         SettingsTab::Library if current.is_some() => rsx! {
                             LibrarySettingsPanel {
+                                highlight_one_star: focus == Some(SettingsFocus::OneStar),
                                 on_open_ratings: move |_| {
                                     nav.push(crate::Route::settings("advanced", Some("ratings")));
                                 },
@@ -241,6 +248,8 @@ fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
 
 #[component]
 fn ServiceStatus(is_admin: bool) -> Element {
+    let auth = crate::auth::use_auth();
+    let health = use_system_health();
     let nav = use_navigator();
     let t = ui::use_i18n();
     rsx! {
@@ -257,6 +266,11 @@ fn ServiceStatus(is_admin: bool) -> Element {
                         nav.push(target);
                     }
                 },
+            }
+            SystemStatus {
+                health: health.get(),
+                navidrome_status: auth.navidrome_status(),
+                loaded: health.is_loaded(),
             }
         }
     }
@@ -404,272 +418,14 @@ fn AppearancePanel(ready: bool) -> Element {
     }
 }
 
-#[cfg(feature = "web")]
-#[derive(Clone)]
-struct BrowserAlerts {
-    user_id: String,
-    key: String,
-    endpoint: Option<String>,
-    state: crate::push_bridge::AlertState,
-}
-
-#[cfg(feature = "web")]
-async fn resolve_verified_push_status(auth: ui::Auth) -> Option<BrowserAlerts> {
-    use crate::push_bridge as push;
-    let user_id = auth.peek_user_id()?;
-    let key = auth
-        .call(api::get_vapid_public_key())
-        .await
-        .ok()
-        .map(|reply| reply.public_key)
-        .filter(|key| !key.trim().is_empty());
-    let status = push::get_status(key.as_deref()).await?;
-    let mut owned = None;
-    if let Some(endpoint) = status.endpoint.as_ref().filter(|_| status.subscribed) {
-        owned = auth
-            .call(api::check_push_subscription(
-                endpoint.clone(),
-                Some(user_id.clone()),
-            ))
-            .await
-            .ok();
-        if owned == Some(false) && auth.peek_user_id().as_ref() == Some(&user_id) {
-            // A previous account's endpoint must not receive alerts on this browser.
-            let _ = push::unsubscribe(Some(endpoint)).await;
-        }
-    }
-    let state = status.alert_state(owned, push::alerts_opted_out(&user_id));
-    if (key.is_none() && state.editable()) || auth.peek_user_id().as_ref() != Some(&user_id) {
-        return None;
-    }
-    Some(BrowserAlerts {
-        user_id,
-        key: key.unwrap_or_default(),
-        endpoint: status.endpoint,
-        state,
-    })
-}
-
-#[cfg(feature = "web")]
-async fn change_browser_alerts(
-    auth: ui::Auth,
-    t: ui::Translator,
-    current: BrowserAlerts,
-    subscribe: Option<impl std::future::Future<Output = crate::push_bridge::PushSubscribeResult>>,
-) -> Result<(), String> {
-    use crate::push_bridge::{self as push, PushSubscribeResult};
-
-    let push_error = |error| match error {
-        ServerFnError::ServerError {
-            code: api::FORBIDDEN_CODE,
-            ..
-        } => t.errors_permission_denied().to_owned(),
-        _ => friendly_error(&error),
-    };
-    if let Some(subscribe) = subscribe {
-        match subscribe.await {
-            PushSubscribeResult::Subscribed {
-                endpoint,
-                p256dh,
-                auth: key,
-                user_agent,
-            } => {
-                if auth.peek_user_id().as_ref() != Some(&current.user_id) {
-                    return Ok(());
-                }
-                auth.call(api::subscribe_push(
-                    "web".to_string(),
-                    endpoint,
-                    p256dh,
-                    key,
-                    user_agent,
-                    Some(current.user_id.clone()),
-                ))
-                .await
-                .map_err(push_error)?;
-                push::save_alert_opt_out(&current.user_id, false);
-            }
-            PushSubscribeResult::Failed(code) => {
-                let message = match code.as_str() {
-                    "insecure_context" => t.settings_notifications_status_https(),
-                    "ios_install_required" => t.settings_notifications_status_ios(),
-                    "unsupported" => t.settings_notifications_status_unsupported(),
-                    "denied" => t.settings_notifications_status_denied_short(),
-                    _ => t.settings_notifications_permission_not_granted(),
-                };
-                return Err(message.to_owned());
-            }
-        }
-    } else {
-        if let Some(endpoint) = current.endpoint {
-            auth.call(api::unsubscribe_push(
-                endpoint.clone(),
-                Some(current.user_id.clone()),
-            ))
-            .await
-            .map_err(push_error)?;
-            if auth.peek_user_id().as_ref() == Some(&current.user_id) {
-                let _ = push::unsubscribe(Some(&endpoint)).await;
-            }
-        }
-        if !push::save_alert_opt_out(&current.user_id, true) {
-            return Err(t.settings_notifications_save_failed().to_owned());
-        }
-    }
-    Ok(())
-}
-
-#[component]
-fn BrowserNotificationsPanel() -> Element {
-    use crate::push_bridge::AlertState;
-
-    let t = ui::use_i18n();
-    #[cfg(feature = "web")]
-    let auth = crate::auth::use_auth();
-    #[cfg(feature = "web")]
-    let mut status = use_resource(move || resolve_verified_push_status(auth));
-    #[cfg(feature = "web")]
-    let mut saving = use_signal(|| false);
-    #[cfg(feature = "web")]
-    let mut notice = use_signal(|| None::<String>);
-
-    #[cfg(feature = "web")]
-    let (state, busy, error) = (
-        if status.state().cloned() == UseResourceState::Ready {
-            status
-                .read()
-                .as_ref()
-                .and_then(Option::as_ref)
-                .map_or(AlertState::Unverified, |view| view.state)
-        } else {
-            AlertState::Checking
-        },
-        saving(),
-        notice(),
-    );
-    #[cfg(not(feature = "web"))]
-    let (state, busy, error) = (AlertState::Checking, false, None::<String>);
-
-    let subtitle = match state {
-        AlertState::Checking => t.settings_notifications_status_checking(),
-        AlertState::Unverified => t.settings_notifications_status_failed(),
-        AlertState::Insecure => t.settings_notifications_status_https(),
-        AlertState::Install => t.settings_notifications_status_ios(),
-        AlertState::Unsupported => t.settings_notifications_status_unsupported(),
-        AlertState::Blocked => t.settings_notifications_status_denied(),
-        AlertState::KeyChanged => t.settings_notifications_status_refreshed(),
-        AlertState::AwaitingPermission => t.settings_notifications_status_pending(),
-        AlertState::Active | AlertState::Off => t.settings_notifications_status_ready(),
-    };
-
-    let change = use_callback(move |_enabled: bool| {
-        #[cfg(feature = "web")]
-        {
-            if !state.editable()
-                || *saving.peek()
-                || status.state().cloned() != UseResourceState::Ready
-            {
-                return;
-            }
-            let Some(mut view) = status.peek().clone().flatten() else {
-                return;
-            };
-            if auth.peek_user_id().as_ref() != Some(&view.user_id) || view.state != state {
-                return;
-            }
-            notice.set(None);
-            if !_enabled && view.endpoint.is_none() {
-                if crate::push_bridge::save_alert_opt_out(&view.user_id, true) {
-                    view.state = AlertState::Off;
-                    status.set(Some(Some(view)));
-                } else {
-                    notice.set(Some(t.settings_notifications_save_failed().to_owned()));
-                }
-                return;
-            }
-            saving.set(true);
-            // The browser permission request must run synchronously in the click.
-            let subscribe = _enabled.then(|| crate::push_bridge::subscribe(&view.key));
-            spawn(async move {
-                let result = change_browser_alerts(auth, t, view, subscribe).await;
-                notice.set(result.err());
-                status.restart();
-                saving.set(false);
-            });
-        }
-    });
-
-    rsx! {
-        SettingsSection {
-            title: t.settings_notifications_section(),
-            SettingList {
-                SettingRow { stack: true,
-                    div { class: "flex items-start justify-between gap-3",
-                        div { class: "min-w-0 flex-1 space-y-1",
-                            p { class: "text-[14px] font-medium leading-snug text-beet-text-primary",
-                                "{t.settings_notifications_shared_title()}"
-                            }
-                            p {
-                                id: "shared-alert-status",
-                                role: "status",
-                                class: "text-[13px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
-                                "{subtitle}"
-                            }
-                            if let Some(message) = error {
-                                p { role: "alert", class: "text-[13px] text-beet-crimson-text", "{message}" }
-                            }
-                            if state == AlertState::AwaitingPermission {
-                                button {
-                                    r#type: "button",
-                                    disabled: busy,
-                                    class: "min-h-[44px] text-[13px] font-semibold text-beet-leaf-text cursor-pointer disabled:opacity-50",
-                                    onclick: move |_| change.call(true),
-                                    "{t.settings_notifications_allow()}"
-                                }
-                            } else if matches!(state, AlertState::Blocked | AlertState::Unverified) {
-                                button {
-                                    r#type: "button",
-                                    disabled: busy,
-                                    class: "min-h-[44px] text-[13px] font-semibold text-beet-leaf-text cursor-pointer disabled:opacity-50",
-                                    onclick: move |_| {
-                                        #[cfg(feature = "web")]
-                                        {
-                                            notice.set(None);
-                                            status.restart();
-                                        }
-                                    },
-                                    "{t.errors_retry()}"
-                                }
-                            }
-                        }
-                        if state == AlertState::Checking || busy {
-                            div { class: "w-11 h-11 flex items-center justify-center shrink-0",
-                                IconLoader { size: 16, class: "text-beet-accent-text animate-spin motion-reduce:animate-none".to_string() }
-                            }
-                        } else if state != AlertState::Unverified {
-                            Toggle {
-                                on: state.requested(),
-                                on_class: "bg-beet-leaf-solid",
-                                aria_label: t.settings_notifications_shared_aria(),
-                                aria_describedby: "shared-alert-status",
-                                disabled: !state.editable(),
-                                onclick: move |_| change.call(!state.requested()),
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// Clean session sign-out panel accessible from Settings (including `< sm` mobile where
 /// the top bar keeps extra space for search and the notification bell).
 #[component]
 fn SessionSignOutPanel() -> Element {
     let t = ui::use_i18n();
-    let mut auth = crate::auth::use_auth();
-    let mut studio = crate::web_player::use_studio();
+    let auth = crate::auth::use_auth();
+    let studio = crate::web_player::use_studio();
+    let crate::AfterSignOut(after_sign_out) = use_context();
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let username = auth
@@ -707,20 +463,11 @@ fn SessionSignOutPanel() -> Element {
                             busy.set(true);
                             error.set(None);
                             spawn(async move {
-                                studio.flush_pending_drops_now(auth).await;
-                                crate::push_bridge::best_effort_unregister_push_on_server(1500)
-                                    .await;
-                                match auth.logout().await {
-                                    Ok(()) => {
-                                        crate::push_bridge::unsubscribe_local_best_effort();
-                                        clear_persisted_web_session();
-                                    }
-                                    Err(err) => {
-                                        error.set(Some(t.settings_session_sign_out_failed(
-                                            friendly_error(&err),
-                                        )));
-                                        busy.set(false);
-                                    }
+                                if let Err(err) = studio.sign_out(auth, after_sign_out).await {
+                                    error.set(Some(t.settings_session_sign_out_failed(
+                                        friendly_error(&err),
+                                    )));
+                                    busy.set(false);
                                 }
                             });
                         },

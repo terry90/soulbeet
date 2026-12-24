@@ -1,6 +1,16 @@
+use crate::{FailureAction, PlaybackFailure, PlaybackNotice, Recovery};
 use dioxus::prelude::*;
+use serde::{Deserialize, Serialize};
+use shared::client::{ConnectDevice, DeviceMusic};
 use shared::endless::{EndlessFeel, QueueItemOrigin};
 use shared::replaygain::{sanitize_preamp_db, ReplayGainInfo, ReplayGainMode};
+
+mod preview;
+mod queue_cut;
+pub use preview::{use_queue_after_preview, GoneBefore};
+pub use queue_cut::{EndlessHold, QueueCut};
+
+use preview::Preview;
 
 const MAX_RECENT_ENDLESS_IDS: usize = 10;
 const MAX_SESSION_HISTORY_IDS: usize = 100;
@@ -14,7 +24,9 @@ pub enum PlaybackStatus {
     Playing,
     Paused,
     Buffering,
-    Error(String),
+    /// The same song is being loaded again after it failed.
+    Recovering(Recovery),
+    Error(PlaybackFailure),
 }
 
 impl PlaybackStatus {
@@ -23,11 +35,28 @@ impl PlaybackStatus {
     }
 
     pub fn is_active(&self) -> bool {
-        matches!(self, Self::Playing | Self::Loading | Self::Buffering)
+        self.is_playing() || self.is_busy()
     }
 
     pub fn is_busy(&self) -> bool {
-        matches!(self, Self::Loading | Self::Buffering)
+        matches!(self, Self::Loading | Self::Buffering | Self::Recovering(_))
+    }
+
+    /// What other devices hear. A first load is left out: a tab that is opened again would take
+    /// over from the device that plays.
+    pub fn is_under_way(&self) -> bool {
+        self.is_active() && *self != Self::Loading
+    }
+
+    /// Whether Play or Pause from a media key, the system panel or another device has to press the
+    /// button. A song on its way counts as playing: Play lets it come and Pause stops it.
+    pub fn needs_toggle(&self, play: bool) -> bool {
+        play != self.is_active()
+    }
+
+    /// The listener asked for sound and the song still has to be loaded.
+    pub fn is_starting(&self) -> bool {
+        matches!(self, Self::Loading | Self::Recovering(Recovery::Retry))
     }
 }
 
@@ -58,6 +87,13 @@ impl RepeatMode {
     }
 }
 
+/// What another device did not tell about its song. Nobody may hear "no" about it from here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Untold {
+    pub heart: bool,
+    pub stars: bool,
+}
+
 /// Unified UI representation for an owned, staged discovery, or acquiring track.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlayerTrack {
@@ -81,6 +117,34 @@ pub struct PlayerTrack {
     pub reason_label: Option<String>,
     pub replay_gain: Option<ReplayGainInfo>,
     pub origin: QueueItemOrigin,
+    pub untold: Untold,
+}
+
+impl PlayerTrack {
+    pub fn set_marks(&mut self, starred: Option<bool>, rating: Option<u8>) {
+        if let Some(starred) = starred {
+            self.starred = starred;
+            self.untold.heart = false;
+        }
+        if let Some(rating) = rating {
+            self.rating = rating.min(5);
+            self.untold.stars = false;
+        }
+    }
+
+    /// Only what nobody has told yet.
+    pub fn fill_marks(&mut self, starred: Option<bool>, rating: Option<u8>) {
+        let Untold { heart, stars } = self.untold;
+        self.set_marks(starred.filter(|_| heart), rating.filter(|_| stars));
+    }
+
+    pub fn told_heart(&self) -> Option<bool> {
+        (!self.untold.heart).then_some(self.starred)
+    }
+
+    pub fn told_stars(&self) -> Option<u8> {
+        (!self.untold.stars).then_some(self.rating)
+    }
 }
 
 /// A song can occur more than once, with a different origin in each queue slot.
@@ -153,9 +217,10 @@ pub enum PlayerCommand {
     /// Jumps directly to an existing linear queue slot without reshuffling or clearing
     /// the originating playback source.
     SelectQueueIndex(usize),
-    /// Starts a queue in original linear order with shuffle enabled and a random starting track.
-    PlayQueueShuffled {
+    /// An explicit Play All or Shuffle choice overrides the previous queue's mode.
+    PlayCollection {
         tracks: Vec<PlayerTrack>,
+        shuffle: bool,
     },
     /// Replaces all upcoming tracks after the currently active track without interrupting playback.
     ReplaceUpcoming {
@@ -194,6 +259,12 @@ pub enum PlayerCommand {
     /// cross-device drop cleanup).
     RemoveUpcomingTrackFromQueue(String),
     ClearQueue,
+    /// Keeps the current song and what played before it. Endless waits for `ReleaseEndless`.
+    ClearUpNext,
+    /// Puts songs back where they were taken from.
+    RestoreToQueue(Box<QueueCut>),
+    /// Lets Endless look for songs again once a cleared queue can no longer come back.
+    ReleaseEndless(EndlessHold),
     SetOfflineOnly(bool),
     SetReplayGainMode(ReplayGainMode),
     SetReplayGainPreampDb(f32),
@@ -206,6 +277,61 @@ pub enum PlayerCommand {
     RefreshEndless,
     PromoteToManual(usize),
     SetEndlessLoading(bool),
+}
+
+impl PlayerCommand {
+    /// Every press that starts, chooses, skips, pauses or stops music or changes the queue, also on
+    /// a media key, a headset or the lock screen. A song that ends, Endless, a pause of the system
+    /// and how the music sounds do not count.
+    fn chooses_music(&self) -> bool {
+        matches!(
+            self,
+            Self::PlayTrack(_)
+                | Self::PlayQueue { .. }
+                | Self::LoadQueue { .. }
+                | Self::PlayCollection { .. }
+                | Self::ReplaceUpcoming { .. }
+                | Self::SelectQueueIndex(_)
+                | Self::TogglePlayPause
+                | Self::Next
+                | Self::Previous
+                | Self::EnqueueNext(_)
+                | Self::EnqueueLast(_)
+                | Self::EnqueueNextBatch(_)
+                | Self::EnqueueLastBatch(_)
+                | Self::RemoveFromQueue(_)
+                | Self::RemoveTrackFromQueue(_)
+                | Self::MoveQueueItem { .. }
+                | Self::PromoteToManual(_)
+                | Self::ClearQueue
+                | Self::ClearUpNext
+                | Self::RestoreToQueue(_)
+                | Self::SetOfflineOnly(_)
+        )
+    }
+}
+
+/// How often the listener chose what plays, on this device or on the one it controls.
+static MUSIC_CHOICES: GlobalSignal<u64> = Signal::global(|| 0);
+
+/// Changes with every choice of the listener.
+pub(crate) fn music_choices() -> u64 {
+    MUSIC_CHOICES()
+}
+
+pub(crate) fn peek_music_choices() -> u64 {
+    *MUSIC_CHOICES.peek()
+}
+
+static DEVICE_MUSIC: GlobalSignal<DeviceMusic> = Signal::global(DeviceMusic::default);
+
+/// Every report of the device under control passes here. Music that somebody starts on that device
+/// itself is a choice too, and a late start from here must not replace it.
+pub fn note_device_report(device: &ConnectDevice) {
+    let now = chrono::Utc::now().timestamp_millis();
+    if DEVICE_MUSIC.write().report(&device.device_id, device.snapshot.as_ref(), now) {
+        *MUSIC_CHOICES.write() += 1;
+    }
 }
 
 /// Reactive playback state shared across navigation shells, player bars, queues,
@@ -231,6 +357,12 @@ pub struct PlayerState {
     pub endless_feel: EndlessFeel,
     pub endless_loading: bool,
     pub queue_generation: u64,
+    /// The Clear up next actions that can still be undone, see [`Self::endless_waits`].
+    pub endless_holds: Vec<EndlessHold>,
+    /// Changes when another queue replaces this one, not when songs enter or leave it.
+    queue_epoch: u64,
+    /// Changes when the generated songs are thrown away.
+    endless_epoch: u64,
     /// Distinguish intentional seeks from jitter in the playback clock.
     pub(crate) seek_revision: u64,
     pub recent_played_ids: Vec<String>,
@@ -240,6 +372,8 @@ pub struct PlayerState {
     pub remote_device_id: Option<String>,
     pub remote_device_name: Option<String>,
     pub remote_device_platform: Option<shared::client::DevicePlatform>,
+    /// The controlled device cannot be reached. Its last known song stays on the screen.
+    pub remote_away: bool,
     /// True when browser autoplay policy blocked auto-resume after reload until user interaction.
     pub autoplay_blocked: bool,
     /// Curated mix slug that originated the current queue, if any.
@@ -257,6 +391,8 @@ pub struct PlayerState {
     shuffle_nonce: u64,
     /// Most recent shuffle order (retained across Shuffle OFF -> ON) to avoid identical re-shuffles.
     last_shuffle_order: Vec<usize>,
+    /// New picks play, and the queue from before waits.
+    preview: Option<Preview>,
 }
 
 impl Default for PlayerState {
@@ -277,6 +413,9 @@ impl Default for PlayerState {
             endless_feel: EndlessFeel::Balanced,
             endless_loading: false,
             queue_generation: 0,
+            endless_holds: Vec::new(),
+            queue_epoch: 0,
+            endless_epoch: 0,
             seek_revision: 0,
             recent_played_ids: Vec::new(),
             recent_skipped_ids: Vec::new(),
@@ -285,6 +424,7 @@ impl Default for PlayerState {
             remote_device_id: None,
             remote_device_name: None,
             remote_device_platform: None,
+            remote_away: false,
             autoplay_blocked: false,
             source_mix_slug: None,
             source_playlist_id: None,
@@ -293,16 +433,21 @@ impl Default for PlayerState {
             shuffle_cursor: None,
             shuffle_nonce: 0,
             last_shuffle_order: Vec::new(),
+            preview: None,
         }
     }
 }
 
 impl PlayerState {
+    /// The song that would move to another device. Without one there is no music.
+    pub fn song_to_move(&self) -> Option<&str> {
+        let current = self.current_track.as_ref();
+        current.or_else(|| self.queue.get(self.queue_index?)).map(|track| track.id.as_str())
+    }
+
     /// Returns the originating mix slug while local playback is actively playing or loading.
     pub fn active_mix_slug(&self) -> Option<&str> {
-        if self.remote_device_id.is_none()
-            && matches!(self.status, PlaybackStatus::Playing | PlaybackStatus::Loading)
-        {
+        if self.remote_device_id.is_none() && self.status.is_active() {
             self.source_mix_slug.as_deref()
         } else {
             None
@@ -311,9 +456,7 @@ impl PlayerState {
 
     /// Returns the originating playlist ID while local playback is actively playing or loading.
     pub fn active_playlist_id(&self) -> Option<&str> {
-        if self.remote_device_id.is_none()
-            && matches!(self.status, PlaybackStatus::Playing | PlaybackStatus::Loading)
-        {
+        if self.remote_device_id.is_none() && self.status.is_active() {
             self.source_playlist_id.as_deref()
         } else {
             None
@@ -464,6 +607,22 @@ impl PlayerState {
 
     fn bump_queue_generation(&mut self) {
         self.queue_generation = self.queue_generation.wrapping_add(1);
+    }
+
+    /// Another queue starts: nothing taken out of the old one may return.
+    fn begin_other_queue(&mut self) {
+        self.bump_queue_generation();
+        self.queue_epoch = self.queue_epoch.wrapping_add(1);
+        self.endless_loading = false;
+        self.endless_holds.clear();
+    }
+
+    fn discard_generated(&mut self) {
+        self.bump_queue_generation();
+        self.endless_epoch = self.endless_epoch.wrapping_add(1);
+        self.endless_loading = false;
+        self.endless_holds.clear();
+        self.strip_unplayed_endless_after_current();
     }
 
     fn record_recent_id(list: &mut Vec<String>, id: &str, max: usize) {
@@ -660,6 +819,7 @@ impl PlayerState {
     /// transfer window) without interrupting playback status, rebuilding `shuffle_order`
     /// when shuffle is active so `shuffle_order.len()` stays in sync with `queue.len()`.
     pub fn reconcile_queue_in_place(&mut self, queue: Vec<PlayerTrack>, active_idx: usize) {
+        self.queue_epoch = self.queue_epoch.wrapping_add(1);
         if queue.is_empty() {
             self.queue.clear();
             self.queue_index = None;
@@ -695,6 +855,7 @@ impl PlayerState {
         status: PlaybackStatus,
         saved_shuffle_order: Option<&[usize]>,
     ) {
+        self.queue_epoch = self.queue_epoch.wrapping_add(1);
         if queue.is_empty() {
             self.queue.clear();
             self.queue_index = None;
@@ -715,17 +876,21 @@ impl PlayerState {
         self.autoplay_blocked = false;
         self.clear_playback_source();
 
-        if self.shuffle {
-            if let Some(order) = saved_shuffle_order.filter(|o| {
-                Self::is_valid_shuffle_permutation(o, self.queue.len(), idx)
-            }) {
-                self.shuffle_order = order.to_vec();
-                self.last_shuffle_order = self.shuffle_order.clone();
-                self.shuffle_cursor = self.shuffle_order.iter().position(|&i| i == idx);
-                return;
-            }
-        }
-        self.sync_shuffle_order();
+        self.take_shuffle_order(saved_shuffle_order);
+    }
+
+    /// Goes on with an order from before if it still fits the queue, else makes a new one.
+    fn take_shuffle_order(&mut self, saved: Option<&[usize]>) {
+        let order = saved.filter(|_| self.shuffle).zip(self.queue_index).filter(|(order, idx)| {
+            Self::is_valid_shuffle_permutation(order, self.queue.len(), *idx)
+        });
+        let Some((order, idx)) = order else {
+            self.sync_shuffle_order();
+            return;
+        };
+        self.shuffle_order = order.to_vec();
+        self.last_shuffle_order = self.shuffle_order.clone();
+        self.shuffle_cursor = self.shuffle_order.iter().position(|&i| i == idx);
     }
 
     fn is_valid_shuffle_permutation(order: &[usize], len: usize, active_idx: usize) -> bool {
@@ -758,8 +923,7 @@ impl PlayerState {
         match command {
             PlayerCommand::PlayTrack(track) => {
                 self.autoplay_blocked = false;
-                self.bump_queue_generation();
-                self.endless_loading = false;
+                self.begin_other_queue();
                 self.clear_playback_source();
                 let dur = track.duration_secs.map(f64::from).unwrap_or(0.0);
                 self.queue = vec![track.clone()];
@@ -771,28 +935,17 @@ impl PlayerState {
                 self.status = PlaybackStatus::Loading;
                 self.sync_shuffle_order();
             }
-            PlayerCommand::PlayQueue {
-                tracks,
-                start_index,
-            } => {
-                self.autoplay_blocked = false;
-                if tracks.is_empty() {
-                    self.clear_playback(position_secs, duration_secs);
-                    return;
-                }
-                self.bump_queue_generation();
-                self.endless_loading = false;
-                if !self.queue_ids_match(tracks) {
-                    self.clear_playback_source();
-                }
-                let idx = (*start_index).min(tracks.len() - 1);
-                self.queue = tracks.clone();
-                for t in tracks {
-                    self.record_session_id(&t.id);
-                }
-                self.record_session_id(&tracks[idx].id);
-                self.select_queue_index(idx, PlaybackStatus::Loading, position_secs, duration_secs);
-                self.sync_shuffle_order();
+            PlayerCommand::PlayQueue { tracks, start_index } => {
+                self.start_queue(tracks, *start_index, position_secs, duration_secs);
+            }
+            PlayerCommand::PlayCollection { tracks, shuffle } => {
+                self.shuffle = *shuffle;
+                let start = if *shuffle && !tracks.is_empty() {
+                    self.shuffled_start(tracks)
+                } else {
+                    0
+                };
+                self.start_queue(tracks, start, position_secs, duration_secs);
             }
             PlayerCommand::LoadQueue {
                 tracks,
@@ -800,13 +953,14 @@ impl PlayerState {
                 start_position_ms,
                 autoplay,
             } => {
+                let behind = self.take_preview_behind(tracks);
                 self.autoplay_blocked = false;
                 if tracks.is_empty() {
+                    self.begin_other_queue();
                     self.clear_playback(position_secs, duration_secs);
                     return;
                 }
-                self.bump_queue_generation();
-                self.endless_loading = false;
+                self.begin_other_queue();
                 if !self.queue_ids_match(tracks) {
                     self.clear_playback_source();
                 }
@@ -823,7 +977,10 @@ impl PlayerState {
                 self.record_session_id(&tracks[idx].id);
                 self.select_queue_index(idx, next_status, position_secs, duration_secs);
                 *position_secs = *start_position_ms as f64 / 1000.0;
-                self.sync_shuffle_order();
+                match behind {
+                    Some(preview) => self.come_back(preview),
+                    None => self.sync_shuffle_order(),
+                }
             }
             PlayerCommand::SelectQueueIndex(idx) => {
                 self.autoplay_blocked = false;
@@ -842,48 +999,6 @@ impl PlayerState {
                 if self.is_shuffle_order_active() {
                     self.shuffle_cursor = self.shuffle_order.iter().position(|&i| i == *idx);
                 }
-            }
-            PlayerCommand::PlayQueueShuffled { tracks } => {
-                self.autoplay_blocked = false;
-                if tracks.is_empty() {
-                    self.clear_playback(position_secs, duration_secs);
-                    return;
-                }
-                self.bump_queue_generation();
-                self.endless_loading = false;
-                if !self.queue_ids_match(tracks) {
-                    self.clear_playback_source();
-                }
-                self.queue = tracks.clone();
-                for t in tracks {
-                    self.record_session_id(&t.id);
-                }
-                let eligible: Vec<usize> = self
-                    .queue
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, t)| (t.origin != QueueItemOrigin::Endless).then_some(i))
-                    .collect();
-                let pick_seed = splitmix64(
-                    shuffle_entropy_u64()
-                        ^ self.shuffle_nonce.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                        ^ (self.queue.len() as u64),
-                );
-                let start_idx = if !eligible.is_empty() {
-                    eligible[(pick_seed as usize) % eligible.len()]
-                } else {
-                    (pick_seed as usize) % self.queue.len()
-                };
-                let start_id = self.queue[start_idx].id.clone();
-                self.record_session_id(&start_id);
-                self.shuffle = true;
-                self.select_queue_index(
-                    start_idx,
-                    PlaybackStatus::Loading,
-                    position_secs,
-                    duration_secs,
-                );
-                self.sync_shuffle_order();
             }
             PlayerCommand::ReplaceUpcoming { tracks } => {
                 let Some(cur_idx) = self.queue_index.filter(|&i| i < self.queue.len()) else {
@@ -952,22 +1067,23 @@ impl PlayerState {
                 }
 
                 self.clear_playback_source();
-                self.bump_queue_generation();
-                self.endless_loading = false;
+                self.begin_other_queue();
             }
             PlayerCommand::TogglePlayPause => {
                 self.autoplay_blocked = false;
                 match self.status {
                     PlaybackStatus::Playing => self.status = PlaybackStatus::Paused,
-                    PlaybackStatus::Loading | PlaybackStatus::Buffering => {
+                    PlaybackStatus::Loading
+                    | PlaybackStatus::Buffering
+                    | PlaybackStatus::Recovering(_) => {
                         if self.current_track.is_some() {
                             self.status = PlaybackStatus::Paused;
                         }
                     }
                     PlaybackStatus::Paused => self.status = PlaybackStatus::Playing,
-                    PlaybackStatus::Error(_) => {
-                        if self.current_track.is_some() {
-                            self.status = PlaybackStatus::Loading;
+                    PlaybackStatus::Error(failure) => {
+                        if self.current_track.is_some() && failure.action().is_some() {
+                            self.status = PlaybackStatus::Recovering(Recovery::Retry);
                         }
                     }
                     PlaybackStatus::Idle => {
@@ -1348,12 +1464,7 @@ impl PlayerState {
                             .as_deref()
                             .is_some_and(|did| !did.is_empty() && did == trimmed)
                 };
-                let matching: Vec<usize> = self
-                    .queue
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, t)| matches_id(t).then_some(i))
-                    .collect();
+                let matching = self.copies_of(trimmed);
                 if matching.is_empty() {
                     if self.current_track.as_ref().is_some_and(matches_id) {
                         self.clear_playback(position_secs, duration_secs);
@@ -1379,10 +1490,29 @@ impl PlayerState {
                 self.remove_upcoming_track_from_queue(track_id, position_secs, duration_secs);
             }
             PlayerCommand::ClearQueue => {
+                self.begin_other_queue();
                 self.clear_playback(position_secs, duration_secs);
+            }
+            PlayerCommand::ClearUpNext => {
+                self.clear_up_next();
+                if let Some(preview) = self.preview.as_mut() {
+                    preview.clear();
+                }
+            }
+            PlayerCommand::RestoreToQueue(cut) => {
+                self.restore_cut(cut, position_secs, duration_secs);
+                if cut.behind.is_some() && self.can_restore(cut) {
+                    self.preview = cut.behind.as_deref().cloned();
+                }
+            }
+            PlayerCommand::ReleaseEndless(hold) => {
+                self.release_endless(*hold);
             }
             PlayerCommand::SetOfflineOnly(enabled) => {
                 self.offline_only = *enabled;
+                if !*enabled {
+                    self.forget_failure(PlaybackFailure::OfflineOnly);
+                }
             }
             PlayerCommand::SetReplayGainMode(mode) => {
                 self.replay_gain_mode = *mode;
@@ -1393,9 +1523,7 @@ impl PlayerState {
             PlayerCommand::SetEndless(enabled) => {
                 self.endless = *enabled;
                 if !*enabled {
-                    self.bump_queue_generation();
-                    self.endless_loading = false;
-                    self.strip_unplayed_endless_after_current();
+                    self.discard_generated();
                 }
             }
             PlayerCommand::SetEndlessFeel(feel) => {
@@ -1434,9 +1562,7 @@ impl PlayerState {
                 }
             }
             PlayerCommand::RefreshEndless => {
-                self.bump_queue_generation();
-                self.endless_loading = false;
-                self.strip_unplayed_endless_after_current();
+                self.discard_generated();
             }
             PlayerCommand::PromoteToManual(idx) => {
                 if self.is_shuffle_order_active() {
@@ -1488,15 +1614,6 @@ impl PlayerState {
                 self.endless_loading = *loading;
             }
         }
-    }
-
-    pub fn remove_queue_index_public(
-        &mut self,
-        idx: usize,
-        position_secs: &mut f64,
-        duration_secs: &mut f64,
-    ) {
-        self.remove_queue_index(idx, position_secs, duration_secs);
     }
 
     /// Advances to the next track after an Endless EOF refill without double-recording
@@ -1607,37 +1724,10 @@ impl PlayerState {
         }
     }
 
-    /// Re-inserts a track into the queue at `index` (clamped to `0..=queue.len()`),
-    /// shifting `queue_index` and `shuffle_order` accordingly without interrupting playback.
-    pub fn insert_track_at(&mut self, index: usize, track: PlayerTrack) {
-        let was_shuffle_active = self.is_shuffle_order_active();
-        let clamped = index.min(self.queue.len());
-        self.queue.insert(clamped, track);
-        if let Some(cur) = self.queue_index {
-            if clamped <= cur {
-                self.queue_index = Some(cur + 1);
-            }
-        }
-        if was_shuffle_active {
-            for entry in &mut self.shuffle_order {
-                if *entry >= clamped {
-                    *entry += 1;
-                }
-            }
-            let insert_pos = self
-                .shuffle_cursor
-                .map_or(0, |c| (c + 1).min(self.shuffle_order.len()));
-            self.shuffle_order.insert(insert_pos, clamped);
-            self.last_shuffle_order = self.shuffle_order.clone();
-        } else {
-            self.sync_shuffle_order();
-        }
-    }
-
     /// Removes every non-current occurrence of `track_id` from the queue without
     /// interrupting or advancing the currently active track.
     /// Returns `true` if at least one queue entry was removed.
-    pub fn remove_upcoming_track_from_queue(
+    fn remove_upcoming_track_from_queue(
         &mut self,
         track_id: &str,
         position_secs: &mut f64,
@@ -1808,10 +1898,7 @@ impl PlayerState {
                         duration_secs,
                     );
                 }
-                Some(_) => {
-                    *position_secs = *duration_secs;
-                    self.status = PlaybackStatus::Paused;
-                }
+                Some(_) => self.end_of_queue(position_secs, *duration_secs),
             }
             return;
         }
@@ -1830,10 +1917,60 @@ impl PlayerState {
             Some(_) if self.repeat == RepeatMode::All => {
                 self.select_queue_index(0, PlaybackStatus::Loading, position_secs, duration_secs);
             }
-            Some(_) => {
-                *position_secs = *duration_secs;
-                self.status = PlaybackStatus::Paused;
-            }
+            Some(_) => self.end_of_queue(position_secs, *duration_secs),
+        }
+    }
+
+    fn end_of_queue(&mut self, position_secs: &mut f64, duration_secs: f64) {
+        *position_secs = duration_secs;
+        self.status = PlaybackStatus::Paused;
+        if let Some(preview) = self.preview.as_mut() {
+            preview.ended = true;
+        }
+    }
+
+    fn start_queue(
+        &mut self,
+        tracks: &[PlayerTrack],
+        start_index: usize,
+        position_secs: &mut f64,
+        duration_secs: &mut f64,
+    ) {
+        self.autoplay_blocked = false;
+        if tracks.is_empty() {
+            self.begin_other_queue();
+            self.clear_playback(position_secs, duration_secs);
+            return;
+        }
+        self.begin_other_queue();
+        if !self.queue_ids_match(tracks) {
+            self.clear_playback_source();
+        }
+        let idx = start_index.min(tracks.len() - 1);
+        self.queue = tracks.to_vec();
+        for t in tracks {
+            self.record_session_id(&t.id);
+        }
+        self.record_session_id(&tracks[idx].id);
+        self.select_queue_index(idx, PlaybackStatus::Loading, position_secs, duration_secs);
+        self.sync_shuffle_order();
+    }
+
+    fn shuffled_start(&self, tracks: &[PlayerTrack]) -> usize {
+        let eligible: Vec<usize> = tracks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| (t.origin != QueueItemOrigin::Endless).then_some(i))
+            .collect();
+        let pick_seed = splitmix64(
+            shuffle_entropy_u64()
+                ^ self.shuffle_nonce.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ (tracks.len() as u64),
+        );
+        if eligible.is_empty() {
+            (pick_seed as usize) % tracks.len()
+        } else {
+            eligible[(pick_seed as usize) % eligible.len()]
         }
     }
 
@@ -1951,6 +2088,12 @@ impl PlayerState {
         self.status = PlaybackStatus::Idle;
     }
 
+    /// The song that plays, the queue, and the queue that waits behind New picks.
+    fn all_songs(&mut self) -> impl Iterator<Item = &mut PlayerTrack> {
+        let waiting = self.preview.as_mut().map(Preview::tracks_mut).into_iter().flatten();
+        self.current_track.iter_mut().chain(&mut self.queue).chain(waiting)
+    }
+
     /// Applies curation mutations (`starred`, `rating`, discovery promotion) to `current_track`
     /// and every matching item in `queue`. Empty `song_id` values are safely ignored.
     pub fn apply_curation_update(
@@ -1971,22 +2114,21 @@ impl PlayerState {
             if !matches {
                 return;
             }
-            if let Some(s) = starred {
-                t.starred = s;
-            }
-            if let Some(r) = rating {
-                t.rating = r.min(5);
-            }
+            t.set_marks(starred, rating);
             if promoted_discovery {
                 t.is_discovery = false;
                 t.days_remaining = None;
             }
         };
-        if let Some(ref mut cur) = self.current_track {
-            update_one(cur);
-        }
-        for item in &mut self.queue {
-            update_one(item);
+        self.all_songs().for_each(update_one);
+    }
+
+    /// The library knows what another device did not tell about a song.
+    pub fn tell_untold(&mut self, known: &PlayerTrack) {
+        for track in self.queue.iter_mut().chain(&mut self.current_track) {
+            if track.id == known.id {
+                track.fill_marks(known.told_heart(), known.told_stars());
+            }
         }
     }
 
@@ -2016,12 +2158,7 @@ impl PlayerState {
             t.discovery_track_id = None;
             t.days_remaining = None;
         };
-        if let Some(ref mut cur) = self.current_track {
-            finalize_one(cur);
-        }
-        for item in &mut self.queue {
-            finalize_one(item);
-        }
+        self.all_songs().for_each(finalize_one);
     }
 
     /// Restores discovery staging metadata on matching tracks when an optimistic Keep or
@@ -2052,12 +2189,7 @@ impl PlayerState {
             }
             t.days_remaining = days_remaining;
         };
-        if let Some(ref mut cur) = self.current_track {
-            restore_one(cur);
-        }
-        for item in &mut self.queue {
-            restore_one(item);
-        }
+        self.all_songs().for_each(restore_one);
     }
 }
 
@@ -2124,6 +2256,7 @@ pub struct PlayerContext {
     duration_secs: Signal<f64>,
     offline_only: Memo<bool>,
     dispatcher: Callback<PlayerCommand>,
+    queue_notices: Option<(crate::Notices, Signal<Option<String>>)>,
 }
 
 impl PlayerContext {
@@ -2141,6 +2274,7 @@ impl PlayerContext {
             duration_secs,
             offline_only,
             dispatcher,
+            queue_notices: None,
         }
     }
 
@@ -2322,7 +2456,25 @@ impl PlayerContext {
     }
 
     pub fn dispatch(&self, command: PlayerCommand) {
+        if command.chooses_music() {
+            self.music_chosen();
+        }
         self.dispatcher.call(command);
+    }
+
+    /// Something else plays from now on. Every start passes here: through `dispatch`, or directly
+    /// where a device takes over a queue that another one sent.
+    pub fn music_chosen(&self) {
+        *MUSIC_CHOICES.write() += 1;
+        if self.state.peek().remote_device_id.is_some() {
+            DEVICE_MUSIC.write().chosen_from_here(chrono::Utc::now().timestamp_millis());
+        }
+    }
+
+    /// Changes with every choice of the listener and with the device that plays. Songs that are
+    /// still being collected for a press are void once it differs: compare it before and after.
+    pub fn music_choice(&self) -> (u64, Option<String>) {
+        (MUSIC_CHOICES(), self.remote_device_id())
     }
 
     pub fn play_track(&self, track: PlayerTrack) {
@@ -2375,9 +2527,13 @@ impl PlayerContext {
         self.dispatch(PlayerCommand::SelectQueueIndex(index));
     }
 
+    pub fn play_all(&self, tracks: Vec<PlayerTrack>) {
+        self.dispatch(PlayerCommand::PlayCollection { tracks, shuffle: false });
+    }
+
     /// Starts `tracks` in shuffled mode while preserving the original linear collection order.
     pub fn play_queue_shuffled(&self, tracks: Vec<PlayerTrack>) {
-        self.dispatch(PlayerCommand::PlayQueueShuffled { tracks });
+        self.dispatch(PlayerCommand::PlayCollection { tracks, shuffle: true });
     }
 
     /// Replaces upcoming tracks after the currently active track without restarting playback.
@@ -2387,6 +2543,28 @@ impl PlayerContext {
 
     pub fn toggle_play_pause(&self) {
         self.dispatch(PlayerCommand::TogglePlayPause);
+    }
+
+    /// Runs the button of a failed song. A press that comes too late, because the song already
+    /// plays again or another one was chosen, does nothing.
+    pub fn recover_playback(&self, action: FailureAction) {
+        let offered = self
+            .state
+            .peek()
+            .playback_notice()
+            .and_then(PlaybackNotice::failure)
+            .and_then(PlaybackFailure::action);
+        if offered != Some(action) || action == FailureAction::OpenSettings {
+            return;
+        }
+        // Past `dispatch`: the same song once more is no new choice of music.
+        if action == FailureAction::GoOnline {
+            self.dispatcher.call(PlayerCommand::SetOfflineOnly(false));
+            // Elsewhere the switch only takes the reason away. Here it is part of one attempt.
+            let mut state = self.state;
+            state.write().status = PlaybackStatus::Error(PlaybackFailure::OfflineOnly);
+        }
+        self.dispatcher.call(PlayerCommand::TogglePlayPause);
     }
 
     pub fn next(&self) {
@@ -2421,30 +2599,92 @@ impl PlayerContext {
         self.dispatch(PlayerCommand::CycleRepeat);
     }
 
+    pub fn with_queue_notices(
+        mut self,
+        notices: crate::Notices,
+        controlled_device: Signal<Option<String>>,
+    ) -> Self {
+        self.queue_notices = Some((notices, controlled_device));
+        self
+    }
+
+    /// Only a listener's enqueue action needs feedback. Connect replay uses raw dispatch,
+    /// and remote controllers acknowledge the command when their transport accepts it.
+    fn enqueue(&self, command: PlayerCommand) {
+        if let Some((notices, controlled_device)) = self.queue_notices {
+            if controlled_device.peek().is_none() {
+                notices.queue_action(&command);
+            }
+        }
+        self.dispatch(command);
+    }
+
     pub fn enqueue_next(&self, track: PlayerTrack) {
-        self.dispatch(PlayerCommand::EnqueueNext(track));
+        self.enqueue(PlayerCommand::EnqueueNext(track));
     }
 
     pub fn enqueue_last(&self, track: PlayerTrack) {
-        self.dispatch(PlayerCommand::EnqueueLast(track));
+        self.enqueue(PlayerCommand::EnqueueLast(track));
     }
 
     pub fn enqueue_next_batch(&self, tracks: Vec<PlayerTrack>) {
         if tracks.is_empty() {
             return;
         }
-        self.dispatch(PlayerCommand::EnqueueNextBatch(tracks));
+        self.enqueue(PlayerCommand::EnqueueNextBatch(tracks));
     }
 
     pub fn enqueue_last_batch(&self, tracks: Vec<PlayerTrack>) {
         if tracks.is_empty() {
             return;
         }
-        self.dispatch(PlayerCommand::EnqueueLastBatch(tracks));
+        self.enqueue(PlayerCommand::EnqueueLastBatch(tracks));
     }
 
-    pub fn remove_from_queue(&self, index: usize) {
-        self.dispatch(PlayerCommand::RemoveFromQueue(index));
+    /// Removes one copy. The result puts it back, unless another device plays.
+    pub fn remove_from_queue(&self, index: usize) -> Option<QueueCut> {
+        self.take_out(vec![index], PlayerCommand::RemoveFromQueue(index))
+    }
+
+    /// Keeps the current song and drops everything after it.
+    pub fn clear_up_next(&self) -> Option<QueueCut> {
+        let (upcoming, behind) = {
+            let state = self.state.peek();
+            (state.upcoming_indices(), state.preview.clone().map(Box::new))
+        };
+        let mut cut = self.take_out(upcoming, PlayerCommand::ClearUpNext)?;
+        cut.behind = behind;
+        cut.hold = self.state.peek().newest_hold();
+        Some(cut)
+    }
+
+    /// Returns where the first of the songs stands again.
+    pub fn restore_to_queue(&self, cut: QueueCut) -> Option<usize> {
+        let ids = || -> Vec<String> {
+            let state = self.state.peek();
+            state.queue.iter().map(|t| t.id.clone()).collect()
+        };
+        let before = ids();
+        self.dispatch(PlayerCommand::RestoreToQueue(Box::new(cut)));
+        let after = ids();
+        let same = before.iter().zip(&after).take_while(|(a, b)| a == b).count();
+        (after.len() > before.len()).then_some(same)
+    }
+
+    pub fn release_endless(&self, hold: EndlessHold) {
+        let waits = {
+            let state = self.state.peek();
+            state.endless_held() && state.remote_device_id.is_none()
+        };
+        if waits {
+            self.dispatch(PlayerCommand::ReleaseEndless(hold));
+        }
+    }
+
+    fn take_out(&self, indices: Vec<usize>, command: PlayerCommand) -> Option<QueueCut> {
+        let cut = self.state.peek().cut(indices);
+        self.dispatch(command);
+        self.state.peek().seal(cut)
     }
 
     /// Dispatches a queue reorder command so audio engines stay synchronized.
@@ -2452,45 +2692,22 @@ impl PlayerContext {
         self.dispatch(PlayerCommand::MoveQueueItem { from, to });
     }
 
-    /// Inserts `track` at `index` in the playback queue without interrupting current playback.
-    pub fn insert_track_at(&self, index: usize, track: PlayerTrack) {
-        let mut state = self.state;
-        state.write().insert_track_at(index, track);
-    }
-
     /// Atomically removes every occurrence of `track_id` from the playback queue.
     /// When `track_id` is the active track, removing it immediately advances to the next
     /// queued track (or stops cleanly if it was the last track under `Repeat::Off`).
-    pub fn remove_track_from_queue(&self, track_id: &str) {
+    pub fn remove_track_from_queue(&self, track_id: &str) -> Option<QueueCut> {
         if track_id.is_empty() {
-            return;
+            return None;
         }
-        self.dispatch(PlayerCommand::RemoveTrackFromQueue(track_id.to_string()));
-    }
-
-    /// Removes every non-current occurrence of `track_id` from the playback queue
-    /// without interrupting the currently playing track.
-    pub fn remove_upcoming_track_from_queue(&self, track_id: &str) {
-        let trimmed = track_id.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        self.dispatch(PlayerCommand::RemoveUpcomingTrackFromQueue(
-            trimmed.to_string(),
-        ));
-    }
-
-    pub fn clear_queue(&self) {
-        self.dispatch(PlayerCommand::ClearQueue);
+        let copies = self.state.peek().copies_of(track_id);
+        self.take_out(
+            copies,
+            PlayerCommand::RemoveTrackFromQueue(track_id.to_string()),
+        )
     }
 
     pub fn set_offline_only(&self, enabled: bool) {
         self.dispatch(PlayerCommand::SetOfflineOnly(enabled));
-    }
-
-    pub fn toggle_offline_only(&self) {
-        let next = !self.state.peek().offline_only;
-        self.set_offline_only(next);
     }
 
     pub fn replay_gain_mode(&self) -> ReplayGainMode {
@@ -2674,6 +2891,140 @@ mod tests {
         });
     }
 
+    /// Whether `act` is a choice of the listener, in a queue of three songs that plays.
+    fn chooses(act: impl FnOnce(PlayerContext)) -> bool {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut state = PlayerState::default();
+            state.hydrate_restored_session(
+                vec![track("a", 180), track("b", 180), track("c", 180)],
+                1,
+                PlaybackStatus::Playing,
+            );
+            let mut state = Signal::new(state);
+            let player = PlayerContext::new(
+                state,
+                Signal::new(0.0),
+                Signal::new(0.0),
+                Memo::new(|| false),
+                Callback::new(move |cmd: PlayerCommand| {
+                    state.write().apply_local_command(&cmd, &mut 0.0, &mut 0.0);
+                }),
+            );
+            let before = player.music_choice();
+            act(player);
+            player.music_choice() != before
+        })
+    }
+
+    #[test]
+    fn every_change_of_the_queue_is_a_choice_of_the_listener() {
+        assert!(!chooses(|_| {}));
+        assert!(chooses(|p| p.next()));
+        assert!(chooses(|p| p.promote_to_manual(2)));
+        assert!(chooses(|p| p.move_queue_item(2, 0)));
+        assert!(chooses(|p| drop(p.clear_up_next())));
+        assert!(chooses(|p| p.replace_upcoming(vec![track("d", 180)])));
+        // The queue ends as it was, but a mix would still have come on top of a choice.
+        assert!(chooses(|p| {
+            p.enqueue_last(track("d", 180));
+            p.remove_from_queue(3);
+        }));
+        let undone = std::cell::Cell::new(false);
+        chooses(|p| {
+            let cut = p.remove_from_queue(2).unwrap();
+            let removed = p.music_choice();
+            p.restore_to_queue(cut);
+            undone.set(p.music_choice() != removed);
+        });
+        assert!(undone.get());
+    }
+
+    #[test]
+    fn music_that_goes_on_or_pauses_by_itself_is_no_choice() {
+        assert!(!chooses(|p| p.track_ended()));
+        assert!(!chooses(|p| p.set_endless_loading(true)));
+        chooses(|p| {
+            let hold = p.clear_up_next().unwrap().hold().unwrap();
+            let cleared = p.music_choice();
+            p.dispatch(PlayerCommand::ReleaseEndless(hold));
+            assert_eq!(p.music_choice(), cleared);
+        });
+        assert!(!chooses(|p| p.dispatch(PlayerCommand::SetEndlessFeel(EndlessFeel::Tight))));
+        assert!(!chooses(|p| p.dispatch(PlayerCommand::RemoveUpcomingTrackFromQueue("c".into()))));
+    }
+
+    #[test]
+    fn every_press_on_play_pause_skip_or_stop_is_a_choice() {
+        // Media keys, a headset and the lock screen send these too.
+        for command in [
+            PlayerCommand::TogglePlayPause,
+            PlayerCommand::Next,
+            PlayerCommand::Previous,
+            PlayerCommand::ClearQueue,
+        ] {
+            assert!(chooses(|p| p.dispatch(command.clone())), "{command:?}");
+        }
+        assert!(!chooses(|p| p.dispatch(PlayerCommand::Seek(20.0))));
+        assert!(!chooses(|p| p.dispatch(PlayerCommand::SetVolume(0.2))));
+    }
+
+    #[test]
+    fn a_choice_belongs_to_the_device_it_was_made_for() {
+        let control = |player: PlayerContext, device: Option<&str>| {
+            player.state_signal().write().remote_device_id = device.map(str::to_string);
+        };
+        assert!(chooses(|p| control(p, Some("kitchen"))));
+        assert!(!chooses(|p| {
+            control(p, Some("kitchen"));
+            control(p, None);
+        }));
+    }
+
+    #[test]
+    fn music_started_on_the_device_under_control_is_a_choice() {
+        let kitchen = |song: &str, seconds: i64| {
+            let snapshot = serde_json::json!({
+                "song_id": song, "is_playing": true, "position_ms": 0, "duration_ms": 180_000,
+                "queue_song_ids": ["a", "b", song], "queue_index": 2, "volume": 1.0,
+                "updated_at_unix": 1_700_000_000 + seconds,
+            });
+            ConnectDevice {
+                device_id: "kitchen".into(),
+                name: "Kitchen".into(),
+                platform: shared::client::DevicePlatform::Web,
+                is_active: true,
+                last_seen_unix: 0,
+                snapshot: Some(serde_json::from_value(snapshot).unwrap()),
+            }
+        };
+        let control = |player: PlayerContext| {
+            player.state_signal().write().remote_device_id = Some("kitchen".into());
+            note_device_report(&kitchen("c", 0));
+        };
+        // `chooses` compares with the phone in hand, so the device is taken over before.
+        let on_kitchen = |act: &dyn Fn(PlayerContext)| {
+            let differs = std::cell::Cell::new(false);
+            chooses(|p| {
+                control(p);
+                let before = p.music_choice();
+                act(p);
+                differs.set(p.music_choice() != before);
+            });
+            differs.get()
+        };
+        assert!(!on_kitchen(&|_| note_device_report(&kitchen("c", 20))));
+        assert!(on_kitchen(&|_| note_device_report(&kitchen("other", 20))));
+        let answer = std::cell::Cell::new(0);
+        on_kitchen(&|p| {
+            p.next();
+            let pressed = p.music_choice().0;
+            note_device_report(&kitchen("d", 20));
+            answer.set(p.music_choice().0 - pressed);
+        });
+        assert_eq!(answer.get(), 0);
+    }
+
     #[test]
     fn play_queue_clamps_start_index_and_sets_metadata() {
         let mut state = PlayerState::default();
@@ -2829,11 +3180,13 @@ mod tests {
         let mut unindexed = track("", 120);
         unindexed.is_discovery = true;
         state.apply_local_command(&PlayerCommand::PlayTrack(unindexed), &mut pos, &mut dur);
-        state.status = PlaybackStatus::Error("network".into());
+        state.status = PlaybackStatus::Error(PlaybackFailure::Load);
 
-        // Retrying errored track transitions cleanly back to Loading
+        // A failed song starts again as a retry, a second press pauses it.
         state.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
-        assert_eq!(state.status, PlaybackStatus::Loading);
+        assert_eq!(state.status, PlaybackStatus::Recovering(Recovery::Retry));
+        state.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
+        assert_eq!(state.status, PlaybackStatus::Paused);
 
         // Empty song_id never mutates unindexed tracks
         state.apply_curation_update("", Some(true), Some(5), true);
@@ -3021,7 +3374,7 @@ mod tests {
             &mut pos,
             &mut dur,
         );
-        state.status = PlaybackStatus::Error("stream failed".into());
+        state.status = PlaybackStatus::Error(PlaybackFailure::Load);
         state.apply_local_command(&PlayerCommand::RemoveFromQueue(0), &mut pos, &mut dur);
         assert_eq!(state.current_track.as_ref().map(|t| t.id.as_str()), Some("y"));
         assert_eq!(state.status, PlaybackStatus::Paused);
@@ -3169,35 +3522,6 @@ mod tests {
         state.move_queue_item(2, 2);
         state.move_queue_item(99, 0);
         assert_eq!(state.queue_index, Some(3));
-    }
-
-    #[test]
-    fn insert_track_at_shifts_active_index_without_interrupting_playback() {
-        let mut state = PlayerState::default();
-        let (mut pos, mut dur) = (0.0, 0.0);
-        state.apply_local_command(
-            &PlayerCommand::PlayQueue {
-                tracks: vec![track("a", 100), track("c", 100)],
-                start_index: 1, // "c"
-            },
-            &mut pos,
-            &mut dur,
-        );
-        state.status = PlaybackStatus::Playing;
-
-        // Inserting before current shifts queue_index from 1 -> 2
-        state.insert_track_at(1, track("b", 100));
-        let ids: Vec<&str> = state.queue.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, vec!["a", "b", "c"]);
-        assert_eq!(state.queue_index, Some(2));
-        assert_eq!(state.current_track.as_ref().map(|t| t.id.as_str()), Some("c"));
-        assert_eq!(state.status, PlaybackStatus::Playing);
-
-        // Inserting after current leaves queue_index unchanged
-        state.insert_track_at(99, track("d", 100));
-        let ids: Vec<&str> = state.queue.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, vec!["a", "b", "c", "d"]);
-        assert_eq!(state.queue_index, Some(2));
     }
 
     #[test]
@@ -4158,6 +4482,26 @@ mod tests {
     }
 
     #[test]
+    fn play_all_after_shuffle_plays_every_track_in_display_order() {
+        let mut state = PlayerState::default();
+        let tracks: Vec<_> = (0..1000).map(|i| track(&i.to_string(), 180)).collect();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        for shuffle in [true, false] {
+            state.apply_local_command(
+                &PlayerCommand::PlayCollection { tracks: tracks.clone(), shuffle },
+                &mut pos,
+                &mut dur,
+            );
+            assert_eq!(state.shuffle, shuffle);
+            assert_eq!(state.is_shuffle_order_active(), shuffle);
+        }
+        for song in &tracks {
+            assert_eq!(state.current_track.as_ref(), Some(song));
+            state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        }
+    }
+
+    #[test]
     fn play_queue_shuffled_preserves_linear_order_and_reshuffle_changes_order() {
         let mut state = PlayerState::default();
         let (mut pos, mut dur) = (0.0, 0.0);
@@ -4169,8 +4513,9 @@ mod tests {
             track("t4", 180),
         ];
         state.apply_local_command(
-            &PlayerCommand::PlayQueueShuffled {
+            &PlayerCommand::PlayCollection {
                 tracks: original.clone(),
+                shuffle: true,
             },
             &mut pos,
             &mut dur,
@@ -4327,35 +4672,7 @@ mod tests {
     }
 
     #[test]
-    fn insert_track_at_and_session_restore_preserve_shuffle_order() {
-        let mut state = PlayerState::default();
-        let (mut pos, mut dur) = (0.0, 0.0);
-        state.apply_local_command(
-            &PlayerCommand::PlayQueue {
-                tracks: vec![track("a", 100), track("b", 100), track("c", 100)],
-                start_index: 1,
-            },
-            &mut pos,
-            &mut dur,
-        );
-        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
-        let before_ids: Vec<String> = state
-            .effective_queue_indices()
-            .into_iter()
-            .map(|i| state.queue[i].id.clone())
-            .collect();
-
-        // Undo re-insert at index 0 splices after shuffle_cursor without reshuffling
-        state.insert_track_at(0, track("restored", 100));
-        let after_ids: Vec<String> = state
-            .effective_queue_indices()
-            .into_iter()
-            .map(|i| state.queue[i].id.clone())
-            .collect();
-        assert_eq!(after_ids[0], before_ids[0]);
-        assert_eq!(after_ids[1], "restored");
-        assert_eq!(&after_ids[2..], &before_ids[1..]);
-
+    fn session_restore_preserves_shuffle_order() {
         // Hydrating with a valid saved permutation restores it verbatim
         let mut restored = PlayerState {
             shuffle: true,
@@ -4777,8 +5094,8 @@ mod tests {
         assert_eq!(probe.renders.get(), 2);
         assert_eq!(*probe.effect_values.borrow(), vec![false, true]);
 
-        // Toggling back off flips PlayerState, and the derived memo wakes subscribers again.
-        dom.in_scope(ScopeId::ROOT, || player.toggle_offline_only());
+        // Turning it off flips PlayerState, and the derived memo wakes subscribers again.
+        dom.in_scope(ScopeId::ROOT, || player.set_offline_only(false));
         flush_dom(&mut dom);
         assert_eq!(probe.renders.get(), 3);
         assert_eq!(*probe.effect_values.borrow(), vec![false, true, false]);

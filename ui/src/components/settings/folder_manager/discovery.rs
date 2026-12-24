@@ -305,11 +305,11 @@ pub(super) fn ConnectedServices(
                             div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3",
                                 div {
                                     label { r#for: "listenbrainz-username", class: LABEL_CLASS, "{t.settings_discovery_lb_username_label()}" }
-                                    input {
+                                    crate::KeptInput {
                                         id: "listenbrainz-username", r#type: "text",
                                         class: SETTINGS_INPUT_CLASS,
                                         value: shown_username, disabled: busy,
-                                        oninput: move |e| username.set(Some(e.value())),
+                                        oninput: move |e: FormEvent| username.set(Some(e.value())),
                                         placeholder: t.settings_discovery_lb_username_placeholder(),
                                         autocapitalize: "none", "autocorrect": "off", spellcheck: "false",
                                     }

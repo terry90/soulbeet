@@ -15,10 +15,27 @@ pub use settings_context::*;
 
 mod connect_edits;
 pub use connect_edits::*;
+mod back_here;
+mod device_moves;
+pub use device_moves::*;
+mod remote_break;
+pub use remote_break::*;
 
+mod playback_recovery;
+pub use playback_recovery::*;
 mod player_context;
 pub use player_context::*;
 pub mod resume;
+
+mod decisions;
+pub use decisions::*;
+
+mod queue_undo;
+pub use queue_undo::*;
+mod undo;
+pub use undo::*;
+mod ratings;
+pub use ratings::*;
 
 mod components;
 pub use components::*;

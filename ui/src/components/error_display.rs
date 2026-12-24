@@ -1,11 +1,12 @@
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::{try_consume_context, ReadableExt, ServerFnError, Signal};
 use shared::failure::{Failure, FailureCode, UserActionCode};
+use shared::transfers::TransferProblem;
 use soulbeet_i18n::{Locale, Translator};
 
 /// Reads the active [`Translator`] from Dioxus context if a runtime is active,
 /// falling back to English when called outside a Dioxus runtime (e.g., unit tests).
-pub(crate) fn current_translator() -> Translator {
+pub fn current_translator() -> Translator {
     if dioxus::core::Runtime::try_current().is_some() {
         if let Some(sig) = try_consume_context::<Signal<Locale>>() {
             return Translator(*sig.peek());
@@ -53,50 +54,73 @@ pub fn friendly_error_in(error: &ServerFnError, t: Translator) -> String {
     }
 }
 
-/// What the login form shows: the server's own words for a refusal or a
-/// sign-in limit, and one fixed localized text for everything else.
-pub fn login_failure_message(error: &ServerFnError) -> String {
-    login_failure_message_in(error, current_translator())
-}
-
-/// Localized variant of [`login_failure_message`] using `t`.
-pub fn login_failure_message_in(error: &ServerFnError, t: Translator) -> String {
-    match error {
-        ServerFnError::ServerError {
-            code: api::REFUSAL_CODE | api::RATE_LIMITED_CODE,
-            message,
-            ..
-        } => message.clone(),
-        _ => t.errors_invalid_credentials().to_string(),
+/// Whether the server, or a proxy before it, gave no clear answer, or knows nothing of what it was
+/// asked about any more: what was asked for can be done or not.
+pub fn leaves_open_what_happened(error: &ServerFnError) -> bool {
+    match http_status(error) {
+        Some(status) => matches!(status, 404 | 410 | 500..) || is_gone(error),
+        None => matches!(error, ServerFnError::Request(_) | ServerFnError::Deserialization(_)),
     }
 }
 
-/// What the login form shows when reverse-proxy sign-in fails.
-pub fn proxy_login_failure_message(error: &ServerFnError) -> String {
-    proxy_login_failure_message_in(error, current_translator())
+/// Whether the server itself says that it has nothing by the id it was asked about. A proxy without
+/// its server answers 404 to everything.
+pub fn is_gone(error: &ServerFnError) -> bool {
+    failure_code(error) == Some(FailureCode::UnknownHandle)
 }
 
-/// Localized variant of [`proxy_login_failure_message`] using `t`.
-pub fn proxy_login_failure_message_in(error: &ServerFnError, t: Translator) -> String {
-    match error {
-        ServerFnError::ServerError {
-            code: api::REFUSAL_CODE | api::RATE_LIMITED_CODE | 401,
-            message,
-            ..
-        } if !message.trim().is_empty() => message.clone(),
-        _ => t.errors_sso_failed().to_string(),
+/// Whether a proxy, or nobody at all, answered for the server. It can still be at work.
+pub fn server_is_away(error: &ServerFnError) -> bool {
+    match http_status(error) {
+        Some(status) => matches!(status, 502..=504),
+        None => matches!(error, ServerFnError::Request(_)),
     }
 }
 
-/// Whether the server refused the request for a reason it gave for display.
-pub fn is_refusal(error: &ServerFnError) -> bool {
-    matches!(
-        error,
-        ServerFnError::ServerError {
-            code: api::REFUSAL_CODE,
-            ..
-        }
-    )
+pub(crate) fn http_status(error: &ServerFnError) -> Option<u16> {
+    match error {
+        ServerFnError::ServerError { code, .. }
+        | ServerFnError::Request(dioxus::fullstack::RequestError::Status(_, code)) => Some(*code),
+        _ => None,
+    }
+}
+
+fn failure_code(error: &ServerFnError) -> Option<FailureCode> {
+    let ServerFnError::ServerError { details: Some(details), .. } = error else {
+        return None;
+    };
+    serde_json::from_value(details.get("code")?.clone()).ok()
+}
+
+/// Why the server did not do it, never in its own words: those are English and may be technical.
+pub fn failure_reason(error: &ServerFnError, t: Translator) -> String {
+    if let Some(code) = failure_code(error) {
+        return failure_code_message(code, t).to_string();
+    }
+    match http_status(error) {
+        Some(api::FORBIDDEN_CODE) => t.errors_permission_denied().to_string(),
+        Some(api::RATE_LIMITED_CODE) => t.errors_code_rate_limited().to_string(),
+        Some(502..=504) => t.errors_server_unreachable().to_string(),
+        Some(status) if status != 401 => t.errors_try_again().to_string(),
+        _ => friendly_error_in(error, t),
+    }
+}
+
+/// Where the answer of a server function carries the `Failure` of a refusal.
+pub fn refusal_details(answer: &serde_json::Value) -> Option<&serde_json::Value> {
+    answer.pointer("/data/ServerError/details")
+}
+
+/// [`failure_reason`] for a client that reads the answer itself.
+pub fn refusal_reason(status: u16, body: &str, t: Translator) -> String {
+    let answer = serde_json::from_str(body).unwrap_or_default();
+    let details = refusal_details(&answer).cloned();
+    let error = ServerFnError::ServerError {
+        message: String::new(),
+        code: status,
+        details,
+    };
+    failure_reason(&error, t)
 }
 
 /// Localized, human-readable summary for a structured [`FailureCode`].
@@ -239,9 +263,27 @@ pub fn friendly_failure_message(failure: &Failure, t: Translator) -> String {
     }
 }
 
+/// Why the server could not get a song or an album: in the words of Transfers, or in those of the
+/// code where Transfers has only general ones.
+pub fn download_failure(failure: &Failure, t: Translator) -> &'static str {
+    match TransferProblem::of(failure) {
+        TransferProblem::DownloadFailed => failure_code_message(failure.code, t),
+        problem => crate::problem_text(t, problem),
+    }
+}
+
+/// `download_failure` of an album. What Transfers says when nobody has something names a song.
+pub fn album_failure(failure: &Failure, t: Translator) -> &'static str {
+    match TransferProblem::of(failure) {
+        TransferProblem::NotFound => failure_code_message(failure.code, t),
+        _ => download_failure(failure, t),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Deserialize;
 
     fn server_error(code: u16, message: &str) -> ServerFnError {
         ServerFnError::ServerError {
@@ -251,14 +293,130 @@ mod tests {
         }
     }
 
+    fn refused(code: FailureCode) -> ServerFnError {
+        api::failure_error(Failure::new(
+            code,
+            shared::failure::Stage::Input,
+            shared::failure::RetryAdvice::NotRetryable,
+            "said in English",
+        ))
+    }
+
+    #[test]
+    fn a_refused_deletion_is_told_without_the_words_of_the_server() {
+        let t = Translator(Locale::En);
+        assert_eq!(failure_reason(&refused(FailureCode::DeleteInUse), t), t.errors_code_delete_in_use());
+        assert_eq!(failure_reason(&server_error(api::REFUSAL_CODE, "beets said no"), t), t.errors_try_again());
+        assert_eq!(failure_reason(&server_error(500, "already gone"), t), t.errors_try_again());
+        assert_eq!(failure_reason(&server_error(401, ""), t), t.errors_session_expired());
+        let away = ServerFnError::Request(dioxus::fullstack::RequestError::Timeout("60 s".into()));
+        assert_eq!(failure_reason(&away, t), t.errors_server_unreachable());
+    }
+
+    #[test]
+    fn only_a_proxy_or_silence_means_that_the_server_can_still_be_at_work() {
+        use dioxus::fullstack::RequestError;
+        for away in [502, 503, 504] {
+            assert!(server_is_away(&ServerFnError::Request(RequestError::Status("".into(), away))));
+        }
+        assert!(server_is_away(&ServerFnError::Request(RequestError::Timeout("60 s".into()))));
+        assert!(!server_is_away(&server_error(500, "beets")));
+        assert!(!server_is_away(&refused(FailureCode::DeleteInUse)));
+    }
+
+    #[test]
+    fn only_an_answer_of_the_server_itself_says_what_happened() {
+        use dioxus::fullstack::RequestError;
+        for unclear in [
+            server_error(500, "beets"),
+            server_error(504, ""),
+            ServerFnError::Request(RequestError::Status("Bad Gateway".into(), 502)),
+            ServerFnError::Request(RequestError::Timeout("120 s".into())),
+            ServerFnError::Request(RequestError::Request("connection reset".into())),
+            ServerFnError::Request(RequestError::Status("Not Found".into(), 404)),
+            server_error(410, ""),
+            refused(FailureCode::UnknownHandle),
+        ] {
+            assert!(leaves_open_what_happened(&unclear), "{unclear:?}");
+        }
+        for clear in [
+            server_error(api::REFUSAL_CODE, "in use"),
+            server_error(401, ""),
+            refused(FailureCode::DeleteInUse),
+        ] {
+            assert!(!leaves_open_what_happened(&clear), "{clear:?}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_handle_is_gone_and_another_refusal_is_not() {
+        assert!(is_gone(&refused(FailureCode::UnknownHandle)));
+        assert!(!is_gone(&refused(FailureCode::DeleteInUse)));
+        assert!(!is_gone(&server_error(500, "not found")));
+        assert!(!is_gone(&server_error(404, "")), "a proxy whose server is away");
+    }
+
+    #[test]
+    fn a_refused_song_says_why_in_the_words_of_transfers() {
+        let failure = |code: &str, stage: &str| {
+            serde_json::json!({
+                "cause": null, "code": code, "message": "raw words", "retry": "needs_user",
+                "retry_after_seconds": null, "stage": stage,
+            })
+        };
+        let why = |failure: &serde_json::Value, locale| {
+            download_failure(&Failure::deserialize(failure).unwrap(), Translator(locale))
+        };
+        let broken = failure("importer_broken", "import");
+        assert_eq!(
+            why(&broken, Locale::En),
+            "Could not be added to your library"
+        );
+        let german = Translator(Locale::De);
+        assert_eq!(
+            why(&broken, Locale::De),
+            german.downloads_problem_not_added()
+        );
+        // Transfers has no words for this one.
+        assert_eq!(
+            why(&failure("rate_limited", "input"), Locale::De),
+            german.errors_code_rate_limited()
+        );
+    }
+
     #[test]
     fn refusals_show_their_message() {
         let e = server_error(api::REFUSAL_CODE, "beets cannot start");
         assert_eq!(friendly_error(&e), "beets cannot start");
         let e = server_error(api::REFUSAL_CODE, "Folder not found");
         assert_eq!(friendly_error(&e), "Folder not found");
-        assert!(is_refusal(&e));
-        assert!(!is_refusal(&server_error(500, "Nothing to retry")));
+    }
+
+    #[test]
+    fn a_reason_never_repeats_the_words_of_the_server() {
+        let raw = "Navidrome answered with invalid JSON";
+        let failure = Failure::new(
+            FailureCode::NavidromeUnreachable,
+            shared::failure::Stage::Input,
+            shared::failure::RetryAdvice::NotRetryable,
+            raw,
+        );
+        let refused = api::failure_error(failure);
+        let codes = [api::REFUSAL_CODE, api::FORBIDDEN_CODE, api::RATE_LIMITED_CODE, 500];
+        for locale in [Locale::En, Locale::Fr, Locale::Ru] {
+            let t = Translator(locale);
+            assert_eq!(failure_reason(&refused, t), t.errors_code_navidrome_unreachable());
+            let body = serde_json::json!({ "message": raw, "code": 409, "data": refused });
+            assert_eq!(
+                refusal_reason(api::REFUSAL_CODE, &body.to_string(), t),
+                t.errors_code_navidrome_unreachable()
+            );
+            assert_eq!(refusal_reason(502, "<html>Bad gateway</html>", t), t.errors_server_unreachable());
+            for code in codes {
+                let reason = failure_reason(&server_error(code, "already gone: database error"), t);
+                assert!(!reason.contains("already") && !reason.contains("database"), "{reason}");
+            }
+        }
     }
 
     #[test]
@@ -287,54 +445,6 @@ mod tests {
             "error returned from database: (code: 14) unable to open",
         );
         assert_eq!(friendly_error(&e), "Something went wrong. Try again.");
-    }
-
-    #[test]
-    fn login_failures_show_refusals_and_hide_the_rest() {
-        assert_eq!(
-            login_failure_message(&server_error(
-                429,
-                "Too many failed sign-ins on this server. Try again in 5 seconds."
-            )),
-            "Too many failed sign-ins on this server. Try again in 5 seconds."
-        );
-        assert_eq!(
-            login_failure_message(&server_error(
-                409,
-                "There is no Soulbeet account named 'x'. An admin creates accounts in Settings > Users & Libraries."
-            )),
-            "There is no Soulbeet account named 'x'. An admin creates accounts in Settings > Users & Libraries."
-        );
-        assert_eq!(
-            login_failure_message(&server_error(401, "Invalid username or password")),
-            "Invalid username or password"
-        );
-        assert_eq!(
-            login_failure_message(&server_error(500, "database locked")),
-            "Invalid username or password"
-        );
-    }
-
-    #[test]
-    fn proxy_login_failures_show_auth_and_refusal_messages_and_hide_server_errors() {
-        assert_eq!(
-            proxy_login_failure_message(&server_error(
-                401,
-                "Proxy header authentication failed: untrusted peer"
-            )),
-            "Proxy header authentication failed: untrusted peer"
-        );
-        assert_eq!(
-            proxy_login_failure_message(&server_error(
-                409,
-                "There is no Soulbeet account named 'alice'."
-            )),
-            "There is no Soulbeet account named 'alice'."
-        );
-        assert_eq!(
-            proxy_login_failure_message(&server_error(500, "database locked")),
-            "Single sign-on failed. Try again or sign in with your password."
-        );
     }
 
     #[test]

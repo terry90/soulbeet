@@ -143,6 +143,25 @@ class MediaLibraryResolverAndHardeningTest {
         assertEquals(0, fallback.startIndex)
     }
 
+    /** A queue can come from another device. Only a song with a row here can show a heart or a rating. */
+    @Test
+    fun aMovedSongWithoutARowHereNeverStandsInThePlayer() = runTest {
+        val core = FakeCoreClient()
+        core.tracksById["own"] = FakeCoreClient.sampleTrack("own", starred = true, userRating = 4L)
+        val moved = listOf("unknown", "own").map { FakeCoreClient.sampleTrack(it) }
+            .map { AutoBrowseTree.mapTrack(it, authority) }
+        suspend fun play(startIndex: Int) =
+            MediaLibraryResolver.resolveSetMediaItems(core, moved, startIndex, startPositionMs = 5_000, authority)
+
+        val own = play(1)
+        assertEquals(listOf("own") to 0, own.items.map { it.mediaId } to own.startIndex)
+        val extras = checkNotNull(own.items.single().mediaMetadata.extras)
+        assertTrue(extras.getBoolean(AutoBrowseTree.EXTRA_IS_STARRED))
+        assertEquals(4, extras.getInt(AutoBrowseTree.EXTRA_RATING))
+
+        assertEquals(emptyList<MediaItem>(), play(0).items)
+    }
+
     @Test
     fun tappingContextualTrackExpandsSiblingQueueAtTappedIndexAndResolvesSourceLabel() = runTest {
         val core = FakeCoreClient()
@@ -433,6 +452,92 @@ class MediaLibraryResolverAndHardeningTest {
     }
 
     @Test
+    fun starredActionsPreserveQueuePositionsModesAndOfflineScope() = runTest {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val core = FakeCoreClient()
+        val parent = AutoBrowseTree.PLAYLIST_STARRED
+        val ids = listOf("new", "mid", "old")
+        core.childrenByParent[parent] = ids.map { id ->
+            core.tracksById[id] = FakeCoreClient.sampleTrack(id, title = id, artist = "Band")
+            FakeCoreClient.browseNode("track:$id", id, FfiAutoNodeKind.TRACK)
+        }
+        suspend fun page(number: Int) = AutoBrowseTree.loadChildrenWithTotal(
+            core, parent, number, 3, authority, context = ctx,
+        )
+        val first = page(0)
+        assertEquals(5, first.totalCount)
+        assertEquals(listOf("Play All", "Shuffle", "new"), first.items.map { it.mediaMetadata.title.toString() })
+        val second = page(1)
+        assertEquals(2, second.items.size)
+        assertTrue(page(2).items.isEmpty())
+        suspend fun play(item: MediaItem) = MediaLibraryResolver.resolveSetMediaItems(
+            core, listOf(item), 0, C.TIME_UNSET, authority, context = ctx,
+        )
+        val last = play(second.items.last())
+        assertEquals(ids, last.items.map { it.mediaId })
+        assertEquals(2, last.startIndex)
+        assertNull(last.shuffleEnabled)
+        for ((i, action) in StarredAction.entries.withIndex()) {
+            val item = first.items[i]
+            val resolved = MediaLibraryResolver.resolveItemById(core, item.mediaId, authority, context = ctx)
+            assertEquals(action.id, resolved?.mediaId)
+            val queue = play(item)
+            assertEquals(action == StarredAction.SHUFFLE, queue.shuffleEnabled)
+            assertEquals(ids, queue.items.map { it.mediaId })
+            assertTrue(queue.startIndex in ids.indices)
+            if (action == StarredAction.PLAY) assertEquals(0, queue.startIndex)
+        }
+
+        core.voiceSearchHandler = { FfiVoiceMatchResult(FfiVoiceMatchKind.PLAYLIST, parent, "Favorites", ids, 1uL) }
+        val voice = play(MediaItem.Builder().setRequestMetadata(
+            MediaItem.RequestMetadata.Builder().setSearchQuery("play my liked songs").build(),
+        ).build())
+        assertEquals(false, voice.shuffleEnabled)
+        assertEquals(ids, voice.items.map { it.mediaId })
+
+        val file = java.io.File(ctx.cacheDir, "mid.flac").apply { writeBytes(ByteArray(256)) }
+        core.offlineTracks.add(FfiDownloadOutcome(
+            trackId = "mid", localPath = file.absolutePath, format = "flac", bitRate = 900u,
+            sizeBytes = file.length().toULong(), pinned = true, pinSource = "test",
+            downloadedAt = 1L, lastAccessedAt = 1L,
+        ))
+        val offline = AutoBrowseTree.loadChildrenWithTotal(
+            core, parent, 0, Int.MAX_VALUE, authority, offlineOnly = true, context = ctx,
+        )
+        for (item in offline.items.take(2)) {
+            assertTrue(AutoBrowseTree.isOfflineId(item.mediaId))
+            val queue = play(item)
+            assertEquals(listOf("mid"), queue.items.map { it.mediaId })
+            assertEquals(0, queue.startIndex)
+            assertEquals(parent to true, core.autoChildrenWithOfflineCalls.last())
+        }
+    }
+
+    @Test
+    fun starredLegacyPagesStayBoundedWithoutRepeatingActionsInFolders() = runTest {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val core = FakeCoreClient()
+        val parent = AutoBrowseTree.PLAYLIST_STARRED
+        val nodes = (0 until 1600).map { FakeCoreClient.browseNode("track:$it", "$it", FfiAutoNodeKind.TRACK) }
+        suspend fun browse(id: String) = AutoBrowseTree.loadChildrenWithTotal(
+            core, id, 0, Int.MAX_VALUE, authority, context = LocalizedContext.wrap(ctx, "de"),
+        ).items
+        for (size in listOf(38, 39, 40, 41, 1600)) {
+            core.childrenByParent[parent] = nodes.take(size)
+            val items = browse(parent)
+            assertTrue(items.size <= AutoTrackRange.PAGE_SIZE)
+            assertEquals(listOf("Alle abspielen", "Zufall"), items.take(2).map { it.mediaMetadata.title.toString() })
+            if (size > 38) {
+                val nested = browse(items[2].mediaId)
+                assertTrue(nested.size <= AutoTrackRange.PAGE_SIZE)
+                assertTrue(nested.none { item -> StarredAction.entries.any { it.id == item.mediaId } })
+            }
+        }
+        core.childrenByParent[parent] = emptyList()
+        assertTrue(browse(parent).none { item -> StarredAction.entries.any { it.id == item.mediaId } })
+    }
+
+    @Test
     fun resolvesDriveMixStarredShuffleMoodAndGenreRadioContainers() = runTest {
         val core = FakeCoreClient()
         core.tracksById["t1"] = FakeCoreClient.sampleTrack("t1", title = "Nightcall", artist = "Kavinsky")
@@ -444,14 +549,18 @@ class MediaLibraryResolverAndHardeningTest {
         core.childrenByParent[AutoBrowseTree.FOR_YOU_DRIVE_MIX] = nodes
         core.childrenByParent[AutoBrowseTree.PLAYLIST_STARRED] = nodes
         core.childrenByParent[AutoBrowseTree.RADIO_SHUFFLE] = nodes
-        core.childrenByParent["radio:mood:upbeat"] = nodes
+        core.childrenByParent["radio:mood:late_night_calm"] = nodes
+        core.childrenByParent[AutoBrowseTree.TAB_RADIO] = listOf(
+            FakeCoreClient.browseNode("radio:mood:upbeat_sunny", "Animado y soleado", FfiAutoNodeKind.RADIO_SEED),
+            FakeCoreClient.browseNode("radio:mood:late_night_calm", "Calma nocturna", FfiAutoNodeKind.RADIO_SEED),
+        )
         core.childrenByParent["radio:genre:Synthwave"] = nodes
 
         for ((containerId, expectedLabel) in listOf(
             AutoBrowseTree.FOR_YOU_DRIVE_MIX to "Drive Mix",
-            AutoBrowseTree.PLAYLIST_STARRED to "Starred Favorites",
+            AutoBrowseTree.PLAYLIST_STARRED to "Favorites",
             AutoBrowseTree.RADIO_SHUFFLE to "Library Shuffle",
-            "radio:mood:upbeat" to "Upbeat Radio",
+            "radio:mood:late_night_calm" to "Calma nocturna",
             "radio:genre:Synthwave" to "Synthwave Radio",
         )) {
             val res = MediaLibraryResolver.resolveSetMediaItems(
@@ -714,6 +823,26 @@ class MediaLibraryResolverAndHardeningTest {
     }
 
     @Test
+    fun phoneQueueUsesOneBatchAndPreservesOrderAndRepeatedTracks() = runTest {
+        val ids = (1..1000).map { "song-$it" } + "song-7"
+        val core = FakeCoreClient().apply {
+            returnTracksOutOfOrder = true
+            ids.forEach { tracksById[it] = FakeCoreClient.sampleTrack(it, starred = true) }
+        }
+        val result = MediaLibraryResolver.resolveSetMediaItems(
+            core = core,
+            requestedItems = ids.map { MediaItem.Builder().setMediaId(it).build() },
+            startIndex = ids.lastIndex,
+            startPositionMs = 0L,
+            artAuthority = authority,
+        )
+        assertEquals(1, core.getTracksByIdsCalls)
+        assertEquals(0, core.getTrackCalls)
+        assertEquals(ids, result.items.map { it.mediaId })
+        assertEquals(ids.lastIndex, result.startIndex)
+    }
+
+    @Test
     fun hydrateMediaItemsRespectsRequestedDiscoveryAndExplicitlyResolvedTriageStatus() = runTest {
         val core = FakeCoreClient()
         core.tracksById["preview-unsynced"] = FakeCoreClient.sampleTrack("preview-unsynced", isDiscovery = false, starred = false)
@@ -763,7 +892,7 @@ class MediaLibraryResolverAndHardeningTest {
                 FakeCoreClient.browseNode("playlist:dm1", "Daily Mix 1", FfiAutoNodeKind.PLAYLIST),
             )
             childrenByParent[AutoBrowseTree.TAB_PLAYLISTS] = listOf(
-                FakeCoreClient.browseNode("playlist:starred", "Starred", FfiAutoNodeKind.PLAYLIST),
+                FakeCoreClient.browseNode("playlist:starred", "Favorites", FfiAutoNodeKind.PLAYLIST),
             )
         }
         var nowMs = 10_000L

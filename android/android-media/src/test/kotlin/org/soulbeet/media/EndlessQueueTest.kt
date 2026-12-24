@@ -253,35 +253,6 @@ class EndlessQueueTest {
     }
 
     @Test
-    fun removeTrackFromQueueRemovesAllOccurrencesAndAdvancesCurrent() {
-        val queue = mutableListOf(
-            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("a"), "org.soulbeet.art", isEndless = false),
-            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("drop-2"), "org.soulbeet.art", isEndless = false),
-            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("b"), "org.soulbeet.art", isEndless = false),
-            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("drop-2"), "org.soulbeet.art", isEndless = true),
-        )
-        var currentIndex = 1
-        var seekedNext = false
-        val player = mutableFakePlayer(
-            queue = queue,
-            getCurrentIndex = { currentIndex },
-            setCurrentIndex = { currentIndex = it },
-            onPause = {},
-            onSeekNext = {
-                seekedNext = true
-                if (currentIndex + 1 < queue.size) currentIndex += 1
-            },
-        )
-
-        val advanced = AutoBrowseTree.removeTrackFromQueue(player, "drop-2")
-
-        assertTrue(advanced)
-        assertTrue(seekedNext)
-        assertEquals(listOf("a", "b"), queue.map { AutoBrowseTree.resolveTrackId(it) })
-        assertEquals(1, currentIndex)
-    }
-
-    @Test
     fun pendingDropTrackIdsExcludedFromEndlessRequestAndResponse() {
         val repo = SoulbeetMediaRepository()
         repo.addPendingDropTrackId("drop-undo-1")

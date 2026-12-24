@@ -138,7 +138,6 @@ internal class ShareController(
             state.copy(
                 shareSheet = sheet.copy(
                     isLoadingRecipients = true,
-                    recipientsError = null,
                 ),
             )
         }
@@ -412,28 +411,28 @@ internal class ShareController(
         historyJob?.cancel()
         val gen = shareHistoryGen.incrementAndGet()
 
-        val offlineError = if (isOfflineOnly()) {
-            "Share history requires a connection to Soulbeet."
-        } else {
-            null
-        }
-        val core = if (offlineError == null) coreProvider() else null
-        val immediateError = offlineError ?: if (core == null) "Not connected to Soulbeet." else null
+        // Not a failure: the sheet says itself that the mode is on.
+        val offline = isOfflineOnly()
+        val core = if (offline) null else coreProvider()
+        val immediateError = if (core == null && !offline) "Not connected to Soulbeet." else null
 
         updateState { state ->
             val directionChanged = clearEntriesOnDirectionChange && state.shareHistory.direction != direction
+            // What went wrong stays on screen while the same list is tried again.
+            val lastError = state.shareHistory.error.takeUnless { openSheet || directionChanged || offline }
             state.copy(
                 shareHistory = state.shareHistory.copy(
                     isOpen = if (openSheet) true else state.shareHistory.isOpen,
                     direction = direction,
                     entries = if (directionChanged) emptyList() else state.shareHistory.entries,
-                    isLoading = immediateError == null,
-                    error = immediateError,
+                    isLoading = core != null,
+                    error = immediateError ?: lastError,
+                    offline = offline,
                 ),
             )
         }
 
-        if (immediateError != null || core == null) return
+        if (core == null) return
 
         historyJob = scope.launch {
             try {
@@ -589,7 +588,7 @@ internal class ShareController(
         updateState { state ->
             state.copy(
                 shareSheet = null,
-                shareHistory = state.shareHistory.copy(isLoading = false),
+                shareHistory = state.shareHistory.copy(isLoading = false, offline = true),
                 acceptShares = if (state.acceptSharesSaving) null else state.acceptShares,
                 acceptSharesLoading = false,
                 acceptSharesSaving = false,
@@ -599,6 +598,9 @@ internal class ShareController(
     }
 
     fun onReturnOnline() {
+        if (readState().shareHistory.isOpen) {
+            refreshShareHistory()
+        }
         if (readState().showSettingsSheet) {
             loadAcceptShares()
         }

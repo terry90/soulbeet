@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage, UserAction, UserActionCode};
-use shared::navidrome::{DeletionReason, DiscoveryTrack, SyncResult};
+use shared::navidrome::{DiscoveryTrack, SyncResult};
 use soulbeet::listenbrainz::models::FeedbackScore;
 use soulbeet::navidrome::models::SubsonicSong;
 use soulbeet::navidrome::{NavidromeClient, StarTarget};
@@ -19,7 +19,7 @@ use crate::core::curation::{record_discovery_rating, RatingWrite};
 use crate::core::delete_guard::paths::NO_LIBRARY_ROOT;
 use crate::core::delete_guard::staging::{remove_staged_with_mbid_in, StagedOutcome};
 use crate::core::delete_guard::{paths, pending_track_of, song_not_found};
-use crate::core::delete_guard::{ForgetVia, Guard, NotRemoved, Origin, Verdict};
+use crate::core::delete_guard::{ForgetVia, Guard, OneStarKept, Origin, Verdict};
 use crate::core::discovery::{
     is_not_pending, promote, promote_file_gone, DiscoveryEffects, NotDone, Replace,
 };
@@ -575,6 +575,23 @@ pub(crate) fn pending_action<'a>(
     }
 }
 
+/// pending_action by the settings `actor` has now, as a sync can run for minutes. None too once
+/// ratings from other apps are not used any more.
+async fn pending_action_now<'a>(
+    db: &SqlitePool,
+    actor: &UserId,
+    song: &SubsonicSong,
+    pending: &HashMap<String, &'a DiscoveryTrack>,
+) -> Result<Option<PendingAction<'a>>, Failure> {
+    let now = UserSettings::get_in(db, actor.as_str())
+        .await
+        .map_err(|e| database_failure(Stage::Delete, e))?;
+    Ok(now
+        .external_rating_sync_enabled
+        .then(|| pending_action(song, pending, now.discovery_promote_threshold))
+        .flatten())
+}
+
 /// Serialize a pending track's rating writes with sync and expiry. The keyed
 /// mutex registry prunes idle entries, and unrelated tracks stay independent.
 pub(crate) async fn lock_rating(track_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
@@ -741,6 +758,19 @@ pub(crate) enum AutoDeleteRan {
     NotAllowed,
 }
 
+/// What auto_delete_songs did, and why it ended before the last song, if it did.
+struct AutoDeleteRun {
+    entries: Vec<SyncedTrack>,
+    stopped: Option<Stopped>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Stopped {
+    SwitchedOff,
+    /// Nobody could say whether it was still on.
+    Unread(Failure),
+}
+
 /// One rating sync: the songs it read, whether auto-delete ran, and every track it acted on.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SyncReport {
@@ -752,8 +782,9 @@ pub(crate) struct SyncReport {
     pub not_pending: u32,
     /// The entries of auto_delete_songs that carry a failure (D12).
     pub kept: u32,
-    /// Why Settings does not list the kept tracks: replace_in failed, so it still lists the
-    /// previous sync's. None when they were stored, or auto-delete did not run.
+    /// Why Settings does not list the kept tracks: replace_in failed, or auto-delete stopped as
+    /// its setting could not be read, so it still lists the previous sync's. None when they were
+    /// stored, auto-delete did not run, or it was turned off meanwhile.
     pub kept_not_stored: Option<Failure>,
     /// The ids of the discovery folder's pending tracks this sync read and found not rated at
     /// the promote threshold or above, and not `untold` by pending_songs: the only ones expiry may
@@ -945,8 +976,15 @@ pub(crate) async fn sync_in(
                 let result = if matches!(tokio::fs::try_exists(&track.path).await, Ok(false)) {
                     Err(promote_file_gone())
                 } else {
-                    match confirmed_rating(deps.guard, &user, track, &song.id).await {
-                        Ok(Some(live)) if Some(live) == song.user_rating => promote(
+                    let wanted = match confirmed_rating(deps.guard, &user, track, &song.id).await {
+                        Ok(Some(live)) if Some(live) == song.user_rating => {
+                            pending_action_now(deps.db, &user, song, &pending).await
+                        }
+                        Ok(_) => Ok(None),
+                        Err(f) => Err(f),
+                    };
+                    match wanted {
+                        Ok(Some(PendingAction::Promote(_))) => promote(
                             deps.db,
                             deps.discovery,
                             deps.queue,
@@ -1002,6 +1040,7 @@ pub(crate) async fn sync_in(
     };
 
     let (mut kept, mut kept_not_stored) = (0, None);
+    // Only whether a run may start. Each deletion reads the setting again.
     let auto_delete = match (settings.auto_delete_enabled, &origin) {
         (false, _) => {
             info!("Auto-delete is disabled for this user");
@@ -1012,16 +1051,10 @@ pub(crate) async fn sync_in(
             AutoDeleteRan::NotAllowed
         }
         (true, Some(origin)) => {
-            let mut run = auto_delete_songs_with_options(
-                deps.guard,
-                &user,
-                &songs,
-                &pending,
-                deps.queue,
-                origin,
-                external_rating_sync,
-            )
-            .await;
+            let AutoDeleteRun {
+                entries: mut run,
+                stopped,
+            } = auto_delete_songs(deps.guard, &user, &songs, &pending, deps.queue, origin).await;
             let listed = run.len();
             run.retain(|t| !t.not_pending());
             not_pending += (listed - run.len()) as u32;
@@ -1032,11 +1065,19 @@ pub(crate) async fn sync_in(
                 .collect();
             for_kept.extend(run.iter().cloned());
             let kept_tracks = kept_of(&for_kept);
-            if let Err(e) = DeletionBlockRow::replace_in(deps.db, &ctx.user_id, &kept_tracks).await
-            {
-                let name = &ctx.username;
-                warn!("Could not store the tracks auto-delete kept for {name}: {e}");
-                kept_not_stored = Some(database_failure(Stage::Delete, e));
+            // A run that stopped does not know every track that is kept: the list stays.
+            match stopped {
+                Some(Stopped::SwitchedOff) => {}
+                Some(Stopped::Unread(f)) => kept_not_stored = Some(f),
+                None => {
+                    let stored =
+                        DeletionBlockRow::replace_in(deps.db, &ctx.user_id, &kept_tracks).await;
+                    if let Err(e) = stored {
+                        let name = &ctx.username;
+                        warn!("Could not store the tracks auto-delete kept for {name}: {e}");
+                        kept_not_stored = Some(database_failure(Stage::Delete, e));
+                    }
+                }
             }
             kept = kept_tracks.len() as u32;
             tracks.extend(run);
@@ -1207,8 +1248,13 @@ async fn remove_disliked_pending_in(
         // A deferred or failed removal must not be retried as expiry.
         expirable.remove(&track.id);
         let _rating = lock_rating(&track.id).await;
-        match confirmed_rating(guard, actor, track, &song.id).await {
-            Ok(Some(1)) => {}
+        let wanted = match confirmed_rating(guard, actor, track, &song.id).await {
+            Ok(Some(1)) => pending_action_now(db, actor, song, pending).await,
+            Ok(_) => continue,
+            Err(failure) => Err(failure),
+        };
+        match wanted {
+            Ok(Some(PendingAction::Remove(_))) => {}
             Ok(_) => continue,
             Err(failure) => {
                 let entry = SyncedTrack::of(song, SyncAction::RemoveFromDiscovery, Some(track));
@@ -1288,29 +1334,19 @@ async fn remove_disliked_pending_in(
 /// lists until it notices, is skipped. Every other song is an entry, with the failure that kept
 /// it when one did; a discovery track no longer pending carries track_not_pending, which
 /// sync_in counts as skipped. Once the day's room of an app (Origin::Mcp) is used up, each
-/// further song is kept with that refusal and Navidrome is not read for it.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) async fn auto_delete_songs(
+/// further song is kept with that refusal and Navidrome is not read for it. The run ends at the
+/// first file for which `actor` has the setting off by now (carry_out_one_star), or for which
+/// nobody can say: that song is then an entry with the failure.
+async fn auto_delete_songs(
     guard: &Guard<'_>,
     actor: &UserId,
     songs: &[SubsonicSong],
     pending: &HashMap<String, &DiscoveryTrack>,
     queue: &ImportQueue,
     origin: &Origin,
-) -> Vec<SyncedTrack> {
-    auto_delete_songs_with_options(guard, actor, songs, pending, queue, origin, true).await
-}
-
-async fn auto_delete_songs_with_options(
-    guard: &Guard<'_>,
-    actor: &UserId,
-    songs: &[SubsonicSong],
-    pending: &HashMap<String, &DiscoveryTrack>,
-    queue: &ImportQueue,
-    origin: &Origin,
-    external_rating_sync: bool,
-) -> Vec<SyncedTrack> {
+) -> AutoDeleteRun {
     let mut run = Vec::new();
+    let mut stopped = None;
     let deleted = match DeletionReviewRow::deleted_files_in(guard.db, &actor.to_string()).await {
         Ok(deleted) => deleted,
         Err(e) => {
@@ -1342,12 +1378,29 @@ async fn auto_delete_songs_with_options(
                     .clone()
                     .or_else(|| song.music_brainz_id.clone());
                 let forget = ForgetVia::Queue(queue.clone());
-                let reason = DeletionReason::Disliked;
                 // Its only warning, an unrecorded deletion, is logged where it happens.
                 let done = guard
-                    .carry_out(actor, checked, reason, origin, forget)
+                    .carry_out_one_star(actor, checked, origin, forget)
                     .await;
-                let failure = done.err().map(NotRemoved::into_failure);
+                let failure = match done {
+                    Ok(_) => None,
+                    Err(OneStarKept::NotRemoved(e)) => Some(e.into_failure()),
+                    Err(OneStarKept::RatedOtherwise) => {
+                        skipped("no longer rated 1");
+                        continue;
+                    }
+                    Err(OneStarKept::SwitchedOff) => {
+                        info!("Auto-delete was turned off, so it stops");
+                        stopped = Some(Stopped::SwitchedOff);
+                        break;
+                    }
+                    Err(OneStarKept::Unread(f)) => {
+                        warn!("Auto-delete stops, its setting cannot be read: {}", logged(&f));
+                        run.push(delete.with_failure(Some(f.clone())));
+                        stopped = Some(Stopped::Unread(f));
+                        break;
+                    }
+                };
                 if failure.is_none() {
                     listenbrainz_feedback::spawn_publish_if_enabled(
                         guard.db.clone(),
@@ -1366,19 +1419,29 @@ async fn auto_delete_songs_with_options(
                 None
             }
             Ok(Verdict::Discovery { track, rating: 1 }) => {
-                if !external_rating_sync {
-                    skipped("external rating sync for discovery is disabled");
-                    None
-                } else if track.rating == Some(1) {
+                if track.rating == Some(1) {
                     skipped("rated 1 star directly in Soulbeet");
                     None
                 } else {
                     let remove =
                         SyncedTrack::of(song, SyncAction::RemoveFromDiscovery, Some(&track));
                     let _rating = lock_rating(&track.id).await;
-                    match confirmed_rating(guard, actor, &track, &song.id).await {
-                        Ok(Some(1)) => {}
+                    let wanted = match confirmed_rating(guard, actor, &track, &song.id).await {
+                        Ok(Some(1)) => UserSettings::get_in(guard.db, actor.as_str())
+                            .await
+                            .map_err(|e| database_failure(Stage::Delete, e)),
                         Ok(_) => continue,
+                        Err(failure) => Err(failure),
+                    };
+                    match wanted {
+                        Ok(now)
+                            if now.auto_delete_enabled
+                                && now.external_rating_sync_enabled
+                                && now.discovery_promote_threshold > 1 => {}
+                        Ok(_) => {
+                            skipped("one star does not remove a discovery track");
+                            continue;
+                        }
                         Err(failure) => {
                             run.push(remove.with_failure(Some(failure)));
                             continue;
@@ -1443,7 +1506,10 @@ async fn auto_delete_songs_with_options(
         };
         run.extend(entry);
     }
-    run
+    AutoDeleteRun {
+        entries: run,
+        stopped,
+    }
 }
 
 /// Whether a deletion in `deleted` (song id, canonical path) removed the file song `song_id`
@@ -1521,6 +1587,14 @@ mod tests {
         UpdateUserSettings {
             auto_delete_enabled: Some(on),
             ..Default::default()
+        }
+    }
+
+    /// One star deletes library songs and removes picks.
+    fn one_star_deletes_all() -> UpdateUserSettings {
+        UpdateUserSettings {
+            external_rating_sync_enabled: Some(true),
+            ..auto_delete(true)
         }
     }
 
@@ -2103,6 +2177,7 @@ mod tests {
     #[tokio::test]
     async fn one_star_songs_are_deleted_through_the_guard_and_the_kept_ones_say_why() {
         let lib = Library::new().await;
+        set(&lib.db, one_star_deletes_all()).await;
         lib.song("s2", "alice/A/y.flac", b"audio");
         lib.fake.rates("alice", "s2", 1);
         lib.fake.rates("bob", "s2", 4);
@@ -2119,7 +2194,8 @@ mod tests {
             &queue(),
             &Origin::Auto,
         )
-        .await;
+        .await
+        .entries;
         assert_eq!(
             acts(&run),
             vec![
@@ -2146,7 +2222,7 @@ mod tests {
             (listed[0].title.as_str(), listed[0].message.as_str()),
             (
                 "Silent Night",
-                "Another listener rated, starred or kept this track in a playlist"
+                "Another listener rated this track or has it in their favorites or a playlist"
             )
         );
         DeletionBlockRow::replace_in(&lib.db, "alice", &[])
@@ -2162,6 +2238,7 @@ mod tests {
     async fn a_song_no_longer_rated_one_star_is_neither_deleted_nor_kept() {
         // search3 listed s1 at 1 star; alice has rated it 4 since.
         let lib = Library::new().await;
+        set(&lib.db, one_star_deletes_all()).await;
         lib.fake.rates("alice", "s1", 4);
         let songs = [subsonic_song("s1", "O Holy Night", Some(1))];
         let run = auto_delete_songs(
@@ -2172,7 +2249,8 @@ mod tests {
             &queue(),
             &Origin::Auto,
         )
-        .await;
+        .await
+        .entries;
         assert_eq!(run, vec![]);
         assert!(lib.root.join("music/alice/A/x.flac").exists());
     }
@@ -2180,6 +2258,7 @@ mod tests {
     #[tokio::test]
     async fn a_song_rated_again_since_the_listing_is_not_kept_when_the_guard_refuses_it() {
         let lib = Library::new().await;
+        set(&lib.db, one_star_deletes_all()).await;
         lib.fake.stars("bob", "s1");
         lib.fake.rates("alice", "s1", 4);
         let (songs, queue) = ([subsonic_song("s1", "O Holy Night", Some(1))], queue());
@@ -2191,7 +2270,8 @@ mod tests {
             &queue,
             &Origin::Auto,
         )
-        .await;
+        .await
+        .entries;
         assert_eq!(run, vec![]);
         // Still at 1 star, the same refusal keeps it.
         lib.fake.rates("alice", "s1", 1);
@@ -2203,7 +2283,8 @@ mod tests {
             &queue,
             &Origin::Auto,
         )
-        .await;
+        .await
+        .entries;
         assert_eq!(
             acts(&run),
             vec![(
@@ -2218,6 +2299,7 @@ mod tests {
     #[tokio::test]
     async fn a_song_deleted_earlier_that_navidrome_still_lists_is_neither_checked_nor_kept() {
         let lib = Library::new().await;
+        set(&lib.db, one_star_deletes_all()).await;
         let (songs, queue) = ([subsonic_song("s1", "O Holy Night", Some(1))], queue());
         let run = auto_delete_songs(
             &lib.guard(),
@@ -2227,7 +2309,8 @@ mod tests {
             &queue,
             &Origin::Auto,
         )
-        .await;
+        .await
+        .entries;
         assert_eq!(acts(&run), vec![("s1", SyncAction::Delete, None)]);
         // The next sync lists it again: Navidrome has not scanned since. Only its record is
         // read: the guard never checks it, so no rating is sent.
@@ -2239,7 +2322,8 @@ mod tests {
             &queue,
             &Origin::Auto,
         )
-        .await;
+        .await
+        .entries;
         assert_eq!(run, vec![]);
         assert_eq!(lib.fake.ratings_set().len(), 1);
         // Wait for the detached `forget_queued` + `prune` task from the first deletion to finish
@@ -2263,13 +2347,15 @@ mod tests {
             &queue,
             &Origin::Auto,
         )
-        .await;
+        .await
+        .entries;
         assert_eq!(acts(&run), vec![("s1", SyncAction::Delete, None)]);
     }
 
     #[tokio::test]
     async fn a_song_navidrome_moved_to_another_file_since_its_deletion_is_checked_again() {
         let lib = Library::new().await;
+        set(&lib.db, one_star_deletes_all()).await;
         let (songs, queue) = ([subsonic_song("s1", "O Holy Night", Some(1))], queue());
         let run = auto_delete_songs(
             &lib.guard(),
@@ -2279,7 +2365,8 @@ mod tests {
             &queue,
             &Origin::Auto,
         )
-        .await;
+        .await
+        .entries;
         assert_eq!(acts(&run), vec![("s1", SyncAction::Delete, None)]);
         // Re-imported at another path: Navidrome's scanner matched the missing file to the new
         // one and gave it the song's id and alice's rating of 1 (moveMatched).
@@ -2299,7 +2386,8 @@ mod tests {
             &queue,
             &Origin::Auto,
         )
-        .await;
+        .await
+        .entries;
         assert_eq!(acts(&run), vec![("s1", SyncAction::Delete, None)]);
         assert!(!lib.root.join("music/alice/B/x.flac").exists());
     }
@@ -2309,6 +2397,7 @@ mod tests {
         // Not among the discovery folder's tracks the sync loaded (`pending` is empty), as for a
         // track left in an earlier discovery folder of the user.
         let lib = Library::new().await;
+        set(&lib.db, one_star_deletes_all()).await;
         let staged = lib.root.join("music/alice/Discovery/Explore/03.flac");
         lib.song("s5", "alice/Discovery/Explore/03.flac", b"audio");
         lib.fake.rates("alice", "s5", 1);
@@ -2323,7 +2412,8 @@ mod tests {
             &queue(),
             &Origin::Auto,
         )
-        .await;
+        .await
+        .entries;
         assert_eq!(
             (acts(&run), run[0].discovery_track_id.as_deref()),
             (
@@ -2350,6 +2440,7 @@ mod tests {
     #[tokio::test]
     async fn a_queued_removal_rechecks_the_marker_and_the_live_rating() {
         let lib = Library::new().await;
+        set(&lib.db, one_star_deletes_all()).await;
         let rel = "alice/Discovery/Explore/held.flac";
         let staged = lib.root.join("music").join(rel);
         lib.song("held-song", rel, b"audio");
@@ -2454,6 +2545,7 @@ mod tests {
     async fn a_one_star_discovery_track_told_by_its_file_is_removed_as_a_staged_track() {
         // The track has no song id yet: the song's native record names its staged file.
         let lib = Library::new().await;
+        set(&lib.db, one_star_deletes_all()).await;
         let rel = "alice/Discovery/Explore/Marrow Choir/03 - O Holy Night.flac";
         lib.song("s9", rel, b"audio");
         lib.fake.rates("alice", "s9", 1);
@@ -2497,7 +2589,8 @@ mod tests {
             &queue,
             &Origin::Auto,
         )
-        .await;
+        .await
+        .entries;
         assert_eq!(run, vec![]);
         let profile =
             std::fs::canonicalize(lib.root.join("music/alice/Discovery/Explore")).unwrap();
@@ -2626,10 +2719,177 @@ mod tests {
             (listed[0].title.as_str(), listed[0].message.as_str()),
             (
                 "Silent Night",
-                "Another listener rated, starred or kept this track in a playlist"
+                "Another listener rated this track or has it in their favorites or a playlist"
             )
         );
         assert_eq!(report.kept_not_stored, None);
+    }
+
+    /// alice's songs s1, s2 and s3 at one star, s3 protected by bob, and the list of an earlier
+    /// sync. `after_first` is the SQL that runs with the deletion of the first song.
+    async fn sync_with(after_first: &str) -> (Library, SyncReport) {
+        let lib = Library::new().await;
+        for (id, file) in [("s2", "y.flac"), ("s3", "z.flac")] {
+            lib.song(id, &format!("alice/A/{file}"), b"audio");
+            lib.fake.rates("alice", id, 1);
+        }
+        lib.fake.rates("bob", "s3", 4);
+        set(&lib.db, auto_delete(true)).await;
+        let earlier = ["s3", "s9"].map(|id| KeptTrack {
+            song_id: id.into(),
+            title: id.into(),
+            artist: "Marrow Choir".into(),
+            failure: blocked_by_other_user(),
+        });
+        DeletionBlockRow::replace_in(&lib.db, "alice", &earlier)
+            .await
+            .unwrap();
+        sqlx::query(&format!(
+            "CREATE TRIGGER meanwhile AFTER INSERT ON deletion_reviews BEGIN {after_first}; END"
+        ))
+        .execute(&lib.db)
+        .await
+        .unwrap();
+        let navi = NavidromeStub::start();
+        navi.answer(
+            "/rest/search3",
+            &[&search3_body(&[
+                ("s1", "O Holy Night", 1),
+                ("s2", "Silent Night", 1),
+                ("s3", "Away in a Manger", 1),
+            ])],
+        );
+        let (of, guard, runs, discovery, queue) = (
+            NavidromeFor(Ok(navi.client())),
+            lib.guard(),
+            SyncRuns::default(),
+            effects(),
+            queue(),
+        );
+        let deps = deps(&lib, &of, &guard, &queue, &discovery, &runs);
+        let report = sync_in(&deps, &test_ctx("alice"), AutoDeletePermit::Allowed)
+            .await
+            .unwrap();
+        (lib, report)
+    }
+
+    async fn listed(lib: &Library) -> Vec<String> {
+        let rows = DeletionBlockRow::for_user_in(&lib.db, "alice").await;
+        rows.unwrap().into_iter().map(|b| b.title).collect()
+    }
+
+    #[tokio::test]
+    async fn turning_the_deletion_off_during_a_run_keeps_every_file_after_it() {
+        let (lib, report) = sync_with(
+            "UPDATE user_settings SET auto_delete_enabled = 0 WHERE user_id = 'alice'",
+        )
+        .await;
+        assert_eq!(
+            acts(&report.tracks),
+            vec![("s1", SyncAction::Delete, None)]
+        );
+        assert!(!lib.root.join("music/alice/A/x.flac").exists());
+        assert!(lib.root.join("music/alice/A/y.flac").exists());
+        assert_eq!((report.counts().deleted_tracks, report.kept), (1, 0));
+        assert_eq!(report.kept_not_stored, None);
+        // Turning it off empties the list where it is saved. The run itself leaves it alone.
+        assert_eq!(listed(&lib).await, ["s3", "s9"]);
+    }
+
+    #[tokio::test]
+    async fn a_setting_that_cannot_be_read_during_a_run_keeps_the_files_and_the_list() {
+        let (lib, report) = sync_with(
+            "UPDATE user_settings SET auto_delete_enabled = 'gone' WHERE user_id = 'alice'",
+        )
+        .await;
+        assert_eq!(
+            acts(&report.tracks),
+            vec![
+                ("s1", SyncAction::Delete, None),
+                (
+                    "s2",
+                    SyncAction::Delete,
+                    Some(FailureCode::SettingsUnreadable)
+                )
+            ]
+        );
+        assert!(lib.root.join("music/alice/A/y.flac").exists());
+        assert_eq!((report.counts().deleted_tracks, report.kept), (1, 1));
+        assert_eq!(
+            report.kept_not_stored.map(|f| f.code),
+            Some(FailureCode::SettingsUnreadable)
+        );
+        assert_eq!(listed(&lib).await, ["s3", "s9"]);
+    }
+
+    #[tokio::test]
+    async fn a_run_asks_only_the_listener_whose_sync_it_is() {
+        let songs = [subsonic_song("s1", "O Holy Night", Some(1))];
+        for (alice, bob, stays) in [(true, false, false), (false, true, true)] {
+            let lib = Library::new().await;
+            for (user, on) in [("alice", alice), ("bob", bob)] {
+                UserSettings::upsert_in(&lib.db, user, auto_delete(on))
+                    .await
+                    .unwrap();
+            }
+            let run = auto_delete_songs(
+                &lib.guard(),
+                &lib.alice(),
+                &songs,
+                &HashMap::new(),
+                &queue(),
+                &Origin::Auto,
+            )
+            .await;
+            assert_eq!(lib.root.join("music/alice/A/x.flac").exists(), stays);
+            assert_eq!(run.stopped, stays.then_some(Stopped::SwitchedOff));
+            assert_eq!(run.entries.len(), usize::from(!stays));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_leaves_picks_alone_once_ratings_from_other_apps_do_not_count() {
+        for (rating, action, status) in [
+            (1, SyncAction::RemoveFromDiscovery, "Removed"),
+            (5, SyncAction::Promote, "Promoted"),
+        ] {
+            let lib = Library::new().await;
+            set(&lib.db, one_star_deletes_all()).await;
+            let mut listed = Vec::new();
+            for (track, song, file) in [("t1", "s5", "03.flac"), ("t2", "s6", "04.flac")] {
+                let rel = format!("alice/Discovery/Explore/{file}");
+                lib.song(song, &rel, b"audio");
+                lib.fake.rates("alice", song, rating);
+                let staged = lib.root.join("music").join(&rel);
+                lib.pending_track(track, "alice-music", "Explore", &staged, Some(song))
+                    .await;
+                listed.push((song, "O Holy Night", rating));
+            }
+            sqlx::query(&format!(
+                "CREATE TRIGGER meanwhile AFTER UPDATE OF status ON discovery_tracks \
+                 WHEN NEW.status = '{status}' BEGIN \
+                 UPDATE user_settings SET external_rating_sync_enabled = 0; END"
+            ))
+            .execute(&lib.db)
+            .await
+            .unwrap();
+            let navi = NavidromeStub::start();
+            navi.answer("/rest/search3", &[&search3_body(&listed)]);
+            let (of, guard, runs, discovery, queue) = (
+                NavidromeFor(Ok(navi.client())),
+                lib.guard(),
+                SyncRuns::default(),
+                effects(),
+                queue(),
+            );
+            let deps = deps(&lib, &of, &guard, &queue, &discovery, &runs);
+            let report = sync_in(&deps, &test_ctx("alice"), AutoDeletePermit::Allowed)
+                .await
+                .unwrap();
+            assert_eq!(acts(&report.tracks), vec![("s5", action, None)]);
+            assert_eq!(lib.track_status("t2").await, "Pending");
+            assert!(!report.expirable.contains("t2"));
+        }
     }
 
     #[tokio::test]

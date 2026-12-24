@@ -2,6 +2,19 @@
 
 **Owning your music shouldn't feel like 2004.**
 
+Soulbeet is a mobile-first, self-hosted music player powered by Navidrome and beets. Search across sources, download missing tracks in one tap, and organize your library from your phone.
+
+[Quick start](#quick-start) · [More screenshots](#screenshots)
+
+<p align="center">
+  <a href="screenshots/mobile.png"><img src="screenshots/mobile.png" alt="Android Home with recent playlists, albums and Paper Lanterns in the mini player" width="300" /></a>
+  <a href="screenshots/mobile-player.png"><img src="screenshots/mobile-player.png" alt="Android Now Playing with the Glass Atlas artwork, four-star rating and playback controls" width="300" /></a>
+  <br />
+  <sub>Home and Now Playing on Android</sub>
+</p>
+
+Discover new music and listen on Android, [Android TV](docs/clients.md#android-tv), Android Auto, desktop, or the web. You can also ask your [AI assistant](docs/mcp.md) to build a playlist from your library.
+
 [![Docker Pulls](https://img.shields.io/docker/pulls/docccccc/soulbeet)](https://hub.docker.com/r/docccccc/soulbeet)
 [![Docker Image Size](https://img.shields.io/docker/image-size/docccccc/soulbeet)](https://hub.docker.com/r/docccccc/soulbeet/tags)
 [![Docker Image Version](https://img.shields.io/docker/v/docccccc/soulbeet)](https://hub.docker.com/r/docccccc/soulbeet/tags)
@@ -9,12 +22,6 @@
 [![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/terry90/soulbeet/image-build-push.yml)](https://github.com/terry90/soulbeet/actions)
 [![GitHub License](https://img.shields.io/github/license/terry90/soulbeet)](https://github.com/terry90/soulbeet)
 [![GitHub Repo stars](https://img.shields.io/github/stars/terry90/soulbeet)](https://github.com/terry90/soulbeet)
-
-Soulbeet is a self-hosted music player, downloader, library organizer, and discovery studio powered by Navidrome and beets. Search for any track or album, acquire missing music in one tap across multiple sources, and listen on the web, desktop, Android, Android Auto, or through your AI assistant via MCP.
-
-<p align="center">
-  <img src="screenshots/home.png" alt="Soulbeet Studio Home" width="100%" />
-</p>
 
 ## Quick Start (2 Minutes)
 <a id="quick-start"></a>
@@ -78,7 +85,7 @@ See [Beets plugins](docs/beets-plugins.md) for full tier details and [NOTICE](NO
 Already have MP3s or FLACs on disk? You can scan them before choosing how to import them.
 
 1. Place your files in your personal folder (`/music/<username>`) or make sure your existing folder is mounted under `/music`.
-2. Choose **Import from disk** on Home or **Settings > My Library > Import music**. Check the scan preview. For an approved external folder, Soulbeet copies and organizes the music, leaving the originals in place.
+2. Choose **New import** on Home or **Settings > My Library > Import music**. Check the scan preview. For an approved external folder, Soulbeet copies and organizes the music, leaving the originals in place.
 3. For your personal library, choose how to handle the files.
    - **Leave files untouched** is the default. Soulbeet reads existing tags and leaves names, folders and tags alone.
    - **Tag In-Place** updates tags without moving or renaming files.
@@ -89,35 +96,33 @@ See [Existing library import](docs/beets.md#existing-library-import) for details
 
 ## Screenshots
 
-| First-Run Onboarding | Service status |
+![Home on a wide screen with recent albums, mixes and the queue open](screenshots/home.png)
+
+| Discover and Daily Mixes | Play a Mood |
 | :---: | :---: |
-| ![Soulbeet First-Run Onboarding](screenshots/onboarding.png) | ![Soulbeet Service status](screenshots/settings.png) |
+| ![Seasonal picks and Daily Mixes](screenshots/discover.png) | ![Finding tracks by energy, tempo and mood](screenshots/vibe.png) |
 
-| Play a Mood | Library Care Studio |
+| Album | Library Insights |
 | :---: | :---: |
-| ![Soulbeet Play a Mood](screenshots/vibe.png) | ![Soulbeet Library Care Studio](screenshots/library-care.png) |
+| ![Night Garden track list and ratings](screenshots/album.png) | ![Listening history, ratings and favorite genres](screenshots/dashboard.png) |
 
-| Discovery & Daily Mixes | Library Stats Bento |
+| Search | Active transfers |
 | :---: | :---: |
-| ![Soulbeet Discovery](screenshots/discover.png) | ![Soulbeet Library Stats Bento](screenshots/dashboard.png) |
+| ![Track and album search results](screenshots/search.png) | ![Download progress for an album and a track](screenshots/downloads.png) |
 
-| Unified Multi-Backend Search | Active Transfers |
+| Library Care | Service status |
 | :---: | :---: |
-| ![Soulbeet Unified Search](screenshots/search.png) | ![Soulbeet Active Transfers](screenshots/downloads.png) |
+| ![Finding missing artwork, lyrics and duplicate tracks](screenshots/library-care.png) | ![Service checks in System settings](screenshots/settings.png) |
 
-<p align="center">
-  <img src="screenshots/mobile.png" alt="Soulbeet Mobile" width="280" />
-</p>
-
-More screenshots (`home`, `onboarding`, `vibe`, `library-care`, `discover`, `search`, `album`, `dashboard`, `downloads`, `settings`, `mobile`): [screenshots](./screenshots)
+[First run with an empty library](screenshots/onboarding.png) · [Browse all screenshots](./screenshots)
 
 ## Core Features
 
 - **Discovery** downloads songs for you to try once you have a music folder and listening history. New accounts start with three mixes of ten songs and seven days to review each pick. [Counting previews in listening history](docs/clients.md#discovery-previews-in-listening-history) is optional and starts off.
-- **Playlist import**. Preview up to 500 tracks from a public playlist, or up to 100 for Spotify. Follow the import on Home or in Activity. On an empty library you can also scan a folder or set up an assistant.
+- **Playlist import**. Press **Import Playlist** in Library on the web, desktop or Android and paste the link of a public playlist: up to 500 tracks, or up to 100 for Spotify. Choose the songs, then follow the import on Home or in Activity. [Reviewing a playlist](docs/clients.md#reviewing-a-playlist-before-importing-it) explains each step. If a track needs a match, open **Activity > Imports** and press [**Choose match** to compare recordings, or open its menu to try again or keep the tags](docs/beets.md#skipped-imports). On an empty library you can also scan a folder or set up an assistant.
 - **Play a Mood, Living Mixes, Track Sound Profile & Your Sound**: Start instantly with 1-tap Quick Moods (`Late Night Calm`, `Upbeat & Sunny`, `Focus Instrumental`, `Deep Cuts`) or dial in energy, pace, feel, style, era, and rotation in **Play a Mood**. Save any session as a custom **Living Mix** with weather, schedule, and taste rules alongside adaptive **Daily Mixes** and weather-reactive **Moment Mixes**. Open any track's **Track Sound Profile** for **Sounds Like This** and **Drift From Here** (with offline fallback on Desktop and Android), and explore your **Your Sound** listening portrait. See [Discovery](docs/discovery.md).
 - **Library Care** lets you review missing lyrics and artwork, check duplicates and find low-bitrate music. For problems playing or importing songs, check **Settings > Account > Service status**. See [Health Check](docs/health-check.md).
-- **Listening across devices**. Open **Settings > Account > Link a Device**, then scan the QR code on Android or enter the server address and pairing code on desktop. Both apps also support browser sign-in. Open an album from desktop Search without starting playback, then choose a track or save it for offline listening. Android supports Android Auto, the system share sheet, a home screen widget and a sleep timer. Download Linux and Windows builds or [build the macOS app from source](docs/development.md#building-the-macos-app). See [Clients](docs/clients.md) and [Single sign-on](docs/sso.md).
+- **Listening across devices**. Open **Settings > Account > Link a Device** on any device that is already signed in, then scan the QR code on Android or enter the server address and pairing code on desktop. Both apps also support browser sign-in. Open an album from desktop Search without starting playback, then choose a track or save it for offline listening. Android supports Android Auto, the system share sheet, a home screen widget and a sleep timer. Download Linux and Windows builds or [build the macOS app from source](docs/development.md#building-the-macos-app). See [Clients](docs/clients.md) and [Single sign-on](docs/sso.md).
 - **Playback** continues with similar songs when the queue runs low. Adjust music variety under **Settings > General** or start a radio station from any song. Use **Advanced** to adjust queue timing for your account or volume leveling for this player. See [Endless](docs/endless.md).
 - **Find and play music** from your library or an enabled download source. New accounts automatically look for better copies of eligible downloads and replace the old files. Review **Settings > My Library > Download quality** to change this. See [Download sources](docs/download-backends.md).
 - **Household sharing** adds songs or albums to another listener’s library. Choose whether to receive music in **Settings > My Library**. Control alerts separately under **General**. For multi-user households, keep listener accounts as non-admins in Navidrome and configure a dedicated [Navidrome Admin Service Account](docs/configuration.md#multi-user-navidrome-admin-service-account) in **Settings > Connections**.
@@ -133,7 +138,7 @@ Read the [changelog](CHANGELOG.md) for recent changes. See [localization](docs/l
 | **Setup & Ops** | [Health Check](docs/health-check.md) | `/healthz` probes, Service status, Library Care Studio overview, and `:full` audio analysis diagnostics |
 | **Setup & Ops** | [Single Sign-On](docs/sso.md) | OpenID Connect login, zero-reconfig native Browser SSO (Android & Desktop), QR Device Pairing, and reverse-proxy header auth |
 | **Setup & Ops** | [Upgrading](docs/upgrading.md) | Upgrade notes, legacy folder migration, and breaking changes |
-| **Listening** | [Clients](docs/clients.md) | Web Studio Player, Soulbeet Connect, Linux, Windows and macOS desktop apps, and Android / Android Auto |
+| **Listening** | [Clients](docs/clients.md) | Web Studio Player, Soulbeet Connect, Linux, Windows and macOS desktop apps, Android, Android TV and Android Auto |
 | **Listening** | [Endless](docs/endless.md) | Endless continuous playback, local audio analysis (`:full`), offline neighbor sync, and unified Start Radio |
 | **Listening** | [Discovery](docs/discovery.md) | Play a Mood, Living Mixes, Daily Mixes, Weather Moment Mixes, Track Sound Profile, Your Sound, Seasonal Packs, and Triage Mode |
 | **Tagging** | [Beets](docs/beets.md) | Existing library import, import flags, skipped matches, album mode, and library databases |

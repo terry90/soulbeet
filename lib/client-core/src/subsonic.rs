@@ -309,6 +309,11 @@ impl SubsonicClient {
         Ok(payload.search_result3.map(|r| r.song).unwrap_or_default())
     }
 
+    pub(crate) async fn ping(&self) -> CoreResult<()> {
+        let _: EmptyPayload = self.get_json("ping", &[]).await?;
+        Ok(())
+    }
+
     pub async fn scrobble(
         &self,
         song_id: &str,
@@ -1278,7 +1283,7 @@ mod tests {
         let (server, seen) = spawn_stub().await;
         let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("jwt-1".into()))));
         let client = SubsonicClient::with_session_auth(
-            Client::new(),
+            crate::test_http_client(),
             creds(&server, "", ""),
             auth.clone(),
             Some(&server),
@@ -1315,7 +1320,7 @@ mod tests {
         let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::SessionCookie("tok".into()))));
 
         let whitespace_both = SubsonicClient::with_session_auth(
-            Client::new(),
+            crate::test_http_client(),
             creds(&server, "  ", "\t"),
             auth.clone(),
             Some(&server),
@@ -1323,7 +1328,7 @@ mod tests {
         whitespace_both.get_artists().await.unwrap();
 
         let missing_salt = SubsonicClient::with_session_auth(
-            Client::new(),
+            crate::test_http_client(),
             creds(&server, " ", "token"),
             auth,
             Some(&server),
@@ -1344,7 +1349,7 @@ mod tests {
         let (server, seen) = spawn_stub().await;
         let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("jwt-1".into()))));
         let client = SubsonicClient::with_session_auth(
-            Client::new(),
+            crate::test_http_client(),
             creds(&server, "salt", "token"),
             auth,
             Some(&server),
@@ -1366,7 +1371,7 @@ mod tests {
 
         // Different origin for Navidrome base URL
         let cross_origin_client = SubsonicClient::with_session_auth(
-            Client::new(),
+            crate::test_http_client(),
             creds(&server, "", ""),
             auth.clone(),
             Some("https://soulbeet.example.com"),
@@ -1378,7 +1383,7 @@ mod tests {
         let mut cohosted_creds = creds(&server, "", "");
         cohosted_creds.base_url = format!("{server}/navidrome");
         let cohosted_client = SubsonicClient::with_session_auth(
-            Client::new(),
+            crate::test_http_client(),
             cohosted_creds,
             auth.clone(),
             Some(&format!("{server}/soulbeet")),
@@ -1387,7 +1392,7 @@ mod tests {
 
         // Valid proxy client calling fetch_bytes on an arbitrary URL (other origin or non-proxy path)
         let proxy_client = SubsonicClient::with_session_auth(
-            Client::new(),
+            crate::test_http_client(),
             creds(&server, "", ""),
             auth,
             Some(&server),

@@ -9,7 +9,11 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 
 @UnstableApi
-internal class StreamPolicyException(message: String, dataSpec: DataSpec) :
+internal class StreamPolicyException(
+    message: String,
+    dataSpec: DataSpec,
+    val failure: PlaybackFailure = PlaybackFailure.LOAD,
+) :
     HttpDataSource.HttpDataSourceException(
         message,
         dataSpec,
@@ -17,26 +21,30 @@ internal class StreamPolicyException(message: String, dataSpec: DataSpec) :
         HttpDataSource.HttpDataSourceException.TYPE_OPEN,
     )
 
+/** Decides by the cause the listener reads, so an attempt never contradicts the message. */
 @UnstableApi
 internal object PlaybackErrorPolicy : DefaultLoadErrorHandlingPolicy() {
-    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorInfo): Long =
-        if (loadErrorInfo.exception is StreamPolicyException) C.TIME_UNSET
-        else super.getRetryDelayMsFor(loadErrorInfo)
-
-    fun shouldRetry(error: PlaybackException): Boolean {
-        if (error.cause is StreamPolicyException || error.cause is OfflineTrackUnavailableException) return false
-        if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
-            val httpCause = error.cause as? HttpDataSource.InvalidResponseCodeException
-            return httpCause != null && httpCause.responseCode in setOf(502, 503, 504)
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorInfo): Long {
+        val error = loadErrorInfo.exception
+        val settled = when (playbackFailureOf(error, offlineOnly = false, online = true)) {
+            PlaybackFailure.NO_SERVER, PlaybackFailure.MISSING -> true
+            else -> error is StreamPolicyException
         }
-        return isNetworkFailure(error)
+        return if (settled) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
     }
 
-    fun shouldSkipToCachedTrack(error: PlaybackException, offline: Boolean): Boolean =
-        error.cause !is StreamPolicyException &&
-            (offline || error.cause is OfflineTrackUnavailableException || isNetworkFailure(error))
+    /** Whether the cause can pass without the listener. */
+    fun shouldRetry(failure: PlaybackFailure): Boolean =
+        failure == PlaybackFailure.SERVER || failure == PlaybackFailure.OFFLINE
 
-    private fun isNetworkFailure(error: PlaybackException): Boolean =
+    fun shouldSkipToCachedTrack(error: PlaybackException, failure: PlaybackFailure, offline: Boolean): Boolean =
+        error.cause !is StreamPolicyException && when (failure) {
+            PlaybackFailure.LOAD -> offline || error.cause is OfflineTrackUnavailableException
+            PlaybackFailure.OFFLINE_ONLY -> true
+            else -> shouldRetry(failure)
+        }
+
+    internal fun isNetworkFailure(error: PlaybackException): Boolean =
         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||

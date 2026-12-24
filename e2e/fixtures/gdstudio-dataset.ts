@@ -53,11 +53,6 @@ export const netEaseTracks: NetEaseTrackFixture[] = [
   ...morseBloomTracks,
 ];
 
-/** The name a NetEase file lands under in its batch folder, and the end of its row's item. */
-export function landingName(track: NetEaseTrackFixture, position: number): string {
-  return `${String(position).padStart(2, '0')} - ${track.name} [${track.id}].${track.format}`;
-}
-
 /** The generated encodes NetEase's files are, as the fixture generator takes them. */
 export function gdstudioAudioFiles(): Pick<PeerShare, 'recordingMbid' | 'format' | 'bitRate'>[] {
   return netEaseTracks.map(({ recordingMbid, format, bitRate }) => ({

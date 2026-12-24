@@ -9,6 +9,7 @@ use crate::auth::{Role, UserCtx, UserId};
 use crate::models::folder::Folder;
 use shared::download::{
     DownloadProgress, DownloadQuery, DownloadableGroup, DownloadableItem, JobSlot, SearchStats,
+    SentFile,
 };
 use shared::failure::{Failure, Stage};
 use soulbeet::ImportMode;
@@ -251,8 +252,9 @@ pub(crate) async fn active_playlist_import_ids(
     Ok((ids, has_direct))
 }
 
-/// Import activity: source choices first, then other active jobs, then recent results
-/// the user has not cleared. Retrying a job advances user_seq and shows its new result.
+/// List kept downloads before source choices so a large playlist cannot push them
+/// past the limit. Other active jobs precede recent results the user has not cleared.
+/// Retrying a job advances user_seq and shows its new result.
 pub(crate) async fn visible_import_jobs(
     db: &SqlitePool,
     user: &UserId,
@@ -263,8 +265,8 @@ pub(crate) async fn visible_import_jobs(
         "{JOB_SELECT} WHERE j.user_id = ? AND b.origin = 'import' \
          AND (j.state NOT IN {TERMINAL_SQL} \
               OR (j.updated_at >= ? AND j.import_cleared_seq IS NOT j.user_seq)) \
-         ORDER BY j.state = 'needs_source_choice' DESC, j.state IN {TERMINAL_SQL}, \
-                  j.updated_at DESC, j.created_at, j.rowid LIMIT ?"
+         ORDER BY j.state = 'needs_decision' DESC, j.state = 'needs_source_choice' DESC, \
+                  j.state IN {TERMINAL_SQL}, j.updated_at DESC, j.created_at, j.rowid LIMIT ?"
     ))
     .bind(user.to_string())
     .bind(cutoff)
@@ -309,7 +311,7 @@ fn job_of(row: JobRow) -> Result<JobRecord, sqlx::Error> {
     })
 }
 
-fn kind_named(name: &str) -> Result<JobKind, sqlx::Error> {
+pub(super) fn kind_named(name: &str) -> Result<JobKind, sqlx::Error> {
     match name {
         "track" => Ok(JobKind::Track),
         "album" => Ok(JobKind::Album),
@@ -368,6 +370,79 @@ pub async fn open_rows(
             }
         })
         .collect())
+}
+
+/// A file picked from a search, with its slot as stored.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SentSlot {
+    pub item: DownloadableItem,
+    pub state: JobState,
+    /// None before its backend answered for it.
+    pub row: Option<DownloadProgress>,
+}
+
+/// The slots of `user`'s jobs from the search `search_id`, the newest job first. One that cannot
+/// be read is logged and left out.
+pub async fn sent_slots(
+    db: &SqlitePool,
+    user: &UserId,
+    search_id: &str,
+) -> Result<Vec<SentSlot>, sqlx::Error> {
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT a.candidate, t.state, t.last_row FROM jobs j \
+         JOIN job_tracks t ON t.job_id = j.id \
+         JOIN job_attempts a ON a.job_id = t.job_id AND a.slot = t.slot AND a.n = t.pick_n \
+         WHERE j.search_id = ? AND j.user_id = ? AND a.candidate IS NOT NULL \
+         ORDER BY j.created_at DESC, j.rowid DESC, t.slot",
+    )
+    .bind(search_id)
+    .bind(user.to_string())
+    .fetch_all(db)
+    .await?;
+    Ok(read_sent(rows))
+}
+
+/// The slots of `user`'s jobs that took one of `files`, whatever their search, the newest job
+/// first. A slot dropped because another one had the file is left out.
+pub async fn slots_with(
+    db: &SqlitePool,
+    user: &UserId,
+    files: &[&SentFile],
+) -> Result<Vec<SentSlot>, sqlx::Error> {
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT a.candidate, t.state, t.last_row FROM jobs j \
+         JOIN job_tracks t ON t.job_id = j.id \
+         JOIN job_attempts a ON a.job_id = t.job_id AND a.slot = t.slot \
+         WHERE j.user_id = ? AND NOT (t.state = 'dismissed' AND t.last_row IS NULL) \
+         AND (json_extract(a.candidate, '$.source'), json_extract(a.candidate, '$.id')) IN \
+             (SELECT json_extract(value, '$.source'), json_extract(value, '$.item') \
+              FROM json_each(?)) \
+         ORDER BY j.created_at DESC, j.rowid DESC, t.slot",
+    )
+    .bind(user.to_string())
+    .bind(serde_json::to_string(files).map_err(|e| sqlx::Error::Encode(e.into()))?)
+    .fetch_all(db)
+    .await?;
+    Ok(read_sent(rows))
+}
+
+fn read_sent(rows: Vec<(String, String, Option<String>)>) -> Vec<SentSlot> {
+    let read = |(item, state, row): (String, String, Option<String>)| {
+        Ok::<_, sqlx::Error>(SentSlot {
+            item: json(&item)?,
+            state: state_named(&state)?,
+            row: row.as_deref().map(json).transpose()?,
+        })
+    };
+    rows.into_iter()
+        .filter_map(|row| match read(row) {
+            Ok(slot) => Some(slot),
+            Err(e) => {
+                warn!("Could not read the slot of a sent file: {e}");
+                None
+            }
+        })
+        .collect()
 }
 
 /// The id, state and `wanted` JSON of every job in one of `folder_ids` whose state is not
@@ -525,14 +600,14 @@ struct SlotRow {
     pick_n: u32,
 }
 
-fn state_named(name: &str) -> Result<JobState, sqlx::Error> {
+pub(super) fn state_named(name: &str) -> Result<JobState, sqlx::Error> {
     JobState::parse(name)
         .ok_or_else(|| sqlx::Error::Decode(format!("unknown job state {name:?}").into()))
 }
 
 /// A batch's stored origin. Every job has its batch: the writer makes one with every job, and
 /// the migration gave each earlier job one of its own.
-fn origin_named(name: &str) -> Result<BatchOrigin, sqlx::Error> {
+pub(super) fn origin_named(name: &str) -> Result<BatchOrigin, sqlx::Error> {
     match name {
         "mcp" => Ok(BatchOrigin::Mcp),
         "ui" => Ok(BatchOrigin::Ui),
@@ -707,6 +782,9 @@ pub struct AttemptRecord {
     pub last_row: Option<DownloadProgress>,
     pub failure: Option<Failure>,
 }
+
+/// The timeline entry of a job whose request goes on under another one, which its fact `job` names.
+pub const CONTINUED: &str = "continued";
 
 /// One entry of a job's timeline. `event` is a snake_case name; `facts` holds `slot`, `source`,
 /// `item`, `code` and `message` as they apply, text from peers only there.

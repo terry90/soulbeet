@@ -1,6 +1,6 @@
 use crate::{
-    format_duration, use_i18n, ArtFallbackKind, CoverImage, IconPause, IconPlay, PlaybackStatus,
-    PlayerContext, PlaylistArtwork,
+    format_duration, use_i18n, ArtFallbackKind, CoverImage, IconPause, IconPlay, PlaybackFailure,
+    PlaybackStatus, PlayerContext, PlaylistArtwork,
 };
 use dioxus::prelude::*;
 use shared::{endless::QueueItemOrigin, resume::ResumePoint};
@@ -54,7 +54,10 @@ pub fn use_listens(player: PlayerContext, mut save: impl FnMut(ResumePoint) + 's
     use_effect(move || {
         let signal = player.state_signal();
         let state = signal.read();
-        if state.status == PlaybackStatus::Buffering {
+        if matches!(
+            state.status,
+            PlaybackStatus::Buffering | PlaybackStatus::Recovering(_)
+        ) {
             return;
         }
         let playing = state.status.is_playing();
@@ -96,6 +99,29 @@ pub fn use_listens(player: PlayerContext, mut save: impl FnMut(ResumePoint) + 's
     });
 }
 
+/// Buttons whose songs have to be fetched before they play.
+#[derive(Clone, Copy)]
+pub struct LateStarts {
+    player: PlayerContext,
+    presses: Signal<u64>,
+}
+
+pub fn use_late_starts(player: PlayerContext) -> LateStarts {
+    let presses = use_signal(|| 0);
+    LateStarts { player, presses }
+}
+
+impl LateStarts {
+    /// Call it at the press. The songs may play as long as the answer is yes: nobody pressed again
+    /// here or chose other music meanwhile.
+    pub fn press(mut self) -> impl Fn() -> bool {
+        let press = self.presses.peek().wrapping_add(1);
+        self.presses.set(press);
+        let choice = self.player.music_choice();
+        move || *self.presses.peek() == press && self.player.music_choice() == choice
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub point: ResumePoint,
@@ -117,6 +143,17 @@ impl Card {
         }
         player.toggle_play_pause();
         true
+    }
+
+    /// There is nothing to go on with: the player just found out that this song was removed.
+    pub fn removed(&self, player: PlayerContext) -> bool {
+        let signal = player.state_signal();
+        let state = signal.read();
+        state.status == PlaybackStatus::Error(PlaybackFailure::Missing)
+            && state
+                .current_track
+                .as_ref()
+                .is_some_and(|t| t.id == self.point.song_id)
     }
 
     pub fn current(&self, player: PlayerContext) -> bool {
@@ -226,6 +263,43 @@ pub fn ResumeCard(card: Card, on_play: EventHandler<()>, children: Element) -> E
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{PlayerState, PlayerTrack};
+
+    #[test]
+    fn a_removed_song_is_not_offered_again() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let card = |song: &str| Card {
+                point: ResumePoint {
+                    song_id: song.into(),
+                    ..Default::default()
+                },
+                title: "Paper Lanterns".into(),
+                subtitle: String::new(),
+                cover: None,
+                slug: None,
+            };
+            let mut failed = PlayerState::default();
+            failed.current_track = Some(PlayerTrack {
+                id: "gone".into(),
+                ..Default::default()
+            });
+            failed.status = PlaybackStatus::Error(PlaybackFailure::Missing);
+            let mut state = Signal::new(failed);
+            let player = PlayerContext::new(
+                state,
+                Signal::new(0.0),
+                Signal::new(0.0),
+                Memo::new(|| false),
+                Callback::new(|_| ()),
+            );
+            assert!(card("gone").removed(player));
+            assert!(!card("other").removed(player));
+            state.write().status = PlaybackStatus::Error(PlaybackFailure::Server);
+            assert!(!card("gone").removed(player));
+        });
+    }
+
     #[test]
     fn only_a_real_play_can_save_a_pause_and_ticks_are_coalesced() {
         let mut sampler = Sampler::default();
@@ -242,5 +316,43 @@ mod tests {
         assert!(sampler.sample(at(8500), true).is_none());
         assert_eq!(sampler.sample(at(8700), false).unwrap().position_ms, 8700);
         assert!(sampler.sample(at(8700), false).is_none());
+    }
+
+    #[test]
+    fn a_late_start_waits_for_nobody_who_chose_other_music() {
+        let song = |id: &str| crate::PlayerTrack {
+            id: id.into(),
+            ..Default::default()
+        };
+        let plays = |meanwhile: &dyn Fn(PlayerContext, LateStarts)| {
+            let dom = VirtualDom::new(|| rsx! {});
+            dom.in_scope(ScopeId::ROOT, || {
+                let mut state = Signal::new(crate::PlayerState::default());
+                let player = PlayerContext::new(
+                    state,
+                    Signal::new(0.0),
+                    Signal::new(0.0),
+                    Memo::new(|| false),
+                    Callback::new(move |command: crate::PlayerCommand| {
+                        state.write().apply_local_command(&command, &mut 0.0, &mut 0.0);
+                    }),
+                );
+                player.play_queue(vec![song("a"), song("b")], 0);
+                let late = LateStarts { player, presses: Signal::new(0) };
+                let wanted = late.press();
+                meanwhile(player, late);
+                wanted()
+            })
+        };
+        assert!(plays(&|_, _| {}));
+        assert!(plays(&|player, _| player.track_ended()));
+        assert!(plays(&|player, _| player.seek(12.0)));
+        assert!(!plays(&|_, late| drop(late.press())));
+        assert!(!plays(&|player, _| player.toggle_play_pause()));
+        assert!(!plays(&|player, _| player.next()));
+        assert!(!plays(&|player, _| player.enqueue_last(song("c"))));
+        assert!(!plays(&|player, _| {
+            player.state_signal().write().remote_device_id = Some("kitchen".into());
+        }));
     }
 }
