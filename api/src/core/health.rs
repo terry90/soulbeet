@@ -1,6 +1,6 @@
 //! What the user's backends report about their health.
 
-use crate::auth::UserCtx;
+use crate::auth::{Role, UserCtx};
 use crate::core::library::navidrome_failure;
 use crate::services::{
     enabled_download_backends, evict_navidrome_client, navidrome_client_for_user, Backends,
@@ -8,7 +8,7 @@ use crate::services::{
 };
 use dioxus::logger::tracing::{debug, warn};
 use shared::backends::BackendMeta;
-use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+use shared::failure::{Failure, FailureCode, RetryAdvice, Stage, UserActionCode};
 use shared::system::{DownloaderHealth, SystemHealth};
 use std::future::Future;
 use std::time::Duration;
@@ -25,7 +25,7 @@ pub async fn system_health(ctx: &UserCtx) -> SystemHealth {
         .iter()
         .find(|d| d.id == DEFAULT_DOWNLOAD_BACKEND);
 
-    SystemHealth {
+    let health = SystemHealth {
         downloader_online: default.is_some_and(|d| d.online),
         downloader_failure: default.and_then(|d| d.failure.clone()),
         downloaders,
@@ -33,6 +33,65 @@ pub async fn system_health(ctx: &UserCtx) -> SystemHealth {
         navidrome_online: navidrome_failure.is_none(),
         navidrome_failure,
         storage,
+    };
+    health_for_role(health, ctx.role)
+}
+
+const DOWNLOADER_DOWN: &str =
+    "The download backend is not available. Ask your server admin to check it.";
+const NAVIDROME_DOWN: &str = "Navidrome is not available. Ask your server admin to check it.";
+
+fn health_for_role(mut health: SystemHealth, role: Role) -> SystemHealth {
+    if role.is_admin() {
+        return health;
+    }
+    if let Some(failure) = health.downloader_failure.as_mut() {
+        plain(failure, DOWNLOADER_DOWN);
+    }
+    for downloader in &mut health.downloaders {
+        if let Some(failure) = downloader.failure.as_mut() {
+            plain(failure, DOWNLOADER_DOWN);
+        }
+    }
+    if let Some(failure) = health.navidrome_failure.as_mut() {
+        plain_navidrome_failure(failure);
+    }
+    // Clients use issue severity to decide whether an operation can start.
+    for (issues, title) in [
+        (&mut health.importer.issues, "The importer needs attention."),
+        (
+            &mut health.storage.issues,
+            "Server storage needs attention.",
+        ),
+    ] {
+        for issue in issues {
+            issue.title = title.into();
+            issue.detail.clear();
+        }
+    }
+    health.importer.facts.clear();
+    health.storage.facts.clear();
+    health
+}
+
+pub(crate) fn plain_navidrome_failure(failure: &mut Failure) {
+    plain(failure, NAVIDROME_DOWN);
+}
+
+fn plain(failure: &mut Failure, down: &'static str) {
+    failure.cause = None;
+    failure.message = match failure.code {
+        FailureCode::NavidromeAuthFailed => "Navidrome refused your password.",
+        FailureCode::NavidromeNotLinked => "Your account is not linked to Navidrome.",
+        _ => down,
+    }
+    .to_string();
+    if !failure
+        .user_action
+        .as_ref()
+        .is_some_and(|action| action.code == UserActionCode::RelinkNavidrome)
+    {
+        failure.user_action = None;
     }
 }
 
@@ -242,5 +301,103 @@ mod tests {
             )
         );
         assert_eq!(within(DOWNLOADER_WAIT, async { Ok(()) }).await, Ok(()));
+    }
+
+    #[test]
+    fn a_user_who_is_not_an_admin_reads_what_is_down_and_nothing_of_the_server() {
+        use shared::failure::{Service, UserAction};
+        use shared::system::{HealthIssue, HealthLevel, ImporterHealth, StorageHealth};
+
+        let slskd_down = Failure::new(
+            FailureCode::BackendUnreachable,
+            Stage::SourceSearch,
+            RetryAdvice::SameSourceLater,
+            "error sending request for url (http://slskd:5030/api/v0/application)",
+        )
+        .with_cause(Service::Slskd, Some(502), "<html>bad gateway</html>")
+        .with_user_action(UserAction::fix_download_path(std::path::Path::new(
+            "/srv/downloads",
+        )));
+        let refused = soulbeet::NavidromeError::NativeLoginRefused;
+        let navidrome_refused = refused.failure(Stage::LibraryCheck, refused.to_string());
+        let issue = |title: &str, detail: &str| HealthIssue {
+            severity: HealthLevel::Broken,
+            title: title.into(),
+            detail: detail.into(),
+        };
+        let health = SystemHealth {
+            downloader_online: false,
+            downloader_failure: Some(slskd_down.clone()),
+            downloaders: vec![DownloaderHealth {
+                id: "slskd".into(),
+                name: "slskd".into(),
+                online: false,
+                failure: Some(slskd_down),
+            }],
+            importer: ImporterHealth {
+                level: HealthLevel::Broken,
+                issues: vec![issue(
+                    "beets config is broken",
+                    "/config/beets/config.yaml: line 3",
+                )],
+                facts: vec![("Config".into(), "/config/beets/config.yaml".into())],
+            },
+            navidrome_online: false,
+            navidrome_failure: Some(navidrome_refused),
+            storage: StorageHealth {
+                level: HealthLevel::Broken,
+                issues: vec![issue(
+                    "Data directory is on NFS network storage",
+                    "Soulbeet cannot write to DOWNLOAD_PATH at /srv/downloads (EACCES)",
+                )],
+                facts: vec![("Download path".into(), "/srv/downloads".into())],
+            },
+        };
+
+        assert_eq!(health_for_role(health.clone(), Role::Admin), health);
+        let seen = health_for_role(health, Role::User);
+
+        // What works and what does not is still there.
+        assert!(!seen.downloader_online && !seen.navidrome_online);
+        assert_eq!(seen.importer.level, HealthLevel::Broken);
+        assert_eq!(seen.storage.level, HealthLevel::Broken);
+        assert!(seen.importer.blocking_issue().is_some());
+        assert!(seen.storage.blocking_issue().is_some());
+        let down = seen.downloader_failure.as_ref().unwrap();
+        assert_eq!(
+            (down.code, down.retry, down.message.as_str()),
+            (
+                FailureCode::BackendUnreachable,
+                RetryAdvice::SameSourceLater,
+                DOWNLOADER_DOWN
+            )
+        );
+        assert_eq!(seen.downloaders[0].failure.as_ref(), Some(down));
+        // The user's own link is theirs to repair.
+        let navidrome = seen.navidrome_failure.as_ref().unwrap();
+        assert_eq!(navidrome.code, FailureCode::NavidromeAuthFailed);
+        assert_eq!(navidrome.message, "Navidrome refused your password.");
+        assert_eq!(
+            navidrome.user_action.as_ref().map(|action| action.code),
+            Some(UserActionCode::RelinkNavidrome)
+        );
+
+        // No path, address or backend text is left anywhere in the answer.
+        assert!(down.cause.is_none() && down.user_action.is_none());
+        assert!(navidrome.cause.is_none());
+        assert!(seen.importer.facts.is_empty() && seen.storage.facts.is_empty());
+        let wire = serde_json::to_string(&seen).unwrap();
+        for secret in [
+            "NFS",
+            "beets config",
+            "/srv",
+            "/config",
+            "slskd:5030",
+            "bad gateway",
+            "EACCES",
+            "401",
+        ] {
+            assert!(!wire.contains(secret), "{secret} in {wire}");
+        }
     }
 }

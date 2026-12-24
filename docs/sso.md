@@ -54,6 +54,8 @@ Any signed-in user (whether authenticated via OIDC, password, or reverse-proxy h
 
 A code works once and for 90 seconds. The status answers `expires_in_secs` for a code that still waits, so an app can hide it in time without relying on its own clock. Too many codes in a short time answer `429` with `{"reason":"wait","seconds":42}` in the error details.
 
+After five incorrect manual entries, the server retires the short codes on pending pairings. Their QR codes still work until they expire or you cancel them. If you need to type a new code, reopen **Link a Device** after the retry delay. Manual entry limits do not interrupt native single sign-on.
+
 ## Settings
 
 | Variable | Description | Default |

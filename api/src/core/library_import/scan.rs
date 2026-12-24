@@ -2,7 +2,7 @@
 
 use crate::auth::UserCtx;
 use crate::core::database_failure;
-use crate::folder_policy::{canonical_folder_path, overlap, Overlap, PolicyFolder, PolicyRows};
+use crate::folder_policy::{canonical_folder_path, overlap, PolicyFolder, PolicyRows};
 use crate::models::folder::Folder;
 use crate::models::library_import::ManifestFile;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
@@ -181,12 +181,46 @@ pub(crate) async fn validate_source_with_policy(
     if raw_path.components().any(|c| c == Component::ParentDir) {
         return Err(invalid_input("Source path must not contain '..'"));
     }
-    let source_canon = tokio::fs::canonicalize(raw_path).await.map_err(|e| {
-        invalid_input(format!(
-            "Source folder {} does not exist or cannot be read: {e}",
-            raw_path.display()
-        ))
-    })?;
+    let denied = || {
+        permission_denied("Choose your own music folder or a folder inside an approved import root")
+    };
+    let check_access = |path: &Path| {
+        if actor.role.is_admin() {
+            return Ok(());
+        }
+        let allowed = path.starts_with(target_canon)
+            || policy_roots
+                .iter()
+                .any(|root| path != root.as_path() && path.starts_with(root));
+        if !allowed
+            || other_user_dirs
+                .iter()
+                .any(|other| overlap(path, other).is_some())
+        {
+            return Err(denied());
+        }
+        Ok(())
+    };
+    check_access(raw_path)?;
+    let source_canon = match tokio::fs::canonicalize(raw_path).await {
+        Ok(path) => path,
+        Err(e) => {
+            // A missing child can still have a symlinked parent outside the allowed folders.
+            if !actor.role.is_admin() {
+                let path = raw_path.to_owned();
+                let resolved = tokio::task::spawn_blocking(move || canonical_folder_path(&path))
+                    .await
+                    .map_err(|_| denied())?
+                    .map_err(|_| denied())?;
+                check_access(&resolved)?;
+            }
+            return Err(invalid_input(format!(
+                "Source folder {} does not exist or cannot be read: {e}",
+                raw_path.display()
+            )));
+        }
+    };
+    check_access(&source_canon)?;
     let meta = tokio::fs::metadata(&source_canon).await.map_err(|e| {
         invalid_input(format!(
             "Could not inspect source folder {}: {e}",
@@ -219,15 +253,6 @@ pub(crate) async fn validate_source_with_policy(
                 }
             }
         }
-        if !actor.role.is_admin() {
-            for other in &other_user_dirs {
-                if overlap(&source_canon, other).is_some() {
-                    return Err(permission_denied(
-                        "Source folder overlaps another user's private library folder",
-                    ));
-                }
-            }
-        }
         return Ok((
             source_canon,
             target_canon.to_path_buf(),
@@ -252,30 +277,6 @@ pub(crate) async fn validate_source_with_policy(
                         ));
                     }
                 }
-            }
-        }
-    }
-
-    if !actor.role.is_admin() {
-        if matched_root.is_none() {
-            return Err(permission_denied(
-                "Source folder must be strictly inside an admin-approved folder root",
-            ));
-        }
-        for other in &other_user_dirs {
-            if let Some(kind) = overlap(&source_canon, other) {
-                let msg = match kind {
-                    Overlap::Equal => {
-                        "Source folder is another user's private library folder"
-                    }
-                    Overlap::Contains => {
-                        "Source folder contains another user's private library folder"
-                    }
-                    Overlap::Inside => {
-                        "Source folder is inside another user's private library folder"
-                    }
-                };
-                return Err(permission_denied(msg));
             }
         }
     }
@@ -1276,6 +1277,71 @@ mod tests {
             .code,
             FailureCode::PermissionNotGranted
         );
+
+        // Non-admin: a path they may not scan is refused with the same words whether it is
+        // missing, a file or a folder, so the answer does not say what the disk holds.
+        std::fs::write(outside.join("notes.txt"), b"x").unwrap();
+        std::fs::write(bob_lib.join("track.flac"), b"x").unwrap();
+        std::fs::create_dir_all(bob_lib.join("Album")).unwrap();
+        let refusal = |path: PathBuf| {
+            let (alice, alice_lib, folders, roots) = (&alice, &alice_lib, &folders, &roots);
+            async move {
+                let failure = validate_source_with_policy(
+                    alice,
+                    alice_lib,
+                    Some(path.to_str().unwrap()),
+                    folders,
+                    roots,
+                )
+                .await
+                .unwrap_err();
+                (failure.code, failure.message)
+            }
+        };
+        let outside_roots = refusal(outside.clone()).await;
+        assert_eq!(outside_roots.0, FailureCode::PermissionNotGranted);
+        for path in [
+            outside.join("notes.txt"),
+            outside.join("missing"),
+            root.join("missing/deeper"),
+            PathBuf::from("/etc/passwd"),
+            PathBuf::from("/no-such-folder-here"),
+        ] {
+            assert_eq!(refusal(path.clone()).await, outside_roots, "{path:?}");
+        }
+        let in_bobs = refusal(bob_lib.join("Album")).await;
+        assert_eq!(in_bobs.0, FailureCode::PermissionNotGranted);
+        for path in [bob_lib.join("track.flac"), bob_lib.join("missing")] {
+            assert_eq!(refusal(path.clone()).await, in_bobs, "{path:?}");
+        }
+        #[cfg(unix)]
+        for (dir, destination, expected) in [
+            ("private", &bob_lib, &in_bobs),
+            ("outside", &outside, &outside_roots),
+        ] {
+            let alias = shared_drop.join(dir);
+            std::os::unix::fs::symlink(destination, &alias).unwrap();
+            assert_eq!(
+                refusal(alias.clone()).await,
+                refusal(destination.clone()).await
+            );
+            assert_eq!(&refusal(alias.join("missing")).await, expected);
+        }
+        // A path they may scan is still told apart, so a typing mistake is clear.
+        let typo = refusal(shared_drop.join("mising")).await;
+        assert_eq!(typo.0, FailureCode::InvalidInput);
+        assert!(typo.1.contains("does not exist"), "{}", typo.1);
+        // An admin is still told what is wrong with any path.
+        let admin_missing = validate_source_with_policy(
+            &admin,
+            &alice_lib,
+            Some(outside.join("missing").to_str().unwrap()),
+            &folders,
+            &roots,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(admin_missing.code, FailureCode::InvalidInput);
 
         // Admin: outside approved root allowed, and exclude_dirs contains other users' libraries
         let (_, _, in_place, excludes) = validate_source_with_policy(

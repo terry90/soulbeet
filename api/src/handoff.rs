@@ -26,7 +26,7 @@ use crate::oauth::secrets::{hash, s256, valid_verifier};
 pub const QR_PAIR_TTL_SECS: i64 = 90;
 /// How long a native OIDC handoff code remains redeemable (seconds).
 pub const OIDC_NATIVE_TTL_SECS: i64 = 60;
-/// Maximum consecutive wrong manual code guesses before active pairing codes auto-revoke.
+/// Wrong guesses allowed before the manual fallback expires independently of its QR token.
 pub const MAX_MANUAL_CODE_ATTEMPTS: i64 = 5;
 /// Retention window after expiry before `prune_in` deletes rows so an open modal
 /// can still observe terminal `expired`/`redeemed`/`revoked` status.
@@ -46,9 +46,20 @@ const HANDOFF_WINDOW: Duration = Duration::from_secs(60);
 pub(crate) static PAIRING_CREATE_LIMITER: LazyLock<WindowLimiter> =
     LazyLock::new(|| WindowLimiter::new(15, Duration::from_secs(60)));
 
-/// Server-wide failure cap + exponential backoff for unauthenticated handoff
-/// redemptions (`/api/auth/pairing/redeem` and `/api/auth/handoff/exchange`).
+/// Server-wide failure cap + exponential backoff for unauthenticated
+/// redemptions by manual code (`/api/auth/pairing/redeem`).
 pub(crate) static HANDOFF_LIMITER: LazyLock<HandoffLimiter> = LazyLock::new(HandoffLimiter::new);
+
+/// Whether a pairing redemption is one `HANDOFF_LIMITER` counts: one by the
+/// 8-character manual code alone, which 40 bits make worth guessing. A QR
+/// token or a native sign-in code is 256 random bits, so it is never
+/// counted, and whoever spends the server's budget on wrong manual codes
+/// cannot keep a phone from scanning a QR code or a native app from
+/// finishing its single sign-on.
+pub(crate) fn redeems_by_manual_code(token: Option<&str>, manual_code: Option<&str>) -> bool {
+    let given = |value: Option<&str>| value.is_some_and(|v| !v.trim().is_empty());
+    given(manual_code) && !given(token)
+}
 
 #[derive(Default)]
 struct HandoffLimiterState {
@@ -58,7 +69,7 @@ struct HandoffLimiterState {
     blocked_until: Option<Instant>,
 }
 
-/// Server-wide brute-force limiter for device handoff redemption endpoints.
+/// Server-wide brute-force limiter for pairing redemptions by manual code.
 pub struct HandoffLimiter {
     state: Mutex<HandoffLimiterState>,
 }
@@ -605,11 +616,11 @@ async fn record_failed_manual_guess_in(
     sqlx::query(
         "UPDATE device_handoff_codes \
          SET failed_attempts = failed_attempts + 1, \
-             revoked_at = CASE WHEN failed_attempts + 1 >= ? THEN ? ELSE revoked_at END \
-         WHERE kind = 'qr_pair' AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?",
+             manual_code_hash = CASE WHEN failed_attempts + 1 >= ? THEN NULL ELSE manual_code_hash END \
+         WHERE kind = 'qr_pair' AND manual_code_hash IS NOT NULL \
+           AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?",
     )
     .bind(MAX_MANUAL_CODE_ATTEMPTS)
-    .bind(now)
     .bind(now)
     .execute(conn)
     .await?;
@@ -854,6 +865,19 @@ mod tests {
     }
 
     #[test]
+    fn only_a_redemption_by_manual_code_alone_is_counted() {
+        assert!(redeems_by_manual_code(None, Some("ABCD-EFGH")));
+        assert!(redeems_by_manual_code(Some("  "), Some("ABCD-EFGH")));
+        // Malformed or not, a manual code is a guess.
+        assert!(redeems_by_manual_code(None, Some("x")));
+        assert!(!redeems_by_manual_code(Some("qr-token"), None));
+        assert!(!redeems_by_manual_code(Some("qr-token"), Some(" ")));
+        // Both or neither is a bad request, refused before any code is read.
+        assert!(!redeems_by_manual_code(Some("qr-token"), Some("ABCD-EFGH")));
+        assert!(!redeems_by_manual_code(None, None));
+    }
+
+    #[test]
     fn handoff_limiter_enforces_backoff_and_window_cap() {
         let limiter = HandoffLimiter::new();
         let t0 = Instant::now();
@@ -1034,29 +1058,52 @@ mod tests {
             PairingState::Pending
         );
 
-        // 3. 5 wrong manual guesses auto-revoke the active code.
+        // A manual lockout leaves the single-use QR valid until its original expiry.
+        let wrong = if b.manual_code == "0000-0000" {
+            "1111-1111"
+        } else {
+            "0000-0000"
+        };
         for _ in 0..MAX_MANUAL_CODE_ATTEMPTS {
-            let err = redeem_qr_pairing_in(&db, None, Some("0000-0000"), None, None, 2_010, |_| {
+            assert_eq!(
+                redeem_qr_pairing_in(&db, None, Some(wrong), None, None, 2_010, |_| false)
+                    .await
+                    .unwrap_err(),
+                HandoffError::InvalidOrExpired
+            );
+        }
+        let status = get_pairing_status_in(&db, &b.pairing_id, "u1", 2_011)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.state, PairingState::Pending);
+        assert_eq!(status.expires_in_secs, Some(84));
+        assert_eq!(
+            redeem_qr_pairing_in(&db, None, Some(&b.manual_code), None, None, 2_012, |_| {
                 false
             })
             .await
-            .unwrap_err();
-            assert_eq!(err, HandoffError::InvalidOrExpired);
-        }
-        assert_eq!(
-            get_pairing_status_in(&db, &b.pairing_id, "u1", 2_011)
-                .await
-                .unwrap()
-                .unwrap()
-                .state,
-            PairingState::Revoked
+            .unwrap_err(),
+            HandoffError::InvalidOrExpired
         );
-        // Even the real manual code is now rejected.
+        let attempts: i64 = sqlx::query_scalar(
+            "SELECT failed_attempts FROM device_handoff_codes WHERE id = ? AND manual_code_hash IS NULL",
+        )
+        .bind(&b.pairing_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(attempts, MAX_MANUAL_CODE_ATTEMPTS);
+        let token = parse_pairing_uri(&b.qr_uri).unwrap().token;
+        let paired = redeem_qr_pairing_in(&db, Some(&token), None, None, None, 2_013, |_| false)
+            .await
+            .unwrap();
+        assert_eq!(paired.user_id, "u1");
         assert_eq!(
-            redeem_qr_pairing_in(&db, None, Some(&b.manual_code), None, None, 2_012, |_| false)
+            redeem_qr_pairing_in(&db, Some(&token), None, None, None, 2_014, |_| false)
                 .await
                 .unwrap_err(),
-            HandoffError::InvalidOrExpired
+            HandoffError::AlreadyUsed
         );
 
         // 4. Creator signs out (revoked_sessions) or changes password -> QR dies instantly.
