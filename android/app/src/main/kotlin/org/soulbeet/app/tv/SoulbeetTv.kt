@@ -14,6 +14,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -97,6 +99,7 @@ internal fun SoulbeetTv(viewModel: MainViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val input = LocalInputModeManager.current
     LaunchedEffect(input) { input.requestInputMode(InputMode.Keyboard) }
+    KeepTvOn(state.playback.tvPlaybackActive)
     SoulbeetTheme(oledMode = state.config.oledMode) {
         val colors = LocalSoulbeetColors.current
         val remote = if (state.showNowPlayingSheet) null else state.tvHandoff
@@ -129,6 +132,16 @@ internal fun SoulbeetTv(viewModel: MainViewModel) {
                 TvHeader(state.config.deviceName, if (home) viewModel::disconnectSession else null)
             }
         }
+    }
+}
+
+/** A TV counts only the remote as use. Without this it starts its screensaver and then turns off under the music. */
+@Composable
+internal fun KeepTvOn(playing: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(view, playing) {
+        view.keepScreenOn = playing
+        onDispose { view.keepScreenOn = false }
     }
 }
 
