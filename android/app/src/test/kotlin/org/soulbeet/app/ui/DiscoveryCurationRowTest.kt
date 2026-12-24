@@ -89,7 +89,7 @@ class DiscoveryCurationRowTest {
     private var width by mutableStateOf(350.dp)
     private var off by mutableStateOf(DecisionsOff())
 
-    private fun show(size: DecisionSize, keepsRoom: Boolean = false) {
+    private fun show(size: DecisionSize, keepsRoom: Boolean = false, onNext: (() -> Unit)? = null) {
         decisions = SongDecisions { about, decision ->
             if (!saves || decisions.begin(about, decision)) asked += "$decision ${about.trackId}"
         }
@@ -104,7 +104,7 @@ class DiscoveryCurationRowTest {
             ) {
                 SoulbeetTheme {
                     Box(Modifier.padding(20.dp).then(if (size == DecisionSize.WORDS) Modifier.width(width) else Modifier)) {
-                        Row(Modifier.testTag("Control")) { DiscoveryCurationRow(song, size, keepsRoom = keepsRoom) }
+                        Row(Modifier.testTag("Control")) { DiscoveryCurationRow(song, size, keepsRoom = keepsRoom, onNext = onNext) }
                     }
                 }
             }
@@ -272,6 +272,28 @@ class DiscoveryCurationRowTest {
         compose.runOnIdle { song = next.copy(isDiscovery = false, isStarred = true) }
         place(2).assertContentDescriptionEquals("Favorited")
         assertEquals("an own song keeps the room too", control, compose.onNodeWithTag("Control").getUnclippedBoundsInRoot())
+    }
+
+    @Test
+    fun nextStandsInThePlaceOfDropWhichWaitsLongerThere() {
+        show(DecisionSize.CIRCLES, onNext = { asked += "NEXT ${song.trackId}" })
+        val before = bounds(0, 2)
+        compose.runOnIdle { song = pick.copy(isDiscovery = false) }
+        place(0).assertContentDescriptionEquals("Next track")
+        assertEquals("nothing moves", before, bounds(0, 2))
+        compose.runOnIdle { song = next.copy(isDiscovery = false) }
+        passes(600)
+        press(0)
+        compose.runOnIdle { song = pick.copy(isDiscovery = false) }
+        press(0)
+        compose.runOnIdle { song = next }
+        place(0).assertContentDescriptionEquals("Drop")
+        passes(700)
+        press(0)
+        press(2)
+        passes(900)
+        press(0)
+        compose.runOnIdle { assertEquals(listOf("NEXT song-b", "NEXT song-a", "KEEP song-b", "DROP song-b"), asked) }
     }
 
     @Test

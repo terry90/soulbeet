@@ -100,8 +100,9 @@ fn compute_volume_pct(volume: f32, muted: bool) -> u32 {
 pub(super) fn PlayerScrubber(
     track_id: Option<String>,
     has_track: bool,
-    codec_badge: Option<String>,
     #[props(default)] full_width: bool,
+    /// Shown with `on_badge`.
+    codec_badge: Option<String>,
     /// Puts the times under the rail, with the format between them as a button.
     #[props(default)]
     on_badge: Option<EventHandler<()>>,
@@ -143,8 +144,8 @@ pub(super) fn PlayerScrubber(
     } else if full_width {
         "flex items-center gap-2.5 w-full"
     } else {
-        // As high as its highest part, so that nothing above it moves when the format goes.
-        "flex items-center gap-2.5 w-full h-[24px] max-w-xl"
+        // As high as its digits, so that what can be seen stands in the middle of the bar.
+        "flex items-center gap-2.5 w-full h-[8px] max-w-xl"
     };
 
     let rail_height_class = match (full_width, is_dragging) {
@@ -170,7 +171,8 @@ pub(super) fn PlayerScrubber(
     let scrubber_hit_height = match (stacked, full_width) {
         (true, _) => "order-first basis-full h-[44px] -my-[10px]",
         (_, true) => "h-10",
-        _ => "h-5",
+        // In pixels: with larger text it would reach over Play.
+        _ => "h-[20px]",
     };
     let (elapsed_class, left_class) = if stacked {
         ("flex-1 text-left", "order-last flex-1 text-right")
@@ -341,14 +343,6 @@ pub(super) fn PlayerScrubber(
                             onclick: move |_| on_badge.call(()),
                             "{badge}"
                         }
-                    }
-                }
-            } else if !full_width {
-                // Kept while the format is not known, so that the rail and the buttons above stay where they are.
-                span { class: "hidden @min-[330px]:inline-flex w-[100px] shrink-0",
-                    span { class: "px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold whitespace-nowrap",
-                        class: if badge.is_none() { "invisible" },
-                        {badge.as_deref().map_or_else(|| "\u{a0}".to_string(), |badge| badge.replace(" · ", " "))}
                     }
                 }
             }
@@ -1086,13 +1080,14 @@ pub fn StudioPlayerBar(
                     }
 
                     // Their two places are held for every song and without one, so that nothing
-                    // moves under the finger when the next one comes.
+                    // moves under the finger when the next one comes. Next stands in the first one
+                    // when the song needs no Drop.
                     if let Some(track) = current.clone().filter(|_| song_tools) {
                         DiscoveryDecision {
                             song: DecisionSong::from(&track),
                             size: DecisionSize::Finger,
-                            keeps_room: true,
                             shortcuts: true,
+                            on_next: move |()| player.next(),
                             on_decide: move |decision| on_decide.call((track.clone(), decision)),
                         }
                     } else {
@@ -1143,7 +1138,8 @@ pub fn StudioPlayerBar(
             }
 
             // ================================================================
-            // TABLET (sm..md): Dedicated full-width seek bar flanked by Shuffle & Repeat
+            // TABLET (sm..md): Dedicated full-width seek bar flanked by Shuffle & Repeat, whose icons
+            // stand on the margin like the ends of the row below
             // ================================================================
             div { class: "hidden sm:flex w-full items-center gap-2 md:hidden",
                 button {
@@ -1152,18 +1148,17 @@ pub fn StudioPlayerBar(
                     aria_label: "{t.player_toggle_shuffle()}",
                     title: "{t.player_shuffle()}",
                     class: if state.shuffle {
-                        "min-w-[36px] min-h-[36px] w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-leaf-text bg-beet-leaf-surface shrink-0 cursor-pointer transition-colors"
+                        "size-[36px] -ml-[10px] rounded-[8px] inline-flex items-center justify-center text-beet-leaf-text bg-beet-leaf-surface shrink-0 cursor-pointer transition-colors"
                     } else {
-                        "min-w-[36px] min-h-[36px] w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary shrink-0 cursor-pointer transition-colors"
+                        "size-[36px] -ml-[10px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary shrink-0 cursor-pointer transition-colors"
                     },
                     onclick: move |_| player.toggle_shuffle(),
-                    IconShuffle { size: 15 }
+                    IconShuffle { size: 16 }
                 }
                 div { class: "flex-1 min-w-0",
                     PlayerScrubber {
                         track_id: current.as_ref().map(|t| t.id.clone()),
                         has_track,
-                        codec_badge: None,
                         full_width: true,
                     }
                 }
@@ -1172,15 +1167,15 @@ pub fn StudioPlayerBar(
                     aria_label: "{repeat_aria_label(state.repeat, t)}",
                     title: "{repeat_aria_label(state.repeat, t)}",
                     class: if state.repeat != RepeatMode::Off {
-                        "min-w-[36px] min-h-[36px] w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-leaf-text bg-beet-leaf-surface shrink-0 cursor-pointer transition-colors"
+                        "size-[36px] -mr-[10px] rounded-[8px] inline-flex items-center justify-center text-beet-leaf-text bg-beet-leaf-surface shrink-0 cursor-pointer transition-colors"
                     } else {
-                        "min-w-[36px] min-h-[36px] w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary shrink-0 cursor-pointer transition-colors"
+                        "size-[36px] -mr-[10px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary shrink-0 cursor-pointer transition-colors"
                     },
                     onclick: move |_| player.cycle_repeat(),
                     if state.repeat == RepeatMode::One {
-                        IconRepeatOne { size: 15 }
+                        IconRepeatOne { size: 16 }
                     } else {
-                        IconRepeat { size: 15 }
+                        IconRepeat { size: 16 }
                     }
                 }
             }
@@ -1200,13 +1195,13 @@ pub fn StudioPlayerBar(
                     let song = current.as_ref().map(DecisionSong::from).unwrap_or_default();
                     move |evt: KeyboardEvent| pressed_on.begins_by_key(&evt, &song)
                 },
-                // Cover Art (44px on tablet, 52px on desktop)
+                // Cover Art (as high as Play on tablet, 52px on desktop)
                 button {
                     r#type: "button",
                     aria_label: "{t.player_open_inspector()}",
                     title: "{t.player_inspect_current()}",
                     disabled: !has_track,
-                    class: "group relative w-11 h-11 md:w-[52px] md:h-[52px] rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle hover:border-beet-border-strong disabled:hover:border-beet-border-subtle disabled:cursor-not-allowed disabled:pointer-events-none shrink-0 flex items-center justify-center cursor-pointer transition-colors",
+                    class: "group relative size-[40px] md:size-[52px] rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle hover:border-beet-border-strong disabled:hover:border-beet-border-subtle disabled:cursor-not-allowed disabled:pointer-events-none shrink-0 flex items-center justify-center cursor-pointer transition-colors",
                     onclick: move |_| open_inspector(),
                     if let Some(ref url) = show_art {
                         {
@@ -1397,7 +1392,7 @@ pub fn StudioPlayerBar(
                                                     rating_popover_open.toggle();
                                                 }
                                             },
-                                            IconStar { size: 12, filled: track.rating > 0 }
+                                            IconStar { size: if track.rating > 0 { 12 } else { 16 }, filled: track.rating > 0 }
                                             if track.rating > 0 {
                                                 span { "{track.rating}" }
                                             }
@@ -1459,20 +1454,21 @@ pub fn StudioPlayerBar(
             }
 
             // CENTER: Transport + Isolated Scrubber (scrubber shown inline on md+; full-width row on mobile)
-            div { class: "flex flex-col items-center justify-center gap-1 shrink-0 md:w-full md:max-w-xl md:justify-self-center",
-                div { class: "flex items-center gap-1.5 sm:gap-2.5 md:gap-0 md:justify-between md:w-full md:max-w-[208px]",
+            div { class: "flex flex-col items-center justify-center gap-[12px] shrink-0 md:@container md:w-full md:max-w-xl md:justify-self-center",
+                // The margins make equal gaps between what can be seen: Play fills its button, an icon does not.
+                div { class: "relative flex items-center justify-center gap-[8px] md:gap-0 md:w-full",
                     button {
                         r#type: "button",
                         aria_pressed: if state.shuffle { "true" } else { "false" },
                         aria_label: "{t.player_toggle_shuffle()}",
                         title: "{t.player_shuffle()}",
                         class: if state.shuffle {
-                            "hidden md:inline-flex w-[32px] h-[32px] rounded-[8px] items-center justify-center text-beet-leaf-text bg-beet-leaf-surface hover:bg-beet-surface-high hover:brightness-110 cursor-pointer transition-[color,background-color,filter]"
+                            "hidden md:inline-flex md:mr-[4px] w-[32px] h-[32px] rounded-[8px] items-center justify-center text-beet-leaf-text bg-beet-leaf-surface hover:bg-beet-surface-high hover:brightness-110 cursor-pointer transition-[color,background-color,filter]"
                         } else {
-                            "hidden md:inline-flex w-[32px] h-[32px] rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
+                            "hidden md:inline-flex md:mr-[4px] w-[32px] h-[32px] rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
                         },
                         onclick: move |_| player.toggle_shuffle(),
-                        IconShuffle { size: 15 }
+                        IconShuffle { size: 16 }
                     }
 
                     button {
@@ -1481,7 +1477,7 @@ pub fn StudioPlayerBar(
                         title: "{t.player_previous_shortcut()}",
                         disabled: !has_track,
                         aria_disabled: away.then_some("true"),
-                        class: "aria-disabled:opacity-40 aria-disabled:cursor-default w-[36px] h-[36px] md:w-[32px] md:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                        class: "aria-disabled:opacity-40 aria-disabled:cursor-default max-md:ml-[12px] w-[36px] h-[36px] md:w-[32px] md:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                         onclick: move |_| player.previous(),
                         IconSkipBack { size: 16 }
                     }
@@ -1492,14 +1488,14 @@ pub fn StudioPlayerBar(
                         status: state.status.clone(),
                         notice,
                         song: song_title.clone(),
-                        icon: 17,
+                        icon: 18,
                         tooltip: t.player_play_pause_shortcut(),
                         disabled: !has_track && state.queue.is_empty(),
                         away,
                         class: if action_beside_song {
-                            "w-[40px] h-[40px] rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 cursor-pointer transition-[filter,transform] lg:invisible"
+                            "md:mx-[12px] size-[40px] rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 cursor-pointer transition-[filter,transform] lg:invisible"
                         } else {
-                            "w-[40px] h-[40px] rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]"
+                            "md:mx-[12px] size-[40px] rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]"
                         },
                         onmounted: move |evt: MountedEvent| wide_play.set(Some(evt.data())),
                         onfocus: move |_| play_focused.set(true),
@@ -1519,7 +1515,7 @@ pub fn StudioPlayerBar(
                         title: "{t.player_next_shortcut()}",
                         disabled: !has_track,
                         aria_disabled: away.then_some("true"),
-                        class: "aria-disabled:opacity-40 aria-disabled:cursor-default w-[36px] h-[36px] md:w-[32px] md:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                        class: "aria-disabled:opacity-40 aria-disabled:cursor-default max-md:mr-[12px] w-[36px] h-[36px] md:w-[32px] md:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                         onclick: move |_| player.next(),
                         IconSkipForward { size: 16 }
                     }
@@ -1529,30 +1525,37 @@ pub fn StudioPlayerBar(
                         aria_label: "{repeat_aria_label(state.repeat, t)}",
                         title: "{repeat_aria_label(state.repeat, t)}",
                         class: if state.repeat != RepeatMode::Off {
-                            "hidden md:inline-flex w-[32px] h-[32px] rounded-[8px] items-center justify-center text-beet-leaf-text bg-beet-leaf-surface hover:bg-beet-surface-high hover:brightness-110 cursor-pointer transition-[color,background-color,filter]"
+                            "hidden md:inline-flex md:ml-[4px] w-[32px] h-[32px] rounded-[8px] items-center justify-center text-beet-leaf-text bg-beet-leaf-surface hover:bg-beet-surface-high hover:brightness-110 cursor-pointer transition-[color,background-color,filter]"
                         } else {
-                            "hidden md:inline-flex w-[32px] h-[32px] rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
+                            "hidden md:inline-flex md:ml-[4px] w-[32px] h-[32px] rounded-[8px] items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
                         },
                         onclick: move |_| player.cycle_repeat(),
                         if state.repeat == RepeatMode::One {
-                            IconRepeatOne { size: 15 }
+                            IconRepeatOne { size: 16 }
                         } else {
-                            IconRepeat { size: 15 }
+                            IconRepeat { size: 16 }
+                        }
+                    }
+
+                    // Out of the way of the buttons, so that they and the rail stay in the middle. It ends with the time below.
+                    if let Some(badge) = current.as_ref().and_then(|t| t.codec_badge.as_deref()).filter(|badge| !badge.trim().is_empty()) {
+                        span { class: "absolute right-[5px] hidden @min-[416px]:inline-flex px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold whitespace-nowrap",
+                            {badge.replace(" · ", " ")}
                         }
                     }
                 }
 
-                div { class: "@container hidden md:flex w-full justify-center",
+                div { class: "hidden md:flex w-full justify-center",
                     PlayerScrubber {
                         track_id: current.as_ref().map(|t| t.id.clone()),
                         has_track,
-                        codec_badge: current.as_ref().and_then(|t| t.codec_badge.clone()),
                     }
                 }
             }
 
             // RIGHT: Drawer Toggles, Connect Switcher, Volume (visible from md+ 768px)
-            div { class: "flex items-center justify-end gap-[4px] shrink-0",
+            // On a tablet the icon of Devices ends it, on the margin.
+            div { class: "flex items-center justify-end gap-[4px] shrink-0 -mr-[8px] md:mr-0",
                 BarRuler {
                     on_words: move |width| words_width.set(width),
                     on_choices: move |width| choices_width.set(width),
@@ -2280,15 +2283,14 @@ mod tests {
     }
 
     #[test]
-    fn the_buttons_stay_where_they_are_when_the_format_is_not_known() {
-        let badge = r#"px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle"#;
+    fn the_format_takes_no_room_from_the_buttons_and_the_rail() {
         let bar = |codec_badge| {
             let track = PlayerTrack { id: "t1".into(), title: "Own".into(), codec_badge, ..Default::default() };
             render_player_bar(track, false, None)
         };
         let (known, unknown) = (bar(Some("FLAC".into())), bar(None));
-        assert_eq!(known.matches(badge).count(), 1, "{known}");
-        assert_eq!(unknown.matches(badge).count(), 1, "it is higher than the time beside it: {unknown}");
+        assert_eq!(known.matches("absolute right-[5px] hidden").count(), 1, "{known}");
+        assert!(!unknown.contains("absolute right-[5px] hidden"), "{unknown}");
     }
 
     #[test]

@@ -918,7 +918,7 @@ pub fn StudioMobileNav(
                             key: "mob-{section.href()}",
                             href: "{section.href()}",
                             aria_current: if is_active { Some("page") } else { None },
-                            class: "flex-1 min-w-0 px-0.5 flex flex-col items-center justify-center gap-0.5 min-h-[48px] h-12 rounded-[8px] transition-colors cursor-pointer {cls}",
+                            class: "flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 min-h-[48px] h-12 rounded-[8px] transition-colors cursor-pointer {cls}",
                             onclick: move |evt| {
                                 evt.prevent_default();
                                 on_navigate.call(section);
@@ -939,7 +939,8 @@ pub fn StudioMobileNav(
                                     }
                                 }
                             }
-                            span { class: "text-[10px] font-medium leading-tight tracking-[-0.015em] truncate max-w-full", "{section.label(t)}" }
+                            // As large as the longest word of all languages has room for.
+                            span { class: "text-[10px] min-[360px]:text-[11px] min-[390px]:text-[12px] font-medium leading-tight tracking-[-0.015em] truncate max-w-full", "{section.label(t)}" }
                         }
                     }
                 }

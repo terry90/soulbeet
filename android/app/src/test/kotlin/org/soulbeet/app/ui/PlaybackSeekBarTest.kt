@@ -247,6 +247,10 @@ class PlaybackSeekBarTest {
         val rail = bounds("MiniPlayerRail")
         val divider = bounds("PlayerDivider")
         val icon = bounds("TabIcon-HOME")
+        val art = bounds("MiniPlayerArtwork")
+        assertEquals("the progress begins with the cover", art.left, rail.left, 1f)
+        assertEquals("the line above the tabs too", art.left, divider.left, 1f)
+        assertEquals(panel.right - divider.right, panel.right - rail.right, 1f)
         assertEquals(divider.center.y - rail.center.y, icon.top - divider.center.y, 1.5f)
         compose.onRoot().performTouchInput { click(divider.center + Offset(0f, 4.dp.toPx())) }
         compose.runOnIdle { assertTrue(seeks.isEmpty()) }
@@ -399,7 +403,7 @@ class PlaybackSeekBarTest {
         val content = bounds("WidePlayerContent")
         with(compose.density) {
             assertEquals(100.dp.toPx(), content.height, 1f)
-            assertEquals(6.dp.toPx(), bounds("wide-player").top - content.top, 1f)
+            assertEquals(14.dp.toPx(), bounds("wide-player").top - content.top, 1f)
         }
         assertEquals(content.center.y, divider.center.y, 1f)
         assertTrue(divider.height > divider.width)

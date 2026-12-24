@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -91,6 +93,9 @@ import org.soulbeet.media.SongDecisionLock
 /** How long "Kept" stands in the place of Keep. */
 private const val KEPT_MS = 2_000L
 
+/** How long Drop takes no press where Next stood before: a listener who skips songs presses there again. */
+private const val DROP_AFTER_NEXT_MS = 1_500L
+
 /** A quick answer shows no spinner. */
 private const val SAVING_SHOWS_MS = 300L
 
@@ -108,6 +113,9 @@ private val PillIcon = 16.dp
 private val IconToWord = 6.dp
 private val Circle = 40.dp
 private val CircleIcon = 18.dp
+
+/** The sign of Next fills half of its picture: as large as the heart beside it. */
+private val NextIcon = 26.dp
 private val Target = 48.dp
 
 /** The narrowest place with words is the card on Discover: the margins, its insides, its border. */
@@ -133,6 +141,7 @@ private enum class Face(val word: Int, val icon: ImageVector, val decision: Song
     FAVORITE(R.string.player_favorite_short, DecisionIcons.Heart, SongDecision.FAVORITE),
     FAVORITED(R.string.player_favorited, DecisionIcons.HeartFilled, SongDecision.FAVORITE),
     RADIO(R.string.player_radio, DecisionIcons.Radio, SongDecision.RADIO),
+    NEXT(R.string.android_player_next_cd, Icons.Filled.SkipNext, null),
 }
 
 /** Everything a place can ever say, so that it is as wide as the longest from the start. */
@@ -159,6 +168,7 @@ private class ShownSong {
  *
  * @param keepsRoom holds the width of a Discovery song also for a song of the library, so that Drop
  *   never comes to the place of the button beside it.
+ * @param onNext puts Next where Drop stands, for a song that needs none.
  * @param reachesUp what the circles' targets take from the space above instead of the row's own height.
  */
 @Composable
@@ -168,8 +178,9 @@ fun DiscoveryCurationRow(
     modifier: Modifier = Modifier,
     off: DecisionOff? = LocalDecisionsOff.current.of(song),
     keepsRoom: Boolean = false,
+    onNext: (() -> Unit)? = null,
     reachesUp: Dp = 0.dp,
-    /** The heart that is off, where the player bar takes the colour of the cover. */
+    /** The heart that is off and Next, where the player bar takes the colour of the cover. */
     quietHeart: Color = LocalSoulbeetColors.current.textSecondary,
     /** In a list that the song can leave with its heart. */
     onHeart: (() -> Unit)? = null,
@@ -184,13 +195,17 @@ fun DiscoveryCurationRow(
     val pressedOn = remember { arrayOfNulls<DecisionSong>(1) }
     val before = remember { arrayOfNulls<DecisionSong>(1) }
     val otherKind = remember { SongDecisionLock() }
+    val wasNext = remember { SongDecisionLock() }
     val waitedBefore = remember { booleanArrayOf(waiting) }
     SideEffect {
         val last = before[0]
         if (last != null && !last.isSameAs(song)) {
             decisions.placeChanged(last, song)
             // Other buttons came with the song, and Drop may stand where the stars were.
-            if (waitedBefore[0] != waiting) otherKind.close()
+            if (waitedBefore[0] != waiting) {
+                otherKind.close()
+                if (waiting && onNext != null) wasNext.close(DROP_AFTER_NEXT_MS)
+            }
         }
         before[0] = song
         waitedBefore[0] = waiting
@@ -217,7 +232,7 @@ fun DiscoveryCurationRow(
     val faces: List<Face?> = when {
         waiting -> listOf(Face.DROP, Face.FAVORITE_AND_KEEP.takeIf { size == DecisionSize.WORDS }, Face.KEEP)
         size == DecisionSize.WORDS -> listOf(Face.REMOVE, heart, if (justKept) Face.KEPT else Face.RADIO)
-        else -> listOf(null, null, if (justKept) Face.KEPT else heart)
+        else -> listOf(Face.NEXT.takeIf { onNext != null }, null, if (justKept) Face.KEPT else heart)
     }
     val turning = when (saving) {
         null -> null
@@ -238,11 +253,18 @@ fun DiscoveryCurationRow(
     fun press(at: Int, face: Face) {
         val beganOn = pressedOn[0].also { pressedOn[0] = null }
         val ownPress = shown.places[at].press()
-        val decision = face.decision ?: return
         val otherSong = beganOn != null && !beganOn.isSameAs(song)
+        if (face == Face.NEXT) {
+            if (otherSong || otherKind.isClosed) return
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onNext?.invoke()
+            return
+        }
+        val decision = face.decision ?: return
         // Radio comes where Kept stood.
         val secondTap = decision == SongDecision.RADIO && !ownPress
         if (off == DecisionOff.LEAVING || saving != null || otherSong || secondTap || otherKind.isClosed) return
+        if (face == Face.DROP && wasNext.isClosed) return
         if (!decisions.takes(song, decision)) return
         if (off == DecisionOff.AWAY) return decisions.decide(song, decision)
         val quiet = face == Face.FAVORITE || face == Face.FAVORITED || face == Face.RADIO
@@ -262,10 +284,12 @@ fun DiscoveryCurationRow(
     ) {
         val face = faces[at]
         if (face != null) {
+            // Also a song that leaves can be skipped.
+            val isOff = if (face == Face.NEXT) off == DecisionOff.AWAY else off != null
             Place(
                 face = face,
-                off = off != null || saving != null || face == Face.KEPT,
-                faded = off != null || spins && turning != at,
+                off = isOff || saving != null || face == Face.KEPT,
+                faded = isOff || spins && turning != at,
                 spins = spins && turning == at,
                 bare = size == DecisionSize.CIRCLES && !waiting,
                 quietHeart = quietHeart,
@@ -490,7 +514,7 @@ private fun BelowLook(state: PlaceState, lines: Int) {
 private fun CircleLook(state: PlaceState, reachesUp: Dp = 0.dp) {
     Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(top = reachesUp)) {
         Box(modifier = Modifier.size(Circle).then(state.surface), contentAlignment = Alignment.Center) {
-            PlaceIcon(state, CircleIcon)
+            PlaceIcon(state, if (state.face == Face.NEXT) NextIcon else CircleIcon)
         }
     }
 }
@@ -526,6 +550,7 @@ private fun Face.fill(colors: SoulbeetColors, pressed: Boolean, bare: Boolean): 
     Face.KEEP -> colors.leafSurface
     Face.KEPT -> if (bare) Color.Transparent else colors.leafSurface
     Face.RADIO -> if (pressed) colors.surfaceHighest else colors.surfaceHigh
+    Face.NEXT -> if (pressed) colors.surfaceHigh else Color.Transparent
 }
 
 private fun Face.edge(colors: SoulbeetColors, pressed: Boolean, bare: Boolean): Color = when (this) {
@@ -534,12 +559,12 @@ private fun Face.edge(colors: SoulbeetColors, pressed: Boolean, bare: Boolean): 
     Face.FAVORITE -> if (bare) Color.Transparent else colors.borderSubtle
     Face.FAVORITED -> if (bare) Color.Transparent else colors.accentText.copy(alpha = 0.35f)
     Face.KEEP -> if (pressed) colors.leafSolid else colors.leafSolid.copy(alpha = 0.4f)
-    Face.KEPT -> Color.Transparent
+    Face.KEPT, Face.NEXT -> Color.Transparent
 }
 
 private fun Face.ink(colors: SoulbeetColors, pressed: Boolean): Color = when (this) {
     Face.DROP, Face.REMOVE -> if (pressed) colors.crimsonText else colors.textSecondary
-    Face.FAVORITE_AND_KEEP, Face.FAVORITE, Face.RADIO -> colors.textPrimary
+    Face.FAVORITE_AND_KEEP, Face.FAVORITE, Face.RADIO, Face.NEXT -> colors.textPrimary
     Face.FAVORITED -> colors.accentText
     Face.KEEP, Face.KEPT -> colors.leafText
 }
@@ -548,7 +573,7 @@ private fun Face.iconTint(colors: SoulbeetColors, pressed: Boolean, quietHeart: 
     Face.DROP -> colors.crimsonText
     Face.REMOVE -> if (pressed) colors.crimsonText else colors.textMuted
     Face.FAVORITE_AND_KEEP, Face.FAVORITED -> colors.accentText
-    Face.FAVORITE -> quietHeart
+    Face.FAVORITE, Face.NEXT -> quietHeart
     Face.RADIO -> colors.textSecondary
     Face.KEEP, Face.KEPT -> colors.leafText
 }

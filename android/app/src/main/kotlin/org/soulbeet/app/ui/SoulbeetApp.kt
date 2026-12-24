@@ -1745,6 +1745,8 @@ internal fun MiniPlayer(
         val nameEnds = if (showConnect && maxWidth < 344.dp) 4.dp else 12.dp
         val song = state.playingSong
         val compact = maxWidth <= 276.dp
+        // The cover, the line above it and the progress begin here.
+        val inside = if (compact) 6.dp else 10.dp
         val artistStyle = if (compact) type.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp) else type.bodySm
         // Drop and Keep have their two places with every song and with none.
         val songPlaces = 2
@@ -1764,8 +1766,7 @@ internal fun MiniPlayer(
         Column(Modifier.onSizeChanged { playerHeightPx = it.height }) {
             MusicStrip(
                 place = place,
-                // Its icon stands on the line of the cover.
-                inside = if (compact) 6.dp else 10.dp,
+                inside = inside,
                 opener = opener,
                 onOpen = onOpenConnect,
                 announce = !state.showNowPlayingSheet && !state.showConnectSheet,
@@ -1907,7 +1908,7 @@ internal fun MiniPlayer(
                         size = DecisionSize.CIRCLES,
                         modifier = Modifier.leavesItsPlaceEmpty(notice.hidesSongTools),
                         off = state.decisionsOff.of(song),
-                        keepsRoom = true,
+                        onNext = onSkipNext,
                         reachesUp = MiniPlayerReach,
                         quietHeart = MiniPlayerSecondary,
                     )
@@ -1945,12 +1946,13 @@ internal fun MiniPlayer(
                     bufferedPositionMs = pb.bufferedPositionMs,
                     onSeekTo = onSeekTo,
                     miniPlayerHeightPx = playerHeightPx,
+                    miniPlayerInside = inside,
                 )
             }
         }
         SeamLightBar(
             active = pb.isBuffering || notice == PlaybackNotice.Trying || state.activeAcquisitionsCount > 0,
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.padding(horizontal = inside),
         )
     }
 }

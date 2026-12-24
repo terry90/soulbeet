@@ -9,7 +9,8 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     monotonic_ms, sleep_ms, ChangingWords, DecisionSong, Decisions, IconCheck, IconHeart,
-    IconLoader, IconRadio, IconThumbsDown, IconTrash2, SongDecision, WordForm, NEXT_SONG_LOCK_MS,
+    IconLoader, IconRadio, IconSkipForward, IconThumbsDown, IconTrash2, SongDecision, WordForm,
+    NEXT_SONG_LOCK_MS,
 };
 
 use super::{use_decision_off, DecisionOff};
@@ -18,6 +19,8 @@ use super::{use_decision_off, DecisionOff};
 const KEPT_MS: u32 = 2_000;
 /// A second press of a double tap, on a place that has just begun to do something else.
 const SAME_PLACE_MS: u64 = 500;
+/// Added to the lock of Drop where Next stood before: a listener who skips songs presses there again.
+const AFTER_NEXT_MS: u64 = 900;
 
 /// Where the control stands. The gap is 8 px between all buttons in every size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,17 +45,6 @@ pub enum DecisionSize {
 impl DecisionSize {
     fn has_words(self) -> bool {
         matches!(self, Self::Page | Self::Panel | Self::Card)
-    }
-
-    /// The width that a Discovery song takes.
-    fn room(self) -> &'static str {
-        match self {
-            Self::Finger => "min-w-[88px]",
-            Self::Pointer { heart: false } => "min-w-[72px] pointer-coarse:min-w-[88px]",
-            Self::Pointer { heart: true } => "min-w-[112px] pointer-coarse:min-w-[136px]",
-            Self::Mini => "min-w-[100px]",
-            _ => "",
-        }
     }
 
     /// What a row shows in this window.
@@ -91,6 +83,7 @@ pub(super) enum Face {
     Remove,
     Heart { on: bool },
     Radio,
+    Next,
 }
 
 impl From<SongDecision> for Face {
@@ -112,7 +105,7 @@ impl Face {
             Self::Drop => SongDecision::Drop,
             Self::FavoriteAndKeep => SongDecision::FavoriteAndKeep,
             Self::Keep => SongDecision::Keep,
-            Self::Kept => return None,
+            Self::Kept | Self::Next => return None,
             Self::Remove => SongDecision::Remove,
             Self::Heart { on } => SongDecision::Favorite(!on),
             Self::Radio => SongDecision::Radio,
@@ -129,6 +122,7 @@ impl Face {
             Self::Heart { on: false } => t.player_favorite_short(),
             Self::Heart { on: true } => t.player_favorited(),
             Self::Radio => t.player_radio(),
+            Self::Next => t.player_next_track(),
         }
     }
 
@@ -138,7 +132,7 @@ impl Face {
             Self::Drop | Self::Remove => Some('X'),
             Self::FavoriteAndKeep | Self::Heart { .. } => Some('S'),
             Self::Keep => Some('P'),
-            Self::Kept | Self::Radio => None,
+            Self::Kept | Self::Radio | Self::Next => None,
         }
     }
 
@@ -150,13 +144,14 @@ impl Face {
             Self::Keep => "bg-beet-leaf-surface border-beet-leaf-solid/40 hover:border-beet-leaf-solid active:border-beet-leaf-solid",
             Self::Kept => "bg-beet-leaf-surface border-transparent",
             Self::Radio => "bg-beet-surface-high border-beet-border-subtle hover:bg-beet-surface-highest active:bg-beet-surface-highest",
+            Self::Next => "border-transparent hover:bg-beet-surface-high active:bg-beet-surface-high",
         }
     }
 
     fn word_color(self) -> &'static str {
         match self {
             Self::Drop | Self::Remove => "text-beet-text-secondary group-hover/place:text-beet-crimson-text group-active/place:text-beet-crimson-text",
-            Self::FavoriteAndKeep | Self::Heart { on: false } | Self::Radio => "text-beet-text-primary",
+            Self::FavoriteAndKeep | Self::Heart { on: false } | Self::Radio | Self::Next => "text-beet-text-primary",
             Self::Heart { on: true } => "text-beet-accent-text",
             Self::Keep | Self::Kept => "text-beet-leaf-text",
         }
@@ -167,7 +162,7 @@ impl Face {
             Self::Drop => "text-beet-crimson-text",
             Self::Remove => "text-beet-text-tertiary group-hover/place:text-beet-crimson-text group-active/place:text-beet-crimson-text",
             Self::FavoriteAndKeep | Self::Heart { on: true } => "text-beet-accent-text",
-            Self::Heart { on: false } | Self::Radio => "text-beet-text-secondary",
+            Self::Heart { on: false } | Self::Radio | Self::Next => "text-beet-text-secondary",
             Self::Keep | Self::Kept => "text-beet-leaf-text",
         }
     }
@@ -183,6 +178,7 @@ impl Face {
             }
             Self::Remove => rsx! { IconTrash2 { size, class } },
             Self::Radio => rsx! { IconRadio { size, class } },
+            Self::Next => rsx! { IconSkipForward { size, class } },
         }
     }
 }
@@ -282,10 +278,10 @@ pub fn DiscoveryDecision(
     song: DecisionSong,
     size: DecisionSize,
     on_decide: EventHandler<SongDecision>,
-    /// Holds the width of a Discovery song also for a song of the library, so that nothing beside
-    /// it moves when the song changes.
+    /// Puts Next where Drop stands, for a song that needs none. Nothing beside it moves then when
+    /// the song changes.
     #[props(default)]
-    keeps_room: bool,
+    on_next: Option<EventHandler<()>>,
     /// The song that plays: the tooltips name its keys.
     #[props(default)]
     shortcuts: bool,
@@ -363,7 +359,7 @@ pub fn DiscoveryDecision(
             size,
             on_decide,
             locked_until,
-            keeps_room,
+            on_next,
             shortcuts,
             off,
             on_off,
@@ -381,7 +377,7 @@ fn DecisionButtons(
     size: DecisionSize,
     on_decide: EventHandler<SongDecision>,
     #[props(default)] locked_until: u64,
-    #[props(default)] keeps_room: bool,
+    #[props(default)] on_next: Option<EventHandler<()>>,
     #[props(default)] shortcuts: bool,
     #[props(default)] off: Option<DecisionOff>,
     #[props(default)] on_off: Option<EventHandler<()>>,
@@ -400,7 +396,10 @@ fn DecisionButtons(
     let size = size.resolve(decisions);
     let form = word_form(size, decisions);
     let words = size.has_words() && form != WordForm::Icons;
-    let faces = faces(stage, song.favorite, size);
+    let mut faces = faces(stage, song.favorite, size);
+    if on_next.is_some() {
+        faces[0] = faces[0].or(Some(Face::Next));
+    }
     let places = faces.map(|face| face.is_some());
 
     // A place that goes takes the focus with it: it moves to the button that is left.
@@ -429,9 +428,17 @@ fn DecisionButtons(
                 on_off.call(());
                 return;
             }
+            if let Some(on_next) = on_next.filter(|_| face == Face::Next) {
+                if ends_here && now >= locked_until {
+                    on_next.call(());
+                }
+                return;
+            }
             let Some(decision) = face.decision().filter(|_| !quiet) else {
                 return;
             };
+            let was_next = locked_until > 0 && on_next.is_some() && face == Face::Drop;
+            let locked_until = locked_until + if was_next { AFTER_NEXT_MS } else { 0 };
             if !ends_here
                 || now < locked_until
                 || decisions.is_some_and(|decisions| !decisions.takes(&song.ids, decision))
@@ -444,7 +451,6 @@ fn DecisionButtons(
     });
 
     let row = row_class(size, form);
-    let room = if keeps_room { size.room() } else { "" };
     let holds_places = matches!(stage, DecisionStage::Kept | DecisionStage::KeptBefore);
     // A narrow row shows two buttons, so that its title keeps some room.
     let leaves_first = if in_row { "@max-[560px]/row:hidden" } else { "" };
@@ -452,7 +458,7 @@ fn DecisionButtons(
 
     rsx! {
         div {
-            class: "{row} {room} {class}",
+            class: "{row} {class}",
             role: "group",
             "data-decision": match stage {
                 DecisionStage::Waiting => "waiting",
@@ -471,6 +477,8 @@ fn DecisionButtons(
                     {
                         let busy = matches!(stage, DecisionStage::Saving(_))
                             && is_running(stage, face, faces);
+                        // Also a song that leaves can be skipped.
+                        let off = off.filter(|off| face != Face::Next || *off == DecisionOff::Away);
                         let quiet = matches!(stage, DecisionStage::Saving(_))
                             || face == Face::Kept
                             || !DecisionOff::takes_a_press(off);
@@ -630,6 +638,7 @@ fn button_class(size: DecisionSize, form: WordForm, stage: DecisionStage, face: 
             );
             let surface = match face {
                 _ if size.has_words() => face.surface(),
+                Face::Next => face.surface(),
                 Face::Heart { .. } if bare => "border-transparent hover:bg-beet-accent-surface active:bg-beet-accent-surface",
                 _ if bare => "border-transparent",
                 _ => face.surface(),
@@ -766,7 +775,7 @@ pub(crate) fn DecisionRuler() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     use dioxus::core::ElementId;
     use dioxus::html::Code;
@@ -1036,6 +1045,7 @@ mod tests {
         asked: Asked,
         song: Signal<DecisionSong>,
         decisions: Decisions,
+        skipped: Rc<Cell<u32>>,
     }
 
     fn pick(id: &str) -> DecisionSong {
@@ -1053,12 +1063,13 @@ mod tests {
                 tokio::time::advance(std::time::Duration::from_millis(50)).await;
             }
             type Handles = Rc<RefCell<Option<(Signal<DecisionSong>, Decisions)>>>;
-            let (asked, handles) = (Asked::default(), Handles::default());
+            let (asked, handles, skipped) = (Asked::default(), Handles::default(), Rc::<Cell<u32>>::default());
             let mut dom = VirtualDom::new_with_props(
-                |(size, asked, handles): (DecisionSize, Asked, Handles)| {
+                |(size, asked, handles, skipped): (DecisionSize, Asked, Handles, Rc<Cell<u32>>)| {
                     let decisions = use_decisions_provider();
                     let song = use_signal(|| pick("a"));
                     use_hook(|| *handles.borrow_mut() = Some((song, decisions)));
+                    let next = use_callback(move |()| skipped.set(skipped.get() + 1));
                     rsx! {
                         LocaleProvider {
                             initial_locale: Locale::En,
@@ -1066,6 +1077,7 @@ mod tests {
                             DiscoveryDecision {
                                 song: song(),
                                 size,
+                                on_next: (size == DecisionSize::Finger).then_some(next),
                                 on_decide: move |decision| {
                                     asked.borrow_mut().push((song.peek().ids[0].clone(), decision));
                                 },
@@ -1073,12 +1085,12 @@ mod tests {
                         }
                     }
                 },
-                (size, asked.clone(), handles.clone()),
+                (size, asked.clone(), handles.clone(), skipped.clone()),
             );
             let buttons = testing::listeners(&mut dom, "click");
             testing::settle(&mut dom);
             let (song, decisions) = handles.take().unwrap();
-            Self { dom, buttons, asked, song, decisions }
+            Self { dom, buttons, asked, song, decisions, skipped }
         }
 
         fn change<T>(&mut self, change: impl FnOnce(Signal<DecisionSong>, Decisions) -> T) -> T {
@@ -1269,6 +1281,32 @@ mod tests {
         place.click(1);
         assert_eq!(place.asked(), [("c".to_string(), SongDecision::Favorite(true))]);
         assert!(!place.change(|_, decisions| decisions.is_locked()), "only this place waits");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_stands_in_the_place_of_drop_which_waits_longer_there() {
+        let mut place = Place::new(DecisionSize::Finger).await;
+        let own = |id: &str| DecisionSong { discovery: false, ..pick(id) };
+        place.shows(own("b"));
+        assert_eq!(tooltips(&place.html()), ["Next track", "Favorite"]);
+        place.click(0);
+        assert_eq!(place.skipped.get(), 0, "Drop stood here a moment ago");
+        place.wait(NEXT_SONG_LOCK_MS).await;
+        place.click(0);
+        place.shows(own("c"));
+        place.click(0);
+        assert_eq!(place.skipped.get(), 2, "own songs can be skipped one after the other");
+
+        place.shows(pick("d"));
+        place.wait(NEXT_SONG_LOCK_MS).await;
+        place.click(0);
+        assert_eq!(place.asked(), [], "the listener meant Next");
+        place.click(1);
+        assert_eq!(place.asked(), [("d".to_string(), SongDecision::Keep)]);
+        place.wait(AFTER_NEXT_MS).await;
+        place.click(0);
+        assert_eq!(place.asked(), [("d".to_string(), SongDecision::Drop)]);
+        assert_eq!(place.skipped.get(), 2);
     }
 
     #[tokio::test(start_paused = true)]

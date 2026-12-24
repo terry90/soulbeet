@@ -68,6 +68,7 @@ import androidx.compose.ui.util.lerp
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
+import org.soulbeet.app.ui.components.overlapping
 import org.soulbeet.app.ui.components.tabIcon
 
 private val InactiveTab = Color(0xFFC5BDD7)
@@ -150,8 +151,9 @@ internal fun StudioBottomPanel(
                     .testTag("WidePlayerContent"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // The seek target already includes space below the rail.
-                Box(Modifier.weight(1f).padding(top = 6.dp)) { player { swatch = it } }
+                // The lower part of the seek target reaches over the edge, so that what can be seen
+                // stands in the middle beside the tabs.
+                Box(Modifier.weight(1f).padding(top = 14.dp).overlapping(top = 0.dp, bottom = 8.dp)) { player { swatch = it } }
                 VerticalDivider(Modifier.height(52.dp).testTag("PlayerDivider"), color = colors.borderDefault)
                 val tabs = if (centered) Modifier.weight(1f) else Modifier.width(tabWidth)
                 SoulbeetBottomNavigationBar(selectedTab, onSelectTab, tabs)
@@ -164,7 +166,7 @@ internal fun StudioBottomPanel(
                         // The rail is 29 dp above the end of its hit area. Tab icons start 7 dp below it.
                         HorizontalDivider(
                             modifier = Modifier.align(Alignment.BottomCenter)
-                                .padding(start = 24.dp, end = 24.dp, bottom = 10.5.dp)
+                                .padding(start = 22.dp, end = 22.dp, bottom = 10.5.dp)
                                 .testTag("PlayerDivider"),
                             color = colors.borderDefault,
                         )

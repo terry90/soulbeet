@@ -185,7 +185,8 @@ The search field at the top names the keys of your computer: `Ctrl K` on Windows
 
 - The top of an album says what all its songs share: artist, year, number of songs, length and format. A song only says what is different, such as a guest artist or another format. A format is shown for the album when it is known for every song. Songs have the number of their file if the album has one disc and every song a number of its own, otherwise the number of their place on the page.
 - A Discovery song on an album has **Drop**, **Favorite & keep** and **Keep** where other songs have the heart. In a narrow row it has **Drop** and **Keep**. In its last three days it also says how long it stays.
-- On screens from 768 px the player bar holds every control in one line. With less room **Queue** and **Lyrics** become icons, **Favorite & keep** and the Inspector move behind **More**, and the volume slider behind the speaker button. Hold the pointer over an icon to read its name. On a touch screen the first tap on the speaker opens the slider with a mute button beside it.
+- On screens from 768 px the player bar holds every control in one line. With less room **Queue** and **Lyrics** become icons, **Favorite & keep** and the Inspector move behind **More**, and the volume slider behind the speaker button. Hold the pointer over an icon to read its name. On a touch screen the first tap on the speaker opens the slider with a mute button beside it. The format of the song stands beside the playback buttons from about 1270 px. In a narrower window the Inspector shows it.
+- On a phone the player bar has **Next** beside the heart. A Discovery song has **Drop** in that place.
 
 ### Audio Normalization (ReplayGain) & Web Media Session
 
@@ -399,7 +400,7 @@ Prebuilt Linux AppImage (`soulbeet-<tag>-linux-x86_64.AppImage`), Linux Flatpak 
 
 The Android client (`android/`, `minSdk = 26`, `targetSdk = 36`) is a multi-module Gradle project wrapping the same Rust `client-core` engine.
 
-The Android mini-player and the tabs share a panel that takes its color from the cover. On short landscape screens they sit side by side so you can still browse your library while controlling another player. While the music is on another device, one line above the mini-player and in Now Playing says **Playing on** or **Paused on** with the name of the device. Tap it to open **Devices**. Pausing keeps the song and your place visible. When this phone has no song loaded, only the tabs remain. When you control another player, its name stays visible even when idle.
+The Android mini-player and the tabs share a panel that takes its color from the cover. It has **Next** beside the heart, and **Drop** in that place for a Discovery song. On short landscape screens they sit side by side so you can still browse your library while controlling another player. While the music is on another device, one line above the mini-player and in Now Playing says **Playing on** or **Paused on** with the name of the device. Tap it to open **Devices**. Pausing keeps the song and your place visible. When this phone has no song loaded, only the tabs remain. When you control another player, its name stays visible even when idle.
 
 Swipe left across the song to skip ahead or right to go back. The whole row lights up as you swipe. Lift your finger to finish the gesture. Tap the cover or title to open Now Playing. With a mouse, each button lights up on its own when you point to it.
 

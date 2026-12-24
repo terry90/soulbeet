@@ -138,7 +138,7 @@ class MiniPlayerStatesTest {
                             CompositionLocalProvider(LocalSongDecisions provides decisions) { MiniPlayer(
                                 app, position, "test.art", onExpand = { taps += "expand" }, onOpenConnect = { taps += "devices" },
                                 onTogglePlayPause = { taps += "toggle" }, onRecover = { taps += it.name }, onSeekTo = { position.value = it },
-                                onSkipNext = {}, onSkipPrevious = {},
+                                onSkipNext = { taps += "next" }, onSkipPrevious = {},
                                 onArtworkTint = { tint(it); tinted = true },
                                 move = move.value,
                             ) }
@@ -213,7 +213,7 @@ class MiniPlayerStatesTest {
         capture("local-no-song")
     }
 
-    /** Drop and Keep of a Discovery song stand where an own song leaves the bar empty or has its heart. */
+    /** Drop and Keep of a Discovery song stand where an own song has Next and its heart. */
     private fun word(id: Int): String = RuntimeEnvironment.getApplication().getString(id)
 
     private fun assertPlacesHold(name: String, first: AppUiState, widthDp: Int, least: Dp = 80.dp) {
@@ -227,6 +227,7 @@ class MiniPlayerStatesTest {
         assertTrue("$name: no word reaches under Drop", words() <= drop.left)
         show(playing(discovery = false))
         assertEquals("$name: the heart has the place of Keep", keep, box(R.string.player_favorite_short))
+        assertEquals("$name: Next has the place of Drop", drop, box(R.string.android_player_next_cd))
         assertEquals("$name: Play stays", pause, box(R.string.android_player_pause_cd))
         assertTrue("$name: nothing of the title stands where Drop comes", words() <= drop.left)
     }
@@ -272,7 +273,6 @@ class MiniPlayerStatesTest {
         compose.runOnIdle { taps.clear(); state.value = long.copy(playback = long.playback.copy(isPendingDiscovery = true)) }
         compose.waitForIdle()
         capture("side-$widthDp-waiting")
-        // Where Drop comes nothing answers for an own song but the player that opens.
         val drop = compose.onNodeWithContentDescription("Drop").getUnclippedBoundsInRoot()
         for (at in listOf("Drop", "Keep")) {
             val box = compose.onNodeWithContentDescription(at).getUnclippedBoundsInRoot()
@@ -281,6 +281,7 @@ class MiniPlayerStatesTest {
         compose.runOnIdle { state.value = local }
         compose.waitForIdle()
         assertTrue(compose.onNodeWithText("Night Drive", useUnmergedTree = true).getUnclippedBoundsInRoot().right <= drop.left)
+        assertEquals("Next has the place of Drop", drop, compose.onNodeWithContentDescription("Next track").getUnclippedBoundsInRoot())
     }
 
     @Test
@@ -462,8 +463,8 @@ class MiniPlayerStatesTest {
         val names = listOf("Drop", "Keep")
         fun places() = names.map { compose.onNodeWithContentDescription(it).getUnclippedBoundsInRoot() }
         fun decide() {
-            // Drop and Keep came where the heart was, and there no press counts at once.
-            ShadowSystemClock.advanceBy(Duration.ofMillis(700))
+            // Drop and Keep came where Next and the heart were, and there no press counts at once.
+            ShadowSystemClock.advanceBy(Duration.ofMillis(1_600))
             names.forEach { compose.onNodeWithContentDescription(it).performTouchInput { click(center) } }
         }
         showPanel()
