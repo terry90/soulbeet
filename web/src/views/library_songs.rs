@@ -274,10 +274,7 @@ fn SongRowHere(list: LibrarySongs, track: PlayerTrack, held: bool) -> Element {
                     studio.navigate_to_album(navigator, album);
                 }
             },
-            on_star: move |starred| {
-                list.edit(&song.peek().id, |s| s.starred = starred);
-                studio.decide(auth, player, song(), SongDecision::Favorite(starred));
-            },
+            on_star: move |starred| studio.decide(auth, player, song(), SongDecision::Favorite(starred)),
             on_rate: move |stars: u8| {
                 let stars = stars.min(5);
                 list.edit(&song.peek().id, |s| s.user_rating = (stars > 0).then_some(stars));

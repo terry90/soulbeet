@@ -10,7 +10,7 @@ const titles = ['Winter Cranes', 'Northern Bells', 'Copper Rooms'];
 /** Two songs that came with the mix, and one of the library. */
 async function openMix(context: BrowserContext, page: Page): Promise<Server> {
   const server = await openDiscover(context, page);
-  const isOwned = (i: number) => i === 2 || server.asked.some((asked) => asked === `keep c${i}` || asked === `star c${i}`);
+  const isOwned = (i: number) => i === 2 || !server.refuses && server.asked.some((asked) => asked === `keep c${i}` || asked === `star c${i}`);
   const isThere = (i: number) => !server.asked.includes(`drop c${i}`);
   await page.route('**/api/discovery/pending', (route) => route.fulfill({
     json: titles.map((title, i) => ({
@@ -222,6 +222,26 @@ test.describe('a wide window', () => {
     await says(places(panel), /^Remove$/, /^Favorited$/, /^Radio$/);
     expect(await boxes(places(panel)), 'nothing moves under the pointer').toEqual(before);
     await expect(row(page, 'Winter Cranes')).toBeVisible();
+  });
+
+  test('a heart in the Tracks of the Library goes out when the server does not take the song', async ({ context, page }) => {
+    const server = await openMix(context, page);
+    await page.route('**/api/navidrome/library-songs', (route) => route.fulfill({ json: {
+      songs: [{ id: 'c0', title: 'Winter Cranes', artist: 'Static Harbor', album: 'Glass Atlas', starred: false, duration: 60 }],
+      total: 1, offset: 0, limit: 200,
+    } }));
+    await page.goto('/library?tab=tracks');
+    const line = page.getByRole('main').getByRole('listitem').filter({ hasText: 'Winter Cranes' });
+    const heart = line.getByRole('button', { name: 'Add Winter Cranes to favorites' });
+    await expect(heart).toBeVisible({ timeout: 30_000 });
+    server.refuses = true;
+    await pressUntil(heart, page.getByText(/^Couldn’t add “.*Winter Cranes/).filter({ visible: true }));
+    expect(server.asked).toEqual(['star c0']);
+    await expect(heart).toHaveAttribute('aria-pressed', 'false');
+
+    server.refuses = false;
+    await pressUntil(heart, page.getByText('Added to favorites and your library', { exact: true }).filter({ visible: true }));
+    await expect(line.getByRole('button', { name: 'Remove Winter Cranes from favorites' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('Favorites offers the same two actions for a song starred elsewhere', async ({ context, page }) => {

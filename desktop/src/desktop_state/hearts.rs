@@ -438,7 +438,7 @@ impl DesktopStudio {
             return false;
         }
         self.push_mini_snapshot(player);
-        self.notices.show(told.join(" "));
+        self.tell_outcome(ids, told.join(" "), true);
         self.bump_library();
         self.fetch_missing(core, &deletions).await;
         true

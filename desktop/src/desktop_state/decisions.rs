@@ -87,13 +87,14 @@ impl DesktopStudio {
             if let Err(err) = saved {
                 studio.decisions.end_refused(&ids);
                 let reason = discard_error(t, &err);
-                studio.notices.show(keep_failed(t, &track, &reason));
+                let words = keep_failed(t, &track, &reason);
+                studio.tell_outcome(vec![track.id], words, true);
                 return;
             }
             studio.show_kept(player, &track, favorite);
             studio.decisions.end_kept(&ids);
             match kept_notice(t, &track, favorite) {
-                Some(notice) => studio.notices.show(notice.to_string()),
+                Some(notice) => studio.tell_outcome(vec![track.id], notice.to_string(), false),
                 None => studio.decisions.say(kept_words(t, favorite)),
             }
             studio.finish_curation(&core).await;

@@ -534,7 +534,13 @@ fn DecisionButtons(
                             || face == Face::Kept
                             || !DecisionOff::takes_a_press(off);
                         let off = quiet || off.is_some();
-                        let word = face.word(t);
+                        let word = match (stage, face) {
+                            // No other button of this song says that it joins the library.
+                            (DecisionStage::Seasonal | DecisionStage::Saving(_), Face::Heart { on: false }) => {
+                                t.player_favorite_and_add()
+                            }
+                            _ => face.word(t),
+                        };
                         let tooltip = match face.shortcut().filter(|_| shortcuts) {
                             Some(key) => format!("{word} ({key})"),
                             None => word.to_string(),
@@ -1042,7 +1048,7 @@ mod tests {
         let added = PlayerTrack { is_seasonal: true, ..own.clone() };
         for (track, buttons, circles) in [
             (&waiting, ["Drop (X)", "Favorite & keep (S)", "Keep (P)"], &["Drop (X)", "Keep (P)"][..]),
-            (&seasonal, ["Remove from mix (X)", "Add to library", "Radio"], &["Favorite (S)"][..]),
+            (&seasonal, ["Remove from mix (X)", "Add to library", "Radio"], &["Add to favorites and library (S)"][..]),
             (&added, ["Remove (X)", "Favorite (S)", "Radio"], &["Favorite (S)"][..]),
             (&own, ["Remove (X)", "Favorite (S)", "Radio"], &["Favorite (S)"][..]),
         ] {

@@ -735,6 +735,7 @@ pub struct MiniPlayerSnapshot {
     /// The controlled device cannot be reached.
     pub away: bool,
     pub undo: Option<MiniUndo>,
+    pub outcome: Option<Arc<MiniOutcome>>,
     pub position_secs: f64,
     pub duration_secs: f64,
     pub oled_mode: bool,
@@ -748,6 +749,14 @@ pub struct MiniUndo {
     pub notice: ui::UndoNotice,
     pub title: String,
     pub removal: ui::Removal,
+}
+
+/// What became of a decision, for a few seconds. The window where it was made says so.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MiniOutcome {
+    pub song_ids: Vec<String>,
+    pub words: String,
+    pub failed: bool,
 }
 
 /// User actions sent from the floating Mini-Player window back to the main Studio controller.
@@ -3189,6 +3198,8 @@ pub struct DesktopStudio {
     pub saved_local_player: Signal<Option<SavedLocalPlayerState>>,
     pub remote_queue_offset: Signal<usize>,
     told_curation: Signal<ToldCuration>,
+    /// The songs in the library here that wait in Discovery or leave with their season.
+    known_picks: Signal<HashMap<String, LocalDiscoveryTrack>>,
     left_devices: Signal<ui::LeftDevices>,
     /// The controlled device as it was before it left the list.
     last_seen_device: Signal<Option<ConnectDevice>>,
@@ -4399,6 +4410,7 @@ impl DesktopStudio {
                 title: title.to_string(),
                 removal,
             }),
+            outcome: self.mini_snapshot_tx.peek().borrow().outcome.clone(),
             position_secs: pos,
             duration_secs: dur,
             oled_mode,
@@ -4406,6 +4418,20 @@ impl DesktopStudio {
             locale,
         };
         let _ = self.mini_snapshot_tx.peek().send(snap);
+    }
+
+    /// What became of decisions. The mini player hears it as well, a notice is only in this window.
+    fn tell_outcome(self, song_ids: Vec<String>, words: String, failed: bool) {
+        self.notices.show(words.clone());
+        let mini = self.mini_snapshot_tx.peek().clone();
+        let outcome = Arc::new(MiniOutcome { song_ids, words, failed });
+        mini.send_modify(|snap| snap.outcome = Some(outcome.clone()));
+        spawn_studio_task(self.core, async move {
+            ui::sleep_ms(crate::mini_player::ANSWER_MS).await;
+            mini.send_if_modified(|snap| {
+                snap.outcome.take_if(|now| Arc::ptr_eq(now, &outcome)).is_some()
+            });
+        });
     }
 
     pub fn send_mpv(&self, cmd: MpvCommand) {
@@ -8684,9 +8710,7 @@ impl DesktopStudio {
             // The other device does not know the star that waits for Undo here.
             self.show_waiting_ratings(queue.iter_mut().chain(&mut current_track));
             self.look_up_curation(player, unknown);
-            for track in queue.iter_mut().chain(&mut current_track) {
-                self.decisions.settle(track);
-            }
+            self.mark_picks(queue.iter_mut().chain(&mut current_track));
             self.remote_queue_offset.set(offset);
             let pos_secs = snap.interpolated_position_ms(now_ms) as f64 / 1000.0;
             let dur_secs = if snap.duration_ms > 0 {
@@ -10633,6 +10657,7 @@ fn use_studio(
     let saved_local_player = use_signal(|| None::<SavedLocalPlayerState>);
     let remote_queue_offset = use_signal(|| 0usize);
     let told_curation = use_signal(ToldCuration::default);
+    let known_picks = use_signal(HashMap::new);
     let left_devices = use_signal(ui::LeftDevices::default);
     let last_seen_device = use_signal(|| None::<ConnectDevice>);
     let taken_music = ui::use_taken_music(player_state);
@@ -10708,7 +10733,7 @@ fn use_studio(
     let history_drain_id = use_signal(|| 0u64);
     let preview_can_count = use_signal(|| None);
 
-    DesktopStudio {
+    let studio = DesktopStudio {
         config,
         server,
         bootstrap,
@@ -10777,6 +10802,7 @@ fn use_studio(
         saved_local_player,
         remote_queue_offset,
         told_curation,
+        known_picks,
         left_devices,
         last_seen_device,
         taken_music,
@@ -10832,7 +10858,12 @@ fn use_studio(
         history_drain_id,
         preview_can_count,
         locale_ctx,
-    }
+    };
+    use_resource(move || {
+        let _ = library_revision();
+        studio.look_up_picks(core.read().clone())
+    });
+    studio
 }
 
 /// Top-level Dioxus provider that owns the `libmpv` worker, `souvlaki` MPRIS2/SMTC bridge,

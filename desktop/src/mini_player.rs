@@ -4,6 +4,7 @@
 //! side, the 80px cover, then title, artist with preview and quality, and the buttons. After a Drop
 //! the cover is the Undo button.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use dioxus::html::input_data::MouseButton;
@@ -175,7 +176,7 @@ fn use_undo_key(on_undo: impl Fn() + 'static) {
 
 const WINDOW_BUTTON: &str = "w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)] cursor-pointer transition-colors";
 const SKIP_BUTTON: &str = "aria-disabled:opacity-40 aria-disabled:cursor-default w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors";
-const ANSWER_MS: u32 = 4_000;
+pub(crate) const ANSWER_MS: u32 = 4_000;
 
 /// The first part of a quality like `FLAC · 16/44.1`, where a Discovery song has little room.
 fn short_quality(badge: &str) -> &str {
@@ -203,11 +204,18 @@ fn MiniPlayerView(
     };
     let pct = if known_length { clamped_pos / max_dur * 100.0 } else { 0.0 };
 
-    // Only the window where Drop was pressed says so.
+    // Only the window where a button was pressed says so.
     let mut dropped_here = use_signal(|| None::<String>);
+    let mut decided_here = use_signal(HashSet::<String>::new);
     let send = use_callback(move |action: MiniPlayerAction| {
-        if let MiniPlayerAction::Decide(ref track, SongDecision::Drop) = action {
-            dropped_here.set(Some(PendingDropItem::from(&**track).undo_key()));
+        match action {
+            MiniPlayerAction::Decide(ref track, SongDecision::Drop) => {
+                dropped_here.set(Some(PendingDropItem::from(&**track).undo_key()));
+            }
+            MiniPlayerAction::Decide(ref track, _) => {
+                decided_here.write().insert(track.id.clone());
+            }
+            _ => {}
         }
         on_action.call(action);
     });
@@ -233,7 +241,18 @@ fn MiniPlayerView(
     let control = use_callback(move |action: MiniPlayerAction| {
         if away { not_reached.call(()) } else { send.call(action) }
     });
-    let answer = snap.not_reached.clone().filter(|_| answered().is_some());
+    // Good news has no title, so it is only for the song that still plays.
+    let outcome = snap.outcome.as_ref().filter(|outcome| {
+        outcome.song_ids.iter().any(|id| {
+            decided_here.read().contains(id)
+                && (outcome.failed || current.as_ref().is_some_and(|track| track.id == *id))
+        })
+    });
+    let answer = snap
+        .not_reached
+        .clone()
+        .filter(|_| answered().is_some())
+        .or_else(|| outcome.map(|outcome| outcome.words.clone()));
 
     let mut undo_focused = use_signal(|| false);
     let mut play = use_signal(|| None::<Rc<MountedData>>);
@@ -395,13 +414,13 @@ fn MiniPlayerView(
 #[component]
 fn SecondLine(
     snap: MiniPlayerSnapshot,
-    /// To a press that did not reach the device.
+    /// To a press, for a few seconds.
     answer: Option<String>,
     on_action: EventHandler<MiniPlayerAction>,
 ) -> Element {
     let t = ui::use_i18n();
     let row = "flex items-center justify-between gap-2 mt-1 h-4 min-w-0 shrink-0";
-    if snap.current_track.is_none() && snap.place.is_none() {
+    if snap.current_track.is_none() && snap.place.is_none() && answer.is_none() {
         return rsx! {
             div { class: row,
                 p { class: "text-[11px] leading-4 text-beet-text-tertiary truncate", "{t.player_ready_to_play()}" }
@@ -410,15 +429,16 @@ fn SecondLine(
     }
     let track = snap.current_track.unwrap_or_default();
     let warns = snap.place.as_ref().is_some_and(|place| place.mark == PlaceMark::Warning);
-    let is_preview = track.waits_for_decision() && !warns && answer.is_none();
-    let notice = snap.notice.filter(|_| snap.place.is_none());
+    let has_room = answer.is_none();
+    let is_preview = track.waits_for_decision() && !warns && has_room;
+    let notice = snap.notice.filter(|_| snap.place.is_none() && has_room);
     let line = answer.or_else(|| snap.place.as_ref().map(|place| place.alone.clone().unwrap_or(place.line.clone())));
-    let line = line.unwrap_or_default();
+    let line = line.unwrap_or_else(|| track.artist.clone());
     let preview_hint = ui::i18n::discovery_preview_badge_tooltip(t, snap.preview_can_count);
     let quality = track
         .codec_badge
         .as_deref()
-        .filter(|_| snap.place.is_none())
+        .filter(|_| snap.place.is_none() && has_room)
         .map(|badge| if track.waits_for_decision() { (short_quality(badge), badge) } else { (badge, badge) });
 
     rsx! {
@@ -449,8 +469,8 @@ fn SecondLine(
                     PlaybackNoticeLine { notice, class: "text-[11px] leading-4",
                         p {
                             class: "text-[11px] leading-4 text-beet-text-secondary truncate",
-                            title: "{track.artist}",
-                            "{track.artist}"
+                            title: "{line}",
+                            "{line}"
                         }
                     }
                 }
@@ -485,7 +505,7 @@ mod tests {
     use std::{any::Any, cell::RefCell, rc::Rc};
 
     use super::*;
-    use crate::desktop_state::MiniUndo;
+    use crate::desktop_state::{MiniOutcome, MiniUndo};
     use dioxus::core::{AttributeValue, ElementId, Mutation};
     use dioxus::html::{PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData};
     use shared::client::PlaybackSnapshot;
@@ -748,6 +768,59 @@ mod tests {
         assert!(own.contains(">FLAC · 16/44.1</span>") && !own.contains("Preview"), "{own}");
         // Icon 16 in a button of 28 that reaches 6 px past the right line.
         assert!(own.contains("size-[28px] -me-[6px]") && !page.contains("-me-[6px]"), "{own}");
+    }
+
+    #[test]
+    fn a_seasonal_song_says_here_what_its_heart_does_and_what_became_of_it() {
+        let name = "Add to favorites and library";
+        let mut snap = playing(true, "FLAC");
+        snap.current_track.as_mut().unwrap().is_seasonal = true;
+        let page = html(&snap);
+        assert!(page.contains(&format!("title=\"{name}\" aria-label=\"{name}\"")), "{page}");
+
+        let outcome = |words: &str, failed| {
+            let song_ids = vec!["s1".to_string()];
+            Some(std::sync::Arc::new(MiniOutcome { song_ids, words: words.into(), failed }))
+        };
+        let next = |snap: &MiniPlayerSnapshot| {
+            let mut snap = snap.clone();
+            snap.current_track.as_mut().unwrap().id = "s2".into();
+            snap
+        };
+        let pressed = |snap: &MiniPlayerSnapshot, then: &MiniPlayerSnapshot| {
+            let shown = Rc::new(RefCell::new(snap.clone()));
+            let mut dom = VirtualDom::new_with_props(
+                |shown: Rc<RefCell<MiniPlayerSnapshot>>| {
+                    let snap = shown.borrow().clone();
+                    rsx! {
+                        ui::LocaleProvider { initial_locale: Locale::En, initial_preference: None,
+                            MiniPlayerView { snap, on_action: |_| {}, on_drag: |_| {}, on_close: |_| {} }
+                        }
+                    }
+                },
+                shown.clone(),
+            );
+            click(&mut dom, name);
+            *shown.borrow_mut() = then.clone();
+            dom.mark_dirty(ScopeId::APP);
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            dioxus_ssr::render(&dom)
+        };
+        for (words, failed) in [("Added to favorites and your library", false), ("Couldn’t add it.", true)] {
+            for before in [snap.clone(), on_kitchen(snap.clone())] {
+                let after = MiniPlayerSnapshot { outcome: outcome(words, failed), ..before.clone() };
+                assert!(!html(&after).contains(words), "pressed in the other window");
+                let said = pressed(&before, &after);
+                assert!(said.contains(&format!("aria-live=\"polite\">{words}</div>")), "{said}");
+                assert!(said.contains(&format!("title=\"{words}\"")), "{said}");
+                // The same rows, and the same buttons below them.
+                let below = |html: &str| html.split_once("mt-3 h-8 shrink-0").unwrap().1.to_string();
+                let quiet = pressed(&before, &before);
+                assert_eq!(below(&said), below(&quiet));
+                assert_eq!(said.matches("mt-1 h-4 min-w-0 shrink-0").count(), 1);
+                assert_eq!(pressed(&before, &next(&after)).contains(words), failed, "another song plays");
+            }
+        }
     }
 
     #[test]
