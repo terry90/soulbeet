@@ -1547,6 +1547,7 @@
     <string name="player_endless_paused_short">На паузе из-за повтора</string>
     <string name="player_endless_toggle_aria">Автоподбор в конце очереди</string>
     <string name="player_expires_today">Истекает сегодня</string>
+    <string name="player_favorite_and_add">Добавить в избранное и медиатеку</string>
     <string name="player_favorite_and_keep">В избранное и оставить</string>
     <string name="player_favorite_short">В избранное</string>
     <string name="player_favorite_track">Добавить в избранное</string>

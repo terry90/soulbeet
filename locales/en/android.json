@@ -6,6 +6,8 @@
   "auto_action_drop": "Drop",
   "auto_action_skip": "Skip",
   "auto_action_star": "Add to favorites",
+  "auto_action_star_and_add": "Add to favorites and library",
+  "auto_starred_and_added": "Added to favorites and your library",
   "auto_action_unstar": "Remove from favorites",
   "auto_action_one_star_skip": "1★ & Skip",
   "auto_action_track_radio": "Track Radio",

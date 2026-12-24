@@ -1443,6 +1443,7 @@
     <string name="player_endless_paused_short">En pausa por Repetir</string>
     <string name="player_endless_toggle_aria">Seguir al terminar la cola</string>
     <string name="player_expires_today">Caduca hoy</string>
+    <string name="player_favorite_and_add">Añadir a favoritos y a la biblioteca</string>
     <string name="player_favorite_and_keep">Favorito y guardar</string>
     <string name="player_favorite_short">Favorito</string>
     <string name="player_favorite_track">Añadir a favoritos</string>

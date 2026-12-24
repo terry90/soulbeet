@@ -145,6 +145,7 @@
   "player.remove_from_mix_title": "Aus diesem Mix entfernen?",
   "player.remove_from_mix_body": "Soulbeet sucht einen anderen Titel als Ersatz. Deine Mediathek ändert sich nicht.",
   "player.favorited_and_added": "Zu Favoriten und deiner Mediathek hinzugefügt",
+  "player.favorite_and_add": "Zu Favoriten und Mediathek hinzufügen",
   "player.add_to_library_failed": "„{title}“ konnte nicht zur Mediathek hinzugefügt werden: {error}",
   "player.unfavorite_track": "Aus Favoriten entfernen",
   "player.heart_add_failed": "„{title}“ konnte nicht zu Favoriten hinzugefügt werden. {reason}",

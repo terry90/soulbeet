@@ -1443,6 +1443,7 @@
     <string name="player_endless_paused_short">En pause : répétition</string>
     <string name="player_endless_toggle_aria">Lecture continue</string>
     <string name="player_expires_today">Expire aujourd\'hui</string>
+    <string name="player_favorite_and_add">Ajouter aux favoris et à la bibliothèque</string>
     <string name="player_favorite_and_keep">Favori et garder</string>
     <string name="player_favorite_short">Favori</string>
     <string name="player_favorite_track">Ajouter aux favoris</string>

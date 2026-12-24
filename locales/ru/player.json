@@ -153,6 +153,7 @@
   "player.remove_from_mix_title": "Убрать из этого микса?",
   "player.remove_from_mix_body": "Soulbeet подберёт другой трек на замену. Ваша медиатека не изменится.",
   "player.favorited_and_added": "Добавлено в избранное и медиатеку",
+  "player.favorite_and_add": "Добавить в избранное и медиатеку",
   "player.add_to_library_failed": "Не удалось добавить «{title}» в медиатеку: {error}",
   "player.unfavorite_track": "Убрать из избранного",
   "player.heart_add_failed": "Не удалось добавить «{title}» в избранное. {reason}",

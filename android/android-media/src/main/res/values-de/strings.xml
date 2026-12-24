@@ -8,11 +8,13 @@
     <string name="auto_action_shuffle">Zufall</string>
     <string name="auto_action_skip">Überspringen</string>
     <string name="auto_action_star">Zu Favoriten hinzufügen</string>
+    <string name="auto_action_star_and_add">Zu Favoriten und Mediathek hinzufügen</string>
     <string name="auto_action_track_radio">Titel-Radio</string>
     <string name="auto_action_unstar">Aus Favoriten entfernen</string>
     <string name="auto_browse_starred_favorites">Favoriten</string>
     <string name="auto_continue_listening">Weiterhören</string>
     <string name="auto_radio_no_similar">Keine ähnlichen Titel gefunden. Probier einen anderen.</string>
+    <string name="auto_starred_and_added">Zu Favoriten und deiner Mediathek hinzugefügt</string>
     <string name="errors_retry">Erneut versuchen</string>
     <string name="player_change_not_saved">Die Änderung wurde nicht gespeichert. Versuche es gleich noch einmal.</string>
     <string name="player_failed_load">Titel lädt nicht</string>

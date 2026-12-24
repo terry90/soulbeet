@@ -145,6 +145,7 @@
   "player.remove_from_mix_title": "¿Quitar de este mix?",
   "player.remove_from_mix_body": "Soulbeet busca otra canción para ocupar su lugar. Tu biblioteca no cambia.",
   "player.favorited_and_added": "Añadido a favoritos y a tu biblioteca",
+  "player.favorite_and_add": "Añadir a favoritos y a la biblioteca",
   "player.add_to_library_failed": "No se pudo añadir «{title}» a tu biblioteca: {error}",
   "player.unfavorite_track": "Quitar de favoritos",
   "player.heart_add_failed": "No se pudo añadir «{title}» a favoritos. {reason}",

@@ -1443,6 +1443,7 @@
     <string name="player_endless_paused_short">Pause wegen Wiederholung</string>
     <string name="player_endless_toggle_aria">Automatisch weiterspielen</string>
     <string name="player_expires_today">Läuft heute ab</string>
+    <string name="player_favorite_and_add">Zu Favoriten und Mediathek hinzufügen</string>
     <string name="player_favorite_and_keep">Favorit &amp; behalten</string>
     <string name="player_favorite_short">Favorit</string>
     <string name="player_favorite_track">Zu Favoriten hinzufügen</string>

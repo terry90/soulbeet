@@ -6,6 +6,8 @@
   "auto_action_drop": "Убрать",
   "auto_action_skip": "Пропустить",
   "auto_action_star": "Добавить в избранное",
+  "auto_action_star_and_add": "Добавить в избранное и медиатеку",
+  "auto_starred_and_added": "Добавлено в избранное и медиатеку",
   "auto_action_unstar": "Убрать из избранного",
   "auto_action_one_star_skip": "1★ и дальше",
   "auto_action_track_radio": "Радио по треку",

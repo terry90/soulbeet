@@ -1443,6 +1443,7 @@
     <string name="player_endless_paused_short">Paused while Repeat is on</string>
     <string name="player_endless_toggle_aria">Keep playing when the queue ends</string>
     <string name="player_expires_today">Expires today</string>
+    <string name="player_favorite_and_add">Add to favorites and library</string>
     <string name="player_favorite_and_keep">Favorite &amp; keep</string>
     <string name="player_favorite_short">Favorite</string>
     <string name="player_favorite_track">Add to favorites</string>

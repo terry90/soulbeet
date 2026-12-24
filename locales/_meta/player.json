@@ -506,6 +506,12 @@
     "context": "Short message after the heart of a seasonal song: it is a favorite and now in the library",
     "android": "app"
   },
+  "player.favorite_and_add": {
+    "slot": "accessibility",
+    "max_chars": 48,
+    "context": "Name of the heart of a seasonal song where only an icon shows: it becomes a favorite and joins the library",
+    "android": "app"
+  },
   "player.add_to_library_failed": {
     "context": "A seasonal song could not be added to the library. {error} is a short sentence",
     "android": "app"
