@@ -101,6 +101,23 @@ test('the keyboard goes to Close when the queue is empty, and to the song that U
   await expect(queue(page).getByRole('button', { name: 'Play Song 1', exact: true })).toBeFocused();
 });
 
+test('immediate Undo puts focus on the restored song instead of the queue', async ({ context, page }) => {
+  await page.clock.install();
+  await openLibrary(context, page);
+  await playAlbum(page);
+  await queue(page).getByRole('button', { name: 'Edit', exact: true }).click();
+  await queue(page).getByRole('button', { name: 'Clear up next' }).click();
+  // Both presses happen before the queue can move focus for the first one.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
+  await minus(page, 'Song 1').press('Enter');
+  await expect(queue(page)).toContainText('Queue is empty');
+  await undo(page).press('Enter');
+  const restored = queue(page).getByRole('button', { name: 'Play Song 1', exact: true });
+  await expect(restored).toBeVisible();
+  await page.clock.runFor(250);
+  await expect(restored).toBeFocused();
+});
+
 test('a song that leaves Endless by keyboard keeps the focus on its handle', async ({ context, page }) => {
   await openLibrary(context, page);
   await page.route('**/api/endless/next', (route) => route.fulfill({ json: {

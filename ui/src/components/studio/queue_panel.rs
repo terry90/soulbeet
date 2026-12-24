@@ -40,13 +40,13 @@ fn row_keys(entries: &[QueueDisplayEntry]) -> Vec<String> {
         .collect()
 }
 
-/// Remembers from the first queue on whether the last press anywhere came from the keyboard. A press
-/// of a mouse or a finger leaves the focus alone, so that Space still plays and pauses.
+/// Each keyboard press gets its own identity so a quick Undo supersedes a pending removal.
+/// A mouse or finger leaves focus alone, so that Space still plays and pauses.
 const PRESS_SCRIPT: &str = r#"
 if (window.beetPress !== undefined) return;
-window.beetPress = "";
+window.beetPress = null;
 document.addEventListener("click", (event) => {
-    window.beetPress = event.detail === 0 ? "keyboard" : "pointer";
+    window.beetPress = event.detail === 0 ? Symbol("keyboard") : null;
 }, { capture: true });
 "#;
 
@@ -54,11 +54,13 @@ document.addEventListener("click", (event) => {
 /// empty queue has nothing to focus, so Close of the drawer gets it.
 fn focus_after_press(find: &str) {
     document::eval(&format!(
-        r#"setTimeout(() => {{
+        r#"const press = window.beetPress;
+        if (!press) return;
+        setTimeout(() => {{
             const list = document.getElementById("{LIST_ID}");
             const now = document.activeElement;
             const free = !now || now === document.body || now.disabled || !now.isConnected;
-            if (window.beetPress !== "keyboard" || !free) return;
+            if (window.beetPress !== press || !free) return;
             ({find} ?? list ?? document.querySelector("[data-drawer-close]"))?.focus({{ preventScroll: true }});
         }}, 50);"#
     ));
@@ -906,8 +908,11 @@ mod tests {
         assert!(!html.contains("Play Wisteria") && html.contains("Removed Wisteria"), "{html}");
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn the_switch_of_endless_takes_no_press_right_after_a_minus() {
+        // Initialize the shared clock before freezing Tokio, even when this test runs alone.
+        monotonic_ms();
+        tokio::time::pause();
         let mut dom = open(state());
         let [minus, switch] =
             elements_with(&mut dom, "aria-label", ["Remove Wisteria from queue", "Keep playing when the queue ends"]);
