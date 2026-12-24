@@ -7,10 +7,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import org.soulbeet.core.CoreEventListener
 import org.soulbeet.core.FfiClientConfig
+import org.soulbeet.core.FfiDownloadRefusal
+import org.soulbeet.core.FfiOnlineAlbumMatch
+import org.soulbeet.core.LibraryImportsListener
 import org.soulbeet.core.SharedAudioStorage
 import org.soulbeet.core.SoulbeetCoreHandle
 import org.soulbeet.core.SoulbeetCoreHandleInterface
+import org.soulbeet.core.TransferEventListener
+import org.soulbeet.core.downloadRefusal
+import org.soulbeet.core.keyedAlbum
 
 /**
  * Idiomatic Kotlin facade over UniFFI's [SoulbeetCoreHandleInterface].
@@ -19,7 +26,13 @@ import org.soulbeet.core.SoulbeetCoreHandleInterface
  * JVM unit tests in `:android-media` and `:app` can supply a lightweight fake implementing
  * [CoreClient] without loading native `.so` libraries.
  */
-interface CoreClient : SoulbeetCoreHandleInterface, AutoCloseable
+interface CoreClient : SoulbeetCoreHandleInterface, AutoCloseable {
+    /** [album] with the keys the core finds it by, for one that was put together outside the core. */
+    fun keyed(album: FfiOnlineAlbumMatch): FfiOnlineAlbumMatch = album
+
+    /** Why the server does not get a song, from the [body] of its answer. Null when it does not say. */
+    fun refusal(body: String): FfiDownloadRefusal? = null
+}
 
 /**
  * Production [CoreClient] backed by a live Rust [SoulbeetCoreHandle].
@@ -27,6 +40,35 @@ interface CoreClient : SoulbeetCoreHandleInterface, AutoCloseable
 class UniFFiCoreClient(
     val handle: SoulbeetCoreHandle,
 ) : CoreClient, SoulbeetCoreHandleInterface by handle {
+    override fun keyed(album: FfiOnlineAlbumMatch) = keyedAlbum(album)
+
+    override fun refusal(body: String) = downloadRefusal(body)
+
+    // Asked in passing, also by those who still hold the library of an account that signed out.
+    // It throws once it is closed.
+    override fun isOfflineOnly() = runCatching { handle.isOfflineOnly() }.getOrDefault(true)
+
+    override fun setOfflineOnly(offlineOnly: Boolean) = quietly { handle.setOfflineOnly(offlineOnly) }
+
+    override fun getActiveLocale() = runCatching { handle.getActiveLocale() }.getOrDefault("en")
+
+    override fun setActiveLocale(bcp47: String) = quietly { handle.setActiveLocale(bcp47) }
+
+    override fun getLocalePreference() = runCatching { handle.getLocalePreference() }.getOrNull()
+
+    override fun oneStarDeletion() = runCatching { handle.oneStarDeletion() }.getOrNull()
+
+    override fun setEventListener(listener: CoreEventListener) = quietly { handle.setEventListener(listener) }
+
+    override fun setTransferListener(listener: TransferEventListener) = quietly { handle.setTransferListener(listener) }
+
+    override fun setLibraryImportsListener(listener: LibraryImportsListener?) =
+        quietly { handle.setLibraryImportsListener(listener) }
+
+    private fun quietly(act: () -> Unit) {
+        runCatching(act)
+    }
+
     override fun close() {
         handle.close()
     }

@@ -542,6 +542,7 @@ pub(crate) async fn done_track_job(acq: &Acquire) -> String {
                     listed: None,
                     replaced: vec![],
                     not_replaced: vec![],
+                    slots: None,
                 },
             )],
         })));
@@ -566,6 +567,7 @@ pub(crate) async fn settle_done(acq: &Acquire, job: &str, song_id: &str) {
         listed,
         replaced: vec![],
         not_replaced: vec![],
+        slots: None,
     };
     let row = row.with_state(DownloadState::Imported);
     let wait = IndexWait {
@@ -626,6 +628,7 @@ pub(crate) async fn index_failed_track_job(acq: &Acquire) -> String {
                     listed: None,
                     replaced: vec![],
                     not_replaced: vec![],
+                    slots: None,
                 },
             )],
         })));
@@ -1043,6 +1046,7 @@ pub(crate) async fn imported_album_job(acq: &Acquire) -> String {
         listed: None,
         replaced: vec![],
         not_replaced: vec![],
+        slots: None,
     };
     acq.ledger
         .record(JobEvent::ImportDone(Box::new(crate::ledger::ImportDone {

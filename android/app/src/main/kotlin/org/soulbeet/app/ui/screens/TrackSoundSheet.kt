@@ -47,12 +47,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.R
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.SimilarLibraryTrackUi
 import org.soulbeet.app.data.TrackSoundProfileUi
 import org.soulbeet.app.data.TrackSoundSeedUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.OfflineDot
 import org.soulbeet.app.ui.components.TrackArtwork
 
@@ -78,6 +80,8 @@ fun TrackSoundSheet(
     onPlaySimilarTrack: (SimilarLibraryTrackUi) -> Unit,
     onPlaySimilarNext: (SimilarLibraryTrackUi) -> Unit,
     onDriftFromSimilarTrack: (SimilarLibraryTrackUi) -> Unit,
+    notice: UiNotice? = null,
+    onDismissNotice: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -90,6 +94,7 @@ fun TrackSoundSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
+        FloatingNotice(notice, onDismissNotice)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -276,7 +281,7 @@ fun TrackSoundSheet(
                                     profile.energyLevel?.let { level ->
                                         EnergyFiveBarMetric(
                                             level = level,
-                                            label = profile.energyLabel ?: stringResource(R.string.android_mood_energy_warm),
+                                            label = profile.energyLabel ?: stringResource(R.string.vibe_energy_warm),
                                         )
                                     }
 

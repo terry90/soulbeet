@@ -254,9 +254,11 @@ class SameOriginHttpDataSourceTest {
         assertEquals(PlaybackException.ERROR_CODE_IO_NO_PERMISSION, error.reason)
         assertEquals(C.TIME_UNSET, PlaybackErrorPolicy.getRetryDelayMsFor(loadErrorInfo(error)))
         val playback = PlaybackException("Stream refused", error, error.reason)
-        assertFalse(PlaybackErrorPolicy.shouldRetry(playback))
-        assertFalse(PlaybackErrorPolicy.shouldSkipToCachedTrack(playback, offline = false))
-        assertFalse(PlaybackErrorPolicy.shouldSkipToCachedTrack(playback, offline = true))
+        for (online in listOf(true, false)) {
+            val failure = playbackFailureOf(playback, offlineOnly = false, online = online)
+            assertFalse(PlaybackErrorPolicy.shouldRetry(failure))
+            assertFalse(PlaybackErrorPolicy.shouldSkipToCachedTrack(playback, failure, offline = !online))
+        }
     }
 
     @Test
@@ -286,8 +288,9 @@ class SameOriginHttpDataSourceTest {
         )
         val playback = PlaybackException("Timed out", exception, exception.reason)
         assertTrue(PlaybackErrorPolicy.getRetryDelayMsFor(loadErrorInfo(exception)) >= 0L)
-        assertTrue(PlaybackErrorPolicy.shouldRetry(playback))
-        assertTrue(PlaybackErrorPolicy.shouldSkipToCachedTrack(playback, offline = false))
+        val failure = playbackFailureOf(playback, offlineOnly = false, online = true)
+        assertTrue(PlaybackErrorPolicy.shouldRetry(failure))
+        assertTrue(PlaybackErrorPolicy.shouldSkipToCachedTrack(playback, failure, offline = false))
     }
 
     private fun rangeServer() = TinyHttpServer { req ->
@@ -441,6 +444,35 @@ class SameOriginHttpDataSourceTest {
             assertEquals("bytes=4-", resumed["range"])
             assertNull(resumed["authorization"])
             assertEquals("auth_token=renewed", resumed["cookie"])
+        }
+    }
+
+    @Test
+    fun directSeekUsesContentRangeWhenChunkedResponseOmitsContentLength() {
+        TinyHttpServer { request ->
+            if (request.headers["range"] == "bytes=4-") {
+                ("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-5/6\r\n" +
+                    "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\nef\r\n0\r\n\r\n").toByteArray()
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabcdef".toByteArray()
+            }
+        }.use { server ->
+            val core = FakeCoreClient().apply {
+                playbackSourceHandler = { _, _ ->
+                    FfiPlaybackSource.StreamUrl("http://127.0.0.1:${server.port}/rest/stream", "opus", 160u, emptyList())
+                }
+            }
+            val factory = SoulbeetDataSourceFactory(ApplicationProvider.getApplicationContext(), { core })
+            val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1"))
+            val stream = factory.createDataSource()
+            try {
+                assertEquals(6L, stream.open(spec))
+                DataSourceUtil.readExactly(stream, 2)
+            } finally {
+                stream.close()
+            }
+            stream.assertRead(spec.subrange(4L), "ef")
+            assertEquals(listOf(null, "bytes=4-"), server.requests.map { it.headers["range"] })
         }
     }
 
@@ -893,5 +925,33 @@ class SameOriginHttpDataSourceTest {
         }
         // Media3 maps (ERROR_CODE_IO_UNSPECIFIED, TYPE_OPEN) to ERROR_CODE_IO_NETWORK_CONNECTION_FAILED.
         assertEquals(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, err.reason)
+    }
+
+    @Test
+    fun aRefusalWithStatus200NamesItsCause() {
+        val answers = mapOf(
+            "/gone" to ("application/json" to """{"subsonic-response":{"error":{"code":70,"message":"no"}}}"""),
+            "/login" to ("text/xml; charset=utf-8" to """<error code="40" message="Wrong password"/>"""),
+            "/page" to ("text/html" to "<html>A proxy</html>"),
+            "/song" to ("audio/wav" to "sound"),
+        )
+        TinyHttpServer { req ->
+            val (type, body) = answers.getValue(req.path)
+            "HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
+                .toByteArray()
+        }.use { server ->
+            val factory = SameOriginHttpDataSource.Factory()
+            fun open(path: String): Long = AnswerCheckDataSource(factory.createDataSource())
+                .open(DataSpec(Uri.parse("http://127.0.0.1:${server.port}$path")))
+            for ((path, cause) in mapOf(
+                "/gone" to PlaybackFailure.MISSING,
+                "/login" to PlaybackFailure.NO_SERVER,
+                "/page" to PlaybackFailure.LOAD,
+            )) {
+                val error = assertThrows(StreamPolicyException::class.java) { open(path) }
+                assertEquals(path, cause, error.failure)
+            }
+            assertEquals(5L, open("/song"))
+        }
     }
 }

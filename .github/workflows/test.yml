@@ -282,6 +282,9 @@ jobs:
       - name: Test web push client
         run: node --test web/tests/push/*.test.mjs
 
+      - name: Test dragging in the queue
+        run: node --test web/tests/queue/*.test.mjs
+
   # Android unit tests (with UniFFI Kotlin bindings generated from host client-core).
   android:
     runs-on: ubuntu-latest
@@ -353,7 +356,7 @@ jobs:
         working-directory: android
         env:
           SOULBEET_SCREENSHOT_DIR: ${{ runner.temp }}/android-ui
-        run: ./gradlew :android-media:testDebugUnitTest :app:testDebugUnitTest --rerun --no-daemon
+        run: ./gradlew :android-media:testDebugUnitTest :app:testDebugUnitTest --rerun --no-daemon --continue
 
       - name: Collect player states
         if: github.event_name == 'pull_request'

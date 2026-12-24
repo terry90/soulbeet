@@ -2,8 +2,11 @@ package org.soulbeet.app
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -18,6 +21,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,19 +38,26 @@ import org.soulbeet.app.data.ContextualMixDefinitionUi
 import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.HourWindowUi
 import org.soulbeet.app.data.MixSelectionRulesUi
+import org.soulbeet.app.data.MoodStage
+import org.soulbeet.app.data.MoodStart
+import org.soulbeet.app.data.NoAnswer
+import org.soulbeet.app.data.NotSaved
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.SaveVibeMixRequestUi
 import org.soulbeet.app.data.SimilarLibraryTrackUi
 import org.soulbeet.app.data.SoulbeetApiClient
+import org.soulbeet.app.data.StartingMood
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.data.TrackSoundProfileUi
 import org.soulbeet.app.data.TrackSoundSeedUi
 import org.soulbeet.app.data.UpsertContextualMixRequestUi
+import org.soulbeet.app.data.VibeCapabilitiesUi
 import org.soulbeet.app.data.VibeFeelUi
 import org.soulbeet.app.data.VibeFilterUi
 import org.soulbeet.app.data.VibePresetUi
 import org.soulbeet.app.data.VibeRotationUi
 import org.soulbeet.app.data.VibeStudioController
+import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WeatherConditionUi
 import org.soulbeet.app.data.defaultVibePresets
 import org.soulbeet.app.data.sanitizeMatchReason
@@ -454,7 +465,7 @@ class VibeStudioControllerTest {
         // Give controllerScope time to receive the Dispatchers.IO result.
         repeat(20) {
             controllerScope.advanceUntilIdle()
-            if (controller.state.value.preview?.matchingCount == 14) return@repeat
+            if (controller.state.value.moodPreview.response?.matchingCount == 14) return@repeat
             Thread.sleep(10L)
         }
 
@@ -466,8 +477,285 @@ class VibeStudioControllerTest {
         }
 
         assertEquals(2, requestCount.get())
-        assertEquals(14, controller.state.value.preview?.matchingCount)
-        assertEquals("Fresh", controller.state.value.preview?.generatedTitle)
+        assertEquals(14, controller.state.value.moodPreview.response?.matchingCount)
+        assertEquals("Fresh", controller.state.value.moodPreview.response?.generatedTitle)
+    }
+
+    private val oneSong = """{"song_id": "s1", "title": "Moth Lantern", "artist": "Hollow Pines", "album": "Night Garden", "duration_s": 252, "owned": true}"""
+
+    private fun moodReply(count: Int, title: String = "Mix"): Pair<Int, String> = 200 to
+        """{"matching_count": $count, "eligible_total": 2384, "tier": "full_audio", "summary": "", "generated_title": "$title", "tracks": [${if (count > 0) oneSong else ""}]}"""
+
+    private val fullCapabilities = 200 to
+        """{"tier": "full_audio", "analyzed_tracks": 120, "full_profile_tracks": 95, "total_tracks": 150, "indexing_active": false, "available_styles": [{"label": "Dream Pop", "track_count": 18}], "available_decades": [], "presets": []}"""
+
+    private val listsOfAnEmptyLibrary = 200 to
+        """{"tier": "library_only", "analyzed_tracks": 0, "full_profile_tracks": 0, "total_tracks": 0, "indexing_active": false, "available_styles": [], "available_decades": [], "presets": []}"""
+
+    /** Answers at once, by the filters it is asked for. */
+    private fun TestScope.moodController(
+        calls: MutableList<RecordedCall>,
+        lists: () -> Pair<Int, String> = { fullCapabilities },
+        preview: (JSONObject) -> Pair<Int, String>,
+    ): VibeStudioController {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val client = fakeApiClient(calls, dispatcher) { call ->
+            if (call.path == "/api/vibe/capabilities") lists()
+            else preview(JSONObject(call.body).getJSONObject("req"))
+        }
+        return VibeStudioController(client, CoroutineScope(dispatcher), previewDebounceMs = 140L)
+    }
+
+    private fun VibeStudioController.stage(trouble: NoAnswer? = null) = state.value.moodStage(trouble)
+
+    private fun List<RecordedCall>.starts() = count { it.body.contains("\"limit\":50") }
+
+    @Test
+    fun moodCountIsOnlyShownForTheFiltersOnScreen() = runTest {
+        val controller = moodController(CopyOnWriteArrayList()) { req ->
+            val feels = req.getJSONObject("filter").optJSONArray("feels")?.length() ?: 0
+            moodReply(if (feels > 0) 37 else 142)
+        }
+        val cfg = testConfig()
+        assertEquals(MoodStage.Checking, controller.stage())
+        controller.selectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD, cfg)
+        advanceUntilIdle()
+        assertEquals(MoodStage.Match(142, 2384), controller.stage())
+
+        controller.updateFilter(VibeFilterUi(feels = listOf(VibeFeelUi.WARM)), cfg)
+        assertEquals(MoodStage.Updating(142), controller.stage())
+        advanceTimeBy(100L)
+        assertEquals(MoodStage.Updating(142), controller.stage())
+        advanceUntilIdle()
+        assertEquals(MoodStage.Match(37, 2384), controller.stage())
+    }
+
+    @Test
+    fun failedMoodPreviewKeepsTheFiltersAndLeavesNothingToPlay() = runTest {
+        var busy = true
+        val calls = CopyOnWriteArrayList<RecordedCall>()
+        val controller = moodController(calls) { if (busy) 503 to "busy" else moodReply(142) }
+        val cfg = testConfig()
+        controller.selectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD, cfg)
+        advanceUntilIdle()
+        assertEquals(MoodStage.FirstFailed(NoAnswer.FAILED), controller.stage())
+
+        busy = false
+        controller.retryMood(cfg)
+        assertEquals(MoodStage.Checking, controller.stage())
+        advanceUntilIdle()
+        assertEquals(MoodStage.Match(142, 2384), controller.stage())
+
+        busy = true
+        val warm = VibeFilterUi(feels = listOf(VibeFeelUi.WARM))
+        controller.updateFilter(warm, cfg)
+        advanceUntilIdle()
+        assertEquals(MoodStage.Stale(142, NoAnswer.FAILED), controller.stage())
+        assertEquals(warm, controller.state.value.filter)
+        assertEquals(MoodStart.Ignored, controller.startMood(cfg))
+        assertEquals(0, calls.starts())
+    }
+
+    @Test
+    fun goingOfflineDropsTheReplyOnItsWayAndAnotherServerStartsAnew() = runTest {
+        val controller = moodController(CopyOnWriteArrayList()) { req ->
+            moodReply(if (req.getJSONObject("filter").has("energy_max")) 37 else 142)
+        }
+        val cfg = testConfig()
+        controller.selectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD, cfg)
+        advanceUntilIdle()
+        controller.updateFilter(VibeFilterUi(energyMax = 45), cfg)
+        controller.onConnectionChanged(testConfig(offlineOnly = true))
+        advanceUntilIdle()
+        assertEquals(MoodStage.Stale(142, NoAnswer.OFFLINE_ONLY), controller.stage(NoAnswer.OFFLINE_ONLY))
+        assertEquals(MoodStart.Ignored, controller.startMood(testConfig(offlineOnly = true)))
+
+        controller.onConnectionChanged(cfg)
+        assertEquals(MoodStage.Updating(142), controller.stage())
+        advanceUntilIdle()
+        assertEquals(MoodStage.Match(37, 2384), controller.stage())
+
+        controller.onConnectionChanged(cfg.copy(serverUrl = "https://other.example.com"))
+        assertEquals(MoodStage.Checking, controller.stage())
+    }
+
+    @Test
+    fun goingOnlineLoadsTheOpenPartOfDiscoverOnce() = runTest {
+        for ((mode, path) in listOf(
+            DiscoverStudioMode.YOUR_SOUND to "/api/vibe/your-sound",
+            DiscoverStudioMode.LIVING_MIXES to "/api/discovery/mix-definitions",
+        )) {
+            val calls = CopyOnWriteArrayList<RecordedCall>()
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val client = fakeApiClient(calls, dispatcher) { 200 to "[]" }
+            val controller = VibeStudioController(client, CoroutineScope(dispatcher))
+            val offline = testConfig(offlineOnly = true)
+            controller.onConnectionChanged(offline)
+            controller.selectDiscoverMode(mode, offline)
+            advanceUntilIdle()
+            assertEquals(emptyList<String>(), calls.map { it.path })
+
+            // The settings are written more than once while the connection stays the same.
+            repeat(2) { controller.onConnectionChanged(testConfig()) }
+            advanceUntilIdle()
+            assertEquals(listOf(path), calls.map { it.path })
+        }
+    }
+
+    @Test
+    fun aMixStartsOnceAndOnlyWhileItIsStillWanted() = runTest {
+        val calls = CopyOnWriteArrayList<RecordedCall>()
+        val controller = moodController(calls) { req ->
+            moodReply(142, if (req.getJSONObject("filter").has("energy_max")) "Calm" else "Everything")
+        }
+        val cfg = testConfig()
+        controller.selectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD, cfg)
+        assertEquals(MoodStart.Ignored, controller.startMood(cfg))
+        advanceUntilIdle()
+
+        fun press(preset: VibePresetUi? = null, wanted: () -> Boolean = { true }) =
+            async(start = CoroutineStart.UNDISPATCHED) { controller.startMood(cfg, preset, wanted) }
+        val first = press()
+        assertEquals(StartingMood(VibeFilterUi()), controller.state.value.startingMood)
+        val second = press()
+        advanceUntilIdle()
+        assertTrue(first.await() is MoodStart.Play)
+        assertEquals(MoodStart.Ignored, second.await())
+        assertEquals(1, calls.starts())
+        assertNull(controller.state.value.startingMood)
+
+        val calm = VibePresetUi("late_night_calm", "Late Night Calm", "", VibeFilterUi(energyMax = 45))
+        val sunny = VibePresetUi("upbeat_sunny", "Upbeat & Sunny", "", VibeFilterUi(energyMin = 60))
+        val older = press(calm)
+        assertEquals("late_night_calm", controller.state.value.startingMood?.card)
+        val newer = press(sunny)
+        advanceUntilIdle()
+        assertEquals(MoodStart.Ignored, older.await())
+        assertEquals("Upbeat & Sunny", (newer.await() as MoodStart.Play).title)
+
+        val overtaken = press(wanted = { false })
+        advanceUntilIdle()
+        assertEquals(MoodStart.Ignored, overtaken.await())
+    }
+
+    @Test
+    fun playMixTakesOverFromAMoodWithOtherFilters() = runTest {
+        val calls = CopyOnWriteArrayList<RecordedCall>()
+        val controller = moodController(calls) { moodReply(142) }
+        val cfg = testConfig()
+        controller.selectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD, cfg)
+        advanceUntilIdle()
+        val calm = VibePresetUi("late_night_calm", "Late Night Calm", "", VibeFilterUi(energyMax = 45))
+        val sunny = VibeFilterUi(energyMin = 60)
+        fun press(preset: VibePresetUi? = null) =
+            async(start = CoroutineStart.UNDISPATCHED) { controller.startMood(cfg, preset) }
+
+        // Another mood was chosen and counted before the songs of the first one came.
+        controller.updateFilter(sunny, cfg, immediate = true)
+        advanceUntilIdle()
+        val mood = press(calm)
+        assertEquals(StartingMood(calm.filter, "late_night_calm"), controller.state.value.startingMood)
+        val mix = press()
+        assertEquals(StartingMood(sunny), controller.state.value.startingMood)
+        // The same mix is on its way already.
+        assertEquals(MoodStart.Ignored, press().await())
+        advanceUntilIdle()
+        assertEquals(MoodStart.Ignored, mood.await())
+        assertTrue(mix.await() is MoodStart.Play)
+        assertEquals(2, calls.starts())
+    }
+
+    @Test
+    fun aMoodWithoutSongsOrConnectionNeverReachesThePlayer() = runTest {
+        var reply = moodReply(142)
+        val controller = moodController(CopyOnWriteArrayList()) { reply }
+        val cfg = testConfig()
+        controller.selectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD, cfg)
+        advanceUntilIdle()
+
+        reply = 503 to "busy"
+        assertEquals(MoodStart.Failed, controller.startMood(cfg))
+        reply = moodReply(0)
+        assertEquals(MoodStart.Empty, controller.startMood(cfg))
+        advanceUntilIdle()
+        assertEquals(MoodStage.NoMatch, controller.stage())
+    }
+
+    @Test
+    fun aLibraryWithoutSongsIsNotTheFaultOfTheFilters() = runTest {
+        var lists = listsOfAnEmptyLibrary
+        // Older servers also answer this way when Navidrome cannot be read.
+        var reply = 200 to """{"matching_count": 0, "eligible_total": 0, "tier": "library_only", "summary": "", "generated_title": "", "tracks": []}"""
+        val calls = CopyOnWriteArrayList<RecordedCall>()
+        val controller = moodController(calls, { lists }) { reply }
+        val cfg = testConfig()
+        controller.selectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD, cfg)
+        advanceUntilIdle()
+        assertEquals(MoodStage.EmptyLibrary, controller.stage())
+        assertFalse(controller.stage().moodsCanStart)
+        assertEquals(AudioAnalysisTierUi.LIBRARY_ONLY, controller.state.value.capabilities?.tier)
+
+        // The music has been added by now, and with it what can be chosen.
+        reply = moodReply(142)
+        lists = fullCapabilities
+        controller.retryMood(cfg)
+        advanceUntilIdle()
+        assertEquals(MoodStage.Match(142, 2384), controller.stage())
+        assertEquals(AudioAnalysisTierUi.FULL_AUDIO, controller.state.value.capabilities?.tier)
+        assertEquals(listOf("Dream Pop"), controller.state.value.capabilities?.availableStyles?.map { it.label })
+
+        controller.retryMood(cfg)
+        advanceUntilIdle()
+        assertEquals("once is enough", 2, calls.count { it.path == "/api/vibe/capabilities" })
+    }
+
+    @Test
+    fun aRefusalIsToldApartFromALostConnection() = runTest {
+        val refused = """{"message": "error running server function", "code": 409, "data": {"ServerError": {"message": "x", "code": 409, "details": {"code": "CODE", "stage": "request", "message": "x", "retry": "never"}}}}"""
+        var reply = 401 to """{"message": "Unauthorized"}"""
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controller = VibeStudioController(
+            fakeApiClient(CopyOnWriteArrayList(), dispatcher) { reply }, CoroutineScope(dispatcher),
+        )
+        val cfg = testConfig()
+        controller.selectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD, cfg)
+        advanceUntilIdle()
+        assertEquals(MoodStage.FirstFailed(NoAnswer.SIGNED_OUT), controller.stage())
+
+        // A server that cannot read the library answers with a failure of its own.
+        reply = 409 to refused.replace("CODE", "navidrome_unreachable")
+        controller.retryMood(cfg)
+        advanceUntilIdle()
+        assertEquals(MoodStage.FirstFailed(NoAnswer.FAILED), controller.stage())
+
+        val mix = SaveVibeMixRequestUi(title = "Slow", filter = VibeFilterUi())
+        controller.saveVibeAsLivingMix(cfg, mix)
+        assertEquals(NotSaved.FAILED, controller.state.value.saveMixFailed)
+        reply = 409 to refused.replace("CODE", "invalid_input")
+        controller.saveVibeAsLivingMix(cfg, mix)
+        assertEquals(NotSaved.REFUSED, controller.state.value.saveMixFailed)
+        reply = 502 to "<html>bad gateway</html>"
+        controller.saveVibeAsLivingMix(cfg, mix)
+        assertEquals(NotSaved.FAILED, controller.state.value.saveMixFailed)
+    }
+
+    @Test
+    fun theAppListsTheMoodsOfTheServer() {
+        val listed = JSONArray(File("../../lib/shared/resources/quick_moods.json").readText())
+        val moods = defaultVibePresets()
+        assertEquals(List(listed.length()) { listed.getJSONObject(it).getString("id") }, moods.map { it.id })
+        assertEquals(VibeFilterUi(energyMin = 15, energyMax = 65, feels = listOf(VibeFeelUi.INSTRUMENTAL)), moods[2].filter)
+        assertEquals(VibeRotationUi.REDISCOVER, moods[3].filter.rotation)
+    }
+
+    @Test
+    fun aNamedMoodStaysSelectedOnlyWhileItsSettingsAreOnScreen() = runTest {
+        val calm = VibePresetUi("late_night_calm", "Late Night Calm", "", VibeFilterUi(energyMax = 45, feels = listOf(VibeFeelUi.CHILL, VibeFeelUi.LATE_NIGHT)))
+        val state = VibeStudioUiState(capabilities = VibeCapabilitiesUi(presets = listOf(calm)))
+        assertNull(state.selectedPreset)
+        val turned = calm.filter.copy(feels = calm.filter.feels.reversed())
+        assertEquals(calm, state.copy(filter = turned).selectedPreset)
+        assertNull(state.copy(filter = calm.filter.copy(energyMax = 50)).selectedPreset)
     }
 
     @Test
@@ -518,10 +806,11 @@ class VibeStudioControllerTest {
         assertNull(controller.state.value.soundProfileError)
         assertEquals("Glory Box", controller.state.value.soundProfile?.similarTracks?.firstOrNull()?.title)
 
-        // 3. Offline mode for Your Sound sets clean offline flag instead of error.
+        // 3. Offline mode for Your Sound is no error, and nobody is asked.
         controller.loadYourSoundPortrait(testConfig(offlineOnly = true))
         controllerScope.advanceUntilIdle()
-        assertTrue(controller.state.value.portraitOffline)
+        assertEquals(1, calls.size)
+        assertFalse(controller.state.value.portraitLoading)
         assertNull(controller.state.value.portraitError)
     }
 
@@ -576,8 +865,7 @@ class VibeStudioControllerTest {
         controllerScope.advanceUntilIdle()
         assertEquals(DiscoverStudioMode.PLAY_A_MOOD, controller.state.value.discoverMode)
         assertEquals(1990 to 1999, controller.state.value.filter.yearRange)
-        assertEquals(AudioAnalysisTierUi.LIBRARY_ONLY, controller.state.value.effectiveTier)
-        assertEquals(12, controller.state.value.preview?.matchingCount)
+        assertEquals(12, controller.state.value.moodPreview.response?.matchingCount)
     }
 
     @Test
@@ -779,7 +1067,7 @@ class VibeStudioControllerTest {
         assertEquals(35, upsertBody.getJSONObject("selection_rules").getJSONObject("vibe").getInt("energy_max"))
         assertNull(controller.state.value.tuningMix)
 
-        // Picking a preset or resetting filters clears tuningMix.
+        // A mood or a reset changes the filters of the mix that is edited, only Save as new lets go of it.
         controller.tuneMixInPlayAMood(existing, cfg)
         controllerScope.advanceUntilIdle()
         assertNotNull(controller.state.value.tuningMix)
@@ -787,13 +1075,17 @@ class VibeStudioControllerTest {
             VibePresetUi("deep_cuts", "Deep Cuts", "Sub", VibeFilterUi(rotation = VibeRotationUi.REDISCOVER)),
             cfg,
         )
-        assertNull(controller.state.value.tuningMix)
-
-        controller.tuneMixInPlayAMood(existing, cfg)
-        controllerScope.advanceUntilIdle()
-        assertNotNull(controller.state.value.tuningMix)
+        assertEquals("late_vinyl", controller.state.value.tuningMix?.slug)
         controller.resetFilter(cfg)
+        assertEquals("late_vinyl", controller.state.value.tuningMix?.slug)
+        controller.openSaveMixSheet()
+        controller.dismissMixEditor()
+        // One press ends the editing and asks for the name of the new mix.
+        controller.saveAsNewMix()
         assertNull(controller.state.value.tuningMix)
+        assertNull(controller.state.value.editingMix)
+        assertTrue(controller.state.value.showSaveMixSheet)
+        assertEquals(VibeFilterUi(), controller.state.value.filter)
     }
 
     @Test

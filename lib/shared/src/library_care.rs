@@ -7,6 +7,8 @@ use crate::download::MatchChoices;
 pub const DEFAULT_BACKFILL_LIMIT: usize = 100;
 /// Hard cap on tracks processed in one background backfill job.
 pub const MAX_BACKFILL_LIMIT: usize = 500;
+/// Most existing files one replacement review lists.
+pub const MAX_REPLACEMENT_REVIEW: usize = 2_000;
 /// Maximum number of tracks allowed in a single batch duplicate preview or delete call.
 pub const MAX_DUPLICATE_DELETE_BATCH: usize = 50;
 
@@ -149,6 +151,8 @@ pub struct BackfillRequest {
     pub selection: CareTrackSelection,
     pub artwork: bool,
     pub lyrics: bool,
+    /// Only a preview reads this. Replacing files takes a [`ReplacementConfirmation`], so a start
+    /// with it set is refused.
     #[serde(default)]
     pub overwrite: bool,
 }
@@ -233,6 +237,97 @@ pub struct BackfillJobStatus {
     pub error_message: Option<String>,
     #[serde(default)]
     pub recent_entries: Vec<BackfillEntrySummary>,
+    /// What this run looks for.
+    #[serde(default)]
+    pub artwork: bool,
+    #[serde(default)]
+    pub lyrics: bool,
+    /// The run replaces reviewed files instead of adding missing ones.
+    #[serde(default)]
+    pub replacing: bool,
+    /// The listener asked to stop and the current song is still being finished.
+    #[serde(default)]
+    pub stopping: bool,
+    #[serde(default)]
+    pub artwork_not_found: usize,
+    #[serde(default)]
+    pub lyrics_not_found: usize,
+    /// Songs with something missing that no run has looked up yet, left for the next one.
+    #[serde(default)]
+    pub waiting: usize,
+    /// Reviewed files that changed after the review and were left alone.
+    #[serde(default)]
+    pub kept_changed: usize,
+    /// Reviewed files that are at least as good as what was found, so they were left alone.
+    #[serde(default)]
+    pub kept_better: usize,
+    /// Every song with a miss or a failed lookup, sent once the run ends. A cover that several
+    /// songs share is named once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missed: Vec<BackfillEntrySummary>,
+}
+
+// --- Reviewed Replacement of Existing Covers & Lyrics ---
+
+/// What a file in a Library Care run holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CareAsset {
+    Artwork,
+    Lyrics,
+}
+
+/// Asks for the exact existing files that could be replaced.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacementReviewRequest {
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    pub artwork: bool,
+    pub lyrics: bool,
+    /// How many files of the whole list to pass over, for the part after the last one read.
+    #[serde(default)]
+    pub offset: usize,
+}
+
+/// One existing file in a replacement review. A cover carries its album, lyrics their song.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacementFile {
+    /// Names the file inside its review only.
+    pub file_id: String,
+    pub asset: CareAsset,
+    pub song_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub file_name: String,
+    /// What tells this file from others with the same title and artist, such as the disc's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+}
+
+/// The files a listener is about to look at. The server keeps where they are and what they were.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacementReview {
+    /// Absent when nothing can be replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_id: Option<String>,
+    pub expires_in_secs: u64,
+    pub files: Vec<ReplacementFile>,
+    /// All existing files in scope, more than `files` only past [`MAX_REPLACEMENT_REVIEW`].
+    pub total: usize,
+    /// How many of them come before `files`.
+    #[serde(default)]
+    pub offset: usize,
+    /// Files left out because their storage cannot replace a file safely.
+    #[serde(default)]
+    pub unsupported: usize,
+}
+
+/// The files picked from one review, the only way to replace anything. Works once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacementConfirmation {
+    pub review_id: String,
+    pub file_ids: Vec<String>,
 }
 
 // --- Duplicate Finder & Safe Batch Delete Guard ---
@@ -616,6 +711,15 @@ mod tests {
         let retag_json = serde_json::to_string(&retag).unwrap();
         let retag_dec: TrackRetagRequest = serde_json::from_str(&retag_json).unwrap();
         assert_eq!(retag_dec, retag);
+    }
+
+    #[test]
+    fn a_status_from_an_older_server_still_reads() {
+        let old = r#"{"job_id":"j","state":"running","total":3,"processed":1,
+            "artwork_written":1,"lyrics_written":0,"skipped":0,"not_found":0,"errors":0}"#;
+        let status: BackfillJobStatus = serde_json::from_str(old).unwrap();
+        assert!(!status.replacing && !status.stopping && status.missed.is_empty());
+        assert_eq!(status.processed, 1);
     }
 
     #[test]

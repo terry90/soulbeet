@@ -5,27 +5,25 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.core.FfiClientBootstrap
+import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -39,11 +37,13 @@ class LocaleSyncViewModelTest {
     private val testDispatcher = StandardTestDispatcher()
     private lateinit var originalDefaultLocale: Locale
 
+    @get:Rule
+    val models = MainViewModelRule(testDispatcher)
+
     @Before
     fun setUp() {
         originalDefaultLocale = Locale.getDefault()
         Locale.setDefault(Locale.US)
-        Dispatchers.setMain(testDispatcher)
         SoulbeetCoreProvider.clear()
         val app = ApplicationProvider.getApplicationContext<Application>()
         LocalizedContext.writeSavedLocaleTag(app, null)
@@ -52,19 +52,19 @@ class LocaleSyncViewModelTest {
     @After
     fun tearDown() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        runBlocking {
+        // The view model may hold a lock of the store and needs its dispatcher to let go.
+        runTest(testDispatcher) {
             AppPreferencesStore(app).setLocalePreference(null)
         }
         LocalizedContext.writeSavedLocaleTag(app, null)
         AppCompatDelegate.setApplicationLocales(LocaleListCompat.getEmptyLocaleList())
         SoulbeetCoreProvider.clear()
         Locale.setDefault(originalDefaultLocale)
-        Dispatchers.resetMain()
     }
 
     private suspend fun newViewModel(): Pair<MainViewModel, ConnectRemoteControlTest.StubCoreClient> {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = MainViewModel(app)
+        val vm = models.own(MainViewModel(app))
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
@@ -143,6 +143,27 @@ class LocaleSyncViewModelTest {
         assertEquals(listOf("fr", "de"), core.setActiveLocaleCalls)
         assertEquals(listOf<String?>("fr", null), core.setLocalePreferenceCalls)
         assertTrue(SoulbeetMediaRepository.shared.localeVersion.value > versionBeforeAuto)
+    }
+
+    @Test
+    fun openMatchesAreInTheNewLanguage() = runTest(testDispatcher) {
+        val (vm, core) = newViewModel()
+        SoulbeetCoreProvider.install(
+            object : CoreClient by core {
+                override suspend fun fetchImportChoices(item: String) =
+                    matches(edition("r1", difference = "in ${core.getActiveLocale()}"))
+            },
+        )
+        suspend fun difference(words: String) = vm.uiState.first { state ->
+            state.matchPickers["a.flac"]?.draft?.found?.candidates?.single()?.difference == words
+        }
+        core.setActiveLocale("en")
+        vm.findTransferMatches("a.flac")
+        difference("in en")
+
+        vm.setLocalePreference("fr")
+        vm.localePreferenceJob?.join()
+        assertTrue(difference("in fr").matchPickers.getValue("a.flac").isOpen)
     }
 
     @Test

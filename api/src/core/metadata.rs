@@ -15,9 +15,11 @@ use soulbeet::musicbrainz::{
     self, ArtistAlbums, ArtistMatch, MusicBrainzProvider, RecordingReleases,
 };
 use soulbeet::polite::{Pace, RemoteError};
+use soulbeet::traits::KnowledgeCache;
 use soulbeet::{MetadataError, MetadataProvider};
 use tracing::{info, warn};
 
+use super::running_searches::{catalog_down, Found, Progress, Question, RunningSearches};
 use crate::models::knowledge_cache::SqliteKnowledgeCache;
 
 /// Which provider search runs: search_albums or search_tracks.
@@ -53,11 +55,15 @@ fn validate_mbid(id: &str) -> Option<String> {
         .map(|u| u.hyphenated().to_string())
 }
 
+static CACHE: LazyLock<Arc<SqliteKnowledgeCache>> =
+    LazyLock::new(|| Arc::new(SqliteKnowledgeCache::new((*crate::db::DB).clone())));
+
 static DEEZER_CLIENT: LazyLock<Result<DeezerClient, RemoteError>> = LazyLock::new(|| {
     let hosts = KnowledgeHosts::from_env();
-    let cache = Arc::new(SqliteKnowledgeCache::new((*crate::db::DB).clone()));
-    DeezerClient::new(&hosts.deezer, Pace::DEEZER, cache)
+    DeezerClient::new(&hosts.deezer, Pace::DEEZER, CACHE.clone())
 });
+
+static SEARCHES: LazyLock<RunningSearches> = LazyLock::new(RunningSearches::default);
 
 fn parse_deezer_album_id(id: &str) -> Option<u64> {
     id.strip_prefix("deezer:album:")
@@ -116,17 +122,18 @@ fn lastfm_id_failure(id: &str) -> Failure {
 
 /// Hybrid unified catalog search across tracks, albums, and artists.
 /// Uses Deezer by default and automatically falls back to MusicBrainz if Deezer
-/// returns empty results or fails. Passing `Some(CatalogProvider::Musicbrainz)`
+/// returns empty results or fails. Empty only when every catalog that was asked
+/// answered in full. Passing `Some(CatalogProvider::Musicbrainz)`
 /// queries MusicBrainz directly.
 pub async fn search_unified(
     query: &str,
     provider: Option<CatalogProvider>,
     limit: usize,
 ) -> Result<UnifiedCatalogSearch, Failure> {
-    search_unified_with(
-        query,
-        provider,
-        limit,
+    search_once(
+        &SEARCHES,
+        CACHE.clone(),
+        (query, provider, limit),
         |q, lim| async move {
             let dz = DEEZER_CLIENT
                 .as_ref()
@@ -136,6 +143,38 @@ pub async fn search_unified(
         |q, lim| async move { musicbrainz::search_unified(&q, lim).await },
     )
     .await
+}
+
+/// A question that is on its way is not put a second time, and what MusicBrainz said is kept.
+async fn search_once<FD, FutD, FM, FutM>(
+    searches: &RunningSearches,
+    cache: Arc<dyn KnowledgeCache>,
+    (query, provider, limit): (&str, Option<CatalogProvider>, usize),
+    deezer_search: FD,
+    mb_search: FM,
+) -> Found
+where
+    FD: FnOnce(String, usize) -> FutD + Send + 'static,
+    FutD: Future<Output = Result<UnifiedCatalogSearch, KnowledgeError>> + Send,
+    FM: FnOnce(String, usize) -> FutM + Send + 'static,
+    FutM: Future<Output = Result<UnifiedCatalogSearch, MetadataError>> + Send,
+{
+    let words = bound_query(query).to_string();
+    let limit = limit.clamp(1, 50);
+    let question = Question {
+        words: words.clone(),
+        only_musicbrainz: provider == Some(CatalogProvider::Musicbrainz),
+        limit,
+    };
+    let search = |progress: Progress| async move {
+        let ask_musicbrainz = |words: String, limit| async move {
+            progress.asks_musicbrainz();
+            let asked = mb_search(words.clone(), limit);
+            musicbrainz::kept_search(cache.as_ref(), &words, limit, asked).await
+        };
+        search_unified_with(&words, provider, limit, deezer_search, ask_musicbrainz).await
+    };
+    searches.answer(question, search).await
 }
 
 async fn search_unified_with<FD, FutD, FM, FutM>(
@@ -160,6 +199,7 @@ where
             tracks: Vec::new(),
             albums: Vec::new(),
             artists: Vec::new(),
+            unanswered: Vec::new(),
         });
     }
 
@@ -171,32 +211,32 @@ where
             .map_err(|e| provider_failure(&e));
     }
 
-    match deezer_search(trimmed.to_string(), limit).await {
-        Ok(res)
-            if !res.tracks.is_empty() || !res.albums.is_empty() || !res.artists.is_empty() =>
-        {
-            Ok(res)
-        }
-        Ok(_) => {
+    // Why "nothing found" would claim too much, if MusicBrainz has nothing either.
+    let unheard = match deezer_search(trimmed.to_string(), limit).await {
+        Ok(res) if !res.is_empty() => return Ok(res),
+        Ok(res) if res.unanswered.is_empty() => {
             info!(
                 query = trimmed,
                 "Deezer unified search returned no results; falling back to MusicBrainz"
             );
-            let mut fallback = mb_search(trimmed.to_string(), limit)
-                .await
-                .map_err(|e| provider_failure(&e))?;
-            fallback.fallback_used = true;
-            Ok(fallback)
+            None
         }
+        Ok(_) => Some(catalog_down("Deezer did not answer in full.")),
         Err(deezer_err) => {
             warn!(
                 query = trimmed,
                 error = %deezer_err,
                 "Deezer unified search failed; falling back to MusicBrainz"
             );
-            let mut fallback = mb_search(trimmed.to_string(), limit)
-                .await
-                .map_err(|e| provider_failure(&e))?;
+            Some(deezer_failure(&deezer_err))
+        }
+    };
+    let mut fallback = mb_search(trimmed.to_string(), limit)
+        .await
+        .map_err(|e| provider_failure(&e))?;
+    match unheard {
+        Some(failure) if fallback.is_empty() => Err(failure),
+        _ => {
             fallback.fallback_used = true;
             Ok(fallback)
         }
@@ -411,7 +451,7 @@ where
         return Ok(None);
     };
 
-    match deezer_artist_id(artist_name.to_string()).await {
+    let deezer_error = match deezer_artist_id(artist_name.to_string()).await {
         Ok(Some(dz_id)) => match deezer_catalog(dz_id).await {
             Ok(Some(cat)) => return Ok(Some(cat)),
             Ok(None) => {
@@ -420,6 +460,7 @@ where
                     deezer_id = dz_id,
                     "Deezer artist catalog returned no data; falling back to MusicBrainz"
                 );
+                None
             }
             Err(e) => {
                 warn!(
@@ -428,6 +469,7 @@ where
                     error = %e,
                     "Deezer artist catalog failed; falling back to MusicBrainz"
                 );
+                Some(e)
             }
         },
         Ok(None) => {
@@ -435,6 +477,7 @@ where
                 artist = artist_name,
                 "Deezer artist lookup found no exact match; falling back to MusicBrainz"
             );
+            None
         }
         Err(e) => {
             warn!(
@@ -442,12 +485,18 @@ where
                 error = %e,
                 "Deezer artist lookup failed; falling back to MusicBrainz"
             );
+            Some(e)
         }
-    }
+    };
 
-    mb_by_name(artist_name.to_string(), None)
+    let found = mb_by_name(artist_name.to_string(), None)
         .await
-        .map_err(|e| provider_failure(&e))
+        .map_err(|e| provider_failure(&e))?;
+    match (found, deezer_error) {
+        // Deezer may have them.
+        (None, Some(e)) => Err(deezer_failure(&e)),
+        (found, _) => Ok(found),
+    }
 }
 
 pub(crate) fn provider_failure(e: &MetadataError) -> Failure {
@@ -606,9 +655,17 @@ fn tracklist_failure(album_title: &str, e: &MetadataError) -> Failure {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use super::super::running_searches::CATALOG_DEADLINE;
     use super::*;
+    use shared::catalog_search::{CatalogMiss, CatalogSection, CatalogTrouble};
     use shared::failure::Service;
     use shared::metadata::{CatalogTrack, Track};
+    use soulbeet::knowledge::CacheError;
 
     /// Fails every call the way step 3's with_retry does when MusicBrainz gives no answer.
     struct Unanswered;
@@ -880,7 +937,217 @@ mod tests {
             },
             albums: vec![],
             artists: vec![],
+            unanswered: vec![],
         }
+    }
+
+    fn deezer_down() -> KnowledgeError {
+        KnowledgeError::Remote(RemoteError::Unavailable {
+            service: "Deezer",
+            detail: "connection refused".into(),
+        })
+    }
+
+    #[tokio::test]
+    async fn unified_search_never_calls_it_nothing_when_a_catalog_could_not_be_asked() {
+        let nothing = |provider| async move { Ok(sample_unified("x", provider, false)) };
+
+        // Both answered.
+        let res = search_unified_with(
+            "x",
+            None,
+            10,
+            |_q, _lim| nothing(CatalogProvider::Deezer),
+            |_q, _lim| async { Ok(sample_unified("x", CatalogProvider::Musicbrainz, false)) },
+        )
+        .await
+        .unwrap();
+        assert!(res.is_empty() && res.fallback_used);
+
+        // Deezer was down.
+        let failure = search_unified_with(
+            "x",
+            None,
+            10,
+            |_q, _lim| async { Err(deezer_down()) },
+            |_q, _lim| async { Ok(sample_unified("x", CatalogProvider::Musicbrainz, false)) },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.code, FailureCode::MetadataUnavailable);
+        assert_eq!(failure.retry, RetryAdvice::SameSourceLater);
+
+        // Deezer answered for some of the kinds.
+        let failure = search_unified_with(
+            "x",
+            None,
+            10,
+            |_q, _lim| async {
+                let mut partly = sample_unified("x", CatalogProvider::Deezer, false);
+                partly.unanswered = vec![CatalogSection::Albums];
+                Ok(partly)
+            },
+            |_q, _lim| async { Ok(sample_unified("x", CatalogProvider::Musicbrainz, false)) },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.code, FailureCode::MetadataUnavailable);
+    }
+
+    #[tokio::test]
+    async fn unified_search_tells_when_both_catalogs_are_down() {
+        let failure = search_unified_with(
+            "x",
+            None,
+            10,
+            |_q, _lim| async { Err(deezer_down()) },
+            |_q, _lim| async { Err(unanswered()) },
+        )
+        .await
+        .unwrap_err();
+        assert!(CatalogMiss::of_failure(Some(&failure)).musicbrainz_tried);
+    }
+
+    /// The database runs beside the paused clock of a test, which would run away meanwhile.
+    #[derive(Default)]
+    struct MemoryCache(Mutex<HashMap<String, String>>);
+
+    #[async_trait::async_trait]
+    impl KnowledgeCache for MemoryCache {
+        async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
+        }
+
+        async fn put(&self, key: &str, value: &str, _: Duration) -> Result<(), CacheError> {
+            self.0.lock().unwrap().insert(key.into(), value.into());
+            Ok(())
+        }
+    }
+
+    /// The searches of one server, whose MusicBrainz is slow and counts what it is asked.
+    #[derive(Default)]
+    struct SlowMusicbrainz {
+        searches: RunningSearches,
+        cache: Arc<MemoryCache>,
+        asked: Arc<AtomicUsize>,
+    }
+
+    impl SlowMusicbrainz {
+        /// It takes `secs` to say `found`, while Deezer is away.
+        async fn search(
+            &self,
+            query: &str,
+            provider: Option<CatalogProvider>,
+            secs: u64,
+            found: Result<UnifiedCatalogSearch, MetadataError>,
+        ) -> Found {
+            let asked = self.asked.clone();
+            search_once(
+                &self.searches,
+                self.cache.clone(),
+                (query, provider, 20),
+                |_, _| async { Err(deezer_down()) },
+                move |_, _| async move {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_secs(secs)).await;
+                    found
+                },
+            )
+            .await
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.load(Ordering::SeqCst)
+        }
+    }
+
+    fn slow_answer() -> Result<UnifiedCatalogSearch, MetadataError> {
+        Ok(sample_unified("x", CatalogProvider::Musicbrainz, true))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_next_try_gets_the_answer_that_came_after_the_deadline() {
+        let server = SlowMusicbrainz::default();
+        let started = tokio::time::Instant::now();
+        let failure = (server.search("x", None, 14, slow_answer()).await).unwrap_err();
+        assert_eq!(started.elapsed(), CATALOG_DEADLINE);
+        assert_eq!(
+            (failure.code, failure.stage),
+            (FailureCode::SearchTimeout, Stage::Metadata)
+        );
+        let miss = CatalogMiss::of_failure(Some(&failure));
+        assert_eq!(miss.trouble, CatalogTrouble::TimedOut);
+        assert!(miss.musicbrainz_tried, "it was the one that took so long");
+
+        // This press joins the question that is still on its way.
+        let second = server.search(" x ", None, 14, slow_answer()).await.unwrap();
+        assert!(!second.is_empty() && second.fallback_used);
+        assert_eq!(started.elapsed(), Duration::from_secs(14));
+        // And this one comes when it is over.
+        let third = server.search("x", None, 14, slow_answer()).await.unwrap();
+        assert_eq!(third, second);
+        assert_eq!(server.asked(), 1);
+        assert_eq!(started.elapsed(), Duration::from_secs(14));
+        let alone = Some(CatalogProvider::Musicbrainz);
+        let alone = server.search("X", alone, 14, slow_answer()).await.unwrap();
+        assert_eq!((alone.query.as_str(), alone.fallback_used), ("X", false));
+        assert_eq!(server.asked(), 1, "it said the same a moment ago");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn everybody_who_asks_the_same_at_the_same_time_shares_one_question() {
+        let server = SlowMusicbrainz::default();
+        let ask = |query| server.search(query, None, 2, slow_answer());
+        let (one, two, other) = tokio::join!(ask("x"), ask("x"), ask("y"));
+        assert_eq!(one.unwrap(), two.unwrap());
+        assert!(other.is_ok());
+        assert_eq!(server.asked(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_or_half_an_answer_is_asked_again() {
+        let server = SlowMusicbrainz::default();
+        assert!(server
+            .search("x", None, 1, Err(unanswered()))
+            .await
+            .is_err());
+        let half = UnifiedCatalogSearch {
+            unanswered: vec![CatalogSection::Artists],
+            ..slow_answer().unwrap()
+        };
+        assert!(server.search("x", None, 1, Ok(half)).await.is_ok());
+        let whole = server.search("x", None, 1, slow_answer()).await.unwrap();
+        assert!(whole.unanswered.is_empty());
+        assert_eq!(server.asked(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_deezer_leaves_musicbrainz_to_be_asked() {
+        let failure = search_once(
+            &RunningSearches::default(),
+            Arc::<MemoryCache>::default(),
+            ("x", None, 20),
+            |_, _| std::future::pending(),
+            |_, _| async { slow_answer() },
+        )
+        .await
+        .unwrap_err();
+        assert!(!CatalogMiss::of_failure(Some(&failure)).musicbrainz_tried);
+    }
+
+    #[tokio::test]
+    async fn a_search_that_breaks_down_is_no_empty_answer() {
+        let searches = RunningSearches::default();
+        let question = Question {
+            words: "x".into(),
+            only_musicbrainz: false,
+            limit: 20,
+        };
+        let broken = searches.answer(question, |_| async { panic!("broken") });
+        assert_eq!(
+            broken.await.unwrap_err().code,
+            FailureCode::MetadataUnavailable
+        );
     }
 
     #[tokio::test]
@@ -1231,6 +1498,27 @@ mod tests {
             albums_complete: true,
             singles_complete: true,
         }
+    }
+
+    #[tokio::test]
+    async fn an_artist_is_not_called_missing_while_deezer_could_not_be_asked() {
+        let asked = |deezer: Result<Option<u64>, KnowledgeError>| {
+            artist_catalog_with(
+                "",
+                Some("Static Harbor"),
+                |_num| async { panic!("deezer has no such artist") },
+                |_name| async { deezer },
+                |_mbid| async { panic!("there is no id") },
+                |_name, _mbid| async { Ok(None) },
+            )
+        };
+        let down = KnowledgeError::Remote(RemoteError::Unavailable {
+            service: "Deezer",
+            detail: "down".into(),
+        });
+        let failure = asked(Err(down)).await.unwrap_err();
+        assert_eq!(failure.code, FailureCode::MetadataUnavailable);
+        assert!(asked(Ok(None)).await.unwrap().is_none());
     }
 
     #[tokio::test]

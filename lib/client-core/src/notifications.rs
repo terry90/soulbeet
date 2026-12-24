@@ -104,13 +104,23 @@ impl NotificationsClient {
 
     /// Calls `POST /api/notifications/read` with flat Dioxus JSON `{"ids": [...], "all": ...}`.
     pub async fn mark_notifications_read(&self, ids: &[String], all: bool) -> CoreResult<u64> {
+        self.post_read(&json!({ "ids": ids, "all": all })).await
+    }
+
+    /// Marks every notification read that had arrived when `up_to` did. An older server passes
+    /// over `up_to` and marks all of them.
+    pub async fn mark_all_notifications_read(&self, up_to: Option<&str>) -> CoreResult<u64> {
+        let mut body = json!({ "ids": [], "all": true });
+        if let Some(up_to) = up_to {
+            body["up_to"] = json!(up_to);
+        }
+        self.post_read(&body).await
+    }
+
+    async fn post_read(&self, body: &serde_json::Value) -> CoreResult<u64> {
         let url = format!("{}/api/notifications/read", self.base_url()?);
-        let body = json!({
-            "ids": ids,
-            "all": all,
-        });
         let resp = self
-            .attach_auth(self.http.post(&url).json(&body))
+            .attach_auth(self.http.post(&url).json(body))
             .await
             .send()
             .await?;
@@ -246,6 +256,7 @@ mod tests {
                         }],
                         unread_count: 1,
                         next_cursor: Some("25".into()),
+                        newest_id: Some("n-1".into()),
                     })
                 }),
             )
@@ -256,8 +267,13 @@ mod tests {
             .route(
                 "/api/notifications/read",
                 post(|Json(body): Json<Value>| async move {
-                    assert_eq!(body, json!({"ids": ["n-1"], "all": false}));
-                    Json(UnreadCountResponse { unread_count: 2 })
+                    let unread_count = match body {
+                        body if body == json!({"ids": ["n-1"], "all": false}) => 2,
+                        body if body == json!({"ids": [], "all": true, "up_to": "n-1"}) => 1,
+                        body if body == json!({"ids": [], "all": true}) => 0,
+                        body => panic!("{body}"),
+                    };
+                    Json(UnreadCountResponse { unread_count })
                 }),
             )
             .route(
@@ -313,7 +329,7 @@ mod tests {
     async fn notifications_client_matches_server_wire_contracts() {
         let base = spawn_mock_server().await;
         let client = NotificationsClient::new(
-            Client::new(),
+            crate::test_http_client(),
             Some(base),
             Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("tok".into())))),
         );
@@ -325,6 +341,7 @@ mod tests {
         assert_eq!(page.unread_count, 1);
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.next_cursor.as_deref(), Some("25"));
+        assert_eq!(page.newest_id.as_deref(), Some("n-1"));
 
         assert_eq!(client.get_unread_notification_count().await.unwrap(), 3);
         assert_eq!(
@@ -334,6 +351,14 @@ mod tests {
                 .unwrap(),
             2
         );
+        assert_eq!(
+            client
+                .mark_all_notifications_read(Some("n-1"))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(client.mark_all_notifications_read(None).await.unwrap(), 0);
         assert_eq!(client.dismiss_notifications(&[], true).await.unwrap(), 0);
 
         let batch = client

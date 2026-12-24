@@ -5,9 +5,13 @@ use soulbeet_i18n::format::{format_duration as format_localized_duration, format
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
-    friendly_error, Auth, IconActivity, IconClock, IconDisc3, IconDiscover, IconLibrary,
-    IconLoader, IconMusic, IconPlay, IconRefreshCw, IconStar, TasteDnaBar,
+    friendly_error, use_player, Auth, IconActivity, IconAlertTriangle, IconClock, IconCloudOff,
+    IconDisc3, IconDiscover, IconLibrary, IconMusic, IconPlay, IconRefreshCw, IconStar, IconTrash2,
+    ListHint, ListMessage, OneStarDeletion, TasteDnaBar,
 };
+
+mod one_star;
+pub use one_star::OneStarState;
 
 #[derive(PartialEq, Clone, Copy, Default)]
 pub enum DashboardTab {
@@ -138,6 +142,10 @@ pub fn StatsOverview(
     #[props(default)] on_play_track: Option<EventHandler<TopPlayedTrack>>,
     #[props(default)] on_refresh: Option<EventHandler<()>>,
     #[props(default)] refreshing: bool,
+    /// What is known about the deletion of songs rated one star.
+    one_star: OneStarDeletion,
+    on_manage_one_star: EventHandler<()>,
+    on_check_one_star: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
     if stats.total_tracks == 0 {
@@ -426,7 +434,7 @@ pub fn StatsOverview(
                 // Rating Distribution (lg:col-span-5)
                 section {
                     aria_label: "{t.dashboard_rating_dist()}",
-                    class: "lg:col-span-5 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
+                    class: "lg:col-span-5 rounded-[12px] bg-beet-surface border border-beet-border-subtle px-4 md:px-5 pt-4 md:pt-5 pb-[2px] md:pb-[8px] space-y-4",
                     div { class: "flex items-center justify-between gap-2",
                         h3 { class: "text-[15px] font-semibold text-beet-text-primary",
                             "{t.dashboard_rating_dist()}"
@@ -450,7 +458,7 @@ pub fn StatsOverview(
                                     _ => ("text-beet-crimson-text", "bg-beet-crimson-solid"),
                                 };
                                 rsx! {
-                                    div { key: "rating-{stars}", class: "space-y-1",
+                                    div { key: "rating-{stars}",
                                         div { class: "flex items-center gap-3",
                                             div { class: "flex items-center gap-1.5 w-11 shrink-0",
                                                 span { class: "tabular-nums-mono text-[12px] font-semibold text-beet-text-primary w-3",
@@ -473,27 +481,20 @@ pub fn StatsOverview(
                                                 }
                                             }
                                         }
-                                        if stars == 1 {
-                                            div { class: "pl-14 flex items-center gap-1.5",
-                                                span { class: "px-1.5 py-0.5 rounded bg-beet-crimson-surface text-beet-crimson-text tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider",
-                                                    "{t.dashboard_auto_delete()}"
-                                                }
-                                                span { class: "text-[11px] text-beet-text-tertiary",
-                                                    "{t.dashboard_auto_delete_hint()}"
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                             }
                         }
+                    }
+                    div { class: "mt-[16px] border-t border-beet-border-subtle",
+                        OneStarState { deletion: one_star, on_manage: on_manage_one_star, on_retry: on_check_one_star }
                     }
                 }
 
                 // Top Genres (lg:col-span-7)
                 section {
                     aria_label: "{t.dashboard_top_genres()}",
-                    class: "lg:col-span-7 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
+                    class: "lg:col-span-7 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 md:p-5 space-y-4",
                     div { class: "flex items-center justify-between gap-2",
                         h3 { class: "text-[15px] font-semibold text-beet-text-primary",
                             "{t.dashboard_top_genres()}"
@@ -564,7 +565,7 @@ pub fn StatsOverview(
                     // Top Played Artists (lg:col-span-5)
                     section {
                         aria_label: "{t.dashboard_top_played_artists()}",
-                        class: "lg:col-span-5 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
+                        class: "lg:col-span-5 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 md:p-5 space-y-4",
                         div { class: "flex items-center justify-between gap-2",
                             h3 { class: "text-[15px] font-semibold text-beet-text-primary",
                                 "{t.dashboard_top_played_artists()}"
@@ -619,7 +620,7 @@ pub fn StatsOverview(
                     // Most Played Tracks (lg:col-span-7)
                     section {
                         aria_label: "{t.dashboard_most_played_tracks()}",
-                        class: "lg:col-span-7 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
+                        class: "lg:col-span-7 rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 md:p-5 space-y-4",
                         div { class: "flex items-center justify-between gap-2",
                             div { class: "flex items-center gap-2",
                                 IconMusic { size: 15, class: "text-beet-leaf-text".to_string() }
@@ -782,18 +783,28 @@ fn format_deletion_timestamp(raw: &str) -> String {
     trimmed.to_string()
 }
 
+const DELETIONS_HEADING: &str = "deletion-history";
+
 #[component]
 pub fn DeletionHistoryTab() -> Element {
     let t = use_i18n();
     let auth_ctx = try_use_context::<Auth>();
-    let history = use_resource(move || async move {
-        match auth_ctx {
-            Some(auth) => auth.call(api::get_deletion_history()).await,
-            None => api::get_deletion_history().await,
+    let player = use_player();
+    let offline_only = player.offline_only();
+    let mut history = use_resource(move || {
+        let offline_only = player.offline_only();
+        async move {
+            if offline_only {
+                return None;
+            }
+            Some(match auth_ctx {
+                Some(auth) => auth.call(api::get_deletion_history()).await,
+                None => api::get_deletion_history().await,
+            })
         }
     });
 
-    let state = history.read().clone();
+    let state = history.read().clone().flatten().filter(|_| !offline_only);
     let item_count = match &state {
         Some(Ok(items)) => items.len(),
         _ => 0,
@@ -805,7 +816,10 @@ pub fn DeletionHistoryTab() -> Element {
             class: "space-y-3",
             div { class: "space-y-1",
                 div { class: "flex items-center gap-2",
-                    h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
+                    h2 {
+                        id: DELETIONS_HEADING,
+                        tabindex: "-1",
+                        class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary outline-none",
                         "{t.dashboard_deletion_history()}"
                     }
                     if item_count > 0 {
@@ -820,25 +834,7 @@ pub fn DeletionHistoryTab() -> Element {
             }
 
             match state {
-                None => rsx! {
-                    div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
-                        IconLoader { size: 14 }
-                        span { "{t.dashboard_deletion_loading()}" }
-                    }
-                },
-                Some(Err(err)) => rsx! {
-                    div {
-                        role: "alert",
-                        class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 text-[13px] leading-[1.4] text-beet-crimson-text break-words",
-                        "{t.dashboard_deletion_error(friendly_error(&err))}"
-                    }
-                },
-                Some(Ok(items)) if items.is_empty() => rsx! {
-                    div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
-                        "{t.dashboard_deletion_empty()}"
-                    }
-                },
-                Some(Ok(items)) => rsx! {
+                Some(Ok(items)) if !items.is_empty() => rsx! {
                     div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle divide-y divide-beet-border-subtle max-h-[420px] overflow-y-auto studio-scrollbar",
                         for item in items {
                             {
@@ -897,7 +893,70 @@ pub fn DeletionHistoryTab() -> Element {
                         }
                     }
                 },
+                other => rsx! {
+                    NoDeletions {
+                        offline_only,
+                        loading: *history.state().read() == UseResourceState::Pending || other.is_none(),
+                        failure: other.and_then(|loaded| loaded.err()).map(|err| friendly_error(&err)),
+                        on_retry: move |_| history.restart(),
+                        on_go_online: move |_| player.set_offline_only(false),
+                    }
+                },
             }
+        }
+    }
+}
+
+/// Stands in the place of the deletion history while there is none to show.
+#[component]
+fn NoDeletions(
+    /// Nothing is loaded in this mode.
+    offline_only: bool,
+    loading: bool,
+    failure: Option<String>,
+    on_retry: EventHandler<()>,
+    on_go_online: EventHandler<()>,
+) -> Element {
+    let t = use_i18n();
+    let failed = failure.is_some();
+    let title = if offline_only {
+        t.modal_offline_only()
+    } else if failed {
+        t.dashboard_deletion_error()
+    } else if loading {
+        t.dashboard_deletion_loading()
+    } else {
+        t.dashboard_deletion_empty()
+    };
+    let icon = if failed {
+        rsx! { IconAlertTriangle { size: 28 } }
+    } else if offline_only {
+        rsx! { IconCloudOff { size: 28 } }
+    } else {
+        rsx! { IconTrash2 { size: 28 } }
+    };
+    let hint = t.dashboard_deletion_offline_hint();
+    let action = match (offline_only, failed) {
+        (true, _) => Some(t.player_go_online().to_string()),
+        (false, true) => Some(t.modal_retry().to_string()),
+        (false, false) => None,
+    };
+    rsx! {
+        ListMessage {
+            icon,
+            title,
+            line: if offline_only { Some(hint.to_string()) } else { failure },
+            action,
+            on_action: move |_| if offline_only { on_go_online.call(()) } else { on_retry.call(()) },
+            busy: loading && !offline_only,
+            failed,
+            room_for: t.dashboard_deletion_error(),
+            room_for_hints: vec![ListHint {
+                title: t.modal_offline_only().to_string(),
+                line: hint.to_string(),
+                has_button: true,
+            }],
+            then_focus: DELETIONS_HEADING,
         }
     }
 }
@@ -936,6 +995,44 @@ mod tests {
             deletion_label(&review(DeletionReason::Disliked, None)),
             "Deleted"
         );
+    }
+
+    #[test]
+    fn no_deletions_says_why_and_offers_what_helps() {
+        let html = |offline_only: bool, loading: bool, failure: Option<&str>| {
+            let mut dom = VirtualDom::new_with_props(
+                |(offline_only, loading, failure): (bool, bool, Option<String>)| {
+                    rsx! {
+                        NoDeletions {
+                            offline_only,
+                            loading,
+                            failure,
+                            on_retry: |_| {},
+                            on_go_online: |_| {},
+                        }
+                    }
+                },
+                (offline_only, loading, failure.map(str::to_string)),
+            );
+            dom.rebuild_in_place();
+            crate::seen(&dioxus_ssr::render(&dom))
+        };
+        let loading = html(false, true, None);
+        assert!(loading.contains("Loading deletion history...</p>"));
+        let empty = html(false, false, None);
+        assert!(empty.contains("No deletion history yet</p>"), "{empty}");
+        for calm in [loading, empty] {
+            assert!(!calm.contains("<button"), "{calm}");
+        }
+        for trying in [false, true] {
+            let failed = html(false, trying, Some("Timed out"));
+            assert!(failed.contains("Timed out</p>"), "{failed}");
+            assert!(failed.contains("Retry</button>"), "{failed}");
+        }
+        let offline = html(true, true, None);
+        assert!(offline.contains("Turn this mode off to load deletion history"));
+        assert!(offline.contains("Go online</button>"), "{offline}");
+        assert!(!offline.contains("animate-spin"), "{offline}");
     }
 
     #[test]
@@ -995,7 +1092,14 @@ mod tests {
     #[test]
     fn stats_overview_renders_empty_and_populated_bento_states() {
         let mut empty_dom = VirtualDom::new(|| {
-            rsx! { StatsOverview { stats: LibraryStats::default() } }
+            rsx! {
+                StatsOverview {
+                    stats: LibraryStats::default(),
+                    one_star: OneStarDeletion::Checking,
+                    on_manage_one_star: |()| {},
+                    on_check_one_star: |()| {},
+                }
+            }
         });
         empty_dom.rebuild_in_place();
         let empty_html = dioxus_ssr::render(&empty_dom);
@@ -1032,6 +1136,9 @@ mod tests {
                     StatsOverview {
                         stats,
                         pending_triage: Some(7),
+                        one_star: OneStarDeletion::Checking,
+                        on_manage_one_star: |()| {},
+                        on_check_one_star: |()| {},
                     }
                 }
             },
@@ -1042,7 +1149,7 @@ mod tests {
         assert!(html.contains("2,384"));
         assert!(html.contains("42h 18m"));
         assert!(html.contains("Rating Distribution"));
-        assert!(html.contains("Auto-delete"));
+        assert!(html.contains("Checking one-star deletion"));
         assert!(html.contains("Top Genres"));
         assert!(html.contains("Top Played Artists"));
         assert!(html.contains("Most Played Tracks"));

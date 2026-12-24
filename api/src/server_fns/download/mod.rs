@@ -2,13 +2,14 @@ use dioxus::fullstack::{WebSocketOptions, Websocket};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use shared::download::{
-    DownloadEvent, DownloadableItem, ImportChoice, MatchChoices, QueuedDownload,
+    DiscardOutcome, DiscardPreview, DownloadEvent, DownloadableItem, ImportChoice, LibraryLook,
+    LibraryLookAnswer, MatchChoices, QueuedDownload, SentFile, SentFileState,
 };
 
 #[cfg(feature = "server")]
 use dioxus::logger::tracing::{info, warn};
 #[cfg(feature = "server")]
-use shared::download::DownloadProgress;
+use shared::download::{DownloadProgress, MAX_LIBRARY_LOOKS};
 #[cfg(feature = "server")]
 use tokio::sync::broadcast;
 
@@ -16,7 +17,8 @@ use tokio::sync::broadcast;
 use crate::{
     base_url::{BaseUrl, BaseUrlError},
     server_fns::{
-        failure_error, forbidden_error, import_refusal_error, refusal_error, server_error,
+        bad_request_error, failure_error, forbidden_error, import_refusal_error, refusal_error,
+        server_error,
     },
     AuthSession,
 };
@@ -38,6 +40,8 @@ pub use auto_download::{
 };
 pub mod diagnostics;
 pub use diagnostics::get_job_diagnostics;
+pub mod waiting;
+pub use waiting::{dismiss_waiting, waiting_requests, waiting_sources};
 
 #[cfg(feature = "server")]
 pub mod enqueue;
@@ -131,6 +135,7 @@ fn hello_frame(user: &UserId) -> DownloadEvent {
         build_id: crate::build_id::BUILD_ID.to_string(),
         server_epoch: crate::events::server_epoch().to_string(),
         revisions: crate::events::current_revisions(user),
+        checks_library: true,
     }
 }
 
@@ -239,14 +244,16 @@ async fn frames_for(
 /// passes `events=true` opts into reactive sync frames (`Hello`, `DomainChanged`,
 /// `DiscoveryProgress`).
 #[allow(clippy::too_many_arguments)]
-#[get("/api/downloads/updates?build_frame&snapshot&events&notifications", auth: AuthSession, cookies: Cookies, headers: HeaderMap, uri: Uri)]
+#[get("/api/downloads/updates?build_frame&snapshot&events&notifications&account", auth: AuthSession, cookies: Cookies, headers: HeaderMap, uri: Uri)]
 pub async fn download_updates_ws(
     build_frame: Option<bool>,
     snapshot: Option<bool>,
     events: Option<bool>,
     notifications: Option<bool>,
+    account: Option<String>,
     options: WebSocketOptions,
 ) -> Result<Websocket<(), DownloadEvent>, ServerFnError> {
+    super::check_account(&auth.0.user_id, account.as_deref())?;
     let user = auth.0.id();
 
     let public_url = crate::config::CONFIG
@@ -425,13 +432,58 @@ pub async fn download(req: DownloadRequest) -> Result<Vec<QueuedDownload>, Serve
         .map_err(failure_error)
 }
 
+/// Files of an earlier `/api/downloads/queue` request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SentFilesRequest {
+    pub files: Vec<SentFile>,
+    /// The search they were picked from.
+    pub search_id: String,
+}
+
+/// What became of files the client asked for, when the answer never reached it. One state for
+/// each file, in their order. It takes `MAX_SENT_FILES` at most.
+#[post("/api/downloads/sent", auth: AuthSession)]
+pub async fn sent_files(req: SentFilesRequest) -> Result<Vec<SentFileState>, ServerFnError> {
+    crate::core::acquire::states_of_sent(&crate::db::DB, &auth.0, &req.search_id, &req.files)
+        .await
+        .map_err(failure_error)
+}
+
 /// Imports a failed or skipped row again, from the job kept for it, the way
-/// `choice` says.
+/// `choice` says. With the `job` of its matches, only while that one is still kept.
 #[post("/api/downloads/retry-import", auth: AuthSession)]
-pub async fn retry_import(item: String, choice: ImportChoice) -> Result<(), ServerFnError> {
-    crate::import_queue::retry_import_for(&auth.0.id(), &item, choice)
+pub async fn retry_import(
+    item: String,
+    choice: ImportChoice,
+    job: Option<String>,
+) -> Result<(), ServerFnError> {
+    crate::import_queue::retry_import_for(&auth.0.id(), &item, choice, job.as_deref())
         .await
         .map_err(import_refusal_error)
+}
+
+/// Looks in the library again for imported songs it did not list. It only asks Navidrome: nothing
+/// is searched, downloaded or imported, and no file changes.
+#[post("/api/downloads/check-library", auth: AuthSession)]
+pub async fn check_library(looks: Vec<LibraryLook>) -> Result<LibraryLookAnswer, ServerFnError> {
+    let looks = each_song_once(looks)?;
+    let now = chrono::Utc::now().timestamp();
+    crate::core::index::look_again(&crate::ledger::LEDGER, &auth.0.id(), looks, now)
+        .await
+        .map_err(server_error)
+}
+
+/// The one ledger writer goes through `looks` song by song while everybody else waits.
+#[cfg(feature = "server")]
+fn each_song_once(mut looks: Vec<LibraryLook>) -> Result<Vec<LibraryLook>, ServerFnError> {
+    let mut seen = std::collections::HashSet::new();
+    looks.retain(|look| seen.insert(look.clone()));
+    match looks.len() {
+        0..=MAX_LIBRARY_LOOKS => Ok(looks),
+        songs => Err(bad_request_error(format!(
+            "{songs} songs in one request, {MAX_LIBRARY_LOOKS} are the most"
+        ))),
+    }
 }
 
 /// The matches a skipped row can be imported with.
@@ -440,33 +492,71 @@ pub async fn import_choices(item: String) -> Result<MatchChoices, ServerFnError>
     crate::import_queue::import_choices_for(&auth.0.id(), &item).map_err(import_refusal_error)
 }
 
-/// Discards a kept skipped or failed import, dismissing its ledger slots and
-/// deleting its staged files on disk. Returns the item keys of every row
-/// belonging to the discarded job so the client can remove sibling rows too.
-#[post("/api/downloads/discard", auth: AuthSession)]
-pub async fn discard_import_retry(item: String) -> Result<Vec<String>, ServerFnError> {
-    let discarded = crate::import_queue::discard_import_for(&auth.0.id(), &item)
+/// What discarding the kept import of `item` would delete, for its listener to look at first.
+#[post("/api/downloads/discard-preview", auth: AuthSession)]
+pub async fn preview_discard(item: String) -> Result<DiscardPreview, ServerFnError> {
+    crate::import_queue::preview_discard_for(&auth.0.id(), &item)
         .await
-        .map_err(import_refusal_error)?;
-    let removed_items = discarded
-        .job
-        .owner
-        .map(|owner| owner.rows.into_iter().map(|row| row.item).collect())
-        .unwrap_or_else(|| vec![item]);
-    Ok(removed_items)
+        .map_err(import_refusal_error)
 }
 
-/// Drops the stored imports of terminal rows the user cleared. Active skipped
-/// or needs-attention imports are never forgotten by "Clear completed".
-#[post("/api/downloads/forget-retries", auth: AuthSession)]
+/// Stops the kept import of `item` and deletes its downloaded files, only while `scope`, from
+/// `preview_discard`, still stands for them.
+#[post("/api/downloads/discard-files", auth: AuthSession)]
+pub async fn discard_downloads(
+    item: String,
+    scope: String,
+) -> Result<DiscardOutcome, ServerFnError> {
+    // A confirmed discard finishes even if the client disconnects.
+    let user = auth.0.id();
+    tokio::spawn(
+        async move { crate::import_queue::discard_reviewed_for(&user, &item, &scope).await },
+    )
+    .await
+    .map_err(crate::server_fns::server_error)?
+    .map_err(import_refusal_error)
+}
+
+/// Discards a kept import with no review, for apps older than `discard_downloads`. Returns the
+/// item keys of every row it stopped.
+#[post("/api/downloads/discard", auth: AuthSession)]
+pub async fn discard_import_retry(item: String) -> Result<Vec<String>, ServerFnError> {
+    crate::import_queue::discard_import_for(&auth.0.id(), &item)
+        .await
+        .map(|discarded| discarded.items)
+        .map_err(import_refusal_error)
+}
+
+/// Older apps call this when they clear finished songs. Each keeps its own list, and every kept
+/// import stays kept.
+#[post("/api/downloads/forget-retries", _: AuthSession)]
 pub async fn forget_import_retries(items: Vec<String>) -> Result<(), ServerFnError> {
-    crate::import_queue::forget_terminal_retries(&auth.0.id(), &items);
+    tracing::debug!("Kept every import behind {} cleared rows", items.len());
     Ok(())
 }
 
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_to_look_again_has_every_song_once_and_an_end() {
+        let songs = |count: usize| -> Vec<LibraryLook> {
+            (0..count)
+                .map(|song| LibraryLook {
+                    job_id: "j1".into(),
+                    item: format!("{song}.flac"),
+                })
+                .collect()
+        };
+        let most = songs(MAX_LIBRARY_LOOKS);
+        let twice = [most.clone(), most.clone()].concat();
+        assert_eq!(each_song_once(twice).unwrap(), most);
+        assert!(matches!(
+            each_song_once(songs(MAX_LIBRARY_LOOKS + 1)),
+            Err(ServerFnError::ServerError { code: 400, .. })
+        ));
+    }
 
     #[test]
     fn a_socket_opens_with_the_build_then_the_unfinished_rows_as_its_client_asked() {
@@ -607,7 +697,13 @@ mod tests {
         match frames_for(rx.recv().await, Some(true), Some(true), None, &db, &alice).await {
             Ok(frames) => {
                 assert_eq!(frames.len(), 2);
-                assert!(matches!(frames[0], DownloadEvent::Hello { .. }));
+                assert!(matches!(
+                    frames[0],
+                    DownloadEvent::Hello {
+                        checks_library: true,
+                        ..
+                    }
+                ));
                 match &frames[1] {
                     DownloadEvent::Snapshot(rows) => assert_eq!(
                         rows.iter()

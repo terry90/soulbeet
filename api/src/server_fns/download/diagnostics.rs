@@ -7,7 +7,8 @@ use shared::download::JobDiagnostics;
 #[cfg(feature = "server")]
 use crate::{
     auth::UserCtx,
-    ledger::store::{self, AttemptRecord},
+    ledger::store::{self, AttemptRecord, JobTrack, CONTINUED},
+    ledger::JobState,
     server_fns::server_error,
     AuthSession,
 };
@@ -89,12 +90,17 @@ pub(crate) async fn load_job_diagnostics(
         None => None,
     };
 
-    // Job-level failure covers pre-slot failures (search / tracklist); otherwise inspect slot rows.
-    let failure = job.failure.clone().or_else(|| {
-        tracks
-            .iter()
-            .find_map(|t| t.row.as_ref().and_then(|r| r.failure.clone()))
-    });
+    // A failed slot's comes first, as in `job_failure`. The job's own covers its search and its
+    // tracklist.
+    let of_slot = |track: &JobTrack| track.row.as_ref()?.last_failure().cloned();
+    let failure = (tracks.iter())
+        .filter(|track| track.state == JobState::Failed)
+        .find_map(of_slot)
+        .or_else(|| job.failure.clone())
+        .or_else(|| tracks.iter().find_map(of_slot));
+    let continued_by = (timeline.iter())
+        .find(|entry| entry.event == CONTINUED)
+        .and_then(|entry| Some(entry.facts.get("job")?.as_str()?.to_string()));
 
     let mut attempts = Vec::new();
     for (slot, records) in attempts_by_slot {
@@ -134,7 +140,7 @@ pub(crate) async fn load_job_diagnostics(
         .map(|entry| DiagnosticEvent {
             seq: entry.seq,
             at: entry.at,
-            stage: entry.stage,
+            stage: Some(entry.stage),
             event: entry.event,
             facts: entry.facts,
         })
@@ -143,6 +149,7 @@ pub(crate) async fn load_job_diagnostics(
     Ok(JobDiagnostics {
         job_id: job.id,
         state: job.state.as_str().to_string(),
+        continued_by,
         failure,
         search_stats,
         attempts,
@@ -162,11 +169,22 @@ mod tests {
     use super::*;
     use crate::auth::{Role, UserId};
     use crate::core::test_ctx;
-    use crate::ledger::{JobEvent, JobKind, JobState, Ledger, NewJob, NewSearch};
+    use crate::ledger::{JobEvent, JobKind, Ledger, NewJob, NewSearch};
     use crate::server_fns::download::test_support::item;
     use shared::download::{DownloadProgress, DownloadQuery, JobSlot, SearchStats};
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
     use soulbeet::ImportMode;
+
+    #[tokio::test]
+    async fn a_file_that_is_there_but_was_never_listed_says_so() {
+        let (acquire, _) = crate::core::jobs::runner::Acquire::for_alice().await;
+        let job = crate::core::jobs::test_support::index_failed_track_job(&acquire).await;
+        let known = load_job_diagnostics(&acquire.db, &test_ctx("alice"), &job).await;
+        let known = known.unwrap();
+        assert_eq!(known.state, "failed");
+        let why = known.failure.map(|failure| failure.code);
+        assert_eq!(why, Some(FailureCode::IndexNotFoundAfterScan));
+    }
 
     #[tokio::test]
     async fn ownership_guard_rejects_non_owners_and_allows_owner_and_admin() {
@@ -278,7 +296,7 @@ mod tests {
         assert!(diag
             .timeline
             .iter()
-            .any(|e| e.stage == Stage::SourceSearch && e.event == "search_diagnostics"));
+            .any(|e| e.stage == Some(Stage::SourceSearch) && e.event == "search_diagnostics"));
 
         // Admin user can inspect alice's job.
         let admin = UserCtx {

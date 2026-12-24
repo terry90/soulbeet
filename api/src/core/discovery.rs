@@ -648,7 +648,7 @@ fn track_folder_of(folder: Option<Folder>, user_id: &str) -> Result<Folder, Fail
 
 /// The track (`discovery_track_not_found` when missing) and its folder (`track_folder_of`).
 /// Database errors are `database_failure(stage, e)`.
-async fn owned_discovery_track_in(
+pub(crate) async fn owned_discovery_track_in(
     db: &SqlitePool,
     track_id: &str,
     user_id: &str,
@@ -713,30 +713,16 @@ pub(crate) async fn promote(
     track_id: &str,
     replace: Replace,
 ) -> Result<DiscoveryTrack, NotDone> {
-    promote_to(db, effects, queue, user, track_id, None, replace)
+    promote_to_with_archival(db, effects, queue, user, track_id, None, replace)
         .await
-        .map(|(track, _)| track)
+        .map(|(track, _, _)| track)
 }
 
 /// Like `promote`, optionally targeting another folder `target_folder_id` owned by `user`
 /// instead of the track's discovery folder (for example promoting directly to a shared folder).
-/// Returns the promoted track and the folder it was imported into.
-pub(crate) async fn promote_to(
-    db: &SqlitePool,
-    effects: &Arc<dyn DiscoveryEffects>,
-    queue: &ImportQueue,
-    user: &UserId,
-    track_id: &str,
-    target_folder_id: Option<&str>,
-    replace: Replace,
-) -> Result<(DiscoveryTrack, Folder), NotDone> {
-    promote_to_with_archival(db, effects, queue, user, track_id, target_folder_id, replace)
-        .await
-        .map(|(track, folder, _)| (track, folder))
-}
-
-/// Like `promote_to`, also returning whether a background archival FLAC upgrade was enqueued
-/// for the promoted track. Resets `Promoting -> Pending` if the detached task panics before
+/// Returns the promoted track, the folder it was imported into, and whether a background archival
+/// FLAC upgrade was enqueued for it. A pick the listener keeps comes through
+/// `curation::keep_pick_in`. Resets `Promoting -> Pending` if the detached task panics before
 /// completing the promotion.
 pub(crate) async fn promote_to_with_archival(
     db: &SqlitePool,

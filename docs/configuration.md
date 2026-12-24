@@ -22,7 +22,7 @@ Running `docker compose up -d` with the root `compose.yaml` launches `soulbeet`,
 | `SLSKD_URL` | Optional initial slskd server URL (for example `http://slskd:5030`). When no slskd URL is saved in the database yet, Soulbeet seeds this value on startup so fresh stacks work without manual first-run wiring | |
 | `SLSKD_API_KEY` | Optional initial slskd API key seeded alongside `SLSKD_URL` on first startup when no slskd config exists in the database yet | |
 | `SLSKD_SEARCH_INACTIVITY_SECS` | Optional. Seconds a Soulseek search waits after the last peer response before it ends. By default Soulbeet uses `15` seconds on the initial pass and automatically runs one patient retry (doubling the window up to `45` seconds, i.e. `30` seconds at the default) if fast peers return only filtered results, so most setups do not need to change this. Raise it when your network or VPN consistently receives late peer replies, keeping in mind higher values slow down interactive searches, background Discovery runs, and may cause MCP `find_sources` (45 s inline wait) to return `pending`. Whole seconds from `5` to `45`: non-negative values outside the range clamp at startup with a warning, and negative or non-integer values warn and fall back to the default | `15` |
-| `NAVIDROME_URL` | Your Navidrome server URL. Optional: without it you log in with local accounts, and discovery playlists, rating sync and auto-delete are unavailable | |
+| `NAVIDROME_URL` | Your Navidrome server URL. Optional: without it you log in with local accounts, and discovery playlists, rating sync and one-star deletion are unavailable | |
 | `NAVIDROME_ADMIN_USER` | Optional. Seeds a dedicated Navidrome admin service account username on first start (when none is saved in the database yet) for multi-user households where human listeners are non-admins in Navidrome. Still editable in **Settings > Connections** | |
 | `NAVIDROME_ADMIN_PASSWORD` | Optional. Password seeded alongside `NAVIDROME_ADMIN_USER` on first start (stored encrypted under `SECRET_KEY` and never returned by the API) | |
 | `NAVIDROME_PUBLIC_URL` | Optional direct Navidrome address for clients using Navidrome credentials. Include any path prefix. Leave it unset to use Soulbeet’s built-in proxy. Accounts using a trusted user header always use that proxy. See [client connections](clients.md#navidrome-url-built-in-proxy-and-cors). | |
@@ -74,7 +74,11 @@ When Soulbeet runs behind HTTPS through a reverse proxy, normal HTTP pages and A
 
 ## Signing in
 
-For an account linked to Navidrome, Navidrome decides: if it rejects your credentials, the sign-in is refused. Only while Navidrome cannot be reached (or `NAVIDROME_URL` is not set) does Soulbeet check the password stored in its own database, which follows your Navidrome password after each successful Navidrome login. Accounts not linked to Navidrome sign in with their Soulbeet password. A Navidrome login only takes over an existing Soulbeet account that is already linked to Navidrome or whose Soulbeet password is the same.
+For an account linked to Navidrome, Navidrome decides: if it rejects your credentials, the sign-in is refused. Only while Navidrome cannot be reached or gives no answer within 8 seconds (or `NAVIDROME_URL` is not set) does Soulbeet check the password stored in its own database, which follows your Navidrome password after each successful Navidrome login. Accounts not linked to Navidrome sign in with their Soulbeet password.
+
+If Navidrome gives no answer and the stored password does not match either, Soulbeet cannot tell whether the password is right. It then answers with status 503 and says that it couldn't sign you in right now, instead of calling the password wrong. Every username gets this answer, known or not, so it tells nothing about accounts. The attempt still counts towards the limit on failed sign-ins.
+
+A Navidrome login only takes over an existing Soulbeet account that is already linked to Navidrome or whose Soulbeet password is the same.
 
 Usernames are unique without regard to letter case, so `Bob` and `bob` are the same name.
 
@@ -90,13 +94,15 @@ On the web, search Settings or open one of five sections. You can bookmark a sec
 | Account | Password, single sign-on, Navidrome login, device pairing and connected apps. Check **Service status** here too. | Your account |
 | Advanced | [Listening history](clients.md#discovery-previews-in-listening-history), volume, queue and radio, and [ratings from other apps](discovery.md#ratings-from-other-apps) | Volume stays in this browser. Other choices follow your account. |
 
-Administrators also have **Users & Libraries** for accounts and folders, **Connections** for download sources and the Navidrome service account, and **System** for service status, audio analysis, storage, security and remote access.
+In General and in Advanced, **This browser** and **Your account** stand above the playback choices they belong to. The desktop app and Android say **This device** instead. Without a Soulbeet server, the desktop app and Android keep the queue choices on the device too.
+
+Administrators also have **Users & Libraries** for accounts and folders, **Connections** for download sources and the Navidrome service account, and **System** for service status, audio analysis, storage, security and remote access. Under **Household users**, **Add user** makes an account, and **Manage** next to a person changes the role, sets a new password, unlinks single sign-on or deletes the account. A new password and unlinking sign the person out everywhere. Deleting an account asks first and keeps the music in its folders. You cannot delete the account you are signed in with, and one admin always remains.
 
 **New accounts** accept shared music and start with [Discovery](discovery.md#soulbeet-configuration) and [automatic quality upgrades](discovery.md#automatic-quality-upgrades) on. Both can download files in the background. Ratings from other apps, one-star deletion and preview history start off. Upgrading keeps existing choices.
 
 ### Browser Notifications (Web Push)
 
-Shared music alerts start on for new browsers. Choose **Allow alerts** under **Settings > General > Notifications** to grant permission. If the browser blocks alerts, change the site's notification permission and try again. Web Push requires HTTPS or `localhost`. On iOS, add Soulbeet to the Home Screen first.
+Turn on **Shared music alerts** under **Settings > General > Notifications**. The browser asks for permission then, and the switch shows on once this browser really gets alerts for your account. If the browser blocks them, allow notifications for the site in the browser's settings and choose **Check again**. Web Push requires HTTPS or `localhost`. On iOS, add Soulbeet to the Home Screen first.
 
 Soulbeet automatically generates and persists a server VAPID keypair in `soulbeet.db` (private key encrypted under `SECRET_KEY`), encrypts every notification payload end-to-end (`aes128gcm`), and clears subscriptions when you turn Browser Notifications off, sign out, or reset your password. You can optionally set `VAPID_SUBJECT` (`https://...` or `mailto:...`) to override the VAPID `sub` claim sent to browser push services.
 

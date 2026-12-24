@@ -3,10 +3,13 @@ package org.soulbeet.app
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,17 +18,30 @@ import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.IncomingIntentRouter
+import org.soulbeet.app.data.IncomingRoute
 import org.soulbeet.app.data.ShareNotificationManager
+import org.soulbeet.app.tv.SoulbeetTv
 import org.soulbeet.app.ui.SoulbeetApp
+import org.soulbeet.app.ui.components.LocalAppStart
+import org.soulbeet.app.ui.components.LocalUndoWindows
+import org.soulbeet.app.ui.components.UndoWindows
 
-/**
- * Single-activity edge-to-edge Jetpack Compose host for Soulbeet Android Mobile.
- */
+internal val Context.isTelevision: Boolean
+    get() = resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK == Configuration.UI_MODE_TYPE_TELEVISION ||
+        packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+
 class MainActivity : AppCompatActivity() {
 
     private val viewModel: MainViewModel by viewModels()
+    private val television by lazy { isTelevision }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -44,11 +60,24 @@ class MainActivity : AppCompatActivity() {
             handleIncomingIntent(intent)
         }
         setContent {
-            SoulbeetApp(
-                viewModel = viewModel,
-                onLaunchCustomTab = ::launchAuthCustomTab,
-                onPromptNotificationPermissionOnce = ::promptNotificationPermissionOnce,
-            )
+            if (television) {
+                SoulbeetTv(viewModel)
+            } else {
+                val off by remember { viewModel.uiState.map { it.decisionsOff }.distinctUntilChanged() }
+                    .collectAsState(DecisionsOff())
+                CompositionLocalProvider(
+                    LocalSongDecisions provides viewModel.decisions,
+                    LocalDecisionsOff provides off,
+                    LocalAppStart provides viewModel.startId,
+                    LocalUndoWindows provides remember { UndoWindows() },
+                ) {
+                    SoulbeetApp(
+                        viewModel = viewModel,
+                        onLaunchCustomTab = ::launchAuthCustomTab,
+                        onPromptNotificationPermissionOnce = ::promptNotificationPermissionOnce,
+                    )
+                }
+            }
         }
     }
 
@@ -70,10 +99,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleIncomingIntent(incoming: Intent?) {
         val route = IncomingIntentRouter.parseIntent(incoming) ?: return
+        if (television && route != IncomingRoute.OpenNowPlaying) return
         viewModel.handleIncomingRoute(route)
     }
 
-    private fun launchAuthCustomTab(url: String) {
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (television && viewModel.uiState.value.playback.currentTrackId != null) {
+            val action = when (event.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> viewModel::togglePlayPause
+                KeyEvent.KEYCODE_MEDIA_NEXT -> viewModel::skipNext
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> viewModel::skipPrevious
+                else -> return super.dispatchKeyEvent(event)
+            }
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) action()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    /** Whether a browser took [url]. */
+    private fun launchAuthCustomTab(url: String): Boolean {
         val uri = Uri.parse(url)
         val toolbarColors = CustomTabColorSchemeParams.Builder()
             .setToolbarColor(0xFF0F0518.toInt())
@@ -82,14 +127,11 @@ class MainActivity : AppCompatActivity() {
             .setDefaultColorSchemeParams(toolbarColors)
             .setShowTitle(true)
             .build()
-        try {
-            customTabsIntent.launchUrl(this, uri)
-        } catch (_: Exception) {
-            val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
+        return runCatching { customTabsIntent.launchUrl(this, uri) }
+            .recoverCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
             }
-            runCatching { startActivity(fallback) }
-        }
+            .isSuccess
     }
 
     private fun promptNotificationPermissionOnce() {

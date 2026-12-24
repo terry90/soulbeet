@@ -47,6 +47,17 @@ class NotificationCustomLayoutTest {
     }
 
     @Test
+    fun nextOfThePhoneTakesThePlaceOfSkipButNeverOfDrop() {
+        val layout = NotificationCustomLayout.buildNotificationCustomLayout(
+            TrackActionContext("disc-1", isPendingDiscovery = true, isStarred = false),
+            LibrarySecondaryAction.DISLIKE_SKIP,
+        )
+        val commands = Player.Commands.Builder().add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM).build()
+        val phone = NotificationCustomLayout.notificationButtons(ImmutableList.copyOf(layout), commands)
+        assertEquals(listOf("Keep", "Drop"), phone.map { it.displayName })
+    }
+
+    @Test
     fun libraryTrackBuildsStarAndSecondaryNotificationButtons() {
         val unstarred = NotificationCustomLayout.buildNotificationCustomLayout(
             trackContext = TrackActionContext(
@@ -58,8 +69,8 @@ class NotificationCustomLayoutTest {
         )
         assertEquals(2, unstarred.size)
         assertEquals(AutoCustomActions.ACTION_STAR_TOGGLE, unstarred[0].sessionCommand?.customAction)
-        assertEquals("Star", unstarred[0].displayName)
-        assertEquals(R.drawable.ic_soulbeet_star_outline, unstarred[0].iconResId)
+        assertEquals("Add to favorites", unstarred[0].displayName)
+        assertEquals(R.drawable.ic_soulbeet_heart_outline, unstarred[0].iconResId)
         assertEquals(AutoCustomActions.ACTION_DISLIKE_SKIP, unstarred[1].sessionCommand?.customAction)
 
         val starredRadio = NotificationCustomLayout.buildNotificationCustomLayout(
@@ -71,8 +82,8 @@ class NotificationCustomLayoutTest {
             secondaryLibraryAction = LibrarySecondaryAction.START_RADIO,
         )
         assertEquals(2, starredRadio.size)
-        assertEquals("Unstar", starredRadio[0].displayName)
-        assertEquals(R.drawable.ic_soulbeet_star_filled, starredRadio[0].iconResId)
+        assertEquals("Remove from favorites", starredRadio[0].displayName)
+        assertEquals(R.drawable.ic_soulbeet_heart_filled, starredRadio[0].iconResId)
         assertEquals(AutoCustomActions.ACTION_START_RADIO, starredRadio[1].sessionCommand?.customAction)
         assertEquals(R.drawable.ic_soulbeet_radio, starredRadio[1].iconResId)
     }

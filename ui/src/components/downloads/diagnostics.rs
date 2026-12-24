@@ -1,12 +1,20 @@
 //! Expandable on-demand job decision audit trail and diagnostics panel.
-//! Lazy-fetches `api::get_job_diagnostics` only when expanded (zero extra requests when closed).
+//! Loads only when expanded (zero extra requests when closed).
+
+use std::future::Future;
+use std::pin::Pin;
 
 use dioxus::prelude::*;
 use shared::download::{DiagnosticAttempt, DiagnosticEvent, JobDiagnostics, SearchStats};
 use shared::failure::{Failure, RetryAdvice, Stage};
 use soulbeet_i18n::{use_i18n, Translator};
 
-use crate::{friendly_error, Auth, Disclosure, IconLoader};
+use super::call_with_auth;
+use crate::{friendly_error, friendly_failure_message, Auth, Disclosure, IconLoader};
+
+/// Asks for what the server recorded about the job with this id.
+pub type DiagnosticsLoader =
+    Callback<String, Pin<Box<dyn Future<Output = Result<JobDiagnostics, String>>>>>;
 
 fn reason_label(t: Translator, reason: &str) -> &str {
     match reason {
@@ -70,13 +78,10 @@ fn retry_advice_label(t: Translator, advice: RetryAdvice) -> &'static str {
     }
 }
 
-fn format_duration_span(started: Option<i64>, ended: Option<i64>) -> Option<String> {
-    let (s, e) = (started?, ended?);
-    let secs = (e - s).max(0);
-    if secs >= 60 {
-        Some(format!("{}m {:02}s", secs / 60, secs % 60))
-    } else {
-        Some(format!("{secs}s"))
+fn format_duration_span(seconds: u64) -> String {
+    match seconds / 60 {
+        0 => format!("{seconds}s"),
+        minutes => format!("{minutes}m {:02}s", seconds % 60),
     }
 }
 
@@ -97,27 +102,8 @@ fn outcome_badge_class(outcome: &str) -> &'static str {
 }
 
 fn compact_event_detail(t: Translator, ev: &DiagnosticEvent) -> Option<String> {
-    let mut parts = Vec::new();
-    if let Some(src) = ev.facts.get("source").and_then(|v| v.as_str()) {
-        parts.push(src.to_string());
-    }
-    if let Some(code) = ev.facts.get("code").and_then(|v| v.as_str()) {
-        parts.push(code.to_string());
-    }
-    if let Some(msg) = ev.facts.get("message").and_then(|v| v.as_str()) {
-        parts.push(msg.to_string());
-    }
-    if ev.event == "search_diagnostics" {
-        let responses = ev
-            .facts
-            .get("response_count")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let files = ev
-            .facts
-            .get("file_count")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
+    let mut parts: Vec<String> = ev.told().into_iter().map(String::from).collect();
+    if let Some((responses, files)) = ev.found() {
         parts.push(format!(
             "{}, {}",
             t.downloads_diag_responses(responses),
@@ -127,6 +113,112 @@ fn compact_event_detail(t: Translator, ev: &DiagnosticEvent) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+/// What the server recorded about a job, asked for only on `fetch`.
+#[derive(Clone, Copy, PartialEq)]
+struct Diagnostics {
+    loading: Signal<bool>,
+    data: Signal<Option<JobDiagnostics>>,
+    error: Signal<Option<String>>,
+    fetch: Callback<()>,
+}
+
+fn use_diagnostics(job_id: &str, load: Option<DiagnosticsLoader>) -> Diagnostics {
+    let auth = try_use_context::<Auth>();
+    let from_page = use_callback(
+        move |job_id: String| -> Pin<Box<dyn Future<Output = Result<JobDiagnostics, String>>>> {
+            Box::pin(async move {
+                let answer = call_with_auth(auth, api::get_job_diagnostics(job_id)).await;
+                answer.map_err(|error| friendly_error(&error))
+            })
+        },
+    );
+    let load = load.unwrap_or(from_page);
+    let mut current_job_id = use_signal(|| job_id.to_string());
+    let mut loading = use_signal(|| false);
+    let mut data = use_signal(|| None::<JobDiagnostics>);
+    let mut error = use_signal(|| None::<String>);
+
+    use_effect(use_reactive(&job_id.to_string(), move |next_job_id| {
+        if *current_job_id.peek() != next_job_id {
+            current_job_id.set(next_job_id);
+            loading.set(false);
+            data.set(None);
+            error.set(None);
+        }
+    }));
+
+    let fetch = use_callback(move |()| {
+        if *loading.peek() {
+            return;
+        }
+        loading.set(true);
+        error.set(None);
+        let jid = current_job_id.peek().clone();
+        let answer = load.call(jid.clone());
+        spawn(async move {
+            let result = answer.await;
+            if *current_job_id.peek() != jid {
+                return;
+            }
+            match result {
+                Ok(diag) => data.set(Some(diag)),
+                Err(reason) => error.set(Some(reason)),
+            }
+            loading.set(false);
+        });
+    });
+    Diagnostics {
+        loading,
+        data,
+        error,
+        fetch,
+    }
+}
+
+#[component]
+fn DiagnosticsContent(
+    diagnostics: Diagnostics,
+    /// Reasons that stand above it already.
+    #[props(default)]
+    said: Vec<String>,
+) -> Element {
+    let t = use_i18n();
+    let Diagnostics {
+        loading,
+        data,
+        error,
+        ..
+    } = diagnostics;
+    rsx! {
+        if loading() && data.read().is_none() {
+            div {
+                role: "status",
+                class: "flex items-center gap-2 text-[12px] text-beet-text-secondary tabular-nums-mono",
+                IconLoader { size: 14 }
+                span { "{t.downloads_diag_loading()}" }
+            }
+        } else if let Some(err_msg) = error() {
+            div { class: "text-[12px] text-beet-crimson-text leading-relaxed break-words",
+                "{err_msg}"
+            }
+        } else if let Some(diag) = data() {
+            DiagnosticsBody { diag, said }
+        }
+    }
+}
+
+/// The diagnostics of a job, asked for as soon as they are shown.
+#[component]
+pub(super) fn JobDiagnosticsSection(
+    job_id: String,
+    said: Vec<String>,
+    load: Option<DiagnosticsLoader>,
+) -> Element {
+    let diagnostics = use_diagnostics(&job_id, load);
+    use_effect(move || diagnostics.fetch.call(()));
+    rsx! { DiagnosticsContent { diagnostics, said } }
+}
+
 #[component]
 pub fn JobDiagnosticsPanel(
     job_id: String,
@@ -134,58 +226,29 @@ pub fn JobDiagnosticsPanel(
     #[props(default)] class: String,
 ) -> Element {
     let t = use_i18n();
-    let mut current_job_id = use_signal(|| job_id.clone());
     let mut open = use_signal(|| false);
-    let mut loading = use_signal(|| false);
-    let mut data = use_signal(|| None::<JobDiagnostics>);
-    let mut error = use_signal(|| None::<String>);
+    let diagnostics = use_diagnostics(&job_id, None);
+    let Diagnostics {
+        loading,
+        data,
+        fetch,
+        ..
+    } = diagnostics;
 
-    use_effect(use_reactive(&job_id, move |next_job_id| {
-        if *current_job_id.peek() != next_job_id {
-            current_job_id.set(next_job_id);
-            open.set(false);
-            loading.set(false);
-            data.set(None);
-            error.set(None);
-        }
-    }));
-
-    let auth_ctx = try_use_context::<Auth>();
-    let trigger_fetch = use_callback(move |()| {
-        if *loading.peek() {
-            return;
-        }
-        loading.set(true);
-        error.set(None);
-        let jid = current_job_id.peek().clone();
-        spawn(async move {
-            let result = match auth_ctx {
-                Some(auth) => auth.call(api::get_job_diagnostics(jid.clone())).await,
-                None => api::get_job_diagnostics(jid.clone()).await,
-            };
-            if *current_job_id.peek() != jid {
-                return;
-            }
-            match result {
-                Ok(diag) => data.set(Some(diag)),
-                Err(e) => error.set(Some(friendly_error(&e))),
-            }
-            loading.set(false);
-        });
-    });
+    use_effect(use_reactive(&job_id, move |_| open.set(false)));
 
     let toggle = move |evt: Event<MouseData>| {
         evt.stop_propagation();
         let next = !*open.peek();
         open.set(next);
         if next && data.read().is_none() && !*loading.peek() {
-            trigger_fetch.call(());
+            fetch.call(());
         }
     };
 
     let refresh = move |evt: Event<MouseData>| {
         evt.stop_propagation();
-        trigger_fetch.call(());
+        fetch.call(());
     };
 
     let toggle_label = if open() {
@@ -224,18 +287,7 @@ pub fn JobDiagnosticsPanel(
 
             if open() {
                 div { class: "mt-2.5 bg-beet-canvas/60 border border-beet-border-default rounded-[10px] p-3 space-y-3 text-[12px]",
-                    if loading() && data.read().is_none() {
-                        div { class: "flex items-center gap-2 text-[12px] text-beet-text-secondary tabular-nums-mono",
-                            IconLoader { size: 14 }
-                            span { "{t.downloads_diag_loading()}" }
-                        }
-                    } else if let Some(err_msg) = error() {
-                        div { class: "text-[12px] text-beet-crimson-text leading-relaxed break-words",
-                            "{err_msg}"
-                        }
-                    } else if let Some(diag) = data() {
-                        DiagnosticsBody { diag }
-                    }
+                    DiagnosticsContent { diagnostics }
                 }
             }
         }
@@ -243,13 +295,13 @@ pub fn JobDiagnosticsPanel(
 }
 
 #[component]
-fn DiagnosticsBody(diag: JobDiagnostics) -> Element {
+fn DiagnosticsBody(diag: JobDiagnostics, said: Vec<String>) -> Element {
     let t = use_i18n();
     rsx! {
         div { class: "space-y-3",
             // 1. Plain-language failure summary
             if let Some(ref failure) = diag.failure {
-                FailureSummary { failure: failure.clone() }
+                FailureSummary { failure: failure.clone(), said }
             }
 
             // 2. Tried sources / attempts
@@ -281,8 +333,9 @@ fn DiagnosticsBody(diag: JobDiagnostics) -> Element {
 }
 
 #[component]
-fn FailureSummary(failure: Failure) -> Element {
+fn FailureSummary(failure: Failure, said: Vec<String>) -> Element {
     let t = use_i18n();
+    let reason = friendly_failure_message(&failure, t);
     let stage = stage_label(t, failure.stage);
     let advice = retry_advice_label(t, failure.retry);
     rsx! {
@@ -298,8 +351,10 @@ fn FailureSummary(failure: Failure) -> Element {
                     "· {advice}"
                 }
             }
-            p { class: "text-[12px] text-beet-crimson-text leading-relaxed break-words",
-                "{failure.message}"
+            if !said.iter().any(|line| line.ends_with(&reason)) {
+                p { class: "text-[12px] text-beet-crimson-text leading-relaxed break-words",
+                    "{reason}"
+                }
             }
             if let Some(ref action) = failure.user_action {
                 p { class: "text-[12px] text-beet-gold leading-relaxed",
@@ -326,7 +381,7 @@ fn AttemptsSection(attempts: Vec<DiagnosticAttempt>) -> Element {
                             .source
                             .as_deref()
                             .unwrap_or_else(|| t.downloads_diag_unknown_source());
-                        let span = format_duration_span(att.started_at, att.ended_at);
+                        let span = att.seconds().map(format_duration_span);
                         rsx! {
                             div {
                                 key: "att-{att.slot}-{att.attempt}",
@@ -458,13 +513,15 @@ fn TimelineSection(timeline: Vec<DiagnosticEvent>) -> Element {
                 for ev in timeline.iter() {
                     {
                         let detail = compact_event_detail(t, ev);
-                        let stage = stage_label(t, ev.stage);
+                        let stage = ev.stage.map(|stage| stage_label(t, stage));
                         rsx! {
                             div {
                                 key: "ev-{ev.seq}",
                                 class: "flex items-start gap-2 text-[12px] leading-snug",
-                                span { class: "px-2 py-0.5 rounded-[6px] bg-beet-surface-high text-beet-text-tertiary text-[11px] uppercase tabular-nums-mono shrink-0",
-                                    "{stage}"
+                                if let Some(stage) = stage {
+                                    span { class: "px-2 py-0.5 rounded-[6px] bg-beet-surface-high text-beet-text-tertiary text-[11px] uppercase tabular-nums-mono shrink-0",
+                                        "{stage}"
+                                    }
                                 }
                                 div { class: "min-w-0 flex-1",
                                     span { class: "font-medium text-beet-text-secondary",
@@ -489,6 +546,15 @@ fn TimelineSection(timeline: Vec<DiagnosticEvent>) -> Element {
 mod tests {
     use super::*;
     use shared::failure::FailureCode;
+
+    #[test]
+    fn the_label_of_the_steps_starts_like_the_others() {
+        use soulbeet_i18n::Locale::*;
+        for locale in [De, En, Es, Fr, Ru] {
+            let label = Translator(locale).downloads_diag_stage_timeline(2usize);
+            assert!(label.starts_with(char::is_uppercase), "{label}");
+        }
+    }
 
     fn render_panel(failed: bool) -> String {
         let mut dom = VirtualDom::new_with_props(
@@ -523,13 +589,14 @@ mod tests {
         let empty = JobDiagnostics {
             job_id: "job-empty".to_string(),
             state: "completed".to_string(),
+            continued_by: None,
             failure: None,
             attempts: vec![],
             search_stats: None,
             timeline: vec![],
         };
         let mut empty_dom = VirtualDom::new_with_props(
-            |diag: JobDiagnostics| rsx! { DiagnosticsBody { diag } },
+            |diag: JobDiagnostics| rsx! { DiagnosticsBody { diag, said: vec![] } },
             empty,
         );
         empty_dom.rebuild_in_place();
@@ -542,6 +609,7 @@ mod tests {
         let failed = JobDiagnostics {
             job_id: "job-fail".to_string(),
             state: "failed".to_string(),
+            continued_by: None,
             failure: Some(Failure::new(
                 FailureCode::TransferTimedOut,
                 Stage::Transfer,
@@ -562,18 +630,51 @@ mod tests {
             search_stats: None,
             timeline: vec![],
         };
-        let mut failed_dom = VirtualDom::new_with_props(
-            |diag: JobDiagnostics| rsx! { DiagnosticsBody { diag } },
-            failed,
+        let message = "Peer stopped responding before transfer completed.";
+        let body = |said: Vec<String>| {
+            let mut dom = VirtualDom::new_with_props(
+                |(diag, said): (JobDiagnostics, Vec<String>)| {
+                    rsx! { DiagnosticsBody { diag, said } }
+                },
+                (failed.clone(), said),
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let html = body(vec![]);
+        assert!(html.contains("Tried sources (1)"), "{html}");
+        assert!(html.contains("peer_alpha"), "{html}");
+        assert!(html.contains("25s"), "{html}");
+        assert!(html.contains(message), "{html}");
+        // The details dialog says it above, under the name of its song in an album.
+        for said in [message.to_string(), format!("Cold Frame: {message}")] {
+            let html = body(vec![said]);
+            assert!(!html.contains(message), "{html}");
+            assert!(html.contains("Try another source"), "{html}");
+        }
+    }
+
+    #[test]
+    fn a_reason_is_said_once_and_in_the_language_of_the_listener() {
+        let german = "Zeitüberschreitung bei der Dateiübertragung.";
+        let failure = Failure::new(
+            FailureCode::TransferTimedOut,
+            Stage::Transfer,
+            RetryAdvice::OtherSource,
+            "Peer stopped responding",
         );
-        failed_dom.rebuild_in_place();
-        let failed_html = dioxus_ssr::render(&failed_dom);
-        assert!(failed_html.contains("Tried sources (1)"), "{failed_html}");
-        assert!(failed_html.contains("peer_alpha"), "{failed_html}");
-        assert!(failed_html.contains("25s"), "{failed_html}");
-        assert!(
-            failed_html.contains("Peer stopped responding before transfer completed."),
-            "{failed_html}"
-        );
+        for (said, times) in [(vec![], 1), (vec![german.to_string()], 0)] {
+            let mut dom = VirtualDom::new_with_props(
+                |(failure, said): (Failure, Vec<String>)| {
+                    use_context_provider(|| Signal::new(soulbeet_i18n::Locale::De));
+                    rsx! { FailureSummary { failure, said } }
+                },
+                (failure.clone(), said),
+            );
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(html.matches(german).count(), times, "{html}");
+            assert!(!html.contains("Peer stopped"), "{html}");
+        }
     }
 }

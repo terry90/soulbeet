@@ -8,16 +8,17 @@ use shared::library_import::{LibraryImportBatch, LibraryImportMode};
 use shared::recommendation::DiscoveryProfile;
 
 use super::library_import_modal::LibraryImportModal;
+use super::one_star::OneStarRow;
 use super::panel::{
     LoadError, Loading, Messages, SecretInput, SegmentOption, SegmentedControl, SettingList,
     SettingRow, SettingsSection, FORM_SECONDARY_BUTTON_CLASS, LABEL_CLASS, PRIMARY_BUTTON_CLASS,
     SETTINGS_INPUT_CLASS,
 };
 use super::save_setting::{use_setting_saver, SettingSaver};
-use super::toggle::Toggle;
+use super::setting_status::InPlaceOf;
 use crate::auth::use_auth;
 use crate::components::error_display::current_translator;
-use crate::{friendly_error, use_i18n, use_settings, IconLibrary, IconSparkles};
+use crate::{friendly_error, use_i18n, use_settings, IconLibrary, IconSparkles, Toggle};
 
 mod discovery;
 mod mixes;
@@ -32,9 +33,9 @@ pub fn use_mix_drafts() {
     use_context_provider(|| Signal::new(MixDrafts::default()));
 }
 
-const TITLE: &str =
+pub(super) const TITLE: &str =
     "text-[14px] font-medium leading-snug text-beet-text-primary [overflow-wrap:anywhere]";
-const DETAIL: &str =
+pub(super) const DETAIL: &str =
     "text-[13px] leading-normal text-beet-text-secondary max-w-[64ch] [overflow-wrap:anywhere]";
 const LINK: &str = "inline-flex min-h-[44px] items-center gap-2 text-[13px] font-medium text-beet-leaf-text hover:underline underline-offset-4 cursor-pointer text-left [overflow-wrap:anywhere]";
 
@@ -72,6 +73,9 @@ pub fn LibrarySettingsPanel(
     #[props(default)] on_import_started: Option<EventHandler<LibraryImportBatch>>,
     #[props(default)] on_open_upgrades: Option<EventHandler<()>>,
     on_open_ratings: EventHandler<()>,
+    /// Marks the switch for one-star deletion until the focus leaves it.
+    #[props(default)]
+    highlight_one_star: bool,
 ) -> Element {
     let auth = use_auth();
     let t = use_i18n();
@@ -181,18 +185,18 @@ pub fn LibrarySettingsPanel(
                                 div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
                                     div {
                                         label { r#for: "library-folder-name", class: LABEL_CLASS, "{t.settings_library_name_label()}" }
-                                        input {
+                                        crate::KeptInput {
                                             id: "library-folder-name",
                                             r#type: "text",
                                             class: SETTINGS_INPUT_CLASS,
                                             value: "{folder_name}",
-                                            oninput: move |e| folder_name.set(e.value()),
+                                            oninput: move |e: FormEvent| folder_name.set(e.value()),
                                             placeholder: t.settings_library_name_placeholder(),
                                         }
                                     }
                                     div {
                                         label { r#for: "library-folder-path", class: LABEL_CLASS, "{t.settings_library_path_label()}" }
-                                        input {
+                                        crate::KeptInput {
                                             id: "library-folder-path",
                                             r#type: "text",
                                             autocapitalize: "none",
@@ -200,7 +204,7 @@ pub fn LibrarySettingsPanel(
                                             spellcheck: "false",
                                             class: "{SETTINGS_INPUT_CLASS} tabular-nums-mono",
                                             value: "{folder_path}",
-                                            oninput: move |e| folder_path.set(e.value()),
+                                            oninput: move |e: FormEvent| folder_path.set(e.value()),
                                             placeholder: "/music/alice",
                                         }
                                     }
@@ -252,7 +256,7 @@ pub fn LibrarySettingsPanel(
                                     }
                                     button {
                                         r#type: "button",
-                                        class: "{LINK} min-w-[44px] justify-end sm:justify-center",
+                                        class: "{LINK} min-w-[44px] shrink-0 justify-end sm:justify-center",
                                         onclick: move |_| {
                                             folder_name.set(existing.name.clone());
                                             folder_path.set(existing.path.clone());
@@ -273,7 +277,7 @@ pub fn LibrarySettingsPanel(
                                             import_modal_open.set(true);
                                         },
                                         IconLibrary { size: 15 }
-                                        span { "{t.settings_library_import_btn()}" }
+                                        span { "{t.activity_new_import()}" }
                                     }
                                     button {
                                         r#type: "button",
@@ -320,6 +324,7 @@ pub fn LibrarySettingsPanel(
                     lossy_backend_names: lossy_backends.read().as_ref().and_then(|v| v.as_ref().ok()).cloned().flatten(),
                     on_open_upgrades,
                     on_open_ratings,
+                    highlight_one_star,
                 }
             }
         }
@@ -334,29 +339,50 @@ fn SwitchRow(
     on: bool,
     disabled: bool,
     onclick: EventHandler<MouseEvent>,
-    #[props(default)] destructive: bool,
+    /// Lies in the place of `detail`.
+    #[props(default)]
+    status: Option<Element>,
     children: Element,
 ) -> Element {
-    let on_class = if destructive {
-        "bg-beet-crimson-solid"
-    } else {
-        "bg-beet-leaf-solid"
-    };
     rsx! {
         SettingRow { stack: true,
             div { class: "flex items-center justify-between gap-4",
                 div { class: "min-w-0 space-y-1",
                     p { class: TITLE, "{title}" }
-                    p { id, class: DETAIL, "{detail}" }
+                    InPlaceOf { id, sentence: detail, status }
                     {children}
                 }
                 Toggle {
                     on, disabled, onclick,
-                    on_class,
+                    on_class: "bg-beet-leaf-solid",
                     aria_label: title,
                     aria_describedby: id,
                 }
             }
+        }
+    }
+}
+
+/// A switch that saves by itself and says what became of it in its own row. A press on another
+/// one meanwhile is sent after it.
+#[component]
+fn SavedSwitch(
+    id: &'static str,
+    title: String,
+    detail: String,
+    on: bool,
+    disabled: bool,
+    change: Callback<bool, UpdateUserSettings>,
+    children: Element,
+) -> Element {
+    let saver = use_setting_saver();
+    rsx! {
+        {saver.said()}
+        SwitchRow {
+            id, title, detail, on, disabled,
+            onclick: move |_| saver.save(change.call(!on)),
+            status: saver.status(),
+            {children}
         }
     }
 }
@@ -367,15 +393,17 @@ fn LibraryBehaviorForm(
     lossy_backend_names: Option<String>,
     on_open_upgrades: Option<EventHandler<()>>,
     on_open_ratings: EventHandler<()>,
+    #[props(default)] highlight_one_star: bool,
 ) -> Element {
     let t = use_i18n();
+    let settings = use_settings();
     let quality = use_setting_saver();
-    let sharing = use_setting_saver();
+    use_effect(move || settings.check_one_star());
+    let one_star = use_setting_saver();
+    let (deletion, one_star_status) = one_star.one_star();
     let unavailable = !confirmed.supports_settings_preconditions;
-    let busy = (sharing.busy)() || unavailable;
     let accept = confirmed.accept_shares;
     let ratings = confirmed.external_rating_sync_enabled;
-    let delete = confirmed.auto_delete_enabled;
     rsx! {
         SettingsSection {
             title: t.settings_quality_title(),
@@ -446,38 +474,39 @@ fn LibraryBehaviorForm(
         }
         SettingsSection {
             title: t.settings_sharing_title(),
-            {sharing.messages()}
-            SettingList {
-                SwitchRow {
+            {one_star.said()}
+            SettingList { allow_popover: true,
+                SavedSwitch {
                     id: "accept-shares-description",
                     title: t.settings_sharing_accept_title(),
                     detail: t.settings_sharing_accept_desc(),
-                    on: accept, disabled: busy,
-                    onclick: move |_| sharing.save(UpdateUserSettings {
-                        accept_shares: Some(!accept),
+                    on: accept, disabled: unavailable,
+                    change: |on| UpdateUserSettings {
+                        accept_shares: Some(on),
                         ..Default::default()
-                    }),
+                    },
                 }
-                SwitchRow {
+                SavedSwitch {
                     id: "external-ratings-description",
                     title: t.settings_sharing_ext_ratings_title(),
                     detail: rating_rule(confirmed.discovery_promote_threshold),
-                    on: ratings, disabled: busy,
-                    onclick: move |_| sharing.save(UpdateUserSettings {
-                        external_rating_sync_enabled: Some(!ratings),
+                    on: ratings, disabled: unavailable,
+                    change: |on| UpdateUserSettings {
+                        external_rating_sync_enabled: Some(on),
                         ..Default::default()
-                    }),
+                    },
                     button { r#type: "button", class: LINK, onclick: move |_| on_open_ratings.call(()),
                         "{t.settings_sharing_change_rule()}"
                     }
                 }
-                SwitchRow {
-                    id: "auto-delete-description",
-                    title: t.settings_sharing_auto_delete_title(),
-                    detail: t.settings_sharing_auto_delete_desc(),
-                    on: delete, destructive: true, disabled: busy,
-                    onclick: move |_| sharing.save(UpdateUserSettings {
-                        auto_delete_enabled: Some(!delete),
+                OneStarRow {
+                    deletion,
+                    disabled: unavailable || settings.is_offline(),
+                    status: one_star_status,
+                    highlight: highlight_one_star,
+                    class: "rounded-b-[11px]",
+                    on_change: move |on| one_star.save(UpdateUserSettings {
+                        auto_delete_enabled: Some(on),
                         ..Default::default()
                     }),
                 }
@@ -561,7 +590,7 @@ mod tests {
                 let loaded = use_signal(|| true);
                 let auth = use_signal(|| None);
                 use_context_provider(|| crate::Auth::new(auth));
-                use_context_provider(|| crate::Settings::new(state, loaded));
+                use_context_provider(|| crate::Settings::new(state, loaded).with_open_line());
                 use_mix_drafts();
                 rsx! {
                     DiscoverySettingsForm {

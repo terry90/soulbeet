@@ -12,6 +12,8 @@ use super::{
 };
 
 const SPOTIFY_BASE: &str = "https://open.spotify.com";
+/// The most tracks the public embed page lists.
+pub(super) const SPOTIFY_EMBED_TRACKS: usize = 100;
 const SPOTIFY_TRUNCATED_NOTE: &str = "Spotify public previews include up to 100 tracks.";
 
 #[derive(Debug, Deserialize)]
@@ -182,7 +184,7 @@ pub fn parse_embed_html(
         return Err(PlaylistImportError::EmptyPlaylist);
     }
 
-    let truncated_note = (raw_count >= 100).then(|| SPOTIFY_TRUNCATED_NOTE.to_string());
+    let truncated_note = (raw_count >= SPOTIFY_EMBED_TRACKS).then(|| SPOTIFY_TRUNCATED_NOTE.to_string());
 
     Ok(ExternalPlaylist {
         platform: PlaylistPlatform::Spotify,

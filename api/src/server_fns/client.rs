@@ -215,7 +215,7 @@ use crate::core::index::ServerNavidrome;
 #[cfg(feature = "server")]
 use crate::core::library::{navidrome_failure, navidrome_for};
 #[cfg(feature = "server")]
-use crate::core::tracks::extras::{atomic_write_file, parse_lrc, ExtrasFetcher, LiveExtrasFetcher};
+use crate::core::tracks::extras::{parse_lrc, write_new_file, ExtrasFetcher, LiveExtrasFetcher};
 #[cfg(feature = "server")]
 use crate::core::tracks::is_inside_discovery;
 #[cfg(feature = "server")]
@@ -335,6 +335,13 @@ pub(crate) async fn build_client_bootstrap_for_user(
         Vec::new()
     };
 
+    // Without it a client goes by the address, so a failure here is no reason to refuse the sign-in.
+    let account_key = crate::services::instance_id()
+        .await
+        .inspect_err(|e| tracing::warn!("Could not read the id of this install: {e}"))
+        .ok()
+        .map(|install| account_key(&install, &user.user_id));
+
     Ok(ClientBootstrap {
         user_id: user.user_id.clone(),
         username: user.username.clone(),
@@ -347,6 +354,7 @@ pub(crate) async fn build_client_bootstrap_for_user(
             discovery: settings.discovery_enabled,
             multi_listener_guard: true,
             sonic_analysis: crate::core::sonic::SONIC.is_available(),
+            navidrome_missing: crate::config::CONFIG.navidrome_url().is_none(),
         },
         promote_threshold: settings.discovery_promote_threshold,
         auto_delete_enabled: settings.auto_delete_enabled,
@@ -356,7 +364,18 @@ pub(crate) async fn build_client_bootstrap_for_user(
         active_culture_profile,
         active_seasonal_packs,
         locale: settings.locale,
+        account_key,
     })
+}
+
+/// Tells a client whether two addresses lead to the same account, without telling the id itself.
+#[cfg(feature = "server")]
+fn account_key(install: &str, user_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("soulbeet account\n{install}\n{user_id}"))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Returns client bootstrap coordinates: scoped OpenSubsonic credentials (salt + MD5 token,
@@ -576,7 +595,7 @@ async fn cache_lrc_sidecar_best_effort(
     }
     let write_path = lrc_path.clone();
     let bytes = content.into_bytes();
-    match tokio::task::spawn_blocking(move || atomic_write_file(&write_path, &bytes)).await {
+    match tokio::task::spawn_blocking(move || write_new_file(&write_path, &bytes)).await {
         Ok(Ok(())) => {
             tracing::info!("Cached fetched LRCLIB sidecar at {}", lrc_path.display());
         }
@@ -608,7 +627,7 @@ pub async fn curation_keep(req: KeepTrackRequest) -> Result<CurationResult, Serv
     }
     let guard = Guard::live();
     let effects: Arc<dyn DiscoveryEffects> = Arc::new(LiveDiscovery);
-    let result = keep_track_in(&guard, &LiveCurationNavidrome, &effects, &IMPORT_QUEUE, &auth.0, &req)
+    let result = keep_track_in(&guard, &LiveCurationNavidrome(&ServerNavidrome), &effects, &IMPORT_QUEUE, &auth.0, &req)
         .await
         .map_err(failure_error)?;
     if let Some(key) = idempotency_key {
@@ -629,7 +648,7 @@ pub async fn curation_star(req: StarTrackRequest) -> Result<CurationResult, Serv
     }
     let guard = Guard::live();
     let effects: Arc<dyn DiscoveryEffects> = Arc::new(LiveDiscovery);
-    let result = star_track_in(&guard, &LiveCurationNavidrome, &effects, &IMPORT_QUEUE, &auth.0, &req)
+    let result = star_track_in(&guard, &LiveCurationNavidrome(&ServerNavidrome), &effects, &IMPORT_QUEUE, &auth.0, &req)
         .await
         .map_err(failure_error)?;
     if let Some(key) = idempotency_key {
@@ -650,7 +669,7 @@ pub async fn curation_rate(req: RateTrackRequest) -> Result<CurationResult, Serv
     }
     let guard = Guard::live();
     let effects: Arc<dyn DiscoveryEffects> = Arc::new(LiveDiscovery);
-    let result = rate_track_in(&guard, &LiveCurationNavidrome, &effects, &IMPORT_QUEUE, &auth.0, &req)
+    let result = rate_track_in(&guard, &LiveCurationNavidrome(&ServerNavidrome), &effects, &IMPORT_QUEUE, &auth.0, &req)
         .await
         .map_err(failure_error)?;
     if let Some(key) = idempotency_key {
@@ -671,7 +690,7 @@ pub async fn curation_drop(req: DropTrackRequest) -> Result<CurationResult, Serv
     }
     let guard = Guard::live();
     let outcome =
-        drop_track_with_outcome_in(&guard, &LiveCurationNavidrome, &IMPORT_QUEUE, &auth.0, &req)
+        drop_track_with_outcome_in(&guard, &LiveCurationNavidrome(&ServerNavidrome), &IMPORT_QUEUE, &auth.0, &req)
             .await
             .map_err(failure_error)?;
     if outcome.result.deleted_from_disk {
@@ -702,7 +721,7 @@ pub async fn curation_album_guard_preview(
     album_id: String,
 ) -> Result<AlbumDeleteGuardPreview, ServerFnError> {
     let guard = Guard::live();
-    album_guard_preview_in(&guard, &LiveCurationNavidrome, &auth.0, &album_id)
+    album_guard_preview_in(&guard, &LiveCurationNavidrome(&ServerNavidrome), &auth.0, &album_id)
         .await
         .map_err(failure_error)
 }
@@ -723,7 +742,7 @@ pub async fn curation_drop_album(
     let guard = Guard::live();
     let outcome = drop_album_with_outcome_in(
         &guard,
-        &LiveCurationNavidrome,
+        &LiveCurationNavidrome(&ServerNavidrome),
         &IMPORT_QUEUE,
         &auth.0,
         &req,
@@ -808,6 +827,27 @@ mod tests {
         assert_eq!(bob.base_url, "https://music.example.com");
         assert_eq!(bob.username, "bob");
         assert!(!bob.subsonic_token.is_empty() && !bob.subsonic_salt.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_account_keeps_its_key_across_restarts_and_shares_it_with_nobody() {
+        let install = || async {
+            let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+            sqlx::query("CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                .execute(&db)
+                .await
+                .unwrap();
+            db
+        };
+        let (home, other) = (install().await, install().await);
+        let id = crate::services::instance_id_in(&home).await.unwrap();
+        let anna = account_key(&id, "1");
+        let again = crate::services::instance_id_in(&home).await.unwrap();
+        assert_eq!(account_key(&again, "1"), anna);
+        assert_ne!(account_key(&id, "2"), anna);
+        let other = crate::services::instance_id_in(&other).await.unwrap();
+        assert_ne!(account_key(&other, "1"), anna, "the first user has the same id everywhere");
+        assert!(!anna.contains(&id));
     }
 
     #[test]

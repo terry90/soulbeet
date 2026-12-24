@@ -432,7 +432,7 @@ fn is_delete_guard_code(code: FailureCode) -> bool {
 fn human_guard_message(failure: &Failure) -> String {
     match failure.code {
         FailureCode::DeleteBlockedByOtherUser => {
-            "Protected because another household listener rated, starred, or saved this track."
+            "Protected because another household listener rated this track, added it to favorites, or saved it."
                 .into()
         }
         FailureCode::DeleteVetoUnknown => {

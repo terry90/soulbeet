@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use shared::notifications::{NotificationKind, NotificationListPage, UserNotificationDto};
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use sqlx::{QueryBuilder, Sqlite, SqliteExecutor, SqlitePool};
 use uuid::Uuid;
 
 pub const DISMISSED_RETENTION_SECS: i64 = 30 * 86_400;
@@ -132,11 +132,13 @@ pub(crate) async fn list_for_user_in(
          LIMIT ? OFFSET ?"
     };
 
+    // The rows, the count and the newest id belong to one moment.
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
     let mut rows = sqlx::query_as::<_, NotificationRow>(sql)
         .bind(user_id)
         .bind(limit_i64 + 1)
         .bind(offset_i64)
-        .fetch_all(db)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -150,18 +152,30 @@ pub(crate) async fn list_for_user_in(
         None
     };
 
-    let unread_count = unread_count_in(db, user_id).await?;
+    let unread_count = unread_count_in(&mut *tx, user_id).await?;
+    // By arrival, not by time: the clock of the server can go back.
+    let newest_id = sqlx::query_scalar(
+        "SELECT id FROM user_notifications WHERE user_id = ? ORDER BY rowid DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     let items = rows.into_iter().map(UserNotificationDto::from).collect();
 
     Ok(NotificationListPage {
         items,
         unread_count,
         next_cursor,
+        newest_id,
     })
 }
 
 /// Counts active unread notifications for `user_id`.
-pub(crate) async fn unread_count_in(db: &SqlitePool, user_id: &str) -> Result<u64, String> {
+pub(crate) async fn unread_count_in(
+    db: impl SqliteExecutor<'_>,
+    user_id: &str,
+) -> Result<u64, String> {
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM user_notifications
          WHERE user_id = ? AND dismissed_at IS NULL AND read_at IS NULL",
@@ -218,6 +232,37 @@ pub(crate) async fn mark_read_in(
         .await
         .map_err(|e| e.to_string())?;
     Ok(res.rows_affected())
+}
+
+/// Marks every unread notification read that had arrived when `newest_id` did. Returns rows
+/// affected, or `None` when `user_id` has no such notification.
+pub(crate) async fn mark_read_up_to_in(
+    db: &SqlitePool,
+    user_id: &str,
+    newest_id: &str,
+    now: i64,
+) -> Result<Option<u64>, String> {
+    let boundary: Option<i64> =
+        sqlx::query_scalar("SELECT rowid FROM user_notifications WHERE id = ? AND user_id = ?")
+            .bind(newest_id)
+            .bind(user_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    let Some(boundary) = boundary else {
+        return Ok(None);
+    };
+    let res = sqlx::query(
+        "UPDATE user_notifications SET read_at = ?
+         WHERE user_id = ? AND dismissed_at IS NULL AND read_at IS NULL AND rowid <= ?",
+    )
+    .bind(now)
+    .bind(user_id)
+    .bind(boundary)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(Some(res.rows_affected()))
 }
 
 /// Dismisses notifications for `user_id` (and marks them read). Returns rows affected.
@@ -428,6 +473,99 @@ mod tests {
         let pruned_read = prune_in(&db, 2_500 + 91 * 86_400).await.unwrap();
         assert_eq!(pruned_read, 1);
         assert_eq!(unread_count_in(&db, "u-bob").await.unwrap(), 1);
+    }
+
+    async fn share_at(db: &SqlitePool, user_id: &str, n: usize, created_at: i64) -> String {
+        let key = format!("share:{n}");
+        let share = NewNotification {
+            user_id,
+            kind: NotificationKind::ShareReceived,
+            dedup_key: Some(&key),
+            title: "mina shared a track",
+            body: "Paper Lanterns · Static Harbor",
+            payload_json: "{}",
+        };
+        insert_at_in(db, &share, created_at)
+            .await
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    #[tokio::test]
+    async fn marking_up_to_the_newest_known_share_leaves_later_ones_unread() {
+        let db = test_db::migrated().await;
+        seed_user(&db, "u-alice").await;
+        seed_user(&db, "u-bob").await;
+        for n in 0..230 {
+            share_at(&db, "u-alice", n, 1_000 + n as i64).await;
+        }
+        // The clock of the server went back, so the newest share is not the first row.
+        let set_back = share_at(&db, "u-alice", 230, 500).await;
+        let bobs = share_at(&db, "u-bob", 1, 1_000).await;
+
+        let page = list_for_user_in(&db, "u-alice", 50, 0, false)
+            .await
+            .unwrap();
+        assert_eq!(page.unread_count, 231);
+        assert_eq!(page.newest_id.as_deref(), Some(set_back.as_str()));
+
+        let later = share_at(&db, "u-alice", 231, 1_000).await;
+        let marked = mark_read_up_to_in(&db, "u-alice", &set_back, 2_000)
+            .await
+            .unwrap();
+        assert_eq!(marked, Some(231));
+        let left = list_for_user_in(&db, "u-alice", 50, 0, true).await.unwrap();
+        assert_eq!(
+            left.items.iter().map(|n| &n.id).collect::<Vec<_>>(),
+            [&later]
+        );
+        assert_eq!(left.unread_count, 1);
+
+        // Sent once more, it changes nothing.
+        let again = mark_read_up_to_in(&db, "u-alice", &set_back, 3_000)
+            .await
+            .unwrap();
+        assert_eq!(again, Some(0));
+        // A share of another listener is no boundary.
+        assert_eq!(
+            mark_read_up_to_in(&db, "u-alice", &bobs, 3_000)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(unread_count_in(&db, "u-alice").await.unwrap(), 1);
+        assert_eq!(unread_count_in(&db, "u-bob").await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_dismissed_share_can_still_be_the_newest_known_one() {
+        let db = test_db::migrated().await;
+        seed_user(&db, "u-alice").await;
+        assert_eq!(
+            list_for_user_in(&db, "u-alice", 50, 0, false)
+                .await
+                .unwrap()
+                .newest_id,
+            None
+        );
+
+        share_at(&db, "u-alice", 1, 1_000).await;
+        let newest = share_at(&db, "u-alice", 2, 1_001).await;
+        dismiss_in(&db, "u-alice", std::slice::from_ref(&newest), false, 1_002)
+            .await
+            .unwrap();
+
+        let page = list_for_user_in(&db, "u-alice", 50, 0, false)
+            .await
+            .unwrap();
+        assert_eq!(page.newest_id.as_deref(), Some(newest.as_str()));
+        assert_eq!(
+            mark_read_up_to_in(&db, "u-alice", &newest, 2_000)
+                .await
+                .unwrap(),
+            Some(1)
+        );
     }
 
     #[tokio::test]

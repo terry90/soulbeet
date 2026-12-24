@@ -7,7 +7,7 @@
 #[cfg(feature = "web")]
 use dioxus::prelude::*;
 #[cfg(feature = "web")]
-use ui::{use_player, DrawerTab};
+use ui::{use_player, DrawerTab, SongDecision};
 
 #[cfg(feature = "web")]
 use crate::auth::use_auth;
@@ -23,6 +23,7 @@ pub fn use_studio_shortcuts() {
     let player = use_player();
     let mut studio = use_studio();
     let nav = use_navigator();
+    let undo = ui::use_undo();
 
     use_hook(move || {
         use wasm_bindgen::closure::Closure;
@@ -44,10 +45,16 @@ pub fn use_studio_shortcuts() {
 
                 let cmdk_open = *studio.cmdk_open.peek();
                 let downloads_open = *studio.downloads_drawer_open.peek();
-                let notifications_open = *studio.notifications_drawer_open.peek();
+                let notifications_open = *studio.inbox.is_open.peek();
                 let (tag_name, role, is_editable, dom_dialog_open, native_dialog_open) =
                     inspect_dom_focus(&win_for_cb);
-                let dialog_open = dom_dialog_open || downloads_open || notifications_open;
+                // The notice lies in front of drawers and sheets, only a native dialog covers it.
+                let undoes = ui::is_undo_chord(&key, ctrl_or_meta, shift, evt.alt_key());
+                let dialog_open = if undoes {
+                    native_dialog_open
+                } else {
+                    dom_dialog_open || downloads_open || notifications_open
+                };
 
                 if ui::should_ignore_shortcut_target(
                     &tag_name,
@@ -61,6 +68,13 @@ pub fn use_studio_shortcuts() {
                     return;
                 }
 
+                if undoes {
+                    if !evt.repeat() && undo.undo_latest() {
+                        evt.prevent_default();
+                    }
+                    return;
+                }
+
                 // Ctrl+K / Cmd+K -> Toggle Command Palette
                 if ctrl_or_meta && key.eq_ignore_ascii_case("k") {
                     evt.prevent_default();
@@ -70,7 +84,7 @@ pub fn use_studio_shortcuts() {
 
                 if key == "Escape" {
                     // Let native `<dialog open>` `oncancel` own Escape so modals like
-                    // SharedBatchModal close cleanly without touching background drawers.
+                    // SharedSongs close cleanly without touching background drawers.
                     if native_dialog_open {
                         return;
                     }
@@ -83,9 +97,9 @@ pub fn use_studio_shortcuts() {
                     } else if *studio.downloads_drawer_open.peek() {
                         evt.prevent_default();
                         studio.downloads_drawer_open.set(false);
-                    } else if *studio.notifications_drawer_open.peek() {
+                    } else if *studio.inbox.is_open.peek() {
                         evt.prevent_default();
-                        studio.notifications_drawer_open.set(false);
+                        studio.inbox.close();
                     } else if studio.drawer_tab.peek().is_some() {
                         evt.prevent_default();
                         studio.drawer_tab.set(None);
@@ -95,6 +109,13 @@ pub fn use_studio_shortcuts() {
 
                 // Ignore other modified chords (Ctrl+C, Ctrl+R, Alt+Left, etc.)
                 if ctrl_or_meta || evt.alt_key() {
+                    return;
+                }
+
+                // A key that is held down decides once.
+                if evt.repeat()
+                    && matches!(key.as_str(), "s" | "S" | "p" | "P" | "x" | "X" | "r" | "R")
+                {
                     return;
                 }
 
@@ -121,6 +142,7 @@ pub fn use_studio_shortcuts() {
                             nav.push(Route::SearchPage {
                                 query: crate::views::SearchRouteQuery::default(),
                             });
+                            ui::focus_search_field();
                         }
                     }
                     " " => {
@@ -174,28 +196,28 @@ pub fn use_studio_shortcuts() {
                     "s" | "S" => {
                         if let Some(track) = player.current_track() {
                             evt.prevent_default();
-                            let next_star = !track.starred;
-                            studio.star_track(auth, player, track, next_star);
+                            let decision = SongDecision::heart(&track);
+                            studio.decide(auth, player, track, decision);
                         }
                     }
                     "p" | "P" => {
                         if let Some(track) = player.current_track() {
                             if track.is_discovery {
                                 evt.prevent_default();
-                                studio.keep_track(auth, player, track);
+                                studio.decide(auth, player, track, SongDecision::Keep);
                             }
                         }
                     }
                     "x" | "X" => {
                         if let Some(track) = player.current_track() {
                             evt.prevent_default();
-                            studio.drop_track(auth, player, track);
+                            studio.decide(auth, player, track, SongDecision::Drop);
                         }
                     }
                     "r" | "R" => {
                         if let Some(track) = player.current_track() {
                             evt.prevent_default();
-                            studio.start_radio(auth, player, track);
+                            studio.decide(auth, player, track, SongDecision::Radio);
                         }
                     }
                     "1" | "2" | "3" | "4" | "5" => {

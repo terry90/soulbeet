@@ -41,6 +41,22 @@ object FormattingUtils {
         }
     }
 
+    /** As the web writes it: one decimal, and the unit in the listener's language. */
+    fun formatSize(bytes: Long, locale: Locale): String {
+        val units = when (locale.language) {
+            "fr" -> listOf("o", "Ko", "Mo", "Go", "To")
+            "ru" -> listOf("Б", "КБ", "МБ", "ГБ", "ТБ")
+            else -> listOf("B", "KB", "MB", "GB", "TB")
+        }
+        var value = bytes.coerceAtLeast(0L).toDouble()
+        var unit = 0
+        while (value >= 1_024.0 && unit < units.lastIndex) {
+            value /= 1_024.0
+            unit++
+        }
+        return if (unit == 0) "${value.toLong()} ${units[0]}" else String.format(locale, "%.1f %s", value, units[unit])
+    }
+
     fun formatCacheBudget(
         usedBytes: Long,
         maxBytes: Long,
@@ -98,42 +114,14 @@ object FormattingUtils {
         }
     }
 
-    fun formatExpiryCountdown(
+    fun discoveryDaysLeft(
         expiresAtIso: String?,
         nowEpochMs: Long = System.currentTimeMillis(),
-    ): String? {
+    ): Long? {
         val raw = expiresAtIso?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val instant = runCatching { Instant.parse(raw) }.getOrNull() ?: return null
         val diffMs = instant.toEpochMilli() - nowEpochMs
-        if (diffMs <= 0L) return "EXPIRING"
-        val days = (diffMs / (24L * 60L * 60L * 1000L)).coerceAtLeast(0L)
-        return if (days >= 1L) {
-            "${days}D LEFT"
-        } else {
-            val hours = (diffMs / (60L * 60L * 1000L)).coerceAtLeast(1L)
-            "${hours}H LEFT"
-        }
-    }
-
-    /**
-     * Returns an expiry countdown label only when a discovery track is close to expiring
-     * (within [urgentDays] days), keeping non-urgent list rows calm.
-     */
-    fun formatUrgentExpiryCountdown(
-        expiresAtIso: String?,
-        urgentDays: Long = 3L,
-        nowEpochMs: Long = System.currentTimeMillis(),
-    ): String? {
-        val raw = expiresAtIso?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val instant = runCatching { Instant.parse(raw) }.getOrNull() ?: return null
-        val diffMs = instant.toEpochMilli() - nowEpochMs
-        if (diffMs <= 0L) return "EXPIRES TODAY"
-        val days = (diffMs / (24L * 60L * 60L * 1000L)).coerceAtLeast(0L)
-        return when {
-            days > urgentDays -> null
-            days >= 1L -> "${days}D LEFT"
-            else -> "EXPIRES TODAY"
-        }
+        return (diffMs / (24L * 60L * 60L * 1000L)).coerceAtLeast(0L)
     }
 
     /**

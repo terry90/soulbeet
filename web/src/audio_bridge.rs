@@ -167,6 +167,8 @@ pub struct BridgeMediaSessionSyncSpec {
     pub track: Option<BridgeMediaTrackMeta>,
     pub actions: BridgeMediaActions,
     pub force_position: bool,
+    /// The song is on its way. The engine cannot know it while nothing is loaded.
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -248,12 +250,11 @@ pub enum AudioEngineEvent {
     },
     #[serde(rename_all = "camelCase")]
     TrackRepeated { gen: u64, track_id: String },
+    /// The engine loads the same song again by itself.
     #[serde(rename_all = "camelCase")]
-    Error {
-        gen: u64,
-        track_id: String,
-        code: u16,
-    },
+    Recovering { gen: u64, track_id: String },
+    #[serde(rename_all = "camelCase")]
+    Error { gen: u64, track_id: String },
     #[serde(rename_all = "camelCase")]
     PlayRejected {
         gen: u64,
@@ -408,6 +409,31 @@ pub fn build_media_track_meta(
     }
 }
 
+/// What the lock screen and the media keys panel show. The reason of a failure stands in the
+/// artist's place, as in the player bar.
+pub fn build_media_session(
+    state: &PlayerState,
+    t: ui::Translator,
+    nav: Option<&NavidromeSessionInfo>,
+    origin: Option<&str>,
+    remote_controlled: bool,
+) -> BridgeMediaSessionSyncSpec {
+    let track = state.current_track.as_ref().filter(|_| !remote_controlled).map(|track| {
+        let mut meta = build_media_track_meta(track, nav, origin);
+        if let Some(notice) = state.playback_notice().filter(|notice| notice.failure().is_some()) {
+            meta.artist = ui::playback_notice_label(t, notice).to_string();
+        }
+        meta
+    });
+    BridgeMediaSessionSyncSpec {
+        remote_controlled,
+        track,
+        actions: build_media_actions(state, remote_controlled),
+        force_position: false,
+        active: state.status.is_active(),
+    }
+}
+
 /// Returns `true` when the engine should loop the active track in place without
 /// re-opening the HTTP stream (`RepeatMode::One` or a single-track `RepeatMode::All` queue).
 pub fn should_repeat_one(state: &PlayerState) -> bool {
@@ -479,29 +505,27 @@ where
     })
 }
 
+/// To a song, to what Endless adds, or to the queue behind New picks.
+pub fn next_leads_on(state: &PlayerState) -> bool {
+    let endless = state.endless
+        && state.repeat == RepeatMode::Off
+        && !state.offline_only
+        && state.current_track.is_some();
+    state.has_next_track() || endless || state.queue_waits()
+}
+
 pub fn build_media_actions(state: &PlayerState, remote_controlled: bool) -> BridgeMediaActions {
     if remote_controlled || state.current_track.is_none() {
         return BridgeMediaActions::default();
     }
     let timeline_active = !matches!(state.status, PlaybackStatus::Idle | PlaybackStatus::Error(_));
-    let has_next = state.has_next_track()
-        || (state.endless && state.repeat == RepeatMode::Off && !state.offline_only);
     BridgeMediaActions {
         play: true,
         pause: timeline_active,
         previoustrack: !state.queue.is_empty(),
-        nexttrack: has_next,
+        nexttrack: next_leads_on(state),
         seekto: timeline_active,
         stop: timeline_active,
-    }
-}
-
-pub fn media_error_message(code: u16) -> String {
-    match code {
-        2 => "Network error while streaming track".to_string(),
-        3 => "Audio decoding error".to_string(),
-        4 => "Unsupported audio source or unreachable Navidrome".to_string(),
-        _ => "Playback error".to_string(),
     }
 }
 
@@ -716,6 +740,7 @@ impl Drop for JsAudioBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dioxus::prelude::*;
 
     fn sample_track(id: &str, title: &str) -> PlayerTrack {
         PlayerTrack {
@@ -727,6 +752,34 @@ mod tests {
             cover_art_id: Some(format!("cov-{id}")),
             cover_art_url: Some(format!("/api/cover-art/cov-{id}?size=300")),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_system_panel_says_why_a_song_does_not_play() {
+        let t = ui::Translator::new(ui::Locale::En);
+        for (status, artist, active) in [
+            (PlaybackStatus::Playing, "Artist", true),
+            (PlaybackStatus::Recovering(ui::Recovery::Automatic), "Artist", true),
+            (
+                PlaybackStatus::Error(ui::PlaybackFailure::Server),
+                "Server not answering",
+                false,
+            ),
+            (
+                PlaybackStatus::Error(ui::PlaybackFailure::Missing),
+                "Removed from library",
+                false,
+            ),
+        ] {
+            let mut state = PlayerState::default();
+            state.current_track = Some(sample_track("a", "Night Drive"));
+            state.status = status;
+            let shown = build_media_session(&state, t, None, None, false);
+            let track = shown.track.expect("a song");
+            assert_eq!((track.title.as_str(), track.artist.as_str()), ("Night Drive", artist));
+            assert_eq!(shown.active, active);
+            assert!(build_media_session(&state, t, None, None, true).track.is_none());
         }
     }
 
@@ -843,6 +896,38 @@ mod tests {
         state.repeat = RepeatMode::One;
         let actions_repeat_one = build_media_actions(&state, false);
         assert!(!actions_repeat_one.nexttrack);
+    }
+
+    #[test]
+    fn next_is_offered_on_the_last_new_pick_while_a_queue_waits() {
+        let offered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut dom = VirtualDom::new_with_props(
+            |offered: std::rc::Rc<std::cell::RefCell<Vec<bool>>>| {
+                rsx! { ui::LocalPlayerProvider { Presses { offered } } }
+            },
+            offered.clone(),
+        );
+        dom.rebuild_in_place();
+        assert_eq!(*offered.borrow(), [false, true, false]);
+    }
+
+    /// Whether Next is offered on the last pick alone, with a queue behind it, and after that.
+    #[component]
+    fn Presses(offered: std::rc::Rc<std::cell::RefCell<Vec<bool>>>) -> Element {
+        let player = ui::use_player();
+        use_hook(|| {
+            let next = || build_media_actions(&player.state_signal().peek(), false).nexttrack;
+            let pick = || player.play_queue(vec![sample_track("pick", "Pick")], 0);
+            player.state_signal().write().endless = false;
+            player.preview(pick);
+            offered.borrow_mut().push(next());
+            player.play_queue(vec![sample_track("song", "Song")], 0);
+            player.preview(pick);
+            offered.borrow_mut().push(next());
+            pick();
+            offered.borrow_mut().push(next());
+        });
+        rsx! {}
     }
 
     #[test]
@@ -971,6 +1056,7 @@ mod tests {
                 stop: true,
             },
             force_position: true,
+            active: true,
         };
         let sync_json = serde_json::to_value(&sync).unwrap();
         assert_eq!(sync_json["forcePosition"], true);
@@ -988,11 +1074,6 @@ mod tests {
 
         let snap_default: BridgeEngineSnapshot = serde_json::from_str(r#"{"gen":1}"#).unwrap();
         assert!(!snap_default.using_fallback);
-
-        assert!(media_error_message(2).contains("Network"));
-        assert!(media_error_message(3).contains("decoding"));
-        assert!(media_error_message(4).contains("Unsupported"));
-        assert_eq!(media_error_message(99), "Playback error");
     }
 
     #[test]

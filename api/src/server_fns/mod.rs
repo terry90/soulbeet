@@ -112,6 +112,18 @@ pub fn forbidden_error<E: std::fmt::Display>(e: E) -> ServerFnError {
     }
 }
 
+/// What a page hears whose browser belongs to another account by now.
+const ACCOUNT_CHANGED: &str = "The signed-in account has changed.";
+
+/// Whether the server refused a request because the page stands for another account.
+pub fn is_account_changed(error: &ServerFnError) -> bool {
+    matches!(
+        error,
+        ServerFnError::ServerError { message, code: FORBIDDEN_CODE, .. }
+            if message.ends_with(ACCOUNT_CHANGED)
+    )
+}
+
 /// A sign-in in another tab can replace the cookie while a form remains open.
 /// Older clients omit the account hint. The session always determines access.
 #[cfg(feature = "server")]
@@ -120,7 +132,7 @@ pub(super) fn check_account(
     expected_user_id: Option<&str>,
 ) -> Result<(), ServerFnError> {
     if expected_user_id.is_some_and(|expected| expected != user_id) {
-        return Err(forbidden_error("The signed-in account has changed."));
+        return Err(forbidden_error(ACCOUNT_CHANGED));
     }
     Ok(())
 }
@@ -130,10 +142,9 @@ pub(super) fn check_account(
 fn account_guard_rejects_a_switched_session_and_accepts_legacy_clients() {
     assert!(check_account("alice", None).is_ok());
     assert!(check_account("alice", Some("alice")).is_ok());
-    assert!(matches!(
-        check_account("bob", Some("alice")),
-        Err(ServerFnError::ServerError { code: 403, .. })
-    ));
+    let refused = check_account("bob", Some("alice")).unwrap_err();
+    assert!(is_account_changed(&refused));
+    assert!(!is_account_changed(&forbidden_error("Only an admin can do this")));
 }
 
 pub fn bad_request_error<E: std::fmt::Display>(e: E) -> ServerFnError {
@@ -168,6 +179,32 @@ pub fn rate_limited_error<E: std::fmt::Display>(e: E) -> ServerFnError {
         message: e.to_string(),
         code: RATE_LIMITED_CODE,
         details: None,
+    }
+}
+
+/// Nothing is wrong with the request; something it needs does not answer now.
+pub fn unavailable_error<E: std::fmt::Display>(e: E) -> ServerFnError {
+    ServerFnError::ServerError {
+        message: e.to_string(),
+        code: 503,
+        details: None,
+    }
+}
+
+/// A sign-in on hold for `wait` after too many attempts. The seconds go along
+/// as `details`, so a client can name them without showing the message.
+#[cfg(feature = "server")]
+pub(crate) fn sign_in_wait_error<E: std::fmt::Display>(
+    e: E,
+    wait: std::time::Duration,
+) -> ServerFnError {
+    let seconds = crate::oauth::limits::retry_after_seconds(wait);
+    ServerFnError::ServerError {
+        message: e.to_string(),
+        code: RATE_LIMITED_CODE,
+        details: Some(serde_json::json!(shared::sign_in::SignInRefusal::Wait {
+            seconds
+        })),
     }
 }
 
@@ -240,6 +277,51 @@ mod tests {
             serde_json::from_value::<Failure>(details.unwrap()).unwrap(),
             f
         );
+    }
+
+    /// `client-core` reads the same file in its tests, so this keeps the format it expects true.
+    #[tokio::test]
+    async fn the_apps_test_with_the_refusals_the_server_sends() {
+        use dioxus::fullstack::{MakeAxumError, ServerFnDecoder};
+
+        let now = 1_760_000_000;
+        let later = crate::core::ratings::sync_running();
+        let limit = crate::core::delete_guard::quota::daily_limit(
+            50,
+            1,
+            chrono::DateTime::from_timestamp(now + 400, 0).unwrap(),
+            now,
+        );
+        let gone = Failure::new(
+            FailureCode::UnknownHandle,
+            Stage::LibraryCheck,
+            RetryAdvice::NotRetryable,
+            "No song with this id",
+        );
+        let mut sent = serde_json::Map::new();
+        for (name, failure) in [
+            ("later", later),
+            ("later_in_400_seconds", limit),
+            ("final", gone.clone()),
+            ("final_with_400_seconds", gone.with_retry_after(400)),
+            (
+                "not_deleted",
+                crate::core::delete_guard::delete_failed(&std::io::Error::from_raw_os_error(30)),
+            ),
+        ] {
+            let answer = (&&&ServerFnDecoder::<Result<(), ServerFnError>>::new())
+                .make_axum_error(Err(failure_error(failure)));
+            assert_eq!(answer.status().as_u16(), REFUSAL_CODE, "{name}");
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            sent.insert(name.into(), serde_json::from_slice(&body).unwrap());
+        }
+        let sent = serde_json::Value::from(sent);
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../../../lib/client-core/tests/refusals.json"))
+                .unwrap();
+        assert_eq!(sent, expected, "the server sends\n{sent:#}");
     }
 
     #[tokio::test]

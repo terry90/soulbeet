@@ -687,6 +687,43 @@ impl Library {
         self.fake.sees("bob", id);
     }
 
+    /// A listener of their own name with folder `music/{name}`, holding `files` as songs
+    /// `{name}-0`, `{name}-1` and so on that only they see.
+    pub async fn listener(&self, prefix: &str, files: &[&str]) -> String {
+        let name = format!("{prefix}-{}", uuid::Uuid::new_v4());
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, navidrome_token) VALUES (?, ?, 'x', 'cipher')",
+        )
+        .bind(&name)
+        .bind(&name)
+        .execute(&self.db)
+        .await
+        .unwrap();
+        self.folder(
+            &name,
+            &format!("{name}-music"),
+            &format!("music/{name}"),
+            false,
+        )
+        .await;
+        for (i, file) in files.iter().enumerate() {
+            let rel = format!("{name}/{file}");
+            self.write(&rel, b"audio");
+            let id = format!("{name}-{i}");
+            self.fake.file(
+                NativeSong {
+                    id: id.clone(),
+                    title: format!("Song {i}"),
+                    path: rel,
+                    ..self.record("s1")
+                },
+                "al1",
+            );
+            self.fake.sees(&name, &id);
+        }
+        name
+    }
+
     /// The native record `song` gave the fake, to build a variant of it.
     pub fn record(&self, id: &str) -> NativeSong {
         self.fake.with(|s| s.records[id].0.clone())

@@ -1,7 +1,8 @@
 use dioxus::prelude::*;
+use shared::download::{ImportChoice, MatchChoices};
 use shared::playlist_import::{
-    CommitPlaylistImportRequest, CommitPlaylistImportResponse, ImportJobSummary,
-    PlaylistImportPreview,
+    CommitPlaylistImportRequest, CommitPlaylistImportResponse, ImportJobSummary, ImportOutcome,
+    PlaylistImportPreview, RetryPlaylistImportRequest,
 };
 
 #[cfg(feature = "server")]
@@ -21,18 +22,48 @@ pub async fn preview_playlist_import(url: String) -> Result<PlaylistImportPrevie
 }
 
 /// Creates or appends to a Navidrome playlist with already-owned tracks and queues missing
-/// tracks across enabled download backends.
+/// tracks across enabled download backends. Goes on when the browser disconnects; the same
+/// request with the same `request_id` gets the answer of the first. Refused when the review was
+/// opened by another account than the one signed in now; older clients do not name theirs.
 #[post("/api/playlists/import/commit", auth: AuthSession)]
 pub async fn commit_playlist_import(
     req: CommitPlaylistImportRequest,
+    expected_user_id: Option<String>,
 ) -> Result<CommitPlaylistImportResponse, ServerFnError> {
-    crate::core::playlists::import::commit_playlist_import(
-        &crate::core::jobs::runner::ACQUIRE,
-        &crate::core::index::ServerNavidrome,
-        &auth.0,
-        req,
-    )
+    super::check_account(&auth.0.user_id, expected_user_id.as_deref())?;
+    let ctx = auth.0.clone();
+    crate::core::playlists::import_outcomes::commit_once(&auth.0, req, |req| async move {
+        crate::core::playlists::import::commit_playlist_import(
+            &crate::core::jobs::runner::ACQUIRE,
+            &crate::core::index::ServerNavidrome,
+            &ctx,
+            req,
+        )
+        .await
+    })
     .await
+    .map_err(crate::server_fns::server_error)?
+    .map_err(failure_error)
+}
+
+/// Asks again for refused tracks of an import, each at the place it had in the playlist, and
+/// answers one outcome per position.
+#[post("/api/playlists/import/retry-refused", auth: AuthSession)]
+pub async fn retry_refused_imports(
+    req: RetryPlaylistImportRequest,
+) -> Result<Vec<ImportOutcome>, ServerFnError> {
+    let ctx = auth.0.clone();
+    tokio::spawn(async move {
+        crate::core::playlists::import_outcomes::retry_refused(
+            &crate::core::jobs::runner::ACQUIRE,
+            &crate::core::index::ServerNavidrome,
+            &ctx,
+            req,
+        )
+        .await
+    })
+    .await
+    .map_err(crate::server_fns::server_error)?
     .map_err(failure_error)
 }
 
@@ -65,13 +96,71 @@ pub async fn resolve_import_job_choice(
     .map_err(failure_error)
 }
 
-/// Clears all finished (`done`, `failed`, `cancelled`, `dismissed`) playlist import jobs for
-/// the signed-in user and returns the number of jobs removed.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum PlaylistImportDecision {
+    Import(ImportChoice),
+    Discard,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum PlaylistImportOutcome {
+    Importing,
+    Dismissed { files_left: usize },
+}
+
+/// Load beets matches only when the listener opens this track's picker.
+#[post("/api/playlists/import/jobs/choices", auth: AuthSession)]
+pub async fn playlist_import_choices(job_id: String) -> Result<MatchChoices, ServerFnError> {
+    crate::core::playlists::import::playlist_import_choices(
+        &crate::core::jobs::runner::ACQUIRE,
+        &auth.0,
+        &job_id,
+    )
+    .await
+    .map_err(failure_error)
+}
+
+/// Decide a downloaded track without needing a live Transfers subscription.
+#[post("/api/playlists/import/jobs/decide", auth: AuthSession)]
+pub async fn decide_playlist_import(
+    job_id: String,
+    decision: PlaylistImportDecision,
+) -> Result<PlaylistImportOutcome, ServerFnError> {
+    // Finish the handoff from the retry store even if the browser disconnects.
+    let ctx = auth.0.clone();
+    tokio::spawn(async move {
+        crate::core::playlists::import::decide_playlist_import(
+            &crate::core::jobs::runner::ACQUIRE,
+            &ctx,
+            &job_id,
+            decision,
+        )
+        .await
+    })
+    .await
+    .map_err(crate::server_fns::server_error)?
+    .map_err(failure_error)
+}
+
+/// Takes the finished (`HISTORY_STATES`) playlist imports of the signed-in user off the list and
+/// returns how many. Their songs, downloads and playlist order stay.
 #[post("/api/playlists/import/jobs/clear-finished", auth: AuthSession)]
 pub async fn clear_finished_import_jobs() -> Result<u64, ServerFnError> {
     crate::core::playlists::import::clear_finished_import_jobs(
         &crate::core::jobs::runner::ACQUIRE,
         &auth.0,
+    )
+    .await
+    .map_err(failure_error)
+}
+
+/// Takes one failed playlist import off the list. A retry brings it back.
+#[post("/api/playlists/import/jobs/dismiss", auth: AuthSession)]
+pub async fn dismiss_import_job(job_id: String) -> Result<bool, ServerFnError> {
+    crate::core::playlists::import::dismiss_import_job(
+        &crate::core::jobs::runner::ACQUIRE,
+        &auth.0,
+        &job_id,
     )
     .await
     .map_err(failure_error)

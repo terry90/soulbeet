@@ -1,6 +1,6 @@
 // Shared helpers for repository screenshots: staging the browser, starting
 // seeded playback so the Studio player bar is alive, and saving crisp PNGs
-// into `screenshots/<name>.png` at the repository root.
+// for the desktop gallery or Playwright's mobile web test output.
 
 import { dirname, join } from 'node:path';
 import type { Page } from '@playwright/test';
@@ -60,16 +60,19 @@ export async function startSeededPlayback(page: Page): Promise<void> {
 export async function showSearch(page: Page): Promise<string[]> {
   const outside = await openSeededStudio(page);
   await openSoulseekSearch(page);
-  await expect(page.getByText('All services online')).toBeVisible({ timeout: 60_000 });
   await performSearch(page, DEFAULT_SEARCH_QUERY, 'ALL');
   return outside;
 }
 
 /**
  * Waits for fonts, network idle, and visible cover art images to finish
- * decoding, then saves `screenshots/<name>.png` at the repository root.
+ * decoding, then saves the PNG in the requested directory.
  */
-export async function save(page: Page, name: string): Promise<void> {
+export async function save(
+  page: Page,
+  name: string,
+  directory = join(dirname(e2eRoot), 'screenshots'),
+): Promise<void> {
   // Move cursor away from interactive controls so no hover outline lingers.
   await page.mouse.move(1, 1);
   await page.waitForLoadState('networkidle').catch(() => {});
@@ -91,7 +94,7 @@ export async function save(page: Page, name: string): Promise<void> {
   });
   await page.waitForTimeout(250);
   await page.screenshot({
-    path: join(dirname(e2eRoot), 'screenshots', `${name}.png`),
+    path: join(directory, `${name}.png`),
     animations: 'disabled',
   });
 }

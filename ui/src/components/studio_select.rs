@@ -94,7 +94,17 @@ pub struct StudioSelectProps {
     /// Keep a full-height touch target and wrap names when text is enlarged.
     #[props(default)]
     pub wrap_label: bool,
+    /// The options are the sections of this page. The control is larger then, and the name of the
+    /// page stands at its end while there is room.
+    #[props(default, into)]
+    pub sections_of: Option<String>,
+    /// Icon of the option with this value.
+    #[props(default)]
+    pub icon: Option<Callback<String, Element>>,
 }
+
+/// Icons of sections are 20 px in the button and in the open list.
+const SECTION_ICON: &str = "inline-flex shrink-0 [&>svg]:w-[20px] [&>svg]:h-[20px]";
 
 /// Returns true when a caller-supplied class list already declares a base (unprefixed)
 /// width utility (`w-...`), so the wrapper avoids emitting a colliding `w-full` alongside it.
@@ -154,7 +164,10 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
     // picker in the scrolling pane, including at large text sizes. aria-
     // activedescendant leaves keyboard focus on the trigger, so the browser
     // won't scroll to the highlighted option on its own.
-    let active_option = active_descendant.clone().filter(|_| props.wrap_label);
+    let sections = props.sections_of.is_some();
+    let active_option = active_descendant
+        .clone()
+        .filter(|_| props.wrap_label || sections);
     use_effect(use_reactive(&active_option, move |option| {
         let Some(id) = option else { return };
         // The id is generated from NEXT_SELECT_ID and the option index.
@@ -171,8 +184,11 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                 const room = pane.clientHeight;
                 const trigger = menu.parentElement.offsetHeight;
                 const keep = room >= trigger + 112 ? trigger + 16 : 8;
-                menu.style.maxHeight = Math.max(0, room - keep) + 'px';
                 const bounds = pane.getBoundingClientRect();
+                const below = bounds.bottom - menu.getBoundingClientRect().top - 8;
+                // Sections scroll in their list, the page stays where it is.
+                const fits = {sections} && below >= 148;
+                menu.style.maxHeight = (fits ? below : Math.max(0, room - keep)) + 'px';
                 const list = menu.getBoundingClientRect();
                 if (list.bottom > bounds.bottom) pane.scrollTop += list.bottom - bounds.bottom + 4;
                 else if (list.top < bounds.top) pane.scrollTop += list.top - bounds.top - 4;
@@ -184,28 +200,44 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
         ));
     }));
 
-    let (trigger_size, label_fit, option_size) = if props.wrap_label {
+    let (trigger_size, label_fit, option_size) = if sections {
         (
-            "min-h-[44px] py-2",
+            "h-[48px] px-[13px] rounded-[12px]",
+            "whitespace-nowrap",
+            "h-[44px] px-[7px]",
+        )
+    } else if props.wrap_label {
+        (
+            "min-h-[44px] py-2 pl-3 pr-3 rounded-[8px]",
             "[overflow-wrap:anywhere]",
-            "min-h-[44px]",
+            "min-h-[44px] px-3 py-2",
         )
     } else {
         (
-            "min-h-[44px] sm:min-h-[40px] sm:h-[40px]",
+            "min-h-[44px] sm:min-h-[40px] sm:h-[40px] pl-3 pr-3 rounded-[8px]",
             "truncate",
-            "min-h-[44px] sm:min-h-0",
+            "min-h-[44px] sm:min-h-0 px-3 py-2",
         )
     };
-    let menu_size = if props.wrap_label {
-        "w-full max-h-96"
+    // Icons, names and the tick of open sections stand on the lines of the button.
+    let menu_size = if sections {
+        "mt-[4px] w-full max-h-[366px] p-[5px]"
+    } else if props.wrap_label {
+        "mt-1.5 w-full max-h-96 p-1.5 space-y-0.5"
     } else {
-        "min-w-full w-max max-w-[min(22rem,calc(100vw-2rem))] max-h-64"
+        "mt-1.5 min-w-full w-max max-w-[min(22rem,calc(100vw-2rem))] max-h-64 p-1.5 space-y-0.5"
     };
-    let trigger_border = if is_open {
+    let trigger_border = if sections {
+        "border-beet-border-subtle hover:border-beet-border-default bg-beet-surface"
+    } else if is_open {
         "border-beet-leaf-solid/60 bg-beet-sunken"
     } else {
         "border-beet-border-default hover:border-beet-border-strong hover:bg-beet-surface-high/40 bg-beet-sunken"
+    };
+    let (trigger_gap, option_gap) = if sections {
+        ("gap-[10px]", "gap-[10px]")
+    } else {
+        ("gap-2", "gap-3")
     };
     let listbox_align = if props.align_right {
         "right-0 left-auto"
@@ -344,7 +376,7 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                 aria_activedescendant: active_descendant,
                 aria_label: props.aria_label.clone(),
                 disabled,
-                class: "w-full {trigger_size} pl-3 pr-3 rounded-[8px] border text-sm text-left flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none focus-visible:border-beet-leaf-solid/60 {trigger_border}",
+                class: "w-full {trigger_size} border text-sm text-left flex items-center justify-between {trigger_gap} transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none focus-visible:border-beet-leaf-solid/60 {trigger_border}",
                 onclick: move |evt: MouseEvent| {
                     evt.stop_propagation();
                     if disabled || total_options == 0 {
@@ -357,8 +389,21 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                         open.set(true);
                     }
                 },
-                span { class: "min-w-0 flex-1 {label_fit} {label_tone}",
-                    {selected_label.unwrap_or_else(|| props.placeholder.clone())}
+                if let Some(page) = &props.sections_of {
+                    if let Some(icon) = props.icon {
+                        span { class: "{SECTION_ICON} text-beet-accent-text", {icon.call(props.value.clone())} }
+                    }
+                    // Where both have no room, the name of the page falls into a line that is cut off.
+                    span { class: "flex-1 min-w-0 flex flex-wrap justify-between gap-x-[8px] h-[24px] overflow-hidden leading-[24px]",
+                        span { class: "text-[17px] font-semibold {label_fit} {label_tone}",
+                            {selected_label.unwrap_or_else(|| props.placeholder.clone())}
+                        }
+                        span { class: "text-[14px] text-beet-text-secondary", aria_hidden: "true", "{page}" }
+                    }
+                } else {
+                    span { class: "min-w-0 flex-1 {label_fit} {label_tone}",
+                        {selected_label.unwrap_or_else(|| props.placeholder.clone())}
+                    }
                 }
                 IconChevronDown {
                     size: 16,
@@ -381,7 +426,7 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                     id: "{listbox_id}",
                     role: "listbox",
                     aria_label: props.aria_label.clone(),
-                    class: "absolute {listbox_align} top-full mt-1.5 z-50 {menu_size} overflow-y-auto studio-scrollbar rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
+                    class: "absolute {listbox_align} top-full z-50 {menu_size} overflow-y-auto studio-scrollbar rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl",
                     onclick: move |evt: MouseEvent| evt.stop_propagation(),
 
                     for (idx, opt) in props.options.iter().enumerate() {
@@ -392,6 +437,7 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                             let opt_value = opt.value.clone();
                             let current_val = props.value.clone();
                             let row_cls = match (is_selected, is_highlighted) {
+                                (true, _) if sections => "bg-beet-surface-highest text-beet-text-primary border-transparent",
                                 (true, true) => "bg-beet-leaf-surface text-beet-text-primary border-beet-leaf-solid/45",
                                 (true, false) => "bg-beet-leaf-surface text-beet-text-primary border-beet-leaf-solid/25",
                                 (false, true) => "bg-beet-surface-highest text-beet-text-primary border-transparent",
@@ -406,7 +452,7 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                                     role: "option",
                                     tabindex: "-1",
                                     aria_selected: if is_selected { "true" } else { "false" },
-                                    class: "w-full {option_size} flex items-center justify-between gap-3 px-3 py-2 rounded-[8px] border text-left transition-colors duration-100 cursor-pointer {row_cls}",
+                                    class: "w-full {option_size} flex items-center justify-between {option_gap} rounded-[8px] border text-left transition-colors duration-100 cursor-pointer {row_cls}",
                                     onmousedown: move |evt: MouseEvent| evt.prevent_default(),
                                     onmouseenter: move |_| highlighted_idx.set(idx),
                                     onclick: move |evt: MouseEvent| {
@@ -416,9 +462,14 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                                         }
                                         open.set(false);
                                     },
+                                    if let Some(icon) = props.icon {
+                                        span { class: "{SECTION_ICON} text-beet-text-secondary", {icon.call(opt.value.clone())} }
+                                    }
                                     div { class: "min-w-0 flex-1",
                                         span {
-                                            class: if props.wrap_label {
+                                            class: if sections {
+                                                "block text-[15px] font-medium leading-[20px] truncate"
+                                            } else if props.wrap_label {
                                                 "block text-[13px] font-medium leading-snug [overflow-wrap:anywhere]"
                                             } else if opt.description.is_some() {
                                                 "block text-[13px] font-medium leading-snug truncate"
@@ -433,11 +484,11 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                                             }
                                         }
                                     }
-                                    span { class: "w-4 h-4 flex items-center justify-center shrink-0",
+                                    span { class: "w-[16px] h-[16px] flex items-center justify-center shrink-0",
                                         if is_selected {
                                             IconCheck {
-                                                size: 15,
-                                                class: "text-beet-leaf-text".to_string(),
+                                                size: if sections { 16 } else { 15 },
+                                                class: if sections { "text-beet-accent-text" } else { "text-beet-leaf-text" },
                                             }
                                         }
                                     }

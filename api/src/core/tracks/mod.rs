@@ -8,6 +8,7 @@ pub mod extras;
 pub mod inspect;
 pub mod link;
 pub mod migrate_legacy;
+pub mod replacement;
 pub mod retag;
 pub mod share;
 

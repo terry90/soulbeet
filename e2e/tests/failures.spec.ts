@@ -4,12 +4,23 @@
 
 import { expect, test } from '@playwright/test';
 import {
+  catalogRow,
+  detail,
+  downloadAlbumRow,
+  downloadOptions,
+  downloadSource,
+  downloadsPanel,
   downloadTrackRow,
+  expectNotDownloaded,
   freshSession,
+  letDoubleTapPass,
   openDownloadsPanel,
+  openRowDetails,
   openServiceStatus,
   performSearch,
+  searchTrackSources,
   setLossyFallback,
+  sourceCards,
   transferRow,
 } from '../helpers/app.js';
 import { resetStubs, setOutage, setPeerBehavior } from '../helpers/control.js';
@@ -30,16 +41,52 @@ test('falls back to manual source picking when no source scores high enough', as
 
   await performSearch(page, driftwoodCodes.title, 'ALBUM');
 
-  const card = page.locator('li').filter({ hasText: driftwoodCodes.title }).first();
-  await card.getByRole('button', { name: 'Download' }).click();
+  const card = catalogRow(page, driftwoodCodes.title);
+  await downloadAlbumRow(card);
 
   await expect(page.getByText(`No confident match for ${driftwoodCodes.title}.`)).toBeVisible({
     timeout: 60_000,
   });
-  await page.getByText('Pick a source manually').click();
+  await card.getByRole('button', { name: /^Choose a source/ }).click();
 
-  await expect(page.getByText('Download Options')).toBeVisible();
-  await expect(page.getByText('WMA', { exact: true }).first()).toBeVisible();
+  await expect(downloadOptions(page)).toBeVisible();
+  await expect(page.getByTestId('source').first()).toContainText('WMA');
+});
+
+test('a song its source does not take is fetched from another one', async ({ context, page }) => {
+  await setPeerBehavior('collector_01', 'partialenqueue');
+  const { folder } = await freshSession(context, page, 'fail-partial');
+
+  await performSearch(page, glassAtlas.title, 'ALBUM');
+  const row = catalogRow(page, glassAtlas.title);
+  await searchTrackSources(row);
+  const best = sourceCards(page, 'Soulseek').first();
+  await expect(best.getByText('FLAC 16/44.1')).toBeVisible({ timeout: 60_000 });
+  await downloadSource(page, best);
+
+  const bar = page.getByTestId('download-bar');
+  const [refused, ...others] = glassAtlas.tracks;
+  await expect(bar).toContainText(`${others.length} queued, 1 needs a source`, { timeout: 30_000 });
+  await letDoubleTapPass(page);
+  await bar.getByRole('button', { name: 'Choose another source' }).click();
+  await expect(page.getByRole('checkbox', { name: refused!.title })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: others[0]!.title })).toHaveCount(0);
+  await letDoubleTapPass(page);
+  await bar.getByRole('button', { name: 'Download (1)' }).click();
+  await expect(page.getByText(`(${glassAtlas.tracks.length} tracks) for download`)).toBeVisible({
+    timeout: 30_000,
+  });
+
+  await expectFileAppears(
+    importedTrackPath(folder.name, glassAtlas.artist, glassAtlas.title, refused!.title, 'mp3'),
+    150_000,
+  );
+  // The rest of the album waits for a match. Until then its songs are reserved for this listener.
+  await openDownloadsPanel(page);
+  await expect(downloadsPanel(page).getByTestId('transfers-needs-match')).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(downloadsPanel(page).getByTestId('transfers-in-progress')).toHaveCount(0);
 });
 
 test('fails tracks whose transfer never shows up in slskd', async ({ context, page }) => {
@@ -54,11 +101,10 @@ test('fails tracks whose transfer never shows up in slskd', async ({ context, pa
   await setLossyFallback(context, 'auto');
 
   await performSearch(page, 'Paper Lanterns', 'TRACK');
-  const row = page.locator('li').filter({ hasText: 'Paper Lanterns' }).first();
+  const row = catalogRow(page, 'Paper Lanterns');
   await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
-  const drawer = page.getByTestId('downloads-drawer-panel');
 
   // A row is keyed by remote path, and failover rebinds it to the peer it
   // retries from (DownloadEvent::Replaced) instead of adding a new one, so
@@ -67,19 +113,19 @@ test('fails tracks whose transfer never shows up in slskd', async ({ context, pa
   // mp3_hoarder's mp3 path, before giving up with nowhere left to fail over
   // to, so mp3_hoarder's path is the row's final binding, not an arbitrary
   // choice.
-  const item = transferRow(
-    page,
-    'Music\\mp3\\Static Harbor\\Glass Atlas\\02 - Paper Lanterns.mp3',
-  );
+  const fallback = 'Music\\mp3\\Static Harbor\\Glass Atlas\\02 - Paper Lanterns.mp3';
 
   // The monitor gives up after its empty-poll grace period and fails the row
   // instead of leaving it queued forever.
-  await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 90_000 });
-  await expect(item.getByText('Download never appeared in slskd')).toBeVisible();
+  const item = transferRow(page, fallback, 'failed');
+  await expect(item).toBeVisible({ timeout: 90_000 });
 
   // Exactly one row for the track: failover replaces the row in place
   // rather than leaving a dead row behind per attempted peer.
-  await expect(drawer.locator('div.group')).toHaveCount(1);
+  await expect(downloadsPanel(page).getByTestId('transfer-row')).toHaveCount(1);
+  const details = await openRowDetails(item);
+  await expect(detail(details, 'Download never appeared in slskd')).toBeVisible();
+  await expect(detail(details, fallback)).toBeVisible();
 });
 
 test('surfaces a mid-transfer error and recovers on retry', async ({ context, page }) => {
@@ -88,15 +134,16 @@ test('surfaces a mid-transfer error and recovers on retry', async ({ context, pa
   const { folder } = await freshSession(context, page, 'fail-flaky');
 
   await performSearch(page, 'Northern Line', 'TRACK');
-  const row = page.locator('li').filter({ hasText: 'Northern Line' }).first();
+  const row = catalogRow(page, 'Northern Line');
   await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
   const item = transferRow(
     page,
     'Music\\FLAC\\Static Harbor\\Glass Atlas\\01 - Northern Line.flac',
+    'failed',
   );
-  await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 90_000 });
+  await expect(item).toBeVisible({ timeout: 90_000 });
 
   // Source recovers; a second attempt goes through end to end. The drawer
   // overlays the results, so close it before reaching for the row again.
@@ -125,7 +172,7 @@ test('rides out slskd auto-retry of a failed transfer', async ({ context, page }
   const { folder } = await freshSession(context, page, 'fail-retryflap');
 
   await performSearch(page, 'Paper Lanterns', 'TRACK');
-  const row = page.locator('li').filter({ hasText: 'Paper Lanterns' }).first();
+  const row = catalogRow(page, 'Paper Lanterns');
   await downloadTrackRow(row);
 
   const imported = importedTrackPath(
@@ -150,7 +197,7 @@ test('falls over to the next peer when the best source errors', async ({ context
   await setLossyFallback(context, 'auto');
 
   await performSearch(page, 'Paper Lanterns', 'TRACK');
-  const row = page.locator('li').filter({ hasText: 'Paper Lanterns' }).first();
+  const row = catalogRow(page, 'Paper Lanterns');
   await downloadTrackRow(row);
 
   // The mp3 extension is the assertion that matters: the file can only exist
@@ -167,8 +214,7 @@ test('falls over to the next peer when the best source errors', async ({ context
   // Failover rebinds one download rather than starting a second, so the dead
   // peer's row is replaced by the retry's instead of sitting beside it.
   await openDownloadsPanel(page);
-  const drawer = page.getByTestId('downloads-drawer-panel');
-  await expect(drawer.locator('div.group')).toHaveCount(1);
+  await expect(downloadsPanel(page).getByTestId('transfer-row')).toHaveCount(1);
 });
 
 test('fails fast when the peer goes offline before enqueue', async ({ context, page }) => {
@@ -182,16 +228,17 @@ test('fails fast when the peer goes offline before enqueue', async ({ context, p
   await freshSession(context, page, 'fail-offline');
 
   await performSearch(page, 'Paper Lanterns', 'TRACK');
-  const row = page.locator('li').filter({ hasText: 'Paper Lanterns' }).first();
+  const row = catalogRow(page, 'Paper Lanterns');
   await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
   const item = transferRow(
     page,
     'Music\\FLAC\\Static Harbor\\Glass Atlas\\02 - Paper Lanterns.flac',
+    'failed',
   );
-  await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 10_000 });
-  await expect(item.getByText(/is offline/)).toBeVisible();
+  await expect(item).toBeVisible({ timeout: 10_000 });
+  await expect(detail(await openRowDetails(item), /is offline/)).toBeVisible();
 });
 
 test('surfaces a per-file enqueue rejection with its real reason', async ({ context, page }) => {
@@ -203,16 +250,18 @@ test('surfaces a per-file enqueue rejection with its real reason', async ({ cont
   await freshSession(context, page, 'fail-reject');
 
   await performSearch(page, 'Paper Lanterns', 'TRACK');
-  const row = page.locator('li').filter({ hasText: 'Paper Lanterns' }).first();
+  const row = catalogRow(page, 'Paper Lanterns');
   await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
   const item = transferRow(
     page,
     'Music\\FLAC\\Static Harbor\\Glass Atlas\\02 - Paper Lanterns.flac',
+    'failed',
   );
-  await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 30_000 });
-  await expect(item.getByText('Error: Enqueue rejected by peer')).toBeVisible();
+  await expect(item).toBeVisible({ timeout: 30_000 });
+  const details = await openRowDetails(item);
+  await expect(detail(details, 'Error: Enqueue rejected by peer')).toBeVisible();
 });
 
 test('reports a failed search when slskd is unreachable', async ({ context, page }) => {
@@ -228,12 +277,10 @@ test('reports a failed search when slskd is unreachable', async ({ context, page
   });
 
   await performSearch(page, 'Undertow', 'TRACK');
-  const row = page.locator('li').filter({ hasText: 'Undertow' }).first();
+  const row = catalogRow(page, 'Undertow');
   await downloadTrackRow(row);
 
-  // The row's download icon flips to the failed state, with the reason as
-  // its tooltip.
-  await expect(row.getByTitle('No results found')).toBeVisible({ timeout: 90_000 });
+  await expectNotDownloaded(row, 'Could not reach the download backend.');
 });
 
 test('cancels a transfer stuck in the remote queue', async ({ context, page }) => {
@@ -241,15 +288,14 @@ test('cancels a transfer stuck in the remote queue', async ({ context, page }) =
   await freshSession(context, page, 'fail-cancel');
 
   await performSearch(page, 'Undertow', 'TRACK');
-  const row = page.locator('li').filter({ hasText: 'Undertow' }).first();
+  const row = catalogRow(page, 'Undertow');
   await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
   const item = transferRow(page, 'Music\\FLAC\\Static Harbor\\Glass Atlas\\03 - Undertow.flac');
   await expect(item).toBeVisible({ timeout: 60_000 });
 
-  await item.hover();
-  await item.getByTitle('Cancel download').click();
+  await item.getByRole('button', { name: 'Cancel download' }).click();
 
   await expect(item.getByText('Cancelled', { exact: true })).toBeVisible({ timeout: 30_000 });
 });

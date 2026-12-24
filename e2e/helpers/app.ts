@@ -129,6 +129,9 @@ export async function seededFolder(
  */
 export async function confirmIn(page: Page, message: string): Promise<void> {
   const dialog = page.getByRole('dialog').filter({ has: page.getByText(message, { exact: true }) }).last();
+  // A press right after the one that opened it does not count.
+  await dialog.waitFor();
+  await page.waitForTimeout(600);
   await dialog.getByRole('button').last().click();
 }
 
@@ -214,23 +217,16 @@ export async function openLibraryTab(page: Page): Promise<void> {
 
 export type SearchFilterType = 'ALL' | 'ALBUM' | 'TRACK' | 'ARTIST';
 
-function filterPillPattern(type: SearchFilterType): RegExp {
-  switch (type) {
-    case 'ALBUM':
-      return /^Albums(?:\s+\d+)?$/;
-    case 'TRACK':
-      return /^Tracks(?:\s+\d+)?$/;
-    case 'ARTIST':
-      return /^Artists(?:\s+\d+)?$/;
-    case 'ALL':
-      return /^All(?:\s+\d+)?$/;
-  }
-}
+const FILTER_TABS: Record<SearchFilterType, string> = {
+  ALL: 'All',
+  ALBUM: 'Albums',
+  TRACK: 'Tracks',
+  ARTIST: 'Artists',
+};
 
 /**
  * Opens the unified Studio search view (/search), which hosts the single-box
- * Deezer + MusicBrainz catalog search, multi-backend source picker, and the
- * service status line.
+ * Deezer + MusicBrainz catalog search and the multi-backend source picker.
  */
 export async function openSoulseekSearch(page: Page): Promise<void> {
   if (new URL(page.url()).pathname !== '/search') {
@@ -243,7 +239,7 @@ export async function openSoulseekSearch(page: Page): Promise<void> {
 /**
  * Runs a unified metadata search through the single search box and waits for
  * the Catalog section to settle. When `type` is provided, activates the
- * corresponding filter pill (`All`, `Tracks`, `Albums`, or `Artists`). The app
+ * corresponding tab (`All`, `Tracks`, `Albums`, or `Artists`). The app
  * spaces MusicBrainz requests out (1 req/s by design), so fallback searches
  * under parallel test load can take a while to come back.
  */
@@ -254,7 +250,7 @@ export async function performSearch(
   artist?: string,
 ): Promise<void> {
   await openSoulseekSearch(page);
-  await page.getByRole('button', { name: filterPillPattern(type) }).click();
+  await page.getByRole('tab', { name: FILTER_TABS[type], exact: true }).click();
   const fullQuery = [artist?.trim(), query.trim()].filter(Boolean).join(' ');
   const input = page.locator('#search-query');
   const searchDone = page.waitForResponse(
@@ -266,16 +262,50 @@ export async function performSearch(
   await input.fill(fullQuery);
   await input.press('Enter');
   await searchDone;
-  await expect(page.getByText('Searching catalog...')).toBeHidden({ timeout: 45_000 });
-  await expect(page.getByRole('heading', { name: 'Catalog', exact: true })).toBeVisible({
-    timeout: 45_000,
+  await expect(page.getByText('Searching…', { exact: true })).toBeHidden({ timeout: 45_000 });
+  await expect(
+    page.getByRole('heading', { name: 'Catalog', exact: true }).or(noticeCard(page)).first(),
+  ).toBeVisible({ timeout: 45_000 });
+}
+
+/** The card that says why there are no rows of the catalog, or no files. */
+export function noticeCard(page: Page): Locator {
+  return page.locator('[data-notice-card]');
+}
+
+/** What the catalogs have, below what stands in the library. */
+export function catalogSection(page: Page): Locator {
+  return page.locator('section', {
+    has: page.getByRole('heading', { name: 'Catalog', exact: true }),
   });
 }
 
-/** Triggers auto-download for a catalog track row via its overflow menu. */
+/** The first song or album of the catalog whose row says `text`. */
+export function catalogRow(page: Page, text: string | RegExp): Locator {
+  return catalogSection(page).getByRole('listitem').filter({ hasText: text }).first();
+}
+
+/** Counts the requests that ask for music from now on. */
+export function countDownloads(page: Page): string[] {
+  const asked: string[] = [];
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    if (/^\/api\/(auto-download|acquire-and-play|downloads\/queue)$/.test(pathname)) {
+      asked.push(pathname);
+    }
+  });
+  return asked;
+}
+
+/** Downloads an album with the arrow of its row. */
+export async function downloadAlbumRow(row: Locator): Promise<void> {
+  await row.getByRole('button', { name: /^Download / }).click();
+}
+
+/** Downloads a song without playing it, from the menu of its row. */
 export async function downloadTrackRow(row: Locator, options?: { tap?: boolean }): Promise<void> {
   const more = row.getByRole('button', { name: /^More options for / });
-  const item = row.getByRole('menuitem', { name: 'Download to library' });
+  const item = row.getByRole('menuitem', { name: 'Download only' });
   if (options?.tap) {
     await more.tap();
     await item.tap();
@@ -285,10 +315,18 @@ export async function downloadTrackRow(row: Locator, options?: { tap?: boolean }
   }
 }
 
-/** Opens manual source picking for a catalog track row via its overflow menu. */
+/** Waits until the download of a row went wrong, and reads why in its menu. */
+export async function expectNotDownloaded(row: Locator, why: string, timeout = 90_000) {
+  await expect(row).toContainText('Couldn’t download', { timeout });
+  await row.getByRole('button', { name: /^More options for / }).click();
+  await expect(row.getByText(why, { exact: true })).toBeVisible();
+  await row.page().keyboard.press('Escape');
+}
+
+/** Opens Download options for a song or an album, from the menu of its row. */
 export async function searchTrackSources(row: Locator, options?: { tap?: boolean }): Promise<void> {
   const more = row.getByRole('button', { name: /^More options for / });
-  const item = row.getByRole('menuitem', { name: 'Pick source manually' });
+  const item = row.getByRole('menuitem', { name: 'Choose a source' });
   if (options?.tap) {
     await more.tap();
     await item.tap();
@@ -298,34 +336,90 @@ export async function searchTrackSources(row: Locator, options?: { tap?: boolean
   }
 }
 
-/** Opens the status line under the search bar, which lists each service. */
+/** The heading of the page that lists the sources of an album or a song. */
+export function downloadOptions(page: Page): Locator {
+  return page.getByRole('heading', { name: 'Download options', exact: true });
+}
+
+/** The cards of the sources from `service`, the best first. */
+export function sourceCards(page: Page, service: string): Locator {
+  return page.getByTestId('source').filter({ hasText: service });
+}
+
+/** Waits until the bar takes a tap on the place of its last one: a double tap must send nothing. */
+export async function letDoubleTapPass(page: Page): Promise<void> {
+  await page.waitForTimeout(600);
+}
+
+/** Ticks every song of `source`, which is opened first, and downloads them. */
+export async function downloadSource(page: Page, source: Locator): Promise<void> {
+  const head = source.locator('button[aria-expanded]').first();
+  if ((await head.getAttribute('aria-expanded')) === 'false') {
+    await head.click();
+  }
+  // A source with one song has no box for all of them.
+  await source.getByRole('checkbox').first().click();
+  await page
+    .getByTestId('download-bar')
+    .getByRole('button', { name: /^Download \(\d+\)$/ })
+    .click();
+}
+
+/** Opens the status line in the account settings, which lists each service. */
 export async function openServiceStatus(page: Page): Promise<void> {
-  await openSoulseekSearch(page);
+  await page.goto('/settings?tab=account');
   await page
     .locator('summary')
     .filter({ hasText: /attention|online|Checking/ })
     .click();
 }
 
+export function downloadsPanel(page: Page): Locator {
+  return page.getByTestId('downloads-drawer-panel');
+}
+
 export async function openDownloadsPanel(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Active transfers drawer' }).click();
-  await expect(page.getByRole('heading', { name: 'Active Transfers' })).toBeVisible();
+  await expect(
+    downloadsPanel(page).getByRole('heading', { name: 'Transfers', exact: true }),
+  ).toBeVisible();
 }
 
-/** The transfer row in the downloads panel, located by its remote path. */
-export function transferRow(page: Page, remotePath: string): Locator {
-  return page.locator('div.group').filter({ has: page.getByTitle(remotePath, { exact: true }) });
+export type TransferSection =
+  | 'needs-source'
+  | 'needs-match'
+  | 'needs-attention'
+  | 'failed'
+  | 'in-progress'
+  | 'completed';
+
+/** The title the list gives a file: its name without the track number and the extension. */
+function songTitle(remotePath: string): string {
+  const name = remotePath.split(/[\\/]/).pop()!;
+  return name.replace(/\.[a-z0-9]+$/i, '').replace(/^\d{1,3}( - |\. | _ |-|\.| )/, '');
 }
 
-/**
- * Expands every currently collapsed multi-track album card (`Show N tracks`)
- * inside the Active Transfers drawer so per-track rows become visible.
- */
+/** The row of a song downloaded by itself, in the downloads panel or only one section of it. */
+export function transferRow(page: Page, remotePath: string, section?: TransferSection): Locator {
+  const panel = downloadsPanel(page);
+  const within = section ? panel.getByTestId(`transfers-${section}`) : panel;
+  return within.getByRole('group', { name: songTitle(remotePath), exact: true });
+}
+
+/** The line of a song in the downloads panel: a row by itself, or one of an opened album. */
+function songLine(page: Page, remotePath: string): Locator {
+  const inAlbum = downloadsPanel(page)
+    .getByTestId('transfer-row')
+    .getByRole('listitem')
+    .filter({ has: page.getByText(songTitle(remotePath), { exact: true }) });
+  return transferRow(page, remotePath).or(inAlbum);
+}
+
+/** Opens every album in the downloads panel, so the lines of its songs show. */
 export async function expandCollapsedAlbumCards(page: Page): Promise<void> {
-  const drawer = page.getByTestId('downloads-drawer-panel');
-  const collapsed = drawer.locator(
-    '[data-testid="download-album-card"] button[data-testid="album-tracks-toggle"][aria-expanded="false"]',
-  );
+  const collapsed = downloadsPanel(page)
+    .getByTestId('transfer-row')
+    .getByRole('button', { name: /\d+ tracks?/, expanded: false });
   const initial = await collapsed.count();
   for (let i = 0; i < initial; i++) {
     const first = collapsed.first();
@@ -336,57 +430,62 @@ export async function expandCollapsedAlbumCards(page: Page): Promise<void> {
   }
 }
 
-/**
- * Waits until the transfer row for `remotePath` is visible in the Active
- * Transfers drawer, expanding any grouped album cards as they appear.
- */
+async function revealed(page: Page, target: Locator, timeout: number): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        if (await target.isVisible()) {
+          return true;
+        }
+        await expandCollapsedAlbumCards(page);
+        return await target.isVisible();
+      },
+      { timeout, intervals: [250, 500, 1000] },
+    )
+    .toBe(true);
+}
+
+/** Waits until the song is on the downloads panel, opening the album it is in. */
 export async function revealTransferRow(
   page: Page,
   remotePath: string,
   timeout = 60_000,
 ): Promise<Locator> {
-  const row = transferRow(page, remotePath);
-  await expect
-    .poll(
-      async () => {
-        if (await row.isVisible()) {
-          return true;
-        }
-        await expandCollapsedAlbumCards(page);
-        return await row.isVisible();
-      },
-      { timeout, intervals: [250, 500, 1000] },
-    )
-    .toBe(true);
-  return row;
+  const line = songLine(page, remotePath);
+  await revealed(page, line, timeout);
+  return line;
 }
 
 /**
- * Waits until the transfer row for `remotePath` shows the exact plain-language
- * status badge `stateText` (e.g. `In Library`, `Failed`), expanding any
- * grouped album cards as they appear.
+ * Waits until the downloads panel says the song was imported, opening the album it is in. An account
+ * without Navidrome has no library that could show it.
  */
-export async function expectTransferState(
+export async function expectImported(
   page: Page,
   remotePath: string,
-  stateText: string,
   timeout = 120_000,
-): Promise<Locator> {
-  const row = transferRow(page, remotePath);
-  const badge = row.getByText(stateText, { exact: true });
-  await expect
-    .poll(
-      async () => {
-        if (await badge.isVisible()) {
-          return true;
-        }
-        await expandCollapsedAlbumCards(page);
-        return await badge.isVisible();
-      },
-      { timeout, intervals: [250, 500, 1000] },
-    )
-    .toBe(true);
-  return row;
+): Promise<void> {
+  const line = songLine(page, remotePath);
+  await revealed(page, line.getByText('Imported', { exact: true }), timeout);
+}
+
+/** Picks an action of a row from its menu. */
+export async function pickRowAction(row: Locator, name: string): Promise<void> {
+  await row.getByRole('button', { name: /^Actions for / }).click();
+  await row.getByRole('menuitem', { name }).click();
+}
+
+/** Opens the details dialog of a row. */
+export async function openRowDetails(row: Locator): Promise<Locator> {
+  await pickRowAction(row, 'Details');
+  const dialog = row.page().getByRole('dialog', { name: /^Details for / });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+/** A value of the details dialog, such as the result of the download. */
+export function detail(dialog: Locator, value: string | RegExp): Locator {
+  return dialog.getByRole('definition').filter({ hasText: value });
 }
 
 export async function updateSettings(
@@ -395,6 +494,12 @@ export async function updateSettings(
 ): Promise<void> {
   const response = await context.request.post('/api/settings', { data: { update } });
   expect(response.ok(), `update settings: ${response.status()}`).toBeTruthy();
+}
+
+/** Half a second after the last press and movement, a press may turn on the deletion of files. */
+export async function untilDeletionCanBeTurnedOn(control: Locator): Promise<void> {
+  await control.scrollIntoViewIfNeeded();
+  await control.page().waitForTimeout(600);
 }
 
 export async function setLossyFallback(
@@ -426,4 +531,11 @@ export async function freshSession(
   const folder = await createFolder(context, folderName);
   await page.goto('/');
   return { user, folder };
+}
+
+/** The room between two parts of a page that stand one above the other. */
+export async function gapBetween(above: Locator, below: Locator): Promise<number> {
+  const [a, b] = [await above.boundingBox(), await below.boundingBox()];
+  if (!a || !b) return Number.NaN;
+  return Math.round(b.y - a.y - a.height);
 }

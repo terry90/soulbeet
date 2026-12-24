@@ -36,7 +36,7 @@ use crate::services::{BackendCache, Backends, Registry, DEFAULT_DOWNLOAD_BACKEND
 use crate::transfer_registry::{BatchRef, InboxReservation, TransferOwner, TransferRegistry};
 use async_trait::async_trait;
 use shared::download::{
-    DownloadEvent, DownloadProgress, DownloadQuery, DownloadState, DownloadableGroup,
+    AskedAlbum, DownloadEvent, DownloadProgress, DownloadQuery, DownloadState, DownloadableGroup,
     DownloadableItem, JobSlot,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
@@ -587,6 +587,7 @@ fn batch_of<'a>(
     policy: &TransferPolicy,
     batch_id: &str,
     label: &str,
+    album: Option<AskedAlbum>,
     backend: &str,
 ) -> &'a mut Downloads {
     let user = job.ctx.id();
@@ -611,6 +612,7 @@ fn batch_of<'a>(
                 ctx: job.ctx.clone(),
                 queued: Vec::new(),
                 batch: batch
+                    .with_album(album)
                     .with_duplicates(
                         policy
                             .duplicates
@@ -924,13 +926,17 @@ pub(crate) async fn resume_unfinished(
                         continue;
                     };
                     let wanted_duration_s = policy.expected_durations.get(&record.slot).copied();
-                    batch_of(&mut downloads, &job, &policy, &batch_id, &label, &backend).add(
-                        slot,
-                        record,
-                        &candidates,
-                        cap,
-                        wanted_duration_s,
-                    );
+                    let album = record.row.as_ref().and_then(|row| row.asked_album.clone());
+                    batch_of(
+                        &mut downloads,
+                        &job,
+                        &policy,
+                        &batch_id,
+                        &label,
+                        album,
+                        &backend,
+                    )
+                    .add(slot, record, &candidates, cap, wanted_duration_s);
                 }
                 JobState::Queued => waiting.push((slot, record)),
                 _ => {}
@@ -1068,6 +1074,7 @@ async fn adopt_sent(
     let mut rest = Vec::new();
     let mut rows = Vec::new();
     let cap = max_sources(&queued.job);
+    let files = queued.slots.len();
     for (slot, mut record) in std::mem::take(&mut queued.slots) {
         let held = match (current_pick(&record), &queued.job.request) {
             (Some(first), Some(request)) => sent(backend, first, request).await,
@@ -1083,6 +1090,7 @@ async fn adopt_sent(
             &queued.policy,
             &batch_id,
             &label,
+            queued.job.wanted.whole_album(files),
             &queued.backend,
         );
         let row = resumed.batch.mark(transfer).with_job(slot.clone());
@@ -1113,12 +1121,15 @@ async fn adopt_sent(
         return None;
     }
     queued.slots = rest;
+    let album = (queued.slots.iter())
+        .find_map(|(_, record)| record.row.as_ref()?.asked_album.clone());
     let resumed = batch_of(
         downloads,
         &queued.job,
         &queued.policy,
         &batch_id,
         &label,
+        album,
         &queued.backend,
     );
     for (slot, _) in &queued.slots {
@@ -1346,6 +1357,7 @@ async fn enqueue_anew(resume: &dyn Resume, backend: Arc<dyn DownloadBackend>, qu
     let fresh = NewBatch {
         batch_id: uuid::Uuid::new_v4().to_string(),
         label: manual_batch_label(&picked),
+        album: job.wanted.whole_album(picked.len()),
         backend: id,
         target: PathBuf::from(&job.folder.path),
         import_mode: job.import_mode,
@@ -1774,6 +1786,8 @@ mod tests {
         watched: Mutex<Vec<WatchStart>>,
         /// Each watched batch's id and backend.
         watched_on: Mutex<Vec<(String, String)>>,
+        /// The album each watched batch was asked for with.
+        watched_albums: Mutex<Vec<Option<AskedAlbum>>>,
         /// Each enqueue's job, its batch's backend and the id of the backend it was handed.
         enqueued_on: Mutex<Vec<(String, String, &'static str)>>,
         watched_policy: Mutex<HashMap<JobSlot, (soulbeet::VerifyPolicy, Option<u32>)>>,
@@ -1801,6 +1815,7 @@ mod tests {
                 backends: StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub),
                 watched: Mutex::default(),
                 watched_on: Mutex::default(),
+                watched_albums: Mutex::default(),
                 enqueued_on: Mutex::default(),
                 watched_policy: Mutex::default(),
                 enqueued_policy: Mutex::default(),
@@ -1876,6 +1891,7 @@ mod tests {
                 .extend(transfers.iter().map(|t| format!("watch {}", t.job.job)));
             (self.watched_on.lock().unwrap())
                 .push((batch.owner.batch_id.clone(), batch.backend.clone()));
+            self.watched_albums.lock().unwrap().push(batch.album);
             self.watched.lock().unwrap().push((
                 batch.owner.batch_id,
                 batch.label,
@@ -3482,16 +3498,21 @@ mod tests {
             request: "r-b2".into(),
             transfer_policy: None,
         });
+        let album = AskedAlbum {
+            artist: "Kowloon".into(),
+            title: "Come Over".into(),
+        };
+        let row = transfer("peer_a", "d/01.flac", "t-d01", DownloadState::InProgress);
+        let row = DownloadProgress {
+            asked_album: Some(album.clone()),
+            ..row.with_batch("b1".into(), "Come Over".into())
+        };
         ledger.record(JobEvent::Slots {
             state: JobState::Downloading,
-            rows: vec![
-                transfer("peer_a", "d/01.flac", "t-d01", DownloadState::InProgress)
-                    .with_batch("b1".into(), "Come Over".into())
-                    .with_job(JobSlot {
-                        job: "j1".into(),
-                        slot: 0,
-                    }),
-            ],
+            rows: vec![row.with_job(JobSlot {
+                job: "j1".into(),
+                slot: 0,
+            })],
         });
         ledger.settled().await;
 
@@ -3505,6 +3526,7 @@ mod tests {
             .map(|(batch, label, _)| (batch.clone(), label.clone()))
             .collect();
         assert_eq!(watched, vec![("b1".to_string(), "Come Over".to_string())]);
+        assert_eq!(*started.watched_albums.lock().unwrap(), vec![Some(album)]);
     }
 
     #[tokio::test]
@@ -3735,10 +3757,17 @@ mod tests {
             Some(JobState::NeedsSourceChoice)
         );
         let claimed = ledger
-            .claim_source_choice(&UserId::new("alice"), "s1", "alice-folder", vec![], None)
+            .claim_source_choice(
+                &UserId::new("alice"),
+                "s1",
+                "alice-folder",
+                &DownloadQuery::new(vec![]),
+                vec![],
+                None,
+            )
             .await
             .unwrap();
-        assert_eq!(claimed.map(|c| c.id), Some("j1".to_string()));
+        assert_eq!(claimed.job.map(|c| c.id), Some("j1".to_string()));
     }
 
     #[tokio::test(start_paused = true)]
@@ -3966,7 +3995,8 @@ mod tests {
         let alice = UserId::new("alice");
         let kept_file = file_of("a", "The Holly and the Ivy");
         assert!(queue.import_choices(&alice, &kept_file).is_ok());
-        let restored = queue.discard(&alice, &kept_file).await.unwrap().job;
+        let restored = queue.kept(&alice, &kept_file).unwrap();
+        queue.discard(&alice, &kept_file).await.unwrap();
         assert_eq!(
             restored.stored().map(|s| (s.sources, s.duplicates)),
             Some((vec![file("kept")], DuplicateRule::Skip))

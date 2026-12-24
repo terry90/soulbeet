@@ -17,12 +17,17 @@ use views::{
 #[cfg(any(feature = "web", test))]
 mod audio_bridge;
 mod auth;
+mod beacon;
+mod catalog;
 #[cfg(feature = "server")]
 mod compression;
 mod fonts;
 mod navidrome_web;
+mod playlist_imports;
 mod push_bridge;
 mod shortcuts;
+mod sign_in;
+mod source_picks;
 mod views;
 mod web_player;
 #[cfg(any(feature = "web", test))]
@@ -456,6 +461,7 @@ fn main() {
 
 #[component]
 fn App() -> Element {
+    views::use_stats_place();
     rsx! {
         // Browsers that take SVG icons use the logo; the .ico (rendered from
         // it) covers the rest.
@@ -589,12 +595,28 @@ fn auth_guard_return_to(route: &Route) -> Option<ReturnTo> {
     ReturnTo::from_accepted_path(target)
 }
 
+/// For what the listener has to hear after signing out, when the player and its notices are gone.
+#[derive(Clone, Copy)]
+struct AfterSignOut(ui::Notices);
+
 #[component]
 fn AuthGuard() -> Element {
     let auth = use_auth();
+    let notices = ui::use_notices();
+    use_context_provider(|| AfterSignOut(notices));
     let nav = use_navigator();
     let current = use_route::<Route>();
     let redirect_pending = auth_guard_redirect_pending(auth.is_logged_in(), &current);
+
+    // The open page belongs to whoever was here before, for example their playlist.
+    let mut listener = use_hook(|| CopyValue::new(auth.peek_user_id()));
+    use_effect(move || {
+        let now = auth.user_id();
+        let before = listener.replace(now.clone());
+        if before.is_some() && now.is_some() && before != now {
+            nav.replace(Route::HomePage {});
+        }
+    });
 
     use_effect(use_reactive(&current, move |route| {
         match (auth.is_logged_in(), &route) {
@@ -627,6 +649,7 @@ fn AuthGuard() -> Element {
     }
 
     rsx! {
+        ui::FloatingNotice { notices }
         Outlet::<Route> {}
     }
 }

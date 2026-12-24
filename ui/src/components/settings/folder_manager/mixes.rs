@@ -281,14 +281,14 @@ pub(super) fn MixEditor(
             div { class: "grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)]",
                 div { class: "min-w-0",
                     label { r#for: "discovery-tracks", class: LABEL_CLASS, "{t.settings_discovery_track_count_label()}" }
-                    input {
+                    crate::KeptInput {
                         id: "discovery-tracks", r#type: "number", inputmode: "numeric", required: true,
                         min: draft.count.is_some().then_some(*TRACK_COUNTS.start()),
                         max: draft.count.is_some().then_some(*TRACK_COUNTS.end()),
                         aria_invalid: invalid_count,
                         class: SETTINGS_INPUT_CLASS, value: count,
                         disabled: busy || !enabled,
-                        oninput: move |e| {
+                        oninput: move |e: FormEvent| {
                             saver.clear();
                             edit(&mut drafts.write().by_mix.entry(key).or_default().count,
                                 &confirmed.discovery_track_count, &saved_count, e.value());
@@ -302,12 +302,12 @@ pub(super) fn MixEditor(
                 }
                 div { class: "min-w-0",
                     label { r#for: "discovery-playlist-name", class: LABEL_CLASS, "{t.settings_discovery_playlist_name_label()}" }
-                    input {
+                    crate::KeptInput {
                         id: "discovery-playlist-name", r#type: "text", required: true,
                         disabled: busy || !enabled,
                         class: SETTINGS_INPUT_CLASS,
                         value: name, aria_invalid: invalid_name,
-                        oninput: move |e| {
+                        oninput: move |e: FormEvent| {
                             saver.clear();
                             edit(&mut drafts.write().by_mix.entry(key).or_default().name,
                                 &confirmed.discovery_playlist_name, &title, e.value());
@@ -321,14 +321,14 @@ pub(super) fn MixEditor(
                 }
                 div { class: "min-w-0",
                     label { r#for: "discovery-days", class: LABEL_CLASS, "{t.settings_discovery_expires_after_label()}" }
-                    input {
+                    crate::KeptInput {
                         id: "discovery-days", r#type: "number", inputmode: "numeric", required: true,
                         min: draft.days.is_some().then_some(*LIFETIME_DAYS.start()),
                         max: draft.days.is_some().then_some(*LIFETIME_DAYS.end()),
                         aria_invalid: invalid_days,
                         class: SETTINGS_INPUT_CLASS, value: days,
                         disabled: busy || !enabled,
-                        oninput: move |e| {
+                        oninput: move |e: FormEvent| {
                             saver.clear();
                             edit(&mut drafts.write().by_mix.entry(key).or_default().days,
                                 &confirmed.discovery_lifetime_days, &saved_days, e.value());

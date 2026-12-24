@@ -1,4 +1,5 @@
-use super::{copy_text_to_clipboard, McpClient, COPY_FEEDBACK_MS, SECONDARY_BTN_CLASS};
+use super::assistant::{CopyFailed, McpClient};
+use super::{copy_text_to_clipboard, BUTTONS, COPY_FEEDBACK_MS, PILL, SECONDARY};
 use crate::components::mcp_access::{load_access, Access};
 use crate::{use_i18n, IconCheck, IconCopy, IconShieldAlert};
 use dioxus::prelude::*;
@@ -34,92 +35,92 @@ pub(super) fn McpSetup(
                 let address = address.to_owned();
                 let text = address.clone();
                 rsx! {
-                    div { class: "grid grid-cols-1 md:grid-cols-3 gap-2.5 min-w-0",
-                        Step {
-                            number: "01",
-                            title: t.home_onboarding_mcp_step1_title(),
-                            description: t.home_onboarding_mcp_step1_desc(),
-                            code {
-                                title: "{address}",
-                                class: "block w-full min-w-0 break-all px-2.5 py-1.5 rounded-[8px] bg-beet-surface border border-beet-border-default tabular-nums-mono text-[11.5px] text-beet-text-primary",
-                                "{address}"
-                            }
-                            button {
-                                r#type: "button",
-                                class: SECONDARY_BTN_CLASS,
-                                onclick: move |_| {
-                                    let text = text.clone();
-                                    let token = generation.peek().wrapping_add(1);
-                                    generation.set(token);
-                                    spawn(async move {
-                                        let ok = copy_text_to_clipboard(&text).await;
-                                        if *generation.peek() != token {
-                                            return;
-                                        }
-                                        copied.set(ok);
-                                        copy_failed.set(!ok);
-                                        if ok {
-                                            on_announce.call(t.home_onboarding_mcp_copied().to_string());
-                                            crate::sleep_ms(COPY_FEEDBACK_MS).await;
-                                            if *generation.peek() == token {
-                                                copied.set(false);
+                    div { class: "@container min-w-0",
+                        div { class: "grid min-w-0 grid-cols-1 gap-[10px] @min-[720px]:grid-cols-3",
+                            Step {
+                                number: "01",
+                                title: t.home_onboarding_mcp_step1_title(),
+                                description: t.home_onboarding_mcp_step1_desc(),
+                                code {
+                                    title: "{address}",
+                                    class: "block w-full min-w-0 break-all px-[10px] py-[6px] rounded-[8px] bg-beet-surface border border-beet-border-default tabular-nums-mono text-[11.5px] text-beet-text-primary",
+                                    "{address}"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "{PILL} {SECONDARY}",
+                                    onclick: move |_| {
+                                        let text = text.clone();
+                                        let token = generation.peek().wrapping_add(1);
+                                        generation.set(token);
+                                        spawn(async move {
+                                            let ok = copy_text_to_clipboard(&text).await;
+                                            if *generation.peek() != token {
+                                                return;
                                             }
-                                        } else {
-                                            on_announce.call(t.home_onboarding_mcp_copy_failed().to_string());
-                                        }
-                                    });
-                                },
-                                if copied() {
-                                    IconCheck { size: 13 }
-                                    "{t.home_onboarding_mcp_copied()}"
-                                } else {
-                                    IconCopy { size: 13 }
-                                    "{t.home_onboarding_mcp_copy_url()}"
+                                            copied.set(ok);
+                                            copy_failed.set(!ok);
+                                            if ok {
+                                                on_announce.call(t.home_onboarding_mcp_copied().to_string());
+                                                crate::sleep_ms(COPY_FEEDBACK_MS).await;
+                                                if *generation.peek() == token {
+                                                    copied.set(false);
+                                                }
+                                            } else {
+                                                on_announce.call(t.home_onboarding_mcp_copy_failed().to_string());
+                                            }
+                                        });
+                                    },
+                                    if copied() {
+                                        IconCheck { size: 16 }
+                                        "{t.home_onboarding_mcp_copied()}"
+                                    } else {
+                                        IconCopy { size: 16 }
+                                        "{t.home_onboarding_mcp_copy_url()}"
+                                    }
                                 }
+                                CopyFailed { failed: copy_failed() }
                             }
-                            if copy_failed() {
-                                p { class: "text-[11.5px] text-beet-gold break-words",
-                                    "{t.home_onboarding_mcp_copy_failed()}"
-                                }
+                            Step {
+                                number: "02",
+                                title: t.home_onboarding_mcp_step2_title(),
+                                description: client.instruction(t),
                             }
-                        }
-                        Step {
-                            number: "02",
-                            title: t.home_onboarding_mcp_step2_title(),
-                            description: client.instruction(t),
-                        }
-                        Step {
-                            number: "03",
-                            title: t.home_onboarding_mcp_step3_title(),
-                            description: t.home_onboarding_mcp_step3_desc(),
+                            Step {
+                                number: "03",
+                                title: t.home_onboarding_mcp_step3_title(),
+                                description: t.home_onboarding_mcp_step3_desc(),
+                            }
                         }
                     }
                     {children}
                 }
             } else {
                 rsx! {
-                    div { class: "rounded-[12px] bg-beet-gold-surface border border-beet-gold/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 min-w-0",
-                        div { role: "alert", class: "flex items-start gap-2.5 min-w-0 flex-[1_1_16rem]",
+                    div { class: "rounded-[12px] bg-beet-gold-surface border border-beet-gold/30 p-[14px] flex min-w-0 flex-col gap-[12px] @min-[600px]:flex-row @min-[600px]:flex-wrap @min-[600px]:items-center @min-[600px]:justify-between",
+                        div { role: "alert", class: "flex min-w-0 items-start gap-[10px] @min-[600px]:flex-[1_1_16rem]",
                             IconShieldAlert { size: 16, class: "text-beet-gold mt-0.5" }
                             p { class: "text-[12.5px] leading-[1.45] text-beet-gold break-words",
                                 "{status.notice(t)}"
                             }
                         }
-                        button {
-                            r#type: "button",
-                            class: SECONDARY_BTN_CLASS,
-                            onclick: move |_| {
-                                access.clear();
-                                access.restart();
-                            },
-                            "{t.modal_retry()}"
-                        }
-                        if is_admin {
+                        div { class: BUTTONS,
+                            if is_admin {
+                                button {
+                                    r#type: "button",
+                                    class: "{PILL} {SECONDARY}",
+                                    onclick: move |_| on_open_settings_system.call(()),
+                                    "{t.home_onboarding_open_settings()}"
+                                }
+                            }
                             button {
                                 r#type: "button",
-                                class: SECONDARY_BTN_CLASS,
-                                onclick: move |_| on_open_settings_system.call(()),
-                                "{t.home_onboarding_open_settings()}"
+                                class: "{PILL} {SECONDARY}",
+                                onclick: move |_| {
+                                    access.clear();
+                                    access.restart();
+                                },
+                                "{t.modal_retry()}"
                             }
                         }
                     }
@@ -146,8 +147,8 @@ fn Step(
     children: Element,
 ) -> Element {
     rsx! {
-        div { class: "rounded-[12px] bg-beet-sunken/70 border border-beet-border-subtle p-3.5 flex flex-col gap-2 min-w-0",
-            div { class: "flex items-center gap-2 min-w-0",
+        div { class: "rounded-[12px] bg-beet-sunken/70 border border-beet-border-subtle p-[14px] flex flex-col gap-[8px] min-w-0",
+            div { class: "flex items-center gap-[8px] min-w-0",
                 span { class: "tabular-nums-mono text-[11px] font-semibold text-beet-accent-text shrink-0", "{number}" }
                 h3 { class: "font-display text-[13px] font-semibold leading-[1.3] text-beet-text-primary min-w-0 break-words",
                     "{title}"

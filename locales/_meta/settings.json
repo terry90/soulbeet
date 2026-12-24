@@ -85,7 +85,8 @@
   "settings.save": {
     "slot": "button",
     "max_chars": 16,
-    "context": "Primary save button in settings forms"
+    "context": "Primary save button in settings forms",
+    "android": "app"
   },
   "settings.saved": {
     "slot": "status_chip",
@@ -230,28 +231,256 @@
       "Soulbeet"
     ]
   },
+  "settings.common.copy": {
+    "slot": "android_button",
+    "max_chars": 12,
+    "context": "Copies the code or address beside it",
+    "android": "app"
+  },
+  "settings.common.copied": {
+    "slot": "android_button",
+    "max_chars": 12,
+    "context": "In the place of Copy for two seconds after it worked",
+    "android": "app"
+  },
   "settings.link_device.qr_alt": {
     "slot": "aria_label",
     "max_chars": 48,
     "context": "Alt text for the device pairing QR code image",
     "protected_terms": [
       "QR"
-    ]
+    ],
+    "android": "app"
+  },
+  "settings.link_device.title": {
+    "slot": "android_sheet_title",
+    "max_chars": 32,
+    "context": "Button, row and dialog title for signing in on another device with a one-time code",
+    "android": "app"
+  },
+  "settings.link_device.section": {
+    "slot": "setting_label",
+    "max_chars": 24,
+    "context": "Heading over the button Link a Device in Settings; the devices somebody signs in on, not the ones that play"
+  },
+  "settings.link_device.row_desc": {
+    "slot": "setting_description",
+    "max_chars": 128,
+    "context": "Says what linking a device does; the TV matters because it works the same way",
+    "android": "app"
+  },
+  "settings.link_device.modal_subtitle": {
+    "slot": "android_dialog_body",
+    "max_chars": 164,
+    "context": "Under the title while a code is shown; the username stands out",
+    "protected_terms": [
+      "Soulbeet"
+    ],
+    "android": "app"
+  },
+  "settings.link_device.modal_subtitle_type": {
+    "slot": "android_dialog_body",
+    "max_chars": 164,
+    "context": "The same when no QR code could be drawn, so the code can only be typed",
+    "protected_terms": [
+      "Soulbeet"
+    ],
+    "android": "app"
+  },
+  "settings.link_device.link_another": {
+    "slot": "android_button",
+    "max_chars": 28,
+    "context": "Right button after a device was linked",
+    "android": "app"
+  },
+  "settings.link_device.generate_new": {
+    "slot": "android_button",
+    "max_chars": 24,
+    "context": "Right button that asks for a new code; the shorter the better on narrow phones",
+    "android": "app"
+  },
+  "settings.link_device.generating": {
+    "slot": "android_status",
+    "max_chars": 32,
+    "context": "Read aloud while the first code is on its way",
+    "android": "app"
+  },
+  "settings.link_device.ready": {
+    "slot": "android_status",
+    "max_chars": 32,
+    "context": "Read aloud once when the code is there",
+    "android": "app"
+  },
+  "settings.link_device.http_warning": {
+    "slot": "android_banner",
+    "max_chars": 176,
+    "context": "Warning under a code when the server address is not encrypted",
+    "protected_terms": [
+      "HTTP",
+      "HTTPS"
+    ],
+    "android": "app"
+  },
+  "settings.link_device.loopback": {
+    "slot": "android_banner",
+    "max_chars": 176,
+    "context": "In the place of the HTTP warning when the server address is localhost",
+    "protected_terms": [
+      "Soulbeet"
+    ],
+    "android": "app"
+  },
+  "settings.link_device.qr_fallback": {
+    "slot": "android_hint",
+    "max_chars": 48,
+    "context": "In the place of a QR code that could not be drawn",
+    "android": "app"
+  },
+  "settings.link_device.countdown_remaining": {
+    "slot": "android_status",
+    "max_chars": 20,
+    "context": "How much longer the code works, for example 1:25 remaining",
+    "android": "app"
+  },
+  "settings.link_device.waiting": {
+    "slot": "android_status",
+    "max_chars": 32,
+    "context": "Under the time left while nobody used the code yet",
+    "android": "app"
+  },
+  "settings.link_device.check_failed": {
+    "slot": "android_status",
+    "max_chars": 32,
+    "context": "In the same place when the server did not say how the code is",
+    "android": "app"
+  },
+  "settings.link_device.check_again": {
+    "slot": "android_button",
+    "max_chars": 24,
+    "context": "Name of the icon button beside that line",
+    "android": "app"
+  },
+  "settings.link_device.expires_soon": {
+    "slot": "android_status",
+    "max_chars": 48,
+    "context": "Read aloud once when 30 seconds are left",
+    "android": "app"
+  },
+  "settings.link_device.manual_code_hint": {
+    "slot": "android_hint",
+    "max_chars": 64,
+    "context": "Above the code, before the sentence how long it works",
+    "android": "app"
+  },
+  "settings.link_device.code_rules": {
+    "slot": "android_hint",
+    "max_chars": 72,
+    "context": "After the hint above the code: it signs one device in, and a new code ends it",
+    "android": "app"
+  },
+  "settings.link_device.copy_failed": {
+    "slot": "android_hint",
+    "max_chars": 56,
+    "context": "In the same place when the clipboard refused the code",
+    "android": "app"
+  },
+  "settings.link_device.server_label": {
+    "slot": "android_label",
+    "max_chars": 12,
+    "context": "Before the server address the other device needs",
+    "android": "app"
+  },
+  "settings.link_device.connected_to": {
+    "slot": "android_title",
+    "max_chars": 40,
+    "context": "Result with the name of the device that signed in",
+    "android": "app"
+  },
+  "settings.link_device.connected_generic": {
+    "slot": "android_title",
+    "max_chars": 40,
+    "context": "The same when the device has no name",
+    "android": "app"
+  },
+  "settings.link_device.linked_title": {
+    "slot": "android_sheet_title",
+    "max_chars": 28,
+    "context": "Dialog title after a device signed in",
+    "android": "app"
+  },
+  "settings.link_device.linked_desc": {
+    "slot": "android_dialog_body",
+    "max_chars": 124,
+    "context": "Under that title; the username stands out",
+    "android": "app"
+  },
+  "settings.link_device.expired_title": {
+    "slot": "android_sheet_title",
+    "max_chars": 32,
+    "context": "Dialog title when the time of a code is over",
+    "android": "app"
+  },
+  "settings.link_device.expired_desc": {
+    "slot": "android_dialog_body",
+    "max_chars": 156,
+    "context": "Under that title: how long codes work and what to do; the username stands out",
+    "android": "app"
+  },
+  "settings.link_device.revoked_title": {
+    "slot": "android_sheet_title",
+    "max_chars": 32,
+    "context": "Dialog title when a code was cancelled on another page",
+    "android": "app"
+  },
+  "settings.link_device.revoked_desc": {
+    "slot": "android_dialog_body",
+    "max_chars": 148,
+    "context": "Under that title; the username stands out",
+    "android": "app"
+  },
+  "settings.link_device.failed_title": {
+    "slot": "android_sheet_title",
+    "max_chars": 32,
+    "context": "Dialog title when no code could be made",
+    "android": "app"
+  },
+  "settings.link_device.too_many_wait": {
+    "slot": "android_error",
+    "max_chars": 88,
+    "context": "Under that title: when the next code is possible, for example 0:42",
+    "android": "app"
+  },
+  "settings.link_device.too_many": {
+    "slot": "android_error",
+    "max_chars": 84,
+    "context": "The same when that time is over",
+    "android": "app"
+  },
+  "settings.link_device.choose_password": {
+    "slot": "android_error",
+    "max_chars": 104,
+    "context": "Under that title when the account still has the password it was given",
+    "android": "app"
+  },
+  "settings.link_device.other_account": {
+    "slot": "setting_description",
+    "max_chars": 104,
+    "context": "Under that title on a web page of one account after another one signed in in the same browser"
   },
   "settings.notifications.status_pending": {
     "slot": "setting_description",
     "max_chars": 104,
-    "context": "Browser alerts for shared music"
-  },
-  "settings.notifications.allow": {
-    "slot": "setting_description",
-    "max_chars": 32,
-    "context": "Browser alerts for shared music"
+    "context": "Beside the switch for shared music alerts, while the browser itself asks for the permission"
   },
   "settings.notifications.status_failed": {
     "slot": "setting_description",
     "max_chars": 96,
     "context": "Browser alerts for shared music"
+  },
+  "settings.notifications.turn_on_failed": {
+    "slot": "setting_description",
+    "max_chars": 80,
+    "context": "Browser alerts for shared music, never longer than the text for a failed check"
   },
   "settings.notifications.save_failed": {
     "slot": "setting_description",
@@ -292,6 +521,36 @@
     "slot": "settings_scope",
     "max_chars": 32,
     "context": "Indicates where the setting applies",
+    "android": "app"
+  },
+  "settings.endless.continuation_description": {
+    "slot": "setting_label",
+    "max_chars": 120,
+    "context": "Playback in settings, on every client",
+    "android": "app"
+  },
+  "settings.audio.rg_track": {
+    "slot": "setting_label",
+    "max_chars": 120,
+    "context": "Playback in settings, on every client",
+    "android": "app"
+  },
+  "settings.audio.rg_album": {
+    "slot": "setting_label",
+    "max_chars": 120,
+    "context": "Playback in settings, on every client",
+    "android": "app"
+  },
+  "settings.audio.rg_auto": {
+    "slot": "setting_label",
+    "max_chars": 120,
+    "context": "Playback in settings, on every client",
+    "android": "app"
+  },
+  "settings.audio.rg_off": {
+    "slot": "setting_label",
+    "max_chars": 120,
+    "context": "Playback in settings, on every client",
     "android": "app"
   },
   "settings.scope.device": {
@@ -354,7 +613,8 @@
   "settings.desktop.offline": {
     "slot": "setting_description",
     "max_chars": 96,
-    "context": "Desktop device preferences"
+    "context": "Under account settings that need the server, while Offline Only is on",
+    "android": "app"
   },
   "settings.desktop.storage_full": {
     "slot": "setting_description",
@@ -390,6 +650,15 @@
     "slot": "setting_description",
     "max_chars": 96,
     "context": "Desktop device preferences"
+  },
+  "settings.desktop.activity.change_play": {
+    "context": "A song that was played without a connection, on the list of changes still to send"
+  },
+  "settings.desktop.activity.change_keep": {
+    "context": "A suggested song its listener kept, on the list of changes still to send"
+  },
+  "settings.desktop.activity.change_drop": {
+    "context": "A suggested song its listener dropped, on the list of changes still to send"
   },
   "settings.desktop.sync_failed": {
     "slot": "setting_description",
@@ -568,11 +837,6 @@
     "max_chars": 32,
     "context": "Listener settings"
   },
-  "settings.library.import_btn": {
-    "slot": "setting_label",
-    "max_chars": 32,
-    "context": "Listener settings"
-  },
   "settings.discovery.turn_off": {
     "slot": "setting_label",
     "max_chars": 32,
@@ -631,6 +895,12 @@
     "max_chars": 64,
     "context": "Listener settings"
   },
+  "settings.navidrome_creds.connecting": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Word for a connection that is being made, also in the place of Offline only until the server answers",
+    "android": "app"
+  },
   "settings.advanced.reset_device": {
     "slot": "setting_description",
     "max_chars": 64,
@@ -640,5 +910,55 @@
     "slot": "setting_description",
     "max_chars": 64,
     "context": "Listener settings"
+  },
+  "settings.import.mode_tag_in_place_title": {
+    "context": "What an import does with the files",
+    "android": "app"
+  },
+  "settings.import.mode_enrich_title": {
+    "context": "What an import does with the files",
+    "android": "app"
+  },
+  "settings.import.mode_organize_title": {
+    "context": "What an import does with the files",
+    "android": "app"
+  },
+  "settings.import.mode_register_title": {
+    "context": "What an import does with the files",
+    "android": "app"
+  },
+  "settings.status.connected": {
+    "android": "app"
+  },
+  "settings.sharing.auto_delete_title": {
+    "slot": "setting_label",
+    "context": "Name of the red switch",
+    "android": "app"
+  },
+  "settings.sharing.auto_delete_desc": {
+    "slot": "setting_description",
+    "max_chars": 240,
+    "context": "Always readable under the red switch, on and off",
+    "android": "app"
+  },
+  "settings.sharing.auto_delete_protected": {
+    "slot": "setting_description",
+    "max_chars": 240,
+    "context": "Second sentence under the red switch: what is never deleted",
+    "android": "app"
+  },
+  "settings.sharing.auto_delete_offline": {
+    "slot": "setting_description",
+    "max_chars": 110,
+    "context": "In the place of the second sentence under the red switch, which cannot be changed while Offline only is on. Never longer than that sentence",
+    "android": "app"
+  },
+  "settings.desktop.shares_offline_hint": {
+    "slot": "setting_description",
+    "context": "Why a setting of the account cannot be changed while Offline Only is on"
+  },
+  "settings.common.not_saved": {
+    "context": "Short words beside Retry when a setting could not be saved",
+    "android": "app"
   }
 }

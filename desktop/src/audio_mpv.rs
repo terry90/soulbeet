@@ -17,6 +17,7 @@ use libmpv2::events::{Event, PropertyData};
 use libmpv2::{mpv_end_file_reason, Format, Mpv};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
+use ui::PlaybackFailure;
 
 /// Forces `LC_NUMERIC=C` on Unix before initializing `libmpv`.
 ///
@@ -208,6 +209,7 @@ pub enum MpvCommand {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MpvEvent {
     Progress {
+        load_gen: u64,
         position_secs: f64,
         duration_secs: f64,
     },
@@ -220,7 +222,11 @@ pub enum MpvEvent {
         /// The track mpv actually started, if any. Queue edits may have changed the next track.
         advanced_to: Option<String>,
     },
-    Error(String),
+    /// The source of this load is gone. Nothing of it is left in mpv.
+    Failed {
+        load_gen: u64,
+        failure: PlaybackFailure,
+    },
 }
 
 /// Initialization options for [`MpvEngine`].
@@ -452,6 +458,8 @@ struct WorkerTrackState {
     pending_seek: Option<(f64, Instant)>,
     current: Option<MpvPlaybackSource>,
     next: Option<PrefetchedTrack>,
+    /// `current` is over and mpv starts `next`, but has not reported the change yet.
+    handing_over: bool,
     last_state: MpvPlaybackState,
     last_progress_emit: Instant,
     telemetry: AudioTelemetry,
@@ -473,6 +481,7 @@ impl WorkerTrackState {
             pending_seek: None,
             current: None,
             next: None,
+            handing_over: false,
             last_state: MpvPlaybackState::Idle,
             last_progress_emit: Instant::now() - Duration::from_secs(1),
             telemetry: AudioTelemetry {
@@ -511,6 +520,7 @@ impl WorkerTrackState {
         if force || now.duration_since(self.last_progress_emit) >= Duration::from_millis(120) {
             self.last_progress_emit = now;
             let _ = tx.send(MpvEvent::Progress {
+                load_gen: self.load_gen,
                 position_secs: self.position_secs.max(0.0),
                 duration_secs: self.duration_secs.max(0.0),
             });
@@ -584,6 +594,7 @@ fn finish_track(st: &mut WorkerTrackState, tx: &mpsc::UnboundedSender<MpvEvent>)
     st.has_active_track = false;
     st.current = None;
     st.next = None;
+    st.handing_over = false;
     st.emit_state_if_changed(tx);
     let _ = tx.send(MpvEvent::TrackEnded {
         load_gen: st.load_gen,
@@ -622,6 +633,15 @@ fn failed_load(mpv: &Mpv, st: &mut WorkerTrackState, tx: &mpsc::UnboundedSender<
         return;
     }
     let _ = mpv.command("stop", &[]);
+    if st.handing_over {
+        // The next song failed. It gets a load of its own, and fails there under its own name.
+        finish_track(st, tx);
+        return;
+    }
+    let failure = match &st.current {
+        Some(MpvPlaybackSource::Remote(stream)) => stream.failure(),
+        _ => None,
+    };
     st.current = None;
     st.next = None;
     st.has_active_track = false;
@@ -629,10 +649,11 @@ fn failed_load(mpv: &Mpv, st: &mut WorkerTrackState, tx: &mpsc::UnboundedSender<
     st.pending_seek = None;
     st.buffering = false;
     st.loading = false;
-    st.emit_state_if_changed(tx);
-    let _ = tx.send(MpvEvent::Error(
-        "Playback failed while decoding or streaming audio".to_string(),
-    ));
+    st.last_state = st.compute_state();
+    let _ = tx.send(MpvEvent::Failed {
+        load_gen: st.load_gen,
+        failure: failure.unwrap_or(PlaybackFailure::Load),
+    });
 }
 
 fn run_mpv_worker(
@@ -692,7 +713,6 @@ fn run_mpv_worker(
             }
             Some(Err(err)) => {
                 tracing::warn!("libmpv event error: {err:?}");
-                let _ = event_tx.send(MpvEvent::Error(format!("mpv error: {err:?}")));
             }
         }
     }
@@ -715,6 +735,7 @@ fn handle_command(
         } => {
             st.load_gen = load_gen;
             st.next = None;
+            st.handing_over = false;
             st.current = Some(source.clone());
             st.has_active_track = true;
             st.loading = true;
@@ -739,7 +760,12 @@ fn handle_command(
                 st.awaiting_start = false;
                 st.pending_start_seek_secs = None;
                 st.current = None;
-                let _ = event_tx.send(MpvEvent::Error(format!("failed to load audio: {err:?}")));
+                st.last_state = st.compute_state();
+                tracing::warn!("mpv refused a source: {err:?}");
+                let _ = event_tx.send(MpvEvent::Failed {
+                    load_gen,
+                    failure: PlaybackFailure::Load,
+                });
             }
             st.emit_state_if_changed(event_tx);
         }
@@ -767,14 +793,14 @@ fn handle_command(
         MpvCommand::Play => {
             st.paused = false;
             if let Err(err) = mpv.set_property("pause", false) {
-                let _ = event_tx.send(MpvEvent::Error(format!("failed to resume: {err:?}")));
+                tracing::warn!("mpv did not resume: {err:?}");
             }
             st.emit_state_if_changed(event_tx);
         }
         MpvCommand::Pause => {
             st.paused = true;
             if let Err(err) = mpv.set_property("pause", true) {
-                let _ = event_tx.send(MpvEvent::Error(format!("failed to pause: {err:?}")));
+                tracing::warn!("mpv did not pause: {err:?}");
             }
             st.emit_state_if_changed(event_tx);
         }
@@ -819,6 +845,7 @@ fn handle_command(
             st.loading = false;
             st.buffering = false;
             st.next = None;
+            st.handing_over = false;
             st.current = None;
             st.awaiting_start = false;
             st.pending_start_seek_secs = None;
@@ -912,7 +939,7 @@ fn handle_mpv_event(
         Event::EndFile(reason) => {
             st.pending_seek = None;
             if reason == mpv_end_file_reason::Eof {
-                if matches!(&st.current, Some(MpvPlaybackSource::Remote(stream)) if stream.failed())
+                if matches!(&st.current, Some(MpvPlaybackSource::Remote(stream)) if stream.failure().is_some())
                 {
                     failed_load(mpv, st, event_tx);
                     return true;
@@ -923,6 +950,8 @@ fn handle_mpv_event(
                     || mpv.get_property::<i64>("playlist-pos").unwrap_or(-1) < 0
                 {
                     finish_track(st, event_tx);
+                } else {
+                    st.handing_over = true;
                 }
             } else if reason == mpv_end_file_reason::Error {
                 failed_load(mpv, st, event_tx);
@@ -968,6 +997,7 @@ fn handle_mpv_event(
                         return true;
                     };
                     st.current = Some(next.source);
+                    st.handing_over = false;
                     st.pending_seek = None;
                     st.position_secs = 0.0;
                     let _ = mpv.command("playlist-remove", &["0"]);
@@ -1239,9 +1269,11 @@ mod tests {
             {
                 match ev {
                     MpvEvent::Progress {
+                        load_gen,
                         position_secs,
                         duration_secs,
                     } => {
+                        assert_eq!(load_gen, 1);
                         if duration_secs >= 2.5 {
                             saw_duration = true;
                         }
@@ -1257,7 +1289,7 @@ mod tests {
                     MpvEvent::StateChanged(MpvPlaybackState::Playing, _) => {
                         saw_playing = true;
                     }
-                    MpvEvent::Error(e) => panic!("unexpected libmpv error: {e}"),
+                    MpvEvent::Failed { failure, .. } => panic!("unexpected failure: {failure:?}"),
                     _ => {}
                 }
             }
@@ -1395,6 +1427,53 @@ mod tests {
         assert_eq!(st.next.as_ref().unwrap().track_id, "c");
     }
 
+    #[test]
+    fn a_next_song_that_fails_at_once_does_not_count_as_the_song_before() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = |name: &str| MpvPlaybackSource::LocalFile {
+            path: tmp.path().join(name).display().to_string(),
+        };
+        write_silent_wav(&tmp.path().join("a.wav"), 1);
+        let mpv = init_mpv_handle(&MpvInitOptions {
+            audio_output: Some("null".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut st = WorkerTrackState::new(ReplayGainMode::Off);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let load = MpvCommand::LoadTrack {
+            load_gen: 4,
+            source: source("a.wav"),
+            start_paused: true,
+            start_position_secs: None,
+        };
+        handle_command(&mpv, load, &mut st, &tx);
+        handle_mpv_event(&mpv, Event::StartFile, &mut st, &tx);
+        let next = MpvCommand::PrefetchNext {
+            load_gen: 4,
+            track_id: "b".into(),
+            source: source("missing.wav"),
+        };
+        handle_command(&mpv, next, &mut st, &tx);
+        while rx.try_recv().is_ok() {}
+
+        handle_mpv_event(&mpv, Event::EndFile(mpv_end_file_reason::Eof), &mut st, &tx);
+        assert!(rx.try_recv().is_err(), "mpv goes on with the next song");
+        failed_load(&mpv, &mut st, &tx);
+        let reports: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            reports.iter().any(|report| matches!(
+                report,
+                MpvEvent::TrackEnded { load_gen: 4, advanced_to: None, .. }
+            )),
+            "{reports:?}"
+        );
+        assert!(
+            !reports.iter().any(|report| matches!(report, MpvEvent::Failed { .. })),
+            "{reports:?}"
+        );
+    }
+
     #[tokio::test]
     async fn headless_libmpv_gapless_prefetches_and_advances_to_second_wav() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1526,12 +1605,11 @@ mod tests {
             })
             .unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
-            let mut last = None;
             while let Some(event) = events.recv().await {
                 match event {
-                    MpvEvent::StateChanged(state, _) => last = Some(state),
-                    MpvEvent::Error(_) => {
-                        assert_eq!(last, Some(MpvPlaybackState::Idle));
+                    MpvEvent::StateChanged(state, _) => assert_ne!(state, MpvPlaybackState::Idle),
+                    MpvEvent::Failed { load_gen, failure } => {
+                        assert_eq!((load_gen, failure), (1, PlaybackFailure::Load));
                         return;
                     }
                     _ => {}
@@ -1541,6 +1619,53 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn headless_libmpv_names_the_cause_of_a_refused_stream() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let core = stream::tests::test_core(dir.path(), &base).await;
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&asked);
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                count.fetch_add(1, Ordering::SeqCst);
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                socket
+                    .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+        });
+        let mut engine = MpvEngine::new_headless(ReplayGainMode::Off).unwrap();
+        let mut events = engine.take_events().unwrap();
+        let url = format!("{base}/api/navidrome-proxy/rest/stream?u=test&id=1");
+        engine
+            .send_command(MpvCommand::LoadTrack {
+                load_gen: 7,
+                source: MpvPlaybackSource::remote(&core, url, true),
+                start_paused: false,
+                start_position_secs: Some(61.0),
+            })
+            .unwrap();
+        let failed = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(event) = events.recv().await {
+                if let MpvEvent::Failed { load_gen, failure } = event {
+                    return Some((load_gen, failure));
+                }
+            }
+            None
+        });
+        assert_eq!(failed.await.unwrap(), Some((7, PlaybackFailure::Server)));
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "one attempt asks once");
+        server.abort();
     }
 
     #[tokio::test]
@@ -1669,7 +1794,7 @@ mod tests {
                         advanced_to: Some(ref id),
                         ..
                     } if id == "second" => saw_advance = true,
-                    MpvEvent::Error(e) => panic!("unexpected mpv error: {e}"),
+                    MpvEvent::Failed { failure, .. } => panic!("unexpected failure: {failure:?}"),
                     _ => {}
                 }
             }
@@ -1714,7 +1839,7 @@ mod tests {
                         advanced_to: Some(ref id),
                         ..
                     } if id == "third" => saw_second_advance = true,
-                    MpvEvent::Error(e) => panic!("unexpected mpv error: {e}"),
+                    MpvEvent::Failed { failure, .. } => panic!("unexpected failure: {failure:?}"),
                     _ => {}
                 }
             }

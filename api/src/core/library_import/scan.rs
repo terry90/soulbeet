@@ -499,10 +499,23 @@ pub(crate) async fn validated_unit_files_in(
             invalid_input("Scan this album again so we can confirm which songs to import.")
         })?;
     let changed = || {
-        invalid_input("The selected files have changed. Scan this folder again before importing.")
+        Failure::new(
+            FailureCode::SourceFileChanged,
+            Stage::Import,
+            RetryAdvice::NotRetryable,
+            "The selected files have changed. Scan this folder again before importing.",
+        )
     };
     if files.is_empty() || item.file_count != files.len() as u64 {
         return Err(changed());
+    }
+    if are_all_gone(&files).await {
+        return Err(Failure::new(
+            FailureCode::ImportFilesGone,
+            Stage::Import,
+            RetryAdvice::NotRetryable,
+            "None of the scanned files is there any more.",
+        ));
     }
     let mut seen = HashSet::new();
     for entry in &files {
@@ -531,6 +544,16 @@ pub(crate) async fn validated_unit_files_in(
         }
     }
     Ok((source, files))
+}
+
+async fn are_all_gone(files: &[ManifestFile]) -> bool {
+    for file in files {
+        let meta = tokio::fs::symlink_metadata(&file.path).await;
+        if !meta.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            return false;
+        }
+    }
+    true
 }
 
 fn is_excluded_dir(dir: &Path, exclude_dirs: &[PathBuf]) -> bool {

@@ -2,16 +2,19 @@
 
 use crate::auth::UserCtx;
 use crate::config::{BeetsAlbumMode, CONFIG};
+use crate::core::jobs::retry::queue_pick;
+use crate::core::jobs::runner::{Acquire, ACQUIRE};
 use crate::core::sources;
+use crate::core::waiting::ONE_AT_A_TIME;
 use crate::core::{backend_unavailable, database_failure};
 use crate::ledger::store::StoredSearch;
-use crate::ledger::{DuplicateRule, JobKind, JobState, Ledger, NewJob, LEDGER};
+use crate::ledger::{BatchOrigin, DuplicateRule, JobKind, JobState, Ledger, NewJob, LEDGER};
 use crate::models::folder::Folder;
 use crate::models::user_settings::LossyFallback;
 use crate::server_fns::download::failover::MAX_SOURCES_PER_TRACK;
 use crate::services::{Backends, Registry};
 use shared::backends::delivery;
-use shared::download::{DirectSearchScope, DownloadableItem, QueuedDownload};
+use shared::download::{DirectSearchScope, DownloadableItem, EnqueueStatus, QueuedDownload};
 use shared::failure::{Failure, Stage};
 use soulbeet::DownloadBackend;
 use std::future::Future;
@@ -67,6 +70,12 @@ pub async fn download(
     items: Vec<DownloadableItem>,
     search_id: &str,
 ) -> Result<Vec<QueuedDownload>, Failure> {
+    let search = sources::owned_search(&crate::db::DB, ctx, search_id).await;
+    if let Ok(search) = &search {
+        if let Some(answers) = for_playlist_song(&ACQUIRE, ctx, search, &items).await? {
+            return Ok(answers);
+        }
+    }
     download_with(
         &LEDGER,
         ctx,
@@ -80,7 +89,7 @@ pub async fn download(
                 .unwrap_or_default()
         },
         crate::importer_health::blocking_failure(),
-        sources::owned_search(&crate::db::DB, ctx, search_id),
+        std::future::ready(search),
         &Registry,
     )
     .await
@@ -151,25 +160,38 @@ async fn start_manual(
     lossy_fallback: LossyFallback,
 ) -> Result<Vec<QueuedDownload>, Failure> {
     let (routed, backend) = routed;
-    let picked = numbered(items.clone());
-    let expected_durations = catalog_expected_durations(&picked, &search.query);
+    let asked = numbered(items.clone());
+    let expected_durations = catalog_expected_durations(&asked, &search.query);
     let partial_album = is_partial_album_pick(items.len(), &search);
+    let album = (search.query.whole_album(items.len())).filter(|_| !partial_album);
     // Picking a strict subset of a multi-track album search (including when claiming a
     // NeedsSourceChoice album job) imports as singletons in auto mode so beets does not
-    // skip missing tracks or trigger destructive album replacement.
-    let override_import_mode = (partial_album && album_mode == BeetsAlbumMode::Auto)
-        .then_some(soulbeet::ImportMode::Singleton);
-    let claimed = ledger
+    // skip missing tracks or trigger destructive album replacement. A whole album after such a
+    // subset came to nothing is an album again.
+    let override_import_mode = match partial_album {
+        true => (album_mode == BeetsAlbumMode::Auto).then_some(soulbeet::ImportMode::Singleton),
+        false => (album.as_ref()).map(|_| album_mode.import_mode_for(JobKind::Album)),
+    };
+    let one_pick = ONE_AT_A_TIME.lock().await;
+    let claim = ledger
         .claim_source_choice(
             &ctx.id(),
             &search.id,
             &folder_id,
-            picked.clone(),
+            &search.query,
+            asked.clone(),
             override_import_mode,
         )
         .await
         .map_err(|e| database_failure(Stage::Enqueue, e))?;
-    let (job, import_mode) = match claimed {
+    let (gone, picked): (Vec<_>, Vec<_>) =
+        (asked.into_iter()).partition(|(slot, _)| claim.on_their_way.contains(slot));
+    let running = running_already(gone.into_iter().map(|(_, item)| item));
+    if picked.is_empty() {
+        return Ok(running);
+    }
+    let items: Vec<DownloadableItem> = picked.iter().map(|(_, item)| item.clone()).collect();
+    let (job, import_mode) = match claim.job {
         Some(claimed) => (claimed.id, claimed.import_mode),
         None => {
             let same_folder_pick = picked.len() > 1
@@ -228,12 +250,14 @@ async fn start_manual(
             (id, import_mode)
         }
     };
+    drop(one_pick);
 
     let alternates = alternates_from(search.candidates.as_deref().unwrap_or_default(), &items);
     let duplicates = DuplicateRule::Guarded.for_delivery(delivery(&routed));
     let fresh = NewBatch {
         batch_id: uuid::Uuid::new_v4().to_string(),
         label: manual_batch_label(&items),
+        album,
         backend: routed,
         target,
         import_mode,
@@ -246,7 +270,7 @@ async fn start_manual(
         alternates,
         max_sources: MAX_SOURCES_PER_TRACK,
     };
-    queue_and_watch_with_policy(
+    let mut answers = queue_and_watch_with_policy(
         ledger,
         ctx,
         backend,
@@ -255,8 +279,54 @@ async fn start_manual(
         expected_durations,
         lossy_fallback,
     )
-    .await
+    .await?;
+    answers.extend(running);
+    Ok(answers)
 }
+
+/// The answer for songs another pick of their listener sent for first.
+fn running_already(items: impl Iterator<Item = DownloadableItem>) -> Vec<QueuedDownload> {
+    items
+        .map(|item| answer_for(item, EnqueueStatus::AlreadyRunning))
+        .collect()
+}
+
+fn answer_for(item: DownloadableItem, status: EnqueueStatus) -> QueuedDownload {
+    QueuedDownload {
+        id: item.id.clone(),
+        source: item.source,
+        item: item.id,
+        size: item.size.unwrap_or(0),
+        status,
+    }
+}
+
+/// Gives a pick to the song of an imported playlist that waits for it, which its own runner sends
+/// for. None when no such song waits.
+async fn for_playlist_song(
+    acquire: &Arc<Acquire>,
+    ctx: &UserCtx,
+    search: &StoredSearch,
+    items: &[DownloadableItem],
+) -> Result<Option<Vec<QueuedDownload>>, Failure> {
+    let [item] = items else { return Ok(None) };
+    let song = (crate::core::waiting::waiting_jobs(&acquire.db, &acquire.ledger, ctx).await?)
+        .into_iter()
+        .find(|job| {
+            let is_of_search = job.search_id.as_ref() == Some(&search.id);
+            job.origin == BatchOrigin::Import && (is_of_search || job.is_for(&search.query))
+        });
+    let Some(song) = song else { return Ok(None) };
+    let status = match queue_pick(acquire, ctx, &song.id, &search.id, item.clone()).await? {
+        true => EnqueueStatus::Enqueued,
+        false => EnqueueStatus::AlreadyRunning,
+    };
+    Ok(Some(vec![answer_for(item.clone(), status)]))
+}
+
+#[cfg(test)]
+#[path = "waiting_tests.rs"]
+mod waiting_tests;
 
 #[cfg(test)]
 mod tests {
@@ -828,18 +898,23 @@ mod tests {
                 .await
                 .unwrap();
         }
-        // 2. Claimed NeedsSourceChoice album jobs: 2-of-12 partial and 12-of-12 full.
+        // 2. Claimed NeedsSourceChoice album jobs: 2-of-12 partial, 12-of-12 full, and full after
+        // a partial pick that failed.
         for (jid, sid) in [
             ("j-claimed-2", "s-claimed-2"),
             ("j-claimed-12", "s-claimed-12"),
+            ("j-claimed-again", "s-claimed-again"),
         ] {
+            let mut waits = twelve_query.clone();
+            // Another album each, or a pick for one would answer the other.
+            waits.album.as_mut().unwrap().title = format!("Twelve {sid}");
             ledger
                 .create(
                     NewJob {
                         id: jid.into(),
                         user: UserId::new("alice"),
                         folder_id: folder_id.clone(),
-                        wanted: twelve_query.clone(),
+                        wanted: waits.clone(),
                         import_mode: ImportMode::Album,
                         state: JobState::NeedsSourceChoice,
                         search_id: Some(sid.into()),
@@ -851,7 +926,7 @@ mod tests {
                         id: sid.into(),
                         user: UserId::new("alice"),
                         backend: None,
-                        query: twelve_query.clone(),
+                        query: waits,
                         spec: None,
                     }),
                 )
@@ -865,8 +940,8 @@ mod tests {
                 .collect()
         };
 
-        // 1 + 2 + 12 + 2 + 12 = 29 rejected items so no monitor spawns.
-        let stub = StubBackend::new((0..29).map(|_| ScriptedOutcome::Rejected).collect());
+        // 1 + 2 + 12 + 2 + 12 + 2 + 12 = 43 rejected items so no monitor spawns.
+        let stub = StubBackend::new((0..43).map(|_| ScriptedOutcome::Rejected).collect());
         let backends = StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub);
         let ctx = test_ctx("alice");
 
@@ -876,6 +951,8 @@ mod tests {
             ("s-direct-12", 12),
             ("s-claimed-2", 2),
             ("s-claimed-12", 12),
+            ("s-claimed-again", 2),
+            ("s-claimed-again", 12),
         ] {
             download_with(
                 &ledger,
@@ -903,9 +980,37 @@ mod tests {
             vec![
                 ("s-claimed-12".to_string(), "album".to_string()),
                 ("s-claimed-2".to_string(), "singleton".to_string()),
+                ("s-claimed-again".to_string(), "album".to_string()),
                 ("s-direct-1".to_string(), "singleton".to_string()),
                 ("s-direct-12".to_string(), "album".to_string()),
                 ("s-direct-2".to_string(), "singleton".to_string()),
+            ]
+        );
+
+        // Only a whole album is told by its name, a few songs of it leave it free.
+        let named: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT DISTINCT j.search_id, json_extract(t.last_row, '$.asked_album.title') \
+             FROM jobs j JOIN job_tracks t ON t.job_id = j.id ORDER BY j.search_id",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        let twelve = Some("Twelve".to_string());
+        assert_eq!(
+            named,
+            vec![
+                (
+                    "s-claimed-12".to_string(),
+                    Some("Twelve s-claimed-12".to_string())
+                ),
+                ("s-claimed-2".to_string(), None),
+                (
+                    "s-claimed-again".to_string(),
+                    Some("Twelve s-claimed-again".to_string())
+                ),
+                ("s-direct-1".to_string(), None),
+                ("s-direct-12".to_string(), twelve),
+                ("s-direct-2".to_string(), None),
             ]
         );
     }

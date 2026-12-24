@@ -24,6 +24,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.soulbeet.app.R
 import org.soulbeet.media.OfflineSyncWorker
 import java.io.File
 
@@ -66,6 +67,24 @@ class DownloadPreferencesTest {
                 assertTrue(config.wifiOnlyAutoCache)
                 assertEquals(OfflineSyncWorker.PROFILE_AUTO, config.qualityProfileKey)
             }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "television")
+    fun tvStartsWithoutAutomaticDownloadsAndRemembersItsName() = runTest {
+        openStore { store ->
+            val config = store.getSnapshot()
+            assertEquals(context.getString(R.string.android_tv_name), config.deviceName)
+            assertFalse(config.autoPinDriveMix || config.autoPinStarred)
+            assertFalse(config.autoPinWeeklyRadar || config.autoPinActiveSeasonal)
+            store.setDeviceName("Den")
+            store.setAutoPinStarred(true)
+        }
+        openStore { store ->
+            val config = store.getSnapshot()
+            assertEquals("Den", config.deviceName)
+            assertTrue(config.autoPinStarred)
         }
     }
 

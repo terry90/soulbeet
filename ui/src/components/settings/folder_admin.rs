@@ -327,10 +327,10 @@ pub fn FolderAdminPanel() -> Element {
                             for root in data.roots.clone() {
                                 ListRow {
                                     div { class: "flex justify-between items-center gap-3",
-                                        span { class: "text-beet-text-primary text-[12px] tabular-nums-mono break-all", "{root}" }
+                                        span { class: "min-w-0 text-beet-text-primary text-[12px] tabular-nums-mono break-all", "{root}" }
                                         button {
                                             r#type: "button",
-                                            class: REMOVE_BUTTON_CLASS,
+                                            class: "{REMOVE_BUTTON_CLASS} shrink-0",
                                             onclick: move |_| {
                                                 let root = root.clone();
                                                 async move { finish(auth.call(remove_folder_root(root)).await) }

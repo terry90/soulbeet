@@ -16,7 +16,7 @@ use crate::matching::direct::{
     direct_text_score, direct_tokens, file_display_name, folder_display_name,
 };
 use crate::matching::path::{is_disc_folder, rank_match, Ranked, WantedTrack};
-use crate::matching::score::{group_score, MIN_SCORE_THRESHOLD};
+use crate::matching::score::{group_quality, group_score, MIN_SCORE_THRESHOLD};
 use crate::matching::version::{folder_version_veto, path_version_veto};
 use itertools::Itertools;
 use reqwest::Method;
@@ -742,9 +742,16 @@ fn direct_group(folder: &Folder, direct: &DirectWanted) -> (Option<DownloadableG
         .map(|(file, _)| sources_bonus(file.same_tth))
         .sum::<f64>()
         / kept.len() as f64;
+    // One format counts, or a folder's lossy files when it mixes them with lossless ones.
+    let mixed = items.iter().any(|i| i.is_lossless()) && !items.iter().all(|i| i.is_lossless());
+    let format_quality = group_quality(
+        items
+            .iter()
+            .filter(|i| mixed || i.quality == quality)
+            .map(|i| (i.is_lossless(), format_score(&i.quality, None))),
+    );
     let effective_quality =
-        (format_score(&quality, None) + slot_bonus(folder.free_slot) + mean_sources_bonus)
-            .clamp(0.0, 1.0);
+        (format_quality + slot_bonus(folder.free_slot) + mean_sources_bonus).clamp(0.0, 1.0);
     let score = (mean_match * 0.60 + effective_quality * 0.40).clamp(0.0, 1.0);
 
     let group = DownloadableGroup {
@@ -861,14 +868,9 @@ fn group(folder: &Folder, wanted: &Wanted) -> (Option<DownloadableGroup>, u32) {
         return (None, below);
     }
     let completeness = items.len() as f64 / wanted.tracks.len().max(1) as f64;
-    let mean = |f: &dyn Fn(&DownloadableItem) -> f64| {
-        items.iter().map(f).sum::<f64>() / items.len() as f64
-    };
-    let score = group_score(
-        mean(&|i| i.match_score),
-        completeness,
-        mean(&|i| i.quality_score),
-    );
+    let mean_match = items.iter().map(|i| i.match_score).sum::<f64>() / items.len() as f64;
+    let quality_score = group_quality(items.iter().map(|i| (i.is_lossless(), i.quality_score)));
+    let score = group_score(mean_match, completeness, quality_score);
     let quality = (items.iter())
         .map(|i| i.quality.clone())
         .counts()
@@ -1653,6 +1655,46 @@ mod tests {
         assert!(unknown_slot.items[0].quality_score > busy_peer.items[0].quality_score);
         assert!(fast_open.score > single_open.score);
         assert!(single_open.score > busy_peer.score);
+    }
+
+    #[test]
+    fn direct_search_ranks_a_folder_mixing_flac_and_mp3_below_an_all_flac_one() {
+        let source =
+            Source::parse(&format!("{}@nmdcs://hub-one.example:411", "B".repeat(39))).unwrap();
+        let score = |extensions: [&str; 3]| {
+            let path = "/music/Slint/Spiderland";
+            let files = ["Breadcrumb Trail", "Washer", "Good Morning, Captain"]
+                .iter()
+                .zip(extensions)
+                .map(|(title, ext)| Hit {
+                    source: source.clone(),
+                    nick: "peer01".into(),
+                    hub_name: "Hub One".into(),
+                    path: format!("{path}/{title}.{ext}"),
+                    size: 40_000_000,
+                    tth: TTH.into(),
+                    directory: false,
+                    free_slot: Some(true),
+                    same_tth: 1,
+                })
+                .collect();
+            let folder = Folder {
+                source: source.clone(),
+                nick: "peer01".into(),
+                hub_name: "Hub One".into(),
+                path: path.into(),
+                files,
+                free_slot: Some(true),
+                directory_hit: false,
+                listed_audio: Some(3),
+            };
+            let spec = SearchSpec::direct("Slint Spiderland", DirectSearchScope::Folders);
+            let wanted = Wanted::of(&spec).unwrap();
+            group(&folder, &wanted).0.unwrap().score
+        };
+        let mixed = score(["flac", "mp3", "flac"]);
+        assert!(score(["flac"; 3]) > mixed);
+        assert!((mixed - score(["mp3"; 3])).abs() < 1e-12);
     }
 
     #[test]

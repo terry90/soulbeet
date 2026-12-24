@@ -22,9 +22,9 @@ use client_core::error::CoreError;
 use client_core::models::{
     AudioQualityProfile, AutoBrowseGroupKind, CachePolicy, ClientConfig, ConnectClientMessageDto,
     ConnectCommandDto, ConnectDeviceDto, ConnectRepeatMode, ConnectServerEventDto, DevicePlatform,
-    LocalAlbum, LocalArtist, LocalPlaylist, LocalTrack, NavidromeCredentials, OutboxMutation,
-    PersistedPlaybackSession, PinTarget, PlaybackSnapshotDto, PlaybackSource, RemoteCatalogAlbum,
-    SoulbeetAuth, TrackListQuery, TrackSort, VoiceMatchKind,
+    LocalAlbum, LocalArtist, LocalPlaylist, LocalTrack, NavidromeCredentials, NavidromeLink,
+    OutboxMutation, PersistedPlaybackSession, PinTarget, PlaybackSnapshotDto, PlaybackSource,
+    RemoteCatalogAlbum, SoulbeetAuth, TrackListQuery, TrackSort, VoiceMatchKind,
 };
 use client_core::sync::CURSOR_PROMOTE_THRESHOLD;
 use client_core::{
@@ -39,8 +39,28 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify};
 
+#[path = "engine/accounts.rs"]
+mod accounts;
+#[path = "engine/car_moods.rs"]
+mod car_moods;
 #[path = "engine/discovery_play.rs"]
 mod discovery_play;
+#[path = "engine/hearts.rs"]
+mod hearts;
+#[path = "engine/refusals.rs"]
+mod refusals;
+#[path = "engine/library_read.rs"]
+mod library_read;
+
+#[path = "engine/kept_downloads.rs"]
+mod kept_downloads;
+
+#[path = "engine/playlist_mixes.rs"]
+mod playlist_mixes;
+#[path = "engine/newest_rating.rs"]
+mod newest_rating;
+#[path = "engine/waiting_rating.rs"]
+mod waiting_rating;
 
 #[derive(Default)]
 struct StubState {
@@ -49,13 +69,21 @@ struct StubState {
     static_playlist_fetch_count: AtomicUsize,
     remote_search_hits: AtomicUsize,
     fail_star_409_retryable: AtomicBool,
+    /// Status and body in place of the usual answer to a heart.
+    curation_answer: Mutex<Option<(u16, String)>>,
+    starred: Mutex<Vec<String>>,
+    starred2_entered: Mutex<Option<Arc<Notify>>>,
+    starred2_release: Mutex<Option<Arc<Notify>>>,
     fail_rate_once: AtomicBool,
     fail_drop_409_permanent: AtomicBool,
+    drop_asks_first: AtomicBool,
+    drop_not_pending: AtomicBool,
     curation_log: Mutex<Vec<String>>,
     new_album_enabled: AtomicBool,
     bootstrap_hits: AtomicUsize,
     bootstrap_entered: Notify,
     bootstrap_returns_no_navidrome: AtomicBool,
+    no_navidrome_at_all: AtomicBool,
     hide_extra_playlist: AtomicBool,
     download_returns_json_error: AtomicBool,
     cover_art_returns_json_error: AtomicBool,
@@ -66,6 +94,7 @@ struct StubState {
     ws_drop_first_connection: AtomicBool,
     ws_send_server_ping: AtomicBool,
     accepted_auth_token: Mutex<String>,
+    account_key: Mutex<Option<String>>,
     song_ratings: Mutex<HashMap<String, i64>>,
     search3_omit_song_ids: Mutex<HashSet<String>>,
     search3_entered_notify: Mutex<Option<Arc<Notify>>>,
@@ -170,18 +199,27 @@ async fn handle_bootstrap(
             "client_name": "Soulbeet"
         })
     };
-    (
-        StatusCode::OK,
-        Json(json!({
-            "user_id": "u1",
-            "username": "alice",
-            "is_admin": false,
-            "navidrome": navidrome,
-            "promote_threshold": 4,
-            "auto_delete_enabled": true,
-            "discovery_enabled": true
-        })),
-    )
+    let mut bootstrap = json!({
+        "user_id": "u1",
+        "username": "alice",
+        "is_admin": false,
+        "navidrome": navidrome,
+        "capabilities": {
+            "acquire_and_play": false,
+            "connect_ws": false,
+            "lyrics_fetch": false,
+            "discovery": false,
+            "multi_listener_guard": false,
+            "navidrome_missing": st.no_navidrome_at_all.load(Ordering::SeqCst)
+        },
+        "promote_threshold": 4,
+        "auto_delete_enabled": true,
+        "discovery_enabled": true
+    });
+    if let Some(key) = st.account_key.lock().await.clone() {
+        bootstrap["account_key"] = key.into();
+    }
+    (StatusCode::OK, Json(bootstrap))
 }
 
 async fn handle_triage(
@@ -340,7 +378,8 @@ async fn handle_remote_search(
                 cover_url: Some("https://cdn.example.com/ram.jpg".to_string()),
                 mbid: Some("mb-al-ram".to_string()),
                 release_types: Some(vec!["Album".to_string()]),
-                track_count: Some(13),
+                // As many as the library has of it.
+                track_count: Some(2),
                 provider,
             },
             CatalogAlbum {
@@ -366,6 +405,7 @@ async fn handle_remote_search(
             mbid: Some("mb-ar-dp".to_string()),
             provider,
         }],
+        unanswered: vec![],
     };
     (StatusCode::OK, Json(serde_json::to_value(payload).unwrap()))
 }
@@ -567,36 +607,44 @@ async fn handle_download_album(
     )
 }
 
+/// What a server function answers when it refuses.
+fn refusal(details: Value) -> (StatusCode, Json<Value>) {
+    let message = details["message"].clone();
+    let answer = json!({
+        "message": format!("error running server function: {message}"),
+        "code": 409,
+        "data": { "ServerError": { "message": message, "code": 409, "details": details } }
+    });
+    (StatusCode::CONFLICT, Json(answer))
+}
+
 async fn handle_curation_star(
     State(st): State<Arc<StubState>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     if !check_soulbeet_auth(&st, &headers).await {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "message": "unauthorized" })));
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "message": "unauthorized" }))).into_response();
     }
     let Some(req) = body.get("req") else {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({ "message": "missing Dioxus req wrapper" })),
-        );
+        )
+            .into_response();
     };
     if st.fail_star_409_retryable.load(Ordering::SeqCst) {
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({
-                "message": "Navidrome temporarily unreachable",
-                "code": 409,
-                "details": {
-                    "code": "navidrome_unreachable",
-                    "stage": "library_check",
-                    "message": "Navidrome temporarily unreachable",
-                    "retry": "same_source_later",
-                    "retry_advice": "retryable",
-                    "retry_after_seconds": 30
-                }
-            })),
-        );
+        return refusal(json!({
+            "code": "navidrome_unreachable",
+            "stage": "library_check",
+            "message": "Navidrome temporarily unreachable",
+            "retry": "same_source_later",
+            "retry_after_seconds": 30
+        }))
+        .into_response();
+    }
+    if let Some((status, body)) = st.curation_answer.lock().await.clone() {
+        return (StatusCode::from_u16(status).unwrap(), body).into_response();
     }
     let id = req["song_id"].as_str().unwrap_or_default();
     let starred = req["starred"].as_bool().unwrap_or(false);
@@ -604,7 +652,7 @@ async fn handle_curation_star(
         .lock()
         .await
         .push(format!("star:{id}:{starred}"));
-    (StatusCode::OK, Json(json!({ "ok": true })))
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
 
 async fn handle_curation_rate(
@@ -663,27 +711,52 @@ async fn handle_curation_drop(
     if !check_soulbeet_auth(&st, &headers).await {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "message": "unauthorized" })));
     }
+    if let Some((status, body)) = st.curation_answer.lock().await.clone() {
+        let body = serde_json::from_str(&body).unwrap();
+        return (StatusCode::from_u16(status).unwrap(), Json(body));
+    }
     let Some(req) = body.get("req") else {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({ "message": "missing Dioxus req wrapper" })),
         );
     };
-    if st.fail_drop_409_permanent.load(Ordering::SeqCst) {
+    if st.drop_asks_first.load(Ordering::SeqCst) {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "song_id": req["song_id"],
+                "action": "confirmation_required",
+                "promoted_discovery": false,
+                "deleted_from_disk": false,
+                "archival_upgrade_queued": false,
+                "message": "Confirm removing 'Song' from disk"
+            })),
+        );
+    }
+    if st.drop_not_pending.load(Ordering::SeqCst) {
+        let message = "Track is no longer pending (already promoted, removed, or being promoted)";
         return (
             StatusCode::CONFLICT,
             Json(json!({
-                "message": "Track protected by another listener",
+                "message": message,
                 "code": 409,
-                "details": {
-                    "code": "delete_blocked_by_other_user",
-                    "stage": "delete",
-                    "message": "Track protected by another listener",
-                    "retry": "not_retryable",
-                    "retry_advice": "not_retryable"
-                }
+                "data": { "ServerError": { "message": message, "code": 409, "details": {
+                    "code": "expired_handle",
+                    "stage": "input",
+                    "message": message,
+                    "retry": "not_retryable"
+                } } }
             })),
         );
+    }
+    if st.fail_drop_409_permanent.load(Ordering::SeqCst) {
+        return refusal(json!({
+            "code": "delete_blocked_by_other_user",
+            "stage": "delete",
+            "message": "Track protected by another listener",
+            "retry": "not_retryable"
+        }));
     }
     let id = req["song_id"].as_str().unwrap_or_default();
     st.curation_log.lock().await.push(format!("drop:{id}"));
@@ -880,7 +953,7 @@ async fn handle_get_playlists(State(st): State<Arc<StubState>>) -> Json<Value> {
         json!({
             "id": "pl-disc",
             "name": "Balanced",
-            "comment": "Soulbeet Discovery - Balanced",
+            "comment": "Soulbeet discovery (Balanced)",
             "owner": "alice",
             "songCount": 1,
             "duration": 369,
@@ -944,7 +1017,7 @@ async fn handle_get_playlist(
     let (name, comment) = match pl_id.as_str() {
         "pl1" => ("Noël à la Française", json!("soulbeet:contextual:winter_holiday")),
         "pl-static" => ("Roadtrip Favorites", Value::Null),
-        "pl-disc" => ("Balanced", json!("Soulbeet Discovery - Balanced")),
+        "pl-disc" => ("Balanced", json!("Soulbeet discovery (Balanced)")),
         "pl-moment" => ("Soulbeet: Drive", json!("soulbeet:contextual:drive")),
         "pl-custom-smart" => ("90s Classics", json!("Custom smart playlist")),
         _ => ("Temp Mix", Value::Null),
@@ -977,14 +1050,25 @@ async fn handle_get_playlist(
     }))
 }
 
-async fn handle_get_starred2() -> Json<Value> {
+async fn handle_get_starred2(State(st): State<Arc<StubState>>) -> Json<Value> {
+    let songs: Vec<Value> = (st.starred.lock().await.iter())
+        .map(|id| json!({ "id": id, "title": id, "starred": "2026-11-20T10:00:00Z" }))
+        .collect();
+    let entered = st.starred2_entered.lock().await.clone();
+    if let Some(entered) = entered {
+        entered.notify_one();
+    }
+    let release = st.starred2_release.lock().await.clone();
+    if let Some(release) = release {
+        release.notified().await;
+    }
     Json(json!({
         "subsonic-response": {
             "status": "ok",
             "starred2": {
                 "artist": [{ "id": "ar1", "name": "Daft Punk", "albumCount": 2 }],
                 "album": [{ "id": "al1", "name": "Random Access Memories", "artist": "Daft Punk" }],
-                "song": []
+                "song": songs
             }
         }
     }))
@@ -1005,6 +1089,7 @@ async fn handle_search3(
     State(st): State<Arc<StubState>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Json<Value> {
+    let starred = st.starred.lock().await.clone();
     let entered = st.search3_entered_notify.lock().await.clone();
     if let Some(entered) = entered {
         entered.notify_one();
@@ -1057,6 +1142,9 @@ async fn handle_search3(
                 if r > 0 {
                     obj["userRating"] = json!(r);
                 }
+            }
+            if starred.iter().any(|song| song == id) {
+                obj["starred"] = json!("2026-11-20T10:00:00Z");
             }
             obj
         })
@@ -1291,12 +1379,13 @@ async fn handle_ws_socket(
                     .send(Message::Binary(serde_json::to_vec(&event).unwrap().into()))
                     .await;
             }
-            ConnectClientMessageDto::TransferTo { snapshot, .. } => {
+            ConnectClientMessageDto::TransferTo { snapshot, move_id, .. } => {
                 let event = ConnectServerEventDto::Command {
                     from_device_id: "desktop-1".to_string(),
                     command: ConnectCommandDto::TransferPlayback {
                         from_device_id: "desktop-1".to_string(),
                         snapshot,
+                        move_id,
                     },
                 };
                 let _ = socket
@@ -1545,6 +1634,7 @@ async fn lru_cache_eviction_subsonic_error_guard_and_path_safety() {
                 cover_art_id: Some("ca-1".to_string()),
                 path: None,
                 starred: false,
+                starred_at: None,
                 user_rating: 0,
                 play_count: 0,
                 last_played_at: None,
@@ -1755,7 +1845,7 @@ async fn manual_pins_survive_offline_and_recheck_files_without_restoring_removed
     let pin = PinTarget::Track("s1".into());
     core.set_offline_only(true);
     assert_eq!(core.pin(&pin).await.unwrap(), ["s1"]);
-    assert_eq!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap(), ["s1"]);
+    assert_eq!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().missing, ["s1"]);
 
     core.set_offline_only(false);
     let entry = core
@@ -1763,9 +1853,9 @@ async fn manual_pins_survive_offline_and_recheck_files_without_restoring_removed
         .await
         .unwrap();
     assert!(entry.pinned);
-    assert!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().is_empty());
+    assert!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().missing.is_empty());
     tokio::fs::write(&entry.local_path, b"partial").await.unwrap();
-    assert_eq!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap(), ["s1"]);
+    assert_eq!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().missing, ["s1"]);
     core.set_offline_only(true);
     assert!(matches!(
         core.resolve_playback_source("s1", &AudioQualityProfile::LosslessFlac).await,
@@ -1773,10 +1863,10 @@ async fn manual_pins_survive_offline_and_recheck_files_without_restoring_removed
     ));
 
     tokio::fs::remove_file(entry.local_path).await.unwrap();
-    assert_eq!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap(), ["s1"]);
+    assert_eq!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().missing, ["s1"]);
 
     core.unpin(&pin).await.unwrap();
-    assert!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().is_empty());
+    assert!(core.cache().pending_manual_pin_tracks(&pin).await.unwrap().missing.is_empty());
     assert!(core.list_pinned_targets().await.unwrap().is_empty());
 }
 
@@ -1964,7 +2054,7 @@ async fn outbox_bootstrap_never_submits_a_discovery_preview() {
 }
 
 #[tokio::test]
-async fn outbox_bootstrap_failure_preserves_attempts_and_song_order() {
+async fn outbox_bootstrap_failure_preserves_attempts_and_holds_back_no_heart() {
     let dir = TempDir::new().unwrap();
     let (state, mut core) = restored_outbox(&dir).await;
     core.enqueue_mutation(queued_play("s1")).await.unwrap();
@@ -1975,7 +2065,8 @@ async fn outbox_bootstrap_failure_preserves_attempts_and_song_order() {
         .execute(core.pool())
         .await
         .unwrap();
-    let pending = core.pending_outbox().await.unwrap()[..3].to_vec();
+    let mut pending = core.pending_outbox().await.unwrap();
+    pending.retain(|row| row.kind == "scrobble");
     for missing in [true, false] {
         state
             .bootstrap_returns_no_navidrome
@@ -1985,12 +2076,19 @@ async fn outbox_bootstrap_failure_preserves_attempts_and_song_order() {
         }
         let before = now_unix();
         let report = core.drain_outbox().await.unwrap();
-        assert_eq!(report.remaining, 3);
+        assert_eq!(report.remaining, 2);
         assert_eq!(report.failed, 0);
         assert!(report.next_retry_at.unwrap() > before);
-        assert_eq!(core.pending_outbox().await.unwrap(), pending);
+        let mut waiting = core.pending_outbox().await.unwrap();
+        for row in &mut waiting {
+            // Tries that reach nobody are counted beside the attempts.
+            let mut change: Value = serde_json::from_str(&row.payload_json).unwrap();
+            change.as_object_mut().unwrap().remove("unreached");
+            row.payload_json = change.to_string();
+        }
+        assert_eq!(waiting, pending);
         assert!(core.dead_letter_outbox().await.unwrap().is_empty());
-        assert_eq!(*state.curation_log.lock().await, ["star:s3:true"]);
+        assert_eq!(*state.curation_log.lock().await, ["star:s1:true", "star:s3:true"]);
         let waiting = core.drain_outbox().await.unwrap();
         assert_eq!(waiting.next_retry_at, report.next_retry_at);
         assert_eq!(
@@ -2014,11 +2112,11 @@ async fn outbox_bootstrap_failure_preserves_attempts_and_song_order() {
         &["s1", "s2"],
     )
     .await;
-    assert_eq!(core.drain_outbox().await.unwrap().replayed, 3);
+    assert_eq!(core.drain_outbox().await.unwrap().replayed, 2);
     assert_eq!(state.bootstrap_hits.load(Ordering::SeqCst), 3);
     assert_eq!(
         *state.curation_log.lock().await,
-        ["star:s3:true", "scrobble:s1", "star:s1:true", "scrobble:s2"]
+        ["star:s1:true", "star:s3:true", "scrobble:s1", "scrobble:s2"]
     );
 }
 
@@ -2065,6 +2163,168 @@ async fn failed_rating_schedules_only_the_head_of_the_song_queue_until_it_succee
     assert_eq!(retried.replayed, 2);
     assert_eq!(retried.next_retry_at, None);
     assert_eq!(*state.curation_log.lock().await, ["rate:s1:4", "star:s1:true"]);
+}
+
+/// A library with the songs `s1` to `s3`.
+async fn synced_core(dir: &TempDir, state: &Arc<StubState>) -> SoulbeetCore {
+    state.new_album_enabled.store(true, Ordering::SeqCst);
+    let base_url = start_stub_server(state.clone()).await;
+    let core = SoulbeetCore::init(test_config(dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    core.sync_now(true).await.unwrap();
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_some());
+    core
+}
+
+fn removal_of(song_id: &str, confirm_delete: bool) -> OutboxMutation {
+    OutboxMutation::Drop {
+        song_id: song_id.to_string(),
+        discovery_track_id: None,
+        confirm_delete,
+    }
+}
+
+fn favorite(song_id: &str) -> OutboxMutation {
+    OutboxMutation::Star {
+        song_id: song_id.to_string(),
+        starred: true,
+        discovery_track_id: None,
+    }
+}
+
+#[tokio::test]
+async fn a_refused_drop_stays_a_failed_change_until_it_is_tried_again() {
+    let state = Arc::new(StubState::default());
+    state.fail_drop_409_permanent.store(true, Ordering::SeqCst);
+    let dir = TempDir::new().unwrap();
+    let core = synced_core(&dir, &state).await;
+
+    core.enqueue_mutation(removal_of("s3", false)).await.unwrap();
+    core.drain_outbox().await.unwrap();
+    core.sync_now(false).await.unwrap();
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_none());
+    assert_eq!(core.outbox_summary().await.unwrap().dead_letter_count, 1);
+
+    state.fail_drop_409_permanent.store(false, Ordering::SeqCst);
+    core.drain_outbox().await.unwrap();
+    assert!(state.curation_log.lock().await.is_empty(), "nothing sends it by itself");
+    assert_eq!(core.retry_dead_letters().await.unwrap(), 1);
+    core.drain_outbox().await.unwrap();
+    assert_eq!(*state.curation_log.lock().await, ["drop:s3"]);
+    assert_eq!(core.outbox_summary().await.unwrap().dead_letter_count, 0);
+}
+
+#[tokio::test]
+async fn signing_out_gives_up_only_drops_and_deletions() {
+    let state = Arc::new(StubState::default());
+    let dir = TempDir::new().unwrap();
+    let core = synced_core(&dir, &state).await;
+
+    core.enqueue_mutation(removal_of("s3", true)).await.unwrap();
+    core.enqueue_mutation(favorite("s1")).await.unwrap();
+    assert_eq!(core.discard_removals().await.unwrap(), ["s3"]);
+    let left = core.pending_outbox().await.unwrap();
+    assert_eq!(left.iter().map(|row| row.kind.as_str()).collect::<Vec<_>>(), ["star"]);
+    core.drain_outbox().await.unwrap();
+    assert_eq!(*state.curation_log.lock().await, ["star:s1:true"]);
+    core.sync_now(false).await.unwrap();
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_drop_that_failed_is_still_there_to_retry_after_signing_out() {
+    let state = Arc::new(StubState::default());
+    state.fail_drop_409_permanent.store(true, Ordering::SeqCst);
+    let dir = TempDir::new().unwrap();
+    let core = synced_core(&dir, &state).await;
+
+    core.enqueue_mutation(removal_of("s3", false)).await.unwrap();
+    core.enqueue_mutation(removal_of("s2", true)).await.unwrap();
+    core.drain_outbox().await.unwrap();
+    assert_eq!(core.outbox_summary().await.unwrap().dead_letter_count, 2);
+
+    assert!(core.discard_removals().await.unwrap().is_empty());
+    let failed = core.dead_letter_outbox().await.unwrap();
+    assert_eq!(failed.iter().map(|row| row.song_id.as_str()).collect::<Vec<_>>(), ["s3"]);
+
+    state.fail_drop_409_permanent.store(false, Ordering::SeqCst);
+    assert_eq!(core.retry_dead_letters().await.unwrap(), 1);
+    core.drain_outbox().await.unwrap();
+    assert_eq!(*state.curation_log.lock().await, ["drop:s3"], "the refused deletion is over");
+}
+
+#[tokio::test]
+async fn the_last_try_before_signing_out_waits_for_nothing() {
+    let state = Arc::new(StubState::default());
+    let dir = TempDir::new().unwrap();
+    let core = synced_core(&dir, &state).await;
+
+    state.fail_star_409_retryable.store(true, Ordering::SeqCst);
+    core.enqueue_mutation(favorite("s1")).await.unwrap();
+    core.drain_outbox().await.unwrap();
+    state.fail_star_409_retryable.store(false, Ordering::SeqCst);
+    assert_eq!(core.drain_outbox().await.unwrap().remaining, 1, "its next turn is later");
+    assert_eq!(core.drain_outbox_last(&AtomicBool::new(false)).await.unwrap().remaining, 0);
+    assert_eq!(*state.curation_log.lock().await, ["star:s1:true"]);
+}
+
+#[tokio::test]
+async fn a_removal_sent_past_the_outbox_leaves_nothing_there() {
+    let state = Arc::new(StubState::default());
+    let dir = TempDir::new().unwrap();
+    let core = synced_core(&dir, &state).await;
+
+    core.send_mutation_now(&removal_of("s3", true)).await.unwrap();
+    assert_eq!(*state.curation_log.lock().await, vec!["drop:s3".to_string()]);
+    state.fail_drop_409_permanent.store(true, Ordering::SeqCst);
+    assert!(core.send_mutation_now(&removal_of("s2", true)).await.is_err());
+    let left = core.outbox_summary().await.unwrap();
+    assert_eq!((left.pending_count, left.dead_letter_count), (0, 0));
+}
+
+#[tokio::test]
+async fn a_drop_of_a_song_that_was_kept_meanwhile_leaves_it_in_the_library() {
+    // The server refuses a pick that is no longer pending, and asks about any other song.
+    for discovery_track_id in [Some("d3".to_string()), None] {
+        a_late_drop_leaves_the_song(discovery_track_id).await;
+    }
+}
+
+async fn a_late_drop_leaves_the_song(discovery_track_id: Option<String>) {
+    let state = Arc::new(StubState::default());
+    state.new_album_enabled.store(true, Ordering::SeqCst);
+    state.drop_not_pending.store(discovery_track_id.is_some(), Ordering::SeqCst);
+    state.drop_asks_first.store(discovery_track_id.is_none(), Ordering::SeqCst);
+    let base_url = start_stub_server(state.clone()).await;
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    core.sync_now(true).await.unwrap();
+
+    core.enqueue_mutation(OutboxMutation::Drop {
+        song_id: "s3".to_string(),
+        discovery_track_id,
+        confirm_delete: false,
+    })
+    .await
+    .unwrap();
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_none());
+
+    let report = core.drain_outbox().await.unwrap();
+    assert_eq!((report.failed, report.remaining), (0, 0));
+    assert_eq!(core.outbox().dead_lettered().await.unwrap().len(), 0, "nothing is left to retry");
+    let hidden: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM dropped_song_tombstones WHERE song_id = 's3')
+              + (SELECT COUNT(*) FROM discovery_tracks WHERE song_id = 's3' AND status = 'removed')",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(hidden, 0);
+    core.sync_now(false).await.unwrap();
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_some());
 }
 
 #[tokio::test]
@@ -2143,27 +2403,28 @@ async fn outbox_enforces_409_retryable_fifo_backoff_dead_letters_permanent_and_s
     assert_eq!(s1.play_count, 1);
 
     // First drain:
-    // - star:s1 returns HTTP 409 retryable -> MUST NOT be deleted, enters backoff, blocks rate:s1 & scrobble:s1
+    // - star:s1 returns HTTP 409 retryable -> MUST NOT be deleted, enters backoff, blocks rate:s1
+    // - scrobble:s1 goes to the music server, which has nothing to do with that
     // - drop:s3 returns HTTP 409 not_retryable -> dead-lettered (does NOT block s2)
     // - keep:s2 succeeds!
     // - corrupt-1 is dead-lettered without aborting drain!
     let first = core.drain_outbox().await.unwrap();
-    assert_eq!(first.replayed, 1);
+    assert_eq!(first.replayed, 2);
     assert_eq!(first.failed, 3); // star:s1 (retryable) + drop:s3 (permanent) + corrupt-1
-    assert_eq!(first.remaining, 3); // star:s1, rate:s1, scrobble:s1
-    assert_eq!(*state.curation_log.lock().await, vec!["keep:s2".to_string()]);
+    assert_eq!(first.remaining, 2); // star:s1, rate:s1
+    assert_eq!(*state.curation_log.lock().await, ["scrobble:s1", "keep:s2"]);
     assert_eq!(core.outbox().dead_lettered().await.unwrap().len(), 2);
 
     // CRITICAL FIFO BACKOFF CHECK: Drain AGAIN immediately while star:s1 is still in retry backoff
-    // (next_retry_at > now). Even though rate:s1 and scrobble:s1 have next_retry_at == 0,
-    // they MUST remain blocked behind star:s1 and NEVER overtake it!
+    // (next_retry_at > now). Even though rate:s1 has next_retry_at == 0,
+    // it MUST remain blocked behind star:s1 and NEVER overtake it!
     state.fail_star_409_retryable.store(false, Ordering::SeqCst);
     let while_backed_off = core.drain_outbox().await.unwrap();
     assert_eq!(while_backed_off.replayed, 0);
     assert_eq!(while_backed_off.failed, 0);
-    assert_eq!(while_backed_off.remaining, 3);
+    assert_eq!(while_backed_off.remaining, 2);
     assert_eq!(while_backed_off.next_retry_at, first.next_retry_at);
-    assert_eq!(*state.curation_log.lock().await, vec!["keep:s2".to_string()]);
+    assert_eq!(*state.curation_log.lock().await, ["scrobble:s1", "keep:s2"]);
 
     // Clear retry backoff timestamp to simulate backoff expiry.
     sqlx::query("UPDATE mutation_outbox SET next_retry_at = 0 WHERE dead_letter = 0")
@@ -2172,7 +2433,7 @@ async fn outbox_enforces_409_retryable_fifo_backoff_dead_letters_permanent_and_s
         .unwrap();
 
     let second = core.drain_outbox().await.unwrap();
-    assert_eq!(second.replayed, 3);
+    assert_eq!(second.replayed, 2);
     assert_eq!(second.failed, 0);
     assert_eq!(second.remaining, 0);
     assert_eq!(second.next_retry_at, None, "dead letters must not trigger retries");
@@ -2180,12 +2441,7 @@ async fn outbox_enforces_409_retryable_fifo_backoff_dead_letters_permanent_and_s
     // Exact FIFO order preserved for s1!
     assert_eq!(
         *state.curation_log.lock().await,
-        vec![
-            "keep:s2".to_string(),
-            "star:s1:true".to_string(),
-            "rate:s1:5".to_string(),
-            "scrobble:s1".to_string(),
-        ]
+        ["scrobble:s1", "keep:s2", "star:s1:true", "rate:s1:5"]
     );
 }
 
@@ -2247,6 +2503,7 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
             cover_art_id: None,
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 5,
             last_played_at: None,
@@ -2284,6 +2541,7 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
             cover_art_id: None,
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 2,
             last_played_at: None,
@@ -2479,8 +2737,10 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
     assert!(offline_hit.remote_tracks.is_empty());
     assert!(offline_hit.remote_albums.is_empty());
     assert!(offline_hit.remote_artists.is_empty());
-    let offline_remote = core.search_remote("Daft Punk", None, 10).await.unwrap();
-    assert!(offline_remote.tracks.is_empty());
+    assert!(matches!(
+        core.search_remote("Daft Punk", None, 10).await,
+        Err(CoreError::Offline(_))
+    ));
     assert!(matches!(
         core.get_remote_album("dz-al-hw").await,
         Err(CoreError::Offline(_))
@@ -2650,6 +2910,7 @@ async fn android_auto_browse_bounds_az_buckets_voice_search_and_ignition_resumpt
                 cover_art_id: None,
                 path: None,
                 starred: true,
+                starred_at: None,
                 user_rating: 5,
                 play_count: 3,
                 last_played_at: None,
@@ -2809,6 +3070,7 @@ async fn android_auto_browse_bounds_az_buckets_voice_search_and_ignition_resumpt
         queue_track_ids: vec!["tr-noel".to_string(), "tr-dp".to_string()],
         shuffle_order: vec![1, 0],
         endless_indices: vec![0],
+        pick_indices: Vec::new(),
         current_index: 1,
         position_ms: 42_500,
         is_playing: true,
@@ -2886,6 +3148,8 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
         queue_window_start: 0,
         volume: 0.85,
         is_pending_discovery: false,
+        starred: None,
+        rating: None,
         updated_at_unix: now_unix(),
         updated_at_ms: now_unix() * 1000,
         shuffle: false,
@@ -2896,6 +3160,8 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
         endless: false,
         suffix: None,
         content_type: None,
+        receipt: None,
+        moved_away: false,
     };
 
     // Populate snapshot for android-1 via UpdateState -> PlaybackUpdated
@@ -2916,7 +3182,7 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
 
     // Handoff command over Binary frame
     core.connect_client()
-        .transfer_playback_to("android-1".to_string(), snapshot)
+        .transfer_playback_to("android-1".to_string(), snapshot, Some("m1".to_string()))
         .await
         .unwrap();
     let handoff = tokio::time::timeout(Duration::from_secs(3), rx.recv())
@@ -2925,10 +3191,11 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
         .unwrap();
     match handoff {
         ConnectServerEventDto::Command {
-            command: ConnectCommandDto::TransferPlayback { from_device_id, .. },
+            command: ConnectCommandDto::TransferPlayback { from_device_id, move_id, .. },
             ..
         } => {
             assert_eq!(from_device_id, "desktop-1");
+            assert_eq!(move_id.as_deref(), Some("m1"));
         }
         other => panic!("expected TransferPlayback command, got {other:?}"),
     }
@@ -3060,6 +3327,7 @@ async fn outbox_separates_keep_drop_star_from_ratings_and_hides_empty_seasonal_p
                 cover_art_id: None,
                 path: Some(format!("Discovery/Balanced/{id}.flac")),
                 starred: false,
+                starred_at: None,
                 user_rating: 0,
                 play_count: 0,
                 last_played_at: None,
@@ -3512,7 +3780,8 @@ async fn hardening_outbox_concurrency_dead_letter_retry_after_and_url_redaction(
                             )
                                 .into_response();
                         }
-                        (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response()
+                        let said = Json(json!({ "message": "boom", "code": 500 }));
+                        (StatusCode::INTERNAL_SERVER_ERROR, said).into_response()
                     }
                 }
             }),
@@ -3639,7 +3908,7 @@ async fn hardening_outbox_concurrency_dead_letter_retry_after_and_url_redaction(
     let closed_port = closed_listener.local_addr().unwrap().port();
     drop(closed_listener);
     let sub = client_core::subsonic::SubsonicClient::new(
-        reqwest::Client::new(),
+        client_core::api_http_client_builder().build().unwrap(),
         NavidromeCredentials {
             base_url: format!("http://127.0.0.1:{closed_port}"),
             username: "alice".into(),
@@ -3687,6 +3956,7 @@ async fn hardening_fts5_nfd_auto_the_sort_corrupt_session_and_full_sync_prune() 
             cover_art_id: None,
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 1,
             last_played_at: None,
@@ -3918,6 +4188,7 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
             cover_art_id: Some("al-1".into()),
             path: None,
             starred: true,
+            starred_at: None,
             user_rating: 5,
             play_count: 10,
             last_played_at: None,
@@ -3955,6 +4226,7 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
             cover_art_id: Some("al-1".into()),
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 1,
             play_count: 0,
             last_played_at: None,
@@ -4396,6 +4668,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
             cover_art_id: Some("tr-star-art".into()),
             path: None,
             starred: true,
+            starred_at: None,
             user_rating: 5,
             play_count: 3,
             last_played_at: None,
@@ -4433,6 +4706,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
             cover_art_id: Some("tr-off-art".into()),
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 0,
             last_played_at: None,
@@ -4478,6 +4752,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
             cover_art_id: Some("tr-ignore-art".into()),
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 0,
             last_played_at: None,
@@ -4622,64 +4897,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
 }
 
 #[tokio::test]
-async fn classify_playlist_and_playlist_nodes_sleeves_and_fallback_cover() {
-    use client_core::sync::classify_playlist;
-
-    assert_eq!(
-        classify_playlist("Comfort Zone", None),
-        ("discovery".into(), Some("comfort".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("Comfort Mix", None),
-        ("discovery".into(), Some("comfort".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("Fresh Picks", None),
-        ("discovery".into(), Some("weekly_radar".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("Fresh Arrivals", None),
-        ("discovery".into(), Some("fresh_arrivals".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("Christmas Mix", None),
-        ("seasonal".into(), Some("winter_holiday".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("Christmas", None),
-        ("seasonal".into(), Some("winter_holiday".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("Winter Holiday", None),
-        ("seasonal".into(), Some("winter_holiday".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("Holiday Mix", None),
-        ("seasonal".into(), Some("winter_holiday".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("NOËL", None),
-        ("seasonal".into(), Some("winter_holiday".into()), true)
-    );
-    // Personal user playlists containing "Holiday" or "Noel" must NOT be hijacked as seasonal.
-    assert_eq!(
-        classify_playlist("Summer Holiday Roadtrip", None),
-        ("user".into(), None, false)
-    );
-    assert_eq!(
-        classify_playlist("Noel Gallagher Essentials", None),
-        ("user".into(), None, false)
-    );
-    // Explicit soulbeet:contextual slug still takes precedence over name heuristics.
-    assert_eq!(
-        classify_playlist("Holiday Cozy", Some("soulbeet:contextual:cozy_winter")),
-        ("seasonal".into(), Some("cozy_winter".into()), true)
-    );
-    assert_eq!(
-        classify_playlist("[T] 3+ Stars - Random", Some("Smart playlist")),
-        ("smart".into(), None, true)
-    );
-
+async fn playlist_nodes_have_sleeves_and_a_fallback_cover() {
     // Verify playlist_nodes: curated playlists get sleeve_slug with cover_art_id cleared,
     // while user/custom smart playlists keep cover_art_id or fall back to first track's cover_art_id.
     let dir = TempDir::new().unwrap();
@@ -4709,6 +4927,7 @@ async fn classify_playlist_and_playlist_nodes_sleeves_and_fallback_cover() {
             cover_art_id: Some("ca-first-track".into()),
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 4,
             play_count: 1,
             last_played_at: None,
@@ -5642,6 +5861,7 @@ async fn delete_playlist_local_removes_playlist_tracks_pins_and_rejects_syntheti
             cover_art_id: None,
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 0,
             last_played_at: None,
@@ -5814,6 +6034,7 @@ async fn list_tracks_sorts_filters_and_paginates_accurately() {
             cover_art_id: Some(format!("ca-{id}")),
             path: Some(format!("/music/{id}.flac")),
             starred,
+            starred_at: None,
             user_rating,
             play_count,
             last_played_at: None,
@@ -6150,6 +6371,7 @@ async fn list_tracks_recently_added_uses_created_at_with_album_fallback_and_igno
             cover_art_id: None,
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 0,
             last_played_at: None,
@@ -6804,6 +7026,7 @@ async fn discovery_tracks_hydrate_across_all_read_paths_and_suppress_outbox_scro
         cover_art_id: None,
         path: path.map(ToString::to_string),
         starred: false,
+        starred_at: None,
         user_rating: 0,
         play_count: 0,
         last_played_at: None,
@@ -7331,6 +7554,7 @@ async fn outbox_drop_purges_track_sonic_offline_and_excludes_from_endless_while_
             cover_art_id: None,
             path: Some("Owned Artist/Owned Album/01.flac".to_string()),
             starred: false,
+            starred_at: None,
             user_rating: 0,
             play_count: 0,
             last_played_at: None,
@@ -10484,6 +10708,7 @@ async fn auto_pin_drive_mix_pins_rotates_evicts_and_releases_on_toggle_off() {
                 cover_art_id: None,
                 path: None,
                 starred: false,
+                starred_at: None,
                 user_rating: 4,
                 play_count: 10 - idx as i64,
                 last_played_at: None,
@@ -10554,6 +10779,7 @@ async fn auto_pin_drive_mix_pins_rotates_evicts_and_releases_on_toggle_off() {
         .pending_manual_pin_tracks(&PinTarget::DriveMix)
         .await
         .unwrap()
+        .missing
         .is_empty());
 
     // Re-running auto-cache rules recomputes pins: d1 & d2 become unpinned and are evicted under the 2500-byte budget!
@@ -10624,6 +10850,7 @@ async fn offline_drive_mix_excludes_low_ratings_caps_artists_and_ranks_by_audio_
         cover_art_id: None,
         path: None,
         starred,
+        starred_at: None,
         user_rating: rating,
         play_count: 3,
         last_played_at: None,
@@ -10732,230 +10959,6 @@ async fn offline_drive_mix_excludes_low_ratings_caps_artists_and_ranks_by_audio_
         hero_pos.is_some() && (sleepy_pos.is_none() || hero_pos < sleepy_pos),
         "high-energy steady-tempo track must outrank sleepy track even when sleepy track is starred"
     );
-}
-
-#[tokio::test]
-async fn offline_mood_radios_separate_tracks_via_sonic_meta_and_replaygain_with_artist_cap() {
-    use client_core::auto_browse::{
-        AUTO_RADIO_MOOD_CHILL, AUTO_RADIO_MOOD_LATE_NIGHT, AUTO_RADIO_MOOD_UPBEAT,
-    };
-    use client_core::db::{replace_sonic_neighbors_tx, upsert_track};
-    use shared::endless::SonicNeighborsEntry;
-
-    let now = 1_700_000_000i64;
-    let make_track = |id: &str, artist: &str, rating: i64, rg: Option<f32>| LocalTrack {
-        id: id.into(),
-        title: format!("Song {id}"),
-        artist_id: Some(format!("ar-{artist}")),
-        artist_name: artist.into(),
-        album_id: Some("al-mood".into()),
-        album_name: "Moods".into(),
-        track_number: Some(1),
-        disc_number: Some(1),
-        duration_secs: 200,
-        year: Some(2024),
-        genre: None, // Intentionally empty genre tags to prove acoustic scoring!
-        bit_rate: Some(320),
-        suffix: Some("flac".into()),
-        content_type: Some("audio/flac".into()),
-        size_bytes: Some(4_000_000),
-        cover_art_id: None,
-        path: None,
-        starred: false,
-        user_rating: rating,
-        play_count: 1,
-        last_played_at: None,
-        musicbrainz_id: None,
-        is_discovery: false,
-        created_at: None,
-        rg_track_gain: rg,
-        rg_album_gain: None,
-        rg_track_peak: None,
-        rg_album_peak: None,
-        updated_at: now,
-    };
-
-    // 1. 100% track_sonic_meta (no genre tags) + 2-star exclusion + artist diversity cap
-    {
-        let dir = TempDir::new().unwrap();
-        let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000))
-            .await
-            .unwrap();
-
-        let mut sonic_entries = Vec::new();
-        // 55 upbeat tracks (10 from "SameArtist" + 45 distinct artists) + 1 two-star upbeat track
-        upsert_track(core.pool(), &make_track("up-2star", "BadUp", 2, None), false)
-            .await
-            .unwrap();
-        sonic_entries.push(SonicNeighborsEntry {
-            song_id: "up-2star".into(),
-            bpm: Some(132.0),
-            camelot_key: None,
-            energy: Some(0.90),
-            neighbors: vec![],
-        });
-        for i in 0..10 {
-            let id = format!("up-same-{i}");
-            upsert_track(core.pool(), &make_track(&id, "SameArtist", 5, None), false)
-                .await
-                .unwrap();
-            sonic_entries.push(SonicNeighborsEntry {
-                song_id: id,
-                bpm: Some(130.0),
-                camelot_key: None,
-                energy: Some(0.88),
-                neighbors: vec![],
-            });
-        }
-        for i in 0..48 {
-            let id = format!("up-dist-{i}");
-            upsert_track(core.pool(), &make_track(&id, &format!("UpArtist {i}"), 4, None), false)
-                .await
-                .unwrap();
-            sonic_entries.push(SonicNeighborsEntry {
-                song_id: id,
-                bpm: Some(126.0),
-                camelot_key: None,
-                energy: Some(0.82),
-                neighbors: vec![],
-            });
-        }
-        // 5 pure chill tracks (low energy, slow BPM)
-        for i in 0..5 {
-            let id = format!("ch-{i}");
-            upsert_track(core.pool(), &make_track(&id, &format!("ChillArtist {i}"), 4, None), false)
-                .await
-                .unwrap();
-            sonic_entries.push(SonicNeighborsEntry {
-                song_id: id,
-                bpm: Some(68.0),
-                camelot_key: None,
-                energy: Some(0.18),
-                neighbors: vec![],
-            });
-        }
-        // 5 late-night tracks (mid-low energy 0.42, steady 96 BPM)
-        for i in 0..5 {
-            let id = format!("ln-{i}");
-            upsert_track(core.pool(), &make_track(&id, &format!("NightArtist {i}"), 4, None), false)
-                .await
-                .unwrap();
-            sonic_entries.push(SonicNeighborsEntry {
-                song_id: id,
-                bpm: Some(96.0),
-                camelot_key: None,
-                energy: Some(0.42),
-                neighbors: vec![],
-            });
-        }
-        replace_sonic_neighbors_tx(core.pool(), &sonic_entries)
-            .await
-            .unwrap();
-
-        let upbeat = core
-            .auto_browse()
-            .children(AUTO_RADIO_MOOD_UPBEAT, false)
-            .await
-            .unwrap();
-        assert_eq!(upbeat.len(), 50);
-        assert!(upbeat.iter().all(|n| n.id.starts_with("track:up-")));
-        assert!(!upbeat.iter().any(|n| n.id == "track:up-2star"));
-        let same_cnt = upbeat
-            .iter()
-            .filter(|n| n.id.starts_with("track:up-same-"))
-            .count();
-        assert!(
-            same_cnt <= 2,
-            "artist diversity cap must limit SameArtist to <= 2 in mood radio, got {same_cnt}"
-        );
-
-        let chill = core
-            .auto_browse()
-            .children(AUTO_RADIO_MOOD_CHILL, false)
-            .await
-            .unwrap();
-        assert!(!chill.is_empty());
-        assert!(
-            chill.iter().all(|n| !n.id.starts_with("track:up-")),
-            "chill radio must never include high-energy upbeat tracks"
-        );
-
-        let late_night = core
-            .auto_browse()
-            .children(AUTO_RADIO_MOOD_LATE_NIGHT, false)
-            .await
-            .unwrap();
-        assert_eq!(late_night.len(), 5);
-        assert!(
-            late_night.iter().all(|n| n.id.starts_with("track:ln-")),
-            "late_night radio must select the late-night pocket tracks, got {:?}",
-            late_night.iter().map(|n| &n.id).collect::<Vec<_>>()
-        );
-    }
-
-    // 2. 0% track_sonic_meta, NO genre tags -> ReplayGain loudness proxy separates moods cleanly
-    {
-        let dir = TempDir::new().unwrap();
-        let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000))
-            .await
-            .unwrap();
-
-        for i in 0..3 {
-            upsert_track(
-                core.pool(),
-                &make_track(&format!("rg-up-{i}"), &format!("Loud {i}"), 4, Some(-9.5)),
-                false,
-            )
-            .await
-            .unwrap();
-            upsert_track(
-                core.pool(),
-                &make_track(&format!("rg-ch-{i}"), &format!("Soft {i}"), 4, Some(-1.0)),
-                false,
-            )
-            .await
-            .unwrap();
-            upsert_track(
-                core.pool(),
-                &make_track(&format!("rg-ln-{i}"), &format!("Mid {i}"), 4, Some(-5.5)),
-                false,
-            )
-            .await
-            .unwrap();
-        }
-        upsert_track(
-            core.pool(),
-            &make_track("rg-up-2star", "Disliked", 2, Some(-9.5)),
-            false,
-        )
-        .await
-        .unwrap();
-
-        let up = core
-            .auto_browse()
-            .children(AUTO_RADIO_MOOD_UPBEAT, false)
-            .await
-            .unwrap();
-        assert_eq!(up.len(), 3);
-        assert!(up.iter().all(|n| n.id.starts_with("track:rg-up-")));
-        assert!(!up.iter().any(|n| n.id == "track:rg-up-2star"));
-
-        let ch = core
-            .auto_browse()
-            .children(AUTO_RADIO_MOOD_CHILL, false)
-            .await
-            .unwrap();
-        assert_eq!(ch.len(), 3);
-        assert!(ch.iter().all(|n| n.id.starts_with("track:rg-ch-")));
-
-        let ln = core
-            .auto_browse()
-            .children(AUTO_RADIO_MOOD_LATE_NIGHT, false)
-            .await
-            .unwrap();
-        assert_eq!(ln.len(), 3);
-        assert!(ln.iter().all(|n| n.id.starts_with("track:rg-ln-")));
-    }
 }
 
 #[tokio::test]
@@ -11299,6 +11302,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
             cover_art_id: None,
             path: None,
             starred: true,
+            starred_at: None,
             user_rating: 5,
             play_count: 5,
             last_played_at: None,
@@ -11345,7 +11349,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
         "disabling offline_priority on Soulbeet must clear local playlists.offline_priority"
     );
 
-    // Part B: Seed 9 Daily Mixes (6 core + 3 specialty, some with slug = None to test name fallback),
+    // Part B: Seed 9 Daily Mixes (6 core + 3 specialty),
     // 2 Right Now mixes, 3 Discover playlists + Discovery Triage, and 4 recent albums.
     for i in 1..=6 {
         let id = format!("mix:taste_island_core_{i}");
@@ -11361,12 +11365,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
                 cover_art_id: None,
                 is_smart: true,
                 kind: "moment".into(),
-                // Test name fallback on Daily Mix 1..2 (slug = None) and explicit slug on 3..6
-                slug: if i <= 2 {
-                    None
-                } else {
-                    Some(format!("taste_island_core_{i}"))
-                },
+                slug: Some(format!("taste_island_core_{i}")),
                 changed_at: None,
                 offline_priority: false,
                 updated_at: now + i,
@@ -11378,10 +11377,10 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
             .await
             .unwrap();
     }
-    for (id, name) in [
-        ("pl-spec-holiday", "Holiday & Christmas"),
-        ("pl-spec-musical", "Musicals & Showtunes"),
-        ("pl-spec-kids", "Kids & Family"),
+    for (id, name, slug) in [
+        ("pl-spec-holiday", "Holiday & Christmas", "taste_island_specialty_holiday"),
+        ("pl-spec-musical", "Musicals & Showtunes", "taste_island_specialty_musical"),
+        ("pl-spec-kids", "Kids & Family", "taste_island_specialty_kids"),
     ] {
         upsert_playlist(
             core.pool(),
@@ -11395,7 +11394,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
                 cover_art_id: None,
                 is_smart: true,
                 kind: "moment".into(),
-                slug: None, // Forces name-based sleeve resolution ahead of seasonal christmas!
+                slug: Some(slug.into()),
                 changed_at: None,
                 offline_priority: false,
                 updated_at: now,
@@ -11508,6 +11507,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
         updated_at: now - 7_200,
         shuffle_order: Vec::new(),
         endless_indices: Vec::new(),
+        pick_indices: Vec::new(),
     }).await.unwrap();
     let resumed = core.auto_children(AUTO_TAB_FOR_YOU).await.unwrap();
     assert_eq!(resumed.len(), AUTO_FOR_YOU_LIMIT);
@@ -11518,7 +11518,6 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
     assert!(resumed.iter().all(|n| !n.id.starts_with("album:")));
     assert!(resumed.iter().any(|n| n.id == AUTO_FOR_YOU_TRIAGE));
 
-    // Verify Daily Mix 1 name-fallback sleeve mapping
     let dm1 = for_you
         .iter()
         .find(|n| n.id == "playlist:mix:taste_island_core_1")
@@ -11544,7 +11543,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
             cover_art_id: None,
             is_smart: true,
             kind: "moment".into(),
-            slug: None,
+            slug: Some("taste_island_specialty_holiday".into()),
             changed_at: None,
             offline_priority: false,
             updated_at: now,
@@ -11564,7 +11563,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
             cover_art_id: None,
             is_smart: true,
             kind: "moment".into(),
-            slug: None,
+            slug: Some("taste_island_specialty_musical".into()),
             changed_at: None,
             offline_priority: false,
             updated_at: now,
@@ -11584,7 +11583,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
             cover_art_id: None,
             is_smart: true,
             kind: "moment".into(),
-            slug: None,
+            slug: Some("taste_island_specialty_kids".into()),
             changed_at: None,
             offline_priority: false,
             updated_at: now,
@@ -11841,16 +11840,16 @@ async fn contextual_mixes_sync_resets_stale_navidrome_offline_priority_and_handl
 
     // Seed three Navidrome-backed playlists:
     // 1. nav-winter (becomes priority in mode 0, then deactivated in mode 1 -> reset to 0)
-    // 2. nav-drive (slug = " drive " with offline_priority = true -> must stay 1)
-    // 3. nav-comment (comment contains offline_priority -> must stay 1)
+    // 2. nav-drive (the mark of the drive mix with offline_priority = true -> must stay 1)
+    // 3. nav-comment (the mark says offline_priority -> must stay 1)
     for (id, name, slug, comment, prio) in [
         ("nav-winter", "Winter", Some("winter"), None, false),
-        ("nav-drive", "Drive Mix", Some(" drive "), None, true),
+        ("nav-drive", "Drive Mix", Some(" drive "), Some("soulbeet:contextual:drive"), true),
         (
             "nav-comment",
             "Commute",
             Some("commute"),
-            Some("custom offline_priority tag"),
+            Some("soulbeet:contextual:commute offline_priority"),
             true,
         ),
     ] {
@@ -12243,9 +12242,9 @@ async fn seed_pre_manual_pins_db(db_path: &std::path::Path) {
             ('trk-season', 'Seasonal Song', 'Artist C', 'Album C', 220, 0, 4, 3, 100),
             ('trk-drive', 'Drive Song', 'Artist D', 'Album D', 230, 0, 5, 12, 100);
 
-        INSERT INTO playlists (id, name, kind, slug, song_count, duration_secs, updated_at) VALUES
-            ('pl-radar', 'Weekly Radar', 'radar', 'weekly-radar', 1, 210, 100),
-            ('pl-season', 'Winter Pack', 'seasonal', 'winter-pack', 1, 220, 100);
+        INSERT INTO playlists (id, name, comment, kind, slug, song_count, duration_secs, updated_at) VALUES
+            ('pl-radar', 'Weekly Radar', 'Auto-managed by Soulbeet discovery (Balanced)', 'radar', 'weekly-radar', 1, 210, 100),
+            ('pl-season', 'Winter Pack', 'soulbeet:contextual:winter-pack', 'seasonal', 'winter-pack', 1, 220, 100);
 
         INSERT INTO playlist_tracks (playlist_id, position, track_id) VALUES
             ('pl-radar', 0, 'trk-radar'),
@@ -12298,21 +12297,24 @@ async fn manual_pins_migration_preserves_desktop_dynamic_pins() {
         core.cache()
             .pending_manual_pin_tracks(&PinTarget::Starred)
             .await
-            .unwrap(),
+            .unwrap()
+            .missing,
         vec!["trk-star".to_string()]
     );
     assert_eq!(
         core.cache()
             .pending_manual_pin_tracks(&PinTarget::WeeklyRadar)
             .await
-            .unwrap(),
+            .unwrap()
+            .missing,
         vec!["trk-radar".to_string()]
     );
     assert_eq!(
         core.cache()
             .pending_manual_pin_tracks(&PinTarget::SeasonalPack("winter-pack".into()))
             .await
-            .unwrap(),
+            .unwrap()
+            .missing,
         vec!["trk-season".to_string()]
     );
 }
@@ -12364,7 +12366,8 @@ async fn manual_pins_migration_respects_android_auto_pin_policy_and_is_one_shot(
         core.cache()
             .pending_manual_pin_tracks(&PinTarget::Starred)
             .await
-            .unwrap(),
+            .unwrap()
+            .missing,
         vec!["trk-star".to_string()]
     );
     assert!(core
@@ -12372,6 +12375,7 @@ async fn manual_pins_migration_respects_android_auto_pin_policy_and_is_one_shot(
         .pending_manual_pin_tracks(&PinTarget::DriveMix)
         .await
         .unwrap()
+        .missing
         .is_empty());
 
     // Disabling auto_pin_drive_mix removes the automatic drive_mix pin while leaving manual pins intact.
@@ -12435,6 +12439,7 @@ async fn offline_exclusions_filters_deleted_and_truncated_private_cached_files()
                 cover_art_id: None,
                 path: Some(format!("/music/{id}.flac")),
                 starred: true,
+                starred_at: None,
                 user_rating: 5,
                 play_count: 10,
                 last_played_at: None,
@@ -12534,5 +12539,262 @@ async fn offline_exclusions_filters_deleted_and_truncated_private_cached_files()
             .map(|t| t.song_id.as_str())
             .collect::<Vec<_>>(),
         vec!["trk-ok"]
+    );
+}
+
+#[tokio::test]
+async fn starred_sync_preserves_starred_at_across_resyncs_outbox_and_server_unstar() {
+    let starred_payload = Arc::new(tokio::sync::RwLock::new(json!([
+        {
+            "id": "s-old",
+            "title": "Alpha Oldest",
+            "artistId": "ar1",
+            "artist": "Artist",
+            "albumId": "al1",
+            "album": "Album",
+            "duration": 200,
+            "playCount": 99,
+            "starred": "2026-12-01T10:00:00Z"
+        },
+        {
+            "id": "s-new",
+            "title": "Zebra Newest",
+            "artistId": "ar1",
+            "artist": "Artist",
+            "albumId": "al1",
+            "album": "Album",
+            "duration": 200,
+            "playCount": 1,
+            "starred": "2026-12-10T10:00:00.500Z"
+        },
+        {
+            "id": "s-mid",
+            "title": "Middle Track",
+            "artistId": "ar1",
+            "artist": "Artist",
+            "albumId": "al1",
+            "album": "Album",
+            "duration": 200,
+            "playCount": 50,
+            "starred": "2026-12-05T10:00:00Z"
+        }
+    ])));
+    let payload_for_starred = starred_payload.clone();
+    let payload_for_album = starred_payload.clone();
+
+    let app = Router::new()
+        .route(
+            "/rest/getArtists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "artists": { "index": [{ "artist": [{ "id": "ar1", "name": "Artist", "albumCount": 1 }] }] }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbumList2",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "albumList2": { "album": [{ "id": "al1", "name": "Album", "artistId": "ar1", "artist": "Artist", "songCount": 4 }] }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbum",
+            get(move || {
+                let p = payload_for_album.clone();
+                async move {
+                    let starred_songs = p.read().await.as_array().cloned().unwrap_or_default();
+                    let starred_map: std::collections::HashMap<String, serde_json::Value> =
+                        starred_songs
+                            .into_iter()
+                            .filter_map(|v| {
+                                let id = v.get("id")?.as_str()?.to_string();
+                                Some((id, v))
+                            })
+                            .collect();
+                    let base_songs = [
+                        ("s-old", "Alpha Oldest", 99),
+                        ("s-new", "Zebra Newest", 1),
+                        ("s-mid", "Middle Track", 50),
+                        ("s-local", "Beta Local Star", 0),
+                    ];
+                    let songs: Vec<serde_json::Value> = base_songs
+                        .into_iter()
+                        .map(|(id, title, plays)| {
+                            if let Some(st) = starred_map.get(id) {
+                                st.clone()
+                            } else {
+                                json!({
+                                    "id": id,
+                                    "title": title,
+                                    "artistId": "ar1",
+                                    "artist": "Artist",
+                                    "albumId": "al1",
+                                    "album": "Album",
+                                    "duration": 200,
+                                    "playCount": plays
+                                })
+                            }
+                        })
+                        .collect();
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "album": {
+                                "id": "al1",
+                                "name": "Album",
+                                "artistId": "ar1",
+                                "artist": "Artist",
+                                "songCount": songs.len(),
+                                "song": songs
+                            }
+                        }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/rest/getPlaylists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "playlists": { "playlist": [] } }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getStarred2",
+            get(move || {
+                let p = payload_for_starred.clone();
+                async move {
+                    let songs = p.read().await.clone();
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "starred2": { "artist": [], "album": [], "song": songs }
+                        }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/rest/search3",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "searchResult3": { "song": [] } }
+                }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let mut cfg = test_config(&dir, Some(base_url), 10_000_000);
+    cfg.soulbeet_base_url = None;
+    let core = SoulbeetCore::init(cfg).await.unwrap();
+
+    // 1. Full sync imports starred_at and sorts newest-starred-first (not A-Z or playCount).
+    core.sync_now(true).await.unwrap();
+    let order = |tracks: Vec<LocalTrack>| -> Vec<String> {
+        tracks.into_iter().map(|t| t.id).collect()
+    };
+    assert_eq!(
+        order(core.list_starred_tracks().await.unwrap()),
+        vec!["s-new", "s-mid", "s-old"]
+    );
+    let auto_nodes = core
+        .auto_browse()
+        .children(client_core::auto_browse::AUTO_PLAYLIST_STARRED, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        auto_nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+        vec!["track:s-new", "track:s-mid", "track:s-old"]
+    );
+
+    // 2. Subsequent sync rewrites updated_at to a single timestamp; starred order stays newest-first.
+    core.sync_now(false).await.unwrap();
+    assert_eq!(
+        order(core.list_starred_tracks().await.unwrap()),
+        vec!["s-new", "s-mid", "s-old"]
+    );
+
+    // 3. Optimistic local star lands at index 0 and survives a concurrent sync while pending.
+    core.enqueue_mutation(OutboxMutation::Star {
+        song_id: "s-local".into(),
+        starred: true,
+        discovery_track_id: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        order(core.list_starred_tracks().await.unwrap()),
+        vec!["s-local", "s-new", "s-mid", "s-old"]
+    );
+    core.sync_now(false).await.unwrap();
+    assert_eq!(
+        order(core.list_starred_tracks().await.unwrap()),
+        vec!["s-local", "s-new", "s-mid", "s-old"]
+    );
+
+    // 4. Local unstar removes track and clears starred_at immediately.
+    core.enqueue_mutation(OutboxMutation::Star {
+        song_id: "s-local".into(),
+        starred: false,
+        discovery_track_id: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        core.get_track("s-local").await.unwrap().unwrap().starred_at,
+        None
+    );
+    assert_eq!(
+        order(core.list_starred_tracks().await.unwrap()),
+        vec!["s-new", "s-mid", "s-old"]
+    );
+
+    // 5. Server unstar (removing s-mid from getStarred2) clears starred and starred_at.
+    *starred_payload.write().await = json!([
+        {
+            "id": "s-old",
+            "title": "Alpha Oldest",
+            "artistId": "ar1",
+            "artist": "Artist",
+            "albumId": "al1",
+            "album": "Album",
+            "duration": 200,
+            "playCount": 99,
+            "starred": "2026-12-01T10:00:00Z"
+        },
+        {
+            "id": "s-new",
+            "title": "Zebra Newest",
+            "artistId": "ar1",
+            "artist": "Artist",
+            "albumId": "al1",
+            "album": "Album",
+            "duration": 200,
+            "playCount": 1,
+            "starred": "2026-12-10T10:00:00.500Z"
+        }
+    ]);
+    core.sync_now(false).await.unwrap();
+    let mid = core.get_track("s-mid").await.unwrap().unwrap();
+    assert!(!mid.starred);
+    assert_eq!(mid.starred_at, None);
+    assert_eq!(
+        order(core.list_starred_tracks().await.unwrap()),
+        vec!["s-new", "s-old"]
     );
 }

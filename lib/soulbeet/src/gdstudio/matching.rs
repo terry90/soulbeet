@@ -10,7 +10,7 @@ use super::error::GdError;
 use crate::matching::assign::assign_tracks;
 use crate::matching::duration::{duration_score, DURATION_WEIGHT};
 use crate::matching::path::WantedTrack;
-use crate::matching::score::{group_score, MIN_SCORE_THRESHOLD};
+use crate::matching::score::{group_quality, group_score, MIN_SCORE_THRESHOLD};
 use crate::matching::text::{containment_sim, dice_sim, jaccard_sim, CleanedText};
 use crate::matching::version::version_veto;
 use shared::download::{
@@ -453,7 +453,7 @@ pub(crate) fn group(
     }
     let completeness = items.len() as f64 / wanted.tracks.len() as f64;
     let mean_match = items.iter().map(|i| i.match_score).sum::<f64>() / items.len() as f64;
-    let mean_quality = items.iter().map(|i| i.quality_score).sum::<f64>() / items.len() as f64;
+    let quality_score = group_quality(items.iter().map(|i| (i.is_lossless(), i.quality_score)));
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for i in &items {
         *counts.entry(i.quality.as_str()).or_default() += 1;
@@ -474,7 +474,7 @@ pub(crate) fn group(
                 .then(|| u32::try_from(wanted.tracks.len()).ok())
                 .flatten(),
             total_size: items.iter().filter_map(|i| i.size).sum(),
-            score: group_score(mean_match, completeness, mean_quality),
+            score: group_score(mean_match, completeness, quality_score),
             quality,
             items,
         }),

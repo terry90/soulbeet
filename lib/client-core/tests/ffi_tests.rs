@@ -18,15 +18,18 @@ use client_core::db::{
     upsert_playlist, upsert_track,
 };
 use client_core::ffi::{
-    default_cache_policy, CoreEventListener, FfiAcquireAndPlayEvent, FfiAcquireAndPlayStage,
+    connect_row_to_remove, default_cache_policy, CoreEventListener, FfiAcquireAndPlayEvent, FfiAcquireAndPlayStage,
     FfiAudioQualityProfile, FfiAutoBrowseGroupKind, FfiAutoDownloadEvent, FfiAutoNodeKind,
-    FfiCachePolicy, FfiCacheStats,
-    FfiClientConfig, FfiConnectCommand, FfiConnectEvent, FfiConnectRepeatMode, FfiConnectState,
-    FfiCurationPatch, FfiDevicePlatform, FfiDomainRevisions, FfiDrainReport, FfiError,
-    FfiManualReason, FfiNavidromeCredentials, FfiOutboxMutation, FfiPersistedPlaybackSession,
-    FfiPinTarget, FfiPlaybackSnapshot, FfiPlaybackSource, FfiShareDirection,
-    FfiShareTracksRequest, FfiSoulbeetAuth, FfiSyncReport, FfiTrackSort, FfiTransferSnapshot,
-    FfiUserNotification, FfiVoiceMatchKind, SoulbeetCoreHandle, TransferEventListener,
+    FfiCachePolicy, FfiCacheStats, FfiCheckOffer, FfiClientConfig, FfiConnectCommand,
+    FfiConnectEvent, FfiConnectRepeatMode, FfiConnectState, FfiCurationPatch, FfiDevicePlatform,
+    FfiDomainRevisions, FfiDrainReport, FfiError, FfiLibraryCheck, FfiLibraryImports, FfiLookEnd,
+    FfiManualReason, FfiMoveReceipt, FfiNavidromeCredentials, FfiNotListed, FfiOutboxMutation,
+    FfiPersistedPlaybackSession, FfiPinTarget, FfiPlaybackSnapshot, FfiPlaybackSource,
+    FfiShareDirection, FfiShareTracksRequest, FfiSongResult, FfiSoulbeetAuth, FfiSyncReport,
+    FfiTrackSort, FfiTransferAction, FfiTransferGroup, FfiTransferNote, FfiTransferProblem,
+    FfiTransferResult, FfiTransferSection, FfiTransferSnapshot, FfiTransferState,
+    FfiUserNotification, FfiVoiceMatchKind, LibraryImportsListener, SoulbeetCoreHandle,
+    TransferEventListener,
 };
 use client_core::models::{
     LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
@@ -121,6 +124,7 @@ async fn seed_sample_library(handle: &SoulbeetCoreHandle) {
                 cover_art_id: Some("ca-alb-1".into()),
                 path: Some(format!("Daft Punk/RAM/{title}.flac")),
                 starred: false,
+                starred_at: None,
                 user_rating: 0,
                 play_count: 3,
                 last_played_at: None,
@@ -245,6 +249,7 @@ fn non_tokio_thread_sync_and_async_calls_never_panic() {
             queue_track_ids: vec!["trk-1".into(), "trk-2".into()],
             shuffle_order: vec![1, 0],
             endless_indices: vec![0],
+            pick_indices: vec![1],
             current_index: 1,
             position_ms: 42_500,
             is_playing: true,
@@ -380,7 +385,8 @@ async fn library_queries_auto_browse_voice_search_and_outbox_roundtrip() {
         .unwrap();
 
     let summary = handle.outbox_summary().await.unwrap();
-    assert_eq!(summary.pending_count, 4);
+    // The second press took the first one back before anything was sent.
+    assert_eq!(summary.pending_count, 2);
     assert_eq!(summary.dead_letter_count, 0);
     assert!(summary.oldest_pending_at.is_some());
 
@@ -849,6 +855,8 @@ async fn event_listener_callbacks_fire_and_reentrancy_never_deadlocks() {
             queue_window_start: 0,
             volume: 0.9,
             is_pending_discovery: false,
+            starred: None,
+            rating: None,
             updated_at_unix: 1_700_000_010,
             updated_at_ms: 1_700_000_010_000,
             shuffle: false,
@@ -857,6 +865,8 @@ async fn event_listener_callbacks_fire_and_reentrancy_never_deadlocks() {
             queue_tracks: Vec::new(),
             queue_tracks_offset: 0,
             endless: false,
+            receipt: None,
+            moved_away: false,
         })
         .await
         .unwrap();
@@ -1026,6 +1036,8 @@ async fn validation_rejects_invalid_rating_and_non_finite_volume_and_resets_dead
                 queue_window_start: 0,
                 volume: bad_vol,
                 is_pending_discovery: false,
+                starred: None,
+                rating: None,
                 updated_at_unix: 0,
                 updated_at_ms: 0,
                 shuffle: false,
@@ -1034,6 +1046,8 @@ async fn validation_rejects_invalid_rating_and_non_finite_volume_and_resets_dead
                 queue_tracks: Vec::new(),
                 queue_tracks_offset: 0,
                 endless: false,
+                receipt: None,
+                moved_away: false,
             })
             .await
             .unwrap_err();
@@ -1218,6 +1232,28 @@ impl Drop for ReentrantDropListener {
 }
 
 #[tokio::test]
+async fn a_new_language_tells_the_listener_of_the_imports_again() {
+    struct Told(tokio::sync::mpsc::UnboundedSender<FfiLibraryImports>);
+    impl LibraryImportsListener for Told {
+        fn on_library_imports_changed(&self, imports: FfiLibraryImports) {
+            let _ = self.0.send(imports);
+        }
+    }
+    let tmp = TempDir::new().unwrap();
+    let handle = SoulbeetCoreHandle::open(test_config(&tmp, None, true))
+        .await
+        .unwrap();
+    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let mut within =
+        async |secs| tokio::time::timeout(std::time::Duration::from_secs(secs), told.recv()).await;
+    handle.set_library_imports_listener(Some(Box::new(Told(tell))));
+    within(10).await.expect("told what there is").unwrap();
+    handle.set_active_locale("de".into());
+    // After 5 s it tells by itself that the list is late.
+    within(2).await.expect("told again").unwrap();
+}
+
+#[tokio::test]
 async fn replacing_listener_drops_previous_outside_lock_without_deadlock() {
     let tmp = TempDir::new().unwrap();
     let handle = SoulbeetCoreHandle::open(test_config(&tmp, None, true))
@@ -1326,6 +1362,7 @@ async fn ffi_list_tracks_supports_sorting_fts5_filtering_flags_and_pagination() 
             cover_art_id: None,
             path: None,
             starred: true,
+            starred_at: None,
             user_rating: 5,
             play_count: 42,
             last_played_at: None,
@@ -1357,6 +1394,7 @@ async fn ffi_list_tracks_supports_sorting_fts5_filtering_flags_and_pagination() 
             cover_art_id: None,
             path: None,
             starred: false,
+            starred_at: None,
             user_rating: 4,
             play_count: 15,
             last_played_at: None,
@@ -1388,6 +1426,7 @@ async fn ffi_list_tracks_supports_sorting_fts5_filtering_flags_and_pagination() 
             cover_art_id: None,
             path: None,
             starred: true,
+            starred_at: None,
             user_rating: 3,
             play_count: 8,
             last_played_at: None,
@@ -1746,6 +1785,8 @@ fn ffi_connect_endless_snapshot_and_command_roundtrip() {
         queue_window_start: 0,
         volume: 0.8,
         is_pending_discovery: false,
+        starred: Some(true),
+        rating: Some(4),
         updated_at_unix: 1_700_000_000,
         updated_at_ms: 1_700_000_000_000,
         shuffle: false,
@@ -1754,6 +1795,8 @@ fn ffi_connect_endless_snapshot_and_command_roundtrip() {
         queue_tracks: Vec::new(),
         queue_tracks_offset: 0,
         endless: true,
+        receipt: Some(FfiMoveReceipt { move_id: "m1".into(), settled: true }),
+        moved_away: true,
     };
 
     let dto_snap: PlaybackSnapshotDto = ffi_snap.clone().try_into().unwrap();
@@ -1762,11 +1805,49 @@ fn ffi_connect_endless_snapshot_and_command_roundtrip() {
     let back_snap: FfiPlaybackSnapshot = dto_snap.into();
     assert_eq!(back_snap, ffi_snap);
 
+    for move_id in [None, Some("m1".to_string())] {
+        let ffi_cmd = FfiConnectCommand::TransferPlayback {
+            from_device_id: "browser".into(),
+            snapshot: ffi_snap.clone(),
+            move_id: move_id.clone(),
+        };
+        let dto_cmd: ConnectCommandDto = ffi_cmd.clone().try_into().unwrap();
+        assert!(matches!(&dto_cmd, ConnectCommandDto::TransferPlayback { move_id: id, .. } if *id == move_id));
+        assert_eq!(FfiConnectCommand::from(dto_cmd), ffi_cmd);
+    }
+
+    for song_id in [None, Some("song-e1".to_string())] {
+        let ffi_cmd = FfiConnectCommand::RemoveFromQueue { index: 3, song_id: song_id.clone() };
+        let dto_cmd: ConnectCommandDto = ffi_cmd.clone().try_into().unwrap();
+        assert_eq!(dto_cmd, ConnectCommandDto::RemoveFromQueue { index: 3, song_id });
+        assert_eq!(FfiConnectCommand::from(dto_cmd), ffi_cmd);
+    }
+
+    for copies in [None, Some(2)] {
+        let song_ids = vec!["song-e1".to_string()];
+        let ffi_cmd = FfiConnectCommand::EnqueueNext { song_ids: song_ids.clone(), taken_out: copies };
+        let dto_cmd: ConnectCommandDto = ffi_cmd.clone().try_into().unwrap();
+        let taken_out = copies.map(|copies| copies as usize);
+        assert_eq!(dto_cmd, ConnectCommandDto::EnqueueNext { song_ids, taken_out });
+        assert_eq!(FfiConnectCommand::from(dto_cmd), ffi_cmd);
+    }
+
     let ffi_cmd = FfiConnectCommand::SetEndless { enabled: true };
     let dto_cmd: ConnectCommandDto = ffi_cmd.clone().try_into().unwrap();
     assert_eq!(dto_cmd, ConnectCommandDto::SetEndless { enabled: true });
     let back_cmd: FfiConnectCommand = dto_cmd.into();
     assert_eq!(back_cmd, ffi_cmd);
+}
+
+#[test]
+fn a_named_song_is_found_in_the_queue_of_this_device_or_nothing_is_removed() {
+    let queue = || ["a", "b", "c", "b"].map(String::from).to_vec();
+    let row = |index, song: Option<&str>| connect_row_to_remove(queue(), index, song.map(String::from));
+    assert_eq!(row(1, Some("b")), Some(1));
+    assert_eq!(row(2, Some("a")), Some(0), "the song moved");
+    assert_eq!(row(2, Some("gone")), None);
+    assert_eq!(row(2, None), Some(2), "an older controller names no song");
+    assert_eq!(row(9, None), None);
 }
 
 #[tokio::test]
@@ -2173,4 +2254,276 @@ async fn ffi_transfer_listener_forwards_acquire_and_play_auto_download_and_sync_
 
     handle.shutdown().await.unwrap();
     server.abort();
+}
+
+#[test]
+fn a_native_app_gets_the_sections_and_actions_of_the_list() {
+    use client_core::transfers::TransferSnapshot;
+    use shared::download::{DownloadProgress, DownloadState, IndexState};
+    use shared::freshness::Freshness;
+    use shared::transfers::transfer_cards;
+    use FfiTransferAction as Action;
+
+    let song = |item: &str, state| {
+        DownloadProgress::queued(item.into(), "peer".into(), item.into(), 1).with_state(state)
+    };
+    let kept = DownloadProgress {
+        retryable: true,
+        import_output: Some("Skipping.".into()),
+        ..song("Artist/Album/kept.flac", DownloadState::ImportSkipped)
+    };
+    let failed = DownloadState::Failed("peer offline".into());
+    let rows = [
+        DownloadProgress {
+            index: Some(IndexState::Listed),
+            ..song("Artist/Album/done.flac", DownloadState::Imported)
+        },
+        song("Artist/Album/failed.flac", failed),
+        song("Artist/Album/queued.flac", DownloadState::Queued),
+        kept,
+    ];
+    let snapshot = FfiTransferSnapshot::from(TransferSnapshot {
+        connected: true,
+        freshness: Freshness::Live,
+        cards: transfer_cards(&rows),
+        ..TransferSnapshot::default()
+    });
+    assert!(snapshot.groups.iter().all(|group| group.held.is_empty()));
+    assert_eq!(snapshot.history, ["Artist/Album/done.flac"]);
+    let [matching, failed, queued, done]: [FfiTransferGroup; 4] =
+        snapshot.groups.try_into().unwrap();
+    assert_eq!(matching.section, FfiTransferSection::NeedsMatch);
+    assert_eq!(
+        matching.kept_item.as_deref(),
+        Some("Artist/Album/kept.flac")
+    );
+    assert_eq!(matching.main, Some(Action::ChooseMatch));
+    assert_eq!(
+        matching.menu,
+        [
+            Action::MatchAgain,
+            Action::CurrentTags,
+            Action::Details,
+            Action::Discard
+        ]
+    );
+    assert_eq!(matching.details.output.as_deref(), Some("Skipping."));
+    assert_eq!(matching.removable, Vec::<String>::new());
+    assert_eq!(failed.section, FfiTransferSection::Failed);
+    assert_eq!(
+        failed.notes,
+        [FfiTransferNote::Problem {
+            problem: FfiTransferProblem::DownloadFailed
+        }]
+    );
+    assert_eq!(
+        (failed.main, failed.menu),
+        (Some(Action::RemoveFromList), vec![Action::Details])
+    );
+    // The words of the server are for the details only.
+    assert_eq!(
+        failed.details.results,
+        [FfiTransferResult {
+            result: FfiSongResult::Problem {
+                problem: FfiTransferProblem::DownloadFailed,
+                said: "peer offline".into()
+            },
+            songs: vec!["failed".into()]
+        }]
+    );
+    assert_eq!(
+        (failed.kept_item, failed.removable),
+        (None, vec!["Artist/Album/failed.flac".to_string()])
+    );
+    assert!(!failed.opens_details);
+    assert_eq!(queued.section, FfiTransferSection::InProgress);
+    assert!(queued.items[0].can_cancel);
+    assert_eq!((queued.main, queued.menu), (None, vec![]));
+    assert!(queued.opens_details);
+    assert_eq!(done.section, FfiTransferSection::Completed);
+    assert_eq!(done.ending, Some(FfiTransferState::InLibrary));
+}
+
+#[test]
+fn a_native_app_can_ask_for_the_songs_the_library_does_not_show() {
+    use client_core::transfers::TransferSnapshot;
+    use shared::download::{DownloadProgress, DownloadState, IndexState, LibraryCheck};
+    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+    use shared::transfers::{transfer_cards, LookEnd};
+    use FfiTransferAction as Action;
+
+    let song = |item: &str, state| {
+        DownloadProgress::queued(item.into(), "peer".into(), item.into(), 1)
+            .with_batch("b1".into(), "Hollow Pines - Night Garden".into())
+            .with_state(state)
+    };
+    let missed = DownloadProgress {
+        index: Some(IndexState::Failed(Failure::new(
+            FailureCode::IndexNotFoundAfterScan,
+            Stage::Index,
+            RetryAdvice::NotRetryable,
+            "not listed",
+        ))),
+        library_check: Some(LibraryCheck::Missed { at: Some(9) }),
+        job_id: Some("j1".into()),
+        ..song("missed.flac", DownloadState::Imported)
+    };
+    let kept = DownloadProgress {
+        retryable: true,
+        ..song("failed.flac", DownloadState::Failed("beets exited".into()))
+    };
+    let of = |rows: &[DownloadProgress]| {
+        let snapshot = FfiTransferSnapshot::from(TransferSnapshot {
+            connected: true,
+            cards: transfer_cards(rows),
+            looks: [("batch:b1".to_string(), LookEnd::NotThere)].into(),
+            ..TransferSnapshot::default()
+        });
+        assert_eq!(snapshot.history, Vec::<String>::new());
+        let [group]: [FfiTransferGroup; 1] = snapshot.groups.try_into().unwrap();
+        group
+    };
+
+    let group = of(&[missed.clone(), kept.clone()]);
+    assert_eq!(group.section, FfiTransferSection::NeedsAttention);
+    assert_eq!(group.main, Some(Action::CheckLibrary));
+    assert_eq!(
+        group.check,
+        Some(FfiLibraryCheck {
+            missing: 1,
+            items: vec!["missed.flac".into()],
+            offer: FfiCheckOffer::Ready,
+            ended: Some(FfiLookEnd::NotThere),
+        })
+    );
+    assert_eq!(
+        group.notes,
+        [
+            FfiTransferNote::NeedAttention { songs: 1 },
+            FfiTransferNote::FailedSongs { songs: 1 }
+        ]
+    );
+    assert_eq!(group.details.last_check, Some(9));
+    assert_eq!(
+        group.details.results[1].result,
+        FfiSongResult::NotListed {
+            why: FfiNotListed::NotThere
+        }
+    );
+    // The button is about the missed song, so the failed one has its own way on.
+    assert_eq!(group.kept_item, None);
+    let song = |title: &str| {
+        let found = group.items.iter().find(|item| item.title == title);
+        found.unwrap().clone()
+    };
+    assert_eq!(song("missed").state, FfiTransferState::NeedsAttention);
+    assert_eq!(
+        (song("missed").problem, song("missed").menu),
+        (None, vec![])
+    );
+    let failed = song("failed");
+    assert_eq!(failed.problem, Some(FfiTransferProblem::NotAdded));
+    assert_eq!(failed.menu, [Action::TryAgain, Action::Details]);
+    assert_eq!(failed.details.unwrap().results.len(), 1);
+
+    let needs_match = DownloadProgress {
+        state: DownloadState::ImportSkipped,
+        ..kept
+    };
+    let group = of(&[missed, needs_match]);
+    assert_eq!(group.section, FfiTransferSection::NeedsMatch);
+    let missed = (group.items.iter().find(|item| item.title == "missed")).unwrap();
+    assert_eq!(missed.menu, [Action::CheckLibrary, Action::Details]);
+    assert_eq!(missed.details.as_ref().unwrap().last_check, Some(9));
+}
+
+#[test]
+fn a_native_app_gets_an_old_list_as_an_old_one() {
+    use client_core::transfers::TransferSnapshot;
+    use shared::download::{DownloadProgress, DownloadState, IndexState, LibraryCheck};
+    use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+    use shared::freshness::Freshness;
+    use shared::transfers::transfer_cards;
+    use FfiTransferAction as Action;
+
+    let song = |item: &str, state| {
+        DownloadProgress::queued(item.into(), "peer".into(), item.into(), 1).with_state(state)
+    };
+    let running = DownloadProgress {
+        percent: 41.0,
+        speed: 900.0,
+        ..song("Artist/running.flac", DownloadState::InProgress)
+    };
+    let failed = DownloadState::Failed("peer offline".into());
+    let in_album = |row: DownloadProgress| row.with_batch("b1".into(), "Artist - Album".into());
+    let missed = DownloadProgress {
+        index: Some(IndexState::Failed(Failure::new(
+            FailureCode::IndexNotFoundAfterScan,
+            Stage::Index,
+            RetryAdvice::NotRetryable,
+            "not listed",
+        ))),
+        library_check: Some(LibraryCheck::Missed { at: None }),
+        job_id: Some("j1".into()),
+        ..in_album(song("missed.flac", DownloadState::Imported))
+    };
+    let kept = DownloadProgress {
+        retryable: true,
+        ..in_album(song("kept.flac", failed.clone()))
+    };
+    let rows = [running, song("Artist/failed.flac", failed), missed, kept];
+    let told = |freshness| {
+        let told = FfiTransferSnapshot::from(TransferSnapshot {
+            freshness,
+            cards: transfer_cards(&rows),
+            ..TransferSnapshot::default()
+        });
+        let [album, failed, running]: [FfiTransferGroup; 3] = told.groups.try_into().unwrap();
+        assert_eq!(
+            (failed.main, failed.menu),
+            (Some(Action::RemoveFromList), vec![Action::Details]),
+            "the place of a button does not change"
+        );
+        let songs: Vec<_> = album.items.into_iter().flat_map(|song| song.menu).collect();
+        assert_eq!(songs, [Action::TryAgain, Action::Details]);
+        let held = [failed.held, album.held];
+        (running.notes, running.details.speed_bps, held)
+    };
+    assert_eq!(
+        told(Freshness::Live),
+        (
+            vec![FfiTransferNote::Downloading { percent: 41 }],
+            900.0,
+            [vec![], vec![]]
+        )
+    );
+    let (notes, speed, [failed, album]) = told(Freshness::Stale);
+    assert_eq!(notes, [FfiTransferNote::LastUpdate { percent: 41 }]);
+    assert_eq!(speed, 0.0);
+    assert_eq!(failed, [Action::RemoveFromList]);
+    assert!(album.contains(&Action::CheckLibrary), "{album:?}");
+    assert!(album.contains(&Action::TryAgain), "of one of its songs");
+    assert!(!album.contains(&Action::Details));
+}
+
+#[test]
+fn a_manual_source_that_mixes_flac_and_mp3_names_both() {
+    let item = |ext: &str| {
+        json!({
+            "id": format!("1.{ext}"), "backend": "slskd", "source": "peer", "title": "Washer",
+            "artist": "Slint", "album": "Spiderland", "size": null, "duration": null,
+            "quality": ext, "quality_score": 0.8, "facts": { "extension": ext },
+        })
+    };
+    let quality = |extensions: [&str; 3]| {
+        let group: shared::download::DownloadableGroup = serde_json::from_value(json!({
+            "source": "peer", "group_id": "Spiderland", "title": "Spiderland", "artist": "Slint",
+            "item_count": 3, "expected_count": 3, "total_size": 0, "quality": "flac", "score": 0.9,
+            "items": extensions.map(item),
+        }))
+        .unwrap();
+        client_core::ffi::FfiAcquireChoiceCandidate::from(group).quality
+    };
+    assert_eq!(quality(["mp3", "flac", "flac"]), "flac + mp3");
+    assert_eq!(quality(["flac"; 3]), "flac");
 }

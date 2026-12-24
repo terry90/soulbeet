@@ -26,12 +26,9 @@ android {
             isIncludeAndroidResources = true
             isReturnDefaultValues = true
             all {
+                it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
                 it.inputs.file(rootProject.file("../lib/client-core/src/fixtures/soulbeet_proxy_url_cases.tsv"))
                     .withPathSensitivity(PathSensitivity.RELATIVE)
-                it.systemProperty(
-                    "robolectric.dependency.repo.url",
-                    "https://maven-central.storage-download.googleapis.com/maven2",
-                )
             }
         }
     }
@@ -57,10 +54,13 @@ dependencies {
 
     api(libs.androidx.work.runtime.ktx)
     implementation(libs.guava)
+    implementation(libs.androidx.media3.okhttp)
+    implementation(libs.conscrypt.android)
     implementation(libs.okhttp)
 
     testImplementation(libs.jna)
     testImplementation(libs.junit4)
+    testImplementation(libs.okhttp.tls)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)

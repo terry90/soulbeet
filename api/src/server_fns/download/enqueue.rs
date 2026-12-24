@@ -67,6 +67,10 @@ pub fn already_in_slskd(cause: &Cause) -> Failure {
     }
 }
 
+pub fn is_already_in_slskd(failure: &Failure) -> bool {
+    failure.code == FailureCode::EnqueueFailed && failure.message == ALREADY_IN_SLSKD
+}
+
 /// The same user's batch is downloading the file into another folder.
 pub fn another_folder(retry: RetryAdvice) -> Failure {
     Failure::new(

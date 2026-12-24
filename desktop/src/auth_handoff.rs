@@ -19,6 +19,7 @@ use shared::handoff::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
+use ui::SignInFailure;
 
 use crate::desktop_state::{try_build_desktop_http_client, DesktopAuthKind, DesktopConfig};
 
@@ -64,105 +65,84 @@ pub fn generate_browser_auth_params() -> BrowserAuthParams {
     }
 }
 
-/// Returns `true` when `raw_url` uses cleartext `http://` to a non-local host.
-pub fn is_cleartext_non_local_http(raw_url: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
-        return false;
-    };
-    if parsed.scheme() != "http" {
-        return false;
-    }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    if lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower.ends_with(".home.arpa")
-        || lower.ends_with(".lan")
-        || lower.ends_with(".internal")
-    {
-        return false;
-    }
-    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(v4) => {
-                let oct = v4.octets();
-                let is_tailscale = oct[0] == 100 && (64..=127).contains(&oct[1]);
-                !(v4.is_loopback() || v4.is_private() || v4.is_link_local() || is_tailscale)
-            }
-            std::net::IpAddr::V6(v6) => {
-                !(v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00)
-            }
-        };
-    }
-    true
-}
-
 /// Normalizes a server base URL entered by the user.
-pub fn normalize_server_url(raw: &str) -> Result<String, String> {
+pub fn normalize_server_url(raw: &str) -> Result<String, SignInFailure> {
     let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return Err("Enter your Soulbeet server address first.".to_string());
-    }
-    let parsed = url::Url::parse(trimmed).map_err(|_| {
-        "Enter a full server address starting with https:// or http://.".to_string()
-    })?;
-    match parsed.scheme() {
-        "http" | "https" => {}
-        _ => {
-            return Err(
-                "Server address must start with https:// or http://.".to_string(),
-            );
-        }
-    }
-    if parsed.host_str().is_none() {
-        return Err("Enter a valid server address.".to_string());
+    let parsed = url::Url::parse(trimmed).map_err(|_| SignInFailure::Address)?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(SignInFailure::Address);
     }
     Ok(trimmed.to_string())
 }
 
+/// The HTTP client of a sign-in request.
+pub(crate) fn sign_in_client() -> Result<reqwest::Client, SignInFailure> {
+    try_build_desktop_http_client().map_err(|e| {
+        tracing::warn!("Cannot build the HTTP client: {e}");
+        SignInFailure::Unavailable
+    })
+}
+
+/// A sign-in request that got no answer. The log leaves out its address.
+pub(crate) fn unanswered(e: reqwest::Error) -> SignInFailure {
+    let failure = if e.is_connect() || e.is_timeout() {
+        SignInFailure::NoAnswer
+    } else {
+        SignInFailure::Unavailable
+    };
+    tracing::warn!("Sign-in request failed: {}", e.without_url());
+    failure
+}
+
+/// An answer that is not the one a Soulbeet server gives.
+pub(crate) fn unreadable(e: reqwest::Error) -> SignInFailure {
+    tracing::warn!("Sign-in answer cannot be read: {}", e.without_url());
+    SignInFailure::Unavailable
+}
+
+/// Why the server turned a sign-in request down.
+pub(crate) async fn turned_down(resp: reqwest::Response) -> SignInFailure {
+    let status = resp.status().as_u16();
+    tracing::warn!("Sign-in request answered with HTTP {status}");
+    // No Soulbeet server lacks these addresses.
+    if matches!(status, 404 | 405) {
+        return SignInFailure::NoAnswer;
+    }
+    let body = resp.json::<serde_json::Value>().await.ok();
+    let details = body
+        .as_ref()
+        .and_then(|b| b.pointer("/data/ServerError/details"));
+    SignInFailure::of_status(status, details)
+}
+
+/// The same for a request that sent a one-time code and no password.
+async fn code_turned_down(
+    resp: reqwest::Response,
+    used_up: SignInFailure,
+    default_password: SignInFailure,
+) -> SignInFailure {
+    match resp.status().as_u16() {
+        401 => SignInFailure::Unavailable,
+        403 => default_password,
+        409 => used_up,
+        _ => turned_down(resp).await,
+    }
+}
+
 /// Fetches public sign-in options (`GET {base}/api/auth/options`) to detect whether
 /// browser sign-in is configured on the server.
-pub async fn fetch_login_options(base_url: &str) -> Result<DesktopLoginOptions, String> {
+pub async fn fetch_login_options(base_url: &str) -> Result<DesktopLoginOptions, SignInFailure> {
     let base = normalize_server_url(base_url)?;
-    let client =
-        try_build_desktop_http_client().map_err(|e| format!("HTTP client error: {e}"))?;
     let url = format!("{base}/api/auth/options");
-    let resp = client
+    let resp = sign_in_client()?
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("Could not reach Soulbeet server: {e}"))?;
+        .map_err(unanswered)?;
     if !resp.status().is_success() {
-        return Err(format!(
-            "Server did not return sign-in options (HTTP {}).",
-            resp.status().as_u16()
-        ));
+        return Err(turned_down(resp).await);
     }
-    resp.json::<DesktopLoginOptions>()
-        .await
-        .map_err(|_| "Received an unexpected response from your Soulbeet server.".to_string())
-}
-
-/// Maps server error codes returned on the native browser callback redirect to clear messages.
-pub fn browser_sign_in_error_message_localized(code: &str, t: ui::Translator) -> &'static str {
-    match code.trim() {
-        "denied" => t.setup_handoff_err_denied(),
-        "not_registered" => t.setup_handoff_err_not_registered(),
-        "account_exists" => t.setup_handoff_err_account_exists(),
-        "conflict" => t.setup_handoff_err_conflict(),
-        "disabled" => t.setup_handoff_err_disabled(),
-        "password_change_required" => t.setup_default_password_error(),
-        _ => t.setup_handoff_err_generic(),
-    }
-}
-
-/// Maps server error codes returned on the native browser callback redirect to English messages.
-#[allow(dead_code)]
-pub fn browser_sign_in_error_message(code: &str) -> &'static str {
-    browser_sign_in_error_message_localized(code, ui::Translator(ui::Locale::En))
+    resp.json().await.map_err(unreadable)
 }
 
 /// Builds the browser login URL pointing at Soulbeet's existing server sign-in endpoint.
@@ -171,10 +151,10 @@ pub fn build_native_browser_login_url(
     loopback_port: u16,
     code_challenge: &str,
     client_state: &str,
-) -> Result<String, String> {
+) -> Result<String, SignInFailure> {
     let base = normalize_server_url(base_url)?;
     let mut url = url::Url::parse(&format!("{base}/api/auth/oidc/login"))
-        .map_err(|_| "Enter a valid server address.".to_string())?;
+        .map_err(|_| SignInFailure::Address)?;
     let native_redirect = format!("http://127.0.0.1:{loopback_port}{LOOPBACK_CALLBACK_PATH}");
     url.query_pairs_mut()
         .append_pair("native_redirect", &native_redirect)
@@ -216,7 +196,11 @@ pub fn open_system_browser(raw_url: &str) -> Result<(), String> {
         let launched = std::process::Command::new("xdg-open")
             .arg(url_str)
             .spawn()
-            .or_else(|_| std::process::Command::new("gio").args(["open", url_str]).spawn());
+            .or_else(|_| {
+                std::process::Command::new("gio")
+                    .args(["open", url_str])
+                    .spawn()
+            });
         launched.map_err(|e| format!("Could not open your browser: {e}"))?;
         Ok(())
     }
@@ -365,7 +349,7 @@ pub async fn await_loopback_callback(
     expected_state: &str,
     cancel_rx: oneshot::Receiver<()>,
     locale: ui::Locale,
-) -> Result<String, String> {
+) -> Result<String, SignInFailure> {
     let t = ui::Translator(locale);
     let deadline = tokio::time::Instant::now() + LOOPBACK_TIMEOUT;
     tokio::pin!(cancel_rx);
@@ -373,21 +357,23 @@ pub async fn await_loopback_callback(
     loop {
         let now = tokio::time::Instant::now();
         if now >= deadline {
-            return Err(t.setup_handoff_timeout().to_string());
+            return Err(SignInFailure::BrowserStopped);
         }
 
         let accept_res = tokio::select! {
             _ = &mut cancel_rx => {
-                return Err(t.setup_handoff_cancelled().to_string());
+                return Err(SignInFailure::BrowserStopped);
             }
             _ = tokio::time::sleep_until(deadline) => {
-                return Err(t.setup_handoff_timeout().to_string());
+                return Err(SignInFailure::BrowserStopped);
             }
             accepted = listener.accept() => accepted,
         };
 
-        let (mut stream, _) =
-            accept_res.map_err(|e| format!("Local sign-in listener error: {e}"))?;
+        let (mut stream, _) = accept_res.map_err(|e| {
+            tracing::warn!("Local sign-in listener error: {e}");
+            SignInFailure::BrowserStopped
+        })?;
 
         let Some(req_text) = read_callback_request_head(&mut stream).await else {
             continue;
@@ -398,8 +384,13 @@ pub async fn await_loopback_callback(
         let target = parts.next().unwrap_or("");
 
         if method != "GET" {
-            write_http_response(&mut stream, "405 Method Not Allowed", "text/plain", "Method Not Allowed")
-                .await;
+            write_http_response(
+                &mut stream,
+                "405 Method Not Allowed",
+                "text/plain",
+                "Method Not Allowed",
+            )
+            .await;
             continue;
         }
 
@@ -432,13 +423,17 @@ pub async fn await_loopback_callback(
                 t.setup_handoff_state_mismatch_heading(),
                 t.setup_handoff_state_mismatch_detail(),
             );
-            write_http_response(&mut stream, "400 Bad Request", "text/html; charset=utf-8", &html)
-                .await;
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "text/html; charset=utf-8",
+                &html,
+            )
+            .await;
             continue;
         }
 
         if let Some(err_code) = error {
-            let msg = browser_sign_in_error_message_localized(&err_code, t);
             let html = callback_html_page(
                 locale,
                 false,
@@ -446,7 +441,7 @@ pub async fn await_loopback_callback(
                 t.setup_handoff_close_tab_detail(),
             );
             write_http_response(&mut stream, "200 OK", "text/html; charset=utf-8", &html).await;
-            return Err(msg.to_string());
+            return Err(SignInFailure::of_sso_code(&err_code));
         }
 
         if let Some(handoff_code) = code.filter(|c| !c.trim().is_empty()) {
@@ -466,28 +461,15 @@ pub async fn await_loopback_callback(
             t.setup_handoff_incomplete_heading(),
             t.setup_handoff_incomplete_detail(),
         );
-        write_http_response(&mut stream, "400 Bad Request", "text/html; charset=utf-8", &html)
-            .await;
-        return Err(t.setup_handoff_no_code().to_string());
+        write_http_response(
+            &mut stream,
+            "400 Bad Request",
+            "text/html; charset=utf-8",
+            &html,
+        )
+        .await;
+        return Err(SignInFailure::BrowserStopped);
     }
-}
-
-fn extract_server_error_message(status: reqwest::StatusCode, body: &str, fallback: &str) -> String {
-    let trimmed = body.trim();
-    if let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        if let Some(msg) = json
-            .get("message")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return msg.to_string();
-        }
-    }
-    if !trimmed.is_empty() && trimmed.len() <= 240 && !trimmed.starts_with('<') {
-        return trimmed.to_string();
-    }
-    format!("{fallback} (HTTP {}).", status.as_u16())
 }
 
 fn resolve_exchange_bootstrap(
@@ -495,7 +477,8 @@ fn resolve_exchange_bootstrap(
     mut resp: NativeAuthExchangeResponse,
 ) -> NativeAuthExchangeResponse {
     if let Some(ref mut nav) = resp.bootstrap.navidrome {
-        nav.base_url = client_core::models::resolve_navidrome_base_url(&nav.base_url, Some(base_url));
+        nav.base_url =
+            client_core::models::resolve_navidrome_base_url(&nav.base_url, Some(base_url));
     }
     resp
 }
@@ -506,10 +489,9 @@ pub async fn exchange_native_handoff_code(
     code: &str,
     code_verifier: &str,
     device_name: &str,
-) -> Result<NativeAuthExchangeResponse, String> {
+) -> Result<NativeAuthExchangeResponse, SignInFailure> {
     let base = normalize_server_url(base_url)?;
-    let client =
-        try_build_desktop_http_client().map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = sign_in_client()?;
     let payload = NativeExchangeRequest {
         code: code.to_string(),
         code_verifier: code_verifier.to_string(),
@@ -521,21 +503,25 @@ pub async fn exchange_native_handoff_code(
         .json(&payload)
         .send()
         .await
-        .map_err(|e| format!("Could not reach Soulbeet server: {e}"))?;
-    let status = resp.status();
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(extract_server_error_message(
-            status,
-            &body,
-            "Could not complete browser sign-in",
-        ));
+        .map_err(unanswered)?;
+    if !resp.status().is_success() {
+        return Err(code_turned_down(
+            resp,
+            SignInFailure::BrowserStopped,
+            SignInFailure::DefaultPassword,
+        )
+        .await);
     }
-    let exchanged: NativeAuthExchangeResponse = resp
-        .json()
-        .await
-        .map_err(|_| "Received an unexpected response from your Soulbeet server.".to_string())?;
+    let exchanged: NativeAuthExchangeResponse = resp.json().await.map_err(unreadable)?;
+    if exchanged.password_change_required {
+        return Err(SignInFailure::DefaultPassword);
+    }
     Ok(resolve_exchange_bootstrap(&base, exchanged))
+}
+
+fn browser_unopened(detail: String) -> SignInFailure {
+    tracing::warn!("{detail}");
+    SignInFailure::BrowserStopped
 }
 
 /// Runs the full Desktop browser sign-in flow: binds loopback listener, opens system
@@ -545,17 +531,13 @@ pub async fn run_desktop_browser_sign_in(
     device_name: &str,
     cancel_rx: oneshot::Receiver<()>,
     locale: ui::Locale,
-) -> Result<(String, NativeAuthExchangeResponse), String> {
+) -> Result<(String, NativeAuthExchangeResponse), SignInFailure> {
     let base = normalize_server_url(base_url)?;
     let params = generate_browser_auth_params();
-    let (listener, port) = bind_loopback_listener().await?;
-    let login_url = build_native_browser_login_url(
-        &base,
-        port,
-        &params.code_challenge,
-        &params.client_state,
-    )?;
-    open_system_browser(&login_url)?;
+    let (listener, port) = bind_loopback_listener().await.map_err(browser_unopened)?;
+    let login_url =
+        build_native_browser_login_url(&base, port, &params.code_challenge, &params.client_state)?;
+    open_system_browser(&login_url).map_err(browser_unopened)?;
 
     let code = await_loopback_callback(listener, &params.client_state, cancel_rx, locale).await?;
     let exchanged =
@@ -569,12 +551,8 @@ pub async fn redeem_pairing_input(
     server_url_hint: &str,
     raw_code_or_uri: &str,
     device_name: &str,
-) -> Result<(String, NativeAuthExchangeResponse), String> {
+) -> Result<(String, NativeAuthExchangeResponse), SignInFailure> {
     let trimmed_input = raw_code_or_uri.trim();
-    if trimmed_input.is_empty() {
-        return Err("Enter your 8-character pairing code or paste a pairing link.".to_string());
-    }
-
     let (server_url, payload) = if let Some(parsed) = parse_pairing_uri(trimmed_input) {
         (
             parsed.server_url,
@@ -586,15 +564,11 @@ pub async fn redeem_pairing_input(
             },
         )
     } else if trimmed_input.starts_with("soulbeet://") {
-        return Err(
-            "That pairing link looks incomplete or malformed. Generate a fresh code in Web Settings."
-                .to_string(),
-        );
+        return Err(SignInFailure::CodeUnreadable);
     } else {
         let base = normalize_server_url(server_url_hint)?;
-        let normalized = normalize_manual_code(trimmed_input).ok_or_else(|| {
-            "Enter all 8 characters of your pairing code (for example, K7P4-M9X2).".to_string()
-        })?;
+        let normalized =
+            normalize_manual_code(trimmed_input).ok_or(SignInFailure::CodeIncomplete)?;
         (
             base,
             RedeemPairingRequest {
@@ -606,27 +580,24 @@ pub async fn redeem_pairing_input(
         )
     };
 
-    let client =
-        try_build_desktop_http_client().map_err(|e| format!("HTTP client error: {e}"))?;
-    let resp = client
+    let resp = sign_in_client()?
         .post(format!("{server_url}/api/auth/pairing/redeem"))
         .json(&payload)
         .send()
         .await
-        .map_err(|e| format!("Could not reach Soulbeet server: {e}"))?;
-    let status = resp.status();
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(extract_server_error_message(
-            status,
-            &body,
-            "Could not pair this computer",
-        ));
+        .map_err(unanswered)?;
+    if !resp.status().is_success() {
+        return Err(code_turned_down(
+            resp,
+            SignInFailure::CodeRefused,
+            SignInFailure::DefaultPasswordToPair,
+        )
+        .await);
     }
-    let exchanged: NativeAuthExchangeResponse = resp
-        .json()
-        .await
-        .map_err(|_| "Received an unexpected response from your Soulbeet server.".to_string())?;
+    let exchanged: NativeAuthExchangeResponse = resp.json().await.map_err(unreadable)?;
+    if exchanged.password_change_required {
+        return Err(SignInFailure::DefaultPasswordToPair);
+    }
     let resolved = resolve_exchange_bootstrap(&server_url, exchanged);
     Ok((server_url, resolved))
 }
@@ -670,18 +641,6 @@ mod tests {
         assert!(url.contains("native_redirect=http%3A%2F%2F127.0.0.1%3A43123%2Fcallback"));
         assert!(url.contains(&format!("code_challenge={}", p.code_challenge)));
         assert!(url.contains(&format!("client_state={}", p.client_state)));
-    }
-
-    #[test]
-    fn cleartext_http_detector_distinguishes_local_and_public_hosts() {
-        assert!(!is_cleartext_non_local_http("https://music.example.com"));
-        assert!(!is_cleartext_non_local_http("http://localhost:8080"));
-        assert!(!is_cleartext_non_local_http("http://127.0.0.1:8080"));
-        assert!(!is_cleartext_non_local_http("http://192.168.1.42:8080"));
-        assert!(!is_cleartext_non_local_http("http://100.88.1.5:8080"));
-        assert!(!is_cleartext_non_local_http("http://music.home.arpa"));
-        assert!(is_cleartext_non_local_http("http://music.example.com"));
-        assert!(is_cleartext_non_local_http("http://203.0.113.10:8080"));
     }
 
     #[tokio::test]
@@ -813,8 +772,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
-        let err = task.await.unwrap().unwrap_err();
-        assert!(err.contains("cancelled or refused"), "{err}");
+        assert_eq!(
+            task.await.unwrap(),
+            Err(SignInFailure::of_sso_code("denied"))
+        );
 
         // Explicit cancellation
         let (listener, _port) = bind_loopback_listener().await.unwrap();
@@ -823,8 +784,7 @@ mod tests {
             await_loopback_callback(listener, "good-state-1234567890", rx, ui::Locale::En).await
         });
         let _ = tx.send(());
-        let err = task.await.unwrap().unwrap_err();
-        assert!(err.contains("cancelled"), "{err}");
+        assert_eq!(task.await.unwrap(), Err(SignInFailure::BrowserStopped));
     }
 
     #[tokio::test]
@@ -860,6 +820,7 @@ mod tests {
                     discovery: true,
                     multi_listener_guard: true,
                     sonic_analysis: false,
+                    navidrome_missing: false,
                 },
                 promote_threshold: 4,
                 auto_delete_enabled: false,
@@ -869,6 +830,7 @@ mod tests {
                 active_culture_profile: None,
                 active_seasonal_packs: Vec::new(),
                 locale: None,
+                account_key: None,
             },
         };
         let mock_body = serde_json::to_string(&mock_resp).unwrap();
@@ -895,10 +857,9 @@ mod tests {
         );
 
         // 2. Native OIDC handoff exchange resolves similarly.
-        let exchanged =
-            exchange_native_handoff_code(&base, "code-1", "verifier-1", "Linux Box")
-                .await
-                .unwrap();
+        let exchanged = exchange_native_handoff_code(&base, "code-1", "verifier-1", "Linux Box")
+            .await
+            .unwrap();
         assert_eq!(exchanged.username, "alice");
         let (cfg, boot) =
             apply_native_exchange_to_config(DesktopConfig::default(), resolved_base, exchanged);
@@ -907,5 +868,160 @@ mod tests {
         assert!(boot.navidrome.is_some());
 
         mock_server.await.unwrap();
+    }
+
+    /// Answers `answers` in turn, whatever is asked, and returns the address.
+    async fn server(answers: &[(&'static str, &'static str)]) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let answers = answers.to_vec();
+        tokio::spawn(async move {
+            for (status, body) in answers {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0u8; 4096];
+                let _ = stream.read(&mut request).await;
+                write_http_response(&mut stream, status, "application/json", body).await;
+            }
+        });
+        base
+    }
+
+    /// The address of a server that is not there.
+    async fn nobody() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    }
+
+    const REFUSED: &str = r#"{"message":"There is no Soulbeet account named 'x'.","code":409}"#;
+
+    #[tokio::test]
+    async fn a_refused_password_is_told_from_every_other_failure() {
+        for (status, body, failure) in [
+            (
+                "401 Unauthorized",
+                r#"{"message":"Invalid username or password","code":401}"#,
+                SignInFailure::Credentials,
+            ),
+            (
+                "429 Too Many Requests",
+                r#"{"message":"error running server function: Too many (details: Some(..))","code":429,"data":{"ServerError":{"message":"Too many","code":429,"details":{"reason":"wait","seconds":30}}}}"#,
+                SignInFailure::Wait(Some(30)),
+            ),
+            (
+                "429 Too Many Requests",
+                "slow down",
+                SignInFailure::Wait(None),
+            ),
+            ("409 Conflict", REFUSED, SignInFailure::Refused),
+            (
+                "409 Conflict",
+                r#"{"message":"x","code":409,"data":{"ServerError":{"message":"x","code":409,"details":{"reason":"https_required"}}}}"#,
+                SignInFailure::NeedsHttps,
+            ),
+            ("404 Not Found", "<html>", SignInFailure::NoAnswer),
+            (
+                "500 Internal Server Error",
+                "{}",
+                SignInFailure::Unavailable,
+            ),
+            (
+                "503 Service Unavailable",
+                "<html>",
+                SignInFailure::Unavailable,
+            ),
+            (
+                "503 Service Unavailable",
+                r#"{"message":"x","code":503,"data":{"ServerError":{"message":"x","code":503}}}"#,
+                SignInFailure::Unavailable,
+            ),
+            // Something else answers there: no session comes back.
+            ("200 OK", "<html>", SignInFailure::Unavailable),
+        ] {
+            let base = server(&[(status, body)]).await;
+            let signed_in = crate::desktop_state::login_with_password(&base, "ann", "pw").await;
+            assert_eq!(signed_in, Err(failure), "{status} {body}");
+        }
+        let signed_in = |base: String| async move {
+            crate::desktop_state::login_with_password(&base, "ann", "pw").await
+        };
+        assert_eq!(
+            signed_in(nobody().await).await,
+            Err(SignInFailure::NoAnswer)
+        );
+        assert_eq!(
+            signed_in("music.example.com".into()).await,
+            Err(SignInFailure::Address)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_in_is_taken_back_at_its_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let taken_back = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            // A late answer would have nobody left to go to.
+            let end = stream.read(&mut request);
+            tokio::time::timeout(std::time::Duration::from_secs(60), end).await
+        });
+        let asked = tokio::time::Instant::now();
+        let signed_in = crate::desktop_state::login_with_password(&base, "ann", "pw").await;
+        assert_eq!(signed_in, Err(SignInFailure::NoAnswer));
+        assert_eq!(asked.elapsed().as_secs(), 20);
+        assert!(matches!(taken_back.await.unwrap(), Ok(Ok(0) | Err(_))));
+    }
+
+    #[tokio::test]
+    async fn a_refused_code_is_told_from_every_other_failure() {
+        for (status, body, pairing, browser) in [
+            (
+                "409 Conflict",
+                REFUSED,
+                SignInFailure::CodeRefused,
+                SignInFailure::BrowserStopped,
+            ),
+            (
+                "403 Forbidden",
+                "{}",
+                SignInFailure::DefaultPasswordToPair,
+                SignInFailure::DefaultPassword,
+            ),
+            (
+                "429 Too Many Requests",
+                r#"{"message":"x","code":429,"data":{"ServerError":{"message":"x","code":429,"details":{"reason":"wait","seconds":4}}}}"#,
+                SignInFailure::Wait(Some(4)),
+                SignInFailure::Wait(Some(4)),
+            ),
+            // No password was sent, so none is blamed.
+            (
+                "401 Unauthorized",
+                "{}",
+                SignInFailure::Unavailable,
+                SignInFailure::Unavailable,
+            ),
+            (
+                "200 OK",
+                "<html>",
+                SignInFailure::Unavailable,
+                SignInFailure::Unavailable,
+            ),
+        ] {
+            let base = server(&[(status, body), (status, body)]).await;
+            let paired = redeem_pairing_input(&base, "K7P4-M9X2", "Linux Box").await;
+            assert_eq!(paired.unwrap_err(), pairing, "{status}");
+            let exchanged = exchange_native_handoff_code(&base, "c", "v", "Linux Box").await;
+            assert_eq!(exchanged.unwrap_err(), browser, "{status}");
+        }
+        let https = "https://music.example.com";
+        for (address, code, failure) in [
+            (https, "K7P4", SignInFailure::CodeIncomplete),
+            (https, "soulbeet://pair?x=1", SignInFailure::CodeUnreadable),
+            ("", "K7P4-M9X2", SignInFailure::Address),
+        ] {
+            let paired = redeem_pairing_input(address, code, "Linux Box").await;
+            assert_eq!(paired.unwrap_err(), failure, "{code}");
+        }
     }
 }

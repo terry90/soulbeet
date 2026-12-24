@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from android_ui_gallery import gallery
 from prepare_play_whatsnew import (
     PLAY_LOCALE_MAP,
     PLAY_MAX_CHARS,
@@ -28,6 +29,19 @@ from publish_images import (
     run_with_retry,
 )
 from release_version import check_workspace_version, next_code, version_code
+
+
+class AndroidGalleryTest(unittest.TestCase):
+    def test_mini_player_layouts_keep_the_language_and_other_prefixes(self):
+        names = ["de-320-idle", "ru-360-own", "side-568-waiting", "strip-moving-320", "local-playing"]
+        with tempfile.TemporaryDirectory() as folder:
+            for name in names:
+                (Path(folder) / f"mini-{name}.png").write_bytes(b"sample")
+            page = gallery(Path(folder))
+        self.assertIn('id="local">On this phone <small>1</small>', page)
+        self.assertIn('id="layout">Screen and text sizes <small>4</small>', page)
+        for label in ["De 320 idle", "Ru 360 own", "Side 568 waiting", "Strip moving 320", "Playing"]:
+            self.assertEqual(page.count(f'alt="{label}"'), 1)
 
 
 class ReleaseVersionTest(unittest.TestCase):

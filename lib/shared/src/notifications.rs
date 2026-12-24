@@ -76,6 +76,9 @@ pub struct NotificationListPage {
     pub unread_count: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// The last notification that arrived, also when it is dismissed. `None` from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest_id: Option<String>,
 }
 
 /// Response from `GET /api/notifications/unread-count`.
@@ -170,6 +173,18 @@ mod tests {
         assert_eq!(dto.kind, NotificationKind::Unknown);
         assert!(dto.share_payload().is_none());
         assert!(dto.is_unread());
+    }
+
+    #[test]
+    fn a_page_of_an_older_server_names_no_newest_message() {
+        let page: NotificationListPage =
+            serde_json::from_str(r#"{"items":[],"unread_count":3}"#).unwrap();
+        assert_eq!(page.unread_count, 3);
+        assert_eq!(page.newest_id, None);
+        assert_eq!(
+            serde_json::to_string(&page).unwrap(),
+            r#"{"items":[],"unread_count":3}"#
+        );
     }
 
     #[test]

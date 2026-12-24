@@ -6,9 +6,9 @@ use soulbeet_i18n::use_i18n;
 pub(super) const LABEL_CLASS: &str =
     "block text-[12px] leading-[1.4] font-medium text-beet-text-secondary mb-1.5";
 pub(super) const SETTINGS_INPUT_CLASS: &str = "w-full min-w-0 min-h-[44px] px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid focus:bg-beet-surface text-beet-text-primary text-[13px] placeholder:text-beet-text-tertiary transition-colors disabled:opacity-50 disabled:cursor-not-allowed";
-pub(super) const PRIMARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-2 px-4 py-1.5 min-h-[44px] text-[13px] font-semibold rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-[0.98] transition-[color,background-color,border-color,filter,transform] duration-150 cursor-pointer max-w-full whitespace-normal [overflow-wrap:anywhere] disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
+pub(super) const PRIMARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-2 px-4 py-1.5 min-h-[44px] text-[13px] font-semibold rounded-full bg-beet-leaf-solid text-beet-leaf-ink not-aria-disabled:hover:brightness-105 not-aria-disabled:active:scale-[0.98] transition-[color,background-color,border-color,filter,transform] duration-150 cursor-pointer aria-disabled:cursor-wait max-w-full whitespace-normal [overflow-wrap:anywhere] disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
 pub(super) const COMPACT_PRIMARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[44px] text-[12.5px] font-semibold rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-[0.98] transition-[color,background-color,border-color,filter,transform] duration-150 cursor-pointer max-w-full whitespace-normal [overflow-wrap:anywhere] disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
-pub(super) const FORM_SECONDARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[44px] text-[13px] font-medium rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-strong transition-colors duration-150 cursor-pointer max-w-full whitespace-normal [overflow-wrap:anywhere] disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
+pub(super) const FORM_SECONDARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[44px] text-[13px] font-medium rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary not-aria-disabled:hover:bg-beet-surface-high not-aria-disabled:hover:border-beet-border-strong transition-colors duration-150 cursor-pointer aria-disabled:cursor-wait max-w-full whitespace-normal [overflow-wrap:anywhere] disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
 pub(super) const SECONDARY_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[44px] text-[12.5px] font-medium rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-strong transition-colors duration-150 cursor-pointer max-w-full whitespace-normal [overflow-wrap:anywhere] disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
 pub(super) const COMPACT_SECONDARY_BUTTON_CLASS: &str = SECONDARY_BUTTON_CLASS;
 pub(super) const FORM_REMOVE_BUTTON_CLASS: &str = "inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 min-h-[44px] text-[13px] font-medium rounded-[8px] border border-beet-border-subtle bg-transparent text-beet-text-tertiary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/35 hover:text-beet-crimson-text active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150 cursor-pointer max-w-full whitespace-normal [overflow-wrap:anywhere] disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none";
@@ -163,6 +163,9 @@ pub fn SegmentedControl(
     options: Vec<SegmentOption>,
     on_change: EventHandler<String>,
     #[props(default)] disabled: bool,
+    /// A press does nothing now. The row says why, or shows it at half strength.
+    #[props(default)]
+    held: bool,
     #[props(default)] full_width_mobile: bool,
 ) -> Element {
     // Fit the choices even when the parent is a stretching column.
@@ -176,6 +179,7 @@ pub fn SegmentedControl(
             role: "radiogroup",
             aria_label: "{aria_label}",
             aria_describedby: aria_describedby,
+            aria_disabled: held.then_some("true"),
             class: "inline-flex flex-wrap items-stretch min-w-0 max-w-full p-[3px] rounded-[10px] bg-beet-sunken/70 border border-beet-border-subtle gap-0.5 {width}",
             for opt in options {
                 {
@@ -193,9 +197,10 @@ pub fn SegmentedControl(
                             role: "radio",
                             aria_checked: if active { "true" } else { "false" },
                             disabled,
-                            class: "inline-flex flex-[1_1_min-content] sm:flex-auto items-center justify-center min-h-[44px] min-w-[44px] max-w-full py-1.5 px-2 sm:px-3 rounded-[7px] border text-[12.5px] leading-tight whitespace-normal [overflow-wrap:break-word] transition-colors duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed {btn_cls}",
+                            aria_disabled: held.then_some("true"),
+                            class: "inline-flex flex-[1_1_min-content] sm:flex-auto items-center justify-center min-h-[44px] min-w-[44px] max-w-full py-1.5 px-2 sm:px-3 rounded-[7px] border text-[12.5px] leading-tight whitespace-normal [overflow-wrap:break-word] transition-colors duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:cursor-default {btn_cls}",
                             onclick: move |_| {
-                                if !active {
+                                if !active && !held {
                                     on_change.call(val.clone());
                                 }
                             },
@@ -296,7 +301,7 @@ pub fn SecretInput(
 
     rsx! {
         div { class: "relative flex items-center w-full",
-            input {
+            crate::KeptInput {
                 id: id,
                 name: name,
                 r#type: input_type,
