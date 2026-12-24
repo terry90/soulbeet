@@ -104,8 +104,8 @@ class SongDecisionLock(private val now: () -> Long = SystemClock::elapsedRealtim
 
     val isClosed: Boolean get() = now() < until
 
-    fun close() {
-        until = now() + NEXT_SONG_LOCK_MS
+    fun close(forMs: Long = NEXT_SONG_LOCK_MS) {
+        until = now() + forMs
     }
 
     companion object {

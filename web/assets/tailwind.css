@@ -1018,6 +1018,9 @@
   .-ml-\[8px\] {
     margin-left: calc(8px * -1);
   }
+  .-ml-\[10px\] {
+    margin-left: calc(10px * -1);
+  }
   .-ml-\[12px\] {
     margin-left: calc(12px * -1);
   }
@@ -1801,9 +1804,6 @@
   .w-\[96px\] {
     width: 96px;
   }
-  .w-\[100px\] {
-    width: 100px;
-  }
   .w-\[112px\] {
     width: 112px;
   }
@@ -2044,20 +2044,8 @@
   .min-w-\[60px\] {
     min-width: 60px;
   }
-  .min-w-\[72px\] {
-    min-width: 72px;
-  }
-  .min-w-\[88px\] {
-    min-width: 88px;
-  }
   .min-w-\[96px\] {
     min-width: 96px;
-  }
-  .min-w-\[100px\] {
-    min-width: 100px;
-  }
-  .min-w-\[112px\] {
-    min-width: 112px;
   }
   .min-w-\[140px\] {
     min-width: 140px;
@@ -3671,9 +3659,6 @@
   }
   .px-\(--page-side\) {
     padding-inline: var(--page-side);
-  }
-  .px-0\.5 {
-    padding-inline: calc(var(--spacing) * 0.5);
   }
   .px-1 {
     padding-inline: var(--spacing);
@@ -6162,6 +6147,9 @@
   .active\:bg-beet-surface:active {
     background-color: var(--color-beet-surface);
   }
+  .active\:bg-beet-surface-high:active {
+    background-color: var(--color-beet-surface-high);
+  }
   .active\:bg-beet-surface-highest:active {
     background-color: var(--color-beet-surface-highest);
   }
@@ -6456,6 +6444,12 @@
     }
   }
   @media (width < 48rem) {
+    .max-md\:mr-\[12px\] {
+      margin-right: 12px;
+    }
+    .max-md\:ml-\[12px\] {
+      margin-left: 12px;
+    }
     .max-md\:hidden {
       display: none;
     }
@@ -6505,6 +6499,9 @@
     .min-\[360px\]\:hidden {
       display: none;
     }
+    .min-\[360px\]\:text-\[11px\] {
+      font-size: 11px;
+    }
   }
   @media (width >= 390px) {
     .min-\[390px\]\:h-\[294px\] {
@@ -6512,6 +6509,9 @@
     }
     .min-\[390px\]\:h-\[466px\] {
       height: 466px;
+    }
+    .min-\[390px\]\:text-\[12px\] {
+      font-size: 12px;
     }
   }
   @media (width >= 1360px) {
@@ -7063,6 +7063,9 @@
     }
   }
   @media (width >= 48rem) {
+    .md\:\@container {
+      container-type: inline-size;
+    }
     .md\:inset-x-\[12px\] {
       inset-inline: 12px;
     }
@@ -7078,6 +7081,9 @@
     .md\:mx-0 {
       margin-inline: 0px;
     }
+    .md\:mx-\[12px\] {
+      margin-inline: 12px;
+    }
     .md\:mt-0 {
       margin-top: 0px;
     }
@@ -7092,6 +7098,9 @@
     }
     .md\:mr-0 {
       margin-right: 0px;
+    }
+    .md\:mr-\[4px\] {
+      margin-right: 4px;
     }
     .md\:mb-0 {
       margin-bottom: 0px;
@@ -7126,6 +7135,10 @@
     .md\:inline-flex {
       display: inline-flex;
     }
+    .md\:size-\[52px\] {
+      width: 52px;
+      height: 52px;
+    }
     .md\:size-\[76px\] {
       width: 76px;
       height: 76px;
@@ -7138,9 +7151,6 @@
     }
     .md\:h-\[40px\] {
       height: 40px;
-    }
-    .md\:h-\[52px\] {
-      height: 52px;
     }
     .md\:h-\[76px\] {
       height: 76px;
@@ -7163,9 +7173,6 @@
     .md\:w-\[40px\] {
       width: 40px;
     }
-    .md\:w-\[52px\] {
-      width: 52px;
-    }
     .md\:w-\[192px\] {
       width: 192px;
     }
@@ -7180,9 +7187,6 @@
     }
     .md\:max-w-\[180px\] {
       max-width: 180px;
-    }
-    .md\:max-w-\[208px\] {
-      max-width: 208px;
     }
     .md\:max-w-\[340px\] {
       max-width: 340px;
@@ -7237,9 +7241,6 @@
     }
     .md\:items-center {
       align-items: center;
-    }
-    .md\:justify-between {
-      justify-content: space-between;
     }
     .md\:gap-0 {
       gap: 0px;
@@ -7635,11 +7636,6 @@
       align-self: center;
     }
   }
-  @container (width >= 330px) {
-    .\@min-\[330px\]\:inline-flex {
-      display: inline-flex;
-    }
-  }
   @container (width >= 340px) {
     .\@min-\[340px\]\:whitespace-normal {
       white-space: normal;
@@ -7660,6 +7656,11 @@
     }
     .\@\[372px\]\:\!px-\[14px\] {
       padding-inline: 14px !important;
+    }
+  }
+  @container (width >= 416px) {
+    .\@min-\[416px\]\:inline-flex {
+      display: inline-flex;
     }
   }
   @container (width >= 440px) {
@@ -8067,12 +8068,6 @@
     }
     .pointer-coarse\:w-\[136px\] {
       width: 136px;
-    }
-    .pointer-coarse\:min-w-\[88px\] {
-      min-width: 88px;
-    }
-    .pointer-coarse\:min-w-\[136px\] {
-      min-width: 136px;
     }
   }
   @media (width >= 48rem) {

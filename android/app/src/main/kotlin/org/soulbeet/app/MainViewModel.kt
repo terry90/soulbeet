@@ -4592,6 +4592,16 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Takes in what the server has just added, which a sync that already runs can have missed. */
+    private suspend fun syncAddedMusic() {
+        val session = sessionGen.get()
+        while (manualSyncJob?.isActive == true || _uiState.value.isSyncing) {
+            manualSyncJob?.join()
+            _uiState.first { !it.isSyncing }
+        }
+        if (sessionGen.get() == session) triggerManualSync(isAsked = false)
+    }
+
     fun drainOutboxNow() {
         viewModelScope.launch {
             val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
@@ -5072,8 +5082,10 @@ class MainViewModel @JvmOverloads constructor(
         val playlist = { _uiState.value.playlists.firstOrNull { it.name == name } }
         shareCaptureController.dismiss()
         viewModelScope.launch {
+            // Usually the sync that began when the import ended.
+            manualSyncJob?.join()
             if (playlist() == null) {
-                triggerManualSync(forceFull = false, isAsked = false)
+                syncAddedMusic()
                 manualSyncJob?.join()
             }
             if (sessionGen.get() != session) return@launch
@@ -5116,7 +5128,7 @@ class MainViewModel @JvmOverloads constructor(
             if (sessionGen.get() != session) return@launch
             if (end.answer.isSuccess) {
                 firstSongs.imported(link)
-                triggerManualSync(forceFull = false, isAsked = false)
+                launch { syncAddedMusic() }
             }
             if (!end.unseen) return@launch
             if (end.kept != null) return@launch tellOfRefusedSongs(end.kept)

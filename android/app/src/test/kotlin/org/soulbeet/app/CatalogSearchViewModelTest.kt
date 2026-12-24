@@ -3,19 +3,17 @@ package org.soulbeet.app
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -75,14 +73,17 @@ class CatalogSearchViewModelTest {
         }
     }
 
-    private fun test(body: suspend TestScope.(MainViewModel) -> Unit) = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        Dispatchers.setMain(dispatcher)
+    private val main = StandardTestDispatcher()
+
+    @get:Rule
+    val models = MainViewModelRule(main)
+
+    private fun test(body: suspend TestScope.(MainViewModel) -> Unit) = runTest(main) {
         SoulbeetCoreProvider.clear()
         val app = ApplicationProvider.getApplicationContext<Application>()
         try {
-            val model = MainViewModel(app)
-            model.ioDispatcher = dispatcher
+            val model = models.own(MainViewModel(app))
+            model.ioDispatcher = main
             model.uiState.first { !it.isBooting }
             model.coreClientProvider = { core }
             body(model)
@@ -91,7 +92,6 @@ class CatalogSearchViewModelTest {
             advanceUntilIdle()
             AppPreferencesStore(app).clearRecentSearches()
             SoulbeetCoreProvider.clear()
-            Dispatchers.resetMain()
         }
     }
 

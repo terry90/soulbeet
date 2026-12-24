@@ -69,6 +69,7 @@ internal fun PlaybackSeekBar(
     onSeekTo: (Long) -> Unit,
     bufferedPositionMs: Long = 0L,
     miniPlayerHeightPx: Int? = null,
+    miniPlayerInside: Dp = 0.dp,
     details: @Composable (Long) -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
@@ -91,8 +92,8 @@ internal fun PlaybackSeekBar(
     val rail = if (compact) Modifier.offset(y = -MiniPlayerGap / 2) else Modifier
     var focused by remember { mutableStateOf(false) }
     // The line begins and ends on the margin, and only the thumb reaches over it.
-    val margins = remember(compact) {
-        if (compact) Modifier.padding(horizontal = 12.dp) else Modifier.reachingOut(ThumbSize / 2)
+    val margins = remember(compact, miniPlayerInside) {
+        if (compact) Modifier.padding(horizontal = miniPlayerInside - thumbSize / 2) else Modifier.reachingOut(ThumbSize / 2)
     }
     // The lower half of the seek target lies under the times, which stand 24 dp below the line.
     Column(verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else (-18).dp)) {
