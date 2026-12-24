@@ -13,6 +13,8 @@ pub mod core;
 #[cfg(feature = "server")]
 pub mod cover_art;
 pub mod crypto;
+#[cfg(feature = "server")]
+pub mod csrf;
 pub mod db;
 #[cfg(feature = "server")]
 pub mod events;
