@@ -91,8 +91,8 @@ pub fn SaveQueueDialog(
                     class: "{FIELD_CLASS} min-h-[44px]",
                     oninput: move |evt: FormEvent| name.set(evt.value()),
                 }
-                // Always as high as two lines, so that the buttons stay where they are.
-                div { role: "alert", class: "mt-[8px] min-h-[36px] text-[13px] leading-[18px] text-beet-crimson-text",
+                // Reserve two lines even when the listener enlarges the text.
+                div { role: "alert", class: "mt-[8px] min-h-[2lh] text-[13px] leading-[18px] text-beet-crimson-text",
                     if let Some(problem) = error.or(blocked) {
                         p { "{problem}" }
                     }
@@ -154,7 +154,7 @@ mod tests {
         };
         let failed = html(false, Some("Navidrome did not answer"), None);
         assert!(failed.contains("Navidrome did not answer</p>"), "{failed}");
-        assert!(room(&first).contains("min-h-[36px]"), "two lines from the start: {first}");
+        assert!(room(&first).contains("min-h-[2lh]"), "two lines from the start: {first}");
         assert_eq!(room(&first), room(&failed));
         assert_eq!(said(&failed), "Retry", "{failed}");
     }

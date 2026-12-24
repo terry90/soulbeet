@@ -62,6 +62,8 @@ fn modal_open_script(id: &str) -> String {
                 new ResizeObserver(() => area.style.setProperty("--modal-height", `${{panel.offsetHeight}}px`)).observe(panel);
             }} else if (!("tall" in panel.dataset)) {{
                 const hold = () => {{
+                    // Measure from the center again, without the previous window's offset.
+                    area.style.removeProperty("--modal-top");
                     area.style.removeProperty("--modal-room");
                     const top = panel.getBoundingClientRect().top - area.getBoundingClientRect().top - parseFloat(getComputedStyle(area).paddingTop);
                     area.style.setProperty("--modal-top", `${{top}}px`);
@@ -382,7 +384,7 @@ mod tests {
     fn a_window_holds_the_top_it_opened_with() {
         let script = modal_open_script("modal-42");
         let shown = script.find("dialog.showModal()").unwrap();
-        let held = script.find("\"--modal-top\"").unwrap();
+        let held = script.find("setProperty(\"--modal-top\"").unwrap();
         assert!(shown < held, "{script}");
         // A new window size places it again, until it closes.
         assert!(

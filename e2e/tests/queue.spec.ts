@@ -317,20 +317,32 @@ test('a playlist that could not be saved keeps its name, its buttons and plain w
 test.describe('in Russian on a narrow phone', () => {
   test.use({ locale: 'ru' });
 
-  test('the reason why saving failed takes no more than its two lines', async ({ context, page }) => {
-    await openLibrary(context, page);
-    await page.route('**/api/playlists/create', (route) =>
-      route.fulfill(refusal('Navidrome circuit breaker is open', 'navidrome_circuit_open')));
-    await page.goto('/album/night');
-    await main(page).getByRole('button', { name: 'Слушать', exact: true }).first().click();
-    await page.getByRole('button', { name: 'Показать или скрыть очередь' }).click();
-    await queue(page).getByRole('button', { name: 'Сохранить плейлист' }).click();
-    await page.setViewportSize({ width: 320, height: 640 });
-    const dialog = page.getByRole('dialog');
-    const cancel = dialog.getByRole('button', { name: 'Отмена' });
-    const before = await place(cancel);
-    await dialog.getByRole('button', { name: 'Сохранить', exact: true }).click();
-    await expect(dialog.getByRole('alert')).toContainText('Navidrome');
-    expect(await place(cancel)).toEqual(before);
-  });
+  for (const size of ['normal', 'large']) {
+    test(`the dialog recenters on resize and its buttons stay put when saving fails with ${size} text`, async ({ context, page }) => {
+      await openLibrary(context, page);
+      await page.route('**/api/playlists/create', (route) =>
+        route.fulfill(refusal('Navidrome circuit breaker is open', 'navidrome_circuit_open')));
+      await page.goto('/album/night');
+      await main(page).getByRole('button', { name: 'Слушать', exact: true }).first().click();
+      await page.getByRole('button', { name: 'Показать или скрыть очередь' }).click();
+      if (size === 'large') {
+        await page.addStyleTag({ content: '#save-queue [role="alert"] { font-size: 19.5px; line-height: 27px; }' });
+      }
+      await queue(page).getByRole('button', { name: 'Сохранить плейлист' }).click();
+      const dialog = page.getByRole('dialog', { name: /Сохранить плейлист/ });
+      const cancel = dialog.getByRole('button', { name: 'Отмена' });
+      await expect(cancel).toBeVisible();
+      await page.setViewportSize({ width: 320, height: 640 });
+      // The browser can deliver the resize event after setViewportSize returns.
+      const panel = dialog.locator('[id$="-panel"]');
+      await expect.poll(() => panel.evaluate((element) => {
+        const { top, bottom } = element.getBoundingClientRect();
+        return Math.abs(top - (window.innerHeight - bottom));
+      })).toBeLessThan(1);
+      const before = await place(cancel);
+      await dialog.getByRole('button', { name: 'Сохранить', exact: true }).click();
+      await expect(dialog.getByRole('alert')).toContainText('Navidrome');
+      expect(await place(cancel)).toEqual(before);
+    });
+  }
 });

@@ -1486,6 +1486,9 @@
   .min-h-16 {
     min-height: calc(var(--spacing) * 16);
   }
+  .min-h-\[2lh\] {
+    min-height: 2lh;
+  }
   .min-h-\[18px\] {
     min-height: 18px;
   }
