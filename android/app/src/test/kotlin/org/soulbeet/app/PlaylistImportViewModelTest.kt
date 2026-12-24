@@ -25,6 +25,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ReviewStage
+import org.soulbeet.app.data.ShareCaptureUiState
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 
@@ -75,6 +76,8 @@ class PlaylistImportViewModelTest {
                     "queued_for_download":${1 - refused},"already_running":0,"refused":$refused,
                     "outcomes":[{"position":0,"status":"$status","reason":"download_limit","can_retry":true}]}"""
             }
+            // Without a folder nothing can be imported.
+            "/api/folder " in head[0] -> "{}"
             else -> "null"
         }.encodeToByteArray()
         val answer = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
@@ -89,6 +92,15 @@ class PlaylistImportViewModelTest {
                 '\n'.code -> return line.toString().trimEnd('\r')
                 else -> line.append(byte.toChar())
             }
+        }
+    }
+
+    /** The answers come on real threads. */
+    private suspend fun until(what: String, vm: MainViewModel, isThere: (ShareCaptureUiState) -> Boolean) {
+        val end = System.nanoTime() + 20_000_000_000
+        while (!isThere(vm.shareCaptureState.value)) {
+            if (System.nanoTime() > end) throw AssertionError("no sign of $what: ${vm.shareCaptureState.value}")
+            withContext(Dispatchers.IO) { Thread.sleep(5) }
         }
     }
 
@@ -117,10 +129,10 @@ class PlaylistImportViewModelTest {
         vm.openPlaylistImport()
         vm.playlistImport.changeLink(link)
         vm.playlistImport.readLink()
-        vm.shareCaptureState.first { it.review != null }
+        until("the review", vm) { it.review != null }
         syncs = 0
         vm.playlistImport.import()
-        vm.shareCaptureState.first { it.review?.stage == ReviewStage.IMPORTING }
+        until("the import", vm) { it.review?.stage == ReviewStage.IMPORTING }
         meanwhile(vm)
         assertEquals("nothing is told before the answer", null to 0, vm.uiState.value.notice to syncs)
         gate.countDown()
@@ -129,10 +141,20 @@ class PlaylistImportViewModelTest {
 
     @Test
     fun anImportInItsSheetIsTakenIntoTheLibraryWithoutANotice() = import(meanwhile = {}) { vm, syncs ->
-        vm.shareCaptureState.first { it.review?.stage == ReviewStage.RESULT }
-        // The state may have changed for the last time before that.
-        while (syncs() == 0) withContext(Dispatchers.IO) { Thread.sleep(5) }
+        until("the result", vm) { it.review?.stage == ReviewStage.RESULT }
+        until("the sync", vm) { syncs() > 0 }
         assertNull(vm.uiState.value.notice)
+    }
+
+    @Test
+    fun anImportThatEndsDuringASyncIsTakenInByTheNextOne() = import(
+        meanwhile = { vm -> vm.updateUiStateForTest { it.copy(isSyncing = true) } },
+    ) { vm, syncs ->
+        until("the result", vm) { it.review?.stage == ReviewStage.RESULT }
+        dispatcher.scheduler.runCurrent()
+        assertEquals(0, syncs())
+        vm.updateUiStateForTest { it.copy(isSyncing = false) }
+        until("the sync", vm) { syncs() > 0 }
     }
 
     @Test
@@ -140,7 +162,7 @@ class PlaylistImportViewModelTest {
         val notice = vm.uiState.first { it.notice != null }.notice!!
         assertTrue(notice.message, "Night Walk" in notice.message)
         assertNull(notice.action)
-        assertTrue(syncs() > 0)
+        until("the sync", vm) { syncs() > 0 }
     }
 
     @Test
