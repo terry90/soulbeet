@@ -594,14 +594,20 @@ class AlbumMenuViewModelTest {
     @Test
     fun aPressOnTheRingOfKeptMusicStopsTheDownloadAndKeepsTheCopy() = runTest(main) {
         val vm = viewModel()
+        // Finish the library refresh after each stop before setting up the next press.
+        vm.ioDispatcher = main
         val target: FfiPinTarget = FfiPinTarget.Playlist("pl-1")
         val calls = ConcurrentLinkedQueue<String>()
+        val resumed = CompletableDeferred<Unit>()
         var first = false
         vm.coreClientProvider = {
             object : CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
                 override suspend fun stopPinDownload(target: FfiPinTarget): Boolean = !first.also { calls += "stop" }
                 override suspend fun unpin(target: FfiPinTarget): ULong = 1uL.also { calls += "remove" }
-                override suspend fun pin(target: FfiPinTarget): List<String> = emptyList<String>().also { calls += "go on" }
+                override suspend fun pin(target: FfiPinTarget): List<String> = emptyList<String>().also {
+                    calls += "go on"
+                    resumed.complete(Unit)
+                }
             }
         }
         fun press(phase: PinDownloadPhase?) {
@@ -617,18 +623,16 @@ class AlbumMenuViewModelTest {
         for (phase in listOf(PinDownloadPhase.QUEUED, PinDownloadPhase.DOWNLOADING)) {
             first = false
             press(phase)
-            waitFor("$phase was not stopped") { "stop" in calls }
-            Thread.sleep(200)
-            testScheduler.advanceUntilIdle()
+            testScheduler.runCurrent()
             assertEquals("$phase", listOf("stop"), calls.toList())
 
             first = true
             press(phase)
-            waitFor("the first download was not given up") { "remove" in calls }
+            testScheduler.runCurrent()
             assertEquals("$phase", listOf("stop", "remove"), calls.toList())
         }
         press(PinDownloadPhase.INCOMPLETE)
-        waitFor("it did not go on") { "go on" in calls }
+        resumed.await()
         assertEquals(listOf("go on"), calls.toList())
     }
 
