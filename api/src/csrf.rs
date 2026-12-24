@@ -1,24 +1,13 @@
-//! Refuses a write that a page on another origin makes a signed-in browser
-//! send.
-//!
-//! The session cookie is `SameSite=Lax`. A page on another site cannot send
-//! it with a write, but a page on another host of the same site can
-//! (`evil.example.com` to `music.example.com`), and a server function reads
-//! its JSON arguments from a body of any content type, so such a page needs
-//! no preflight. Every route is behind this check, so a new server function
-//! is covered without a line of its own.
-//!
-//! Only a request that carries the session cookie is checked: a native
-//! client, an MCP client or an OAuth client signs with a bearer token or
-//! with its own credentials, which no page can make a browser add.
+//! Protect cookie-authenticated writes, including Navidrome mutations sent as GET.
 
 use axum::{
     extract::Request,
-    http::{header, HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode, Uri},
     middleware::Next,
     response::{IntoResponse, Response},
 };
 use dioxus::logger::tracing::warn;
+use tower_cookies::Cookies;
 
 use crate::base_url::BaseUrl;
 use crate::server_fns::download::origin_allowed_with_proxy;
@@ -34,26 +23,20 @@ fn is_safe(method: &Method) -> bool {
     )
 }
 
-/// Whether the browser added the session cookie to the request.
-fn carries_session_cookie(headers: &HeaderMap) -> bool {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(';'))
-        .filter_map(|pair| pair.split_once('='))
-        .any(|(name, value)| name.trim() == crate::AUTH_COOKIE_NAME && !value.trim().is_empty())
+pub(crate) fn check_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), String> {
+    let public_url = crate::config::CONFIG
+        .public_url()
+        .and_then(|url| url.as_ref().ok());
+    sent_by_own_page(
+        headers,
+        uri,
+        public_url,
+        crate::config::trust_proxy_headers(),
+    )
 }
 
-/// Why the page that sent the request is not one of Soulbeet's own, or
-/// `Ok` when it is, or when no page sent it.
-///
-/// A browser on https or on localhost says so itself in `Sec-Fetch-Site`:
-/// `same-origin` for Soulbeet's own page and `none` for the user's own
-/// action. Without that header (plain http on a LAN, an older browser) the
-/// `Origin` is compared by the rule of the sockets. A request with neither
-/// is not from a page.
-pub(crate) fn sent_by_own_page(
+// Plain HTTP on a LAN may omit Fetch Metadata. Use the same Origin check as WebSockets.
+fn sent_by_own_page(
     headers: &HeaderMap,
     uri: &Uri,
     public_url: Option<&BaseUrl>,
@@ -73,41 +56,24 @@ pub(crate) fn sent_by_own_page(
         .map_err(|e| format!("cannot tell this request's address: {e}"))?
 }
 
-/// `sent_by_own_page` for a write that carries the session cookie; every
-/// other request passes.
-fn check(
-    method: &Method,
-    headers: &HeaderMap,
-    uri: &Uri,
-    public_url: Option<&BaseUrl>,
-    trust_proxy: bool,
-) -> Result<(), String> {
-    if is_safe(method) || !carries_session_cookie(headers) {
-        return Ok(());
-    }
-    sent_by_own_page(headers, uri, public_url, trust_proxy)
-}
-
-/// The middleware: answers 403 to a write with the session cookie that a
-/// page on another origin sent, and passes every other request on.
-pub async fn refuse_cross_origin_writes(request: Request, next: Next) -> Response {
-    let public_url = crate::config::CONFIG
-        .public_url()
-        .and_then(|url| url.as_ref().ok());
-    let checked = check(
-        request.method(),
-        request.headers(),
-        request.uri(),
-        public_url,
-        crate::config::trust_proxy_headers(),
-    );
-    if let Err(why) = checked {
-        warn!(
-            "Refused {} {}: {why}",
-            request.method(),
-            request.uri().path()
-        );
-        return (StatusCode::FORBIDDEN, REFUSAL).into_response();
+pub async fn refuse_cross_origin_writes(
+    cookies: Cookies,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !is_safe(request.method())
+        && cookies
+            .get(crate::AUTH_COOKIE_NAME)
+            .is_some_and(|c| !c.value().trim().is_empty())
+    {
+        if let Err(why) = check_origin(request.headers(), request.uri()) {
+            warn!(
+                "Refused {} {}: {why}",
+                request.method(),
+                request.uri().path()
+            );
+            return (StatusCode::FORBIDDEN, REFUSAL).into_response();
+        }
     }
     next.run(request).await
 }
@@ -115,7 +81,14 @@ pub async fn refuse_cross_origin_writes(request: Request, next: Next) -> Respons
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::{HeaderName, HeaderValue};
+    use axum::{
+        body::Body,
+        http::{HeaderName, HeaderValue},
+        routing::{any, post},
+        Router,
+    };
+    use tower::ServiceExt;
+    use tower_cookies::CookieManagerLayer;
 
     const SESSION: (&str, &str) = ("cookie", "theme=dark; auth_token=abc.def.ghi");
     const HOST: (&str, &str) = ("host", "music.example.com");
@@ -132,90 +105,114 @@ mod tests {
             .collect()
     }
 
-    fn passes(method: Method, pairs: &[(&str, &str)]) -> bool {
-        check(
-            &method,
-            &headers(pairs),
-            &Uri::from_static("/api/config"),
-            None,
-            true,
-        )
-        .is_ok()
+    async fn passes(method: Method, pairs: &[(&str, &str)]) -> bool {
+        let app = Router::new()
+            .route("/api/config", any(|| async { StatusCode::OK }))
+            .layer(axum::middleware::from_fn(refuse_cross_origin_writes))
+            .layer(CookieManagerLayer::new());
+        let mut request = Request::builder()
+            .method(method)
+            .uri("/api/config")
+            .body(Body::empty())
+            .unwrap();
+        *request.headers_mut() = headers(pairs);
+        app.oneshot(request).await.unwrap().status() == StatusCode::OK
     }
 
-    #[test]
-    fn a_write_from_another_host_of_the_same_site_is_refused() {
+    #[tokio::test]
+    async fn a_write_from_another_host_of_the_same_site_is_refused() {
         // The cookie is SameSite=Lax, so the browser sends it from here.
-        assert!(!passes(
-            Method::POST,
-            &[SESSION, HOST, ("sec-fetch-site", "same-site")]
-        ));
-        assert!(!passes(
-            Method::POST,
-            &[SESSION, HOST, ("sec-fetch-site", "cross-site")]
-        ));
-        assert!(!passes(
-            Method::POST,
-            &[SESSION, HOST, ("sec-fetch-site", "Same-Site ")]
-        ));
-        for method in [Method::PUT, Method::PATCH, Method::DELETE] {
-            assert!(!passes(
-                method,
+        assert!(
+            !passes(
+                Method::POST,
                 &[SESSION, HOST, ("sec-fetch-site", "same-site")]
-            ));
+            )
+            .await
+        );
+        assert!(
+            !passes(
+                Method::POST,
+                &[SESSION, HOST, ("sec-fetch-site", "cross-site")]
+            )
+            .await
+        );
+        assert!(
+            !passes(
+                Method::POST,
+                &[SESSION, HOST, ("sec-fetch-site", "Same-Site ")]
+            )
+            .await
+        );
+        for method in [Method::PUT, Method::PATCH, Method::DELETE] {
+            assert!(!passes(method, &[SESSION, HOST, ("sec-fetch-site", "same-site")]).await);
         }
     }
 
-    #[test]
-    fn a_write_from_soulbeets_own_page_passes() {
-        assert!(passes(
-            Method::POST,
-            &[SESSION, HOST, ("sec-fetch-site", "same-origin")]
-        ));
-        assert!(passes(
-            Method::POST,
-            &[SESSION, HOST, ("sec-fetch-site", "none")]
-        ));
+    #[tokio::test]
+    async fn a_write_from_soulbeets_own_page_passes() {
+        assert!(
+            passes(
+                Method::POST,
+                &[SESSION, HOST, ("sec-fetch-site", "same-origin")]
+            )
+            .await
+        );
+        assert!(passes(Method::POST, &[SESSION, HOST, ("sec-fetch-site", "none")]).await);
         // The browser's own word needs no address: a proxy that passes its
         // upstream name for Soulbeet changes nothing.
-        assert!(passes(
-            Method::POST,
-            &[
-                SESSION,
-                ("host", "soulbeet:9765"),
-                ("origin", "https://music.example.com"),
-                ("sec-fetch-site", "same-origin"),
-            ]
-        ));
+        assert!(
+            passes(
+                Method::POST,
+                &[
+                    SESSION,
+                    ("host", "soulbeet:9765"),
+                    ("origin", "https://music.example.com"),
+                    ("sec-fetch-site", "same-origin"),
+                ]
+            )
+            .await
+        );
     }
 
-    #[test]
-    fn without_fetch_metadata_the_origin_decides() {
+    #[tokio::test]
+    async fn without_fetch_metadata_the_origin_decides() {
         // Plain http on a LAN: the browser sends no Sec-Fetch-Site.
         let lan = ("host", "192.168.1.5:9765");
-        assert!(passes(
-            Method::POST,
-            &[SESSION, lan, ("origin", "http://192.168.1.5:9765")]
-        ));
-        assert!(!passes(
-            Method::POST,
-            &[SESSION, lan, ("origin", "http://192.168.1.9:8080")]
-        ));
-        assert!(!passes(Method::POST, &[SESSION, lan, ("origin", "null")]));
-        assert!(passes(
-            Method::POST,
-            &[
-                SESSION,
-                ("host", "soulbeet:9765"),
-                ("x-forwarded-host", "music.example.com"),
-                ("origin", "https://music.example.com"),
-            ]
-        ));
+        assert!(
+            passes(
+                Method::POST,
+                &[SESSION, lan, ("origin", "http://192.168.1.5:9765")]
+            )
+            .await
+        );
+        assert!(
+            !passes(
+                Method::POST,
+                &[SESSION, lan, ("origin", "http://192.168.1.9:8080")]
+            )
+            .await
+        );
+        assert!(!passes(Method::POST, &[SESSION, lan, ("origin", "null")]).await);
+        assert!(
+            passes(
+                Method::POST,
+                &[
+                    SESSION,
+                    ("host", "soulbeet:9765"),
+                    ("x-forwarded-host", "music.example.com"),
+                    ("origin", "https://music.example.com"),
+                ]
+            )
+            .await
+        );
         // An Origin and no address to compare it to.
-        assert!(!passes(
-            Method::POST,
-            &[SESSION, ("origin", "https://music.example.com")]
-        ));
+        assert!(
+            !passes(
+                Method::POST,
+                &[SESSION, ("origin", "https://music.example.com")]
+            )
+            .await
+        );
     }
 
     #[test]
@@ -227,8 +224,8 @@ mod tests {
             ("origin", "https://music.example.com"),
         ]);
         let uri = Uri::from_static("/api/config");
-        assert!(check(&Method::POST, &proxied, &uri, Some(&pin), true).is_ok());
-        assert!(check(&Method::POST, &proxied, &uri, None, true).is_err());
+        assert!(sent_by_own_page(&proxied, &uri, Some(&pin), true).is_ok());
+        assert!(sent_by_own_page(&proxied, &uri, None, true).is_err());
     }
 
     #[test]
@@ -240,64 +237,65 @@ mod tests {
             ("origin", "https://evil.example.com"),
         ]);
         let uri = Uri::from_static("/api/config");
-        assert!(check(&Method::POST, &spoofed, &uri, None, false).is_err());
+        assert!(sent_by_own_page(&spoofed, &uri, None, false).is_err());
     }
 
-    #[test]
-    fn a_request_no_page_sent_passes() {
+    #[tokio::test]
+    async fn a_request_no_page_sent_passes() {
         // A script or a native client that kept the cookie.
-        assert!(passes(Method::POST, &[SESSION, HOST]));
+        assert!(passes(Method::POST, &[SESSION, HOST]).await);
     }
 
-    #[test]
-    fn a_request_without_the_session_cookie_is_not_checked() {
+    #[tokio::test]
+    async fn a_request_without_the_session_cookie_is_not_checked() {
         // A bearer client, an OAuth client, a sign-in: no ambient session.
-        assert!(passes(
-            Method::POST,
-            &[
-                HOST,
-                ("authorization", "Bearer abc"),
-                ("sec-fetch-site", "cross-site")
-            ]
-        ));
-        assert!(passes(
-            Method::POST,
-            &[HOST, ("origin", "https://claude.ai")]
-        ));
-        assert!(passes(
-            Method::POST,
-            &[
-                HOST,
-                ("cookie", "theme=dark; auth_token="),
-                ("sec-fetch-site", "cross-site")
-            ]
-        ));
-        assert!(passes(
-            Method::POST,
-            &[
-                HOST,
-                ("cookie", "xauth_token=abc"),
-                ("sec-fetch-site", "cross-site")
-            ]
-        ));
+        assert!(
+            passes(
+                Method::POST,
+                &[
+                    HOST,
+                    ("authorization", "Bearer abc"),
+                    ("sec-fetch-site", "cross-site")
+                ]
+            )
+            .await
+        );
+        assert!(passes(Method::POST, &[HOST, ("origin", "https://claude.ai")]).await);
+        assert!(
+            passes(
+                Method::POST,
+                &[
+                    HOST,
+                    ("cookie", "theme=dark; auth_token="),
+                    ("sec-fetch-site", "cross-site")
+                ]
+            )
+            .await
+        );
+        assert!(
+            passes(
+                Method::POST,
+                &[
+                    HOST,
+                    ("cookie", "xauth_token=abc"),
+                    ("sec-fetch-site", "cross-site")
+                ]
+            )
+            .await
+        );
     }
 
-    #[test]
-    fn a_read_is_not_checked() {
+    #[tokio::test]
+    async fn a_read_is_not_checked() {
         for method in [Method::GET, Method::HEAD, Method::OPTIONS] {
-            assert!(passes(
-                method,
-                &[SESSION, HOST, ("sec-fetch-site", "cross-site")]
-            ));
+            assert!(passes(method, &[SESSION, HOST, ("sec-fetch-site", "cross-site")]).await);
         }
     }
 
     #[tokio::test]
     async fn the_middleware_answers_403_and_never_runs_the_handler() {
-        use axum::{body::Body, routing::post, Router};
         use std::sync::atomic::{AtomicU32, Ordering};
         use std::sync::Arc;
-        use tower::ServiceExt;
 
         let runs = Arc::new(AtomicU32::new(0));
         let counted = runs.clone();
@@ -309,7 +307,8 @@ mod tests {
                     async { "saved" }
                 }),
             )
-            .layer(axum::middleware::from_fn(refuse_cross_origin_writes));
+            .layer(axum::middleware::from_fn(refuse_cross_origin_writes))
+            .layer(CookieManagerLayer::new());
         let send = |site: &'static str| {
             let app = app.clone();
             async move {

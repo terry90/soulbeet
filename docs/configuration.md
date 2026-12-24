@@ -71,7 +71,7 @@ When Soulbeet runs behind HTTPS through a reverse proxy, normal HTTP pages and A
 2. **Preserve the public host for WebSocket origin checks**:
    - Forward `Host` or `X-Forwarded-Host` with your public domain (for example `soulbeet.example.com`), or set `PUBLIC_URL=https://soulbeet.example.com` on the `soulbeet` container.
    - If WebSockets still fail to connect, run `docker logs soulbeet` and look for `WebSocket upgrade rejected` (missing proxy `Upgrade`/`Connection` headers) or `Refused a Connect socket` / `Refused a download updates socket` (host mismatch or missing `PUBLIC_URL`).
-   - The web page's saves follow the same rule when the browser is on plain http. If they answer 403 with `Cross-origin requests are not allowed.`, look for `Refused POST` in the log: it names the page's address and the one the request reached. Over https the browser reports the page's origin itself, so no proxy setting is needed.
+   - When the browser omits `Sec-Fetch-Site`, as it can on a local HTTP connection, Soulbeet also checks the origin of changes made with a session cookie. If saving returns 403 with `Cross-origin requests are not allowed.`, check the server log for `Refused POST` and verify the host your proxy forwards.
 
 ## Signing in
 
