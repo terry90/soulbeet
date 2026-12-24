@@ -12,6 +12,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -160,6 +161,32 @@ class MediaLibraryResolverAndHardeningTest {
         assertEquals(4, extras.getInt(AutoBrowseTree.EXTRA_RATING))
 
         assertEquals(emptyList<MediaItem>(), play(0).items)
+    }
+
+    /** A mix is read from the server and can name songs that came after the last sync. */
+    @Test
+    fun aTapOnASongThatIsNotSyncedYetPlaysIt() = runTest {
+        val core = FakeCoreClient()
+        core.tracksById["old"] = FakeCoreClient.sampleTrack("old")
+        core.serverOnly["new"] = FakeCoreClient.sampleTrack("new", title = "Noel")
+        core.serverOnly["lost"] = null
+        fun items(vararg ids: String) =
+            ids.map { AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack(it), authority) }
+        suspend fun play(startIndex: Int, vararg ids: String) =
+            MediaLibraryResolver.resolveSetMediaItems(core, items(*ids), startIndex, startPositionMs = 0, authority)
+
+        core.offlineOnlyFlag = true
+        assertEquals(emptyList<MediaItem>(), play(1, "old", "new").items)
+        core.offlineOnlyFlag = false
+
+        // The tapped song does not wait behind one that never arrives.
+        val mix = play(2, "old", "lost", "new")
+        assertEquals(listOf("old", "new") to 1, mix.items.map { it.mediaId } to mix.startIndex)
+        assertEquals("Noel", mix.items[1].mediaMetadata.title.toString())
+        assertTrue(currentTime <= 5_000)
+
+        core.tracksById.remove("new")
+        assertEquals(listOf("new"), play(0, "new").items.map { it.mediaId })
     }
 
     @Test

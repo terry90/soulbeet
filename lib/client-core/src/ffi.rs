@@ -5315,6 +5315,23 @@ impl SoulbeetCoreHandle {
         .await
     }
 
+    pub async fn resolve_stream_source(
+        &self,
+        track_id: String,
+        profile: FfiAudioQualityProfile,
+    ) -> Result<FfiPlaybackSource, FfiError> {
+        let core = self.core.clone();
+        let native_profile: AudioQualityProfile = profile.into();
+        self.run_async(async move {
+            let src = core
+                .resolve_stream_source(&track_id, &native_profile)
+                .await
+                .map_err(FfiError::from)?;
+            Ok(src.into())
+        })
+        .await
+    }
+
     pub async fn download_track(
         &self,
         track_id: String,

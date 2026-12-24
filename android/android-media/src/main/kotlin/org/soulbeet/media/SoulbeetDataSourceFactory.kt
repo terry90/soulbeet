@@ -108,6 +108,9 @@ class SoulbeetDataSourceFactory(
     }
 
     private val pendingPeriods = mutableMapOf<String, PlaybackPeriod>()
+
+    /** Songs whose original this device has no decoder for, such as ALAC on most phones. */
+    private val converted = mutableSetOf<String>()
     private data class BufferKey(val url: String, val requiresSession: Boolean)
     private val buffers = LruCache<BufferKey, StreamBuffer>(MAX_PINNED_SOURCES)
     private var bufferPool = StreamBuffer.Pool()
@@ -185,9 +188,20 @@ class SoulbeetDataSourceFactory(
     private fun isCurrentPeriod(trackId: String, period: PlaybackPeriod): Boolean =
         periods[trackId] === period
 
+    /** The format the server is asked for from now on. Null if it already was. */
+    @Synchronized
+    internal fun convertFromNowOn(trackId: String): FfiAudioQualityProfile? {
+        if (!converted.add(trackId)) return null
+        return (periods[trackId]?.profile ?: qualityProfileProvider()).converted()
+    }
+
+    @Synchronized
+    private fun isConverted(trackId: String): Boolean = trackId in converted
+
     @Synchronized
     fun clearAllPinnedSources() {
         generation++
+        converted.clear()
         periods.clear()
         pendingPeriods.clear()
         buffers.evictAll()
@@ -230,6 +244,7 @@ class SoulbeetDataSourceFactory(
             periodFor = ::periodFor,
             bufferFor = ::bufferFor,
             isCurrentPeriod = ::isCurrentPeriod,
+            isConverted = ::isConverted,
             onResolvedOfflineState = onResolvedOfflineState,
         )
 
@@ -277,6 +292,7 @@ internal class SoulbeetDataSource(
     private val periodFor: (String, PlaybackPeriod?, Long) -> PlaybackPeriod = { id, _, _ -> PlaybackPeriod(id, 0L, 0) },
     private val bufferFor: (PlaybackPeriod, String, Boolean) -> StreamBuffer? = { _, _, _ -> null },
     private val isCurrentPeriod: (String, PlaybackPeriod) -> Boolean = { _, _ -> true },
+    private val isConverted: (String) -> Boolean = { false },
     private val onResolvedOfflineState: ((trackId: String, isLocalFile: Boolean) -> Unit)? = null,
 ) : DataSource {
 
@@ -418,11 +434,17 @@ internal class SoulbeetDataSource(
         }
 
         val source = pinned?.source ?: run {
+            val convert = isConverted(trackId)
             val resolved = try {
                 runBlocking {
                     withTimeoutOrNull(RESOLVE_SOURCE_TIMEOUT_MS) {
-                        val profile = period.profile ?: qualityProfileProvider().also { period.profile = it }
-                        core.resolvePlaybackSourceWithOffline(trackId, profile, offlineOnly)
+                        val asked = period.profile ?: qualityProfileProvider()
+                        val profile = if (convert) asked.converted() else asked
+                        period.profile = profile
+                        val found = core.resolvePlaybackSourceWithOffline(trackId, profile, offlineOnly)
+                        // A saved copy goes first, also the original that cannot be played here.
+                        val isOriginal = found is FfiPlaybackSource.LocalFile && found.format != profile.format
+                        if (convert && isOriginal && !offlineOnly) core.resolveStreamSource(trackId, profile) else found
                     }
                 }
             } catch (e: InterruptedException) {
@@ -507,3 +529,14 @@ internal class SoulbeetDataSource(
         private const val RESOLVE_SOURCE_TIMEOUT_MS: Long = 10_000L
     }
 }
+
+private val FfiAudioQualityProfile.format: String?
+    get() = when (this) {
+        is FfiAudioQualityProfile.CellularOpus160 -> "opus"
+        is FfiAudioQualityProfile.CustomTranscode -> format
+        is FfiAudioQualityProfile.LosslessFlac -> null
+    }
+
+/** Every Android device plays Opus and every Navidrome makes it. */
+private fun FfiAudioQualityProfile.converted(): FfiAudioQualityProfile =
+    if (this is FfiAudioQualityProfile.LosslessFlac) FfiAudioQualityProfile.CustomTranscode("opus", 320u) else this

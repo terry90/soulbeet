@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -34,6 +35,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.util.ReflectionHelpers
+import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiPersistedPlaybackSession
@@ -46,6 +48,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Duration
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -73,11 +76,12 @@ class PlaybackRecoveryTest {
         writeBytes(header.array() + ByteArray(size))
     }
 
-    private fun setOnline(online: Boolean) {
+    private fun setOnline(online: Boolean, unmetered: Boolean = false) {
         val manager = ApplicationProvider.getApplicationContext<Context>()
             .getSystemService(ConnectivityManager::class.java)
         val capabilities = ShadowNetworkCapabilities.newInstance()
         if (online) shadowOf(capabilities).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        if (unmetered) shadowOf(capabilities).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         shadowOf(manager).setNetworkCapabilities(manager.activeNetwork, capabilities)
     }
 
@@ -333,6 +337,122 @@ class PlaybackRecoveryTest {
             waitFor(20_000L) { false }
             assertEquals("repeat does not start it over", "c", player.currentMediaItem?.mediaId)
             assertTrue(notice is PlaybackNotice.Failed)
+        }
+    }
+
+    /** Robolectric has no decoder for ALAC either, as most phones. */
+    private fun alac(): File {
+        val song = checkNotNull(javaClass.getResourceAsStream("/silence-alac.m4a")).use { it.readBytes() }
+        return folder.newFile().apply { writeBytes(song) }
+    }
+
+    private val opus320 = FfiAudioQualityProfile.CustomTranscode("opus", 320u)
+
+    @Test
+    fun aSongWithoutADecoderHereIsConvertedByTheServer() {
+        setOnline(true, unmetered = true)
+        val original = alac()
+        val converted = wav()
+        core.downloadTrackHandler = { _, _, _ -> throw unreachable }
+        val asked = CopyOnWriteArrayList<FfiAudioQualityProfile>()
+        core.playbackSourceHandler = { _, profile ->
+            asked += profile
+            if (profile == opus320) FfiPlaybackSource.LocalFile(converted.path, "opus", 320u)
+            else FfiPlaybackSource.LocalFile(original.path, "m4a", 683u)
+        }
+        playing("a") { player ->
+            assertTrue(waitFor { asked.contains(opus320) })
+            player.awaitPlaying()
+            assertTrue(player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO))
+            assertNull(notice)
+            assertEquals("once each", listOf(FfiAudioQualityProfile.LosslessFlac, opus320), asked.toList())
+        }
+    }
+
+    /** The saved [copy] of "a" cannot be played here, and the server converts the song. */
+    private fun savedOriginal(copy: File, check: (List<Triple<String, FfiAudioQualityProfile, Boolean>>) -> Unit) {
+        val stream = wav()
+        val downloads = CopyOnWriteArrayList<Triple<String, FfiAudioQualityProfile, Boolean>>()
+        core.playbackSourceHandler = { _, _ -> FfiPlaybackSource.LocalFile(copy.path, "m4a", 683u) }
+        core.streamSourceHandler = { _, _ -> FfiPlaybackSource.LocalFile(stream.path, "opus", null) }
+        core.downloadTrackHandler = { id, profile, pinned ->
+            downloads += Triple(id, profile, pinned)
+            // The song plays on whatever becomes of the copy.
+            throw unreachable
+        }
+        playing("a") { player ->
+            // The audio output here takes a whole song at once, so only the start tells the place.
+            val starts = mutableListOf<Long>()
+            player.addListener(object : Player.Listener {
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int,
+                ) {
+                    starts += newPosition.positionMs
+                }
+            })
+            player.seekTo(12_000L)
+            assertTrue(waitFor { player.isPlaying && player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO) })
+            assertEquals(12_000L, starts.lastOrNull())
+            assertNull(notice)
+            check(downloads)
+        }
+    }
+
+    @Test
+    fun aSavedSongWithoutADecoderHereIsStreamedAtOnceAndItsCopyReplaced() {
+        setOnline(true, unmetered = true)
+        savedOriginal(alac()) { downloads ->
+            assertTrue(waitFor { downloads.isNotEmpty() })
+            waitFor(5_000L) { false }
+            assertEquals(listOf(Triple("a", opus320, false)), downloads.toList())
+        }
+    }
+
+    @Test
+    fun mobileDataOnlyStreamsASavedSongWithoutADecoder() {
+        setOnline(true)
+        savedOriginal(alac()) { downloads ->
+            waitFor(5_000L) { false }
+            assertTrue(downloads.isEmpty())
+        }
+    }
+
+    @Test
+    fun aSavedSongThatOnlyFailsToOpenKeepsItsCopy() {
+        setOnline(true, unmetered = true)
+        savedOriginal(folder.newFile().apply { writeText("broken") }) { downloads ->
+            waitFor(5_000L) { false }
+            assertTrue(downloads.isEmpty())
+        }
+    }
+
+    @Test
+    fun aSongThatStaysSilentIsSaidToBeBroken() {
+        setOnline(true, unmetered = true)
+        val original = alac()
+        core.downloadTrackHandler = { _, _, _ -> throw unreachable }
+        core.playbackSourceHandler = { _, profile ->
+            FfiPlaybackSource.LocalFile(original.path, if (profile == opus320) "opus" else "m4a", null)
+        }
+        playing("a", "b") { player ->
+            assertTrue(waitFor { notice == PlaybackNotice.Failed(PlaybackFailure.LOAD) })
+            assertEquals("a", player.currentMediaItem?.mediaId)
+            assertFalse(player.playWhenReady)
+        }
+    }
+
+    @Test
+    fun withoutAConnectionASavedSongWithoutADecoderMakesRoom() {
+        setOnline(false)
+        core.offlineOnlyFlag = true
+        val files = mapOf("a" to alac(), "b" to wav())
+        files.forEach { (id, file) -> core.offlineTracks += saved(id, file) }
+        core.playbackSourceHandler = { id, _ -> FfiPlaybackSource.LocalFile(files.getValue(id).path, "m4a", null) }
+        playing("a", "b") { player ->
+            assertTrue(waitFor { player.currentMediaItem?.mediaId == "b" && player.isPlaying })
+            assertNull(notice)
         }
     }
 

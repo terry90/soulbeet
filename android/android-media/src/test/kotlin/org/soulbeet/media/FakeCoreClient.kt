@@ -84,6 +84,7 @@ import org.soulbeet.corebindings.CoreClient
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.awaitCancellation
 
 /**
  * In-memory [CoreClient] test double for JVM unit tests (loads zero native `.so` libraries).
@@ -151,7 +152,14 @@ open class FakeCoreClient : CoreClient {
 
     override fun autoRootTabs(): List<FfiAutoBrowseNode> = rootTabs
 
-    override suspend fun syncSongById(songId: String): FfiTrack? = tracksById[songId]
+    /** Songs of the server that this phone has not synced yet. A null song never arrives. */
+    val serverOnly = LinkedHashMap<String, FfiTrack?>()
+
+    override suspend fun syncSongById(songId: String): FfiTrack? {
+        if (songId !in serverOnly) return tracksById[songId]
+        val song = serverOnly[songId] ?: awaitCancellation()
+        return song.also { tracksById[songId] = it }
+    }
 
     override suspend fun autoChildren(parentId: String): List<FfiAutoBrowseNode> =
         hydrateNodeCoverArtPaths(childrenByParent[parentId].orEmpty())
@@ -269,6 +277,12 @@ open class FakeCoreClient : CoreClient {
     var playbackSessionHeadersHandler: (String) -> List<FfiHttpHeader> = { error("Unexpected session lookup") }
     override suspend fun playbackSessionHeaders(url: String): List<FfiHttpHeader> = playbackSessionHeadersHandler(url)
 
+    var streamSourceHandler: (String, FfiAudioQualityProfile) -> FfiPlaybackSource = { _, _ ->
+        error("Unexpected stream")
+    }
+    override suspend fun resolveStreamSource(trackId: String, profile: FfiAudioQualityProfile): FfiPlaybackSource =
+        streamSourceHandler(trackId, profile)
+
     val playbackSourceCalls = mutableListOf<Pair<String, Boolean>>()
     override suspend fun resolvePlaybackSourceWithOffline(
         trackId: String,
@@ -316,12 +330,16 @@ open class FakeCoreClient : CoreClient {
     override suspend fun previewDiscard(item: String): FfiDiscardReply = throw UnsupportedOperationException()
     override suspend fun disconnectTransfersWs() = Unit
     override suspend fun disconnectWs() = Unit
+    var downloadTrackHandler: (String, FfiAudioQualityProfile, Boolean) -> FfiDownloadOutcome = { _, _, _ ->
+        throw UnsupportedOperationException()
+    }
+
     override suspend fun downloadTrack(
         trackId: String,
         profile: FfiAudioQualityProfile,
         pinned: Boolean,
         pinSource: String?,
-    ): FfiDownloadOutcome = throw UnsupportedOperationException()
+    ): FfiDownloadOutcome = downloadTrackHandler(trackId, profile, pinned)
     override suspend fun classifyDiscovery(trackId: String): Boolean? = getTrack(trackId)?.isDiscovery
     override suspend fun discoveryMixSettings(): FfiDiscoveryMixSettings? = null
     override suspend fun setDiscoveryMixSettings(
