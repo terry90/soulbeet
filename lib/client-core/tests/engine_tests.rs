@@ -1640,6 +1640,7 @@ async fn lru_cache_eviction_subsonic_error_guard_and_path_safety() {
                 last_played_at: None,
                 musicbrainz_id: None,
                 is_discovery: false,
+                is_seasonal: false,
                 created_at: None,
                 rg_track_gain: None,
                 rg_album_gain: None,
@@ -1789,6 +1790,11 @@ async fn lru_cache_eviction_subsonic_error_guard_and_path_safety() {
         .await
         .unwrap();
     assert!(matches!(local, PlaybackSource::LocalFile { .. }));
+    let streamed = core
+        .resolve_stream_source("t-pinned", &AudioQualityProfile::CellularOpus160)
+        .await
+        .unwrap();
+    assert!(matches!(streamed, PlaybackSource::RemoteStream { .. }));
 
     let remote_opus = core
         .resolve_playback_source("t-old-unpinned", &AudioQualityProfile::CellularOpus160)
@@ -1816,6 +1822,11 @@ async fn lru_cache_eviction_subsonic_error_guard_and_path_safety() {
     core.set_offline_only(true);
     let err = core
         .resolve_playback_source("t-old-unpinned", &AudioQualityProfile::LosslessFlac)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Offline(_)));
+    let err = core
+        .resolve_stream_source("t-pinned", &AudioQualityProfile::CellularOpus160)
         .await
         .unwrap_err();
     assert!(matches!(err, CoreError::Offline(_)));
@@ -2509,6 +2520,7 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,
@@ -2547,6 +2559,7 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,
@@ -2916,6 +2929,7 @@ async fn android_auto_browse_bounds_az_buckets_voice_search_and_ignition_resumpt
                 last_played_at: None,
                 musicbrainz_id: None,
                 is_discovery: false,
+                is_seasonal: false,
                 created_at: None,
                 rg_track_gain: None,
                 rg_album_gain: None,
@@ -3333,6 +3347,7 @@ async fn outbox_separates_keep_drop_star_from_ratings_and_hides_empty_seasonal_p
                 last_played_at: None,
                 musicbrainz_id: None,
                 is_discovery: is_disc,
+                is_seasonal: false,
                 created_at: None,
                 rg_track_gain: None,
                 rg_album_gain: None,
@@ -3962,6 +3977,7 @@ async fn hardening_fts5_nfd_auto_the_sort_corrupt_session_and_full_sync_prune() 
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,
@@ -4194,6 +4210,7 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,
@@ -4232,6 +4249,7 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,
@@ -4674,6 +4692,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,
@@ -4712,6 +4731,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,
@@ -4758,6 +4778,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,
@@ -4933,6 +4954,7 @@ async fn playlist_nodes_have_sleeves_and_a_fallback_cover() {
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,
@@ -5867,6 +5889,7 @@ async fn delete_playlist_local_removes_playlist_tracks_pins_and_rejects_syntheti
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,
@@ -6040,6 +6063,7 @@ async fn list_tracks_sorts_filters_and_paginates_accurately() {
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,
@@ -6377,6 +6401,7 @@ async fn list_tracks_recently_added_uses_created_at_with_album_fallback_and_igno
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: created_at.map(str::to_string),
             rg_track_gain: None,
             rg_album_gain: None,
@@ -6981,6 +7006,73 @@ async fn share_recipients_tracks_history_and_settings_wire_contracts() {
     assert!(!core.get_accept_shares().await.unwrap());
 }
 
+/// A song of a seasonal mix is staged like any other pick, so its plays stay previews. But it
+/// leaves with its season, and every read says so, however the song is known.
+#[tokio::test]
+async fn a_seasonal_song_is_told_apart_from_a_pick_that_waits() {
+    use client_core::db::{get_track, list_tracks};
+    use client_core::models::TrackListQuery;
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000)).await.unwrap();
+    for (id, path, flagged) in [
+        ("by-slug", "Carol/One.m4a", false),
+        ("by-profile", "Carol/Two.m4a", true),
+        ("by-path", "terry/Discovery/Seasonal/winter_holiday/Three.m4a", false),
+        ("rolling", "terry/Discovery/Balanced/Four.flac", true),
+        ("owned", "Carol/Five.flac", false),
+    ] {
+        sqlx::query(
+            "INSERT INTO tracks (id, title, artist_name, album_name, path, is_discovery, updated_at) \
+             VALUES (?, ?, 'Carol', 'Album', ?, ?, 0)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(path)
+        .bind(flagged)
+        .execute(core.pool())
+        .await
+        .unwrap();
+    }
+    for (song, profile, mix) in [
+        ("by-slug", "Balanced", Some("winter_holiday")),
+        ("by-profile", "Seasonal:winter_holiday", None),
+        ("rolling", "Balanced", None),
+    ] {
+        sqlx::query(
+            "INSERT INTO discovery_tracks (id, song_id, artist, title, profile_slug, mix_slug, status, updated_at) \
+             VALUES ('dt-' || ?1, ?1, 'Carol', ?1, ?2, ?3, 'pending', 0)",
+        )
+        .bind(song)
+        .bind(profile)
+        .bind(mix)
+        .execute(core.pool())
+        .await
+        .unwrap();
+    }
+
+    let page = list_tracks(core.pool(), &TrackListQuery::default()).await.unwrap();
+    let mut told: Vec<_> = page
+        .tracks
+        .iter()
+        .map(|t| (t.id.as_str(), t.is_discovery, t.is_seasonal))
+        .collect();
+    told.sort_unstable();
+    assert_eq!(
+        told,
+        [
+            ("by-path", true, true),
+            ("by-profile", true, true),
+            ("by-slug", true, true),
+            ("owned", false, false),
+            ("rolling", true, false),
+        ]
+    );
+    let alone = get_track(core.pool(), "by-slug").await.unwrap().unwrap();
+    assert!(alone.is_discovery && alone.is_seasonal);
+    assert_eq!(core.classify_discovery("by-slug").await.unwrap(), Some(true), "still a preview");
+}
+
 #[tokio::test]
 async fn discovery_tracks_hydrate_across_all_read_paths_and_suppress_outbox_scrobbles() {
     use client_core::db::{
@@ -7032,6 +7124,7 @@ async fn discovery_tracks_hydrate_across_all_read_paths_and_suppress_outbox_scro
         last_played_at: None,
         musicbrainz_id: None,
         is_discovery,
+        is_seasonal: false,
         created_at: None,
         rg_track_gain: None,
         rg_album_gain: None,
@@ -7560,6 +7653,7 @@ async fn outbox_drop_purges_track_sonic_offline_and_excludes_from_endless_while_
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,
@@ -10489,6 +10583,7 @@ async fn sync_preserves_server_triage_order_and_caches_more_than_12_mixes_with_t
                             ContextualMixTrack {
                                 song_id: format!("song-{slug}-1"),
                                 discovery_track_id: None,
+                                seasonal: false,
                                 artist: "Band A".into(),
                                 title: format!("{slug} Track 1"),
                                 album: Some("Album A".into()),
@@ -10504,6 +10599,7 @@ async fn sync_preserves_server_triage_order_and_caches_more_than_12_mixes_with_t
                             ContextualMixTrack {
                                 song_id: format!("song-{slug}-2"),
                                 discovery_track_id: None,
+                                seasonal: false,
                                 artist: "Band B".into(),
                                 title: format!("{slug} Track 2"),
                                 album: Some("Album B".into()),
@@ -10714,6 +10810,7 @@ async fn auto_pin_drive_mix_pins_rotates_evicts_and_releases_on_toggle_off() {
                 last_played_at: None,
                 musicbrainz_id: None,
                 is_discovery: false,
+                is_seasonal: false,
                 created_at: None,
                 rg_track_gain: Some(-7.5),
                 rg_album_gain: None,
@@ -10856,6 +10953,7 @@ async fn offline_drive_mix_excludes_low_ratings_caps_artists_and_ranks_by_audio_
         last_played_at: None,
         musicbrainz_id: None,
         is_discovery: false,
+        is_seasonal: false,
         created_at: None,
         rg_track_gain: rg,
         rg_album_gain: None,
@@ -11058,6 +11156,7 @@ async fn weather_coordinates_rounding_validation_and_valid_until_stale_gating() 
                         tracks: vec![ContextualMixTrack {
                             song_id: "trk-ctx-1".into(),
                             discovery_track_id: None,
+                            seasonal: false,
                             artist: "Kavinsky".into(),
                             title: "Nightcall".into(),
                             album: Some("OutRun".into()),
@@ -11249,6 +11348,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
                         tracks: vec![ContextualMixTrack {
                             song_id: "trk-existing-null".into(),
                             discovery_track_id: None,
+                            seasonal: false,
                             artist: "Daft Punk".into(),
                             title: "Voyager".into(),
                             album: Some("Discovery".into()),
@@ -11308,6 +11408,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,
@@ -12445,6 +12546,7 @@ async fn offline_exclusions_filters_deleted_and_truncated_private_cached_files()
                 last_played_at: None,
                 musicbrainz_id: None,
                 is_discovery: false,
+                is_seasonal: false,
                 created_at: None,
                 rg_track_gain: None,
                 rg_album_gain: None,

@@ -755,9 +755,7 @@ fn DesktopPlayAMoodView() -> Element {
                 MoodStartEnd::Play(songs) => {
                     let songs = songs
                         .iter()
-                        .map(|song| {
-                            crate::vibe_api::contextual_track_to_desktop_player_track(song, &cached_ids)
-                        })
+                        .map(|song| studio.song_of_mix(song, &cached_ids))
                         .collect();
                     player.play_queue(songs, 0);
                 }
@@ -771,10 +769,7 @@ fn DesktopPlayAMoodView() -> Element {
     let on_play_sample = move |track: ContextualMixTrack| {
         spawn(async move {
             let cached_ids = offline_track_ids(studio).await;
-            player.play_track(crate::vibe_api::contextual_track_to_desktop_player_track(
-                &track,
-                &cached_ids,
-            ));
+            player.play_track(studio.song_of_mix(&track, &cached_ids));
         });
     };
 

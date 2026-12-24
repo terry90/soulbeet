@@ -97,6 +97,7 @@ object AutoBrowseTree {
     const val CONTEXT_SEPARATOR: String = "|track:"
 
     const val EXTRA_IS_DISCOVERY: String = "org.soulbeet.media.extra.IS_DISCOVERY"
+    const val EXTRA_IS_SEASONAL: String = "org.soulbeet.media.extra.IS_SEASONAL"
     const val EXTRA_IS_STARRED: String = "org.soulbeet.media.extra.IS_STARRED"
     const val EXTRA_IS_OFFLINE_CACHED: String = "org.soulbeet.media.extra.IS_OFFLINE_CACHED"
     const val EXTRA_OFFLINE_ONLY: String = "org.soulbeet.media.extra.OFFLINE_ONLY"
@@ -265,7 +266,7 @@ object AutoBrowseTree {
             node.id
         }
         val effectiveCoverArtId = trackDetails?.coverArtId ?: node.coverArtId
-        val isDiscovery = trackDetails?.isDiscovery ?: node.isPendingDiscovery
+        val isDiscovery = trackDetails?.waitsForDecision ?: node.isPendingDiscovery
         val isStarred = trackDetails?.starred ?: false
         val rating = trackDetails?.userRating?.toInt() ?: 0
 
@@ -499,7 +500,8 @@ object AutoBrowseTree {
         isNewPick: Boolean = false,
     ): MediaItem {
         val extras = Bundle().apply {
-            putBoolean(EXTRA_IS_DISCOVERY, track.isDiscovery)
+            putBoolean(EXTRA_IS_DISCOVERY, track.waitsForDecision)
+            putBoolean(EXTRA_IS_SEASONAL, track.leavesWithSeason)
             putBoolean(EXTRA_IS_STARRED, track.starred)
             putBoolean(EXTRA_IS_OFFLINE_CACHED, isOfflineCached)
             if (offlineOnly) putBoolean(EXTRA_OFFLINE_ONLY, true)
@@ -531,7 +533,7 @@ object AutoBrowseTree {
         val displayAlbum = buildNowPlayingContextLine(
             albumName = track.albumName,
             sourceLabel = sourceLabel,
-            isDiscovery = track.isDiscovery,
+            isDiscovery = track.waitsForDecision,
         )
 
         val seed = track.albumName.ifBlank { track.title }

@@ -1,7 +1,7 @@
 //! The cover of the mini player. For five seconds after a Drop it is the Undo button.
 
 use dioxus::prelude::*;
-use ui::{monotonic_ms, use_i18n, ArtFallbackKind, CoverImage, IconUndo, PlayerTrack, UNDO_MS};
+use ui::{monotonic_ms, use_i18n, ArtFallbackKind, CoverImage, IconUndo, PlayerTrack, Removal, UNDO_MS};
 
 use crate::desktop_state::MiniUndo;
 
@@ -62,7 +62,11 @@ pub fn Cover(
             if let Some(undo) = undo {
                 {
                     // Keeps a title of the other writing direction from turning the words around it.
-                    let name = t.undo_dropped_aria(format!("\u{2068}{}\u{2069}", undo.title));
+                    let title = format!("\u{2068}{}\u{2069}", undo.title);
+                    let name = match undo.removal {
+                        Removal::FromMix => t.undo_removed_from_mix_aria(title),
+                        _ => t.undo_dropped_aria(title),
+                    };
                     let key = undo.notice.key.clone();
                     rsx! {
                         button {

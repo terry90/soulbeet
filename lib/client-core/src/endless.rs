@@ -1980,6 +1980,7 @@ mod tests {
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: Some(-6.5),
             rg_album_gain: None,

@@ -488,7 +488,7 @@ fn DesktopShell() -> Element {
                     }
                     "p" | "P" => {
                         if let Some(track) = player.current_track() {
-                            if track.is_discovery {
+                            if track.waits_for_decision() {
                                 st.decide(player, track, SongDecision::Keep);
                             }
                         }
@@ -832,6 +832,7 @@ fn DesktopShell() -> Element {
                         MultiListenerGuardModal {
                             preview,
                             one_star: studio.one_star.deletion(),
+                            seasonal: track.leaves_with_season(),
                             track_title: track.title.clone(),
                             track_artist: Some(track.artist.clone()),
                             on_confirm: move |_| {

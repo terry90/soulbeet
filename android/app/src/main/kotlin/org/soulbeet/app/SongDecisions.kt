@@ -10,6 +10,8 @@ import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SongDecisionLock
+import org.soulbeet.media.leavesWithSeason
+import org.soulbeet.media.waitsForDecision
 
 /** What a press on the buttons of a song asks for. */
 enum class SongDecision {
@@ -22,7 +24,10 @@ enum class SongDecision {
     /** A Discovery song stays. */
     KEEP,
 
-    /** A song of the library is to go. This only asks. */
+    /** A seasonal song joins the library and stays in its mix. */
+    ADD_TO_LIBRARY,
+
+    /** A song of the library, or of a seasonal mix, is to go. This only asks. */
     REMOVE,
 
     /** The heart of a song that is in the library, on or off. */
@@ -30,6 +35,10 @@ enum class SongDecision {
 
     /** Starts the radio of the song. */
     RADIO,
+    ;
+
+    /** Afterwards the song is in the library. */
+    val keeps: Boolean get() = this == KEEP || this == FAVORITE_AND_KEEP || this == ADD_TO_LIBRARY
 }
 
 /** A song as a place shows it. */
@@ -41,7 +50,12 @@ data class DecisionSong(
     /** It waits for its decision. */
     val isDiscovery: Boolean = false,
     val isStarred: Boolean = false,
+    /** It came with a seasonal mix and is not in the library yet. */
+    val isSeasonal: Boolean = false,
 ) {
+    /** Only such a song can go into a playlist: any other would leave it again. */
+    val isInLibrary: Boolean get() = !isDiscovery && !isSeasonal
+
     val ids: Set<String> get() = setOfNotNull(trackId, discoveryTrackId).filterTo(HashSet()) { it.isNotBlank() }
 
     fun isSameAs(other: DecisionSong): Boolean = ids.any { it in other.ids }
@@ -52,8 +66,9 @@ data class DecisionSong(
             title = track.title,
             artist = track.artistName,
             discoveryTrackId = discoveryTrackId,
-            isDiscovery = track.isDiscovery,
+            isDiscovery = track.waitsForDecision,
             isStarred = track.starred,
+            isSeasonal = track.leavesWithSeason,
         )
 
         /** The song a player shows. */
@@ -63,6 +78,7 @@ data class DecisionSong(
             artist = shown.artist,
             isDiscovery = shown.isPendingDiscovery,
             isStarred = shown.isStarred,
+            isSeasonal = shown.isSeasonal,
         )
 
         /** A song that waits in Discovery. */
@@ -102,8 +118,15 @@ val AppUiState.playingSong: DecisionSong?
     get() {
         val shown = effectivePlayback
         val id = shown.currentTrackId ?: return null
-        return DecisionSong.of(shown).copy(discoveryTrackId = effectiveDiscoveryInfo?.takeIf { it.songId == id }?.id)
+        return DecisionSong.of(shown).copy(
+            discoveryTrackId = effectiveDiscoveryInfo?.takeIf { it.songId == id }?.id,
+            isSeasonal = shown.isSeasonal || isSeasonal(id),
+        )
     }
+
+/** The song came with a seasonal mix and is not in the library yet, as far as the screens know it. */
+internal fun AppUiState.isSeasonal(songId: String): Boolean =
+    songId !in keptSongs && findStarSource(songId)?.leavesWithSeason == true
 
 /** The decisions that are being saved, and the approved time lock that all places share. */
 class SongDecisions(
@@ -122,8 +145,7 @@ class SongDecisions(
 
     /** Whether this decision about this song counts now. Buttons, swipes and menus all ask here. */
     fun takes(song: DecisionSong, decision: SongDecision): Boolean {
-        val keeps = decision == SongDecision.KEEP || decision == SongDecision.FAVORITE_AND_KEEP
-        return !isLocked || keeps && song.ids.any { it in undone }
+        return !isLocked || decision.keeps && song.ids.any { it in undone }
     }
 
     /**

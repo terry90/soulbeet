@@ -324,7 +324,7 @@ mod tests {
             .map(|id| DecisionSong {
                 ids: vec![id.to_string()],
                 discovery: true,
-                favorite: false,
+                ..Default::default()
             })
             .collect()
     }

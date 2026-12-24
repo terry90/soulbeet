@@ -115,12 +115,12 @@ impl PageFacts {
             waiting
         };
         let unsure = waiting != WaitingSongs::Known;
-        for song in songs.iter().filter(|song| song.is_discovery || unsure) {
+        for song in songs.iter().filter(|song| song.waits_for_decision() || unsure) {
             let before = page.choices.get(&song.id).copied();
-            let days_left = song.days_remaining.filter(|_| song.is_discovery);
+            let days_left = song.days_remaining.filter(|_| song.waits_for_decision());
             let now = RowChoices {
                 days_left: days_left.or(before.and_then(|row| row.days_left)),
-                late: before.map_or(!song.is_discovery, |row| row.late),
+                late: before.map_or(!song.waits_for_decision(), |row| row.late),
             };
             if before != Some(now) {
                 Rc::make_mut(&mut page.choices).insert(song.id.clone(), now);

@@ -861,7 +861,7 @@ pub fn StudioPlayerBar(
     let song_tools = !notice.is_some_and(PlaybackNotice::hides_song_tools);
     let action_beside_song = notice.is_some_and(PlaybackNotice::has_action);
     // What is open for a song goes with it, so that nothing chosen there reaches another one.
-    let shown_song = current.as_ref().map(|t| (t.id.clone(), t.is_discovery, song_tools));
+    let shown_song = current.as_ref().map(|t| (t.id.clone(), t.waits_for_decision(), song_tools));
     let mut last_song = use_signal(|| shown_song.clone());
     if *last_song.peek() != shown_song {
         last_song.set(shown_song);
@@ -1284,7 +1284,7 @@ pub fn StudioPlayerBar(
                                                 "{track.artist}"
                                             }
                                         }
-                                        if track.is_discovery {
+                                        if track.waits_for_decision() {
                                             {
                                                 let disc_label = format_discovery_badge_localized(track.days_remaining, t);
                                                 rsx! {
@@ -1330,7 +1330,7 @@ pub fn StudioPlayerBar(
                                         PlaybackActionPill {
                                             notice,
                                             song: track.title.clone(),
-                                            beside_drop: track.is_discovery,
+                                            beside_drop: track.waits_for_decision(),
                                             last_attempt,
                                             on_toggle: move |_| player.toggle_play_pause(),
                                             on_action: recover,

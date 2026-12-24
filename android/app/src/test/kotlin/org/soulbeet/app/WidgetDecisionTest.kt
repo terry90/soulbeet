@@ -82,6 +82,19 @@ class WidgetDecisionTest {
     }
 
     @Test
+    fun theHeartOfASeasonalSongIsNamedAfterWhatItDoesAndKeepsItsPlace() {
+        val own = pick.copy(isPendingDiscovery = false)
+        val name = "Add to favorites and library"
+        val heart = checkNotNull(drawWidget("own", own, 250).named("Favorite"))
+        val seasonal = checkNotNull(drawWidget("seasonal", own.copy(isSeasonal = true), 250).named(name))
+        assertEquals(heart.sides(), seasonal.sides())
+        assertNull(drawWidget("seasonal-starred", own.copy(isSeasonal = true, isStarred = true), 250).named(name))
+
+        val state = MediaPlaybackUiState(currentTrackId = "song", isSeasonal = true)
+        assertTrue(SoulbeetWidgetUpdater.mapPlaybackState(state, isSignedIn = true).isSeasonal)
+    }
+
+    @Test
     fun aPressOnDropCountsOnceTheWidgetHasShownItForAMoment() {
         val waiting = pick.copy(offersDrop = true)
         drawWidget("before-drop", waiting.copy(trackId = "before", isPendingDiscovery = false), 250)

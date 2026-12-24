@@ -46,7 +46,7 @@ use shared::freshness::Freshness;
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
 use shared::playlist_mix::{is_of_another, listed_mix};
 use shared::recommendation::{
-    ContextualMixKind, ContextualMixSummary, CultureSteering, SteerSeasonalPackRequest,
+    ContextualMixKind, ContextualMixSummary, ContextualMixTrack, CultureSteering, SteerSeasonalPackRequest,
 };
 use shared::waiting::{FoundSources, WaitingRequest};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -735,6 +735,7 @@ pub struct MiniPlayerSnapshot {
     /// The controlled device cannot be reached.
     pub away: bool,
     pub undo: Option<MiniUndo>,
+    pub outcome: Option<Arc<MiniOutcome>>,
     pub position_secs: f64,
     pub duration_secs: f64,
     pub oled_mode: bool,
@@ -747,6 +748,15 @@ pub struct MiniPlayerSnapshot {
 pub struct MiniUndo {
     pub notice: ui::UndoNotice,
     pub title: String,
+    pub removal: ui::Removal,
+}
+
+/// What became of a decision, for a few seconds. The window where it was made says so.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MiniOutcome {
+    pub song_ids: Vec<String>,
+    pub words: String,
+    pub failed: bool,
 }
 
 /// User actions sent from the floating Mini-Player window back to the main Studio controller.
@@ -939,6 +949,7 @@ pub fn local_track_to_player_track(
         cover_art_id: track.cover_art_id.clone(),
         duration_secs: u32::try_from(track.duration_secs.max(0)).ok(),
         is_discovery,
+        is_seasonal: track.is_seasonal || disc.is_some_and(LocalDiscoveryTrack::is_seasonal),
         discovery_track_id: disc.map(|d| d.id.clone()),
         days_remaining,
         starred: track.starred,
@@ -988,6 +999,7 @@ pub fn discovery_to_player_track(
         cover_art_id,
         duration_secs: local_track.and_then(|t| u32::try_from(t.duration_secs.max(0)).ok()),
         is_discovery: disc.status.eq_ignore_ascii_case("pending"),
+        is_seasonal: disc.is_seasonal(),
         discovery_track_id: Some(disc.id.clone()),
         days_remaining: compute_discovery_days_remaining(disc),
         starred: local_track.is_some_and(|t| t.starred),
@@ -1052,6 +1064,7 @@ pub fn endless_track_to_player_track(
         cover_art_id,
         duration_secs: u32::try_from(track.duration.max(0)).ok().filter(|&d| d > 0),
         is_discovery,
+        is_seasonal: disc.is_some_and(LocalDiscoveryTrack::is_seasonal),
         discovery_track_id: disc.map(|d| d.id.clone()),
         days_remaining,
         starred: track.starred,
@@ -1070,15 +1083,7 @@ pub fn endless_track_to_player_track(
 }
 
 fn compute_discovery_days_remaining(disc: &LocalDiscoveryTrack) -> Option<u32> {
-    let is_seasonal = disc
-        .mix_slug
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-        || disc
-            .profile_slug
-            .as_deref()
-            .is_some_and(|p| p.starts_with("Seasonal:"));
-    if is_seasonal {
+    if disc.is_seasonal() {
         return None;
     }
     if let Some(exp) = disc
@@ -2003,7 +2008,7 @@ pub fn build_connect_snapshot_from_state(
             1.0
         },
         active_play: None,
-        is_pending_discovery: st.current_track.as_ref().is_some_and(|t| t.is_discovery),
+        is_pending_discovery: st.current_track.as_ref().is_some_and(PlayerTrack::waits_for_decision),
         starred: st.current_track.as_ref().and_then(PlayerTrack::told_heart),
         rating: st.current_track.as_ref().and_then(PlayerTrack::told_stars),
         updated_at_unix: now_ms / 1000,
@@ -3193,6 +3198,8 @@ pub struct DesktopStudio {
     pub saved_local_player: Signal<Option<SavedLocalPlayerState>>,
     pub remote_queue_offset: Signal<usize>,
     told_curation: Signal<ToldCuration>,
+    /// The songs in the library here that wait in Discovery or leave with their season.
+    known_picks: Signal<HashMap<String, LocalDiscoveryTrack>>,
     left_devices: Signal<ui::LeftDevices>,
     /// The controlled device as it was before it left the list.
     last_seen_device: Signal<Option<ConnectDevice>>,
@@ -3539,7 +3546,7 @@ async fn end_removals(
         .filter(|id| !noted.iter().any(|(item, _)| item.song_id == **id))
         .count();
     let mut known = lost_removals(core, server, left, end).await;
-    known.extend(noted.into_iter().filter(|(_, removal)| *removal == Removal::Drop));
+    known.extend(noted.into_iter().filter(|(_, removal)| removal.is_drop()));
     GivenUp { known, others }
 }
 
@@ -3575,7 +3582,7 @@ impl RemovalServer {
 /// Drops the last run could not send go on their way.
 async fn take_up_drops(core: &SoulbeetCore, left: &AccountNotes) {
     for (item, removal) in left.all() {
-        if removal != Removal::Drop {
+        if !removal.is_drop() {
             continue;
         }
         match enqueue_removal(core, &item, removal).await {
@@ -3631,7 +3638,7 @@ async fn lost_removals(
 ) -> Vec<(PendingDropItem, Removal)> {
     let asked = left.all().into_iter().map(|(item, removal)| async move {
         let there = match removal {
-            Removal::Drop => None,
+            Removal::Drop | Removal::FromMix => None,
             Removal::Hide => Some(true),
             Removal::Delete if is_on_its_way(core, &item.song_id).await => None,
             Removal::Delete => {
@@ -4398,10 +4405,12 @@ impl DesktopStudio {
             notice: st.playback_notice(),
             place: Some(self.music_place(&st, locale)).filter(|place| place.alone.is_some()),
             away: st.remote_away,
-            undo: self.pending_drops.peek().open_drop(self.undo).map(|(notice, title)| MiniUndo {
+            undo: self.pending_drops.peek().open_drop(self.undo).map(|(notice, title, removal)| MiniUndo {
                 notice,
                 title: title.to_string(),
+                removal,
             }),
+            outcome: self.mini_snapshot_tx.peek().borrow().outcome.clone(),
             position_secs: pos,
             duration_secs: dur,
             oled_mode,
@@ -4409,6 +4418,20 @@ impl DesktopStudio {
             locale,
         };
         let _ = self.mini_snapshot_tx.peek().send(snap);
+    }
+
+    /// What became of decisions. The mini player hears it as well, a notice is only in this window.
+    fn tell_outcome(self, song_ids: Vec<String>, words: String, failed: bool) {
+        self.notices.show(words.clone());
+        let mini = self.mini_snapshot_tx.peek().clone();
+        let outcome = Arc::new(MiniOutcome { song_ids, words, failed });
+        mini.send_modify(|snap| snap.outcome = Some(outcome.clone()));
+        spawn_studio_task(self.core, async move {
+            ui::sleep_ms(crate::mini_player::ANSWER_MS).await;
+            mini.send_if_modified(|snap| {
+                snap.outcome.take_if(|now| Arc::ptr_eq(now, &outcome)).is_some()
+            });
+        });
     }
 
     pub fn send_mpv(&self, cmd: MpvCommand) {
@@ -6914,7 +6937,7 @@ impl DesktopStudio {
             move |cut| studio.send_removal(player, core, sent, removal, cut),
             move |may_send| send_last_removal(last_core, of_last, last, removal, may_send),
         );
-        if offered && removal == Removal::Drop {
+        if offered && removal.is_drop() {
             notes.remember(&item, removal);
         }
         self.push_mini_snapshot(player);
@@ -6986,12 +7009,20 @@ impl DesktopStudio {
     }
 
     /// Without the songs whose Drop or deletion can still be undone or is on its way, and with the
-    /// stars that wait for Undo.
+    /// stars that wait for Undo. A song that was kept here no longer waits.
     pub fn without_leaving(self, mut tracks: Vec<PlayerTrack>) -> Vec<PlayerTrack> {
         let leaving = self.pending_drops.read();
         tracks.retain(|track| !leaving.leaves(track));
         self.show_waiting_ratings(tracks.iter_mut());
+        tracks.iter_mut().for_each(|track| self.decisions.settle(track));
         tracks
+    }
+
+    /// The server lists a song as before until it has added it.
+    pub fn song_of_mix(self, song: &ContextualMixTrack, cached_ids: &HashSet<String>) -> PlayerTrack {
+        let mut track = crate::vibe_api::contextual_track_to_desktop_player_track(song, cached_ids);
+        self.decisions.settle(&mut track);
+        track
     }
 
     async fn send_removal(
@@ -7069,10 +7100,10 @@ impl DesktopStudio {
             GuardModalMode::HardBlocked => return,
             GuardModalMode::ListenerProtected => Removal::Hide,
             GuardModalMode::PermanentDelete => Removal::Delete,
-            GuardModalMode::PendingDiscovery => Removal::Drop,
+            GuardModalMode::PendingDiscovery => Removal::drop_of(&track),
         };
         track.discovery_track_id = match removal {
-            Removal::Drop => preview.discovery_track_id,
+            Removal::Drop | Removal::FromMix => preview.discovery_track_id,
             Removal::Delete | Removal::Hide => None,
         };
         self.remove_with_undo(player, track, removal);
@@ -8432,7 +8463,7 @@ impl DesktopStudio {
                     let tracks: Vec<PlayerTrack> = pl
                         .tracks
                         .iter()
-                        .map(|t| crate::vibe_api::contextual_track_to_desktop_player_track(t, &cached_ids))
+                        .map(|song| studio.song_of_mix(song, &cached_ids))
                         .collect();
                     if tracks.is_empty() {
                         studio.notices.show(t.mix_detail_no_ready_tracks().into());
@@ -8679,9 +8710,7 @@ impl DesktopStudio {
             // The other device does not know the star that waits for Undo here.
             self.show_waiting_ratings(queue.iter_mut().chain(&mut current_track));
             self.look_up_curation(player, unknown);
-            for track in queue.iter_mut().chain(&mut current_track) {
-                self.decisions.settle(track);
-            }
+            self.mark_picks(queue.iter_mut().chain(&mut current_track));
             self.remote_queue_offset.set(offset);
             let pos_secs = snap.interpolated_position_ms(now_ms) as f64 / 1000.0;
             let dur_secs = if snap.duration_ms > 0 {
@@ -9744,6 +9773,7 @@ async fn fetch_remote_subsonic_song(
         cover_art_id: cover_id,
         duration_secs,
         is_discovery: false,
+        is_seasonal: false,
         discovery_track_id: None,
         days_remaining: None,
         starred: song.starred.is_some(),
@@ -9951,6 +9981,7 @@ async fn hydrate_connect_tracks(
                 if let Ok((sid, Some(mut track))) = joined {
                     if let Some(d) = disc.get(&track.id) {
                         track.is_discovery = true;
+                        track.is_seasonal = d.is_seasonal();
                         track.discovery_track_id = Some(d.id.clone());
                         track.days_remaining = compute_discovery_days_remaining(d);
                     }
@@ -10626,6 +10657,7 @@ fn use_studio(
     let saved_local_player = use_signal(|| None::<SavedLocalPlayerState>);
     let remote_queue_offset = use_signal(|| 0usize);
     let told_curation = use_signal(ToldCuration::default);
+    let known_picks = use_signal(HashMap::new);
     let left_devices = use_signal(ui::LeftDevices::default);
     let last_seen_device = use_signal(|| None::<ConnectDevice>);
     let taken_music = ui::use_taken_music(player_state);
@@ -10701,7 +10733,7 @@ fn use_studio(
     let history_drain_id = use_signal(|| 0u64);
     let preview_can_count = use_signal(|| None);
 
-    DesktopStudio {
+    let studio = DesktopStudio {
         config,
         server,
         bootstrap,
@@ -10770,6 +10802,7 @@ fn use_studio(
         saved_local_player,
         remote_queue_offset,
         told_curation,
+        known_picks,
         left_devices,
         last_seen_device,
         taken_music,
@@ -10825,7 +10858,12 @@ fn use_studio(
         history_drain_id,
         preview_can_count,
         locale_ctx,
-    }
+    };
+    use_resource(move || {
+        let _ = library_revision();
+        studio.look_up_picks(core.read().clone())
+    });
+    studio
 }
 
 /// Top-level Dioxus provider that owns the `libmpv` worker, `souvlaki` MPRIS2/SMTC bridge,
@@ -11952,6 +11990,7 @@ pub(crate) mod tests {
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,
@@ -12024,6 +12063,15 @@ pub(crate) mod tests {
             discovery_to_player_track(&rolling, None, &cached).days_remaining,
             Some(14)
         );
+        for (pick, waits) in [
+            (&seasonal_by_slug, false),
+            (&seasonal_by_profile, false),
+            (&rolling, true),
+        ] {
+            let track = discovery_to_player_track(pick, None, &cached);
+            assert!(track.is_discovery);
+            assert_eq!(track.waits_for_decision(), waits, "{}", pick.id);
+        }
 
         let mut disc_map = HashMap::new();
         disc_map.insert("song-seasonal-1".to_string(), seasonal_by_slug);
@@ -12053,6 +12101,7 @@ pub(crate) mod tests {
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: true,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,
@@ -12060,11 +12109,9 @@ pub(crate) mod tests {
             rg_album_peak: None,
             updated_at: 0,
         };
-        assert_eq!(
-            local_track_to_player_track(&make_local("song-seasonal-1"), &cached, &disc_map)
-                .days_remaining,
-            None
-        );
+        let seasonal = local_track_to_player_track(&make_local("song-seasonal-1"), &cached, &disc_map);
+        assert_eq!(seasonal.days_remaining, None);
+        assert!(seasonal.is_discovery && !seasonal.waits_for_decision());
         assert_eq!(
             local_track_to_player_track(&make_local("song-rolling-1"), &cached, &disc_map)
                 .days_remaining,
@@ -12926,6 +12973,7 @@ pub(crate) mod tests {
             cover_art_id: None,
             duration_secs: Some(210),
             is_discovery: false,
+            is_seasonal: false,
             discovery_track_id: None,
             days_remaining: None,
             starred: false,
@@ -14649,6 +14697,7 @@ pub(crate) mod tests {
                 last_played_at: None,
                 musicbrainz_id: None,
                 is_discovery: false,
+                is_seasonal: false,
                 created_at: None,
                 rg_track_gain: None,
                 rg_album_gain: None,

@@ -543,7 +543,7 @@ pub fn build_connect_snapshot_from_parts(
         queue_index,
         queue_window_start,
         volume: sanitize_volume(s.volume),
-        is_pending_discovery: s.current_track.as_ref().is_some_and(|t| t.is_discovery),
+        is_pending_discovery: s.current_track.as_ref().is_some_and(PlayerTrack::waits_for_decision),
         starred: s.current_track.as_ref().and_then(PlayerTrack::told_heart),
         rating: s.current_track.as_ref().and_then(PlayerTrack::told_stars),
         active_play: None,

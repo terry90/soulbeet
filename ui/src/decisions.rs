@@ -2,6 +2,7 @@
 //! each song, and none about a song that has only just come into the place of another one.
 
 use dioxus::prelude::*;
+use soulbeet_i18n::Translator;
 
 use crate::{monotonic_ms, PlayerTrack};
 
@@ -16,6 +17,10 @@ pub enum SongDecision {
     Keep,
     /// A song of the library is to go. This only asks.
     Remove,
+    /// A seasonal song goes into the library and stays in its mix.
+    AddToLibrary,
+    /// A seasonal song is to leave its mix. This only asks.
+    RemoveFromMix,
     /// The heart of a song that is in the library.
     Favorite(bool),
     /// Starts the radio of the song.
@@ -25,7 +30,7 @@ pub enum SongDecision {
 impl SongDecision {
     /// What the heart means for this song, for keys and menus without buttons of their own.
     pub fn heart(track: &PlayerTrack) -> Self {
-        if track.is_discovery {
+        if track.waits_for_decision() {
             Self::FavoriteAndKeep
         } else {
             Self::Favorite(!track.starred)
@@ -34,11 +39,50 @@ impl SongDecision {
 
     /// Everything that can be decided about this song, in the order of its buttons.
     pub fn all_for(track: &PlayerTrack) -> Vec<Self> {
-        if track.is_discovery {
+        if track.waits_for_decision() {
             vec![Self::Drop, Self::FavoriteAndKeep, Self::Keep, Self::Radio]
+        } else if track.leaves_with_season() {
+            vec![Self::RemoveFromMix, Self::AddToLibrary, Self::heart(track), Self::Radio]
         } else {
             vec![Self::Remove, Self::heart(track), Self::Radio]
         }
+    }
+
+    /// Puts a song that is not in the library yet into it.
+    pub fn keeps(self) -> bool {
+        matches!(self, Self::Keep | Self::FavoriteAndKeep | Self::AddToLibrary)
+    }
+
+    pub fn is_a_heart(self) -> bool {
+        matches!(self, Self::FavoriteAndKeep | Self::Favorite(true))
+    }
+}
+
+/// What a screen reader hears after a song was kept. The buttons show it.
+pub fn kept_words(t: Translator, favorite: bool) -> &'static str {
+    if favorite {
+        t.player_favorited()
+    } else {
+        t.player_kept()
+    }
+}
+
+/// Where a seasonal song is now. Its buttons do not say it.
+pub fn kept_notice(t: Translator, track: &PlayerTrack, favorite: bool) -> Option<&'static str> {
+    track.leaves_with_season().then(|| {
+        if favorite {
+            t.player_favorited_and_added()
+        } else {
+            t.android_added_to_library()
+        }
+    })
+}
+
+pub fn keep_failed(t: Translator, track: &PlayerTrack, reason: &str) -> String {
+    if track.leaves_with_season() {
+        t.player_add_to_library_failed(&track.title, reason)
+    } else {
+        t.player_keep_failed(&track.title, reason)
     }
 }
 
@@ -53,6 +97,8 @@ pub struct DecisionSong {
     pub ids: Vec<String>,
     /// It waits for its decision.
     pub discovery: bool,
+    /// It leaves with its season unless it is added.
+    pub seasonal: bool,
     pub favorite: bool,
 }
 
@@ -61,9 +107,14 @@ impl DecisionSong {
         self.ids.iter().any(|id| ids.contains(id))
     }
 
+    /// Only such a song can go into a playlist: any other would leave it again.
+    pub fn in_library(&self) -> bool {
+        !(self.discovery || self.seasonal)
+    }
+
     /// A New pick that is still being added has no ID yet, so nothing can be decided about it.
     pub fn is_ready(&self) -> bool {
-        !self.discovery || !self.ids.is_empty()
+        self.in_library() || !self.ids.is_empty()
     }
 }
 
@@ -71,7 +122,8 @@ impl From<&PlayerTrack> for DecisionSong {
     fn from(track: &PlayerTrack) -> Self {
         Self {
             ids: song_ids(track.discovery_track_id.as_deref(), &track.id),
-            discovery: track.is_discovery,
+            discovery: track.waits_for_decision(),
+            seasonal: track.leaves_with_season(),
             favorite: track.starred,
         }
     }
@@ -249,7 +301,7 @@ impl Decisions {
     /// It was kept here or is being kept, so it no longer waits for a decision.
     pub fn leaves_picks(self, ids: &[String]) -> bool {
         let running = self.running(ids);
-        self.was_kept(ids) || running.is_some_and(keeps)
+        self.was_kept(ids) || running.is_some_and(SongDecision::keeps)
     }
 
     /// What is being decided about the song. Reading it subscribes the component.
@@ -303,7 +355,7 @@ impl Decisions {
     /// Like [`Self::leaves_picks`] without subscribing.
     fn is_kept(self, ids: &[String]) -> bool {
         self.kept.peek().iter().any(|id| ids.contains(id))
-            || self.decision_of(ids, &self.running.peek()).is_some_and(keeps)
+            || self.decision_of(ids, &self.running.peek()).is_some_and(SongDecision::keeps)
     }
 
     /// Control of another device began or ended: another song stands in every place of the player.
@@ -323,8 +375,7 @@ impl Decisions {
     /// Whether this decision about this song counts now. Buttons, keys, menus and other windows
     /// all have to ask.
     pub fn takes(self, ids: &[String], decision: SongDecision) -> bool {
-        let keeps = matches!(decision, SongDecision::Keep | SongDecision::FavoriteAndKeep);
-        !self.is_locked() || keeps && self.undone.peek().iter().any(|id| ids.contains(id))
+        !self.is_locked() || decision.keeps() && self.undone.peek().iter().any(|id| ids.contains(id))
     }
 
     /// Says a result once, politely.
@@ -368,10 +419,6 @@ impl Decisions {
     }
 }
 
-fn keeps(decision: SongDecision) -> bool {
-    matches!(decision, SongDecision::Keep | SongDecision::FavoriteAndKeep)
-}
-
 fn form(room: Option<f64>, beside: Option<f64>, below: Option<f64>) -> WordForm {
     match (room, beside, below) {
         (Some(room), Some(beside), Some(below)) => WordForm::choose(room, beside, below),
@@ -403,7 +450,7 @@ mod tests {
         DecisionSong {
             ids: ids(id),
             discovery: true,
-            favorite: false,
+            ..Default::default()
         }
     }
 
@@ -414,6 +461,26 @@ mod tests {
         assert_eq!(song_ids(Some("disc-1"), ""), ["disc-1"]);
         assert_eq!(song_ids(None, "song-9"), ["song-9"]);
         assert!(song_ids(Some(""), "").is_empty());
+    }
+
+    #[test]
+    fn a_seasonal_song_is_never_put_to_keep_or_drop() {
+        let rolling = PlayerTrack {
+            id: "carol".into(),
+            is_discovery: true,
+            ..Default::default()
+        };
+        let seasonal = PlayerTrack { is_seasonal: true, ..rolling.clone() };
+        assert!(DecisionSong::from(&rolling).discovery);
+        assert!(!DecisionSong::from(&seasonal).discovery);
+        assert_eq!(SongDecision::heart(&rolling), SongDecision::FavoriteAndKeep);
+        assert_eq!(SongDecision::heart(&seasonal), SongDecision::Favorite(true));
+        let offered = SongDecision::all_for(&seasonal);
+        assert!(!offered.contains(&SongDecision::Keep) && !offered.contains(&SongDecision::Drop));
+        assert_eq!(
+            crate::TrackRowState::of(&seasonal, false),
+            crate::TrackRowState::of(&PlayerTrack { is_discovery: false, ..seasonal.clone() }, false),
+        );
     }
 
     #[test]

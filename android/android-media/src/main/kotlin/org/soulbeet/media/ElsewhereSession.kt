@@ -53,6 +53,9 @@ internal class ElsewhereSession(private val context: Context, private var there:
     private val player = ElsewherePlayer(there, CoverArtContentProvider.authorityFor(context))
     private var buttons = buttonsOf(there)
 
+    /** The seasonal song whose heart was pressed here, until the device shows it. */
+    private var joining: String? = null
+
     private val callback = object : MediaSession.Callback {
         override fun onConnect(
             session: MediaSession,
@@ -70,6 +73,8 @@ internal class ElsewhereSession(private val context: Context, private var there:
             args: Bundle,
         ): ListenableFuture<SessionResult> {
             val act = buttons.firstOrNull { it.first.sessionCommand == customCommand }?.second
+            val shown = there.song
+            if (act == ElsewhereAct.Favorite && shown.isSeasonal && !shown.isStarred) joining = shown.currentTrackId
             act?.let(there.act)
             return Futures.immediateFuture(
                 SessionResult(if (act != null) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE),
@@ -88,9 +93,14 @@ internal class ElsewhereSession(private val context: Context, private var there:
     fun show(now: ElsewherePlayback) {
         val changed = now.song.toTrackActionContext() != there.song.toTrackActionContext() ||
             now.song.librarySecondaryAction != there.song.librarySecondaryAction
+        if (now.song.currentTrackId != there.song.currentTrackId) player.said.forget()
         there = now
         player.show(now)
         if (!changed) return
+        if (joining != null && joining == now.song.currentTrackId && now.song.isStarred) {
+            joining = null
+            player.said.say(LocalizedContext.wrapSaved(context).getString(R.string.auto_starred_and_added))
+        }
         buttons = buttonsOf(now)
         val layout = buttons.map { it.first }
         for (controller in session.connectedControllers) {
@@ -133,6 +143,9 @@ internal class ElsewherePlayer(
     private var there: ElsewherePlayback,
     private val artAuthority: String,
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
+    /** What a press here has done. */
+    val said = PassingWords { invalidateState() }
+
     fun show(now: ElsewherePlayback) {
         there = now
         invalidateState()
@@ -147,7 +160,7 @@ internal class ElsewherePlayer(
             .setDeviceVolume((there.volume * LOUDEST).toInt().coerceIn(0, LOUDEST))
         val metadata = MediaMetadata.Builder()
             .setTitle(song.title)
-            .setArtist(there.line.takeIf { it.isNotBlank() })
+            .setArtist((said.text ?: there.line).takeIf { it.isNotBlank() })
             .setArtworkUri(song.coverArtId?.takeIf { it.isNotBlank() }?.let { CoverArtContentProvider.uriFor(artAuthority, it) })
             .build()
         val item = MediaItemData.Builder(id.orEmpty())

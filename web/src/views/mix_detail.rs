@@ -11,14 +11,14 @@ use ui::i18n::{
 };
 use ui::{
     format_duration, format_mix_sleeve_tag_localized, friendly_error, mix_sleeve_theme,
-    render_mix_sleeve_stage, use_i18n, use_player, CollectionActions, DecisionSong, FactLine,
+    render_mix_sleeve_stage, songs_for_playlist, use_i18n, use_player, CollectionActions, DecisionSong, FactLine,
     IconListPlus, IconRefreshCw, MixSleeveLayout, PlayerTrack, SongDecision, StudioMenuItem,
     TrackRow, TrackRowState, SONG_ROWS,
 };
 
 use super::detail_views::{use_detail_route, DetailBackPill, DetailKind, DetailPageSkeleton};
 use crate::auth::use_auth;
-use crate::web_player::{is_player_track_hidden_by_pending_drop, use_studio};
+use crate::web_player::{is_shown_in_mix, use_studio};
 use crate::Route;
 
 #[component]
@@ -351,24 +351,10 @@ pub fn MixDetailPage(slug: String) -> Element {
                         .tracks
                         .iter()
                         .map(|t| studio.track_from_contextual(t))
-                        .filter(|t| {
-                            !is_player_track_hidden_by_pending_drop(&pending_drops, t)
-                                && !committed_drops.iter().any(|(_, song_id, disc_id)| {
-                                    (!song_id.is_empty() && t.id == *song_id)
-                                        || disc_id.as_deref().is_some_and(|did| {
-                                            !did.is_empty()
-                                                && t.discovery_track_id.as_deref() == Some(did)
-                                        })
-                                })
-                        })
+                        .filter(|t| is_shown_in_mix(&pending_drops, &committed_drops, t))
                         .collect();
                     drop(committed_drops);
                     drop(pending_drops);
-                    let playable_ids: Vec<String> = tracks
-                        .iter()
-                        .map(|t| t.id.clone())
-                        .filter(|id| !id.trim().is_empty())
-                        .collect();
                     let total_secs: u32 = tracks.iter().filter_map(|t| t.duration_secs).sum();
                     let facts: Vec<String> = [
                         Some(t.mix_card_tracks_upper(tracks.len() as u64)),
@@ -385,7 +371,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                     let slug_for_shuffle = summary.slug.clone();
                     let slug_for_rows = summary.slug.clone();
                     let save_title = title.clone();
-                    let save_ids = playable_ids.clone();
+                    let (save_ids, save_hint) = songs_for_playlist(t, &tracks);
                     let is_seasonal = summary.kind == ContextualMixKind::Seasonal;
                     let cur_steering = summary.steering.unwrap_or(CultureSteering::Balanced);
                     let country_code = summary
@@ -511,6 +497,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                         StudioMenuItem {
                                             icon: rsx! { IconListPlus { size: 16 } },
                                             label: t.mix_detail_save_as_playlist(),
+                                            hint: save_hint.map(str::to_string),
                                             disabled: save_ids.is_empty(),
                                             on_pick: move |()| studio.open_create_playlist(save_title.clone(), save_ids.clone()),
                                         }

@@ -1361,6 +1361,8 @@
     <string name="notifications_unread_dot_aria">Non lu</string>
     <string name="notifications_untitled_track">Titre sans nom</string>
     <string name="notifications_view">Voir</string>
+    <string name="player_add_to_library">Ajouter à la biblio</string>
+    <string name="player_add_to_library_failed">Impossible d’ajouter « %1$s » à votre bibliothèque : %2$s</string>
     <string name="player_add_to_up_next">Ajouter à la suite</string>
     <string name="player_available_offline">Disponible hors ligne</string>
     <string name="player_clear_up_next">Vider la suite</string>
@@ -1441,10 +1443,12 @@
     <string name="player_endless_paused_short">En pause : répétition</string>
     <string name="player_endless_toggle_aria">Lecture continue</string>
     <string name="player_expires_today">Expire aujourd\'hui</string>
+    <string name="player_favorite_and_add">Ajouter aux favoris et à la bibliothèque</string>
     <string name="player_favorite_and_keep">Favori et garder</string>
     <string name="player_favorite_short">Favori</string>
     <string name="player_favorite_track">Ajouter aux favoris</string>
     <string name="player_favorited">En favori</string>
+    <string name="player_favorited_and_added">Ajouté aux favoris et à votre bibliothèque</string>
     <string name="player_heart_add_failed">Impossible d’ajouter « %1$s » aux favoris. %2$s</string>
     <string name="player_heart_reason_gone">Il n’est plus dans votre bibliothèque.</string>
     <string name="player_heart_reason_refused">Votre serveur n’a pas accepté la modification.</string>
@@ -1486,6 +1490,9 @@
     </plurals>
     <string name="player_refresh_songs">Changer les titres</string>
     <string name="player_remove">Retirer</string>
+    <string name="player_remove_from_mix">Retirer du mix</string>
+    <string name="player_remove_from_mix_body">Soulbeet cherche un autre titre pour le remplacer. Votre bibliothèque ne change pas.</string>
+    <string name="player_remove_from_mix_title">Retirer de ce mix ?</string>
     <string name="player_remove_from_queue">Retirer de la file</string>
     <string name="player_remove_track_from_queue_aria">Retirer %1$s de la file</string>
     <string name="player_removed_song">%1$s retiré</string>
@@ -1504,7 +1511,9 @@
     <string name="playlists_importing">Importation...</string>
     <string name="playlists_name_label">Nom de la playlist</string>
     <string name="playlists_name_placeholder">Ma playlist</string>
+    <string name="playlists_no_library_songs">Aucun de ces titres n’est encore dans votre bibliothèque</string>
     <string name="playlists_offline_save_hint">Repassez en ligne pour enregistrer des playlists.</string>
+    <string name="playlists_only_library_songs">Seulement les titres de votre bibliothèque</string>
     <string name="playlists_preview_btn">Aperçu</string>
     <string name="playlists_public_only_hint">Playlists publiques uniquement. Les titres déjà présents sont ajoutés immédiatement et les manquants sont téléchargés automatiquement.</string>
     <string name="playlists_queue_playlist_default">Playlist de la file</string>
@@ -1976,9 +1985,11 @@
         <item quantity="one">%1$d titre n’a pas été retiré</item>
         <item quantity="other">%1$d titres n’ont pas été retirés</item>
     </plurals>
+    <string name="undo_not_removed_from_mix">« %1$s » n’a pas été retiré du mix</string>
     <string name="undo_one_star">Une étoile pour %1$s. Le fichier peut être supprimé à la synchro.</string>
     <string name="undo_one_star_link">Suppression à une étoile</string>
     <string name="undo_one_star_unknown">Une étoile pour %1$s. Le fichier peut être supprimé si la suppression à une étoile est activée.</string>
+    <string name="undo_removed_from_mix">« %1$s » retiré du mix</string>
     <string name="undo_restored">« %1$s » rétabli</string>
     <string name="undo_unfavorited">Retiré des favoris : %1$s</string>
     <string name="vibe_energy_and_up">%1$s et plus</string>

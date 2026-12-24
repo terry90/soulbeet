@@ -8,9 +8,11 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,6 +27,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.data.PendingDropAction
+import org.soulbeet.app.data.SoulbeetApiClient
+import org.soulbeet.app.data.UndoMessage
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
@@ -32,6 +36,7 @@ import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.DeletionRefusal
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiRefusedDecision
+import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.HeartRefusal
 import org.soulbeet.core.RefusedDeletion
 import org.soulbeet.core.RefusedHeart
@@ -186,6 +191,114 @@ class SongDecisionsTest {
             listOf<FfiOutboxMutation>(FfiOutboxMutation.Star("song-a", "pick-a")),
             screen.core.enqueuedMutations,
         )
+    }
+
+    private val seasonal = DecisionSong("song-a", "Paper Lanterns", "Static Harbor", "pick-a", isSeasonal = true)
+
+    /** The song plays from its mix, which is open. */
+    private fun TestScope.playingFromChristmasMix(): Screen {
+        val screen = playing(seasonal)
+        val track = sampleTrack("song-a", "Paper Lanterns", "Static Harbor").copy(isDiscovery = true, isSeasonal = true)
+        val mix = SoulbeetApiClient().parseContextualMix(JSONObject("""{"slug": "winter_holiday", "kind": "seasonal"}"""))
+        screen.vm.updateUiStateForTest {
+            it.copy(
+                queueTracks = listOf(track),
+                selectedMixDetail = MixDetailUi(mix, listOf(track), isLoading = false),
+                config = it.config.copy(offlineOnly = true),
+            )
+        }
+        screen.core.waitingPicks = listOf(waiting(seasonal).copy(mixSlug = "winter_holiday"))
+        assertEquals(seasonal.copy(discoveryTrackId = null), screen.vm.uiState.value.playingSong)
+        return screen
+    }
+
+    private val Screen.mixSongs get() = vm.uiState.value.withoutLeavingSongs().selectedMixDetail?.tracks.orEmpty()
+
+    @Test
+    fun aSeasonalSongJoinsTheLibraryAndStaysInItsMix() = runTest(testDispatcher) {
+        val screen = playingFromChristmasMix()
+        screen.vm.decisions.decide(seasonal, SongDecision.ADD_TO_LIBRARY)
+        assertFalse("an ordinary song", checkNotNull(screen.vm.uiState.value.playingSong).isSeasonal)
+        assertEquals("still in its mix", listOf(false), screen.mixSongs.map { it.isDiscovery })
+        advanceTimeBy(500)
+        assertEquals(
+            listOf<FfiOutboxMutation>(FfiOutboxMutation.Keep("song-a", "pick-a", null)),
+            screen.core.enqueuedMutations,
+        )
+        assertEquals("Added to your library", screen.notice?.message)
+        assertFalse(screen.playback.isPendingDiscovery || screen.playback.isStarred)
+    }
+
+    @Test
+    fun theHeartOfASeasonalSongSaysThatItJoinedTheLibrary() = runTest(testDispatcher) {
+        for (fromQuickPlay in listOf(false, true)) {
+            val screen = playingFromChristmasMix()
+            if (fromQuickPlay) {
+                screen.vm.toggleQuickPlayHeart(screen.mixSongs.single())
+            } else {
+                screen.vm.decisions.decide(seasonal, SongDecision.FAVORITE)
+            }
+            assertEquals("still in its mix", 1, screen.mixSongs.size)
+            advanceTimeBy(500)
+            assertTrue(screen.core.enqueuedMutations.single() is FfiOutboxMutation.Star)
+            assertEquals("Added to favorites and your library", screen.notice?.message)
+            val song = checkNotNull(screen.vm.uiState.value.playingSong)
+            assertTrue(song.isStarred && !song.isSeasonal && !song.isDiscovery)
+
+            screen.vm.dismissNotice()
+            screen.vm.decisions.decide(song, SongDecision.FAVORITE)
+            advanceTimeBy(500)
+            assertNull("it only takes the heart off", screen.notice)
+            screen.close()
+        }
+    }
+
+    /** All of it without a connection: nothing of the library is touched, so nobody has to be asked. */
+    @Test
+    fun aSeasonalSongLeavesItsMixAfterAQuestionAndWithUndo() = runTest(testDispatcher) {
+        val screen = playingFromChristmasMix()
+        fun remove() {
+            screen.vm.decisions.decide(seasonal, SongDecision.REMOVE)
+            val asked = checkNotNull(screen.vm.uiState.value.songRemoval?.preview)
+            assertTrue(asked.isSeasonal && !asked.offlineFallback)
+            screen.vm.confirmGuardedRemoval(asked)
+            runCurrent()
+        }
+        remove()
+        val words = checkNotNull(screen.vm.uiState.value.undoNotice).message
+        assertEquals(UndoMessage.Text(R.string.undo_removed_from_mix, "Paper Lanterns"), words)
+        assertEquals(emptyList<FfiTrack>(), screen.mixSongs)
+        // Its queue is gone.
+        screen.cuts.openCuts.value = emptySet()
+        screen.vm.undo("removal:song-a")
+        assertEquals("Restored “Paper Lanterns”", screen.notice?.message)
+        assertEquals(1, screen.mixSongs.size)
+        assertEquals(emptyList<FfiOutboxMutation>(), screen.core.enqueuedMutations)
+
+        passes(NEXT_SONG_LOCK_MS)
+        remove()
+        // It ends partly on a thread of the app, which the clock of the test does not wait for.
+        while (screen.vm.uiState.value.removals.isNotEmpty()) {
+            advanceUntilIdle()
+            Thread.sleep(5)
+        }
+        assertEquals(
+            listOf<FfiOutboxMutation>(FfiOutboxMutation.Drop("song-a", "pick-a", confirmDelete = false)),
+            screen.core.enqueuedMutations,
+        )
+        assertEquals(emptyList<FfiTrack>(), screen.mixSongs)
+    }
+
+    @Test
+    fun aSeasonalSongTheServerRefusesIsSeasonalAgain() = runTest(testDispatcher) {
+        val screen = playingFromChristmasMix()
+        screen.vm.decisions.decide(seasonal, SongDecision.ADD_TO_LIBRARY)
+        advanceUntilIdle()
+        screen.core.refused = listOf(refused(seasonal))
+        screen.vm.showRefusedChanges(screen.core)
+        assertEquals("Couldn’t add “Paper Lanterns” to your library: Something went wrong. Try again.", screen.notice?.message)
+        assertFalse("nobody is asked to keep it", screen.playback.isPendingDiscovery)
+        assertTrue(checkNotNull(screen.vm.uiState.value.playingSong).isSeasonal)
     }
 
     private fun refused(song: DecisionSong, waitsAgain: Boolean = true) =

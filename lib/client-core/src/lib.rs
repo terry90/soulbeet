@@ -776,6 +776,18 @@ impl SoulbeetCore {
             .await
     }
 
+    /// The song from the server, for a device that cannot play its saved copy.
+    pub async fn resolve_stream_source(
+        &self,
+        track_id: &str,
+        profile: &AudioQualityProfile,
+    ) -> CoreResult<PlaybackSource> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(format!("track {track_id} needs the server")));
+        }
+        self.cache.stream_source(track_id, profile).await
+    }
+
     pub async fn download_track(
         &self,
         track_id: &str,

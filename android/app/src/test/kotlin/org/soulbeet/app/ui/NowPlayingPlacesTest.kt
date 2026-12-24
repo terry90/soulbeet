@@ -43,6 +43,7 @@ import org.soulbeet.app.LocalSongDecisions
 import org.soulbeet.app.R
 import org.soulbeet.app.SongDecisions
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.buildFallbackFfiTrack
 import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectRepeatMode
@@ -56,6 +57,8 @@ import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.NowPlayingSheet
 import org.soulbeet.app.ui.screens.QueueActions
 import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.SleepTimerMode
+import org.soulbeet.media.SleepTimerState
 
 /** Where the parts of the full player stand, on every shape of screen. */
 @RunWith(RobolectricTestRunner::class)
@@ -313,6 +316,78 @@ class NowPlayingPlacesTest {
         assertEquals(20f, cover.left.value, 0.6f)
         assertEquals("the title stands 16 beside it", 16f, (title().left - cover.right).value, 0.6f)
     }
+
+    /** Two buttons stand on its right and one on its left, or a sleep timer that counts. */
+    @Test
+    fun theNameOfThePlaylistStandsInTheMiddle() {
+        show()
+        own()
+        change { it.copy(playback = it.playback.copy(sourceLabel = "Christmas Mix")) }
+        fun assertInTheMiddle(name: String) {
+            save("header-$name")
+            val source = compose.onNodeWithText("CHRISTMAS MIX", useUnmergedTree = true).box()
+            assertEquals(name, 195f, ((source.left + source.right) / 2).value, 0.6f)
+        }
+        assertInTheMiddle("plain")
+        change {
+            it.copy(playback = it.playback.copy(sleepTimer = SleepTimerState(SleepTimerMode.DURATION, remainingSeconds = 1_800)))
+        }
+        assertInTheMiddle("timer")
+
+        // A long name takes the free room between the buttons and covers none of them.
+        val long = "Quiet Songs For The Long Way Home In The Snow"
+        change { it.copy(playback = it.playback.copy(sourceLabel = long)) }
+        save("header-long")
+        val name = compose.onNodeWithText(long.uppercase(), useUnmergedTree = true).box()
+        val collapse = compose.onNodeWithContentDescription("Collapse", substring = true).box()
+        val timer = compose.onNodeWithContentDescription("Sleep Timer active", substring = true).box()
+        assertTrue("$name", name.left >= collapse.right && name.right <= timer.left)
+    }
+
+    /** Every part stands where it stands for a song of the library. */
+    private fun aSeasonalSongMovesNothing(name: String) {
+        show()
+        own()
+        change { it.copy(playback = it.playback.copy(sourceLabel = "Christmas Mix")) }
+        fun places() = listOf("NowPlayingCover", "Decision0", "Decision1", "Decision2", "SeekRail").map { tagged(it).box() } + title() + pause()
+        val before = places()
+        change {
+            val song = buildFallbackFfiTrack("song-a", "Paper Lanterns", "Static Harbor", "Glass Atlas", "drive", 252_000uL)
+            it.copy(currentTrackDetails = song.copy(isDiscovery = true, isSeasonal = true))
+        }
+        save("now-seasonal-$name")
+        for (word in listOf(R.string.player_remove_from_mix, R.string.player_add_to_library, R.string.player_radio)) {
+            compose.onNodeWithContentDescription(RuntimeEnvironment.getApplication().getString(word)).assertExists()
+        }
+        assertEquals(before, places())
+        change {
+            it.copy(playback = it.playback.copy(sleepTimer = SleepTimerState(SleepTimerMode.DURATION, remainingSeconds = 1_800)))
+        }
+        save("now-seasonal-$name-timer")
+    }
+
+    @Test
+    fun aSeasonalSongMovesNothingOnAPhone() = aSeasonalSongMovesNothing("phone")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w360dp-h568dp-xhdpi")
+    fun aSeasonalSongMovesNothingOnASmallPhone() = aSeasonalSongMovesNothing("small")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "fr-w360dp-h740dp-xhdpi")
+    fun aSeasonalSongMovesNothingInFrench() = aSeasonalSongMovesNothing("fr")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w800dp-h360dp-land-xhdpi")
+    fun aSeasonalSongMovesNothingOnItsSide() = aSeasonalSongMovesNothing("landscape")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w673dp-h841dp-xhdpi")
+    fun aSeasonalSongMovesNothingOnAnOpenFoldable() = aSeasonalSongMovesNothing("foldable")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w400dp-h400dp-xhdpi")
+    fun aSeasonalSongMovesNothingOnASquarePhone() = aSeasonalSongMovesNothing("square")
 
     private fun drop() = change {
         val end = SystemClock.elapsedRealtime() + 4_000

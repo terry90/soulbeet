@@ -476,6 +476,50 @@
     "context": "Button with an empty heart: adds a song of the library to the favorites",
     "android": "app"
   },
+  "player.add_to_library": {
+    "slot": "decision_button",
+    "max_chars": 30,
+    "context": "Button in the place of Favorite, and menu entry, for a song of a seasonal mix that is not in the library yet: moves it into the library, it stays in the mix",
+    "android": "app"
+  },
+  "player.remove_from_mix": {
+    "slot": "decision_button",
+    "max_chars": 30,
+    "context": "Button in the place of Remove, menu entry, and button of the question, for a song of a seasonal mix that is not in the library yet",
+    "android": "app"
+  },
+  "player.remove_from_mix_title": {
+    "slot": "android_sheet_title",
+    "max_chars": 36,
+    "context": "Title of the question before a seasonal song leaves its mix",
+    "android": "app"
+  },
+  "player.remove_from_mix_body": {
+    "slot": "android_dialog_body",
+    "max_chars": 148,
+    "context": "Text of the question before a seasonal song leaves its mix",
+    "android": "app"
+  },
+  "player.favorited_and_added": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Short message after the heart of a seasonal song: it is a favorite and now in the library",
+    "android": "app"
+  },
+  "player.favorite_and_add": {
+    "slot": "accessibility",
+    "max_chars": 48,
+    "context": "Name of the heart of a seasonal song where only an icon shows: it becomes a favorite and joins the library",
+    "android": "app"
+  },
+  "player.add_to_library_failed": {
+    "context": "A seasonal song could not be added to the library. {error} is a short sentence",
+    "android": "app"
+  },
+  "player.storage_seasonal": {
+    "slot": "inspector_value",
+    "context": "Where a song is kept: in a seasonal mix, not in the library yet"
+  },
   "player.shuffle": {
     "context": "Spoken name of the shuffle mark beside Up next",
     "android": "app"

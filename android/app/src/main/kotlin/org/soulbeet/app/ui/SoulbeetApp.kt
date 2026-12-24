@@ -159,6 +159,7 @@ import org.soulbeet.app.ui.components.noticeWords
 import org.soulbeet.app.ui.components.overlapping
 import org.soulbeet.app.ui.components.playControl
 import org.soulbeet.app.ui.components.switchedOff
+import org.soulbeet.app.ui.components.forPlaylist
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
 import org.soulbeet.app.ui.screens.AlbumEditionsSheet
@@ -1010,7 +1011,7 @@ private fun MainStudioShell(
             onUndo = viewModel::undo,
             onRefreshMix = { viewModel.refreshMix(mixDetail.mix.slug) },
             onSaveAsPlaylist = { name, comment ->
-                viewModel.createPlaylist(name, comment, mixDetail.tracks.map { it.id })
+                viewModel.createPlaylist(name, comment, mixDetail.tracks.forPlaylist())
             },
             onAddToPlaylist = viewModel::openAddToPlaylist,
             onShareTrack = viewModel::openShareTrack,
@@ -1117,11 +1118,11 @@ private fun MainStudioShell(
             },
             onAddAllToQueue = { viewModel.enqueueTracksLast(detail.tracks, sourceLabel = detail.title) },
             onAddAllToPlaylist = {
-                viewModel.addSongsToPlaylist(detail.title, detail.artist, detail.tracks.map { it.id })
+                viewModel.addSongsToPlaylist(detail.title, detail.artist, detail.tracks.forPlaylist())
             },
             onOpenEditions = { viewModel.openAlbumEditions(detail.id, detail.title, detail.artist) },
             onDuplicatePlaylist = {
-                viewModel.createPlaylist(copyName, detail.comment, detail.tracks.map { it.id })
+                viewModel.createPlaylist(copyName, detail.comment, detail.tracks.forPlaylist())
             },
             onAddToPlaylist = viewModel::openAddToPlaylist,
             onShareTrack = viewModel::openShareTrack,

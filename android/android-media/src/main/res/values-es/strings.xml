@@ -8,11 +8,13 @@
     <string name="auto_action_shuffle">Aleatorio</string>
     <string name="auto_action_skip">Omitir</string>
     <string name="auto_action_star">Añadir a favoritos</string>
+    <string name="auto_action_star_and_add">Añadir a favoritos y a la biblioteca</string>
     <string name="auto_action_track_radio">Radio de canción</string>
     <string name="auto_action_unstar">Quitar de favoritos</string>
     <string name="auto_browse_starred_favorites">Favoritos</string>
     <string name="auto_continue_listening">Seguir escuchando</string>
     <string name="auto_radio_no_similar">No encontré canciones similares. Prueba otra canción.</string>
+    <string name="auto_starred_and_added">Añadido a favoritos y a tu biblioteca</string>
     <string name="errors_retry">Reintentar</string>
     <string name="player_change_not_saved">Este cambio no se ha guardado. Inténtalo de nuevo en un momento.</string>
     <string name="player_failed_load">No se pudo cargar</string>

@@ -122,6 +122,8 @@ import org.soulbeet.app.ui.components.LibraryRefreshBox
 import org.soulbeet.app.ui.components.ListMessage
 import org.soulbeet.app.ui.components.OfflineDownloadIconButton
 import org.soulbeet.app.ui.components.PlaylistArtwork
+import org.soulbeet.app.ui.components.forPlaylist
+import org.soulbeet.app.ui.components.playlistHint
 import org.soulbeet.app.ui.components.PreparingPulseDot
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
@@ -1604,6 +1606,7 @@ private fun ContainerMenu(
             else -> R.string.android_library_empty_playlist_tracks
         },
     ).takeUnless { hasTracks }
+    val canGoIntoPlaylist = detail.tracks.forPlaylist().isNotEmpty()
     DotsMenu(
         label = stringResource(
             when {
@@ -1626,7 +1629,7 @@ private fun ContainerMenu(
             )
             MenuEntry(
                 Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist),
-                onAddAllToPlaylist, hint = empty, enabled = hasTracks,
+                onAddAllToPlaylist, hint = empty ?: playlistHint(detail.tracks), enabled = canGoIntoPlaylist,
             )
             val canShare = detail.tracks.any { !it.isDiscovery }
             val nothingKept = stringResource(R.string.library_desktop_keep_before_share).takeUnless { canShare }
@@ -1658,7 +1661,7 @@ private fun ContainerMenu(
         }
         MenuEntry(
             Icons.Outlined.ContentCopy, stringResource(R.string.library_duplicate),
-            onDuplicatePlaylist, hint = offline ?: empty, enabled = online && hasTracks,
+            onDuplicatePlaylist, hint = offline ?: empty ?: playlistHint(detail.tracks), enabled = online && canGoIntoPlaylist,
         )
         offlineRemoval()
         if (detail.isStaticUserPlaylist) {

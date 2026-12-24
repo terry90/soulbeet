@@ -51,9 +51,11 @@ import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerDetailUi
 import org.soulbeet.app.ContainerKind
+import org.soulbeet.app.LocalSongDecisions
 import org.soulbeet.app.MixDetailUi
 import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.R
+import org.soulbeet.app.SongDecisions
 import org.soulbeet.app.buildFallbackFfiTrack
 import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.app.data.AlbumEditionUi
@@ -63,6 +65,7 @@ import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.LocalPageEnd
 import org.soulbeet.app.ui.components.TrackRow
+import org.soulbeet.app.ui.components.forPlaylist
 import org.soulbeet.app.ui.screens.AlbumEditionsSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.MixDetailSheet
@@ -99,7 +102,9 @@ class CollectionSheetsTest {
         Settings.Global.putFloat(
             RuntimeEnvironment.getApplication().contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f,
         )
-        compose.setContent { SoulbeetTheme { content() } }
+        compose.setContent {
+            CompositionLocalProvider(LocalSongDecisions provides decisions) { SoulbeetTheme { content() } }
+        }
         compose.focusSheet()
     }
 
@@ -283,6 +288,35 @@ class CollectionSheetsTest {
     }
 
     @Test
+    fun onlyTheSongsOfTheLibraryGoIntoAPlaylistAndTheMenuSaysSo() {
+        val only = "Only songs in your library"
+        val none = "None of these songs are in your library yet"
+        val staged = tracks.map { it.copy(isDiscovery = true, isSeasonal = true) }
+        assertEquals(tracks.drop(1).map { it.id }, fromMix.forPlaylist())
+        assertEquals(emptyList<String>(), staged.forPlaylist())
+
+        mixDetail.value = MixDetailUi(mix, fromMix, isLoading = false)
+        showMix()
+        open("Mix actions", "mix-menu-some")
+        assertEquals("Save as Playlist, $only", entries()[1])
+        compose.runOnIdle { mixDetail.value = MixDetailUi(mix, staged, isLoading = false) }
+        compose.waitForIdle()
+        compose.saveScreen("mix-menu-none")
+        assertEquals("(Save as Playlist, $none)", entries()[1])
+    }
+
+    @Test
+    fun anAlbumWithSongsThatMayLeaveSaysSoUnderAddToPlaylist() {
+        detail.value = album.copy(tracks = fromMix)
+        showContainer()
+        open("Album actions", "album-menu-some")
+        assertEquals("Add to Playlist, Only songs in your library", entries()[1])
+        compose.runOnIdle { detail.value = album.copy(tracks = fromMix.take(1)) }
+        compose.waitForIdle()
+        assertEquals("(Add to Playlist, None of these songs are in your library yet)", entries()[1])
+    }
+
+    @Test
     fun aMixSaysWhyItCannotBeRefreshedOrSaved() {
         state.value = AppUiState(config = PersistedAppConfig(offlineOnly = true))
         showMix()
@@ -433,6 +467,95 @@ class CollectionSheetsTest {
             onSaveAsPlaylist = { name, _ -> done += "save $name" }, onAddToPlaylist = {},
             onShareTrack = {},
         )
+    }
+
+    private val decisions = SongDecisions { song, decision -> done += "$decision ${song.trackId}" }
+
+    /** The first song waits for its season to end, the others are in the library. */
+    private val fromMix = tracks.mapIndexed { nth, track -> track.copy(isDiscovery = nth == 0, isSeasonal = nth == 0) }
+
+    private fun songMenu(nth: Int, picture: String? = null): List<String> {
+        compose.onAllNodes(hasClickAction() and hasContentDescription("Track options"))[nth].performClick()
+        compose.waitForIdle()
+        picture?.let(compose::saveScreen)
+        return entries()
+    }
+
+    @Test
+    fun aSeasonalSongOfAMixIsAddedOrRemovedFromItsDots() {
+        mixDetail.value = MixDetailUi(mix, fromMix, isLoading = false)
+        showMix()
+        assertEquals("it would leave a playlist again", listOf("Add to library", "Remove from mix"), songMenu(0, "mix-song-menu"))
+        named("Add to library").performClick()
+        assertEquals(listOf("Add to Playlist", "Share with Household"), songMenu(1))
+        named("Add to Playlist").performClick()
+        songMenu(0)
+        named("Remove from mix").performClick()
+        compose.runOnIdle { assertEquals(listOf("ADD_TO_LIBRARY s0", "REMOVE s0"), done) }
+    }
+
+    private fun seasonalWordsFit(language: String, font: Float) {
+        RuntimeEnvironment.setFontScale(font)
+        mixDetail.value = MixDetailUi(mix, fromMix, isLoading = false)
+        showMix()
+        fun said(word: Int) = RuntimeEnvironment.getApplication().getString(word)
+        compose.onAllNodes(hasClickAction() and hasContentDescription(said(R.string.android_comp_track_options_cd)))[0].performClick()
+        compose.waitForIdle()
+        compose.saveScreen("mix-song-menu-$language-$font")
+        for (word in listOf(R.string.player_add_to_library, R.string.player_remove_from_mix)) {
+            val layout = layoutOf(compose.onNodeWithText(said(word), useUnmergedTree = true).fetchSemanticsNode())
+            val lines = 0 until layout.lineCount
+            assertTrue(said(word), !layout.didOverflowHeight && lines.all { layout.getLineRight(it) <= layout.size.width + 1f && !layout.isLineEllipsized(it) })
+        }
+        assertEquals(emptyList<String>(), compose.brokenWords())
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w360dp-h740dp-xhdpi")
+    fun theSeasonalMenuFitsInEnglish() = seasonalWordsFit("en", 2f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w360dp-h740dp-xhdpi")
+    fun theSeasonalMenuFitsInGerman() = seasonalWordsFit("de", 1.3f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w360dp-h740dp-xhdpi")
+    fun theSeasonalMenuFitsInLargeGerman() = seasonalWordsFit("de", 2f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "es-w360dp-h740dp-xhdpi")
+    fun theSeasonalMenuFitsInSpanish() = seasonalWordsFit("es", 2f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "fr-w360dp-h740dp-xhdpi")
+    fun theSeasonalMenuFitsInFrench() = seasonalWordsFit("fr", 2f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ru-w360dp-h740dp-xhdpi")
+    fun theSeasonalMenuFitsInRussian() = seasonalWordsFit("ru", 2f)
+
+    @Test
+    fun aSeasonalSongIsNeverRemovedFromTheLibrary() {
+        detail.value = album.copy(tracks = fromMix)
+        showContainer()
+        val library = "Remove from library"
+        // The menu goes with its row.
+        fun closed(menu: List<String>) = menu.also {
+            val shown = detail.value
+            for (next in listOf(shown.copy(tracks = emptyList()), shown)) {
+                compose.runOnIdle { detail.value = next }
+                compose.waitForIdle()
+            }
+        }
+        assertTrue(closed(songMenu(0)).let { "Add to library" in it && it.last() == "Remove from mix" && library !in it })
+        assertTrue(closed(songMenu(1)).let { it.last() == library && "Remove from mix" !in it && "Add to library" !in it })
+        compose.runOnIdle { detail.value = playlist.copy(tracks = fromMix, kind = ContainerKind.SMART_PLAYLIST) }
+        assertTrue(closed(songMenu(0)).let { "Add to library" in it && it.last() == "Remove from mix" })
+        assertTrue(closed(songMenu(1)).none { it.startsWith("Remove") })
+        compose.runOnIdle { detail.value = playlist.copy(tracks = fromMix) }
+        // As a sheet: it is too long for a menu beside its dots.
+        compose.onAllNodes(hasClickAction() and hasContentDescription("Track options"))[0].performClick()
+        for (entry in listOf("Remove from playlist", "Remove from mix", "Add to library")) named(entry).assertIsEnabled()
     }
 
     @Test

@@ -20,6 +20,8 @@ data class PendingDropAction(
     val title: String,
     val discoveryTrackId: String?,
     val mode: PendingDropMode,
+    /** The dropped song leaves a seasonal mix, which the words say. */
+    val isSeasonal: Boolean = false,
 ) {
     /** The library and Discovery ID, as far as the song has them. */
     val ids: Set<String>
@@ -34,7 +36,8 @@ data class PendingDropAction(
     val message: UndoMessage
         get() = UndoMessage.Text(
             when (mode) {
-                PendingDropMode.DropDiscovery -> R.string.undo_dropped
+                PendingDropMode.DropDiscovery ->
+                    if (isSeasonal) R.string.undo_removed_from_mix else R.string.undo_dropped
                 PendingDropMode.DeleteFromLibrary -> R.string.undo_deleting
                 PendingDropMode.UnstarAndHide -> R.string.undo_hiding
             },

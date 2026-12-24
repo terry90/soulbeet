@@ -86,6 +86,30 @@ class RemovalSheetsTest {
         "Hide from my mixes" to song(others = listeners),
     )
 
+    private val seasonal = song(discovery = true).copy(isSeasonal = true)
+
+    /** Nothing is checked, so it asks at once. */
+    @Test
+    fun aSeasonalSongLeavesItsMixAndNotTheLibrary() {
+        compose.setContent {
+            SoulbeetTheme {
+                MultiListenerGuardSheet(
+                    SongRemovalUi("s1", "Cold Frame", "Hollow Pines", seasonal), oneStarMayDelete = true,
+                    onDismiss = { done += "cancel" }, onConfirm = { done += "remove" },
+                )
+            }
+        }
+        compose.focusSheet()
+        compose.saveScreen("song-removal-mix")
+        compose.onNodeWithText("Remove from this mix?").assertIsDisplayed()
+        compose.onNodeWithText("Soulbeet looks for another song to take its place. Your library does not change.").assertIsDisplayed()
+        for (word in listOf("Discovery", "Drop", "Delete")) compose.onAllNodesWithText(word, substring = true, ignoreCase = true).assertCountEquals(0)
+        assertEquals(listOf("Cancel", "Remove from mix"), buttons().map { it.words() })
+        button("Remove from mix").performClick()
+        button("Cancel").performClick()
+        compose.runOnIdle { assertEquals(listOf("remove", "cancel"), done) }
+    }
+
     private fun button(word: String) = compose.onNode(hasClickAction() and hasText(word))
 
     private fun buttons(): List<SemanticsNode> = compose.onAllNodes(hasClickAction() and hasText("", substring = true)).fetchSemanticsNodes()
@@ -214,7 +238,7 @@ class RemovalSheetsTest {
             val asked = album.value.copy(preview = it)
             listOf(asked, asked.copy(busy = true), asked.copy(busy = true, looking = true))
         }
-        val songs = (listOf(null) + songAnswers.map { it.second }).map { SongRemovalUi("s1", "Cold Frame", "Hollow Pines", it) }
+        val songs = (listOf(null, seasonal) + songAnswers.map { it.second }).map { SongRemovalUi("s1", "Cold Frame", "Hollow Pines", it) }
         val broken = mutableSetOf<String>()
         for ((index, shown) in (albums + songs).withIndex()) {
             compose.runOnIdle { if (shown is AlbumDeletionUi) album.value = shown else song.value = shown as SongRemovalUi }

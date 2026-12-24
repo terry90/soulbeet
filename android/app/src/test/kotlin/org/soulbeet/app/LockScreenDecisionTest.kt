@@ -26,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -39,12 +40,16 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
 import org.soulbeet.app.data.AppPreferencesStore
+import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
+import org.soulbeet.app.widget.WidgetContextAction
 import org.soulbeet.app.widget.WidgetDropAction
 import org.soulbeet.app.widget.WidgetPlaybackSnapshot
 import org.soulbeet.app.widget.WidgetSong
+import org.soulbeet.core.FfiActiveDiscoveryPlay
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDrainReport
 import org.soulbeet.core.FfiDownloadOutcome
@@ -103,13 +108,17 @@ class LockScreenDecisionTest {
             songs.values.filter { it.isDiscovery }.map {
                 FfiDiscoveryTrack(
                     id = "pick-${it.id}", songId = it.id, artist = it.artistName, title = it.title, album = it.albumName,
-                    folderPath = null, profileSlug = "fresh_picks", mixSlug = null, status = "pending", createdAt = null,
+                    folderPath = null, profileSlug = "fresh_picks", mixSlug = "winter_holiday".takeIf { _ -> it.isSeasonal },
+                    status = "pending", createdAt = null,
                     expiresAt = null, reasonJson = null, excludeFromCoreTaste = false, updatedAt = 0L,
                 )
             }
 
-        override suspend fun loadPlaybackSession() =
-            FfiPersistedPlaybackSession(listOf("song", "next"), 0u, 0uL, false, null, 1L)
+        /** The song had begun before, and nobody knew yet if that was a preview. */
+        override suspend fun loadPlaybackSession() = FfiPersistedPlaybackSession(
+            listOf("song", "next"), 0u, 0uL, false, null, 1L,
+            activePlay = FfiActiveDiscoveryPlay("play", "song", null, 1L, "", "", null, null, 0uL, false),
+        )
 
         override suspend fun enqueueMutation(mutation: FfiOutboxMutation): Long {
             sent += mutation
@@ -183,6 +192,7 @@ class LockScreenDecisionTest {
         nextIsDiscovery: Boolean = true,
         signedIn: Boolean = false,
         refusedBefore: Boolean = false,
+        isSeasonal: Boolean = false,
         check: Phone.() -> Unit,
     ) {
         val app = ApplicationProvider.getApplicationContext<Application>()
@@ -192,7 +202,7 @@ class LockScreenDecisionTest {
         }
         val core = Core(
             ConnectRemoteControlTest.StubCoreClient(emptyMap()),
-            sampleTrack("song", "Paper Lanterns", "Static Harbor").copy(isDiscovery = isDiscovery),
+            sampleTrack("song", "Paper Lanterns", "Static Harbor").copy(isDiscovery = isDiscovery, isSeasonal = isSeasonal),
             sampleTrack("next", "Moth Lantern", "Hollow Pines").copy(isDiscovery = nextIsDiscovery),
         )
         core.slow = slow
@@ -242,6 +252,101 @@ class LockScreenDecisionTest {
         assertNotEquals("a late Drop", SessionResult.RESULT_SUCCESS, press(drop))
         assertEquals(listOf<FfiOutboxMutation>(FfiOutboxMutation.Keep("song", "pick-song", null)), core.sent)
         assertEquals("song", vm.uiState.value.playback.currentTrackId)
+    }
+
+    /** It leaves with its season. But it is no song of the library yet, so its play is a preview. */
+    @Test
+    fun nobodyIsAskedToKeepOrDropASeasonalSong() = playing(isDiscovery = true, isSeasonal = true) {
+        shows("Add to favorites and library", "1★ & Skip")
+        assertFalse(song.isDiscovery)
+        waitFor("a preview") { vm.uiState.value.playback.activePlay?.isPreview == true }
+
+        decide(SongDecision.FAVORITE)
+        shows("Remove from favorites", "1★ & Skip")
+        assertEquals("song", (core.sent.single() as FfiOutboxMutation.Star).songId)
+    }
+
+    @Test
+    fun aSeasonalSongIsNotAskedAboutAfterASyncOrARefusalEither() =
+        playing(isDiscovery = true, isSeasonal = true, signedIn = true) {
+            shows("Add to favorites and library", "1★ & Skip")
+            core.synced()
+            shows("Add to favorites and library", "1★ & Skip")
+            assertTrue(song.isSeasonal && !song.isDiscovery)
+
+            val mix = SoulbeetApiClient().parseContextualMix(JSONObject("""{"slug": "winter_holiday", "kind": "seasonal"}"""))
+            vm.updateUiStateForTest {
+                it.copy(selectedMixDetail = MixDetailUi(mix, listOf(core.songs.getValue("song")), isLoading = false))
+            }
+            decide(SongDecision.ADD_TO_LIBRARY)
+            waitFor("its place in the library") { !song.isSeasonal && core.sent.singleOrNull() is FfiOutboxMutation.Keep }
+            core.synced()
+            shows("Add to favorites", "1★ & Skip")
+            val inMix = vm.uiState.value.selectedMixDetail?.tracks.orEmpty().map { it.id to it.isDiscovery }
+            assertEquals("it stays in its mix", listOf("song" to false), inMix)
+            core.answered(refused = "song")
+            waitFor("the message") { vm.uiState.value.notice?.isError == true }
+            shows("Add to favorites and library", "1★ & Skip")
+            assertTrue(song.isSeasonal && !song.isDiscovery)
+        }
+
+    @Test
+    fun theHeartOnTheLockScreenSaysThatASeasonalSongJoinedTheLibrary() = playing(isDiscovery = true, isSeasonal = true) {
+        fun line() = lockScreen.mediaMetadata.artist.toString()
+        shows("Add to favorites and library", "1★ & Skip")
+        assertEquals("Static Harbor", line())
+        assertEquals(SessionResult.RESULT_SUCCESS, press(lockScreen.customLayout[0]))
+        waitFor("the words, not ${line()}") { line() == "Added to favorites and your library" }
+        waitFor("the artist again") { line() == "Static Harbor" }
+        waitFor("the app follows") { song.isStarred && !song.isSeasonal }
+
+        assertEquals(SessionResult.RESULT_SUCCESS, press(lockScreen.customLayout[0]))
+        shows("Add to favorites", "1★ & Skip")
+        assertEquals(SessionResult.RESULT_SUCCESS, press(lockScreen.customLayout[0]))
+        shows("Remove from favorites", "1★ & Skip")
+        assertEquals("an ordinary heart says nothing", "Static Harbor", line())
+    }
+
+    /** Its mix came from the server, and nothing here says yet that it is a seasonal song. */
+    @Test
+    fun aSeasonalSongFromItsMixStaysSeasonalBeforeTheSyncKnowsIt() = playing(isDiscovery = false, signedIn = true) {
+        shows("Add to favorites", "1★ & Skip")
+        repository.updateTrackContext(checkNotNull(repository.playbackState.value.toTrackActionContext()).copy(isSeasonal = true))
+        shows("Add to favorites and library", "1★ & Skip")
+        core.synced()
+        shows("Add to favorites and library", "1★ & Skip")
+        assertTrue("the player offers Add to library", song.isSeasonal && !song.isDiscovery)
+        decide(SongDecision.ADD_TO_LIBRARY)
+        shows("Add to favorites", "1★ & Skip")
+        assertFalse(song.isSeasonal)
+    }
+
+    @Test
+    fun theHeartOfASeasonalSongInTheWidgetSaysWhatItDid() = playing(isDiscovery = true, isSeasonal = true) {
+        shows("Add to favorites and library", "1★ & Skip")
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        fun press(starred: Boolean) {
+            val pressed = CoroutineScope(Dispatchers.Main).launch {
+                WidgetContextAction().onAction(
+                    app, object : GlanceId {},
+                    actionParametersOf(
+                        WidgetSong.TRACK_ID to "song", WidgetSong.STARRED to starred, WidgetSong.SEASONAL to song.isSeasonal,
+                    ),
+                )
+            }
+            waitFor("the press") { pressed.isCompleted }
+        }
+        press(starred = false)
+        assertEquals("song", (core.sent.single() as FfiOutboxMutation.Star).songId)
+        assertEquals("Added to favorites and your library", ShadowToast.getTextOfLatestToast())
+        waitFor("the app follows") { song.isStarred && !song.isSeasonal }
+
+        ShadowToast.reset()
+        press(starred = true)
+        waitFor("the app follows") { !song.isStarred }
+        press(starred = false)
+        assertEquals(3, core.sent.size)
+        assertEquals("an ordinary heart says nothing", 0, ShadowToast.shownToastCount())
     }
 
     @Test

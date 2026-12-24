@@ -64,6 +64,7 @@ import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.DecisionsOff
 import org.soulbeet.app.LocalDecisionsOff
 import org.soulbeet.app.LocalSongDecisions
+import org.soulbeet.app.SongDecision
 import org.soulbeet.app.SongDecisions
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
@@ -156,6 +157,48 @@ class DiscoveryCurationRowTest {
         passes(600)
         press(2)
         compose.runOnIdle { assertEquals("RADIO song-a", asked.last()) }
+    }
+
+    /** It leaves with its season, so nobody has to decide about it. */
+    @Test
+    fun aSeasonalSongIsAddedOrRemovedInThePlacesOfFavoriteAndRemove() {
+        val seasonal = pick.copy(isDiscovery = false, isSeasonal = true)
+        song = pick.copy(isDiscovery = false)
+        show(DecisionSize.WORDS)
+        says("Remove", "Favorite", "Radio")
+        val before = bounds(0, 1, 2)
+        compose.runOnIdle { song = seasonal }
+        says("Remove from mix", "Add to library", "Radio")
+        assertEquals("nothing moves", before, bounds(0, 1, 2))
+        press(0)
+        passes(600)
+
+        saves = true
+        press(1)
+        // The screens show it as a song of the library at once.
+        compose.runOnIdle { song = pick.copy(isDiscovery = false) }
+        passes(400)
+        says("Remove from mix", "Add to library", "Radio")
+        for (at in 0..2) place(at).assertIsNotEnabled()
+        compose.runOnIdle { decisions.end(song) }
+        says("Remove", "Favorite", "Radio")
+        assertEquals(before, bounds(0, 1, 2))
+        compose.runOnIdle { assertEquals(listOf("REMOVE song-a", "ADD_TO_LIBRARY song-a"), asked) }
+    }
+
+    @Test
+    fun aSeasonalSongHasOnlyItsHeartInTheRowsAndThePlayerBar() {
+        song = pick.copy(isDiscovery = false, isSeasonal = true)
+        show(DecisionSize.CIRCLES)
+        place(0).assertDoesNotExist()
+        place(2).assertContentDescriptionEquals("Favorite")
+        compose.runOnIdle {
+            decisions.begin(song, SongDecision.ADD_TO_LIBRARY)
+            song = pick.copy(isDiscovery = false)
+        }
+        passes(400)
+        place(0).assertDoesNotExist()
+        place(2).assertContentDescriptionEquals("Favorite")
     }
 
     /** Rows and the card on Discover only name their song. */
@@ -343,10 +386,11 @@ class DiscoveryCurationRowTest {
         val forms = mutableMapOf<String, String>()
         for (language in listOf("en", "de", "fr", "es", "ru")) {
             for (size in listOf(1f, 1.15f, 1.3f, 2f)) {
-                for (room in listOf<Dp>(280.dp, 320.dp, 350.dp)) {
+                for (room in listOf<Dp>(280.dp, 298.dp, 320.dp, 350.dp)) {
                     compose.runOnIdle { locale = language; scale = size; width = room }
                     val case = "$language $size $room"
-                    val heights = listOf(pick, pick.copy(isDiscovery = false), pick.copy(isDiscovery = false, isStarred = true)).map { shown ->
+                    val own = pick.copy(isDiscovery = false)
+                    val heights = listOf(pick, own, own.copy(isStarred = true), own.copy(isSeasonal = true)).map { shown ->
                         compose.runOnIdle { song = shown }
                         compose.waitForIdle()
                         for (text in words()) {

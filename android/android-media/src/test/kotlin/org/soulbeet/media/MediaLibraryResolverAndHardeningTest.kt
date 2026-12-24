@@ -12,6 +12,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -35,6 +36,7 @@ import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiPersistedPlaybackSession
 import org.soulbeet.core.FfiPlaybackSource
 import org.soulbeet.core.FfiPlaylist
+import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTrackSort
 import org.soulbeet.core.FfiVoiceMatchKind
 import org.soulbeet.core.FfiVoiceMatchResult
@@ -160,6 +162,59 @@ class MediaLibraryResolverAndHardeningTest {
         assertEquals(4, extras.getInt(AutoBrowseTree.EXTRA_RATING))
 
         assertEquals(emptyList<MediaItem>(), play(0).items)
+    }
+
+    /** A mix is read from the server and can name songs that came after the last sync. */
+    @Test
+    fun aTapOnASongThatIsNotSyncedYetPlaysIt() = runTest {
+        val core = FakeCoreClient()
+        core.tracksById["old"] = FakeCoreClient.sampleTrack("old")
+        core.serverOnly["new"] = FakeCoreClient.sampleTrack("new", title = "Noel")
+        core.serverOnly["lost"] = null
+        fun items(vararg ids: String) =
+            ids.map { AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack(it), authority) }
+        suspend fun play(startIndex: Int, vararg ids: String) =
+            MediaLibraryResolver.resolveSetMediaItems(core, items(*ids), startIndex, startPositionMs = 0, authority)
+
+        core.offlineOnlyFlag = true
+        assertEquals(emptyList<MediaItem>(), play(1, "old", "new").items)
+        core.offlineOnlyFlag = false
+
+        // The tapped song does not wait behind one that never arrives.
+        val mix = play(2, "old", "lost", "new")
+        assertEquals(listOf("old", "new") to 1, mix.items.map { it.mediaId } to mix.startIndex)
+        assertEquals("Noel", mix.items[1].mediaMetadata.title.toString())
+        assertTrue(currentTime <= 5_000)
+
+        core.tracksById.remove("new")
+        assertEquals(listOf("new"), play(0, "new").items.map { it.mediaId })
+    }
+
+    /** No more than some songs are fetched, so they are the ones that play next. */
+    @Test
+    fun aTapFarDownAnUnsyncedListIsFollowedByTheNextSongs() = runTest {
+        val core = FakeCoreClient()
+        val ids = (1..50).map { "s$it" }
+        ids.forEach { core.serverOnly[it] = FakeCoreClient.sampleTrack(it) }
+        val items = ids.map { AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack(it), authority) }
+        val queue = MediaLibraryResolver.resolveSetMediaItems(core, items, 39, startPositionMs = 0, authority)
+        val played = queue.items.drop(queue.startIndex).map { it.mediaId }
+        assertEquals((40..50).map { "s$it" }, played)
+        assertEquals((1..13).map { "s$it" }, queue.items.take(queue.startIndex).map { it.mediaId })
+    }
+
+    @Test
+    fun aSongThatIsHereDoesNotWaitLongForTheOthers() = runTest {
+        val core = FakeCoreClient()
+        core.tracksById["here"] = FakeCoreClient.sampleTrack("here")
+        core.serverOnly["lost"] = null
+        val items = listOf("here", "lost").map { AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack(it), authority) }
+        for (start in listOf(0, C.INDEX_UNSET)) {
+            val before = currentTime
+            val queue = MediaLibraryResolver.resolveSetMediaItems(core, items, start, startPositionMs = 0, authority)
+            assertEquals(listOf("here"), queue.items.map { it.mediaId })
+            assertTrue("$start: ${currentTime - before} ms", currentTime - before <= 1_000)
+        }
     }
 
     @Test
@@ -820,6 +875,21 @@ class MediaLibraryResolverAndHardeningTest {
             ),
         )
         assertTrue(lateConfirmed.isPendingDiscovery)
+    }
+
+    @Test
+    fun aSongOfASeasonalMixIsSeasonalUntilItIsDecided() = runTest {
+        val core = FakeCoreClient()
+        val fromMix = TrackActionContext("a", isPendingDiscovery = false, isStarred = false, isSeasonal = true)
+        val unsynced = FakeCoreClient.sampleTrack("a")
+        suspend fun fresh(track: FfiTrack) = MediaLibraryResolver.refreshTrackActionContext(core, fromMix, track)
+
+        assertEquals(fromMix, fresh(unsynced))
+        assertFalse(fresh(unsynced.copy(starred = true)).isSeasonal)
+        // Its row says better what it is.
+        assertTrue(fresh(unsynced.copy(isDiscovery = true)).run { isPendingDiscovery && !isSeasonal })
+        core.discoveryTracks += sampleDiscoveryTrack(id = "row", songId = "a", status = "promoted")
+        assertFalse(fresh(unsynced).isSeasonal)
     }
 
     @Test

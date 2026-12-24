@@ -81,6 +81,7 @@ import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.media.ENDLESS_FEEL_ADVENTUROUS
 import org.soulbeet.media.ENDLESS_FEEL_BALANCED
 import org.soulbeet.media.ENDLESS_FEEL_TIGHT
+import org.soulbeet.media.waitsForDecision
 
 private val RowInset = 12.dp
 
@@ -222,7 +223,7 @@ private fun SongName(row: QueueRow, isPlaying: Boolean, isOffline: Boolean, modi
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            if (isOffline && !track.isDiscovery) {
+            if (isOffline && !track.waitsForDecision) {
                 val available = stringResource(R.string.player_available_offline)
                 Box(
                     Modifier
@@ -233,13 +234,13 @@ private fun SongName(row: QueueRow, isPlaying: Boolean, isOffline: Boolean, modi
                 )
             }
         }
-        if (track.isDiscovery || reason != null) {
+        if (track.waitsForDecision || reason != null) {
             FlowRow(
                 modifier = Modifier.padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (track.isDiscovery) {
+                if (track.waitsForDecision) {
                     Cue(stringResource(R.string.player_disc_badge), type.monoXs, colors.accentSurface, colors.accentText)
                 }
                 if (reason != null) {

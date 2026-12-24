@@ -385,6 +385,8 @@ mod wire {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
             let is_discovery = self.path.as_deref().is_some_and(is_discovery_path);
+            let is_seasonal = (self.path.as_deref())
+                .is_some_and(shared::recommendation::is_seasonal_discovery_path);
             let replay_gain = self
                 .replay_gain
                 .and_then(shared::replaygain::ReplayGainInfo::sanitized);
@@ -398,6 +400,7 @@ mod wire {
                 cover_art_id: Some(cover_id),
                 duration_secs: self.duration,
                 is_discovery,
+                is_seasonal,
                 discovery_track_id: None,
                 days_remaining: None,
                 starred: self.starred.is_some(),

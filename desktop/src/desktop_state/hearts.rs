@@ -12,12 +12,13 @@ use client_core::{
 };
 use dioxus::prelude::*;
 use ui::{
-    heart_undo_key, hearts_back_text, song_ids, HeartBack, HeartReason, PendingDropItem, PlayerContext,
-    PlayerTrack, Removal, SongDecision, Translator,
+    heart_undo_key, hearts_back_text, keep_failed, song_ids, HeartBack, HeartReason, PendingDropItem,
+    PlayerContext, PlayerTrack, Removal, SongDecision, Translator,
 };
 
 use super::{
-    load_pending_discovery_tracks, spawn_studio_task, AccountTasks, DesktopStudio, SyncUiStatus,
+    load_pending_discovery_tracks, load_tracks_by_ids, spawn_studio_task, AccountTasks,
+    DesktopStudio, SyncUiStatus,
 };
 
 /// Hearts pressed since the sign-in. With those that a read of the favorites does not have yet, a
@@ -372,16 +373,25 @@ impl DesktopStudio {
                 return false;
             }
         };
-        // A song that its Keep or its heart was to keep waits for a decision again.
-        let picks = match keeps.is_empty() && hearts.is_empty() {
-            true => Vec::new(),
-            false => load_pending_discovery_tracks(core, false).await,
-        };
+        // A song that its Keep or its heart was to keep waits for a decision again, or leaves with
+        // its season.
+        let ids: Vec<String> = keeps
+            .iter()
+            .map(|keep| &keep.song_id)
+            .chain(hearts.iter().map(|heart| &heart.song_id))
+            .cloned()
+            .collect();
+        let mut picks = Vec::new();
+        if !ids.is_empty() {
+            picks.extend(load_pending_discovery_tracks(core, false).await.into_iter().map(|(pick, _)| pick));
+            let seasonal = load_tracks_by_ids(core, &ids).await.into_iter();
+            picks.extend(seasonal.filter(PlayerTrack::leaves_with_season));
+        }
         if !self.is_current_core(core) {
             return false;
         }
         let player = self.player();
-        let pick = |song: &str| picks.iter().map(|(pick, _)| pick).find(|pick| pick.id == song);
+        let pick = |song: &str| picks.iter().find(|pick| pick.id == song);
         for keep in &keeps {
             self.show_given_back(player, &keep.song_id, pick(&keep.song_id), None);
             let ids = song_ids(keep.discovery_track_id.as_deref(), &keep.song_id);
@@ -411,7 +421,10 @@ impl DesktopStudio {
         let hearts: Vec<HeartBack> = hearts.iter().map(back).collect();
         let not_kept = match keeps.as_slice() {
             [] => None,
-            [one] => Some(t.player_keep_failed(&one.title, t.errors_try_again())),
+            [one] => Some(match pick(&one.song_id) {
+                Some(track) => keep_failed(t, track, t.errors_try_again()),
+                None => t.player_keep_failed(&one.title, t.errors_try_again()),
+            }),
             _ => Some(t.player_decisions_failed().to_string()),
         };
         let told = [
@@ -425,7 +438,7 @@ impl DesktopStudio {
             return false;
         }
         self.push_mini_snapshot(player);
-        self.notices.show(told.join(" "));
+        self.tell_outcome(ids, told.join(" "), true);
         self.bump_library();
         self.fetch_missing(core, &deletions).await;
         true

@@ -854,11 +854,8 @@ impl NavidromeClient {
         }])
     }
 
-    /// The native playlist record of `id`, as this user may read it. Ok(None) only for Navidrome's
-    /// own 404, `{"error":"playlist(id:<id>) not found"}` (deluan/rest controller.go Get); any
-    /// other non-success, a proxy's 404 included, is an Http error with its body. An id that is
-    /// empty, "." or ".." names no playlist and is not a path segment the URL can carry, so it is
-    /// Ok(None) with no request.
+    /// The native playlist record of `id`. Ok(None) only for one that Navidrome lacks or hides from
+    /// this user: `404 playlist(id:<id>) not found` from 0.64, `500 data not found` before.
     pub async fn get_native_playlist(&self, id: &str) -> Result<Option<NativePlaylist>> {
         if !is_safe_path_segment(id) {
             return Ok(None);
@@ -871,17 +868,19 @@ impl NavidromeClient {
         let resp = self.native_request(self.client.get(url)).await?;
         if !resp.status().is_success() {
             let e = native_failure("Get playlist", resp).await;
-            let none = format!("playlist(id:{id}) not found");
-            return match &e {
+            let gone = match &e {
                 NavidromeError::Http {
-                    status: 404,
+                    status,
                     raw: Some(raw),
                     ..
-                } if serde_json::from_str::<NotFoundBody>(raw).is_ok_and(|b| b.error == none) => {
-                    Ok(None)
-                }
-                _ => Err(e),
+                } => serde_json::from_str::<NotFoundBody>(raw).is_ok_and(|b| match *status {
+                    404 => b.error == format!("playlist(id:{id}) not found"),
+                    500 => b.error == "data not found",
+                    _ => false,
+                }),
+                _ => false,
             };
+            return if gone { Ok(None) } else { Err(e) };
         }
         let playlist: NativePlaylist = resp.json().await.map_err(parse)?;
         if playlist.id != id {
@@ -1252,14 +1251,13 @@ impl NavidromeClient {
         Ok(resp)
     }
 
-    /// Create a smart playlist via Navidrome's native API of the songs of library `library_id`
-    /// whose path below the library's root starts with `path_prefix` (filepath_rules).
+    /// Create a smart playlist via Navidrome's native API of the songs `rules` select
+    /// (filepath_rules).
     pub async fn create_smart_playlist(
         &self,
         name: &str,
         comment: &str,
-        library_id: i64,
-        path_prefix: &str,
+        rules: &serde_json::Value,
     ) -> Result<String> {
         let url = self.base_url.join("api/playlist")?;
 
@@ -1267,7 +1265,7 @@ impl NavidromeClient {
             "name": name,
             "comment": comment,
             "public": false,
-            "rules": filepath_rules(library_id, path_prefix)
+            "rules": rules
         });
 
         let resp = self
@@ -1789,6 +1787,27 @@ pub fn filepath_rules(library_id: i64, path_prefix: &str) -> serde_json::Value {
         "sort": "dateAdded",
         "order": "desc"
     })
+}
+
+/// `filepath_rules`, and each of `songs` too: its library, and its path below that library's root.
+pub fn filepath_rules_with_songs(
+    library_id: i64,
+    path_prefix: &str,
+    songs: &[(i64, String)],
+) -> serde_json::Value {
+    let mut rules = filepath_rules(library_id, path_prefix);
+    if songs.is_empty() {
+        return rules;
+    }
+    let folder = serde_json::json!({ "all": rules["all"].take() });
+    let any: Vec<_> = std::iter::once(folder)
+        .chain(songs.iter().map(|(library, path)| {
+            serde_json::json!({
+                "all": [{ "is": { "library_id": library } }, { "is": { "filepath": path } }]
+            })
+        }))
+        .collect();
+    serde_json::json!({ "any": any, "sort": rules["sort"], "order": rules["order"] })
 }
 
 /// A read's answer, None when Navidrome has no record the user can see (DATA_NOT_FOUND).
@@ -3100,13 +3119,33 @@ mod tests {
         assert_ne!(filepath_rules(2, "alice/Discovery/Explore/"), written);
         assert_ne!(filepath_rules(1, "bob/Discovery/Explore/"), written);
 
+        // Songs outside the folder are asked for by their own path, each in its library.
+        assert_eq!(
+            filepath_rules_with_songs(1, "alice/Discovery/Explore/", &[]),
+            written
+        );
+        let kept = [(2, "alice/100%/a_b.flac".to_string())];
+        assert_eq!(
+            filepath_rules_with_songs(1, "alice/Discovery/Explore/", &kept),
+            serde_json::json!({
+                "any": [
+                    { "all": written["all"] },
+                    { "all": [
+                        { "is": { "library_id": 2 } },
+                        { "is": { "filepath": "alice/100%/a_b.flac" } }
+                    ] }
+                ],
+                "sort": "dateAdded",
+                "order": "desc"
+            })
+        );
+
         let (url, seen) = serve(vec![reply(LOGIN), reply(format!(r#"{{"id":"{ADVENT}"}}"#))]);
         let id = client(&url)
             .create_smart_playlist(
                 "Discovery",
                 "Soulbeet discovery (Explore)",
-                1,
-                "alice/Discovery/Explore/",
+                &filepath_rules(1, "alice/Discovery/Explore/"),
             )
             .await
             .unwrap();
@@ -3198,6 +3237,48 @@ mod tests {
             assert!(c.get_native_playlist(id).await.unwrap().is_none());
         }
         assert_eq!(seen.lock().unwrap().len(), 4, "those ids send nothing");
+    }
+
+    #[tokio::test]
+    async fn an_older_navidromes_500_data_not_found_is_a_missing_native_playlist() {
+        // Before 0.64 model.ErrNotFound was not rest.ErrNotFound, so Get answered a 500
+        // (deluan/rest controller.go Get).
+        let not_found = r#"{"error":"data not found"}"#;
+        // A client each, so the failures do not open one circuit breaker.
+        let answered = |status, body: &str| {
+            let (url, _) = serve(vec![
+                reply(LOGIN),
+                Reply {
+                    status,
+                    body: body.to_string(),
+                },
+            ]);
+            client(&url)
+        };
+        let gone = answered(500, not_found);
+        assert!(gone.get_native_playlist("gone").await.unwrap().is_none());
+        // Nothing answers any more, as in a timeout or a dropped connection.
+        assert!(gone.get_native_playlist("gone").await.is_err());
+        for (status, body) in [
+            (500, r#"{"error":"database is locked"}"#),
+            (500, r#"{"error":"no such table: playlist"}"#),
+            (500, "data not found"),
+            (502, not_found),
+            (403, not_found),
+        ] {
+            let err = answered(status, body).get_native_playlist("gone").await;
+            assert!(
+                matches!(&err, Err(NavidromeError::Http { status: got, .. }) if *got == status),
+                "{status} {body}: {err:?}"
+            );
+        }
+        // A refused token is retried once after a fresh login.
+        let refused = || Reply {
+            status: 401,
+            body: r#"{"error":"Not authenticated"}"#.into(),
+        };
+        let (url, _) = serve(vec![reply(LOGIN), refused(), reply(LOGIN), refused()]);
+        assert!(client(&url).get_native_playlist("gone").await.is_err());
     }
 
     #[tokio::test]

@@ -6,6 +6,8 @@
   "auto_action_drop": "Ignorer",
   "auto_action_skip": "Passer",
   "auto_action_star": "Ajouter aux favoris",
+  "auto_action_star_and_add": "Ajouter aux favoris et à la bibliothèque",
+  "auto_starred_and_added": "Ajouté aux favoris et à votre bibliothèque",
   "auto_action_unstar": "Retirer des favoris",
   "auto_action_one_star_skip": "1★ et passer",
   "auto_action_track_radio": "Radio du titre",

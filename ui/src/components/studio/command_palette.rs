@@ -78,7 +78,10 @@ impl PaletteCommand {
             .map(|decision| {
                 let face = Face::from(decision);
                 let keywords: &[&str] = match decision {
-                    SongDecision::Drop | SongDecision::Remove => &["drop delete remove skip"],
+                    SongDecision::Drop | SongDecision::Remove | SongDecision::RemoveFromMix => {
+                        &["drop delete remove skip"]
+                    }
+                    SongDecision::AddToLibrary => &["keep promote save library"],
                     SongDecision::FavoriteAndKeep => &["star favorite love keep save promote"],
                     SongDecision::Keep => &["keep promote save discovery"],
                     SongDecision::Favorite(_) => &["star favorite love"],
@@ -154,11 +157,13 @@ impl PaletteCommand {
     }
 }
 
-const DECISION_COMMANDS: [(&str, SongDecision); 7] = [
+const DECISION_COMMANDS: [(&str, SongDecision); 9] = [
     ("curate.drop", SongDecision::Drop),
     ("curate.favorite_keep", SongDecision::FavoriteAndKeep),
     ("curate.keep", SongDecision::Keep),
     ("curate.remove", SongDecision::Remove),
+    ("curate.add_to_library", SongDecision::AddToLibrary),
+    ("curate.remove_from_mix", SongDecision::RemoveFromMix),
     ("curate.favorite", SongDecision::Favorite(true)),
     ("curate.unfavorite", SongDecision::Favorite(false)),
     ("curate.radio", SongDecision::Radio),
@@ -724,6 +729,15 @@ mod tests {
 
         let other = PlayerTrack { id: "s2".into(), ..song.clone() };
         assert_eq!(PaletteCommand::decision(&commands[0].id, &other), None);
+
+        let seasonal = PlayerTrack { is_seasonal: true, ..song.clone() };
+        assert_eq!(
+            labels(&seasonal),
+            named(&[("Remove from mix", "X"), ("Add to library", ""), ("Favorite", "S"), ("Radio", "R")])
+        );
+        let offered = PaletteCommand::decisions(t, &seasonal);
+        assert!(offered.iter().all(|cmd| command_icon(&cmd.id).is_some()));
+        assert_eq!(PaletteCommand::decision(&commands[0].id, &seasonal), None);
 
         song.is_discovery = false;
         assert_eq!(PaletteCommand::decision(&commands[0].id, &song), None);

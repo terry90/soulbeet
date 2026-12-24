@@ -20,7 +20,7 @@ use crate::connection::ConnectionState;
 use crate::core::curation::{keep_pick_in, KeepPick, LiveCurationNavidrome};
 use crate::core::delete_guard::{Guard, Origin};
 use crate::core::discovery::{
-    self, expires_at, lifetime_of, parse_profiles, NotDone, Overview, Replace,
+    self, lifetime_of, parse_profiles, NotDone, Overview, Replace,
 };
 use crate::core::time;
 use crate::models::user_settings::UserSettings;
@@ -144,7 +144,7 @@ fn overview_fields(o: &Overview) -> Map<String, Value> {
         })
         .collect();
     let pending: Vec<Value> = (o.pending.iter().take(PENDING_MAX))
-        .map(|track| {
+        .map(|(track, expires)| {
             let cut = |text: &str| cut_json(text.to_string(), TEXT_MAX_CHARS);
             json!({
                 "track_id": track.id,
@@ -155,7 +155,7 @@ fn overview_fields(o: &Overview) -> Map<String, Value> {
                 "song_id": track.song_id,
                 "rating": track.rating,
                 "created_at": time::text(&track.created_at),
-                "expires_at": expires_at(track, &lifetimes).map(time::at),
+                "expires_at": expires.map(time::at),
             })
         })
         .collect();
@@ -365,10 +365,11 @@ async fn remove_discovery_track(
         Err(e) => return failed(e),
     };
     let call = args.as_value();
-    let (db, queue, navidrome, user) = (
+    let (db, queue, navidrome, effects, user) = (
         state.db.clone(),
         state.acquire.queue.clone(),
         state.navidrome.clone(),
+        state.discovery.clone(),
         caller.ctx.id(),
     );
     let work = async move {
@@ -387,14 +388,15 @@ async fn remove_discovery_track(
             recording_mbid.as_deref(),
         )
         .await;
-        if removed.is_ok() {
-            crate::core::listenbrainz_feedback::spawn_publish_if_enabled(
+        if let Ok(track) = &removed {
+            crate::core::listenbrainz_feedback::spawn_publish_drop(
                 db.clone(),
                 user.as_str(),
                 recording_mbid.as_deref(),
-                soulbeet::listenbrainz::models::FeedbackScore::Hate,
+                track,
             );
             crate::core::scan::spawn_quick_scan(user.clone());
+            effects.refill_season(&user, track);
         }
         track_answer(&args, &track_id, removed, "removed")
     };
@@ -528,6 +530,33 @@ mod tests {
             (doc["folder"]["folder_id"].as_str(), doc["run"].is_null()),
             (Some("alice-music"), true)
         );
+    }
+
+    #[tokio::test]
+    async fn get_discovery_shows_the_end_of_the_listeners_own_season() {
+        let lib = Library::new().await;
+        let staged = lib.root.join("music/alice/Discovery/Seasonal/polka/03.flac");
+        lib.pending_track("t1", "alice-music", "Seasonal:polka", &staged, None).await;
+        sqlx::query(
+            "UPDATE discovery_tracks SET created_at = '2026-09-05 20:00:00', pack_slug = 'polka'",
+        )
+        .execute(&lib.db)
+        .await
+        .unwrap();
+        let mut end = Vec::new();
+        for calendar in [Some(shared::recommendation::CalendarWindow::new(9, 1, 11, 30, 5)), None] {
+            let mix = json!({
+                "slug": "polka", "kind": "seasonal", "custom_name": "Polka",
+                "theme_tags": ["polka"], "calendar_window": calendar,
+            });
+            let mix = serde_json::from_value(mix).unwrap();
+            let alice = crate::core::test_ctx("alice");
+            crate::core::contextual::upsert_mix_definition_in(&lib.db, &alice, mix).await.unwrap();
+            let (app, token) = discovery_app(&lib, Arc::new(TestDiscovery::default())).await;
+            let doc = document(&call_tool(app, &token, "get_discovery", json!({})).await);
+            end.push(doc["pending"][0]["expires_at"].clone());
+        }
+        assert_eq!(end, [json!("2026-12-05T00:00:00Z"), json!(null)]);
     }
 
     #[tokio::test]
@@ -742,6 +771,25 @@ mod tests {
         assert_eq!(doc["status"], "promoted", "{doc}");
         assert_eq!((cleared(&navi), effects.imports().len()), (1, 1));
         assert_eq!(lib.track_status("t1").await, "Promoted");
+    }
+
+    #[tokio::test]
+    async fn a_seasonal_song_removed_through_an_app_gets_a_replacement() {
+        let (lib, _navi, effects, app, token) = one_star_pick(None).await;
+        let staged = lib.root.join("music/alice/Discovery/Seasonal/winter_holiday/03.flac");
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, b"audio").unwrap();
+        sqlx::query("UPDATE discovery_tracks SET pack_slug = 'winter_holiday', path = ?")
+            .bind(staged.to_str().unwrap())
+            .execute(&lib.db)
+            .await
+            .unwrap();
+        let call = json!({"track_id": "t1"});
+        for status in [json!("removed"), json!(null)] {
+            let doc = call_tool(app.clone(), &token, "remove_discovery_track", call.clone()).await;
+            assert_eq!(document(&doc)["status"], status);
+        }
+        assert_eq!(effects.refills(), [Some("winter_holiday".to_string())]);
     }
 
     #[tokio::test]

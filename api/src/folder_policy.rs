@@ -119,6 +119,13 @@ pub fn canonical_folder_path(path: &Path) -> Result<PathBuf, FolderPathError> {
     Ok(resolved)
 }
 
+/// `file` as the database names it: below `stored`, the stored path of the folder at `root`.
+/// A folder may be stored through a link.
+#[cfg(feature = "server")]
+pub(crate) fn below_stored(stored: &Path, root: &Path, file: &Path) -> PathBuf {
+    stored.join(file.strip_prefix(root).unwrap_or(file))
+}
+
 /// How `a` relates to `b`.
 #[cfg(feature = "server")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -324,6 +324,7 @@ impl DesktopStudio {
                     row.as_ref().map(|d| d.id.as_str()),
                     row.as_ref()
                         .and_then(super::compute_discovery_days_remaining),
+                    row.as_ref().is_some_and(|d| d.is_seasonal()),
                 );
             }
             studio.tick_play(player, playing, 0.0);

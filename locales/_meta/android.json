@@ -47,6 +47,18 @@
     "context": "Android Auto custom action to star the current track",
     "android": "media"
   },
+  "auto_action_star_and_add": {
+    "slot": "auto_action",
+    "max_chars": 48,
+    "context": "Name of the heart of a seasonal song on the lock screen and in the car: it becomes a favorite and joins the library",
+    "android": "media"
+  },
+  "auto_starred_and_added": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Short message after that heart: the song is a favorite and now in the library",
+    "android": "media"
+  },
   "auto_action_unstar": {
     "slot": "auto_action",
     "max_chars": 24,

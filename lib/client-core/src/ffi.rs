@@ -767,11 +767,15 @@ pub struct FfiTrack {
     /// Its bitrate says nothing about its quality.
     #[uniffi(default = false)]
     pub is_lossless: bool,
+    /// A Discovery song of a seasonal mix. It leaves with its season, so nobody is asked about it.
+    #[uniffi(default = false)]
+    pub is_seasonal: bool,
 }
 
 impl From<LocalTrack> for FfiTrack {
     fn from(v: LocalTrack) -> Self {
         Self {
+            is_seasonal: v.is_seasonal,
             is_lossless: v
                 .suffix
                 .as_deref()
@@ -5304,6 +5308,23 @@ impl SoulbeetCoreHandle {
         self.run_async(async move {
             let src = core
                 .resolve_playback_source_with_offline(&track_id, &native_profile, offline_only)
+                .await
+                .map_err(FfiError::from)?;
+            Ok(src.into())
+        })
+        .await
+    }
+
+    pub async fn resolve_stream_source(
+        &self,
+        track_id: String,
+        profile: FfiAudioQualityProfile,
+    ) -> Result<FfiPlaybackSource, FfiError> {
+        let core = self.core.clone();
+        let native_profile: AudioQualityProfile = profile.into();
+        self.run_async(async move {
+            let src = core
+                .resolve_stream_source(&track_id, &native_profile)
                 .await
                 .map_err(FfiError::from)?;
             Ok(src.into())

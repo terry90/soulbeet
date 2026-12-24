@@ -1,6 +1,7 @@
 package org.soulbeet.app
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
@@ -244,6 +245,8 @@ import org.soulbeet.media.ElsewhereAct
 import org.soulbeet.media.SoulbeetWorkScheduler
 import org.soulbeet.media.endlessFeelToKey
 import org.soulbeet.media.isPlayableOffline
+import org.soulbeet.media.isSeasonal
+import org.soulbeet.media.leavesWithSeason
 import org.soulbeet.media.normalizeEndlessFeelKey
 import org.soulbeet.media.parseEndlessFeel
 import java.time.LocalTime
@@ -1005,6 +1008,7 @@ data class AppUiState(
                 queueTrackIds = queueIds,
                 currentIndex = activeRow,
                 isPendingDiscovery = snap?.isPendingDiscovery ?: (discInfo != null),
+                isSeasonal = details?.leavesWithSeason == true,
                 activePlay = snap?.activePlay?.takeIf { it.songId == snap.songId },
                 isStarred = details?.starred ?: snap?.starred ?: false,
                 userRating = details?.userRating?.toInt() ?: snap?.rating?.toInt() ?: 0,
@@ -5436,6 +5440,25 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** A song of a mix for the player. What this phone knows of it goes first. */
+    private fun ContextualMixTrackUi.toTrack(local: FfiTrack?): FfiTrack = when {
+        local == null -> buildStubFfiTrack(
+            id = songId,
+            title = title,
+            artist = artist,
+            album = album,
+            durationSecs = durationSecs ?: 0L,
+            starred = starred,
+            userRating = rating.toLong(),
+        ).copy(isDiscovery = !owned, isSeasonal = seasonal)
+        !owned && !local.isDiscovery && !local.starred -> local.copy(isDiscovery = true, isSeasonal = seasonal)
+        else -> local
+    }
+
+    /** The server calls a song unowned until its import is done. What was kept here is not offered again. */
+    private fun List<ContextualMixTrackUi>.toTracks(localById: Map<String, FfiTrack>): List<FfiTrack> =
+        map { it.toTrack(localById[it.songId]) }.withKept(_uiState.value.keptSongs)
+
     private fun similarTrackToFfi(sim: SimilarLibraryTrackUi): FfiTrack = buildStubFfiTrack(
         id = sim.songId,
         title = sim.title,
@@ -5850,44 +5873,7 @@ class MainViewModel @JvmOverloads constructor(
                         .getOrDefault(emptyList())
                         .associateBy { it.id }
                 }
-                val resolved = mixTracks.map { mt ->
-                    localById[mt.songId]?.let { local ->
-                        if (!mt.owned && !local.isDiscovery && !local.starred) {
-                            local.copy(isDiscovery = true)
-                        } else {
-                            local
-                        }
-                    } ?: FfiTrack(
-                        id = mt.songId,
-                        title = mt.title,
-                        artistId = null,
-                        artistName = mt.artist,
-                        albumId = null,
-                        albumName = mt.album.orEmpty(),
-                        trackNumber = null,
-                        discNumber = null,
-                        durationSecs = mt.durationSecs ?: 0L,
-                        year = null,
-                        genre = null,
-                        bitRate = null,
-                        suffix = null,
-                        contentType = null,
-                        sizeBytes = null,
-                        coverArtId = mt.songId.takeIf { it.isNotBlank() },
-                        path = null,
-                        starred = mt.starred,
-                        userRating = mt.rating.toLong(),
-                        playCount = 0L,
-                        lastPlayedAt = null,
-                        musicbrainzId = null,
-                        isDiscovery = !mt.owned,
-                        rgTrackGain = null,
-                        rgAlbumGain = null,
-                        rgTrackPeak = null,
-                        rgAlbumPeak = null,
-                        updatedAt = 0L,
-                    )
-                }
+                val resolved = mixTracks.toTracks(localById)
                 playQueue(
                     tracks = resolved,
                     startIndex = 0,
@@ -6303,44 +6289,7 @@ class MainViewModel @JvmOverloads constructor(
                 } else {
                     emptyMap()
                 }
-                val tracks = mixTracks.map { mt ->
-                    localById[mt.songId]?.let { local ->
-                        if (!mt.owned && !local.isDiscovery && !local.starred) {
-                            local.copy(isDiscovery = true)
-                        } else {
-                            local
-                        }
-                    } ?: FfiTrack(
-                        id = mt.songId,
-                        title = mt.title,
-                        artistId = null,
-                        artistName = mt.artist,
-                        albumId = null,
-                        albumName = mt.album.orEmpty(),
-                        trackNumber = null,
-                        discNumber = null,
-                        durationSecs = mt.durationSecs ?: 0L,
-                        year = null,
-                        genre = null,
-                        bitRate = null,
-                        suffix = null,
-                        contentType = null,
-                        sizeBytes = null,
-                        coverArtId = mt.songId.takeIf { it.isNotBlank() },
-                        path = null,
-                        starred = mt.starred,
-                        userRating = mt.rating.toLong(),
-                        playCount = 0L,
-                        lastPlayedAt = null,
-                        musicbrainzId = null,
-                        isDiscovery = !mt.owned,
-                        rgTrackGain = null,
-                        rgAlbumGain = null,
-                        rgTrackPeak = null,
-                        rgAlbumPeak = null,
-                        updatedAt = 0L,
-                    )
-                }
+                val tracks = mixTracks.toTracks(localById)
                 return Result.success(tracks)
             }
             if (onlyFresh) return Result.failure(remote.exceptionOrNull() ?: IllegalStateException("No songs"))
@@ -6517,31 +6466,29 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         // Keeping a song that was just dropped takes the Drop back first, unless another device was told of it.
-        val keeps = decision == SongDecision.KEEP || decision == SongDecision.FAVORITE_AND_KEEP
-        if (keeps && !state.isShownThere(known.trackId)) {
+        if (decision.keeps && !state.isShownThere(known.trackId)) {
             state.removals.firstOrNull { it.mode == PendingDropMode.DropDiscovery && it.ids.any(known.ids::contains) }
                 ?.let { undoHost.undo(it.undoKey) }
         }
         if (!decisions.takes(known, decision)) return
         when (decision) {
             SongDecision.DROP -> when {
-                !song.isDiscovery -> requestLibraryTrackRemoval(song.trackId, song.title, song.artist)
+                !song.isDiscovery -> askToRemove(known)
                 // A second press must not cut short the time to undo the first.
                 !state.isDecisionOff(known) && decisions.begin(known, decision) ->
                     dropDiscoveryTrackWithUndo(known.trackId, known.title, known.discoveryTrackId)
             }
-            SongDecision.REMOVE -> requestLibraryTrackRemoval(song.trackId, song.title, song.artist)
-            SongDecision.KEEP -> keepPick(known, favorite = false)
-            SongDecision.FAVORITE_AND_KEEP -> keepPick(known, favorite = true)
-            SongDecision.FAVORITE -> toggleStarTrack(song.trackId, song.isStarred)
+            SongDecision.REMOVE -> askToRemove(known)
+            SongDecision.KEEP, SongDecision.FAVORITE_AND_KEEP, SongDecision.ADD_TO_LIBRARY -> keepPick(known, decision)
+            SongDecision.FAVORITE -> toggleStarTrack(song.trackId, song.isStarred, joinsLibrary = song.isSeasonal)
             SongDecision.RADIO ->
                 if (state.isRemoteControlling || song.trackId == state.playback.currentTrackId) startTrackRadio()
         }
     }
 
-    /** Keeps a Discovery song, [favorite] also as a favorite. Without a connection it counts all the same. */
-    private fun keepPick(song: DecisionSong, favorite: Boolean) {
-        val decision = if (favorite) SongDecision.FAVORITE_AND_KEEP else SongDecision.KEEP
+    /** Takes a Discovery or seasonal song into the library. Without a connection it counts all the same. */
+    private fun keepPick(song: DecisionSong, decision: SongDecision) {
+        val favorite = decision == SongDecision.FAVORITE_AND_KEEP
         if (_uiState.value.isDecisionOff(song) || !decisions.begin(song, decision)) return
         val before = _uiState.value
         hiddenTriageIds.update { it + song.ids }
@@ -6578,16 +6525,22 @@ class MainViewModel @JvmOverloads constructor(
                 _uiState.update {
                     restoreStarToggle(it, before, song.trackId, song.isStarred).copy(keptSongs = it.keptSongs - song.trackId)
                 }
-                showOnPlayer(song.trackId, isPending = true, isStarred = song.isStarred)
-                val words = LocalizedContext.wrapSaved(appContext)
-                val reason = words.getString(R.string.errors_try_again)
-                showNotice(words.getString(R.string.player_keep_failed, song.title, reason), isError = true)
+                showOnPlayer(song.trackId, song.isDiscovery, song.isStarred, song.isSeasonal)
+                showNotice(notKeptText(LocalizedContext.wrapSaved(appContext), song.title, song.isSeasonal), isError = true)
                 refreshLibrarySnapshot()
                 return@launch
+            }
+            if (decision == SongDecision.ADD_TO_LIBRARY) {
+                showConfirmation(savedLanguageString(R.string.android_added_to_library))
             }
             refreshLibrarySnapshot()
             hiddenTriageIds.update { it - song.ids }
         }
+    }
+
+    private fun notKeptText(words: Context, title: String, isSeasonal: Boolean): String {
+        val text = if (isSeasonal) R.string.player_add_to_library_failed else R.string.player_keep_failed
+        return words.getString(text, title, words.getString(R.string.errors_try_again))
     }
 
     /** The song is a library song now, everywhere it is shown. */
@@ -6606,16 +6559,20 @@ class MainViewModel @JvmOverloads constructor(
                 keptSongs = starred.keptSongs + song.trackId,
             )
         }
-        showOnPlayer(song.trackId, isPending = false, isStarred = song.isStarred || favorite)
+        showOnPlayer(song.trackId, isPending = false, isStarred = song.isStarred || favorite, isSeasonal = false)
     }
 
-    private fun showOnPlayer(songId: String, isPending: Boolean, isStarred: Boolean) {
+    private fun showOnPlayer(songId: String, isPending: Boolean, isStarred: Boolean, isSeasonal: Boolean) {
         _uiState.update { state ->
             if (state.playback.currentTrackId != songId) return@update state
-            state.copy(playback = state.playback.copy(isPendingDiscovery = isPending, isStarred = isStarred))
+            state.copy(
+                playback = state.playback.copy(isPendingDiscovery = isPending, isStarred = isStarred, isSeasonal = isSeasonal),
+            )
         }
         _uiState.value.playback.takeIf { it.currentTrackId == songId }?.toTrackActionContext()?.let { shown ->
-            mediaRepository.updateTrackContext(shown.copy(isPendingDiscovery = isPending, isStarred = isStarred))
+            mediaRepository.updateTrackContext(
+                shown.copy(isPendingDiscovery = isPending, isStarred = isStarred, isSeasonal = isSeasonal),
+            )
         }
     }
 
@@ -6844,7 +6801,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     private fun showUndone(action: PendingDropAction, inQueue: Boolean) {
-        val message = if (action.mode == PendingDropMode.DropDiscovery && !inQueue) {
+        val message = if (action.mode == PendingDropMode.DropDiscovery && !action.isSeasonal && !inQueue) {
             R.string.undo_back_in_discover
         } else {
             R.string.undo_restored
@@ -6856,11 +6813,22 @@ class MainViewModel @JvmOverloads constructor(
         undoHost.undo(key)
     }
 
-    internal fun toggleStarTrack(trackId: String, currentlyStarred: Boolean, discoveryTrackId: String? = null) {
+    internal fun toggleStarTrack(
+        trackId: String,
+        currentlyStarred: Boolean,
+        discoveryTrackId: String? = null,
+        joinsLibrary: Boolean = false,
+    ) {
         val nextStarred = !currentlyStarred
         // It replaces a press that can still be undone.
         undoHost.withdraw(heartKey(trackId))
-        pressHeart(trackId, nextStarred) { saveHeart(trackId, nextStarred, discoveryTrackId) }
+        pressHeart(trackId, nextStarred) {
+            val saved = saveHeart(trackId, nextStarred, discoveryTrackId)
+            if (saved && nextStarred && joinsLibrary) {
+                showConfirmation(savedLanguageString(R.string.player_favorited_and_added))
+            }
+            saved
+        }
     }
 
     /** The heart of a song in Quick Play. A song that leaves the list with it can come back. */
@@ -6868,7 +6836,11 @@ class MainViewModel @JvmOverloads constructor(
         if (heartWaitsForDevice(track.id)) return
         val leaves = track.starred &&
             showHeart(_uiState.value, track.id, starred = false).recentTracks.none { it.id == track.id }
-        if (leaves) takeOffFavorites(track) else toggleStarTrack(track.id, track.starred)
+        if (leaves) {
+            takeOffFavorites(track)
+        } else {
+            toggleStarTrack(track.id, track.starred, joinsLibrary = track.leavesWithSeason)
+        }
     }
 
     /** Takes a song out of the list of favorites. The server hears of it when Undo is over. */
@@ -6997,8 +6969,10 @@ class MainViewModel @JvmOverloads constructor(
         return true
     }
 
-    private fun showHeartInPlayer(trackId: String, starred: Boolean) =
-        showOnPlayer(trackId, isPending = !starred && _uiState.value.playback.isPendingDiscovery, isStarred = starred)
+    private fun showHeartInPlayer(trackId: String, starred: Boolean) {
+        val shown = _uiState.value.playback
+        showOnPlayer(trackId, !starred && shown.isPendingDiscovery, starred, !starred && shown.isSeasonal)
+    }
 
     private fun showHeartFailed(title: String, starred: Boolean, reason: Int) {
         val context = LocalizedContext.wrapSaved(appContext)
@@ -7029,9 +7003,10 @@ class MainViewModel @JvmOverloads constructor(
                 showHeartInPlayer(heart.songId, !heart.starred)
             }
         }
+        var picks = emptyList<FfiDiscoveryTrack>()
         if (keeps.isNotEmpty() || hearts.any { it.starred }) {
             // A song that its Keep or its heart was to keep waits for a decision again.
-            val picks = withContext(ioDispatcher) {
+            picks = withContext(ioDispatcher) {
                 runCatching { core.listDiscoveryTriage(pendingOnly = true) }.getOrDefault(emptyList())
             }
             keeps.filter { it.waitsAgain }.forEach { waitAgain(it.songId, it.discoveryTrackId, picks) }
@@ -7053,7 +7028,9 @@ class MainViewModel @JvmOverloads constructor(
         val words = LocalizedContext.wrapSaved(appContext)
         val notKept = when (keeps.size) {
             0 -> null
-            1 -> words.getString(R.string.player_keep_failed, keeps.single().title, words.getString(R.string.errors_try_again))
+            1 -> keeps.single().let { keep ->
+                notKeptText(words, keep.title, isSeasonal = picks.any { it.songId == keep.songId && it.isSeasonal })
+            }
             else -> words.getString(R.string.player_decisions_failed)
         }
         val told = listOfNotNull(
@@ -7066,8 +7043,9 @@ class MainViewModel @JvmOverloads constructor(
         true
     }
 
-    /** The song waits for its decision again. Its heart and its stars stay. */
+    /** The song waits for its decision again, or for the end of its season. Its heart and its stars stay. */
     private fun waitAgain(songId: String, discoveryTrackId: String?, picks: List<FfiDiscoveryTrack>) {
+        val pick = picks.firstOrNull { it.songId == songId }
         hiddenTriageIds.update { it - setOfNotNull(songId, discoveryTrackId) }
         _uiState.update { state ->
             patchTrackAcrossUiState(
@@ -7076,13 +7054,14 @@ class MainViewModel @JvmOverloads constructor(
             ).copy(
                 keptSongs = state.keptSongs - songId,
                 remoteDiscoveryInfo = if (state.remoteTrackDetails?.id == songId) {
-                    picks.firstOrNull { it.songId == songId }
+                    pick
                 } else {
                     state.remoteDiscoveryInfo
                 },
             )
         }
-        showOnPlayer(songId, isPending = true, isStarred = _uiState.value.playback.isStarred)
+        val isSeasonal = pick?.isSeasonal == true
+        showOnPlayer(songId, isPending = !isSeasonal, _uiState.value.playback.isStarred, isSeasonal)
     }
 
     /** The song returns to the queue it left, and the next start has nothing to tell about it. */
@@ -7113,7 +7092,9 @@ class MainViewModel @JvmOverloads constructor(
         // Only the core says when off can be relied on. A pick that waits for a decision is never
         // deleted for its stars.
         val deletion = core?.oneStarDeletion()
-        if (clamped == 1 && core != null && deletion != false && playing?.isPendingDiscovery != true) {
+        val isPick = playing != null && (playing.isPendingDiscovery ||
+            _uiState.value.effectiveTrackDetails?.takeIf { it.id == trackId }?.isDiscovery == true)
+        if (clamped == 1 && core != null && deletion != false && !isPick) {
             oneStarRatings.hold(trackId, title, playing?.userRating, certain = deletion == true, press) {
                 if (coreClientProvider() === core) {
                     val before = showRating(trackId, clamped)
@@ -7225,6 +7206,29 @@ class MainViewModel @JvmOverloads constructor(
                 isError = true,
             )
         }
+    }
+
+    private fun askToRemove(song: DecisionSong) =
+        if (song.isSeasonal) askToRemoveFromMix(song) else requestLibraryTrackRemoval(song.trackId, song.title, song.artist)
+
+    /** A seasonal song is in no library, so there is nothing to check and it can go without a connection. */
+    private fun askToRemoveFromMix(song: DecisionSong) {
+        if (waitsForUndo(song.ids)) return
+        songGuardPreviewJob?.cancel()
+        val preview = DeleteGuardPreviewUi(
+            songId = song.trackId,
+            trackTitle = song.title,
+            trackArtist = song.artist,
+            isPendingDiscovery = true,
+            discoveryTrackId = song.discoveryTrackId,
+            canDelete = false,
+            soleOwner = false,
+            otherListeners = emptyList(),
+            ownPlaylists = emptyList(),
+            blockReason = null,
+            isSeasonal = true,
+        )
+        _uiState.update { it.copy(songRemoval = SongRemovalUi(song.trackId, song.title, song.artist, preview)) }
     }
 
     /** Opens the removal sheet at once. It offers nothing before the server has checked the song. */
@@ -7560,7 +7564,13 @@ class MainViewModel @JvmOverloads constructor(
         val asked = setOfNotNull(preview.songId, preview.discoveryTrackId)
         if (_uiState.value.waitsForDeviceOf(asked) && saysDeviceIsAway()) return
         removeWithUndo(
-            PendingDropAction(preview.songId, preview.trackTitle, preview.discoveryTrackId, preview.toPendingDropMode()),
+            PendingDropAction(
+                trackId = preview.songId,
+                title = preview.trackTitle,
+                discoveryTrackId = preview.discoveryTrackId,
+                mode = preview.toPendingDropMode(),
+                isSeasonal = preview.isSeasonal,
+            ),
         )
     }
 
@@ -10905,7 +10915,7 @@ class MainViewModel @JvmOverloads constructor(
             val libraryStats = runCatching { core.libraryStats() }.getOrNull()
 
             val triageSongIds = discovery
-                .filterNot { it.isSeasonalDiscoveryTrack() }
+                .filterNot { it.isSeasonal }
                 .mapNotNull { it.songId }
             val triageTrackMap = if (triageSongIds.isNotEmpty()) {
                 runCatching { core.getTracksByIds(triageSongIds) }
@@ -11265,7 +11275,9 @@ class MainViewModel @JvmOverloads constructor(
                             // With what was pressed since the read began.
                             isStarred = (latestState.currentTrackDetails ?: freshCurrentTrack).starred,
                             userRating = freshCurrentTrack.userRating.toInt(),
-                            isPendingDiscovery = freshCurrentDiscovery != null,
+                            isPendingDiscovery = freshCurrentDiscovery?.isSeasonal == false,
+                            // A song that is not synced yet has no row, but its mix said it.
+                            isSeasonal = freshCurrentDiscovery?.isSeasonal ?: ctx.isSeasonal,
                             discoveryTrackId = freshCurrentDiscovery?.id,
                         ),
                     )
@@ -12023,11 +12035,6 @@ class MainViewModel @JvmOverloads constructor(
     }
 }
 
-internal fun FfiDiscoveryTrack.isSeasonalDiscoveryTrack(): Boolean {
-    return !mixSlug.isNullOrBlank() ||
-        profileSlug?.startsWith("Seasonal:", ignoreCase = true) == true
-}
-
 internal fun buildDiscoveryTriageDeck(
     discovery: List<FfiDiscoveryTrack>,
     hidden: Set<String>,
@@ -12036,7 +12043,7 @@ internal fun buildDiscoveryTriageDeck(
 ): List<TriageCardItem> {
     return discovery
         .filterNot { d ->
-            d.isSeasonalDiscoveryTrack() ||
+            d.isSeasonal ||
                 (d.id.isNotBlank() && hidden.contains(d.id)) ||
                 (!d.songId.isNullOrBlank() && hidden.contains(d.songId))
         }
@@ -12538,7 +12545,7 @@ internal class RemoteSnapshotHydrator(
     }
 }
 
-private fun AppUiState.findStarSource(songId: String): FfiTrack? =
+internal fun AppUiState.findStarSource(songId: String): FfiTrack? =
     currentTrackDetails?.takeIf { it.id == songId }
         ?: remoteTrackDetails?.takeIf { it.id == songId }
         ?: queueTracks.firstOrNull { it.id == songId }

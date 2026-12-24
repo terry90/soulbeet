@@ -38,6 +38,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.robolectric.shadows.ShadowToast
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.widget.SoulbeetGlanceWidgetReceiver
@@ -151,6 +152,7 @@ class WidgetWithoutScreenTest {
     private var answers = true
     private var line = CompletableDeferred(Unit)
     private var updates = 1_000L
+    private var isSeasonal = false
 
     private fun playing(vararg queue: String, isPlaying: Boolean = true) =
         remoteSnapshot(queue.toList(), playing = isPlaying)
@@ -179,6 +181,8 @@ class WidgetWithoutScreenTest {
             hears(room())
         }
         override suspend fun listDiscoveryTriage(pendingOnly: Boolean) = listOf(pickRow)
+        override suspend fun getTrack(trackId: String) =
+            sampleTrack(trackId, "Winter Nocturne", "Luma Drift").copy(isDiscovery = isSeasonal, isSeasonal = isSeasonal)
         override suspend fun connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) {
             stub.connectSendCommand(targetDeviceId, command)
             if (!answers) return
@@ -309,6 +313,29 @@ class WidgetWithoutScreenTest {
         assertEquals(listOf<Any>(FfiOutboxMutation.Drop("a", "row-a", confirmDelete = false)), stub.enqueuedMutations)
         assertEquals("b", shown.currentTrackId)
         assertNull(shadowOf(app).nextStartedActivity)
+    }
+
+    @Test
+    fun theHeartOfASeasonalSongThereSaysWhatItDid() = runTest(dispatcher) {
+        val id = widgetOf("Living room")
+        val heart = arrayOf(*own, WidgetSong.SEASONAL to true)
+        isSeasonal = true
+        tv = tv?.copy(isPendingDiscovery = false)
+        endedWhileControlling(isPending = false)
+        assertEquals("the library here knows the song", true, shown.isSeasonal)
+        assertEquals(listOf("a", true), notification?.song?.run { listOf(currentTrackId, isSeasonal) })
+
+        WidgetContextAction().press(id, *heart)
+        assertEquals(listOf<Any>(FfiOutboxMutation.Star("a", null)), stub.enqueuedMutations)
+        assertEquals("Added to favorites and your library", ShadowToast.getTextOfLatestToast())
+        assertEquals(listOf(true, false), listOf(shown.isStarred, shown.isSeasonal))
+        hears(room())
+        runCurrent()
+        assertEquals("the device has not heard of it yet", false, shown.isSeasonal)
+
+        ShadowToast.reset()
+        WidgetContextAction().press(id, *heart)
+        assertEquals("the second press changes nothing", 0, ShadowToast.shownToastCount())
     }
 
     @Test

@@ -1361,6 +1361,8 @@
     <string name="notifications_unread_dot_aria">Ungelesen</string>
     <string name="notifications_untitled_track">Unbenannter Titel</string>
     <string name="notifications_view">Ansehen</string>
+    <string name="player_add_to_library">In die Mediathek</string>
+    <string name="player_add_to_library_failed">„%1$s“ konnte nicht zur Mediathek hinzugefügt werden: %2$s</string>
     <string name="player_add_to_up_next">Zu Als Nächstes hinzufügen</string>
     <string name="player_available_offline">Offline verfügbar</string>
     <string name="player_clear_up_next">Folgende entfernen</string>
@@ -1441,10 +1443,12 @@
     <string name="player_endless_paused_short">Pause wegen Wiederholung</string>
     <string name="player_endless_toggle_aria">Automatisch weiterspielen</string>
     <string name="player_expires_today">Läuft heute ab</string>
+    <string name="player_favorite_and_add">Zu Favoriten und Mediathek hinzufügen</string>
     <string name="player_favorite_and_keep">Favorit &amp; behalten</string>
     <string name="player_favorite_short">Favorit</string>
     <string name="player_favorite_track">Zu Favoriten hinzufügen</string>
     <string name="player_favorited">Favorit</string>
+    <string name="player_favorited_and_added">Zu Favoriten und deiner Mediathek hinzugefügt</string>
     <string name="player_heart_add_failed">„%1$s“ konnte nicht zu Favoriten hinzugefügt werden. %2$s</string>
     <string name="player_heart_reason_gone">Er ist nicht mehr in deiner Mediathek.</string>
     <string name="player_heart_reason_refused">Dein Server hat die Änderung nicht angenommen.</string>
@@ -1486,6 +1490,9 @@
     </plurals>
     <string name="player_refresh_songs">Neue Titel suchen</string>
     <string name="player_remove">Entfernen</string>
+    <string name="player_remove_from_mix">Aus Mix entfernen</string>
+    <string name="player_remove_from_mix_body">Soulbeet sucht einen anderen Titel als Ersatz. Deine Mediathek ändert sich nicht.</string>
+    <string name="player_remove_from_mix_title">Aus diesem Mix entfernen?</string>
     <string name="player_remove_from_queue">Aus Warteschlange entfernen</string>
     <string name="player_remove_track_from_queue_aria">%1$s aus Warteschlange entfernen</string>
     <string name="player_removed_song">%1$s entfernt</string>
@@ -1504,7 +1511,9 @@
     <string name="playlists_importing">Importiere...</string>
     <string name="playlists_name_label">Playlist-Name</string>
     <string name="playlists_name_placeholder">Meine Playlist</string>
+    <string name="playlists_no_library_songs">Keiner dieser Titel ist schon in deiner Mediathek</string>
     <string name="playlists_offline_save_hint">Geh online, um Playlists zu speichern.</string>
+    <string name="playlists_only_library_songs">Nur Titel in deiner Mediathek</string>
     <string name="playlists_preview_btn">Vorschau</string>
     <string name="playlists_public_only_hint">Nur öffentliche Playlists. Vorhandene Titel werden sofort hinzugefügt und fehlende automatisch eingereiht.</string>
     <string name="playlists_queue_playlist_default">Warteschlangen-Playlist</string>
@@ -1976,9 +1985,11 @@
         <item quantity="one">%1$d Titel wurde nicht entfernt</item>
         <item quantity="other">%1$d Titel wurden nicht entfernt</item>
     </plurals>
+    <string name="undo_not_removed_from_mix">„%1$s“ wurde nicht aus dem Mix entfernt</string>
     <string name="undo_one_star">Ein Stern für %1$s. Die Datei kann beim Abgleich gelöscht werden.</string>
     <string name="undo_one_star_link">Löschen bei einem Stern</string>
     <string name="undo_one_star_unknown">Ein Stern für %1$s. Die Datei kann gelöscht werden, falls das Löschen bei einem Stern an ist.</string>
+    <string name="undo_removed_from_mix">„%1$s“ aus dem Mix entfernt</string>
     <string name="undo_restored">„%1$s“ wiederhergestellt</string>
     <string name="undo_unfavorited">Favorit entfernt: %1$s</string>
     <string name="vibe_energy_and_up">Ab %1$s</string>

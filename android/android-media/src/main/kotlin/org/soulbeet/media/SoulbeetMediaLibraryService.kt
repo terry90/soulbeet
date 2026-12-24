@@ -67,6 +67,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
+import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiAutoNodeKind
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiEndlessFeel
@@ -909,7 +910,7 @@ internal object MediaLibraryResolver {
             }
         }
 
-        val hydrated = hydrateMediaItems(core, requestedItems, artAuthority, offlineScope)
+        val hydrated = hydrateMediaItems(core, requestedItems, artAuthority, offlineScope, startIndex.coerceAtLeast(0))
         val safeIndex = when {
             hydrated.isEmpty() -> 0
             requestedItems.size == 1 && hydrated.size > 1 -> 0
@@ -979,6 +980,7 @@ internal object MediaLibraryResolver {
         requestedItems: List<MediaItem>,
         artAuthority: String,
         offlineScope: Boolean = false,
+        startIndex: Int? = null,
         onVoiceTarget: (String) -> Unit = {},
     ): List<MediaItem> {
         val offlineOnly = offlineScope || core.isOfflineOnly() ||
@@ -988,14 +990,18 @@ internal object MediaLibraryResolver {
         // The phone submits a queue as individual media items. Resolve their metadata
         // in one core call and replay the request to retain order, repeats and extras.
         val directTracks = if (requestedItems.size > 1) {
-            val ids = requestedItems.mapNotNull { item ->
+            val ids = requestedItems.map { item ->
                 val id = AutoBrowseTree.unscopedId(item.mediaId)
                 if (id.isBlank() || voiceQuery(item) != null || isTrackContainerId(id) ||
                     id.startsWith(AutoBrowseTree.PREFIX_RADIO_ARTIST) ||
                     id.startsWith(AutoBrowseTree.PREFIX_ARTIST)
                 ) null else AutoBrowseTree.extractTrackId(id)
             }
-            loadTracksById(core, ids)
+            val known = loadTracksById(core, ids.filterNotNull())
+            // What plays next comes first, and a song that is here does not wait long for the others.
+            val inOrder = (ids.drop(startIndex ?: 0) + ids.take(startIndex ?: 0)).filterNotNull()
+            val limitMs = if (startIndex != null && inOrder.firstOrNull() in known) SHORT_FETCH_LIMIT_MS else FETCH_LIMIT_MS
+            if (offlineOnly) known else known + fetchMissing(core, inOrder - known.keys, limitMs)
         } else null
 
         val resolvedTracks = mutableListOf<HydratedTrackSpec>()
@@ -1110,9 +1116,12 @@ internal object MediaLibraryResolver {
                     val trackId = AutoBrowseTree.extractTrackId(mediaId)
                     val track = if (directTracks != null) directTracks[trackId]
                         else runCatching { core.getTrack(trackId) }.getOrNull()
+                            ?: if (offlineOnly) null else fetchMissing(core, listOf(trackId))[trackId]
                     if (track != null) {
                         val extras = item.mediaMetadata.extras
-                        val requestedDiscovery =
+                        val requestedSeasonal =
+                            extras?.getBoolean(AutoBrowseTree.EXTRA_IS_SEASONAL, false) ?: false
+                        val requestedDiscovery = requestedSeasonal ||
                             extras?.getBoolean(AutoBrowseTree.EXTRA_IS_DISCOVERY, false) ?: false
                         val effectiveDiscovery = if (requestedDiscovery && !track.isDiscovery && !track.starred) {
                             val triageRows = cachedDiscoveryTracks ?: runCatching {
@@ -1127,7 +1136,7 @@ internal object MediaLibraryResolver {
                             track.isDiscovery
                         }
                         val effectiveTrack = if (effectiveDiscovery != track.isDiscovery) {
-                            track.copy(isDiscovery = effectiveDiscovery)
+                            track.copy(isDiscovery = effectiveDiscovery, isSeasonal = requestedSeasonal)
                         } else {
                             track
                         }
@@ -1179,7 +1188,8 @@ internal object MediaLibraryResolver {
      * under `ReportRealPath=false`).
      *
      * Rules:
-     * - If SQLite marks `freshTrack.isDiscovery == true`, returns `true`.
+     * - If SQLite marks `freshTrack.isDiscovery == true`, returns `true`, but never for a song of
+     *   a seasonal mix, which leaves with its season.
      * - If `requestedPendingDiscovery == false` or `freshTrack.starred == true`, returns `false`.
      * - Otherwise preserves `requestedPendingDiscovery == true` unless SQLite `discovery_tracks`
      *   explicitly records a resolved status (`promoted` or `removed`) for `freshTrack.id` with no
@@ -1190,7 +1200,7 @@ internal object MediaLibraryResolver {
         freshTrack: FfiTrack,
         discoveryTracks: List<FfiDiscoveryTrack> = emptyList(),
     ): Boolean {
-        if (freshTrack.isDiscovery) return true
+        if (freshTrack.isDiscovery) return freshTrack.waitsForDecision
         if (!requestedPendingDiscovery || freshTrack.starred) return false
         val matchingStatuses = discoveryTracks
             .asSequence()
@@ -1204,25 +1214,27 @@ internal object MediaLibraryResolver {
 
     /**
      * Builds the refreshed [TrackActionContext] after loading [freshTrack] from SQLite, preserving
-     * [baseContext.isPendingDiscovery] whenever the track has not been starred or explicitly
-     * resolved (`promoted`/`removed`) in `discovery_tracks`.
+     * [baseContext.isPendingDiscovery] and [baseContext.isSeasonal] whenever the track has not been
+     * starred or explicitly resolved (`promoted`/`removed`) in `discovery_tracks`.
      */
     internal suspend fun refreshTrackActionContext(
         core: CoreClient,
         baseContext: TrackActionContext,
         freshTrack: FfiTrack,
     ): TrackActionContext {
-        val discoveryTracks = if (freshTrack.isDiscovery || (baseContext.isPendingDiscovery && !freshTrack.starred)) {
+        val wasStaged = baseContext.isPendingDiscovery || baseContext.isSeasonal
+        val discoveryTracks = if (freshTrack.isDiscovery || (wasStaged && !freshTrack.starred)) {
             runCatching { core.listDiscoveryTriage(pendingOnly = false) }.getOrDefault(emptyList())
         } else {
             emptyList()
         }
-        val isPendingDiscovery = resolvePendingDiscovery(
-            requestedPendingDiscovery = baseContext.isPendingDiscovery,
+        val isStaged = freshTrack.isDiscovery || resolvePendingDiscovery(
+            requestedPendingDiscovery = wasStaged,
             freshTrack = freshTrack,
             discoveryTracks = discoveryTracks,
         )
-        val pendingDiscoveryId = if (isPendingDiscovery) {
+        val isSeasonal = isStaged && if (freshTrack.isDiscovery) freshTrack.isSeasonal else baseContext.isSeasonal
+        val pendingDiscoveryId = if (isStaged) {
             baseContext.discoveryTrackId ?: discoveryTracks.firstOrNull {
                 it.songId == freshTrack.id && it.status.trim().equals("pending", ignoreCase = true)
             }?.id
@@ -1231,10 +1243,11 @@ internal object MediaLibraryResolver {
         }
         return TrackActionContext(
             trackId = freshTrack.id,
-            isPendingDiscovery = isPendingDiscovery,
+            isPendingDiscovery = isStaged && !isSeasonal,
             isStarred = freshTrack.starred,
             userRating = freshTrack.userRating.toInt(),
             discoveryTrackId = pendingDiscoveryId,
+            isSeasonal = isSeasonal,
         )
     }
 
@@ -1432,6 +1445,33 @@ internal object MediaLibraryResolver {
             .associateBy { it.id }
     }
 
+    /**
+     * A list from the server can name songs that came after the last sync of this phone. Without this
+     * they would be left out, and a tap on one would do nothing. The music waits only [limitMs].
+     */
+    private suspend fun fetchMissing(
+        core: CoreClient,
+        ids: Collection<String>,
+        limitMs: Long = FETCH_LIMIT_MS,
+    ): Map<String, FfiTrack> {
+        val missing = ids.filter { it.isNotBlank() }.distinct().take(MAX_FETCHED_SONGS)
+        if (missing.isEmpty()) return emptyMap()
+        val found = java.util.concurrent.ConcurrentHashMap<String, FfiTrack>()
+        withTimeoutOrNull(limitMs) {
+            for (some in missing.chunked(FETCHED_AT_ONCE)) {
+                some.map { id ->
+                    async { runCatching { core.syncSongById(id) }.getOrNull()?.let { found[id] = it } }
+                }.awaitAll()
+            }
+        }
+        return found
+    }
+
+    private const val FETCH_LIMIT_MS = 5_000L
+    private const val SHORT_FETCH_LIMIT_MS = 500L
+    private const val MAX_FETCHED_SONGS = 24
+    private const val FETCHED_AT_ONCE = 4
+
     private suspend fun appendTracksByIds(
         core: CoreClient,
         trackIds: List<String>,
@@ -1464,6 +1504,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private var continuation: PlaybackContinuation? = null
     private val searchResultCache = BoundedSearchCache()
     private val offlineBrowsers = java.util.concurrent.ConcurrentHashMap.newKeySet<MediaSession.ControllerInfo>()
+    private val copiesBeingReplaced = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val replayGainAudioProcessor = ReplayGainAudioProcessor()
 
     private var player: ExoPlayer? = null
@@ -1597,6 +1638,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     }
                 }
             },
+            onUnplayableCopy = ::replaceCopy,
         )
         dataSourceFactory = dsFactory
 
@@ -1805,7 +1847,11 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 .collect { (trackId, starred) ->
                     val context = currentTrackContext?.takeIf { it.trackId == trackId && it.isStarred != starred }
                         ?: return@collect
-                    val updated = context.copy(isStarred = starred, isPendingDiscovery = !starred && context.isPendingDiscovery)
+                    val updated = context.copy(
+                        isStarred = starred,
+                        isPendingDiscovery = !starred && context.isPendingDiscovery,
+                        isSeasonal = !starred && context.isSeasonal,
+                    )
                     currentTrackContext = updated
                     refreshActiveMetadata(updated)
                     publishControllerCustomLayouts(updated, repository.playbackState.value.librarySecondaryAction)
@@ -2592,6 +2638,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             onMutationEnqueued = {
                 runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(applicationContext) }
             },
+            onJoinedLibrary = { sessionPlayer.said.say(localizedContext().getString(R.string.auto_starred_and_added)) },
         )
 
         val result = handler.handle(action)
@@ -2611,8 +2658,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         override fun onEvents(player: Player, events: Player.Events) {
             val currentPlayer = this@SoulbeetMediaLibraryService.player ?: return
             if (player !== currentPlayer) return
-            repository.sourceLost = currentPlayer.lostSource
-            if (currentPlayer.playerError != null || repository.playbackState.value.notice != null) {
+            repository.sourceLost = sessionPlayer.lostSource
+            if (sessionPlayer.lostSource || sessionPlayer.said.text != null ||
+                repository.playbackState.value.notice != null
+            ) {
                 sessionPlayer.publishNotice()
             }
             if (behindPicks.isWaiting && events.contains(Player.EVENT_AVAILABLE_COMMANDS_CHANGED)) {
@@ -2627,6 +2676,12 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 repository.sequentialTrackId = currentPlayer.currentMediaItem
                     ?.let { AutoBrowseTree.resolveTrackId(it) }
                     ?.takeIf { dataSourceFactory?.isSequential(it) == true }
+            }
+            if (events.contains(Player.EVENT_TRACKS_CHANGED) &&
+                PlaybackErrorPolicy.isSilent(currentPlayer.currentTracks) &&
+                !playConverted(currentPlayer, noDecoder = true)
+            ) {
+                leaveSilentSong(currentPlayer)
             }
             // Process the final window after any track transition or newer seek in this event batch.
             if (restoredStreamPositionMs != null && currentPlayer.playbackState != Player.STATE_IDLE &&
@@ -2891,7 +2946,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         override fun onPlaybackStateChanged(playbackState: Int) {
             val currentPlayer = player ?: return
             if (playbackState == Player.STATE_READY) repository.awaitingFullStream = false
-            if (playbackState == Player.STATE_IDLE && !isReloadingForTimeOffset) {
+            // After an error this comes late: the song may be open again by now.
+            val isIdle = playbackState == Player.STATE_IDLE && currentPlayer.playbackState == Player.STATE_IDLE
+            if (isIdle && !isReloadingForTimeOffset) {
                 if (!stageIdleStreamPosition(currentPlayer, effectivePositionMs(currentPlayer))) {
                     clearStreamBaseOffset()
                 }
@@ -2953,6 +3010,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 failPlayback(currentPlayer, if (signedOut) PlaybackFailure.NO_SERVER else PlaybackFailure.LOAD)
                 return
             }
+            if (PlaybackErrorPolicy.isFormatFailure(error) && playConverted(currentPlayer, noDecoder = false)) return
             val offline = offlinePlayback(currentPlayer) || core.isOfflineOnly()
             val online = isDeviceOnline()
             val offlineOnly = repository.playbackState.value.offlineOnly || core.isOfflineOnly()
@@ -3002,6 +3060,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             EndlessQueueHelper.recordBoundedRecent(recentSkippedIds, prevTrackId)
         }
 
+        sessionPlayer.said.forget()
         clearStreamBaseOffset()
         trackRefreshJob?.cancel()
         trackRefreshJob = null
@@ -3080,6 +3139,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             queueTrackIds = queueIds,
             currentIndex = currentIdx,
             isPendingDiscovery = baseContext.isPendingDiscovery,
+            isSeasonal = baseContext.isSeasonal,
             isStarred = baseContext.isStarred,
             userRating = baseContext.userRating,
             isOfflineCached = resolvedOfflineCached,
@@ -3154,7 +3214,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                             currentTrackReplayGain = freshRg
                             updateReplayGainTarget(player)
                         }
-                        if (refreshedContext.isPendingDiscovery) {
+                        if (refreshedContext.isPendingDiscovery || freshTrack.isDiscovery) {
                             confirmPreview(
                                 refreshedContext.trackId,
                                 refreshedContext.discoveryTrackId,
@@ -3219,21 +3279,28 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         var sync = initialSync
         while (true) {
             val preview = runCatching { core.classifyDiscovery(trackId) }.getOrNull()
+            val row = if (preview != true) null else runCatching { core.listDiscoveryTriage(pendingOnly = true) }
+                .getOrNull()?.firstOrNull { it.songId == trackId }
             val retry = withContext(Dispatchers.Main.immediate) {
                 val context = currentTrackContext
                 if (trackContextGeneration != generation || context?.trackId != trackId ||
                     coreOrNull() !== core || !scrobbleTracker.awaitingClassification()
                 ) return@withContext false
                 if (preview == null) return@withContext true
-                if (preview) {
-                    confirmPreview(trackId)
-                    val updated = context.copy(isPendingDiscovery = true)
+                // The queue may be older than the decision, and a song in the library has no row here.
+                val isAdded = !preview && context.isSeasonal
+                if (preview) confirmPreview(trackId) else scrobbleTracker.markLibraryTrack(trackId)
+                if (preview || isAdded) {
+                    // The server does not say if the song is seasonal. Without its row here nobody is asked.
+                    val updated = when {
+                        isAdded -> context.copy(isSeasonal = false)
+                        row == null -> context
+                        else -> context.copy(isPendingDiscovery = !row.isSeasonal, isSeasonal = row.isSeasonal)
+                    }
                     currentTrackContext = updated
                     repository.updateTrackContext(updated)
                     refreshActiveMetadata(updated)
                     publishControllerCustomLayouts(updated, repository.playbackState.value.librarySecondaryAction)
-                } else {
-                    scrobbleTracker.markLibraryTrack(trackId)
                 }
                 scrobbleTracker.onTick()?.let(::dispatchScrobbleEvent)
                 repository.updatePlay(scrobbleTracker.snapshot())
@@ -3382,7 +3449,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         if (requestedTrack != null && requestedTrack != trackId) {
             return SessionResult(SessionError.ERROR_INVALID_STATE)
         }
-        if (currentPlayer.lostSource) {
+        if (sessionPlayer.lostSource) {
             sessionPlayer.seekTo(curIdx, rawTargetMs)
             return SessionResult(SessionResult.RESULT_SUCCESS)
         }
@@ -3406,9 +3473,23 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         val reuse = relativeMs >= 0L &&
             dataSourceFactory?.reopenBufferedStream(trackId, streamBaseOffsetMs) == true
-        val targetSecs = (clampedMs / 1_000L).toInt()
+        reopenStreamAt(currentPlayer, trackId, clampedMs, durMs, reuse, isSeek = !fromRestore)
+        return SessionResult(SessionResult.RESULT_SUCCESS)
+    }
+
+    /** Loads the current song again from [positionMs] on, or from the buffer if [reuse]. */
+    private fun reopenStreamAt(
+        currentPlayer: Player,
+        trackId: String,
+        positionMs: Long,
+        durationMs: Long,
+        reuse: Boolean,
+        isSeek: Boolean,
+    ) {
+        val curIdx = currentPlayer.currentMediaItemIndex
+        val targetSecs = (positionMs / 1_000L).toInt()
         val newBaseMs = if (reuse) streamBaseOffsetMs else targetSecs * 1_000L
-        val startMs = if (reuse) relativeMs else 0L
+        val startMs = if (reuse) positionMs - streamBaseOffsetMs else 0L
 
         val wasPlayWhenReady = currentPlayer.playWhenReady
         isReloadingForTimeOffset = true
@@ -3432,13 +3513,56 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             isPlaying = currentPlayer.isPlaying,
             isBuffering = true,
             positionMs = lastActivePositionMs,
-            durationMs = durMs,
+            durationMs = durationMs,
             bufferedPositionMs = lastActivePositionMs,
-            isSeekPending = !fromRestore,
+            isSeekPending = isSeek,
             isCurrentItemSeekable = currentPlayer.isCurrentMediaItemSeekable,
             playWhenReady = wasPlayWhenReady,
         )
-        return SessionResult(SessionResult.RESULT_SUCCESS)
+    }
+
+    /**
+     * A song this device cannot read goes on in a format that the server makes. An error alone may
+     * pass, so only a song with [noDecoder] is asked for that way again and gets another copy.
+     */
+    private fun playConverted(currentPlayer: ExoPlayer, noDecoder: Boolean): Boolean {
+        val item = currentPlayer.currentMediaItem ?: return false
+        val trackId = AutoBrowseTree.resolveTrackId(item)
+        val core = coreOrNull() ?: return false
+        if (offlinePlayback(currentPlayer) || core.isOfflineOnly()) return false
+        if (dataSourceFactory?.convert(trackId, noDecoder) != true) return false
+        val position = restoredStreamPositionMs ?: effectivePositionMs(currentPlayer)
+        restoredStreamPositionMs = null
+        val durationMs = repository.effectiveDurationMs(currentPlayer.duration)
+        reopenStreamAt(currentPlayer, trackId, position, durationMs, reuse = false, isSeek = false)
+        return true
+    }
+
+    /** Each play of a song whose saved copy has no decoder here asks for another copy, until there is one. */
+    private fun replaceCopy(trackId: String, profile: FfiAudioQualityProfile) {
+        val core = coreOrNull() ?: return
+        if (!repository.playbackState.value.isUnmeteredNetwork || !copiesBeingReplaced.add(trackId)) return
+        serviceScope.launch(Dispatchers.IO) {
+            try {
+                core.downloadTrack(trackId, profile, pinned = false, pinSource = null)
+                dataSourceFactory?.copyReplaced(trackId)
+            } catch (_: FfiException) {
+                // The next time it plays asks again.
+            } finally {
+                copiesBeingReplaced.remove(trackId)
+            }
+        }
+    }
+
+    private fun leaveSilentSong(currentPlayer: ExoPlayer) {
+        // Play loads it again then, instead of going on with silence.
+        sessionPlayer.stopSilent()
+        val core = coreOrNull()
+        if (core != null && currentPlayer.playWhenReady && offlinePlayback(currentPlayer)) {
+            skipToNextCachedTrack(currentPlayer, core, PlaybackFailure.LOAD, R.string.player_skipped_broken)
+        } else {
+            failPlayback(currentPlayer, PlaybackFailure.LOAD)
+        }
     }
 
     private fun dispatchScrobbleEvent(event: ScrobbleEvent) {

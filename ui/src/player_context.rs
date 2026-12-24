@@ -105,7 +105,10 @@ pub struct PlayerTrack {
     pub cover_art_url: Option<String>,
     pub cover_art_id: Option<String>,
     pub duration_secs: Option<u32>,
+    /// It is not in the library yet.
     pub is_discovery: bool,
+    /// A Discovery song of a seasonal mix. It leaves with its season.
+    pub is_seasonal: bool,
     pub discovery_track_id: Option<String>,
     pub days_remaining: Option<u32>,
     pub starred: bool,
@@ -121,6 +124,16 @@ pub struct PlayerTrack {
 }
 
 impl PlayerTrack {
+    /// Whether the listener is asked to keep or drop it.
+    pub fn waits_for_decision(&self) -> bool {
+        self.is_discovery && !self.is_seasonal
+    }
+
+    /// A song of a seasonal mix that is not in the library yet. Nobody has to decide about it.
+    pub fn leaves_with_season(&self) -> bool {
+        self.is_discovery && self.is_seasonal
+    }
+
     pub fn set_marks(&mut self, starred: Option<bool>, rating: Option<u8>) {
         if let Some(starred) = starred {
             self.starred = starred;
@@ -2168,6 +2181,7 @@ impl PlayerState {
         song_id: &str,
         discovery_track_id: Option<&str>,
         days_remaining: Option<u32>,
+        is_seasonal: bool,
     ) {
         let has_song = !song_id.trim().is_empty();
         let has_disc = discovery_track_id.is_some_and(|d| !d.trim().is_empty());
@@ -2184,6 +2198,7 @@ impl PlayerState {
                 return;
             }
             t.is_discovery = true;
+            t.is_seasonal = is_seasonal;
             if let Some(did) = discovery_track_id.filter(|d| !d.trim().is_empty()) {
                 t.discovery_track_id = Some(did.to_string());
             }
@@ -3463,7 +3478,7 @@ mod tests {
 
         // Rollback with empty song_id still matches via discovery_track_id.
         state.apply_curation_update("disc-42", Some(false), None, false);
-        state.restore_discovery_state("", Some("disc-42"), Some(7));
+        state.restore_discovery_state("", Some("disc-42"), Some(7), false);
         let cur = state.current_track.as_ref().unwrap();
         assert!(cur.is_discovery);
         assert!(!cur.starred);

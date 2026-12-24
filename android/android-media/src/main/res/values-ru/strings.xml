@@ -8,11 +8,13 @@
     <string name="auto_action_shuffle">Перемешать</string>
     <string name="auto_action_skip">Пропустить</string>
     <string name="auto_action_star">Добавить в избранное</string>
+    <string name="auto_action_star_and_add">Добавить в избранное и медиатеку</string>
     <string name="auto_action_track_radio">Радио по треку</string>
     <string name="auto_action_unstar">Убрать из избранного</string>
     <string name="auto_browse_starred_favorites">Избранное</string>
     <string name="auto_continue_listening">Продолжить</string>
     <string name="auto_radio_no_similar">Похожие треки не найдены. Попробуйте другой трек.</string>
+    <string name="auto_starred_and_added">Добавлено в избранное и медиатеку</string>
     <string name="errors_retry">Повторить</string>
     <string name="player_change_not_saved">Изменение не сохранено. Попробуй ещё раз чуть позже.</string>
     <string name="player_failed_load">Не удалось загрузить</string>

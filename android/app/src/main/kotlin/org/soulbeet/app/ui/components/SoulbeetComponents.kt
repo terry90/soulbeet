@@ -866,15 +866,17 @@ fun TrackRow(
                             )
                         }
                         val canShare = onShareClick != null && !isPendingDiscovery && !isUnownedCatalog
+                        val onAddToPlaylist = onAddToPlaylistClick?.takeIf { song?.isInLibrary != false }
                         val hasPrimaryMenuItems = onPlayNextClick != null ||
                             onAddToQueueClick != null ||
                             onStartRadioClick != null ||
                             onSoundProfileClick != null ||
-                            onAddToPlaylistClick != null ||
+                            onAddToPlaylist != null ||
                             onGoToAlbumClick != null ||
                             onGoToArtistClick != null ||
                             canShare
-                        val hasMenu = hasPrimaryMenuItems || onRemoveClick != null
+                        val seasonal = song?.takeIf { it.isSeasonal }
+                        val hasMenu = hasPrimaryMenuItems || onRemoveClick != null || seasonal != null
                         // The dots end on the page margin, their button at the edge of the page. So does a circle.
                         Row(
                             Modifier.reachesOver(
@@ -936,8 +938,15 @@ fun TrackRow(
                                     onSoundProfileClick?.let {
                                         MenuEntry(Icons.Rounded.GraphicEq, stringResource(R.string.android_track_sound_title), it)
                                     }
-                                    onAddToPlaylistClick?.let {
+                                    onAddToPlaylist?.let {
                                         MenuEntry(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist), it)
+                                    }
+                                    seasonal?.let {
+                                        MenuEntry(
+                                            DecisionIcons.AddToLibrary,
+                                            stringResource(R.string.player_add_to_library),
+                                            { decisions.decide(it, SongDecision.ADD_TO_LIBRARY) },
+                                        )
                                     }
                                     onGoToAlbumClick?.let {
                                         MenuEntry(Icons.Rounded.Album, stringResource(R.string.android_comp_go_to_album), it)
@@ -948,9 +957,17 @@ fun TrackRow(
                                     onShareClick?.takeIf { canShare }?.let {
                                         MenuEntry(Icons.Rounded.Share, stringResource(R.string.android_comp_share_household), it)
                                     }
+                                    if (hasPrimaryMenuItems && (onRemoveClick != null || seasonal != null)) MenuDivider()
                                     onRemoveClick?.let {
-                                        if (hasPrimaryMenuItems) MenuDivider()
                                         MenuEntry(removeIcon, resolvedRemoveLabel, it, tone = MenuTone.DANGER)
+                                    }
+                                    seasonal?.let {
+                                        MenuEntry(
+                                            Icons.Rounded.DeleteOutline,
+                                            stringResource(R.string.player_remove_from_mix),
+                                            { decisions.decide(it, SongDecision.REMOVE) },
+                                            tone = MenuTone.DANGER,
+                                        )
                                     }
                                 }
                             }
@@ -1392,6 +1409,7 @@ fun MultiListenerGuardSheet(
     val dropMode = preview?.toPendingDropMode()
     val isHardDelete = dropMode == PendingDropMode.DeleteFromLibrary
     val isDiscoveryDrop = dropMode == PendingDropMode.DropDiscovery
+    val leavesMix = preview?.isSeasonal == true
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -1404,7 +1422,9 @@ fun MultiListenerGuardSheet(
         RemovalContent(
             actions = {
                 val offers = mapOf(
-                    PendingDropMode.DropDiscovery to stringResource(R.string.android_guard_drop_track_btn),
+                    PendingDropMode.DropDiscovery to stringResource(
+                        if (leavesMix) R.string.player_remove_from_mix else R.string.android_guard_drop_track_btn,
+                    ),
                     PendingDropMode.DeleteFromLibrary to stringResource(R.string.android_guard_delete_track_btn),
                     PendingDropMode.UnstarAndHide to stringResource(R.string.guard_hide_from_mixes),
                 )
@@ -1422,15 +1442,20 @@ fun MultiListenerGuardSheet(
                 preview?.otherListeners.orEmpty().partition { it.isHouseholdListenerProtection }
 
             RemovalHeading(
-                headings = listOf(
-                    R.string.guard_checking_file,
-                    R.string.android_guard_drop_title,
-                    R.string.android_guard_remove_title,
-                    R.string.android_guard_shared_title,
-                    R.string.android_guard_protected_title,
-                ),
+                headings = if (leavesMix) {
+                    listOf(R.string.player_remove_from_mix_title)
+                } else {
+                    listOf(
+                        R.string.guard_checking_file,
+                        R.string.android_guard_drop_title,
+                        R.string.android_guard_remove_title,
+                        R.string.android_guard_shared_title,
+                        R.string.android_guard_protected_title,
+                    )
+                },
                 heading = when {
                     preview == null -> R.string.guard_checking_file
+                    leavesMix -> R.string.player_remove_from_mix_title
                     isDiscoveryDrop -> R.string.android_guard_drop_title
                     isHardDelete -> R.string.android_guard_remove_title
                     householdListeners.isNotEmpty() -> R.string.android_guard_shared_title
@@ -1452,7 +1477,9 @@ fun MultiListenerGuardSheet(
 
                 isDiscoveryDrop -> {
                     Text(
-                        text = stringResource(R.string.android_guard_drop_body),
+                        text = stringResource(
+                            if (leavesMix) R.string.player_remove_from_mix_body else R.string.android_guard_drop_body,
+                        ),
                         style = type.bodySm,
                         color = colors.textSecondary,
                     )

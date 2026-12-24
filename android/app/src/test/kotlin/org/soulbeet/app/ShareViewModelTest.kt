@@ -1098,6 +1098,7 @@ class ShareViewModelTest {
         override suspend fun removeLibrarySong(importId: String, songId: String, heldMs: ULong): FfiImportRefusal? = null
         override suspend fun playbackSessionHeaders(url: String): List<FfiHttpHeader> = throw UnsupportedOperationException()
         override suspend fun resolvePlaybackSource(trackId: String, profile: FfiAudioQualityProfile): FfiPlaybackSource = throw UnsupportedOperationException()
+        override suspend fun resolveStreamSource(trackId: String, profile: FfiAudioQualityProfile): FfiPlaybackSource = throw UnsupportedOperationException()
         override suspend fun resolvePlaybackSourceWithOffline(
             trackId: String,
             profile: FfiAudioQualityProfile,

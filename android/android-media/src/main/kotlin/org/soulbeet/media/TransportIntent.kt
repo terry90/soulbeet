@@ -132,6 +132,28 @@ internal class SessionTransportPlayer(
     private var notice: String? = null
     private var failure: PlaybackException? = null
     private var stopped = false
+    private var silent = false
+
+    /** What a press outside the app has done. A notice goes before it. */
+    val said = PassingWords(::publishNotice)
+
+    init {
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState != Player.STATE_IDLE) silent = false
+            }
+        })
+    }
+
+    /** Nothing of the song is loaded, because it failed or gave no sound. */
+    val lostSource: Boolean
+        get() = wrappedPlayer.lostSource || silent && wrappedPlayer.playbackState == Player.STATE_IDLE
+
+    /** Ends a song that loads but gives no sound. ExoPlayer sees no error there. */
+    fun stopSilent() {
+        silent = true
+        super.stop()
+    }
 
     /**
      * Puts [text] in the artist's place in the notification, on the lock screen and in the car.
@@ -179,7 +201,7 @@ internal class SessionTransportPlayer(
 
     // An idle session loses its notification, and with it the way to try again.
     override fun getPlaybackState(): Int = when {
-        !wrappedPlayer.lostSource || stopped -> super.getPlaybackState()
+        !lostSource || stopped -> super.getPlaybackState()
         playWhenReady -> Player.STATE_BUFFERING
         else -> Player.STATE_READY
     }
@@ -189,7 +211,7 @@ internal class SessionTransportPlayer(
 
     override fun getMediaMetadata(): MediaMetadata {
         val metadata = super.getMediaMetadata()
-        val text = notice ?: return metadata
+        val text = notice ?: said.text ?: return metadata
         return metadata.buildUpon()
             .setArtist(text)
             .setSubtitle(text.takeIf { metadata.subtitle != null })
@@ -198,12 +220,12 @@ internal class SessionTransportPlayer(
 
     private fun reopenLostSource() {
         stopped = false
-        if (wrappedPlayer.lostSource) super.prepare()
+        if (lostSource) super.prepare()
     }
 
     /** Another song starts right away when the listener leaves one that did not load. */
     private inline fun leavingLostSource(seek: () -> Unit) {
-        val lost = wrappedPlayer.lostSource
+        val lost = lostSource
         val failed = failure != null
         val from = currentMediaItemIndex
         seek()

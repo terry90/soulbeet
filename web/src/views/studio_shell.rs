@@ -812,6 +812,7 @@ fn StudioShellContent() -> Element {
                 MultiListenerGuardModal {
                     preview: modal_state.preview,
                     one_star: settings.one_star_deletion(),
+                    seasonal: modal_state.track.leaves_with_season(),
                     track_title: modal_state.track.title,
                     track_artist: Some(modal_state.track.artist),
                     on_confirm: move |_| studio.confirm_guard_modal(auth, player),

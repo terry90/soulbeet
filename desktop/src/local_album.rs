@@ -6,7 +6,7 @@ use client_core::models::{LocalAlbum, PinTarget};
 use dioxus::prelude::*;
 use soulbeet_i18n::Translator;
 use ui::{
-    use_album_facts, use_i18n, use_player, AlbumFactLine, AlbumFactLineLoading, AlbumRowsLoading,
+    songs_for_playlist, use_album_facts, use_i18n, use_player, AlbumFactLine, AlbumFactLineLoading, AlbumRowsLoading,
     ArtFallbackKind, CollectionActions, CoverImage, DecisionSong, IconDisc3, IconListMusic,
     IconListPlus, IconPlay, IconShare2, IconTrash2, MenuTone, PlayerContext, PlayerTrack,
     ShareModalTarget, SongDecision, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
@@ -115,7 +115,7 @@ impl AlbumMenuState {
         let online = has_server && !offline_only;
         Self {
             queue: tracks.iter().any(|t| t.is_offline_cached || !offline_only),
-            playlist: tracks.iter().any(|t| !t.id.trim().is_empty()),
+            playlist: tracks.iter().any(|t| !t.is_discovery && !t.id.trim().is_empty()),
             share: online && tracks.iter().any(|t| !t.is_discovery),
             editions: online,
             delete: online && !tracks.is_empty(),
@@ -226,11 +226,7 @@ pub fn LocalAlbumDetail(
         let no_songs = album_tracks.is_empty().then(|| t.library_desktop_no_alb_tracks());
         let hint = |can: bool, reason: Option<&'static str>| reason.filter(|_| !can).map(str::to_string);
         let saved = album_tracks.iter().filter(|t| t.is_offline_cached).count();
-        let song_ids: Vec<String> = album_tracks
-            .iter()
-            .map(|t| t.id.clone())
-            .filter(|id| !id.trim().is_empty())
-            .collect();
+        let (song_ids, playlist_hint) = songs_for_playlist(t, &album_tracks);
         let aname_play = album.name.clone();
         let aname_shuffle = album.name.clone();
         let play_tracks = album_tracks.clone();
@@ -310,7 +306,7 @@ pub fn LocalAlbumDetail(
                                 StudioMenuItem {
                                     icon: rsx! { IconListPlus { size: 16 } },
                                     label: t.track_row_add_to_playlist(),
-                                    hint: hint(can.playlist, no_songs),
+                                    hint: no_songs.or(playlist_hint).map(str::to_string),
                                     disabled: !can.playlist,
                                     on_pick: move |()| {
                                         studio.add_songs_to_playlist(
@@ -504,9 +500,9 @@ mod tests {
         let offline = state(true, true, false, false, false);
         assert_eq!(AlbumMenuState::new(&album, true, true), offline);
         assert_eq!(AlbumMenuState::new(&album, false, false), offline);
-        let nothing_saved = state(false, true, false, false, false);
+        let nothing_saved = state(false, false, false, false, false);
         assert_eq!(AlbumMenuState::new(&album[1..], true, true), nothing_saved);
-        let found_for_you = state(true, true, false, true, true);
+        let found_for_you = state(true, false, false, true, true);
         assert_eq!(AlbumMenuState::new(&album[1..], true, false), found_for_you);
         let empty = state(false, false, false, true, false);
         assert_eq!(AlbumMenuState::new(&[], true, false), empty);

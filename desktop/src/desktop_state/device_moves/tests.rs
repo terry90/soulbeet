@@ -145,6 +145,7 @@ fn use_silent_studio(player: Signal<PlayerState>) -> DesktopStudio {
         saved_local_player: Signal::new(None),
         remote_queue_offset: Signal::new(0),
         told_curation: Signal::default(),
+        known_picks: Signal::default(),
         left_devices: Signal::default(),
         last_seen_device: Signal::new(None),
         taken_music,

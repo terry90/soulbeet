@@ -34,7 +34,7 @@ use super::music_server::{ask_where_the_music_is, wait_for_play};
 #[cfg(feature = "web")]
 use super::stream_end::{end_stream, StreamEnd};
 use super::studio_context::WebStudioContext;
-use super::types::{discovery_track_days_remaining, pick_ids};
+use super::types::{pick_ids, PendingPick};
 use super::{ConnectSignals, PlaybackSignals};
 
 /// Persistent plain-JS Media Engine handle (browser-only).
@@ -1008,12 +1008,11 @@ pub(super) fn use_pending_discovery_sync_effect(
         let complete_ids = triage.iter().all(|t| {
             t.song_id.as_deref().is_some_and(|id| !id.is_empty()) || kept(t)
         });
-        let mut next_map: HashMap<String, (String, Option<u32>)> = HashMap::new();
+        let mut next_map: HashMap<String, PendingPick> = HashMap::new();
         for dt in triage.iter() {
             if let Some(sid) = dt.song_id.as_deref().filter(|s| !s.is_empty()) {
                 if !kept(dt) {
-                    let days = discovery_track_days_remaining(dt, &lifetimes);
-                    next_map.insert(sid.to_string(), (dt.id.clone(), days));
+                    next_map.insert(sid.to_string(), PendingPick::new(dt, &lifetimes));
                 }
             }
         }
@@ -1036,7 +1035,7 @@ pub(super) fn use_pending_discovery_sync_effect(
             let loaded = studio.triage_loaded_for.read().as_ref() == Some(&user);
             let pending = next_map.iter()
                 .filter(|(id, _)| !is_overridden_non_discovery(id))
-                .map(|(id, (row, _))| (id.as_str(), row.as_str()))
+                .map(|(id, pick)| (id.as_str(), pick.id()))
                 .collect();
             let promoted: Vec<_> = overrides.iter()
                 .filter(|(_, row)| row.is_discovery == Some(false))
@@ -1069,11 +1068,7 @@ pub(super) fn use_pending_discovery_sync_effect(
         let track_needs_norm = |t: &PlayerTrack| {
             !t.id.is_empty()
                 && !is_overridden_non_discovery(&t.id)
-                && next_map.get(&t.id).is_some_and(|(_, days)| {
-                    !t.is_discovery
-                        || t.discovery_track_id.is_none()
-                        || t.days_remaining != *days
-                })
+                && next_map.get(&t.id).is_some_and(|pick| !pick.is_marked_on(t))
         };
         let needs_update = {
             let st = player_state.peek();
@@ -1086,12 +1081,8 @@ pub(super) fn use_pending_discovery_sync_effect(
                 if t.id.is_empty() || is_overridden_non_discovery(&t.id) {
                     return;
                 }
-                if let Some((disc_id, days)) = next_map.get(&t.id) {
-                    t.is_discovery = true;
-                    if t.discovery_track_id.is_none() {
-                        t.discovery_track_id = Some(disc_id.clone());
-                    }
-                    t.days_remaining = *days;
+                if let Some(pick) = next_map.get(&t.id) {
+                    pick.mark(t);
                 }
             };
             if let Some(ref mut cur) = st.current_track {

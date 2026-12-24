@@ -83,6 +83,7 @@ pub fn not_removed_notice(t: Translator, unsent: &[(PendingDropItem, Removal)]) 
     Some(match unsent {
         [] => return None,
         [(item, Removal::Drop)] => t.undo_not_dropped(&item.title),
+        [(item, Removal::FromMix)] => t.undo_not_removed_from_mix(&item.title),
         [(item, Removal::Delete)] => t.undo_not_deleted(&item.title),
         [(item, Removal::Hide)] => t.undo_not_hidden(&item.title),
         several => t.undo_not_removed(several.len() as u64),
@@ -108,6 +109,7 @@ mod tests {
         waiting.remember("anna", &item("a"), Removal::Drop, 1_000);
         waiting.remember("ben", &item("a"), Removal::Drop, 1_000);
         waiting.remember("anna", &item("b"), Removal::Delete, 2_000);
+        waiting.remember("dora", &item("c"), Removal::FromMix, 1_000);
 
         let stored = serde_json::to_string(&waiting).unwrap();
         let mut waiting: WaitingRemovals = serde_json::from_str(&stored).unwrap();
@@ -115,6 +117,8 @@ mod tests {
         assert_eq!(waiting.of_listener("anna", 2_000), (of_anna.clone(), 8_000));
         assert_eq!(waiting.of_listener("anna", 90_000), (of_anna.clone(), 0));
         assert_eq!(waiting.of_listener("clara", 0), (Vec::new(), 0));
+        assert_eq!(waiting.of_listener("dora", 90_000).0, [(item("c"), Removal::FromMix)]);
+        assert!(waiting.forget("dora", &item("c")));
 
         assert!(waiting.forget("anna", &item("a")) && !waiting.forget("anna", &item("a")));
         assert_eq!(waiting.of_listener("anna", 0).0, of_anna[1..]);
@@ -173,6 +177,7 @@ mod tests {
         let one = |removal| not_removed_notice(t, &[(item("Song"), removal)]).unwrap();
         assert_eq!(one(Removal::Delete), "“Song” wasn’t deleted");
         assert_eq!(one(Removal::Drop), "“Song” wasn’t dropped");
+        assert_eq!(one(Removal::FromMix), "“Song” wasn’t removed from the mix");
         let two = [(item("a"), Removal::Drop), (item("b"), Removal::Delete)];
         assert_eq!(not_removed_notice(t, &two).unwrap(), "2 songs weren’t removed");
         assert_eq!(not_removed_notice(t, &[]), None);

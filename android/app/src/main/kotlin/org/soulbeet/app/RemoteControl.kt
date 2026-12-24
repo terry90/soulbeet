@@ -99,7 +99,7 @@ internal fun AppUiState.afterDecisionElsewhere(patch: FfiCurationPatch, songId: 
 
 /** A kept song never waits for a decision again. */
 internal fun MediaPlaybackUiState.withKept(kept: Set<String>): MediaPlaybackUiState =
-    if (isPendingDiscovery && currentTrackId in kept) copy(isPendingDiscovery = false) else this
+    if (currentTrackId in kept) copy(isPendingDiscovery = false, isSeasonal = false) else this
 
 internal fun List<FfiTrack>.withKept(kept: Set<String>): List<FfiTrack> =
     if (kept.isEmpty()) this else map { if (it.isDiscovery && it.id in kept) it.copy(isDiscovery = false) else it }
@@ -156,11 +156,13 @@ internal fun FfiConnectState.deviceNow(deviceId: String): FfiConnectDevice? =
 /** The song that is loaded here was decided about on another device. */
 internal fun SoulbeetMediaRepository.applyCuration(patch: FfiCurationPatch) {
     val shown = playbackState.value.takeIf { it.currentTrackId == patch.songId.trim() }?.toTrackActionContext() ?: return
+    val decided = patch.kept == true || patch.dropped == true
     updateTrackContext(
         shown.copy(
             isStarred = patch.starred ?: shown.isStarred,
             userRating = patch.rating?.toInt()?.coerceIn(0, 5) ?: shown.userRating,
-            isPendingDiscovery = shown.isPendingDiscovery && patch.kept != true && patch.dropped != true,
+            isPendingDiscovery = shown.isPendingDiscovery && !decided,
+            isSeasonal = shown.isSeasonal && !decided && patch.starred != true,
         ),
     )
 }

@@ -19,8 +19,8 @@ use ui::{FloatingNotice, PlaybackStatus, PlayerState};
 
 use super::*;
 use crate::desktop_state::{
-    handle_desktop_acquire_event, load_pending_discovery_tracks, use_studio, ActiveAcquireRequest,
-    DesktopConfig,
+    handle_desktop_acquire_event, load_pending_discovery_tracks, load_tracks_for_playlist,
+    use_studio, ActiveAcquireRequest, DesktopConfig, MiniOutcome,
 };
 use crate::media_controls::MediaControlsBridge;
 use crate::waiting_removals::RemovalFile;
@@ -32,6 +32,8 @@ const TITLE: &str = "Paper Lanterns";
 const NOT_KEPT: &str = "Couldn’t keep “Paper Lanterns”: Something went wrong. Try again.";
 const OWN_SONG: &str = r#"{"subsonic-response":{"status":"ok","song":{"id":"own-1","title":"Own Song"}}}"#;
 const EMPTY_LIBRARY: &str = r#"{"subsonic-response":{"status":"ok","artists":{},"albumList2":{},"playlists":{},"starred2":{},"genres":{},"searchResult3":{}}}"#;
+
+const CAROLS: &str = "carols";
 
 /// What Soulbeet itself says when it will not do something.
 const OWN_ERROR: &str = r#"{"message":"No","code":409,"data":{"ServerError":{"message":"No","code":409,"details":{"code":"navidrome_refused","stage":"library_check","message":"No","retry":"not_retryable"}}}}"#;
@@ -294,6 +296,29 @@ impl Desk {
     async fn picks(&self) -> Vec<PlayerTrack> {
         let picks = load_pending_discovery_tracks(&self.core, false).await;
         picks.into_iter().map(|(pick, _)| pick).collect()
+    }
+
+    /// The pick belongs to a seasonal mix now, and the mix also plays the own song.
+    async fn seasonal(&self) -> PlayerTrack {
+        for change in [
+            "UPDATE discovery_tracks SET mix_slug = 'christmas', profile_slug = NULL, expires_at = NULL",
+            "INSERT INTO playlists (id, name, kind, slug, updated_at)
+             VALUES ('carols', 'Christmas', 'seasonal', 'christmas', 1)",
+            "INSERT INTO playlist_tracks (playlist_id, track_id, position)
+             VALUES ('carols', 'song-1', 0), ('carols', 'own-1', 1)",
+        ] {
+            sqlx::query(change).execute(self.core.pool()).await.unwrap();
+        }
+        let carol = load_tracks_for_playlist(&self.core, CAROLS).await.remove(0);
+        assert!(carol.is_discovery && !carol.waits_for_decision());
+        carol
+    }
+
+    /// The seasonal mix as its page shows it.
+    async fn mix(&mut self) -> Vec<String> {
+        let songs = load_tracks_for_playlist(&self.core, CAROLS).await;
+        let songs = self.with(|studio, _| studio.without_leaving(songs));
+        songs.into_iter().map(|song| song.id).collect()
     }
 
     /// The song plays and its details are open.
@@ -687,6 +712,226 @@ async fn keeping_a_song_that_was_just_dropped_keeps_it() {
     let ids = song_ids(Some(PICK), SONG);
     assert!(desk.with(|studio, _| studio.decisions.leaves_picks(&ids)));
     assert!(desk.picks().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_seasonal_song_with_a_heart_is_in_the_library_and_still_in_its_mix() {
+    let mut desk = Desk::new().await;
+    let carol = desk.seasonal().await;
+    desk.shows(&carol);
+    desk.with(|studio, player| studio.decide(player, carol, SongDecision::Favorite(true)));
+    desk.settle().await;
+    assert!(desk.shown().iter().all(|shown| !shown.is_discovery && shown.starred));
+    assert_eq!(desk.mix().await, [SONG, OWN]);
+    assert_eq!(desk.notices, ["Added to favorites and your library"]);
+}
+
+/// The kitchen plays the first of two songs, and says itself whether that one has Keep and Drop.
+fn kitchen(songs: [&str; 2], waits: bool) -> shared::client::ConnectDevice {
+    let mut kitchen = crate::desktop_state::studio_tests::kitchen_with(songs[0]);
+    let report = kitchen.snapshot.as_mut().unwrap();
+    report.is_pending_discovery = waits;
+    report.queue_song_ids = songs.map(String::from).into();
+    report.queue_tracks = serde_json::from_value(
+        songs.map(|id| serde_json::json!({ "song_id": id, "title": id, "artist": "Band" })).into(),
+    )
+    .unwrap();
+    kitchen
+}
+
+impl Desk {
+    async fn controls(&mut self, device: &shared::client::ConnectDevice) {
+        let device = device.clone();
+        self.with(|studio, player| {
+            studio.enter_remote_control_mode(player, "kitchen".into(), &[device]);
+        });
+        self.settle().await;
+    }
+
+    fn hears(&mut self, device: &shared::client::ConnectDevice) {
+        self.with(|studio, player| studio.mirror_remote_device_into_player(player, device));
+    }
+
+    /// The song in the player, in the queue and in the mini player.
+    fn everywhere(&mut self, song: &str) -> Vec<PlayerTrack> {
+        self.with(|studio, player| {
+            let mini = studio.mini_snapshot_tx.peek().subscribe();
+            studio.push_mini_snapshot(player);
+            let mini = mini.borrow().current_track.clone();
+            let state = player.state_signal();
+            let state = state.peek();
+            let shown = state.queue.iter().chain(&state.current_track).chain(&mini);
+            shown.filter(|track| track.id == song).cloned().collect()
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_seasonal_song_of_another_device_is_added_or_taken_out_and_its_heart_says_so() {
+    let mut desk = Desk::new().await;
+    let carol = desk.seasonal().await;
+    let report = kitchen([SONG, OWN], false);
+    desk.controls(&report).await;
+    for _ in 0..2 {
+        let shown = desk.everywhere(SONG);
+        assert_eq!(shown.len(), 3);
+        for shown in shown {
+            assert_eq!(SongDecision::all_for(&shown), SongDecision::all_for(&carol));
+            assert_eq!(shown.discovery_track_id.as_deref(), Some(PICK));
+        }
+        assert!(desk.everywhere(OWN).iter().all(|own| !own.is_discovery));
+        desk.hears(&report);
+    }
+
+    let song = desk.everywhere(SONG).remove(0);
+    desk.lock_until(0);
+    desk.with(|studio, player| studio.decide(player, song, SongDecision::Favorite(true)));
+    desk.settle().await;
+    assert_eq!(desk.notices, ["Added to favorites and your library"]);
+    assert_eq!(*desk.server.asked.lock().unwrap(), ["/api/curation/star"]);
+    desk.hears(&report);
+    assert!(desk.everywhere(SONG).iter().all(|shown| !shown.is_discovery && shown.starred));
+}
+
+#[tokio::test]
+async fn a_new_song_of_another_device_can_be_kept_until_that_device_says_it_was() {
+    let mut desk = Desk::new().await;
+    let pick = desk.picks().await.remove(0);
+    let waits = kitchen([SONG, OWN], true);
+    desk.controls(&waits).await;
+    for report in [waits, kitchen([OWN, SONG], false)] {
+        desk.hears(&report);
+        for shown in desk.everywhere(SONG) {
+            assert!(shown.waits_for_decision());
+            assert_eq!(shown.discovery_track_id.as_deref(), Some(PICK));
+            assert_eq!(shown.days_remaining, pick.days_remaining);
+        }
+        assert!(desk.everywhere(OWN).iter().all(|own| !own.is_discovery));
+    }
+    desk.hears(&kitchen([SONG, OWN], false));
+    assert!(desk.everywhere(SONG).iter().all(|shown| !shown.is_discovery));
+}
+
+#[tokio::test]
+async fn songs_of_another_device_change_with_the_library_here_and_need_no_report() {
+    let mut desk = Desk::new().await;
+    desk.controls(&kitchen([SONG, OWN], false)).await;
+    assert!(desk.everywhere(SONG).iter().all(|shown| !shown.is_discovery));
+    desk.seasonal().await;
+    desk.with(|studio, _| studio.bump_library());
+    desk.settle().await;
+    assert!(desk.everywhere(SONG).iter().all(PlayerTrack::leaves_with_season));
+}
+
+#[tokio::test]
+async fn the_mini_player_hears_for_a_moment_what_became_of_a_heart() {
+    let mut desk = Desk::new().await;
+    let carol = desk.seasonal().await;
+    desk.shows(&carol);
+    let mini = desk.with(|studio, _| studio.mini_snapshot_tx.peek().subscribe());
+    let told = || mini.borrow().outcome.as_deref().cloned();
+    desk.answers(&[409]);
+    desk.with(|studio, player| studio.decide(player, carol.clone(), SongDecision::Favorite(true)));
+    desk.settle().await;
+    let refused = told().unwrap();
+    assert!(refused.failed && refused.song_ids.contains(&SONG.to_string()));
+    assert_eq!(Some(&refused.words), desk.notices.last());
+
+    desk.lock_until(0);
+    desk.with(|studio, player| studio.decide(player, carol, SongDecision::Favorite(true)));
+    desk.settle().await;
+    let added = MiniOutcome {
+        song_ids: vec![SONG.into()],
+        words: "Added to favorites and your library".into(),
+        failed: false,
+    };
+    desk.with(|studio, player| studio.push_mini_snapshot(player));
+    assert_eq!(told(), Some(added));
+    tokio::time::sleep(Duration::from_millis(4_100)).await;
+    desk.settle().await;
+    assert_eq!(told(), None);
+}
+
+#[tokio::test]
+async fn a_seasonal_song_can_be_added_again_when_the_server_would_not_take_it() {
+    let mut desk = Desk::new().await;
+    let carol = desk.seasonal().await;
+    desk.shows(&carol);
+    let add = |desk: &mut Desk| {
+        desk.lock_until(0);
+        desk.with(|studio, player| studio.decide(player, carol.clone(), SongDecision::AddToLibrary));
+    };
+    desk.answers(&[409]);
+    add(&mut desk);
+    desk.settle().await;
+    let refused = "Couldn’t add “Paper Lanterns” to your library: Something went wrong. Try again.";
+    assert_eq!(desk.notices, ["Added to your library", refused]);
+    assert!(desk.shown().iter().all(PlayerTrack::leaves_with_season));
+    assert_eq!(desk.shown()[0].discovery_track_id.as_deref(), Some(PICK));
+
+    add(&mut desk);
+    desk.settle().await;
+    assert!(desk.shown().iter().all(|shown| !shown.is_discovery && !shown.starred));
+    assert_eq!(desk.mix().await, [SONG, OWN]);
+    assert_eq!(*desk.server.asked.lock().unwrap(), ["/api/curation/keep"; 2]);
+}
+
+#[tokio::test]
+async fn a_seasonal_song_is_offered_once_also_while_the_server_still_adds_it() {
+    let mut desk = Desk::new().await;
+    let carol = desk.seasonal().await;
+    desk.with(|studio, player| studio.decide(player, carol, SongDecision::AddToLibrary));
+    desk.settle().await;
+    sqlx::query("UPDATE discovery_tracks SET status = 'pending'")
+        .execute(desk.core.pool())
+        .await
+        .unwrap();
+    let stored = load_tracks_for_playlist(&desk.core, CAROLS).await;
+    assert!(stored[0].leaves_with_season(), "the store is behind");
+    let listed = serde_json::json!({
+        "song_id": SONG, "discovery_track_id": PICK, "seasonal": true, "owned": false,
+        "title": TITLE, "artist": "Static Harbor",
+    });
+    let listed = serde_json::from_value(listed).unwrap();
+    let (row, played) = desk.with(|studio, _| {
+        let row = studio.without_leaving(stored).remove(0);
+        (row, studio.song_of_mix(&listed, &Default::default()))
+    });
+    assert!(!row.is_discovery, "in a list");
+    assert!(!played.is_discovery, "in the mix that starts");
+}
+
+#[tokio::test]
+async fn a_seasonal_song_is_asked_about_and_then_leaves_its_mix_as_a_drop_does() {
+    let mut desk = Desk::new().await;
+    let carol = desk.seasonal().await;
+    for undone in [true, false] {
+        desk.lock_until(0);
+        // The X key means this song as well.
+        desk.with(|studio, player| studio.decide(player, carol.clone(), SongDecision::Drop));
+        assert!(!desk.can_undo(&carol), "it only asks");
+        desk.with(|studio, player| {
+            let found = studio.guard_modal_found.peek().clone().unwrap();
+            studio.confirm_library_remove(player, carol.clone(), found);
+        });
+        let undo = desk.with(|studio, _| studio.undo.latest()).unwrap();
+        assert_eq!(undo.message, "Removed “Paper Lanterns” from the mix");
+        assert_eq!(desk.mix().await, [OWN]);
+        assert_eq!(desk.server.asked.lock().unwrap().len(), 0);
+        if undone {
+            assert!(desk.with(|studio, _| studio.undo.undo(&undo.key)));
+            desk.settle().await;
+            assert_eq!(desk.notices.pop().unwrap(), "Restored “Paper Lanterns”");
+            assert_eq!(desk.mix().await, [SONG, OWN]);
+        }
+    }
+    desk.with(|studio, _| {
+        let undo = studio.undo;
+        spawn(async move { undo.flush().await });
+    });
+    desk.until_asked().await;
+    assert_eq!(*desk.server.asked.lock().unwrap(), ["/api/curation/drop"]);
+    assert_eq!(desk.mix().await, [OWN]);
 }
 
 #[tokio::test]

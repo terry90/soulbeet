@@ -202,7 +202,7 @@ pub fn use_studio_shortcuts() {
                     }
                     "p" | "P" => {
                         if let Some(track) = player.current_track() {
-                            if track.is_discovery {
+                            if track.waits_for_decision() {
                                 evt.prevent_default();
                                 studio.decide(auth, player, track, SongDecision::Keep);
                             }

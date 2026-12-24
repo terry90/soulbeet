@@ -4,6 +4,7 @@ use shared::transfers::SongStatus;
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use super::album_row::{use_row_presses, AlbumHeart, AlbumRow, ALBUM_ROW_BUTTON};
+use super::studio::discovery_decision::DecisionMenuItem;
 use crate::{
     use_close_menu, use_decision_off, AlbumFacts, DecisionOff, DecisionSize, DecisionSong,
     DiscoveryDecision, IconChevronDown, IconChevronUp, IconClock, IconCloudOff, IconDisc3,
@@ -174,7 +175,7 @@ impl TrackRowState {
     pub fn of(track: &PlayerTrack, offline_only: bool) -> Self {
         if offline_only && !track.is_offline_cached {
             Self::OfflineUnavailable
-        } else if track.is_discovery {
+        } else if track.waits_for_decision() {
             Self::PendingDiscovery {
                 days_remaining: track.days_remaining,
                 reason_label: track.reason_label.clone(),
@@ -360,6 +361,9 @@ pub fn TrackRow(
         picked.set(song.as_ref().map(|song| song.ids.clone()));
     }
     let song_ids = song.as_ref().map(|song| song.ids.clone());
+    let seasonal = song.clone().filter(|song| song.seasonal).zip(on_decide);
+    let on_add_to_playlist =
+        on_add_to_playlist.filter(|_| song.as_ref().is_none_or(DecisionSong::in_library));
     // A song kept here holds the places of its buttons as long as the row shows it.
     let decision = song.zip(on_decide).filter(|(song, _)| {
         picked.peek().as_ref().is_some_and(|ids| song.is(ids))
@@ -401,12 +405,14 @@ pub fn TrackRow(
         .map(str::to_string);
 
     // A song may wait although nothing says so yet.
-    let is_owned = matches!(state, TrackRowState::Owned { .. })
-        && in_album
-            .as_ref()
-            .is_none_or(|facts| facts.waiting == WaitingSongs::Known);
-    let can_share = is_owned && on_share.is_some();
-    let can_delete_from_library = is_owned && on_drop.is_some();
+    let is_known = in_album
+        .as_ref()
+        .is_none_or(|facts| facts.waiting == WaitingSongs::Known);
+    let is_owned = matches!(state, TrackRowState::Owned { .. }) && is_known;
+    let on_add_to_playlist = on_add_to_playlist.filter(|_| is_known);
+    let seasonal = seasonal.filter(|_| is_owned);
+    let can_share = is_owned && seasonal.is_none() && on_share.is_some();
+    let can_delete_from_library = is_owned && seasonal.is_none() && on_drop.is_some();
 
     let has_overflow_menu = on_play_next.is_some()
         || on_add_to_queue.is_some()
@@ -416,6 +422,7 @@ pub fn TrackRow(
         || on_move_down.is_some()
         || on_remove_from_playlist.is_some()
         || can_delete_from_library
+        || seasonal.is_some()
         || on_artist_click.is_some()
         || (on_album_click.is_some() && clean_album.is_some())
         || on_rate.is_some();
@@ -501,6 +508,9 @@ pub fn TrackRow(
                             on_pick: move |()| add_pl_cb.call(()),
                         }
                     }
+                    if let Some((song, on_decide)) = seasonal.clone() {
+                        DecisionMenuItem { ids: song.ids, decision: SongDecision::AddToLibrary, off, on_decide }
+                    }
                     if let Some(share_cb) = on_share.filter(|_| can_share) {
                         StudioMenuItem {
                             icon: rsx! { IconShare2 { size: 16 } },
@@ -546,7 +556,7 @@ pub fn TrackRow(
                             on_pick: move |()| down_cb.call(()),
                         }
                     }
-                    if on_remove_from_playlist.is_some() || can_delete_from_library {
+                    if on_remove_from_playlist.is_some() || can_delete_from_library || seasonal.is_some() {
                         StudioMenuDivider {}
                     }
                     if let Some(rm_cb) = on_remove_from_playlist {
@@ -556,6 +566,9 @@ pub fn TrackRow(
                             tone: MenuTone::Danger,
                             on_pick: move |()| rm_cb.call(()),
                         }
+                    }
+                    if let Some((song, on_decide)) = seasonal {
+                        DecisionMenuItem { ids: song.ids, decision: SongDecision::RemoveFromMix, off, on_decide }
                     }
                     if let Some(drop_cb) = on_drop.filter(|_| can_delete_from_library) {
                         StudioMenuItem {
@@ -1146,7 +1159,7 @@ mod tests {
                     let song = DecisionSong {
                         ids: vec!["song".into()],
                         discovery: row.discovery,
-                        favorite: false,
+                        ..Default::default()
                     };
                     rsx! {
                         TrackRow {
@@ -1365,6 +1378,58 @@ mod tests {
         assert!(at("Play Next") < moves && moves < at("Move Down"), "{html}");
         assert!(at("Move Down") < danger && danger < at("Remove from Playlist"), "{html}");
         assert!(at("Remove from Playlist") < at("Delete from Library"), "{html}");
+    }
+
+    #[test]
+    fn the_menu_of_a_seasonal_song_adds_it_or_takes_it_out_of_the_mix() {
+        let seasonal = PlayerTrack {
+            id: "carol".into(),
+            is_discovery: true,
+            is_seasonal: true,
+            ..Default::default()
+        };
+        let added = PlayerTrack { is_discovery: false, ..seasonal.clone() };
+        let open = |track: PlayerTrack| {
+            let mut dom = VirtualDom::new_with_props(
+                |track: PlayerTrack| {
+                    rsx! {
+                        TrackRow {
+                            title: "Paper Cranes",
+                            artist: "Vela Norte",
+                            state: TrackRowState::of(&track, false),
+                            song: DecisionSong::from(&track),
+                            on_decide: |_| {},
+                            on_star: |_| {},
+                            on_drop: |_| {},
+                            on_share: |_| {},
+                            on_add_to_queue: |_| {},
+                            on_add_to_playlist: |_| {},
+                        }
+                    }
+                },
+                track,
+            );
+            for button in crate::listeners(&mut dom, "click") {
+                crate::click(&mut dom, button);
+                let html = dioxus_ssr::render(&dom);
+                if html.contains("role=\"menuitem\"") {
+                    return html;
+                }
+            }
+            panic!("no menu");
+        };
+        let html = open(seasonal);
+        let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text} in {html}"));
+        assert!(at("Add to Queue") < at("Add to library"), "{html}");
+        assert!(at("Add to library") < at("role=\"separator\""), "{html}");
+        assert!(at("role=\"separator\"") < at("Remove from mix"), "{html}");
+        assert_eq!(html.matches("role=\"menuitem\"").count(), 3, "nothing to share, delete or put into a playlist: {html}");
+        assert!(html.contains("Add Paper Cranes to favorites"), "the heart stays: {html}");
+
+        let html = open(added);
+        assert!(html.contains("Delete from Library") && html.contains("Share"), "{html}");
+        assert!(html.contains("Add to Playlist"), "{html}");
+        assert!(!html.contains("Add to library") && !html.contains("Remove from mix"), "{html}");
     }
 
     #[test]

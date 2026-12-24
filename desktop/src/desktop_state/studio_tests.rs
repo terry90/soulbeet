@@ -1595,6 +1595,20 @@ fn controls_the_kitchen(app: &mut App) -> Signal<PlayerState> {
 }
 
 #[tokio::test]
+async fn a_report_of_the_other_device_asks_no_server_for_songs_that_are_shown() {
+    let mut app = App::new(Library::default()).await;
+    controls_the_kitchen(&mut app);
+    app.rest().await;
+    let asked = app.server.library().asked.clone();
+    let player = app.player;
+    for _ in 0..3 {
+        app.on_page(|mut studio| studio.mirror_remote_device_into_player(player, &kitchen_with("y")));
+        app.rest().await;
+    }
+    assert_eq!(app.server.library().asked, asked);
+}
+
+#[tokio::test]
 async fn next_and_delete_while_the_other_device_is_away_change_nothing_and_say_so() {
     let mut app = App::new(Library::default()).await;
     let mut state = controls_the_kitchen(&mut app);

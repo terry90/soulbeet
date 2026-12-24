@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -26,6 +27,7 @@ import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.SoulbeetWorkScheduler
+import org.soulbeet.media.leavesWithSeason
 
 /** A broadcast has ten seconds for everything. */
 private const val PRESS_MS = 8_000L
@@ -45,7 +47,7 @@ internal class ControlledDevice(
     private val left: LeftDevices,
     private val ownDeviceId: () -> String,
     private val names: (FfiConnectState?) -> DeviceNames,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     private val clock: () -> Long = SystemClock::elapsedRealtime,
 ) {
     private val saved = context?.getSharedPreferences("controlled_device", Context.MODE_PRIVATE)
@@ -53,6 +55,7 @@ internal class ControlledDevice(
     private var kept = emptySet<String>()
     private var written: Map<String, Any?>? = null
     private val deviceReach = DeviceReach(scope, ::isLost, ::heard)
+    private var askedAbout: String? = null
 
     @Volatile
     private var hasScreen = false
@@ -71,6 +74,7 @@ internal class ControlledDevice(
         if (!hasScreen && player == null) repository.setRemoteControlling(false)
         if (player == null) ControlledPlayer.showNotReached(false)
         hasScreen = true
+        askedAbout = null
         deviceReach.forget()
         save(player)
         ControlledPlayer.show(player)
@@ -133,6 +137,7 @@ internal class ControlledDevice(
     }
 
     private fun letGo() {
+        askedAbout = null
         deviceReach.forget()
         repository.setRemoteControlling(false)
         ControlledPlayer.showNotReached(false)
@@ -171,6 +176,7 @@ internal class ControlledDevice(
                 coverArtId = told?.coverArtId ?: told?.songId,
                 isPlaying = told?.isPlaying == true,
                 isPendingDiscovery = told?.isPendingDiscovery == true,
+                isSeasonal = before.isSeasonal && before.currentTrackId == told?.songId,
                 isStarred = told?.starred ?: (before.isStarred && before.currentTrackId == told?.songId),
                 durationMs = told?.durationMs?.toLong() ?: 0L,
             ).withKept(kept),
@@ -181,6 +187,19 @@ internal class ControlledDevice(
             ),
             away = false,
         )
+        told?.songId?.let(::askIfSeasonal)
+    }
+
+    /** The device does not say it. The library here knows the songs of a seasonal mix. */
+    private fun askIfSeasonal(songId: String) {
+        if (songId == askedAbout) return
+        askedAbout = songId
+        scope.launch {
+            val isSeasonal = runCatching { core()?.getTrack(songId) }.getOrNull()?.leavesWithSeason ?: return@launch
+            val there = ControlledPlayer.current.value?.takeUnless { hasScreen } ?: return@launch
+            if (there.playback.currentTrackId != songId || there.playback.isSeasonal == isSeasonal) return@launch
+            show(there.deviceId, there.playback.copy(isSeasonal = isSeasonal).withKept(kept))
+        }
     }
 
     fun heard(patch: FfiCurationPatch) {
@@ -258,7 +277,7 @@ internal class ControlledDevice(
             null
         }
         val change = when (decision) {
-            SongDecision.KEEP -> FfiOutboxMutation.Keep(songId, rowId, targetFolderId = null)
+            SongDecision.KEEP, SongDecision.ADD_TO_LIBRARY -> FfiOutboxMutation.Keep(songId, rowId, targetFolderId = null)
             SongDecision.FAVORITE_AND_KEEP -> FfiOutboxMutation.Star(songId, rowId)
             SongDecision.FAVORITE ->
                 if (song.isStarred) FfiOutboxMutation.Unstar(songId, null) else FfiOutboxMutation.Star(songId, rowId)
@@ -278,7 +297,10 @@ internal class ControlledDevice(
         val shown = ControlledPlayer.current.value?.playback?.takeIf { it.currentTrackId == songId } ?: return
         show(
             deviceId,
-            shown.copy(currentTrackId = null, title = "", artist = "", coverArtId = null, isPendingDiscovery = false),
+            shown.copy(
+                currentTrackId = null, title = "", artist = "", coverArtId = null,
+                isPendingDiscovery = false, isSeasonal = false,
+            ),
         )
     }
 
@@ -326,6 +348,7 @@ internal class ControlledDevice(
                 "cover" to shown.coverArtId,
                 "playing" to shown.isPlaying,
                 "pending" to shown.isPendingDiscovery,
+                "seasonal" to shown.isSeasonal,
                 "starred" to shown.isStarred,
                 "drop" to (shown.librarySecondaryAction == LibrarySecondaryAction.DISLIKE_SKIP),
                 "not_reached" to ControlledPlayer.notReached.value,
@@ -350,6 +373,7 @@ internal class ControlledDevice(
             coverArtId = saved.getString("cover", null),
             isPlaying = saved.getBoolean("playing", false),
             isPendingDiscovery = saved.getBoolean("pending", false),
+            isSeasonal = saved.getBoolean("seasonal", false),
             isStarred = saved.getBoolean("starred", false),
             librarySecondaryAction =
                 if (saved.getBoolean("drop", false)) LibrarySecondaryAction.DISLIKE_SKIP else LibrarySecondaryAction.START_RADIO,

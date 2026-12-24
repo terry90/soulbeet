@@ -2,6 +2,7 @@ package org.soulbeet.media
 
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
@@ -43,6 +44,17 @@ internal object PlaybackErrorPolicy : DefaultLoadErrorHandlingPolicy() {
             PlaybackFailure.OFFLINE_ONLY -> true
             else -> shouldRetry(failure)
         }
+
+    /** Whether this device cannot read the format of the song, which another format can solve. */
+    fun isFormatFailure(error: PlaybackException): Boolean =
+        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
+
+    /** Media3 plays a song it has no decoder for as silence, without an error. */
+    fun isSilent(tracks: Tracks): Boolean =
+        tracks.containsType(C.TRACK_TYPE_AUDIO) && !tracks.isTypeSupported(C.TRACK_TYPE_AUDIO, true)
 
     internal fun isNetworkFailure(error: PlaybackException): Boolean =
         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||

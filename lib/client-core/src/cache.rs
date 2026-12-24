@@ -468,7 +468,15 @@ impl CacheManager {
         if offline_only {
             return Err(CoreError::Offline(format!("track {track_id} not cached")));
         }
+        self.stream_source(track_id, profile).await
+    }
 
+    /// The song from the server, also when it is saved here.
+    pub async fn stream_source(
+        &self,
+        track_id: &str,
+        profile: &AudioQualityProfile,
+    ) -> CoreResult<PlaybackSource> {
         let subsonic = self.subsonic().await?;
         let url = subsonic.stream_url(track_id, profile)?;
         let headers = subsonic.playback_session_headers(&url).await;

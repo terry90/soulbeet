@@ -200,7 +200,7 @@ async fn verify_file(
         )
         .await;
         let days = UserSettings::lifetime_days(&candidate.lifetime_days);
-        if expires_at_with_seasonal(&track, &days, &expiry).is_none_or(|end| end <= Utc::now()) {
+        if expires_at_with_seasonal(&track, &days, &expiry).is_some_and(|end| end <= Utc::now()) {
             return Err(Outcome::Unavailable);
         }
     }
@@ -676,6 +676,21 @@ mod tests {
             .unwrap();
         assert_eq!(send(&lib, &stub, &req).await, Err(Outcome::Unavailable));
         assert!(stub.posted("/rest/scrobble").is_empty());
+
+        // A seasonal mix without a calendar has no end, so its song is not expired.
+        let mix = serde_json::json!({
+            "slug": "polka", "kind": "seasonal", "custom_name": "Polka", "theme_tags": ["polka"],
+        });
+        let mix = serde_json::from_value(mix).unwrap();
+        crate::core::contextual::upsert_mix_definition_in(&lib.db, &test_ctx("alice"), mix)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE discovery_tracks SET pack_slug = 'polka'")
+            .execute(&lib.db)
+            .await
+            .unwrap();
+        assert_eq!(send(&lib, &stub, &req).await, Ok(()));
+        assert_eq!(stub.posted("/rest/scrobble").len(), 1);
     }
 
     #[tokio::test]

@@ -233,7 +233,8 @@ test('a sheet that does not show every entry says so, and stays where it was scr
   expect.soft(after.end - after.row).toBeCloseTo(16, 0);
 
   await page.setViewportSize({ width: 568, height: 320 });
-  await menu.evaluate((all) => { all.scrollTop = 150; });
+  // At its old size the list can only scroll by 31.
+  await expect.poll(() => menu.evaluate((all) => { all.scrollTop = 150; return all.scrollTop; })).toBe(150);
   await page.setViewportSize({ width: 568, height: 340 });
   await page.waitForTimeout(200);
   expect(await menu.evaluate((all) => all.scrollTop)).toBe(150);

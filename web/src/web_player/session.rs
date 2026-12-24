@@ -195,6 +195,8 @@ pub struct PersistedPlayerTrack {
     #[serde(default)]
     pub is_discovery: bool,
     #[serde(default)]
+    pub is_seasonal: bool,
+    #[serde(default)]
     pub discovery_track_id: Option<String>,
     #[serde(default)]
     pub days_remaining: Option<u32>,
@@ -231,6 +233,7 @@ impl From<&PlayerTrack> for PersistedPlayerTrack {
             cover_art_id: t.cover_art_id.clone(),
             duration_secs: t.duration_secs,
             is_discovery: t.is_discovery,
+            is_seasonal: t.is_seasonal,
             discovery_track_id: t.discovery_track_id.clone(),
             days_remaining: t.days_remaining,
             starred: t.starred,
@@ -266,6 +269,7 @@ impl PersistedPlayerTrack {
             cover_art_id: self.cover_art_id,
             duration_secs: self.duration_secs,
             is_discovery: self.is_discovery,
+            is_seasonal: self.is_seasonal,
             discovery_track_id: self.discovery_track_id,
             days_remaining: self.days_remaining,
             starred: self.starred,

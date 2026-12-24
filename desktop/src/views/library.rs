@@ -8,7 +8,7 @@ use shared::navidrome::ProfilePhase;
 use shared::playlist_mix::listed_mix;
 use soulbeet_i18n::{format as i18n_format, use_i18n};
 use ui::{
-    format_duration, normalize_mix_slug, use_player, ArtFallbackKind, CollectionActions,
+    format_duration, normalize_mix_slug, songs_for_playlist, use_player, ArtFallbackKind, CollectionActions,
     ConfirmModal, CoverImage, DecisionSong, IconChevronLeft, IconCopy, IconListPlus, IconPencil,
     IconPlay, IconRefreshCw, IconShuffle, IconTrash2, LibrarySection, MenuTone, Modal, OfflineShown,
     PlaylistArtwork, PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SectionPicker,
@@ -573,13 +573,10 @@ pub fn LibraryView(
                                     let copy_comment = visible_comment.clone();
                                     let saved = pl_tracks.iter().filter(|t| t.is_offline_cached).count();
                                     let playable = if offline_only { saved } else { pl_tracks.len() };
-                                    let song_ids: Vec<String> = pl_tracks
-                                        .iter()
-                                        .map(|t| t.id.clone())
-                                        .filter(|id| !id.trim().is_empty())
-                                        .collect();
-                                    let no_copy_reason = no_edit_reason.clone().or_else(|| {
-                                        (is_read && song_ids.is_empty()).then(|| t.library_desktop_empty_pl().to_string())
+                                    let (song_ids, copy_hint) = songs_for_playlist(t, &pl_tracks);
+                                    let copy_hint = no_edit_reason.clone().or_else(|| {
+                                        let empty = is_read && pl_tracks.is_empty();
+                                        empty.then(|| t.library_desktop_empty_pl()).or(copy_hint).map(str::to_string)
                                     });
                                     let refresh_slug = matched_mix.map(|mix| mix.slug.clone());
                                     let (track_count, total_secs) = if is_read {
@@ -721,7 +718,7 @@ pub fn LibraryView(
                                                                 StudioMenuItem {
                                                                     icon: rsx! { IconListPlus { size: 16 } },
                                                                     label: t.mix_detail_save_as_playlist(),
-                                                                    hint: no_copy_reason.clone(),
+                                                                    hint: copy_hint.clone(),
                                                                     disabled: !can_edit_playlists || song_ids.is_empty(),
                                                                     on_pick: move |()| {
                                                                         playlist_form.set(Some(PlaylistFormMode::Create {
@@ -755,7 +752,7 @@ pub fn LibraryView(
                                                                 StudioMenuItem {
                                                                     icon: rsx! { IconCopy { size: 16 } },
                                                                     label: t.library_duplicate(),
-                                                                    hint: no_copy_reason.clone(),
+                                                                    hint: copy_hint.clone(),
                                                                     disabled: !can_edit_playlists || song_ids.is_empty(),
                                                                     on_pick: move |()| {
                                                                         studio.create_playlist(
@@ -926,7 +923,6 @@ pub fn LibraryView(
                                                         let t_share = track.clone();
                                                         let t_inspect = track.clone();
                                                         let t_add_pl = track.clone();
-                                                        let can_add_playlist = !track.is_discovery;
                                                         let remove_pid = pl_id.clone();
                                                         let remove_tid = track.id.clone();
                                                         let remove_title = track.title.clone();
@@ -957,9 +953,7 @@ pub fn LibraryView(
                                                                 on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
                                                                 on_share: move |_| studio.open_share_track(&t_share),
                                                                 on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
-                                                                on_add_to_playlist: can_add_playlist.then(|| {
-                                                                    EventHandler::new(move |()| studio.open_add_to_playlist(t_add_pl.clone()))
-                                                                }),
+                                                                on_add_to_playlist: move |()| studio.open_add_to_playlist(t_add_pl.clone()),
                                                                 on_remove_from_playlist: (is_editable && can_edit_playlists).then(|| {
                                                                     EventHandler::new(move |()| {
                                                                         studio.remove_track_from_playlist(

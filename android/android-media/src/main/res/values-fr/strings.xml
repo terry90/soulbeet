@@ -8,11 +8,13 @@
     <string name="auto_action_shuffle">Aléatoire</string>
     <string name="auto_action_skip">Passer</string>
     <string name="auto_action_star">Ajouter aux favoris</string>
+    <string name="auto_action_star_and_add">Ajouter aux favoris et à la bibliothèque</string>
     <string name="auto_action_track_radio">Radio du titre</string>
     <string name="auto_action_unstar">Retirer des favoris</string>
     <string name="auto_browse_starred_favorites">Favoris</string>
     <string name="auto_continue_listening">Lecture continue</string>
     <string name="auto_radio_no_similar">Aucun titre similaire trouvé. Essayez-en un autre.</string>
+    <string name="auto_starred_and_added">Ajouté aux favoris et à votre bibliothèque</string>
     <string name="errors_retry">Réessayer</string>
     <string name="player_change_not_saved">Ce changement n’a pas été enregistré. Réessaie dans un instant.</string>
     <string name="player_failed_load">Lecture impossible</string>

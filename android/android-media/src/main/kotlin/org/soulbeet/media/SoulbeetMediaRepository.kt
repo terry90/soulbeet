@@ -87,6 +87,8 @@ data class MediaPlaybackUiState(
     val shuffleOrder: List<Int> = emptyList(),
     val currentIndex: Int = 0,
     val isPendingDiscovery: Boolean = false,
+    /** It came with a seasonal mix and is not in the library yet. */
+    val isSeasonal: Boolean = false,
     val isStarred: Boolean = false,
     val userRating: Int = 0,
     val isOfflineCached: Boolean = false,
@@ -131,6 +133,7 @@ data class MediaPlaybackUiState(
             isPendingDiscovery = isPendingDiscovery,
             isStarred = isStarred,
             userRating = userRating,
+            isSeasonal = isSeasonal,
         )
     }
 }
@@ -304,6 +307,7 @@ class SoulbeetMediaRepository {
         queueTrackMetas: List<QueueTrackMeta> = emptyList(),
         shuffleOrder: List<Int> = emptyList(),
         activePlay: FfiActiveDiscoveryPlay? = null,
+        isSeasonal: Boolean = false,
     ) {
         _playbackState.update { prev ->
             val sameTrack = prev.currentTrackId == trackId
@@ -324,6 +328,7 @@ class SoulbeetMediaRepository {
                 shuffleOrder = shuffleOrder,
                 currentIndex = currentIndex.coerceAtLeast(0),
                 isPendingDiscovery = isPendingDiscovery,
+                isSeasonal = isSeasonal,
                 isStarred = isStarred,
                 userRating = userRating,
                 isOfflineCached = isOfflineCached,
@@ -378,6 +383,7 @@ class SoulbeetMediaRepository {
             } else {
                 prev.copy(
                     isPendingDiscovery = context.isPendingDiscovery,
+                    isSeasonal = context.isSeasonal,
                     isStarred = context.isStarred,
                     userRating = context.userRating,
                 )
@@ -606,6 +612,7 @@ class SoulbeetMediaRepository {
                 shuffleOrder = emptyList(),
                 currentIndex = 0,
                 isPendingDiscovery = false,
+                isSeasonal = false,
                 isStarred = false,
                 userRating = 0,
                 isOfflineCached = false,

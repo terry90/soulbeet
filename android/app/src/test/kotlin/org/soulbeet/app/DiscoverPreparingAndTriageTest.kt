@@ -20,6 +20,7 @@ import org.soulbeet.app.ui.components.formatMixSleeveMeta
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
+import org.soulbeet.media.isSeasonal
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
@@ -703,12 +704,12 @@ class DiscoverPreparingAndTriageTest {
             excludeFromCoreTaste = true,
         )
 
-        assertFalse(rollingBalanced.isSeasonalDiscoveryTrack())
-        assertFalse(rollingConservative.isSeasonalDiscoveryTrack())
-        assertFalse(rollingAdventurous.isSeasonalDiscoveryTrack())
-        assertTrue(seasonalByMixSlug.isSeasonalDiscoveryTrack())
-        assertTrue(seasonalByProfilePrefix.isSeasonalDiscoveryTrack())
-        assertTrue(seasonalLowercasePrefix.isSeasonalDiscoveryTrack())
+        assertFalse(rollingBalanced.isSeasonal)
+        assertFalse(rollingConservative.isSeasonal)
+        assertFalse(rollingAdventurous.isSeasonal)
+        assertTrue(seasonalByMixSlug.isSeasonal)
+        assertTrue(seasonalByProfilePrefix.isSeasonal)
+        assertTrue(seasonalLowercasePrefix.isSeasonal)
 
         val allDiscovery = listOf(
             rollingBalanced,

@@ -430,7 +430,6 @@ pub fn HomeView() -> Element {
                                 let t_share = track.clone();
                                 let t_inspect = track.clone();
                                 let t_pl = track.clone();
-                                let can_add_playlist = !track.is_discovery;
                                 let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;
                                 let row_state = TrackRowState::of(track, offline_only);
                                 rsx! {
@@ -452,9 +451,7 @@ pub fn HomeView() -> Element {
                                         on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
                                         on_share: move |_| studio.open_share_track(&t_share),
                                         on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
-                                        on_add_to_playlist: can_add_playlist.then(|| {
-                                            EventHandler::new(move |()| studio.open_add_to_playlist(t_pl.clone()))
-                                        }),
+                                        on_add_to_playlist: move |()| studio.open_add_to_playlist(t_pl.clone()),
                                     }
                                 }
                             }

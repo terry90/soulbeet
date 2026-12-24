@@ -1,9 +1,10 @@
 //! Songs that play on another device while this app controls it.
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use client_core::models::ConnectCommandDto;
+use client_core::models::{ConnectCommandDto, LocalDiscoveryTrack};
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use shared::client::PlaybackSnapshot;
@@ -12,14 +13,16 @@ use ui::{
     RemotePress, Removal, TakenMusic, Untold,
 };
 
-use super::{apply_connect_command, DesktopStudio};
+use super::{apply_connect_command, compute_discovery_days_remaining, load_pending_discovery_map, DesktopStudio};
 
-/// What the controlled device last said about the favorite and the rating of its current song.
+/// What the controlled device last said about its current song.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToldCuration {
     song_id: String,
     starred: Option<bool>,
     rating: Option<u8>,
+    /// It has Keep and Drop there.
+    waits: bool,
 }
 
 impl From<&PlaybackSnapshot> for ToldCuration {
@@ -28,6 +31,7 @@ impl From<&PlaybackSnapshot> for ToldCuration {
             song_id: snap.song_id.clone().unwrap_or_default(),
             starred: snap.starred,
             rating: snap.rating.map(|rating| rating.min(5)),
+            waits: snap.is_pending_discovery,
         }
     }
 }
@@ -64,6 +68,17 @@ impl ToldCuration {
             }
         }
         unknown
+    }
+
+    /// Devices tell nothing about a season, and only of their current song whether it waits. The
+    /// rest comes from the library here.
+    fn mark_pick(&self, track: &mut PlayerTrack, picks: &HashMap<String, LocalDiscoveryTrack>) {
+        let told = (track.id == self.song_id).then_some(self.waits);
+        let pick = picks.get(&track.id).filter(|pick| pick.is_seasonal() || told != Some(false));
+        track.is_discovery = pick.is_some() || told == Some(true);
+        track.is_seasonal = pick.is_some_and(LocalDiscoveryTrack::is_seasonal);
+        track.discovery_track_id = pick.map(|pick| pick.id.clone());
+        track.days_remaining = pick.and_then(compute_discovery_days_remaining);
     }
 }
 
@@ -227,6 +242,31 @@ impl DesktopStudio {
         self.push_mini_snapshot(player);
     }
 
+    /// The songs of another device get the buttons they have in the library here.
+    pub(super) fn mark_picks<'a>(self, tracks: impl Iterator<Item = &'a mut PlayerTrack>) {
+        let (told, picks) = (self.told_curation.peek(), self.known_picks.peek());
+        for track in tracks {
+            told.mark_pick(track, &picks);
+            self.decisions.settle(track);
+        }
+    }
+
+    /// The library here is another one, or has changed.
+    pub(super) async fn look_up_picks(mut self, core: Option<Arc<SoulbeetCore>>) {
+        let picks = match core {
+            Some(core) => load_pending_discovery_map(&core).await,
+            None => HashMap::new(),
+        };
+        self.known_picks.set(picks);
+        if self.controlled_device_id.peek().is_some() {
+            let player = self.player();
+            player.state_signal().with_mut(|state| {
+                self.mark_picks(state.queue.iter_mut().chain(&mut state.current_track));
+            });
+            self.push_mini_snapshot(player);
+        }
+    }
+
     /// Favorites and ratings of songs another device does not tell about, from the library here.
     pub(super) fn look_up_curation(self, player: PlayerContext, song_ids: Vec<String>) {
         let Some(core) = self.core.peek().clone().filter(|_| !song_ids.is_empty()) else {
@@ -315,7 +355,7 @@ mod tests {
     use super::*;
 
     fn told(song_id: &str, starred: Option<bool>, rating: Option<u8>) -> ToldCuration {
-        ToldCuration { song_id: song_id.into(), starred, rating }
+        ToldCuration { song_id: song_id.into(), starred, rating, waits: false }
     }
 
     /// What the player shows after the device told something: id, favorite, rating and the songs

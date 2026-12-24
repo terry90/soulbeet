@@ -37,7 +37,7 @@ impl PlaylistRow {
             cover_art_local_path: cover.as_ref().and_then(|id| art.get(id)).cloned(),
             cover_art_id: cover,
             is_offline_ready: total > 0 && self.saved == total,
-            is_pending_discovery: matches!(pl.kind.as_str(), "discovery" | "rolling" | "seasonal"),
+            is_pending_discovery: matches!(pl.kind.as_str(), "discovery" | "rolling"),
             group_title: group.map(|g| localized_group_title(t, g).to_string()),
             group_kind: group,
             sleeve_slug: sleeve,
