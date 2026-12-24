@@ -5,7 +5,7 @@ pub mod models;
 pub mod smart_playlist;
 
 pub use client::{
-    filepath_rules, NavidromeAuth, NavidromeClient, NavidromeClientBuilder, PlaylistMeta,
+    filepath_rules, filepath_rules_with_songs, NavidromeAuth, NavidromeClient, NavidromeClientBuilder, PlaylistMeta,
     SmartPlaylistChange, SongPage, StarTarget, SONG_PAGE, SUBSONIC_API_VERSION,
     SUBSONIC_CLIENT_NAME,
 };

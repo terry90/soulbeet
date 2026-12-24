@@ -9,7 +9,8 @@
 //! - Discovery Triage queue & On-Demand Seed Radio with structured `CandidateReason`
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -38,7 +39,9 @@ use soulbeet::engine::moment_mix::{
 #[cfg(test)]
 use soulbeet::navidrome::models::SubsonicNamedGenre;
 use soulbeet::navidrome::models::SubsonicSong;
-use soulbeet::navidrome::{filepath_rules, NavidromeClient, PlaylistMeta, SmartPlaylistChange};
+use soulbeet::navidrome::{
+    filepath_rules_with_songs, NavidromeClient, PlaylistMeta, SmartPlaylistChange,
+};
 use soulbeet::sonic::{
     build_taste_islands, build_user_taste_centroid, rerank_candidates_by_sonic, IslandTrackInput,
     RerankCandidate, SonicSnapshot,
@@ -53,7 +56,10 @@ use crate::core::catalog::{
     fetch_user_catalog_cached, load_recently_deleted_song_ids, CatalogSong, UserCatalog,
 };
 use crate::core::database_failure;
-use crate::core::discovery::{expires_at_with_seasonal, parse_profiles, SeasonalExpiryLookup};
+use crate::core::discovery::{
+    expires_at_with_seasonal, kept_file_exists, kept_this_season_in, parse_profiles,
+    SeasonalExpiryLookup,
+};
 use crate::core::index::NavidromeOf;
 use crate::core::library::{navidrome_failure, NavidromePlace};
 use crate::models::contextual::{
@@ -61,6 +67,7 @@ use crate::models::contextual::{
 };
 use crate::models::discovery_candidate;
 use crate::models::discovery_playlist::DiscoveryTrackRow;
+use crate::models::folder::Folder;
 use crate::models::navidrome_library::NavidromeLibraryRow;
 use crate::models::user_settings::UserSettings;
 use crate::services::NavidromeLookupError;
@@ -205,6 +212,7 @@ pub(crate) fn fingerprint_pending(pending: &[DiscoveryTrack]) -> u64 {
     fnv_write_u64(&mut h, pending.len() as u64);
     for dt in pending {
         fnv_write_bytes(&mut h, dt.id.as_bytes());
+        fnv_write_bytes(&mut h, dt.status.to_string().as_bytes());
         fnv_write_bytes(&mut h, dt.song_id.as_deref().unwrap_or("").as_bytes());
         fnv_write_bytes(&mut h, dt.artist.as_bytes());
         fnv_write_bytes(&mut h, dt.title.as_bytes());
@@ -636,6 +644,22 @@ fn normalize_slash_path(raw: &str) -> String {
     out
 }
 
+/// The file on this machine that a natively listed `song` names, when its name is one of `names`.
+fn local_song_path(
+    song: &SubsonicSong,
+    names: &HashSet<OsString>,
+    learned: &[NavidromeLibraryRow],
+    music_path: Option<&Path>,
+) -> Option<PathBuf> {
+    use crate::core::delete_guard::paths;
+
+    let native = song.native_library.as_ref()?;
+    let relative = song.path.as_deref().and_then(paths::inside)?;
+    relative.file_name().filter(|name| names.contains(*name))?;
+    let row = learned.iter().find(|row| row.library_id == native.id);
+    Some(paths::library_root(native.id, &native.path, row, music_path).join(relative))
+}
+
 fn is_disc_subfolder(seg: &str) -> bool {
     let lower = seg.trim().to_ascii_lowercase();
     for prefix in ["disc", "disk", "cd"] {
@@ -755,8 +779,6 @@ pub(crate) async fn reconcile_native_discovery_song_ids_in(
     music_path: Option<&Path>,
     tracks: &mut [DiscoveryTrack],
 ) -> Result<DiscoveryMatches, Failure> {
-    use crate::core::delete_guard::paths;
-
     let mut candidates = HashMap::new();
     let mut ambiguous = HashSet::new();
     for track in tracks
@@ -778,27 +800,10 @@ pub(crate) async fn reconcile_native_discovery_song_ids_in(
     let learned = NavidromeLibraryRow::all_in(db)
         .await
         .map_err(|e| database_failure(Stage::LibraryCheck, e))?;
-    let roots: HashMap<_, _> = learned.iter().map(|row| (row.library_id, row)).collect();
     for song in library {
-        let Some(native) = &song.native_library else {
+        let Some(local) = local_song_path(song, &filenames, &learned, music_path) else {
             continue;
         };
-        let Some(relative) = song.path.as_deref().and_then(paths::inside) else {
-            continue;
-        };
-        if !relative
-            .file_name()
-            .is_some_and(|name| filenames.contains(name))
-        {
-            continue;
-        }
-        let root = paths::library_root(
-            native.id,
-            &native.path,
-            roots.get(&native.id).copied(),
-            music_path,
-        );
-        let local = root.join(relative);
         let Some(slot) = candidates.get_mut(&local) else {
             continue;
         };
@@ -849,6 +854,35 @@ pub(crate) async fn reconcile_native_discovery_song_ids_in(
         assigned: reconciled,
         ambiguous: !ambiguous.is_empty(),
     })
+}
+
+/// The songs `user_id` keeps in the seasonal mixes of now, each with the id `catalog` lists its file
+/// under, or the staged song's id until Navidrome scans the move. The others left the library.
+async fn kept_for_mixes_in(
+    db: &SqlitePool,
+    user_id: &str,
+    catalog: Option<&UserCatalog>,
+    music_path: Option<&Path>,
+    now: chrono::DateTime<Utc>,
+) -> Result<Arc<Vec<DiscoveryTrack>>, Failure> {
+    let failed = |e| database_failure(Stage::LibraryCheck, e);
+    let mut kept = kept_this_season_in(db, user_id, now).await.map_err(failed)?;
+    if let Some(catalog) = catalog.filter(|_| !kept.is_empty()) {
+        let names: HashSet<_> = (kept.iter())
+            .filter_map(|t| Path::new(&t.path).file_name().map(ToOwned::to_owned))
+            .collect();
+        let learned = NavidromeLibraryRow::all_in(db).await.map_err(failed)?;
+        let listed: HashMap<PathBuf, &str> = (catalog.subsonic.iter())
+            .filter_map(|s| Some((local_song_path(s, &names, &learned, music_path)?, s.id.as_str())))
+            .collect();
+        kept.retain_mut(|track| {
+            if let Some(id) = listed.get(Path::new(&track.path)) {
+                track.song_id = Some(id.to_string());
+            }
+            track.song_id.as_deref().is_some_and(|id| catalog.get(id).is_some())
+        });
+    }
+    Ok(Arc::new(kept))
 }
 
 /// Refresh all native IDs before looking up ratings, even when every pending track has an ID.
@@ -2100,6 +2134,7 @@ pub(crate) fn catalog_song_to_mix_track(
     ContextualMixTrack {
         song_id: song.id.clone(),
         discovery_track_id: None,
+        seasonal: false,
         artist: song.artist.clone(),
         title: song.title.clone(),
         album: (!song.album.is_empty()).then(|| song.album.clone()),
@@ -2127,6 +2162,7 @@ fn pending_to_mix_track(
     ContextualMixTrack {
         song_id: song_id.to_string(),
         discovery_track_id: Some(dt.id.clone()),
+        seasonal: dt.is_seasonal(),
         artist: dt.artist.clone(),
         title: dt.title.clone(),
         album: (!dt.album.is_empty()).then(|| dt.album.clone()),
@@ -2422,13 +2458,15 @@ fn build_vibe_moment_mix_tracks(
     tracks
 }
 
-/// Builds a Seasonal contextual mix from staged `pack_slug` tracks and strictly matched owned
-/// seasonal library tracks.
+/// Builds a Seasonal contextual mix from staged `pack_slug` tracks, those the listener `kept` in
+/// their place among them, and strictly matched owned seasonal library tracks.
+#[allow(clippy::too_many_arguments)]
 fn build_seasonal_mix_tracks(
     user_id: &str,
     def: &ContextualMixDefinition,
     catalog: Option<&UserCatalog>,
     pending: &[DiscoveryTrack],
+    kept: &[DiscoveryTrack],
     recently_deleted: &HashSet<String>,
     now: chrono::DateTime<Utc>,
 ) -> Vec<ContextualMixTrack> {
@@ -2440,12 +2478,15 @@ fn build_seasonal_mix_tracks(
     let mut seen_keys: HashSet<String> = HashSet::new();
     let mut artist_counts: HashMap<String, usize> = HashMap::new();
 
-    for dt in pending
-        .iter()
+    let mut pack: Vec<&DiscoveryTrack> = (pending.iter().chain(kept))
         .filter(|t| t.pack_slug.as_deref() == Some(def.slug.as_str()))
-    {
-        if fresh_tracks.len() >= target {
-            break;
+        .collect();
+    pack.sort_by_key(|t| (t.created_at.as_str(), t.id.as_str()));
+    let mut staged = 0;
+    for dt in pack {
+        let is_staged = dt.status == DiscoveryStatus::Pending;
+        if is_staged && staged >= target {
+            continue;
         }
         let Some(song_id) = dt.song_id.as_deref().filter(|s| !s.is_empty()) else {
             continue;
@@ -2473,7 +2514,8 @@ fn build_seasonal_mix_tracks(
             continue;
         }
         *count += 1;
-        fresh_tracks.push(pending_to_mix_track(
+        staged += usize::from(is_staged);
+        let mut track = pending_to_mix_track(
             dt,
             song_id,
             cat_song,
@@ -2481,7 +2523,14 @@ fn build_seasonal_mix_tracks(
             Some(CandidateReason::InternationalContextual {
                 mix_slug: def.slug.clone(),
             }),
-        ));
+        );
+        if dt.status == DiscoveryStatus::Promoted {
+            // A library song like any other now, in the place it had.
+            track.owned = true;
+            track.seasonal = false;
+            track.discovery_track_id = None;
+        }
+        fresh_tracks.push(track);
     }
 
     let owned_cap = if def.owned_ratio > 0.0 {
@@ -2494,6 +2543,7 @@ fn build_seasonal_mix_tracks(
         if let Some(cat) = catalog {
             let pending_song_ids: HashSet<&str> = pending
                 .iter()
+                .chain(kept)
                 .filter_map(|t| t.song_id.as_deref().filter(|s| !s.is_empty()))
                 .collect();
             let pending_keys: HashSet<String> = pending
@@ -2849,17 +2899,19 @@ fn build_smart_rule_mix_tracks(
 /// discovery tracks. Shared by `list_active_contextual_mixes_with_weather_expiry_in` (for exact
 /// playable `track_count`) and `resolve_contextual_mix_playlist_in` so card counts always match the
 /// resolved playlist.
+#[allow(clippy::too_many_arguments)]
 fn build_contextual_mix_tracks(
     user_id: &str,
     def: &ContextualMixDefinition,
     catalog: Option<&UserCatalog>,
     pending: &[DiscoveryTrack],
+    kept: &[DiscoveryTrack],
     recently_deleted: &HashSet<String>,
     sonic: Option<&SonicSnapshot>,
     now: chrono::DateTime<Utc>,
 ) -> Vec<ContextualMixTrack> {
     if def.kind == ContextualMixKind::Seasonal {
-        build_seasonal_mix_tracks(user_id, def, catalog, pending, recently_deleted, now)
+        build_seasonal_mix_tracks(user_id, def, catalog, pending, kept, recently_deleted, now)
     } else if def
         .selection_rules
         .as_ref()
@@ -2914,6 +2966,7 @@ async fn cached_contextual_mix_tracks(
     catalog: Option<&Arc<UserCatalog>>,
     pending: &Arc<Vec<DiscoveryTrack>>,
     pending_fp: u64,
+    kept: &Arc<Vec<DiscoveryTrack>>,
     recently_deleted: &Arc<HashSet<String>>,
     deleted_fp: u64,
     sonic_snapshot: &mut Option<(u64, Option<Arc<SonicSnapshot>>)>,
@@ -2936,6 +2989,7 @@ async fn cached_contextual_mix_tracks(
             def,
             None,
             pending,
+            kept,
             recently_deleted,
             None,
             now,
@@ -2953,7 +3007,10 @@ async fn cached_contextual_mix_tracks(
         slug: def.slug.clone(),
         date_key: now.format("%Y-%m-%d").to_string(),
         catalog_generation: catalog.generation,
-        pending_fp,
+        pending_fp: match def.kind {
+            ContextualMixKind::Seasonal => pending_fp ^ fingerprint_pending(kept).rotate_left(1),
+            _ => pending_fp,
+        },
         def_fp: fingerprint_definition(def),
         deleted_fp,
         sonic_mix_plan_epoch,
@@ -2973,6 +3030,7 @@ async fn cached_contextual_mix_tracks(
         let def_owned = def.clone();
         let catalog_owned = Arc::clone(catalog);
         let pending_owned = Arc::clone(pending);
+        let kept_owned = Arc::clone(kept);
         let deleted_owned = Arc::clone(recently_deleted);
         let built = tokio::task::spawn_blocking(move || {
             let snap = cached_snap
@@ -2982,6 +3040,7 @@ async fn cached_contextual_mix_tracks(
                 &def_owned,
                 Some(catalog_owned.as_ref()),
                 &pending_owned,
+                &kept_owned,
                 &deleted_owned,
                 snap.as_deref(),
                 now,
@@ -3010,6 +3069,7 @@ async fn cached_contextual_mix_tracks(
             def,
             Some(catalog.as_ref()),
             pending,
+            kept,
             recently_deleted,
             None,
             now,
@@ -3966,6 +4026,12 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
         reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
     }
 
+    let has_seasonal = (active_defs.iter()).any(|(def, _)| def.kind == ContextualMixKind::Seasonal);
+    let kept = if has_seasonal {
+        kept_for_mixes_in(db, &ctx.user_id, catalog.as_deref(), music_path, now).await?
+    } else {
+        Arc::default()
+    };
     let recently_deleted = Arc::new(load_recently_deleted_song_ids(Some(db), &ctx.user_id).await);
     let pending = Arc::new(pending);
     let pending_fp = fingerprint_pending(&pending);
@@ -3985,6 +4051,7 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
             catalog.as_ref(),
             &pending,
             pending_fp,
+            &kept,
             &recently_deleted,
             deleted_fp,
             &mut sonic_snapshot,
@@ -4220,6 +4287,8 @@ pub(crate) async fn list_active_seasonal_packs_in(
         reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
     }
 
+    let kept =
+        kept_for_mixes_in(db, &ctx.user_id, catalog.as_deref(), music_path, now).await?;
     let recently_deleted = Arc::new(load_recently_deleted_song_ids(Some(db), &ctx.user_id).await);
     let pending = Arc::new(pending);
     let pending_fp = fingerprint_pending(&pending);
@@ -4234,6 +4303,7 @@ pub(crate) async fn list_active_seasonal_packs_in(
             catalog.as_ref(),
             &pending,
             pending_fp,
+            &kept,
             &recently_deleted,
             deleted_fp,
             &mut sonic_snapshot,
@@ -4347,6 +4417,8 @@ pub(crate) async fn steer_seasonal_pack_in(
     if let Some(ref cat) = catalog {
         reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
     }
+    let kept =
+        kept_for_mixes_in(db, &ctx.user_id, catalog.as_deref(), music_path, now).await?;
     let recently_deleted = Arc::new(load_recently_deleted_song_ids(Some(db), &ctx.user_id).await);
     let pending = Arc::new(pending);
     let pending_fp = fingerprint_pending(&pending);
@@ -4358,6 +4430,7 @@ pub(crate) async fn steer_seasonal_pack_in(
         catalog.as_ref(),
         &pending,
         pending_fp,
+        &kept,
         &recently_deleted,
         deleted_fp,
         &mut sonic_snapshot,
@@ -4374,9 +4447,64 @@ pub(crate) async fn steer_seasonal_pack_in(
     Ok(summary)
 }
 
-/// Reconciles active Seasonal contextual mixes into real Navidrome smart playlists pointing to
-/// `Discovery/Seasonal/<slug>/`, and deletes expired seasonal playlists once past `expires_at`
-/// with zero pending tracks left. Called directly from `reconcile_discovery_playlists`.
+/// Where Navidrome lists each song `user_id` keeps in a seasonal mix of now, or will after its next
+/// scan, by pack. `discovery` is the place of the Discovery folder in the listener's folder.
+async fn kept_places_in(
+    db: &SqlitePool,
+    navi: &NavidromeClient,
+    user_id: &str,
+    discovery: &NavidromePlace,
+    now: chrono::DateTime<Utc>,
+) -> Result<HashMap<String, Vec<(i64, String)>>, String> {
+    use crate::core::delete_guard::paths;
+
+    let mut places: HashMap<String, Vec<(i64, String)>> = HashMap::new();
+    let kept = kept_this_season_in(db, user_id, now).await?;
+    if kept.is_empty() {
+        return Ok(places);
+    }
+    let folder = Folder::get_for_user_in(db, user_id).await?;
+    let above = discovery.path.strip_suffix("Discovery");
+    let mut catalog = None;
+    for track in kept {
+        let Some(slug) = track.pack_slug.as_deref() else {
+            continue;
+        };
+        if track.status == DiscoveryStatus::Promoting {
+            places.entry(slug.to_string()).or_default();
+            continue;
+        }
+        let below = (folder.as_ref())
+            .and_then(|f| Path::new(&track.path).strip_prefix(&f.path).ok())
+            .and_then(Path::to_str);
+        let place = match (above, below) {
+            (Some(above), Some(below)) if kept_file_exists(&track).await => {
+                Some((discovery.library_id, format!("{above}{below}")))
+            }
+            // Moved since, or kept by a version that did not store the path: its id tells.
+            _ => {
+                if catalog.is_none() {
+                    let read = fetch_user_catalog_cached(user_id, navi).await;
+                    catalog = Some(read.map_err(|e| e.to_string())?);
+                }
+                (catalog.as_ref().zip(track.song_id.as_deref()))
+                    .and_then(|(catalog, id)| catalog.get(id))
+                    .filter(|song| !is_staged_discovery_path(&song.path))
+                    .and_then(|song| {
+                        let path = paths::inside(&song.path)?.to_str()?;
+                        Some((song.native_library.as_ref()?.id, path.to_string()))
+                    })
+            }
+        };
+        if let Some(place) = place {
+            places.entry(slug.to_string()).or_default().push(place);
+        }
+    }
+    Ok(places)
+}
+
+/// Makes a Navidrome smart playlist of each active seasonal mix, with its staged songs and the ones
+/// kept from there, and deletes the playlists of mixes that are over.
 pub(crate) async fn reconcile_seasonal_playlists_in(
     db: &SqlitePool,
     navi: &NavidromeClient,
@@ -4391,6 +4519,7 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
     let defs = ContextualMixDefinitionRow::list_visible_for_user_in(db, user_id).await?;
     let states = ContextualMixStateRow::list_for_user_in(db, user_id).await?;
     let pending = DiscoveryTrackRow::pending_for_user_in(db, user_id).await?;
+    let kept = kept_places_in(db, navi, user_id, discovery_place, now).await?;
     let state_by_slug: HashMap<&str, &ContextualMixStateRow> =
         states.iter().map(|s| (s.slug.as_str(), s)).collect();
 
@@ -4417,13 +4546,19 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
                 explicitly_enabled,
             );
 
-        let has_pending = pending
-            .iter()
-            .any(|t| t.pack_slug.as_deref() == Some(def.slug.as_str()));
+        let kept_songs = kept.get(&def.slug);
+        let has_songs = kept_songs.is_some()
+            || pending
+                .iter()
+                .any(|t| t.pack_slug.as_deref() == Some(def.slug.as_str()));
 
-        if active && has_pending {
+        if active && has_songs {
             let place = seasonal_root.child(&def.slug);
-            let prefix = place.song_prefix();
+            let rules = filepath_rules_with_songs(
+                place.library_id,
+                &place.song_prefix(),
+                kept_songs.map_or(&[], Vec::as_slice),
+            );
             // Navidrome smart playlist name uses custom_name when set, else the canonical mix title
             // so Navidrome, Web, Desktop, Android, and Android Auto always match.
             let playlist_name = canonical_mix_title(
@@ -4460,7 +4595,6 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
                         failed = true;
                         continue;
                     }
-                    let rules = filepath_rules(place.library_id, &prefix);
                     let change = SmartPlaylistChange {
                         name: (pl.name != playlist_name).then_some(playlist_name.as_str()),
                         rules: (pl.rules.as_ref() != Some(&rules)).then_some(&rules),
@@ -4479,7 +4613,7 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
                 }
                 None => {
                     let created_id = match navi
-                        .create_smart_playlist(&playlist_name, &comment, place.library_id, &prefix)
+                        .create_smart_playlist(&playlist_name, &comment, &rules)
                         .await
                     {
                         Ok(id) => id,
@@ -4531,7 +4665,7 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
         } else if let Some(st) = state {
             // Never keep an empty seasonal smart playlist in Navidrome, and always remove
             // seasonal smart playlists when the user has turned Seasonal Mixes off.
-            if !has_pending || !settings.discovery_seasonal_enabled {
+            if !has_songs || !settings.discovery_seasonal_enabled {
                 if let Some(ref pl_id) = st.navidrome_playlist_id {
                     if !delete_seasonal_smart_playlist(navi, &def.slug, pl_id, user_id).await {
                         failed = true;
@@ -4689,18 +4823,25 @@ pub(crate) async fn has_stored_seasonal_playlist_ids_in(
 /// Cleans up stale seasonal Navidrome smart playlists without needing a `NavidromePlace`:
 /// - Deletes every seasonal smart playlist (known or orphaned) when `discovery_seasonal_enabled`
 ///   is `false`, even if pending tracks still exist on disk.
-/// - Deletes empty seasonal smart playlists (`!has_pending`) even when `discovery_enabled` is
+/// - Deletes empty seasonal smart playlists (`!has_songs`) even when `discovery_enabled` is
 ///   `false` so expired/emptied seasonal packs never linger in Navidrome.
 /// - Never touches `ContextualMixKind::Moment` playlists.
 pub(crate) async fn cleanup_stale_seasonal_playlists_in(
     db: &SqlitePool,
     navi: &NavidromeClient,
     user_id: &str,
+    now: chrono::DateTime<Utc>,
 ) -> Result<(), String> {
     let settings = UserSettings::get_in(db, user_id).await?;
     let defs = ContextualMixDefinitionRow::list_visible_for_user_in(db, user_id).await?;
     let states = ContextualMixStateRow::list_for_user_in(db, user_id).await?;
     let pending = DiscoveryTrackRow::pending_for_user_in(db, user_id).await?;
+    let mut kept = Vec::new();
+    for track in kept_this_season_in(db, user_id, now).await? {
+        if kept_file_exists(&track).await {
+            kept.push(track);
+        }
+    }
     let state_by_slug: HashMap<&str, &ContextualMixStateRow> =
         states.iter().map(|s| (s.slug.as_str(), s)).collect();
 
@@ -4715,10 +4856,11 @@ pub(crate) async fn cleanup_stale_seasonal_playlists_in(
         let Some(pl_id) = st.navidrome_playlist_id.as_deref() else {
             continue;
         };
-        let has_pending = pending
+        let has_songs = pending
             .iter()
+            .chain(&kept)
             .any(|t| t.pack_slug.as_deref() == Some(def.slug.as_str()));
-        if !settings.discovery_seasonal_enabled || !has_pending {
+        if !settings.discovery_seasonal_enabled || !has_songs {
             if !delete_seasonal_smart_playlist(navi, &def.slug, pl_id, user_id).await {
                 failed = true;
                 continue;
@@ -5037,6 +5179,11 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
         reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
     }
 
+    let kept = if def.kind == ContextualMixKind::Seasonal {
+        kept_for_mixes_in(db, &ctx.user_id, catalog.as_deref(), music_path, now).await?
+    } else {
+        Arc::default()
+    };
     let recently_deleted = Arc::new(load_recently_deleted_song_ids(Some(db), &ctx.user_id).await);
     let pending = Arc::new(pending);
     let pending_fp = fingerprint_pending(&pending);
@@ -5048,6 +5195,7 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
         catalog.as_ref(),
         &pending,
         pending_fp,
+        &kept,
         &recently_deleted,
         deleted_fp,
         &mut sonic_snapshot,
@@ -5946,14 +6094,298 @@ mod tests {
             .await
             .unwrap();
         stub.answer_with_status("/api/playlist/winter", &[(503, "{}")]);
-        assert!(cleanup_stale_seasonal_playlists_in(&db, &stub.client(), "alice")
+        assert!(cleanup_stale_seasonal_playlists_in(&db, &stub.client(), "alice", dec)
             .await
             .is_err());
         assert!(has_stored_seasonal_playlist_ids_in(&db, "alice").await.unwrap());
         stub.answer("/api/playlist/winter", &["{}"]);
-        cleanup_stale_seasonal_playlists_in(&db, &stub.client(), "alice")
+        cleanup_stale_seasonal_playlists_in(&db, &stub.client(), "alice", dec)
             .await
             .unwrap();
+        assert!(!has_stored_seasonal_playlist_ids_in(&db, "alice").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_seasonal_playlist_navidrome_no_longer_has_is_made_again() {
+        let db = test_db::migrated().await;
+        let folder = folder_of(&db, "alice").await;
+        sqlx::query(
+            "INSERT INTO discovery_tracks
+             (id, title, artist, album, path, folder_id, profile, status, pack_slug)
+             VALUES ('pick', 'Song', 'Artist', 'Album', '/music/seasonal.flac', ?,
+                     'Seasonal:winter_holiday', 'Pending', 'winter_holiday')",
+        )
+        .bind(folder)
+        .execute(&db)
+        .await
+        .unwrap();
+        ContextualMixStateRow::upsert_playlist_id_in(
+            &db,
+            "alice",
+            "winter_holiday",
+            Some("deleted"),
+            None,
+        )
+        .await
+        .unwrap();
+        let stub = NavidromeStub::start();
+        // What Navidrome before 0.64 answers for a playlist it no longer has.
+        stub.answer_with_status(
+            "/api/playlist/deleted",
+            &[(500, r#"{"error":"data not found"}"#)],
+        );
+        stub.answer("/api/playlist", &[r#"{"id":"again"}"#]);
+        let place = NavidromePlace {
+            library_id: 1,
+            path: "alice/Discovery".into(),
+        };
+        let dec = Utc.with_ymd_and_hms(2026, 12, 10, 12, 0, 0).unwrap();
+        reconcile_seasonal_playlists_in(&db, &stub.client(), "alice", &place, dec)
+            .await
+            .unwrap();
+        let state = ContextualMixStateRow::get_in(&db, "alice", "winter_holiday")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.navidrome_playlist_id.as_deref(), Some("again"));
+        assert_eq!(stub.posted("/api/playlist").len(), 1);
+    }
+
+    /// A Christmas pick of `folder` ("alice-folder" lives at `music`/alice), staged on 1 December
+    /// 2026 plus its number of hours. Other tests delete an "s1" of alice for the whole process.
+    async fn winter_pick(db: &SqlitePool, folder: &str, music: &Path, n: u32) {
+        let user = folder.trim_end_matches("-folder");
+        let staged = format!("{user}/Discovery/Seasonal/winter_holiday/{n}.flac");
+        sqlx::query(
+            "INSERT INTO discovery_tracks
+             (id, song_id, title, artist, album, path, folder_id, profile, status, created_at, pack_slug)
+             VALUES (?1 || '-' || ?2, 'winter-' || ?2, 'Tune ' || ?2, 'Act ' || ?2, 'Album', ?3, ?4,
+                     'Seasonal:winter_holiday', 'Pending', '2026-12-01 0' || ?2 || ':00:00',
+                     'winter_holiday')",
+        )
+        .bind(user)
+        .bind(n)
+        .bind(music.join(staged).to_str().unwrap())
+        .bind(folder)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    /// Navidrome with `songs`: id, path below `music`, and the number of the pick. No genre tells
+    /// of Christmas.
+    fn plain_navidrome(music: &Path, songs: &[(&str, &str, u32)]) -> NavidromeStub {
+        let rows: Vec<_> = songs
+            .iter()
+            .map(|(id, path, n)| {
+                serde_json::json!({
+                    "id": id, "path": path, "title": format!("Tune {n}"), "artist": format!("Act {n}"),
+                    "albumArtist": format!("Act {n}"), "album": "Album", "genre": "Polka",
+                    "libraryId": 1, "libraryPath": music, "missing": false, "size": 1000,
+                    "updatedAt": "2026-12-10T00:00:00Z", "duration": 200.0, "rating": 0,
+                    "starred": false, "playCount": 0
+                })
+            })
+            .collect();
+        let stub = NavidromeStub::start();
+        stub.answer("/api/song", &[&serde_json::Value::from(rows).to_string()]);
+        stub.header("/api/song", "X-Total-Count", &songs.len().to_string());
+        stub
+    }
+
+    async fn keep_pick(db: &SqlitePool, id: &str, status: &str, path: Option<&Path>) {
+        sqlx::query("UPDATE discovery_tracks SET status = ?, promoted_path = ? WHERE id = ?")
+            .bind(status)
+            .bind(path.and_then(Path::to_str))
+            .bind(id)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_song_kept_from_a_seasonal_mix_stays_in_it_until_the_season_ends() {
+        let db = test_db::migrated().await;
+        let music = Path::new("/music");
+        for user in ["alice", "bob"] {
+            let folder = folder_of(&db, user).await;
+            for n in 1..=3 {
+                winter_pick(&db, &folder, music, n).await;
+            }
+        }
+        let staged = |n: u32| format!("alice/Discovery/Seasonal/winter_holiday/{n}.flac");
+        let (one, two, three) = (staged(1), staged(2), staged(3));
+        let before = [("winter-1", one.as_str(), 1), ("winter-2", two.as_str(), 2), ("winter-3", three.as_str(), 3)];
+        // (song id, owned, seasonal, has a discovery id) of every song, in the mix's order.
+        let mix = |stub: NavidromeStub, user: &'static str, now: &'static str| {
+            let db = db.clone();
+            async move {
+                let tracks = resolve_contextual_mix_playlist_in(
+                    &db,
+                    &StubNavidrome(stub.client()),
+                    None,
+                    &test_ctx(user),
+                    "winter_holiday",
+                    false,
+                    now.parse().unwrap(),
+                )
+                .await
+                .unwrap()
+                .tracks;
+                let facts = tracks.into_iter().map(|t| {
+                    (t.song_id, t.owned, t.seasonal, t.discovery_track_id.is_some())
+                });
+                facts.collect::<Vec<_>>()
+            }
+        };
+        let pick = |id: &str| (id.to_string(), false, true, true);
+        let kept = |id: &str| (id.to_string(), true, false, false);
+        let dec = "2026-12-24T12:00:00Z";
+        let all = vec![pick("winter-1"), pick("winter-2"), pick("winter-3")];
+        assert_eq!(mix(plain_navidrome(music, &before), "alice", dec).await, all);
+
+        // The import still runs, and may fail.
+        keep_pick(&db, "alice-2", "Promoting", None).await;
+        assert_eq!(mix(plain_navidrome(music, &before), "alice", dec).await, all);
+
+        // The file moved, Navidrome has not scanned: it lists the old path under the old id.
+        let moved = Path::new("/music/alice/Act 2/Tune 2.flac");
+        keep_pick(&db, "alice-2", "Promoted", Some(moved)).await;
+        let with_two = |id| vec![pick("winter-1"), kept(id), pick("winter-3")];
+        assert_eq!(mix(plain_navidrome(music, &before), "alice", dec).await, with_two("winter-2"));
+
+        // Scanned: Navidrome moved the record, or made another one for the new path.
+        let after = |id| [before[0], (id, "alice/Act 2/Tune 2.flac", 2), before[2]];
+        for id in ["winter-2", "winter-n2"] {
+            let stub = plain_navidrome(music, &after(id));
+            assert_eq!(mix(stub, "alice", dec).await, with_two(id));
+        }
+
+        // Deleted from the library. The copy of another listener does not stand in for it.
+        let bobs = [before[0], ("winter-b2", "bob/Act 2/Tune 2.flac", 2), before[2]];
+        let without = vec![pick("winter-1"), pick("winter-3")];
+        assert_eq!(mix(plain_navidrome(music, &bobs), "alice", dec).await, without);
+
+        // Another listener keeps the same song: only the copy of their own folder is in their mix.
+        keep_pick(&db, "bob-2", "Promoted", Some(Path::new("/music/bob/Act 2/Tune 2.flac"))).await;
+        let both = [("winter-n2", "alice/Act 2/Tune 2.flac", 2), bobs[1]];
+        assert_eq!(mix(plain_navidrome(music, &both), "bob", dec).await, vec![kept("winter-b2")]);
+
+        // Next year only the songs that match the season come back.
+        sqlx::query("DELETE FROM discovery_tracks WHERE status = 'Pending'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let next = mix(plain_navidrome(music, &after("winter-n2")), "alice", "2027-12-10T12:00:00Z").await;
+        assert_eq!(next, vec![]);
+    }
+
+    #[tokio::test]
+    async fn the_navidrome_playlist_of_a_season_keeps_a_song_added_to_the_library() {
+        let db = test_db::migrated().await;
+        let folder = folder_of(&db, "alice").await;
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path();
+        sqlx::query("UPDATE folders SET path = ? WHERE id = ?")
+            .bind(music.join("alice").to_str().unwrap())
+            .bind(&folder)
+            .execute(&db)
+            .await
+            .unwrap();
+        winter_pick(&db, &folder, music, 1).await;
+        winter_pick(&db, &folder, music, 2).await;
+        let file = music.join("alice/Act 2/Tune 2.flac");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"audio").unwrap();
+        keep_pick(&db, "alice-2", "Promoted", Some(&file)).await;
+
+        let place = NavidromePlace { library_id: 1, path: "alice/Discovery".into() };
+        let staged = |n: u32| format!("alice/Discovery/Seasonal/winter_holiday/{n}.flac");
+        let (one, two) = (staged(1), staged(2));
+        let folder_rules =
+            soulbeet::navidrome::filepath_rules(1, "alice/Discovery/Seasonal/winter_holiday/");
+        let rules_with = |path: &str| {
+            serde_json::json!({
+                "any": [
+                    { "all": folder_rules["all"] },
+                    { "all": [{ "is": { "library_id": 1 } }, { "is": { "filepath": path } }] },
+                ],
+                "sort": "dateAdded",
+                "order": "desc",
+            })
+        };
+        let dec = "2026-12-24T12:00:00Z".parse().unwrap();
+        let reconcile = |stub: &NavidromeStub, now: chrono::DateTime<Utc>| {
+            let (db, client, place) = (db.clone(), stub.client(), place.clone());
+            async move { reconcile_seasonal_playlists_in(&db, &client, "alice", &place, now).await }
+        };
+        let body = |stub: &NavidromeStub, endpoint: &str| -> serde_json::Value {
+            serde_json::from_str(stub.posted(endpoint).last().unwrap()).unwrap()
+        };
+
+        // Before the scan the folder still holds the song, and the new path is already asked for.
+        let stub = plain_navidrome(music, &[("winter-1", &one, 1), ("winter-2", &two, 2)]);
+        stub.answer("/api/playlist", &[r#"{"id":"winter"}"#]);
+        reconcile(&stub, dec).await.unwrap();
+        assert_eq!(body(&stub, "/api/playlist")["rules"], rules_with("alice/Act 2/Tune 2.flac"));
+
+        // No pick is left: the playlist stays for the kept song. The listener moved its file, and
+        // Navidrome followed.
+        sqlx::query("DELETE FROM discovery_tracks WHERE id = 'alice-1'")
+            .execute(&db)
+            .await
+            .unwrap();
+        cleanup_stale_seasonal_playlists_in(&db, &stub.client(), "alice", dec).await.unwrap();
+        let moved = music.join("alice/Polka");
+        std::fs::create_dir(&moved).unwrap();
+        std::fs::rename(&file, moved.join("Tune 2.flac")).unwrap();
+        let stub = plain_navidrome(music, &[("winter-2", "alice/Polka/Tune 2.flac", 2)]);
+        let old = rules_with("alice/Act 2/Tune 2.flac").to_string();
+        let playlist = |rules| {
+            crate::test_navidrome::native_playlist("winter", "Christmas Mix", 1, false, Some(rules))
+        };
+        stub.answer("/api/playlist/winter", &[&playlist(&old)]);
+        reconcile(&stub, dec).await.unwrap();
+        assert_eq!(
+            body(&stub, "/api/playlist/winter"),
+            serde_json::json!({ "rules": rules_with("alice/Polka/Tune 2.flac") })
+        );
+        let stored = || async {
+            let state = ContextualMixStateRow::get_in(&db, "alice", "winter_holiday").await;
+            state.unwrap().unwrap().navidrome_playlist_id
+        };
+        assert_eq!(stored().await.as_deref(), Some("winter"));
+
+        // A library that cannot be read changes nothing.
+        let down = NavidromeStub::start();
+        down.answer_with_status("/api/song", &[(503, "busy")]);
+        assert!(reconcile(&down, dec).await.is_err());
+        assert_eq!(stored().await.as_deref(), Some("winter"));
+
+        // The season is over: the playlist goes, the song stays in the library.
+        let stub = plain_navidrome(music, &[("winter-2", "alice/Polka/Tune 2.flac", 2)]);
+        stub.answer("/api/playlist/winter", &["{}"]);
+        reconcile(&stub, "2027-01-10T12:00:00Z".parse().unwrap()).await.unwrap();
+        assert_eq!(stored().await, None);
+        assert!(moved.join("Tune 2.flac").exists());
+    }
+
+    #[tokio::test]
+    async fn the_playlist_goes_with_the_last_kept_song() {
+        let db = test_db::migrated().await;
+        let folder = folder_of(&db, "alice").await;
+        winter_pick(&db, &folder, Path::new("/music"), 1).await;
+        keep_pick(&db, "alice-1", "Promoted", Some(Path::new("/music/alice/gone.flac"))).await;
+        ContextualMixStateRow::upsert_playlist_id_in(
+            &db, "alice", "winter_holiday", Some("winter"), None,
+        )
+        .await
+        .unwrap();
+        let stub = plain_navidrome(Path::new("/music"), &[]);
+        stub.answer("/api/playlist/winter", &["{}"]);
+        let place = NavidromePlace { library_id: 1, path: "alice/Discovery".into() };
+        let dec = "2026-12-24T12:00:00Z".parse().unwrap();
+        reconcile_seasonal_playlists_in(&db, &stub.client(), "alice", &place, dec).await.unwrap();
         assert!(!has_stored_seasonal_playlist_ids_in(&db, "alice").await.unwrap());
     }
 
@@ -6644,6 +7076,7 @@ mod tests {
             .tracks
             .iter()
             .any(|t| !t.owned && t.song_id == "nd-fresh-reconciled" && t.duration_s == Some(205)));
+        assert!(resolved.tracks.iter().all(|t| !t.seasonal));
     }
 
     #[tokio::test]
@@ -7903,6 +8336,7 @@ mod tests {
             &drive,
             Some(&drive_catalog),
             &[],
+            &[],
             &no_deleted,
             None,
             day1,
@@ -7912,6 +8346,7 @@ mod tests {
             "alice",
             &drive,
             Some(&drive_catalog),
+            &[],
             &[],
             &no_deleted,
             None,
@@ -7951,6 +8386,7 @@ mod tests {
                 "alice",
                 &drive,
                 Some(&drive_catalog),
+                &[],
                 &[],
                 &no_deleted,
                 None,
@@ -7999,6 +8435,7 @@ mod tests {
             &celtic,
             Some(&celtic_catalog),
             &[],
+            &[],
             &no_deleted,
             None,
             day1,
@@ -8021,6 +8458,7 @@ mod tests {
             "alice",
             &valentines,
             Some(&val_catalog),
+            &[],
             &[],
             &no_deleted,
             None,

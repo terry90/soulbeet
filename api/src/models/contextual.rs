@@ -458,11 +458,20 @@ impl ContextualMixDefinitionRow {
         .await
         .map_err(|e| e.to_string())?;
         if res.rows_affected() > 0 {
-            sqlx::query("DELETE FROM contextual_mix_states WHERE slug = ?")
-                .bind(slug)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| e.to_string())?;
+            // Its songs keep the end of the season, and the cleanup needs the playlist's id. A new
+            // mix of the same name starts without the old choices.
+            for sql in [
+                "DELETE FROM contextual_mix_states WHERE slug = ?
+                 AND expires_at IS NULL AND navidrome_playlist_id IS NULL",
+                "UPDATE contextual_mix_states
+                 SET enabled_override = NULL, steering = 'balanced', local_ratio = NULL WHERE slug = ?",
+            ] {
+                sqlx::query(sql)
+                    .bind(slug)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
         }
         tx.commit().await.map_err(|e| e.to_string())?;
         Ok(res.rows_affected() > 0)
@@ -675,6 +684,34 @@ mod tests {
     use crate::models::discovery_history::seen_key;
     use crate::security::SEEDED_ADMIN_ID;
     use shared::recommendation::CandidateSet;
+
+    #[tokio::test]
+    async fn a_deleted_mix_leaves_no_choices_for_the_next_one_of_its_name() {
+        let db = test_db::migrated().await;
+        ContextualMixDefinitionRow::seed_builtins_in(&db).await.unwrap();
+        sqlx::query("UPDATE contextual_mix_definitions SET built_in = 0 WHERE slug = 'winter_holiday'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let slug = "winter_holiday";
+        ContextualMixStateRow::upsert_enabled_override_in(&db, SEEDED_ADMIN_ID, slug, false)
+            .await
+            .unwrap();
+        ContextualMixStateRow::upsert_steering_in(
+            &db, SEEDED_ADMIN_ID, slug, CultureSteering::MoreLocal, 0.9,
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE contextual_mix_states SET expires_at = '2027-01-05'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(ContextualMixDefinitionRow::delete_by_slug_in(&db, slug).await.unwrap());
+        let left = ContextualMixStateRow::get_in(&db, SEEDED_ADMIN_ID, slug).await.unwrap().unwrap();
+        assert_eq!(left.expires_at.as_deref(), Some("2027-01-05"));
+        assert_eq!((left.enabled_override, left.local_ratio), (None, None));
+        assert_eq!(left.steering, "balanced");
+    }
 
     #[tokio::test]
     async fn rejections_match_seen_key_across_punctuation_apostrophes_and_remasters() {

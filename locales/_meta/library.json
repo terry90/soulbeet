@@ -118,6 +118,17 @@
     "max_chars": 48,
     "context": "Tooltip and spoken name of the cover of the desktop mini player while a Drop can be taken back"
   },
+  "undo.removed_from_mix": {
+    "slot": "android_toast",
+    "max_chars": 48,
+    "context": "Notice with Undo after a song was removed from a seasonal mix",
+    "android": "app"
+  },
+  "undo.removed_from_mix_aria": {
+    "slot": "tooltip",
+    "max_chars": 48,
+    "context": "Tooltip and spoken name of the cover of the desktop mini player while the removal from a seasonal mix can be taken back"
+  },
   "undo.deleting": {
     "slot": "android_toast",
     "max_chars": 64,
@@ -151,6 +162,9 @@
   "undo.drop_failed": {
     "context": "The song is back in Discovery"
   },
+  "undo.remove_from_mix_failed": {
+    "context": "The song is back in its seasonal mix"
+  },
   "undo.delete_failed": {
     "context": "The file is still there",
     "android": "app"
@@ -163,6 +177,9 @@
     "context": "The song keeps its favorite and stars"
   },
   "undo.drop_waiting": {
+    "context": "The connection failed after the five seconds. Nothing is lost"
+  },
+  "undo.remove_from_mix_waiting": {
     "context": "The connection failed after the five seconds. Nothing is lost"
   },
   "undo.one_star": {
@@ -186,6 +203,12 @@
     "slot": "android_toast",
     "max_chars": 64,
     "context": "Said after signing out when the server could not be reached. The song is still in Discovery",
+    "android": "app"
+  },
+  "undo.not_removed_from_mix": {
+    "slot": "android_toast",
+    "max_chars": 64,
+    "context": "Said when the server could not be reached. The song is still in its seasonal mix",
     "android": "app"
   },
   "undo.not_deleted": {

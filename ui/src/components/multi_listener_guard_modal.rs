@@ -4,7 +4,9 @@ use dioxus::prelude::*;
 use shared::client::{AlbumDeleteGuardPreview, DeleteGuardPreview, ListenerProtectionKind};
 use soulbeet_i18n::{format as i18n_format, use_i18n, Locale, Translator};
 
-use crate::{ChangingWords, IconLoader, IconShieldAlert, IconTrash2, Modal, OneStarDeletion};
+use crate::{
+    ChangingWords, IconLoader, IconShieldAlert, IconTrash2, Modal, OneStarDeletion, PlayerTrack,
+};
 
 /// Explicit modal decision mode derived from [`DeleteGuardPreview`] aligned with
 /// `api/src/core/curation.rs`.
@@ -39,6 +41,22 @@ pub fn classify_guard_mode(preview: &DeleteGuardPreview) -> GuardModalMode {
         return GuardModalMode::ListenerProtected;
     }
     GuardModalMode::HardBlocked
+}
+
+/// What the check would find for a seasonal song, which needs none: it has never been in the
+/// library. If it was added meanwhile, the server does not drop it.
+pub fn known_guard_preview(track: &PlayerTrack) -> Option<DeleteGuardPreview> {
+    let discovery_track_id = track.discovery_track_id.clone().filter(|_| track.leaves_with_season())?;
+    Some(DeleteGuardPreview {
+        song_id: track.id.clone(),
+        is_pending_discovery: true,
+        discovery_track_id: Some(discovery_track_id),
+        can_delete: true,
+        sole_owner: true,
+        other_listeners: Vec::new(),
+        own_playlists: Vec::new(),
+        block_reason: None,
+    })
 }
 
 /// Human-readable short badge for a [`ListenerProtectionKind`].
@@ -207,7 +225,8 @@ fn OneStarMayDelete(one_star: OneStarDeletion) -> Element {
 ///
 /// While the song is checked (`preview: None`) it offers nothing but `Cancel`, then one of the 4
 /// curation guard states:
-/// 1. `PendingDiscovery`: drops staged track from discovery queue (`Drop Track`).
+/// 1. `PendingDiscovery`: drops staged track from discovery queue (`Drop Track`), or a `seasonal`
+///    song from its mix (`Remove from mix`).
 /// 2. `PermanentDelete`: sole-owner permanent removal from disk (`Delete Permanently`).
 /// 3. `ListenerProtected`: lists protecting listeners and preserves disk file while hiding the song from personal mixes.
 /// 4. `HardBlocked`: displays blocking reason calmly with a single `Close` button.
@@ -215,6 +234,8 @@ fn OneStarMayDelete(one_star: OneStarDeletion) -> Element {
 pub fn MultiListenerGuardModal(
     preview: Option<DeleteGuardPreview>,
     one_star: OneStarDeletion,
+    /// See [`PlayerTrack::leaves_with_season`].
+    seasonal: bool,
     track_title: String,
     #[props(default)] track_artist: Option<String>,
     #[props(default)] busy: bool,
@@ -229,9 +250,30 @@ pub fn MultiListenerGuardModal(
         None => track_title.clone(),
     };
 
+    let (drop_title, drop_btn) = if seasonal {
+        (t.player_remove_from_mix_title(), t.player_remove_from_mix())
+    } else {
+        (t.guard_drop_title(), t.guard_drop_btn())
+    };
+    // Its answer is known from the start, so nothing keeps room for the others.
+    let (titles, offers, room) = if seasonal {
+        (vec![], vec![drop_btn], "")
+    } else {
+        (
+            vec![
+                t.guard_checking_file(),
+                drop_title,
+                t.guard_delete_title(),
+                t.guard_protected_title(),
+                t.guard_unavailable_title(),
+            ],
+            vec![drop_btn, t.guard_delete_btn(), t.guard_hide_from_mixes()],
+            "h-[412px] min-[390px]:h-[294px] sm:h-[204px]",
+        )
+    };
     let (heading, confirm_label) = match mode {
         None => (t.guard_checking_file(), None),
-        Some(GuardModalMode::PendingDiscovery) => (t.guard_drop_title(), Some(t.guard_drop_btn())),
+        Some(GuardModalMode::PendingDiscovery) => (drop_title, Some(drop_btn)),
         Some(GuardModalMode::PermanentDelete) => (t.guard_delete_title(), Some(t.guard_delete_btn())),
         Some(GuardModalMode::ListenerProtected) => {
             (t.guard_protected_title(), Some(t.guard_hide_from_mixes()))
@@ -242,13 +284,7 @@ pub fn MultiListenerGuardModal(
     rsx! {
         GuardDialog {
             title: heading,
-            titles: vec![
-                t.guard_checking_file(),
-                t.guard_drop_title(),
-                t.guard_delete_title(),
-                t.guard_protected_title(),
-                t.guard_unavailable_title(),
-            ],
+            titles,
             subject: track_label,
             checking: mode.is_none(),
             destructive: matches!(
@@ -256,16 +292,14 @@ pub fn MultiListenerGuardModal(
                 Some(GuardModalMode::PendingDiscovery | GuardModalMode::PermanentDelete)
             ),
             confirm: confirm_label.map(String::from),
-            offers: [t.guard_drop_btn(), t.guard_delete_btn(), t.guard_hide_from_mixes()]
-                .map(String::from)
-                .to_vec(),
+            offers: offers.into_iter().map(String::from).collect::<Vec<_>>(),
             busy,
-            room: "h-[412px] min-[390px]:h-[294px] sm:h-[204px]",
+            room,
             on_confirm,
             on_cancel,
 
             if let Some(preview) = preview {
-                SongGuardFindings { preview, one_star }
+                SongGuardFindings { preview, one_star, seasonal }
             } else {
                 p { class: "text-beet-text-secondary", "{t.guard_checking_file_body()}" }
             }
@@ -274,13 +308,21 @@ pub fn MultiListenerGuardModal(
 }
 
 #[component]
-fn SongGuardFindings(preview: DeleteGuardPreview, one_star: OneStarDeletion) -> Element {
+fn SongGuardFindings(
+    preview: DeleteGuardPreview,
+    one_star: OneStarDeletion,
+    #[props(default)] seasonal: bool,
+) -> Element {
     let t = use_i18n();
     rsx! {
         match classify_guard_mode(&preview) {
             GuardModalMode::PendingDiscovery => rsx! {
                 p { class: "text-beet-text-secondary",
-                    "{t.guard_drop_body()}"
+                    if seasonal {
+                        "{t.player_remove_from_mix_body()}"
+                    } else {
+                        "{t.guard_drop_body()}"
+                    }
                 }
             },
             GuardModalMode::PermanentDelete => rsx! {
@@ -783,12 +825,18 @@ mod tests {
     }
 
     fn render_modal(preview: Option<DeleteGuardPreview>) -> String {
+        render_modal_in(Locale::En, preview, false)
+    }
+
+    fn render_modal_in(locale: Locale, preview: Option<DeleteGuardPreview>, seasonal: bool) -> String {
         let mut dom = VirtualDom::new_with_props(
-            |preview: Option<DeleteGuardPreview>| {
+            |(locale, preview, seasonal): (Locale, Option<DeleteGuardPreview>, bool)| {
+                use_context_provider(|| Signal::new(locale));
                 rsx! {
                     MultiListenerGuardModal {
                         preview,
                         one_star: OneStarDeletion::Off,
+                        seasonal,
                         track_title: "Midnight City".to_string(),
                         track_artist: Some("M83".to_string()),
                         on_confirm: |_| {},
@@ -796,7 +844,7 @@ mod tests {
                     }
                 }
             },
-            preview,
+            (locale, preview, seasonal),
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
@@ -870,6 +918,42 @@ mod tests {
             classify_guard_mode(&hard_blocked),
             GuardModalMode::HardBlocked
         );
+    }
+
+    #[test]
+    fn a_seasonal_song_is_asked_about_without_a_check_and_in_its_own_words() {
+        let carol = PlayerTrack {
+            id: "carol".into(),
+            discovery_track_id: Some("pick".into()),
+            is_discovery: true,
+            is_seasonal: true,
+            ..Default::default()
+        };
+        let known = known_guard_preview(&carol).unwrap();
+        assert_eq!(known.discovery_track_id.as_deref(), Some("pick"));
+        assert_eq!(classify_guard_mode(&known), GuardModalMode::PendingDiscovery);
+        // Any other song is checked first.
+        assert_eq!(known_guard_preview(&PlayerTrack { is_seasonal: false, ..carol.clone() }), None);
+        assert_eq!(known_guard_preview(&PlayerTrack { is_discovery: false, ..carol }), None);
+
+        let html = render_modal_in(Locale::En, Some(known.clone()), true);
+        let shown = seen(&html);
+        assert!(shown.contains("Remove from this mix?"), "{shown}");
+        assert!(
+            shown.contains("Soulbeet looks for another song to take its place. Your library does not change."),
+            "{shown}"
+        );
+        assert_eq!(buttons(&shown), ["Cancel", "Remove from mix"]);
+        assert!(!html.to_lowercase().contains("discovery"), "{html}");
+        assert!(!html.contains("h-[412px]") && !html.contains("Delete"), "room for nothing: {html}");
+        for locale in [Locale::De, Locale::Es, Locale::Fr, Locale::Ru] {
+            let t = Translator(locale);
+            let shown = seen(&render_modal_in(locale, Some(known.clone()), true));
+            for text in [t.player_remove_from_mix_title(), t.player_remove_from_mix_body()] {
+                assert!(shown.contains(text), "{text} in {shown}");
+            }
+            assert_eq!(buttons(&shown)[1], t.player_remove_from_mix());
+        }
     }
 
     #[test]

@@ -767,11 +767,15 @@ pub struct FfiTrack {
     /// Its bitrate says nothing about its quality.
     #[uniffi(default = false)]
     pub is_lossless: bool,
+    /// A Discovery song of a seasonal mix. It leaves with its season, so nobody is asked about it.
+    #[uniffi(default = false)]
+    pub is_seasonal: bool,
 }
 
 impl From<LocalTrack> for FfiTrack {
     fn from(v: LocalTrack) -> Self {
         Self {
+            is_seasonal: v.is_seasonal,
             is_lossless: v
                 .suffix
                 .as_deref()

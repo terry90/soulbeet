@@ -21,6 +21,8 @@ pub enum Removal {
     /// Out of Discovery.
     #[default]
     Drop,
+    /// The same for a seasonal song, which was never put to Keep or Drop.
+    FromMix,
     /// The file goes.
     Delete,
     /// The file stays for other listeners, without this listener's favorite.
@@ -28,9 +30,23 @@ pub enum Removal {
 }
 
 impl Removal {
+    pub fn drop_of(track: &PlayerTrack) -> Self {
+        if track.leaves_with_season() {
+            Self::FromMix
+        } else {
+            Self::Drop
+        }
+    }
+
+    /// The song was never in the library, so nothing of it can get lost.
+    pub fn is_drop(self) -> bool {
+        matches!(self, Self::Drop | Self::FromMix)
+    }
+
     pub fn notice(self, t: Translator, title: &str) -> String {
         match self {
             Self::Drop => t.undo_dropped(title),
+            Self::FromMix => t.undo_removed_from_mix(title),
             Self::Delete => t.undo_deleting(title),
             Self::Hide => t.undo_hiding(title),
         }
@@ -40,13 +56,14 @@ impl Removal {
     pub fn undone(self, t: Translator, title: &str, in_queue: bool) -> String {
         match self {
             Self::Drop if !in_queue => t.undo_back_in_discover(title),
-            Self::Drop | Self::Delete | Self::Hide => t.undo_restored(title),
+            Self::Drop | Self::FromMix | Self::Delete | Self::Hide => t.undo_restored(title),
         }
     }
 
     pub fn failure(self, t: Translator, title: &str, error: &str) -> String {
         match self {
             Self::Drop => t.undo_drop_failed(title, error),
+            Self::FromMix => t.undo_remove_from_mix_failed(title, error),
             Self::Delete => t.undo_delete_failed(error, title),
             Self::Hide => t.undo_hide_failed(error, title),
         }
@@ -122,9 +139,11 @@ impl PendingDropQueue {
 
     /// The newest Drop that can still be taken back, also while the notice of another action lies
     /// in front of it, and the title of its song.
-    pub fn open_drop(&self, undo: UndoHost) -> Option<(UndoNotice, &str)> {
-        let mut drops = self.0.iter().rev().filter(|other| other.removal == Removal::Drop);
-        drops.find_map(|other| Some((undo.peek(&other.item.undo_key())?, other.item.title.as_str())))
+    pub fn open_drop(&self, undo: UndoHost) -> Option<(UndoNotice, &str, Removal)> {
+        let mut drops = self.0.iter().rev().filter(|other| other.removal.is_drop());
+        drops.find_map(|other| {
+            Some((undo.peek(&other.item.undo_key())?, other.item.title.as_str(), other.removal))
+        })
     }
 
     /// The song, by either ID, can still be brought back or is on its way.
@@ -282,7 +301,7 @@ impl<L: Fn() -> String + Copy + 'static> SongRemovals<L> {
             })
             .on_leave(move || leave(is_same_leaving()));
         self.undo.offer(match removal {
-            Removal::Drop => offer.group(UNDO_DROPS).alone(),
+            Removal::Drop | Removal::FromMix => offer.group(UNDO_DROPS).alone(),
             Removal::Delete | Removal::Hide => offer.group(UNDO_DELETIONS),
         });
         true
@@ -553,7 +572,7 @@ mod tests {
             let songs = removals(player, undo);
             let shown = move || {
                 let waiting = songs.waiting.peek();
-                waiting.open_drop(undo).map(|(notice, title)| (notice, title.to_string()))
+                waiting.open_drop(undo).map(|(notice, title, _)| (notice, title.to_string()))
             };
             assert!(shown().is_none());
             remove(songs, &log, "a", Removal::Drop);
@@ -575,6 +594,29 @@ mod tests {
             assert_eq!(queue_of(player), "a c a c");
         });
         assert_eq!(log, ["undo a", "send b"]);
+    }
+
+    #[test]
+    fn a_seasonal_song_leaves_as_a_drop_does_and_says_so_in_its_own_words() {
+        let log = with_host(|undo, log, _| async move {
+            let player = listening_to(&["a", "b"]);
+            let songs = removals(player, undo);
+            remove(songs, &log, "a", Removal::FromMix);
+            assert_eq!(undo.latest().unwrap().message, "Removed “a” from the mix");
+            assert_eq!(queue_of(player), "b b");
+            assert!(undo.undo("remove:a"));
+            assert_eq!(queue_of(player), "a b a b");
+            remove(songs, &log, "a", Removal::FromMix);
+            assert_eq!(songs.waiting.peek().open_drop(undo).unwrap().2, Removal::FromMix);
+            remove(songs, &log, "b", Removal::Drop);
+            assert!(!undo.undo("remove:a"), "one Drop waits at a time");
+        });
+        assert_eq!(log[..2], ["undo a", "send a"]);
+        let pick = PlayerTrack { is_discovery: true, ..Default::default() };
+        let carol = PlayerTrack { is_seasonal: true, ..pick.clone() };
+        assert_eq!([&pick, &carol].map(Removal::drop_of), [Removal::Drop, Removal::FromMix]);
+        let t = Translator(crate::Locale::En);
+        assert_eq!(Removal::FromMix.failure(t, "a", "gone"), "Couldn’t remove “a” from the mix: gone");
     }
 
     #[test]

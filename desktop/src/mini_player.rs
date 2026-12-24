@@ -410,7 +410,7 @@ fn SecondLine(
     }
     let track = snap.current_track.unwrap_or_default();
     let warns = snap.place.as_ref().is_some_and(|place| place.mark == PlaceMark::Warning);
-    let is_preview = track.is_discovery && !warns && answer.is_none();
+    let is_preview = track.waits_for_decision() && !warns && answer.is_none();
     let notice = snap.notice.filter(|_| snap.place.is_none());
     let line = answer.or_else(|| snap.place.as_ref().map(|place| place.alone.clone().unwrap_or(place.line.clone())));
     let line = line.unwrap_or_default();
@@ -419,7 +419,7 @@ fn SecondLine(
         .codec_badge
         .as_deref()
         .filter(|_| snap.place.is_none())
-        .map(|badge| if track.is_discovery { (short_quality(badge), badge) } else { (badge, badge) });
+        .map(|badge| if track.waits_for_decision() { (short_quality(badge), badge) } else { (badge, badge) });
 
     rsx! {
         div { class: row,
@@ -628,6 +628,7 @@ mod tests {
                 deadline_ms: ui::monotonic_ms() + 4_000,
             },
             title: title.into(),
+            removal: ui::Removal::Drop,
         });
         snap
     }

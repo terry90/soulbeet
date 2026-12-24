@@ -160,16 +160,16 @@ fn SongName(
                 } else {
                     span { class: "{line}", "{track.artist}" }
                 }
-                if !track.is_discovery && track.is_offline_cached {
+                if !track.waits_for_decision() && track.is_offline_cached {
                     span {
                         class: "size-[6px] rounded-full bg-beet-leaf-glow shrink-0",
                         title: "{t.player_available_offline()}",
                     }
                 }
             }
-            if track.is_discovery || reason.is_some() {
+            if track.waits_for_decision() || reason.is_some() {
                 div { class: "flex items-center gap-[6px] mt-[4px] min-w-0",
-                    if track.is_discovery {
+                    if track.waits_for_decision() {
                         span { class: "shrink-0 px-[6px] py-[2px] rounded-[5px] bg-beet-accent-surface text-beet-accent-text text-[10px] leading-[12px] font-semibold uppercase tracking-wider",
                             "{t.player_disc_badge()}"
                         }

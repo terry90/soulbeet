@@ -1327,6 +1327,17 @@ fn seasonal_discovery_tracks_have_no_per_track_countdown_while_rolling_profiles_
     assert_eq!(discovery_track_days_remaining(&rolling_balanced, &lifetimes), Some(14));
     assert_eq!(discovery_track_days_remaining(&rolling_conservative, &lifetimes), Some(21));
     assert_eq!(discovery_track_days_remaining(&rolling_default, &lifetimes), Some(14));
+
+    // Both stay Discovery songs in the player, but only the rolling one is put to Keep and Drop.
+    for (pick, waits) in [(&seasonal_by_slug, false), (&rolling_balanced, true)] {
+        let mut track = PlayerTrack { id: "song".into(), ..Default::default() };
+        let known = PendingPick::new(pick, &lifetimes);
+        assert!(!known.is_marked_on(&track));
+        known.mark(&mut track);
+        assert!(known.is_marked_on(&track) && track.is_discovery);
+        assert_eq!(track.discovery_track_id.as_deref(), Some(pick.id.as_str()));
+        assert_eq!(track.waits_for_decision(), waits);
+    }
 }
 
 #[test]
@@ -1365,6 +1376,34 @@ fn player_track_pending_drop_predicate_hides_and_restores_by_song_or_discovery_i
     queue.show(&item);
     assert!(!is_player_track_hidden_by_pending_drop(&queue, &track));
     assert!(!is_player_track_hidden_by_pending_drop(&queue, &disc_only));
+}
+
+#[test]
+fn a_seasonal_song_stays_in_its_mix_when_it_is_added_and_leaves_it_when_it_is_removed() {
+    let mut pending = PendingDropQueue::default();
+    let carol = PlayerTrack {
+        id: "carol".into(),
+        is_discovery: true,
+        is_seasonal: true,
+        discovery_track_id: Some("pick".into()),
+        ..Default::default()
+    };
+    let mut added = PlayerState::default();
+    added.queue = vec![carol.clone()];
+    added.apply_curation_update("carol", None, None, true);
+    added.finalize_promoted_discovery("carol", Some("pick"));
+    let added = &added.queue[0];
+    assert!(!added.is_discovery && is_shown_in_mix(&pending, &[], added));
+
+    let item = ui::PendingDropItem::from(&carol);
+    pending.hide(item.clone(), ui::Removal::drop_of(&carol));
+    assert!(!is_shown_in_mix(&pending, &[], &carol));
+    pending.show(&item);
+    assert!(is_shown_in_mix(&pending, &[], &carol), "undone");
+    for gone in [(1, "carol".into(), None), (1, String::new(), Some("pick".into()))] {
+        assert!(!is_shown_in_mix(&pending, &[gone], &carol));
+    }
+    assert!(is_shown_in_mix(&pending, &[(1, String::new(), Some(String::new()))], &carol));
 }
 
 #[test]

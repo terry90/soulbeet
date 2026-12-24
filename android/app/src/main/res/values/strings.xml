@@ -1361,6 +1361,8 @@
     <string name="notifications_unread_dot_aria">Unread</string>
     <string name="notifications_untitled_track">Untitled Song</string>
     <string name="notifications_view">View</string>
+    <string name="player_add_to_library">Add to library</string>
+    <string name="player_add_to_library_failed">Couldn’t add “%1$s” to your library: %2$s</string>
     <string name="player_add_to_up_next">Add to up next</string>
     <string name="player_available_offline">Available offline</string>
     <string name="player_clear_up_next">Clear up next</string>
@@ -1445,6 +1447,7 @@
     <string name="player_favorite_short">Favorite</string>
     <string name="player_favorite_track">Add to favorites</string>
     <string name="player_favorited">Favorited</string>
+    <string name="player_favorited_and_added">Added to favorites and your library</string>
     <string name="player_heart_add_failed">Couldn’t add “%1$s” to favorites. %2$s</string>
     <string name="player_heart_reason_gone">It is no longer in your library.</string>
     <string name="player_heart_reason_refused">Your server didn’t accept the change.</string>
@@ -1486,6 +1489,9 @@
     </plurals>
     <string name="player_refresh_songs">Refresh songs</string>
     <string name="player_remove">Remove</string>
+    <string name="player_remove_from_mix">Remove from mix</string>
+    <string name="player_remove_from_mix_body">Soulbeet looks for another song to take its place. Your library does not change.</string>
+    <string name="player_remove_from_mix_title">Remove from this mix?</string>
     <string name="player_remove_from_queue">Remove from queue</string>
     <string name="player_remove_track_from_queue_aria">Remove %1$s from queue</string>
     <string name="player_removed_song">Removed %1$s</string>
@@ -1976,9 +1982,11 @@
         <item quantity="one">%1$d song wasn’t removed</item>
         <item quantity="other">%1$d songs weren’t removed</item>
     </plurals>
+    <string name="undo_not_removed_from_mix">“%1$s” wasn’t removed from the mix</string>
     <string name="undo_one_star">One star for %1$s. Its file may be deleted at sync.</string>
     <string name="undo_one_star_link">One-star deletion</string>
     <string name="undo_one_star_unknown">One star for %1$s. Its file may be deleted if one-star deletion is on.</string>
+    <string name="undo_removed_from_mix">Removed “%1$s” from the mix</string>
     <string name="undo_restored">Restored “%1$s”</string>
     <string name="undo_unfavorited">Removed from Favorites: %1$s</string>
     <string name="vibe_energy_and_up">%1$s and up</string>

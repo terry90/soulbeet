@@ -10,7 +10,7 @@ import { e2eRoot } from './env.js';
 export const words = (locale: string): Record<string, string> => Object.assign({}, ...['player', 'discover', 'library', 'errors'].map((part) =>
   JSON.parse(readFileSync(join(e2eRoot, '..', 'locales', locale, `${part}.json`), 'utf8'))));
 
-const ok = (data: Record<string, unknown>) => ({
+export const ok = (data: Record<string, unknown>) => ({
   json: { 'subsonic-response': { status: 'ok', version: '1.16.1', ...data } },
 });
 const picks = ['Paper Lanterns', 'Moth Lantern', 'Copper Rooms', 'Low Tide'].map((title, i) => ({

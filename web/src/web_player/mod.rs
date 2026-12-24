@@ -60,7 +60,7 @@ pub use share_inbox::use_shared_songs_requests;
 pub use studio_context::{play_inspected, use_studio, WebStudioContext};
 #[cfg(test)]
 pub(crate) use types::{count_acquire_needs_attention, count_total_needs_attention};
-pub(crate) use types::is_player_track_hidden_by_pending_drop;
+pub(crate) use types::{is_player_track_hidden_by_pending_drop, is_shown_in_mix};
 pub use types::{
     acquire_key, AcquireTrackState, GuardModalState, ManualChoiceModalState, PlaylistModalState,
     TrackCurationOverride,
@@ -210,8 +210,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let triage_tracks = use_signal(Vec::<DiscoveryTrack>::new);
     let triage_loaded_for = use_signal(|| None::<String>);
     let triage_request = use_signal(|| 0u64);
-    let pending_discovery_songs =
-        use_signal::<HashMap<String, (String, Option<u32>)>>(HashMap::new);
+    let pending_discovery_songs = use_signal(HashMap::new);
     let discovery_lifetimes = use_signal::<HashMap<String, u32>>(HashMap::new);
     let contextual_mixes = use_signal(Vec::<ContextualMixSummary>::new);
     let contextual_mixes_gen = use_signal(|| 0u64);

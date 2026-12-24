@@ -1463,6 +1463,8 @@
     <string name="notifications_unread_dot_aria">Непрочитано</string>
     <string name="notifications_untitled_track">Трек без названия</string>
     <string name="notifications_view">Открыть</string>
+    <string name="player_add_to_library">В медиатеку</string>
+    <string name="player_add_to_library_failed">Не удалось добавить «%1$s» в медиатеку: %2$s</string>
     <string name="player_add_to_up_next">Включить следующим</string>
     <string name="player_available_offline">Доступно офлайн</string>
     <string name="player_clear_up_next">Убрать следующие</string>
@@ -1549,6 +1551,7 @@
     <string name="player_favorite_short">В избранное</string>
     <string name="player_favorite_track">Добавить в избранное</string>
     <string name="player_favorited">В избранном</string>
+    <string name="player_favorited_and_added">Добавлено в избранное и медиатеку</string>
     <string name="player_heart_add_failed">Не удалось добавить «%1$s» в избранное. %2$s</string>
     <string name="player_heart_reason_gone">Его больше нет в вашей медиатеке.</string>
     <string name="player_heart_reason_refused">Сервер не принял изменение.</string>
@@ -1594,6 +1597,9 @@
     </plurals>
     <string name="player_refresh_songs">Подобрать другие</string>
     <string name="player_remove">Удалить</string>
+    <string name="player_remove_from_mix">Убрать из микса</string>
+    <string name="player_remove_from_mix_body">Soulbeet подберёт другой трек на замену. Ваша медиатека не изменится.</string>
+    <string name="player_remove_from_mix_title">Убрать из этого микса?</string>
     <string name="player_remove_from_queue">Убрать из очереди</string>
     <string name="player_remove_track_from_queue_aria">Убрать «%1$s» из очереди</string>
     <string name="player_removed_song">Убрано: %1$s</string>
@@ -2176,9 +2182,11 @@
         <item quantity="many">%1$d треков не убраны</item>
         <item quantity="other">%1$d трека не убраны</item>
     </plurals>
+    <string name="undo_not_removed_from_mix">Трек «%1$s» не убран из микса</string>
     <string name="undo_one_star">Одна звезда для %1$s. Файл может быть удалён при синхронизации.</string>
     <string name="undo_one_star_link">Удаление за одну звезду</string>
     <string name="undo_one_star_unknown">Одна звезда для %1$s. Файл может быть удалён, если включено удаление за одну звезду.</string>
+    <string name="undo_removed_from_mix">Трек «%1$s» убран из микса</string>
     <string name="undo_restored">Трек «%1$s» возвращён</string>
     <string name="undo_unfavorited">Убрано из избранного: %1$s</string>
     <string name="vibe_energy_and_up">%1$s и выше</string>

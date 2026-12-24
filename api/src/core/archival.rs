@@ -49,6 +49,7 @@ use crate::models::app_config::AppConfig;
 use crate::models::archival_upgrade::{
     ArchivalUpgradeRow, FastAcquisitionRow, NewArchivalUpgrade, NewFastAcquisition,
 };
+use crate::models::discovery_playlist::DiscoveryTrackRow;
 use crate::models::folder::Folder;
 use crate::models::user::User;
 use crate::models::user_settings::{ArchivalUpgradeMode, UserSettings};
@@ -978,6 +979,11 @@ async fn finalize_completed_upgrade(
     if let Some(new_sid) = new_song_id.as_deref() {
         crate::navidrome_proxy::invalidate_transcode_song(new_sid);
     }
+    if let (Some(old_sid), Some((_, path)), Some(navi_of)) =
+        (row.navidrome_song_id.as_deref(), &verified_target, navidrome)
+    {
+        follow_kept_pick(db, row, navi_of, old_sid, path).await;
+    }
 
     if let (Some(snapshot), Some(target_id), Some((navi, target_path))) =
         (track_ctx.annotations, new_song_id, verified_target)
@@ -1002,6 +1008,36 @@ async fn finalize_completed_upgrade(
     }
 
     complete_upgrade(db, row).await
+}
+
+/// A pick the listener kept as `song_id` stays known at `path`, below the folder of `row`, and in
+/// the playlist of the season it came with.
+async fn follow_kept_pick(
+    db: &SqlitePool,
+    row: &ArchivalUpgradeRow,
+    navidrome: &dyn NavidromeOf,
+    song_id: &str,
+    path: &Path,
+) {
+    let moved = async {
+        let Some(folder) = Folder::get_by_id_in(db, &row.folder_id).await? else {
+            return Ok(());
+        };
+        let path = Path::new(&folder.path).join(path);
+        if DiscoveryTrackRow::move_kept_in(db, &row.user_id, song_id, &path).await?.is_some() {
+            crate::server_fns::discovery::reconcile_in(
+                db,
+                navidrome,
+                crate::config::CONFIG.navidrome_music_path(),
+                &UserId::new(&row.user_id),
+            )
+            .await?;
+        }
+        Ok::<_, String>(())
+    };
+    if let Err(e) = moved.await {
+        warn!("Archival FLAC upgrade {}: its seasonal mix was not updated: {e}", row.id);
+    }
 }
 
 async fn save_pending_playlists(
@@ -4165,6 +4201,18 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .into_owned();
+        // The opus file was a pick once.
+        sqlx::query(
+            "INSERT INTO discovery_tracks
+             (id, song_id, title, artist, album, path, folder_id, profile, status, promoted_path)
+             VALUES ('pick', 'song-old-opus', 'Wake Up', 'Kowloon', 'Come Over', '/staged', ?,
+                     'Balanced', 'Promoted', ?)",
+        )
+        .bind(&folder_id)
+        .bind(album_dir.join("05 Wake Up.opus").to_str().unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
 
         record_fast_acquisition_in(
             &db,
@@ -4447,6 +4495,14 @@ mod tests {
             batches[0].1,
             vec![std::fs::canonicalize(&album_dir).unwrap()]
         );
+
+        // The kept pick is known at its new place.
+        let kept: String =
+            sqlx::query_scalar("SELECT promoted_path FROM discovery_tracks WHERE id = 'pick'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(Path::new(&kept), album_dir.join("05 Wake Up.flac"));
 
         // 3. Navidrome rating, star, and playlist membership were restored onto the new song ID.
         let rating_posts = navi.posted("/rest/setRating");

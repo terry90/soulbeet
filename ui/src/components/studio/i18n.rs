@@ -1051,7 +1051,7 @@ mod tests {
         assert_eq!(format_mix_title(&removed_diwali), "Diwali");
         assert_eq!(
             format_mix_subtitle(&removed_diwali),
-            "Seasonal discovery blend tuned to your taste without shifting your usual recommendations."
+            "Seasonal mix tuned to your taste without shifting your usual recommendations."
         );
     }
 

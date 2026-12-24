@@ -8,7 +8,7 @@ Your Soulbeet folder paths must point to the same physical directories that Navi
 
 ## Soulbeet configuration
 
-Open **Settings > Discovery** on web, desktop or Android while connected to a compatible Soulbeet server. Discovery downloads songs for you to try in your personal music folder. New accounts start with **Comfort Zone**, **Fresh Picks** and **Deep Cuts** on. Each mix aims for ten songs with seven days to review each pick. **Skip live recordings** starts on for new searches and picks. Seasonal mixes start on too, with their own calendar. New seasonal downloads also require Discovery mixes to be on.
+Open **Settings > Discovery** on web, desktop or Android while connected to a compatible Soulbeet server. Discovery downloads songs for you to try in your personal music folder. New accounts start with **Comfort Zone**, **Fresh Picks** and **Deep Cuts** on. Each mix aims for ten songs with seven days to review each pick. **Skip live recordings** starts on for new searches and picks. [Seasonal mixes](#seasonal-packs) start on too. They have their own calendar, and nobody asks you to keep or drop their songs. New seasonal downloads also require Discovery mixes to be on.
 
 Discovery stays pending until there is enough listening data. On the web, check your music folder in **My Library** and link Navidrome in **Account**. Then play, favorite or rate some songs. Discovery uses plays, favorites and ratings of four or five stars. One- and two-star songs are excluded. Discover shows which sources contributed or failed.
 
@@ -87,8 +87,14 @@ Open **Sound Profile & Similar** from any track menu or the Now Playing sheet (`
 
 ### Seasonal Packs
 
-Seasonal Packs are calendar-windowed contextual collections (such as `winter_holiday` and `new_years_eve`, plus custom admin or user mixes) reconciled as Navidrome smart playlists under `Discovery/Seasonal/<slug>/`, with automatic post-expiry cleanup once a seasonal window ends.
+A Seasonal Pack is a mix for a time of the year, such as Christmas or New Year's Eve, or one that you or an admin made. Soulbeet fills it with downloaded songs and with songs of your library that fit. The downloaded ones are not Discovery songs: they do not wait for Keep or Drop, and they are not in the triage list.
 
+- **They stay until the season is over.** The built-in mixes add four to nine grace days. After that Soulbeet deletes the songs you did not add to your library. A mix without dates has no end, so its songs stay for as long as it is on. If you turn such a mix off or delete it, they go 30 days after their download. If you delete a mix with dates, its songs still stay until the end it had.
+- **Add to library** moves the song into your library. It stays in the mix until the season ends, and no other song is downloaded in its place. From then on it is a song of your library like any other. Next year's mix does not include it only because of this.
+- **Remove from mix** deletes the downloaded song and does not suggest it again. Soulbeet looks for another song to take its place. Your library does not change.
+- **The heart** adds the song to your favorites and to your library. It stays in the mix too.
+- **Ratings from other apps** add the song to your library or take it out of the mix, by the [same rule](#ratings-from-other-apps) as for a Discovery pick.
+- **In Navidrome** each pack is a smart playlist of the songs in `Discovery/Seasonal/<slug>/` and the ones you added to your library from there. It is removed when the season is over or no such song is left.
 - **Cultural Taste DNA and steering:** Each user has a `UserCultureProfile` (`home_country`, `preferred_languages`, `local_culture_ratio`, plus inferred regional weights and tags from listening history). You can steer any active Seasonal Pack between more local, balanced, or more international mixes.
 - **Seasonal listening** is excluded from the tracks used to build your regular Discovery mixes. Reported plays can still affect listening statistics and suggestions based on artists.
 
@@ -135,7 +141,7 @@ Start an on-demand radio queue from any track or artist across Web (track menus,
 - The Soulseek server silently drops searches that contain a phrase on its exclusion list, often a well-known artist name or title. A search no peer answers is sent again with wildcards in place of some words ([mcp.md, Known limits](mcp.md#known-limits) explains how). A track whose search found nothing in 3 runs in a row is not searched again.
 - After a run imports tracks, Soulbeet starts a Navidrome scan and waits up to two minutes for it. Navidrome lets only admins start one, so for a user whose Navidrome account is not an admin, Soulbeet starts it with your configured Navidrome Admin Service Account (or another linked admin account). When no linked account may scan, the tracks appear at Navidrome's next own scan (file watcher or scan schedule). [mcp.md, "Navidrome scans"](mcp.md#navidrome-scans) says more.
 - **`song_id` reconciliation:** If a newly imported pending discovery track is not yet linked to its Navidrome `song_id` (for example while Navidrome finishes scanning), Soulbeet reconciles pending tracks against Navidrome's index right after generation scans and lazily whenever triage queues, discovery tracks, or contextual mixes are loaded.
-- The server checks for gaps, expired picks and rating changes about every six hours. Each song has its own review period. A failed rating check can delay expiry. Seasonal picks follow their own dates.
+- The server checks for gaps, expired picks and rating changes about every six hours. Each song has its own review period. A failed rating check can delay expiry. Songs of a [Seasonal Pack](#seasonal-packs) stay until their season is over.
 
 ## Ratings from other apps
 

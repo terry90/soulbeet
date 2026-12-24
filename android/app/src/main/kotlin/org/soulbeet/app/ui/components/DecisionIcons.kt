@@ -16,6 +16,7 @@ internal object DecisionIcons {
     val Heart = icon("Heart", HEART)
     val HeartFilled = icon("HeartFilled", HEART, filled = true)
     val Keep = icon("Keep", "M20 6L9 17l-5 -5", width = 2.5f)
+    val AddToLibrary = icon("AddToLibrary", "M5 12h14", "M12 5v14")
     val Remove = icon(
         "Remove",
         "M3 6h18",

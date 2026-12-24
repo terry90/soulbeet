@@ -121,6 +121,7 @@ fn library_song_to_player_track(item: &LibrarySongItem, t: Translator) -> Player
         cover_art_id: (!cover_id.is_empty()).then_some(cover_id),
         duration_secs: (item.duration > 0).then_some(item.duration),
         is_discovery: false,
+        is_seasonal: false,
         discovery_track_id: None,
         days_remaining: None,
         starred: item.starred,

@@ -895,9 +895,8 @@ async fn collect_seasonal_work_for_slugs_in(
             }
         }
         let existing =
-            DiscoveryTrackRow::get_pending_by_folder_and_pack_in(db, folder_id, &def.slug)
+            crate::core::discovery::seasonal_pack_size_in(db, user_id, folder_id, &def.slug, now)
                 .await
-                .map(|v| v.len())
                 .unwrap_or(0);
         let needed = (def.target_tracks as usize).saturating_sub(existing);
         if needed > 0 {
@@ -1112,21 +1111,14 @@ pub async fn remove_discovery_track(req: TrackActionRequest) -> Result<(), Serve
     )
     .await
     .map_err(|n| failure_error(n.into_failure()))?;
-    crate::core::listenbrainz_feedback::spawn_publish_if_enabled(
+    crate::core::listenbrainz_feedback::spawn_publish_drop(
         (*crate::db::DB).clone(),
         &auth.0.user_id,
         recording_mbid.as_deref(),
-        soulbeet::listenbrainz::models::FeedbackScore::Hate,
+        &removed,
     );
+    LiveDiscovery.refill_season(&user, &removed);
     crate::core::scan::spawn_quick_scan(user);
-    if let Some(pack_slug) = removed
-        .pack_slug
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        schedule_seasonal_refill(auth.0.user_id.clone(), pack_slug.to_string());
-    }
     Ok(())
 }
 
@@ -1388,6 +1380,17 @@ impl DiscoveryEffects for LiveDiscovery {
         profiles: Vec<shared::recommendation::DiscoveryProfile>,
     ) {
         start_targeted_rolling_generation(&user.to_string(), profiles).await;
+    }
+
+    fn scan_kept_seasonal(&self, user: &UserId) {
+        let user = user.clone();
+        tokio::spawn(async move {
+            // The playlist asks for the new path before the scan empties the old one.
+            if let Err(e) = reconcile_discovery_playlists(user.as_str()).await {
+                warn!("Could not update the seasonal playlists of {user} after a keep: {e}");
+            }
+            crate::core::scan::spawn_quick_scan(user);
+        });
     }
 
     async fn import(
@@ -3268,9 +3271,12 @@ async fn generate_seasonal_packs_with_work(
         return Err(crate::core::recommend::no_listening_data());
     }
 
-    // Never re-download tracks already pending in discovery.
-    if let Ok(pending_all) = DiscoveryTrackRow::pending_for_user_in(&crate::db::DB, user_id).await {
-        for dt in pending_all {
+    // Never re-download tracks already pending in discovery, or kept and not scanned yet.
+    if let (Ok(pending_all), Ok(kept)) = (
+        DiscoveryTrackRow::pending_for_user_in(&crate::db::DB, user_id).await,
+        crate::core::discovery::kept_this_season_in(&crate::db::DB, user_id, now).await,
+    ) {
+        for dt in pending_all.into_iter().chain(kept) {
             profile.known.add_track(&TrackRef {
                 is_live: false,
                 artist: ArtistRef {
@@ -4013,7 +4019,7 @@ pub async fn reconcile_discovery_playlists(user_id: &str) -> Result<(), String> 
 /// default library here (NAVIDROME_MUSIC_PATH). Each playlist is changed in place, so its id
 /// stays the one clients hold. The error names every profile that failed.
 #[cfg(feature = "server")]
-async fn reconcile_in(
+pub(crate) async fn reconcile_in(
     db: &sqlx::SqlitePool,
     navidrome: &dyn crate::core::index::NavidromeOf,
     music_path: Option<&std::path::Path>,
@@ -4024,6 +4030,7 @@ async fn reconcile_in(
     let user_id = user.to_string();
     // Taken before the settings are read, so a run waiting for it reads the ids the other stored.
     let _reconciling = lock(&discovery_key(&user_id)).await;
+    let now = chrono::Utc::now();
     let settings = UserSettings::get_in(db, &user_id).await?;
     if !settings.discovery_enabled {
         // Even with Discovery off, retry cleanup of any disabled/empty seasonal Navidrome
@@ -4034,8 +4041,13 @@ async fn reconcile_in(
         {
             if let Ok(navi) = navidrome.navidrome_of(user).await {
                 if let Err(e) =
-                    crate::core::contextual::cleanup_stale_seasonal_playlists_in(db, &navi, &user_id)
-                        .await
+                    crate::core::contextual::cleanup_stale_seasonal_playlists_in(
+                        db,
+                        &navi,
+                        &user_id,
+                        now,
+                    )
+                    .await
                 {
                     warn!(
                         "Failed to clean up stale seasonal playlists for user {}: {}",
@@ -4053,7 +4065,7 @@ async fn reconcile_in(
         {
             if let Ok(navi) = navidrome.navidrome_of(user).await {
                 let _ = crate::core::contextual::cleanup_stale_seasonal_playlists_in(
-                    db, &navi, &user_id,
+                    db, &navi, &user_id, now,
                 )
                 .await;
             }
@@ -4069,7 +4081,10 @@ async fn reconcile_in(
             .any(|track| track.pack_slug.is_none() && track.profile == profile.name())
     });
     let needs_seasonal = (settings.discovery_seasonal_enabled
-        && pending.iter().any(DiscoveryTrack::is_seasonal))
+        && (pending.iter().any(DiscoveryTrack::is_seasonal)
+            || !crate::core::discovery::kept_this_season_in(db, &user_id, now)
+                .await?
+                .is_empty()))
         || crate::core::contextual::has_stored_seasonal_playlist_ids_in(db, &user_id).await?;
     if selected_profiles.is_empty() && !needs_seasonal {
         return Ok(());
@@ -4096,7 +4111,7 @@ async fn reconcile_in(
             .unwrap_or(false)
         {
             let _ = crate::core::contextual::cleanup_stale_seasonal_playlists_in(
-                db, &navi, &user_id,
+                db, &navi, &user_id, now,
             )
             .await;
         }
@@ -4124,7 +4139,7 @@ async fn reconcile_in(
         &navi,
         &user_id,
         &discovery,
-        chrono::Utc::now(),
+        now,
     )
     .await
     {
@@ -4250,14 +4265,14 @@ async fn reconcile_playlist(
 ) -> Result<Reconciled, String> {
     use soulbeet::navidrome::{filepath_rules, SmartPlaylistChange};
 
-    let prefix = place.song_prefix();
+    let rules = filepath_rules(place.library_id, &place.song_prefix());
     let existing = match stored_id {
         Some(id) => navi.get_native_playlist(id).await.map_err(|e| e.to_string())?,
         None => None,
     };
     let Some(playlist) = existing else {
         let id = navi
-            .create_smart_playlist(name, comment, place.library_id, &prefix)
+            .create_smart_playlist(name, comment, &rules)
             .await
             .map_err(|e| e.to_string())?;
         return Ok(Reconciled::Created(id));
@@ -4265,7 +4280,6 @@ async fn reconcile_playlist(
     if !playlist.is_smart() || !playlist.owner_name.eq_ignore_ascii_case(navi.username()) {
         return Err("The stored playlist is no longer this listener's smart playlist".into());
     }
-    let rules = filepath_rules(place.library_id, &prefix);
     let change = SmartPlaylistChange {
         name: (playlist.name != name).then_some(name),
         rules: (playlist.rules.as_ref() != Some(&rules)).then_some(&rules),
@@ -5873,6 +5887,42 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_season_with_only_kept_songs_gets_its_playlist() {
+            let db = discovering("{}").await;
+            let mix = json!({
+                "slug": "polka", "kind": "seasonal", "custom_name": "Polka",
+                "theme_tags": ["polka"],
+            });
+            let mix = serde_json::from_value(mix).unwrap();
+            let alice = crate::core::test_ctx("alice");
+            crate::core::contextual::upsert_mix_definition_in(&db, &alice, mix).await.unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let kept = dir.path().join("alice/Act/Tune.flac");
+            std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+            std::fs::write(&kept, b"audio").unwrap();
+            sqlx::query("UPDATE folders SET path = ?")
+                .bind(dir.path().join("alice").to_str().unwrap())
+                .execute(&db)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE discovery_tracks SET status = 'Promoted', pack_slug = 'polka',
+                 profile = 'Seasonal:polka', promoted_path = ?",
+            )
+            .bind(kept.to_str().unwrap())
+            .execute(&db)
+            .await
+            .unwrap();
+            let navi = NavidromeStub::start();
+            navi.answer("/api/playlist", &[&native_playlist("pl", "Polka", 1, false, None)]);
+            let of = NavidromeFor(Ok(navi.client()));
+            reconcile_in(&db, &of, Some(dir.path()), &UserId::new("alice")).await.unwrap();
+            let made = sent(&navi, "/api/playlist");
+            assert_eq!(made.len(), 1);
+            assert!(made[0].to_string().contains("alice/Act/Tune.flac"), "{}", made[0]);
+        }
+
+        #[tokio::test]
         async fn a_reconcile_waits_for_the_one_running_for_the_same_user() {
             use crate::core::playlists::{discovery_key, lock};
 
@@ -6445,6 +6495,54 @@ mod tests {
         tokio::time::advance(SEASONAL_REFILL_DEBOUNCE).await;
         done.notified().await;
         assert_eq!(calls.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_song_kept_from_a_seasonal_mix_needs_no_other_song_until_it_is_gone() {
+        let db = crate::db::test_db::migrated().await;
+        let folder = crate::core::folder_of(&db, "alice").await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("kept.flac");
+        std::fs::write(&file, b"audio").unwrap();
+        for n in 1..=25 {
+            sqlx::query(
+                "INSERT INTO discovery_tracks
+                 (id, title, artist, album, path, folder_id, profile, status, created_at, pack_slug)
+                 VALUES (?1, ?1, ?1, 'Album', '/music/' || ?1, ?2, 'Seasonal:winter_holiday',
+                         'Pending', '2026-12-02 12:00:00', 'winter_holiday')",
+            )
+            .bind(n.to_string())
+            .bind(&folder)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        let needed = |now: &'static str| {
+            let (db, folder) = (db.clone(), folder.clone());
+            async move {
+                let only = std::collections::HashSet::from(["winter_holiday".to_string()]);
+                let now = now.parse().unwrap();
+                let work = super::collect_seasonal_work_for_slugs_in(
+                    &db, "alice", &folder, now, Some(&only),
+                )
+                .await
+                .unwrap()
+                .1;
+                work.first().map_or(0, |(_, _, needed)| *needed)
+            }
+        };
+        let dec = "2026-12-24T12:00:00Z";
+        assert_eq!(needed(dec).await, 0);
+        sqlx::query("UPDATE discovery_tracks SET status = 'Promoted', promoted_path = ? WHERE id = '7'")
+            .bind(file.to_str().unwrap())
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(needed(dec).await, 0, "the kept song is still in the mix");
+        // Next year it leaves room for a new song.
+        assert_eq!(needed("2027-12-10T12:00:00Z").await, 1);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(needed(dec).await, 1, "deleted from the library");
     }
 
     #[tokio::test]

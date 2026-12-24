@@ -3,10 +3,11 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
+use super::discovery_decision::DecisionMenuItem;
 use super::{DecisionOff, DrawerTab, MenuTone, StudioMenuButton, StudioMenuDivider, StudioMenuItem};
 use crate::{
-    use_player, DecisionSong, Decisions, IconHeart, IconInfo, IconListMusic,
-    IconListPlus, IconMic2, IconRadio, IconShare2, IconTrash2, PlayerTrack, SongDecision,
+    use_player, DecisionSong, IconInfo, IconListMusic, IconListPlus, IconMic2, IconRadio,
+    IconShare2, IconTrash2, PlayerTrack, SongDecision,
 };
 
 /// The song, the middle and the right end. The right end is as wide as the song where it can be,
@@ -185,9 +186,7 @@ pub(super) fn SongMenu(
 ) -> Element {
     let t = use_i18n();
     let player = use_player();
-    let decisions = use_hook(try_consume_context::<Decisions>);
-    let being_kept = decisions
-        .is_some_and(|decisions| decisions.running(&DecisionSong::from(&track).ids).is_some());
+    let ids = DecisionSong::from(&track).ids;
     let in_library = !track.is_discovery && !track.id.is_empty();
     let with_song = |on_pick: EventHandler<PlayerTrack>| {
         let track = track.clone();
@@ -202,20 +201,17 @@ pub(super) fn SongMenu(
             title: track.title.clone(),
             subtitle: track.artist.clone(),
             open,
-            if track.is_discovery && given_up >= GivenUp::ThirdChoice {
-                StudioMenuItem {
-                    icon: rsx! { IconHeart { size: 16 } },
-                    label: t.player_favorite_and_keep(),
-                    disabled: being_kept,
-                    says_why: off.is_some(),
-                    on_pick: move |()| on_decide.call(SongDecision::FavoriteAndKeep),
-                }
+            if track.waits_for_decision() && given_up >= GivenUp::ThirdChoice {
+                DecisionMenuItem { ids: ids.clone(), decision: SongDecision::FavoriteAndKeep, off, on_decide }
             }
             StudioMenuItem {
                 icon: rsx! { IconRadio { size: 16 } },
                 label: t.player_start_track_radio(),
                 says_why: off.is_some(),
                 on_pick: move |()| on_decide.call(SongDecision::Radio),
+            }
+            if track.leaves_with_season() {
+                DecisionMenuItem { ids: ids.clone(), decision: SongDecision::AddToLibrary, off, on_decide }
             }
             if let Some(add) = on_add_to_playlist.filter(|_| in_library) {
                 StudioMenuItem {
@@ -237,6 +233,10 @@ pub(super) fn SongMenu(
                     label: t.player_track_inspector(),
                     on_pick: move |()| on_inspect.call(()),
                 }
+            }
+            if track.leaves_with_season() {
+                StudioMenuDivider {}
+                DecisionMenuItem { ids, decision: SongDecision::RemoveFromMix, off, on_decide }
             }
             if in_library && !player.offline_only() {
                 StudioMenuDivider {}
@@ -462,6 +462,30 @@ mod tests {
         }
         let html = menu(own, GivenUp::Inspector, Now::default());
         assert!(html.contains("Track Inspector"), "{html}");
+    }
+
+    #[test]
+    fn a_seasonal_song_can_be_added_and_taken_out_from_its_menu() {
+        let seasonal = PlayerTrack {
+            id: "carol".into(),
+            is_discovery: true,
+            is_seasonal: true,
+            ..Default::default()
+        };
+        for (off, faded) in [(None, 0), (Some(DecisionOff::Away), 3)] {
+            let html = menu(seasonal.clone(), GivenUp::ThirdChoice, Now { off, ..Now::default() });
+            let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text} in {html}"));
+            assert_eq!(html.matches("role=\"menuitem\"").count(), 3, "{html}");
+            assert!(at("Add to library") < at("role=\"separator\""), "{html}");
+            assert!(at("role=\"separator\"") < at("Remove from mix"), "{html}");
+            assert_eq!(html.matches("aria-disabled=true").count(), faded, "{html}");
+            for never in ["Delete from Library", "Drop", "keep"] {
+                assert!(!html.contains(never), "{never} in {html}");
+            }
+        }
+        let added = PlayerTrack { is_discovery: false, ..seasonal };
+        let html = menu(added, GivenUp::Nothing, Now::default());
+        assert!(html.contains("Delete from Library") && !html.contains("Remove from mix"), "{html}");
     }
 
     #[component]

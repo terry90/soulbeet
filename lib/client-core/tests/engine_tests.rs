@@ -1640,6 +1640,7 @@ async fn lru_cache_eviction_subsonic_error_guard_and_path_safety() {
                 last_played_at: None,
                 musicbrainz_id: None,
                 is_discovery: false,
+                is_seasonal: false,
                 created_at: None,
                 rg_track_gain: None,
                 rg_album_gain: None,
@@ -2519,6 +2520,7 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
         false,
     )
     .await
+            is_seasonal: false,
     .unwrap();
     upsert_track(
         core.pool(),
@@ -2557,6 +2559,7 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
         false,
     )
     .await
+            is_seasonal: false,
     .unwrap();
     upsert_artist(
         core.pool(),
@@ -2926,6 +2929,7 @@ async fn android_auto_browse_bounds_az_buckets_voice_search_and_ignition_resumpt
             false,
         )
         .await
+                is_seasonal: false,
         .unwrap();
     }
 
@@ -3343,6 +3347,7 @@ async fn outbox_separates_keep_drop_star_from_ratings_and_hides_empty_seasonal_p
             false,
         )
         .await
+                is_seasonal: false,
         .unwrap();
         sqlx::query(
             "INSERT INTO discovery_tracks (id, song_id, artist, title, status, updated_at) VALUES (?, ?, 'Artist', ?, 'pending', ?)",
@@ -3972,6 +3977,7 @@ async fn hardening_fts5_nfd_auto_the_sort_corrupt_session_and_full_sync_prune() 
         false,
     )
     .await
+            is_seasonal: false,
     .unwrap();
 
     let nfd_res = core
@@ -4204,6 +4210,7 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
         false,
     )
     .await
+            is_seasonal: false,
     .unwrap();
     upsert_track(
         core.pool(),
@@ -4242,6 +4249,7 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
         false,
     )
     .await
+            is_seasonal: false,
     .unwrap();
     upsert_discovery_track(
         core.pool(),
@@ -4684,6 +4692,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
         false,
     )
     .await
+            is_seasonal: false,
     .unwrap();
     upsert_track(
         core.pool(),
@@ -4722,6 +4731,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
         false,
     )
     .await
+            is_seasonal: false,
     .unwrap();
     sqlx::query(
         "INSERT INTO offline_downloads (track_id, local_path, format, bit_rate, size_bytes, pinned, pin_source, downloaded_at, last_accessed_at) VALUES ('tr-off', '/tmp/tr-off.opus', 'opus', 160, 1024, 1, 'track', ?, ?)",
@@ -4768,6 +4778,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
         false,
     )
     .await
+            is_seasonal: false,
     .unwrap();
 
     // 4. Artists: Alpha (fetched next) and Zeta (excluded by limit=6)
@@ -4943,6 +4954,7 @@ async fn playlist_nodes_have_sleeves_and_a_fallback_cover() {
         false,
     )
     .await
+            is_seasonal: false,
     .unwrap();
 
     // Custom smart playlist with explicit Navidrome pl-* collage cover art
@@ -5877,6 +5889,7 @@ async fn delete_playlist_local_removes_playlist_tracks_pins_and_rejects_syntheti
         false,
     )
     .await
+            is_seasonal: false,
     .unwrap();
 
     // Seed a cached offline file for tr-del-1 so pin recomputation is exercised too.
@@ -6050,6 +6063,7 @@ async fn list_tracks_sorts_filters_and_paginates_accurately() {
     }
 
     let seed = vec![
+            is_seasonal: false,
         LocalTrack {
             created_at: Some("2024-01-01T00:00:00Z".into()),
             ..make_track("t1", "alpha", "Charlie", "B-Album", 1, 200, Some(2005), true, 4, 10, 100)
@@ -6387,6 +6401,7 @@ async fn list_tracks_recently_added_uses_created_at_with_album_fallback_and_igno
     };
 
     // t_old has oldest created_at (2024) but HUGE updated_at (e.g. just starred/rated).
+            is_seasonal: false,
     upsert_track(
         core.pool(),
         &base_track("t_old", None, Some("2024-01-10T00:00:00Z"), 9_999_999),
@@ -6991,6 +7006,73 @@ async fn discovery_tracks_hydrate_across_all_read_paths_and_suppress_outbox_scro
     use client_core::models::{
         LocalAlbum, LocalDiscoveryTrack, LocalPlaylist, LocalTrack, TrackListQuery,
     };
+/// A song of a seasonal mix is staged like any other pick, so its plays stay previews. But it
+/// leaves with its season, and every read says so, however the song is known.
+#[tokio::test]
+async fn a_seasonal_song_is_told_apart_from_a_pick_that_waits() {
+    use client_core::db::{get_track, list_tracks};
+    use client_core::models::TrackListQuery;
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000)).await.unwrap();
+    for (id, path, flagged) in [
+        ("by-slug", "Carol/One.m4a", false),
+        ("by-profile", "Carol/Two.m4a", true),
+        ("by-path", "terry/Discovery/Seasonal/winter_holiday/Three.m4a", false),
+        ("rolling", "terry/Discovery/Balanced/Four.flac", true),
+        ("owned", "Carol/Five.flac", false),
+    ] {
+        sqlx::query(
+            "INSERT INTO tracks (id, title, artist_name, album_name, path, is_discovery, updated_at) \
+             VALUES (?, ?, 'Carol', 'Album', ?, ?, 0)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(path)
+        .bind(flagged)
+        .execute(core.pool())
+        .await
+        .unwrap();
+    }
+    for (song, profile, mix) in [
+        ("by-slug", "Balanced", Some("winter_holiday")),
+        ("by-profile", "Seasonal:winter_holiday", None),
+        ("rolling", "Balanced", None),
+    ] {
+        sqlx::query(
+            "INSERT INTO discovery_tracks (id, song_id, artist, title, profile_slug, mix_slug, status, updated_at) \
+             VALUES ('dt-' || ?1, ?1, 'Carol', ?1, ?2, ?3, 'pending', 0)",
+        )
+        .bind(song)
+        .bind(profile)
+        .bind(mix)
+        .execute(core.pool())
+        .await
+        .unwrap();
+    }
+
+    let page = list_tracks(core.pool(), &TrackListQuery::default()).await.unwrap();
+    let mut told: Vec<_> = page
+        .tracks
+        .iter()
+        .map(|t| (t.id.as_str(), t.is_discovery, t.is_seasonal))
+        .collect();
+    told.sort_unstable();
+    assert_eq!(
+        told,
+        [
+            ("by-path", true, true),
+            ("by-profile", true, true),
+            ("by-slug", true, true),
+            ("owned", false, false),
+            ("rolling", true, false),
+        ]
+    );
+    let alone = get_track(core.pool(), "by-slug").await.unwrap().unwrap();
+    assert!(alone.is_discovery && alone.is_seasonal);
+    assert_eq!(core.classify_discovery("by-slug").await.unwrap(), Some(true), "still a preview");
+}
+
 
     let state = Arc::new(StubState::default());
     let base_url = start_stub_server(state.clone()).await;
@@ -7042,6 +7124,7 @@ async fn discovery_tracks_hydrate_across_all_read_paths_and_suppress_outbox_scro
 
     upsert_album(
         core.pool(),
+        is_seasonal: false,
         &LocalAlbum {
             id: "al-mix".to_string(),
             name: "Mixed Album".to_string(),
@@ -7570,6 +7653,7 @@ async fn outbox_drop_purges_track_sonic_offline_and_excludes_from_endless_while_
         false,
     )
     .await
+            is_seasonal: false,
     .unwrap();
 
     // Seed bidirectional sonic neighbor edges + sonic metadata for s1 <-> s2 and s1 <-> s-owned.
@@ -10499,6 +10583,7 @@ async fn sync_preserves_server_triage_order_and_caches_more_than_12_mixes_with_t
                                 reason: None,
                                 culture_bucket: None,
                                 suffix: Some("flac".into()),
+                                seasonal: false,
                                 content_type: Some("audio/flac".into()),
                             },
                             ContextualMixTrack {
@@ -10514,6 +10599,7 @@ async fn sync_preserves_server_triage_order_and_caches_more_than_12_mixes_with_t
                                 reason: None,
                                 culture_bucket: None,
                                 suffix: Some("flac".into()),
+                                seasonal: false,
                                 content_type: Some("audio/flac".into()),
                             },
                         ],
@@ -10724,6 +10810,7 @@ async fn auto_pin_drive_mix_pins_rotates_evicts_and_releases_on_toggle_off() {
             false,
         )
         .await
+                is_seasonal: false,
         .unwrap();
     }
 
@@ -10866,6 +10953,7 @@ async fn offline_drive_mix_excludes_low_ratings_caps_artists_and_ranks_by_audio_
 
     // Seed 1-star and 2-star tracks (must be excluded), plus punchy vs quiet tracks at 0% sonic meta,
     // plus 5 tracks by the same artist + 30 tracks by distinct artists to verify artist diversity cap.
+        is_seasonal: false,
     upsert_track(core.pool(), &make_track("bad-1", "BadOne", 1, true, Some(-8.0)), false)
         .await
         .unwrap();
@@ -11068,6 +11156,7 @@ async fn weather_coordinates_rounding_validation_and_valid_until_stale_gating() 
                             reason: None,
                             culture_bucket: None,
                             suffix: Some("flac".into()),
+                            seasonal: false,
                             content_type: Some("audio/flac".into()),
                         }],
                         prefetch_candidates: vec![],
@@ -11259,6 +11348,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
                             reason: None,
                             culture_bucket: None,
                             suffix: Some("opus".into()),
+                            seasonal: false,
                             content_type: Some("audio/ogg".into()),
                         }],
                         prefetch_candidates: vec![],
@@ -11318,6 +11408,7 @@ async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without
         false,
     )
     .await
+            is_seasonal: false,
     .unwrap();
 
     core.sync_contextual_mixes_if_stale(true).await.unwrap();
@@ -12455,6 +12546,7 @@ async fn offline_exclusions_filters_deleted_and_truncated_private_cached_files()
             false,
         )
         .await
+                is_seasonal: false,
         .unwrap();
 
         let file_path = dir.path().join("audio").join(format!("{id}.flac"));

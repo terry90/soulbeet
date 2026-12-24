@@ -1466,11 +1466,11 @@ async fn drop_pending_discovery(
         return Err(failure);
     }
 
-    listenbrainz_feedback::spawn_publish_if_enabled(
+    listenbrainz_feedback::spawn_publish_drop(
         guard.db.clone(),
         &ctx.user_id,
         recording_mbid.as_deref(),
-        FeedbackScore::Hate,
+        &track,
     );
 
     if !song_id.is_empty() && track.song_id.as_deref() != Some(song_id) {

@@ -1,6 +1,6 @@
 //! The buttons for a decision about a song, the same in every place: Drop, Favorite & keep and
 //! Keep for a Discovery song, and in the same three places Remove, Favorite and Radio for a song
-//! of the library.
+//! of the library. A seasonal song has Remove from mix, Add to library and Radio there.
 
 use std::rc::Rc;
 
@@ -9,11 +9,11 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     monotonic_ms, sleep_ms, ChangingWords, DecisionSong, Decisions, IconCheck, IconHeart,
-    IconLoader, IconRadio, IconSkipForward, IconThumbsDown, IconTrash2, SongDecision, WordForm,
-    NEXT_SONG_LOCK_MS,
+    IconLoader, IconPlus, IconRadio, IconSkipForward, IconThumbsDown, IconTrash2, SongDecision,
+    WordForm, NEXT_SONG_LOCK_MS,
 };
 
-use super::{use_decision_off, DecisionOff};
+use super::{use_decision_off, DecisionOff, MenuTone, StudioMenuItem};
 
 /// How long "Kept" stands in the place of Keep.
 const KEPT_MS: u32 = 2_000;
@@ -69,8 +69,20 @@ pub enum DecisionStage {
     Kept,
     /// Kept here. The circles hold their places until the song changes.
     KeptBefore,
+    /// A seasonal song. It can be added, and nobody has to decide.
+    Seasonal,
     /// A song of the library.
     Own,
+}
+
+impl DecisionStage {
+    /// Nobody has to decide, so circles show nothing but the heart.
+    fn has_only_a_heart(self) -> bool {
+        matches!(
+            self,
+            Self::Own | Self::Seasonal | Self::Saving(SongDecision::AddToLibrary | SongDecision::Favorite(_))
+        )
+    }
 }
 
 /// What one of the three places shows and does. `None` for the decision: it only says something.
@@ -81,6 +93,8 @@ pub(super) enum Face {
     Keep,
     Kept,
     Remove,
+    RemoveFromMix,
+    AddToLibrary,
     Heart { on: bool },
     Radio,
     Next,
@@ -93,6 +107,8 @@ impl From<SongDecision> for Face {
             SongDecision::FavoriteAndKeep => Self::FavoriteAndKeep,
             SongDecision::Keep => Self::Keep,
             SongDecision::Remove => Self::Remove,
+            SongDecision::RemoveFromMix => Self::RemoveFromMix,
+            SongDecision::AddToLibrary => Self::AddToLibrary,
             SongDecision::Favorite(on) => Self::Heart { on: !on },
             SongDecision::Radio => Self::Radio,
         }
@@ -107,6 +123,8 @@ impl Face {
             Self::Keep => SongDecision::Keep,
             Self::Kept | Self::Next => return None,
             Self::Remove => SongDecision::Remove,
+            Self::RemoveFromMix => SongDecision::RemoveFromMix,
+            Self::AddToLibrary => SongDecision::AddToLibrary,
             Self::Heart { on } => SongDecision::Favorite(!on),
             Self::Radio => SongDecision::Radio,
         })
@@ -119,6 +137,8 @@ impl Face {
             Self::Keep => t.player_keep(),
             Self::Kept => t.player_kept(),
             Self::Remove => t.player_remove(),
+            Self::RemoveFromMix => t.player_remove_from_mix(),
+            Self::AddToLibrary => t.player_add_to_library(),
             Self::Heart { on: false } => t.player_favorite_short(),
             Self::Heart { on: true } => t.player_favorited(),
             Self::Radio => t.player_radio(),
@@ -129,17 +149,17 @@ impl Face {
     /// The key that does the same for the song that plays.
     pub(super) fn shortcut(self) -> Option<char> {
         match self {
-            Self::Drop | Self::Remove => Some('X'),
+            Self::Drop | Self::Remove | Self::RemoveFromMix => Some('X'),
             Self::FavoriteAndKeep | Self::Heart { .. } => Some('S'),
             Self::Keep => Some('P'),
-            Self::Kept | Self::Radio | Self::Next => None,
+            Self::Kept | Self::AddToLibrary | Self::Radio | Self::Next => None,
         }
     }
 
     fn surface(self) -> &'static str {
         match self {
-            Self::Drop | Self::Remove => "bg-beet-surface-high border-beet-border-subtle hover:bg-beet-crimson-surface hover:border-beet-crimson-text active:bg-beet-crimson-surface active:border-beet-crimson-text",
-            Self::FavoriteAndKeep | Self::Heart { on: false } => "bg-beet-surface-high border-beet-border-subtle hover:bg-beet-accent-surface active:bg-beet-accent-surface",
+            Self::Drop | Self::Remove | Self::RemoveFromMix => "bg-beet-surface-high border-beet-border-subtle hover:bg-beet-crimson-surface hover:border-beet-crimson-text active:bg-beet-crimson-surface active:border-beet-crimson-text",
+            Self::FavoriteAndKeep | Self::AddToLibrary | Self::Heart { on: false } => "bg-beet-surface-high border-beet-border-subtle hover:bg-beet-accent-surface active:bg-beet-accent-surface",
             Self::Heart { on: true } => "bg-beet-accent-surface border-beet-accent/35",
             Self::Keep => "bg-beet-leaf-surface border-beet-leaf-solid/40 hover:border-beet-leaf-solid active:border-beet-leaf-solid",
             Self::Kept => "bg-beet-leaf-surface border-transparent",
@@ -150,8 +170,8 @@ impl Face {
 
     fn word_color(self) -> &'static str {
         match self {
-            Self::Drop | Self::Remove => "text-beet-text-secondary group-hover/place:text-beet-crimson-text group-active/place:text-beet-crimson-text",
-            Self::FavoriteAndKeep | Self::Heart { on: false } | Self::Radio | Self::Next => "text-beet-text-primary",
+            Self::Drop | Self::Remove | Self::RemoveFromMix => "text-beet-text-secondary group-hover/place:text-beet-crimson-text group-active/place:text-beet-crimson-text",
+            Self::FavoriteAndKeep | Self::AddToLibrary | Self::Heart { on: false } | Self::Radio | Self::Next => "text-beet-text-primary",
             Self::Heart { on: true } => "text-beet-accent-text",
             Self::Keep | Self::Kept => "text-beet-leaf-text",
         }
@@ -160,15 +180,19 @@ impl Face {
     fn icon_color(self) -> &'static str {
         match self {
             Self::Drop => "text-beet-crimson-text",
-            Self::Remove => "text-beet-text-tertiary group-hover/place:text-beet-crimson-text group-active/place:text-beet-crimson-text",
+            Self::Remove | Self::RemoveFromMix => "text-beet-text-tertiary group-hover/place:text-beet-crimson-text group-active/place:text-beet-crimson-text",
             Self::FavoriteAndKeep | Self::Heart { on: true } => "text-beet-accent-text",
-            Self::Heart { on: false } | Self::Radio | Self::Next => "text-beet-text-secondary",
+            Self::AddToLibrary | Self::Heart { on: false } | Self::Radio | Self::Next => "text-beet-text-secondary",
             Self::Keep | Self::Kept => "text-beet-leaf-text",
         }
     }
 
     pub(super) fn icon(self, size: u32, class: &str) -> Element {
-        let class = format!("{class} {}", self.icon_color());
+        self.plain_icon(size, format!("{class} {}", self.icon_color()))
+    }
+
+    /// In the color of the text around it, for a menu.
+    fn plain_icon(self, size: u32, class: String) -> Element {
         match self {
             Self::Drop => rsx! { IconThumbsDown { size, class } },
             Self::FavoriteAndKeep => rsx! { IconHeart { size, class } },
@@ -176,7 +200,8 @@ impl Face {
             Self::Keep | Self::Kept => {
                 rsx! { IconCheck { size, class: "{class} [stroke-width:2.5]" } }
             }
-            Self::Remove => rsx! { IconTrash2 { size, class } },
+            Self::Remove | Self::RemoveFromMix => rsx! { IconTrash2 { size, class } },
+            Self::AddToLibrary => rsx! { IconPlus { size, class } },
             Self::Radio => rsx! { IconRadio { size, class } },
             Self::Next => rsx! { IconSkipForward { size, class } },
         }
@@ -190,6 +215,10 @@ fn faces(stage: DecisionStage, favorite: bool, size: DecisionSize) -> Faces {
     let heart = Some(Face::Heart { on: favorite });
     let three = matches!(size, DecisionSize::Pointer { heart: true } | DecisionSize::Mini);
     match stage {
+        _ if !size.has_words() && stage.has_only_a_heart() => [None, None, heart],
+        DecisionStage::Seasonal | DecisionStage::Saving(SongDecision::AddToLibrary | SongDecision::Favorite(_)) => {
+            [Some(Face::RemoveFromMix), Some(Face::AddToLibrary), Some(Face::Radio)]
+        }
         DecisionStage::Waiting | DecisionStage::Saving(_) => [
             Some(Face::Drop),
             (size.has_words() || three).then_some(Face::FavoriteAndKeep),
@@ -203,7 +232,7 @@ fn faces(stage: DecisionStage, favorite: bool, size: DecisionSize) -> Faces {
             [None, heart, Some(Face::Kept)]
         }
         DecisionStage::Kept => [None, None, Some(Face::Kept)],
-        DecisionStage::KeptBefore | DecisionStage::Own => [None, None, heart],
+        _ => [None, None, heart],
     }
 }
 
@@ -225,6 +254,7 @@ struct Shown {
     locked_until: u64,
     song: DecisionSong,
     waiting: bool,
+    seasonal: bool,
     /// The three choices stood here for this song.
     waited: bool,
     kept: bool,
@@ -303,24 +333,35 @@ pub fn DiscoveryDecision(
 
     let running = decisions
         .and_then(|decisions| decisions.running(&song.ids))
-        .filter(|decision| matches!(decision, SongDecision::Keep | SongDecision::FavoriteAndKeep));
+        .filter(|decision| decision.keeps() || song.seasonal);
     let was_kept = decisions.is_some_and(|decisions| decisions.was_kept(&song.ids));
-    let song = DecisionSong { discovery: song.discovery && !was_kept, ..song };
-    let waiting = song.discovery || running.is_some();
+    let song = DecisionSong {
+        discovery: song.discovery && !was_kept,
+        seasonal: song.seasonal && !was_kept,
+        ..song
+    };
+    let is_being_added = running.is_some_and(|decision| DecisionStage::Saving(decision).has_only_a_heart());
+    let seasonal = song.seasonal || is_being_added;
+    let waiting = song.discovery || running.is_some() && !is_being_added;
     let (kept, turn, locked_until) = {
         let mut shown = shown.write();
         if !shown.song.is(&song.ids) {
             if let Some(decisions) = decisions {
                 decisions.place_changed(&shown.song, &song);
             }
-            let other_kind = !shown.song.ids.is_empty() && shown.waiting != waiting;
+            let other_kind = !shown.song.ids.is_empty()
+                && (shown.waiting != waiting || size.has_words() && shown.seasonal != seasonal);
             *shown = Shown {
                 turn: shown.turn + 1,
                 locked_until: if other_kind { monotonic_ms() + NEXT_SONG_LOCK_MS } else { 0 },
                 ..Default::default()
             };
+        } else if shown.seasonal && !seasonal {
+            // The heart stands where Add to library was pressed.
+            shown.locked_until = monotonic_ms() + NEXT_SONG_LOCK_MS;
         }
         shown.waiting = waiting;
+        shown.seasonal = seasonal;
         shown.song = song.clone();
         if waiting {
             // Refused after it was kept: the choices come back under the finger.
@@ -347,6 +388,7 @@ pub fn DiscoveryDecision(
     let stage = match running {
         Some(decision) => DecisionStage::Saving(decision),
         None if song.discovery => DecisionStage::Waiting,
+        None if song.seasonal => DecisionStage::Seasonal,
         None if kept && told() != turn => DecisionStage::Kept,
         None if kept => DecisionStage::KeptBefore,
         None => DecisionStage::Own,
@@ -393,6 +435,7 @@ fn DecisionButtons(
     let mut focus = use_hook(|| CopyValue::new(None::<(usize, Option<u64>)>));
 
     let in_row = size == DecisionSize::Row;
+    let on_card = size == DecisionSize::Card;
     let size = size.resolve(decisions);
     let form = word_form(size, decisions);
     let words = size.has_words() && form != WordForm::Icons;
@@ -454,7 +497,14 @@ fn DecisionButtons(
     let holds_places = matches!(stage, DecisionStage::Kept | DecisionStage::KeptBefore);
     // A narrow row shows two buttons, so that its title keeps some room.
     let leaves_first = if in_row { "@max-[560px]/row:hidden" } else { "" };
-    let place_words = place_words(t);
+    let mut place_words = place_words(t);
+    // The longer words of a seasonal song can need a second line. Every song keeps its room, so
+    // that nothing moves when one comes. Discover shows none.
+    if form == WordForm::Below && !on_card {
+        for (words, word) in place_words.iter_mut().zip(seasonal_words(t)) {
+            words.push(word.to_string());
+        }
+    }
 
     rsx! {
         div {
@@ -464,6 +514,7 @@ fn DecisionButtons(
                 DecisionStage::Waiting => "waiting",
                 DecisionStage::Saving(_) => "saving",
                 DecisionStage::Kept => "kept",
+                DecisionStage::Seasonal => "seasonal",
                 DecisionStage::KeptBefore | DecisionStage::Own => "own",
             },
             onmounted: move |evt| onmounted.call(evt),
@@ -560,6 +611,34 @@ pub(crate) fn DecisionPlaceholder() -> Element {
     }
 }
 
+/// One of the buttons of a song as an entry of its menu.
+#[component]
+pub(crate) fn DecisionMenuItem(
+    ids: Vec<String>,
+    decision: SongDecision,
+    off: Option<DecisionOff>,
+    on_decide: EventHandler<SongDecision>,
+) -> Element {
+    let t = use_i18n();
+    let decisions = use_hook(try_consume_context::<Decisions>);
+    let face = Face::from(decision);
+    let takes_away = decision == SongDecision::RemoveFromMix;
+    rsx! {
+        StudioMenuItem {
+            icon: face.plain_icon(16, String::new()),
+            label: face.word(t),
+            tone: if takes_away { MenuTone::Danger } else { MenuTone::Plain },
+            disabled: decisions.is_some_and(|decisions| decisions.running(&ids).is_some()),
+            says_why: off.is_some(),
+            on_pick: move |()| {
+                if DecisionOff::takes_a_press(off) {
+                    on_decide.call(decision);
+                }
+            },
+        }
+    }
+}
+
 fn word_form(size: DecisionSize, decisions: Option<Decisions>) -> WordForm {
     match (size, decisions) {
         (DecisionSize::Page, Some(decisions)) => decisions.page_form(),
@@ -581,11 +660,19 @@ fn row_class(size: DecisionSize, form: WordForm) -> &'static str {
     }
 }
 
-const WORD_BELOW: &str = "w-full text-center text-[12px] leading-[14px] font-semibold";
+const WORD_BELOW: &str = "w-full text-center text-balance text-[12px] leading-[14px] font-semibold";
+
+const ICON_GAP: &str = "mr-[6px]";
+
+/// In the first two places of a seasonal song.
+fn seasonal_words(t: Translator) -> [&'static str; 2] {
+    [Face::RemoveFromMix, Face::AddToLibrary].map(|face| face.word(t))
+}
 
 /// The button that turns. Without a heart Keep turns for it.
 fn is_running(stage: DecisionStage, face: Face, faces: Faces) -> bool {
     match stage {
+        _ if stage.has_only_a_heart() => matches!(face, Face::AddToLibrary | Face::Heart { .. }),
         DecisionStage::Saving(SongDecision::FavoriteAndKeep)
             if faces.contains(&Some(Face::FavoriteAndKeep)) =>
         {
@@ -599,7 +686,7 @@ fn is_running(stage: DecisionStage, face: Face, faces: Faces) -> bool {
 /// The heart of a library song in the mini player, with nothing beside it: larger, and its ink ends
 /// where the other buttons end.
 fn stands_alone(size: DecisionSize, stage: DecisionStage) -> bool {
-    size == DecisionSize::Mini && stage == DecisionStage::Own
+    size == DecisionSize::Mini && stage.has_only_a_heart()
 }
 
 fn circle_size(size: DecisionSize) -> &'static str {
@@ -632,10 +719,8 @@ fn button_class(size: DecisionSize, form: WordForm, stage: DecisionStage, face: 
                 _ => "before:-inset-y-[3px]",
             };
             // Without a decision to make they need no circle.
-            let bare = matches!(
-                stage,
-                DecisionStage::Kept | DecisionStage::KeptBefore | DecisionStage::Own
-            );
+            let bare = stage.has_only_a_heart()
+                || matches!(stage, DecisionStage::Kept | DecisionStage::KeptBefore);
             let surface = match face {
                 _ if size.has_words() => face.surface(),
                 Face::Next => face.surface(),
@@ -693,9 +778,21 @@ fn Inside(
         return icon;
     }
     if form == WordForm::Beside {
+        let breaks = matches!(face, Face::RemoveFromMix | Face::AddToLibrary);
         return rsx! {
             span { class: "contents {color}",
-                ChangingWords { words, showing: face.word(t), icon, icon_gap: "mr-[6px]" }
+                ChangingWords {
+                    words,
+                    showing: if breaks { "" } else { face.word(t) },
+                    icon: icon.clone(),
+                    icon_gap: ICON_GAP,
+                }
+                // Longer than the words of other songs: it takes a second line, not more width.
+                if breaks {
+                    span { class: "absolute inset-0 px-[8px] grid place-items-center text-center text-balance leading-[15px] whitespace-normal",
+                        ChangingWords { words: Vec::new(), showing: face.word(t), icon, icon_gap: ICON_GAP }
+                    }
+                }
             }
         };
     }
@@ -750,7 +847,7 @@ pub(crate) fn DecisionRuler() -> Element {
                             words: words.clone(),
                             showing: "",
                             icon: rsx! {},
-                            icon_gap: "mr-[6px]",
+                            icon_gap: ICON_GAP,
                         }
                     }
                 }
@@ -760,7 +857,7 @@ pub(crate) fn DecisionRuler() -> Element {
             div {
                 class: "w-min max-sm:landscape:[@media(max-height:360px)]:min-w-[100vw] text-[12px] font-semibold",
                 onresize: move |e| decisions.measure(|m| m.below = width(&e).map(|word| 3.0 * word + 16.0)),
-                for (at, word) in places.iter().flatten().enumerate() {
+                for (at, word) in places.iter().flatten().map(String::as_str).chain(seasonal_words(t)).enumerate() {
                     div { key: "{at}", "{word}" }
                 }
             }
@@ -782,7 +879,9 @@ mod tests {
 
     use super::*;
     use crate::components::simple::testing;
-    use crate::{monotonic_ms, use_decisions_provider, Locale, LocaleProvider, NEXT_SONG_LOCK_MS};
+    use crate::{
+        monotonic_ms, use_decisions_provider, Locale, LocaleProvider, PlayerTrack, NEXT_SONG_LOCK_MS,
+    };
 
     const SIZES: [DecisionSize; 7] = [
         DecisionSize::Page,
@@ -846,6 +945,7 @@ mod tests {
                                 ids: vec!["song".into()],
                                 discovery: true,
                                 favorite: fixture.favorite,
+                                ..Default::default()
                             },
                             stage: fixture.stage,
                             size: fixture.size,
@@ -909,6 +1009,48 @@ mod tests {
             let html = render(Fixture { stage, favorite, ..Default::default() });
             assert_eq!(tooltips(&html), expected);
             assert_eq!(attr(buttons(&html)[1], "aria-pressed"), Some(if favorite { "true" } else { "false" }));
+        }
+    }
+
+    fn shows(track: &PlayerTrack, size: DecisionSize, locale: Locale, room: f64) -> String {
+        let mut dom = VirtualDom::new_with_props(
+            |(song, size, locale, room): (DecisionSong, DecisionSize, Locale, f64)| {
+                let decisions = use_decisions_provider();
+                use_hook(|| {
+                    decisions.measure(|m| {
+                        (m.page, m.panel) = (Some(room), Some(room));
+                        (m.beside, m.below) = (Some(318.0), Some(214.0));
+                    })
+                });
+                rsx! {
+                    LocaleProvider { initial_locale: locale, initial_preference: Some(locale),
+                        DiscoveryDecision { song, size, shortcuts: true, on_decide: |_| {} }
+                    }
+                }
+            },
+            (DecisionSong::from(track), size, locale, room),
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn a_seasonal_song_is_added_or_taken_out_and_never_kept_or_dropped() {
+        let own = PlayerTrack { id: "a".into(), ..Default::default() };
+        let waiting = PlayerTrack { is_discovery: true, ..own.clone() };
+        let seasonal = PlayerTrack { is_seasonal: true, ..waiting.clone() };
+        let added = PlayerTrack { is_seasonal: true, ..own.clone() };
+        for (track, buttons, circles) in [
+            (&waiting, ["Drop (X)", "Favorite & keep (S)", "Keep (P)"], &["Drop (X)", "Keep (P)"][..]),
+            (&seasonal, ["Remove from mix (X)", "Add to library", "Radio"], &["Favorite (S)"][..]),
+            (&added, ["Remove (X)", "Favorite (S)", "Radio"], &["Favorite (S)"][..]),
+            (&own, ["Remove (X)", "Favorite (S)", "Radio"], &["Favorite (S)"][..]),
+        ] {
+            for size in [DecisionSize::Page, DecisionSize::Panel] {
+                assert_eq!(tooltips(&shows(track, size, Locale::En, 332.0)), buttons, "{size:?}");
+            }
+            let html = shows(track, DecisionSize::Finger, Locale::En, 332.0);
+            assert_eq!(tooltips(&html), circles);
         }
     }
 
@@ -1052,7 +1194,7 @@ mod tests {
         DecisionSong {
             ids: vec![id.to_string()],
             discovery: true,
-            favorite: false,
+            ..Default::default()
         }
     }
 

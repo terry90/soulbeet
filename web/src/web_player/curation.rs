@@ -14,7 +14,8 @@ use shared::failure::is_from_a_proxy;
 use ui::{
     album_deletion_words, classify_album_guard_mode, classify_guard_mode, current_translator,
     deletion_failure_words, deletion_looks, deletion_progress, failure_reason, friendly_error_in,
-    is_gone, leaves_open_what_happened, not_removed_notice, server_is_away, sleep_ms, song_ids,
+    is_gone, keep_failed, kept_notice, kept_words, known_guard_preview,
+    leaves_open_what_happened, not_removed_notice, server_is_away, sleep_ms, song_ids,
     still_in_library, AlbumDeletion, AlbumGuardModalMode, Auth, DecisionSong, GuardModalMode,
     Notices, OneStarDeletion, PendingDropItem, PlayerContext, PlayerTrack, QueueCut, RatingEnd,
     RatingStep, Removal, SongDecision, SongRemovals,
@@ -128,18 +129,21 @@ impl WebStudioContext {
         }
         let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
         // Keeping a song that was just dropped takes the Drop back first.
-        let undoes = matches!(decision, SongDecision::Keep | SongDecision::FavoriteAndKeep)
+        let undoes = decision.keeps()
             && matches!(self.drop_standing(&track), DropStanding::Undoable(_));
         if !undoes && !self.decisions.takes(&ids, decision) {
             return;
         }
         match decision {
-            SongDecision::Drop if track.is_discovery => self.drop_pick(auth, player, track),
-            SongDecision::Drop | SongDecision::Remove => self.ask_to_remove(auth, track),
-            SongDecision::Keep => self.keep_pick(auth, player, track, false),
-            SongDecision::FavoriteAndKeep => self.keep_pick(auth, player, track, true),
+            SongDecision::Drop if track.waits_for_decision() => self.drop_pick(auth, player, track),
+            SongDecision::Drop | SongDecision::Remove | SongDecision::RemoveFromMix => {
+                self.ask_to_remove(auth, track)
+            }
+            SongDecision::Keep | SongDecision::FavoriteAndKeep | SongDecision::AddToLibrary => {
+                self.keep_pick(auth, player, track, decision)
+            }
             SongDecision::Favorite(true) if track.is_discovery => {
-                self.keep_pick(auth, player, track, true)
+                self.keep_pick(auth, player, track, decision)
             }
             SongDecision::Favorite(on) => self.star_track(auth, player, track, on),
             SongDecision::Radio => self.start_radio(auth, player, track),
@@ -155,25 +159,21 @@ impl WebStudioContext {
         true
     }
 
-    /// Keeps a Discovery song, `favorite` also as a favorite. The song counts as kept only after
-    /// the server has said so.
+    /// Keeps a song that is not in the library yet, unless `decision` is a plain one also as a
+    /// favorite. The song counts as kept only after the server has said so.
     fn keep_pick(
         &mut self,
         auth: Auth,
         player: PlayerContext,
         track: PlayerTrack,
-        favorite: bool,
+        decision: SongDecision,
     ) {
         match self.drop_standing(&track) {
             DropStanding::None => {}
             DropStanding::Undoable(key) if self.undo.undo(&key) => {}
             DropStanding::Undoable(_) | DropStanding::Sent => return,
         }
-        let decision = if favorite {
-            SongDecision::FavoriteAndKeep
-        } else {
-            SongDecision::Keep
-        };
+        let favorite = decision.is_a_heart();
         let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
         if !self.decisions.begin(&ids, decision) {
             return;
@@ -202,12 +202,15 @@ impl WebStudioContext {
                 Ok(kept) => {
                     studio.show_kept(player, &track, &kept.song_id, favorite);
                     studio.decisions.end_kept(&ids);
-                    studio.decisions.say(if favorite { t.player_favorited() } else { t.player_kept() });
+                    match kept_notice(t, &track, favorite) {
+                        Some(notice) => studio.show_toast(notice),
+                        None => studio.decisions.say(kept_words(t, favorite)),
+                    }
                 }
                 Err(e) => {
                     studio.decisions.end_refused(&ids);
                     let reason = friendly_error_in(&e, t);
-                    studio.show_toast(t.player_keep_failed(&track.title, &reason));
+                    studio.show_toast(keep_failed(t, &track, &reason));
                 }
             }
         });
@@ -483,10 +486,12 @@ impl WebStudioContext {
         }
         let mut studio = *self;
         let song_id = track.id.clone();
-        studio.guard_modal.set(Some(GuardModalState {
-            track,
-            preview: None,
-        }));
+        let preview = known_guard_preview(&track);
+        let is_known = preview.is_some();
+        studio.guard_modal.set(Some(GuardModalState { track, preview }));
+        if is_known {
+            return;
+        }
         let t = current_translator();
         spawn_with_state(self.guard_modal, async move {
             let checked = auth.call(api::curation_guard_preview(song_id.clone())).await;
@@ -553,7 +558,9 @@ impl WebStudioContext {
             },
             move |cut| async move {
                 match removal {
-                    Removal::Drop => studio.send_drop(auth, player, sent, removal, cut, t).await,
+                    Removal::Drop | Removal::FromMix => {
+                        studio.send_drop(auth, player, sent, removal, cut, t).await
+                    }
                     Removal::Delete => {
                         studio.send_drop(auth, player, sent.clone(), removal, cut, t).await;
                         if studio.pending_drops.peek().waits(&sent) {
@@ -566,7 +573,7 @@ impl WebStudioContext {
             move |may_send| {
                 let taken = match removal {
                     _ if !may_send => false,
-                    Removal::Drop | Removal::Delete => {
+                    Removal::Drop | Removal::FromMix | Removal::Delete => {
                         crate::beacon::send("/api/curation/drop", &leaving, &drop_request(&left, removal))
                     }
                     Removal::Hide => {
@@ -583,7 +590,7 @@ impl WebStudioContext {
         );
         match removal {
             _ if !offered => {}
-            Removal::Drop => {
+            Removal::Drop | Removal::FromMix => {
                 waiting_removals::remember(&user_id, &item, removal);
                 self.mark_song_deleted(&item.song_id);
             }
@@ -629,8 +636,11 @@ impl WebStudioContext {
             .call(api::curation_drop(drop_request(&item, removal)))
             .await;
         let unheard = sent.as_ref().is_err_and(may_still_arrive);
-        if unheard && removal == Removal::Drop {
-            self.show_toast(t.undo_drop_waiting(&item.title));
+        if unheard && removal.is_drop() {
+            self.show_toast(match removal {
+                Removal::FromMix => t.undo_remove_from_mix_waiting(&item.title),
+                _ => t.undo_drop_waiting(&item.title),
+            });
             return;
         }
         if removal == Removal::Delete && sent.as_ref().is_err_and(may_be_deleted) {
@@ -670,7 +680,7 @@ impl WebStudioContext {
                     }
                 }
                 self.notify_mix_drop_committed(&item.song_id, item.discovery_track_id.as_deref());
-                if removal == Removal::Drop {
+                if removal.is_drop() {
                     self.close_inspected_pick(&item.song_id, item.discovery_track_id.as_deref());
                 }
                 self.pending_drops.write().show(&item);
@@ -807,7 +817,7 @@ impl WebStudioContext {
         if ended.is_err() {
             // The session goes on, and so do its Drops.
             for (item, removal) in waiting_removals::of_listener(&user_id).0 {
-                if removal != Removal::Drop {
+                if !removal.is_drop() {
                     waiting_removals::forget(&user_id, &item);
                 }
             }
@@ -852,7 +862,7 @@ impl WebStudioContext {
         let undo = self.undo;
         let is_open = |item: &PendingDropItem| undo.is_open(&item.undo_key());
         for (item, removal) in &found {
-            if *removal == Removal::Drop && !is_open(item) {
+            if removal.is_drop() && !is_open(item) {
                 self.pending_drops.write().hide(item.clone(), *removal);
                 self.mark_song_deleted(&item.song_id);
                 item.ids().for_each(|id| player.song_is_gone(id));
@@ -868,7 +878,7 @@ impl WebStudioContext {
             if self.undo.is_open(&item.undo_key()) {
                 continue;
             }
-            if removal == Removal::Drop {
+            if removal.is_drop() {
                 if due.contains(&(item.clone(), removal)) {
                     self.send_drop(auth, player, item, removal, None, t).await;
                 } else {
@@ -920,7 +930,7 @@ impl WebStudioContext {
             GuardModalMode::HardBlocked => return,
             GuardModalMode::ListenerProtected => Removal::Hide,
             GuardModalMode::PermanentDelete => Removal::Delete,
-            GuardModalMode::PendingDiscovery => Removal::Drop,
+            GuardModalMode::PendingDiscovery => Removal::drop_of(&track),
         };
         if track.discovery_track_id.is_none() {
             track.discovery_track_id = preview.discovery_track_id;

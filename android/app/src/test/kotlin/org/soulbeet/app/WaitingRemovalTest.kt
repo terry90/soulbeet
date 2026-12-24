@@ -30,6 +30,8 @@ class WaitingRemovalTest {
     private val deleted = PendingDropAction("s2", "Slow Harbour", null, PendingDropMode.DeleteFromLibrary)
     private val hidden = PendingDropAction("s3", "Tin Weather", null, PendingDropMode.UnstarAndHide)
 
+    private val fromMix = PendingDropAction("s4", "Snow Line", "d4", PendingDropMode.DropDiscovery, isSeasonal = true)
+
     @Test
     fun aRemovalOutlivesTheAppAndStaysWithItsAccount() {
         val file = folder.root.resolve("waiting_removals.json")
@@ -51,6 +53,18 @@ class WaitingRemovalTest {
     }
 
     @Test
+    fun aNoteFromBeforeSeasonalSongsWereKnownIsStillRead() {
+        val file = folder.root.resolve("waiting_removals.json")
+        file.writeText(
+            """[{"account":"anna","track_id":"s1","discovery_track_id":"d1","title":"Moth Lantern","mode":"DropDiscovery"}]""",
+        )
+        val store = WaitingRemovalStore(file)
+        assertEquals(listOf(dropped), store.ofAccount("anna"))
+        store.remember("anna", fromMix)
+        assertEquals(listOf(dropped, fromMix), WaitingRemovalStore(file).ofAccount("anna"))
+    }
+
+    @Test
     fun aDamagedFileLosesNothingButItself() {
         val file = folder.newFile("waiting_removals.json").apply { writeText("{ not json") }
         val store = WaitingRemovalStore(file)
@@ -65,6 +79,7 @@ class WaitingRemovalTest {
         assertNull(notRemovedNotice(context, emptyList()))
         assertEquals("“Slow Harbour” wasn’t deleted", notRemovedNotice(context, listOf(deleted)))
         assertEquals("“Moth Lantern” wasn’t dropped", notRemovedNotice(context, listOf(dropped)))
+        assertEquals("“Snow Line” wasn’t removed from the mix", notRemovedNotice(context, listOf(fromMix)))
         assertEquals("2 songs weren’t removed", notRemovedNotice(context, listOf(dropped, deleted)))
     }
 

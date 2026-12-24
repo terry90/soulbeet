@@ -634,10 +634,16 @@ async fn reconcile_changes(
     }
     if current.discovery_seasonal_enabled && (seasonal_changed || retry.contains(&RestoreSeasonal))
     {
-        match DiscoveryTrackRow::pending_for_user_in(db, user_id).await {
-            Ok(rows) if rows.iter().any(|t| t.pack_slug.is_some()) => actions.push(RestoreSeasonal),
-            Ok(_) => {}
-            Err(_) => failed.push(RestoreSeasonal),
+        match (
+            DiscoveryTrackRow::pending_for_user_in(db, user_id).await,
+            crate::core::discovery::kept_this_season_in(db, user_id, chrono::Utc::now()).await,
+        ) {
+            (Ok(rows), Ok(kept)) => {
+                if !kept.is_empty() || rows.iter().any(|t| t.pack_slug.is_some()) {
+                    actions.push(RestoreSeasonal);
+                }
+            }
+            _ => failed.push(RestoreSeasonal),
         }
     }
     if actions.is_empty() {
@@ -736,7 +742,10 @@ async fn reconcile_changes(
                 _ => false,
             },
             RemoveSeasonal => crate::core::contextual::cleanup_stale_seasonal_playlists_in(
-                db, &navi, user_id,
+                db,
+                &navi,
+                user_id,
+                chrono::Utc::now(),
             )
             .await
             .is_ok(),
@@ -1369,6 +1378,52 @@ mod tests {
             moment_state.navidrome_playlist_id.as_deref(),
             Some("pl-moment-1")
         );
+    }
+
+    #[tokio::test]
+    async fn turning_seasonal_mixes_on_again_brings_back_the_playlist_of_a_kept_song() {
+        let db = test_db::migrated().await;
+        let folder_id = folder_of(&db, "alice").await;
+        let alice = test_ctx("alice");
+        let mix = serde_json::json!({
+            "slug": "polka", "kind": "seasonal", "custom_name": "Polka", "theme_tags": ["polka"],
+        });
+        let mix = serde_json::from_value(mix).unwrap();
+        crate::core::contextual::upsert_mix_definition_in(&db, &alice, mix).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("alice/Tune.flac");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, b"audio").unwrap();
+        sqlx::query("UPDATE folders SET path = ?")
+            .bind(kept.parent().unwrap().to_str().unwrap())
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO discovery_tracks
+             (id, title, artist, album, path, folder_id, profile, status, pack_slug, promoted_path)
+             VALUES ('kept', 'Tune', 'Act', 'LP', '/staged', ?, 'Seasonal:polka', 'Promoted',
+                     'polka', ?)",
+        )
+        .bind(&folder_id)
+        .bind(kept.to_str().unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let navi = NavidromeStub::start();
+        navi.answer("/api/playlist", &[&native_playlist("pl", "Polka", 1, false, None)]);
+        let of = NavidromeFor(Ok(navi.client()));
+        for on in [false, true] {
+            let update = UpdateUserSettings {
+                discovery_seasonal_enabled: Some(on),
+                ..Default::default()
+            };
+            update_in(&db, &of, Some(dir.path()), &alice, update).await.unwrap();
+        }
+        let made = navi.posted("/api/playlist");
+        assert_eq!(made.len(), 1);
+        assert!(made[0].contains("alice/Tune.flac"), "{}", made[0]);
     }
 
     #[tokio::test]

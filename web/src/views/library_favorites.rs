@@ -2,7 +2,7 @@
 
 use dioxus::prelude::*;
 use ui::{
-    use_favorite_rows, use_player, FavoriteRows, FavoriteSongs, FavoritesLine, NoFavorites,
+    use_favorite_rows, use_player, DecisionSong, FavoriteRows, FavoriteSongs, FavoritesLine, NoFavorites,
     NoFavoritesMessage, PlayerTrack, SongDecision, TrackRow, TrackRowState, FAVORITE_SONGS,
 };
 
@@ -117,6 +117,8 @@ fn FavoriteRow(
             codec_badge: track.codec_badge.clone(),
             is_playing,
             state,
+            song: DecisionSong::from(&track),
+            on_decide: move |decision| studio.decide(auth, player, song(), decision),
             class: rows.class(&track.id),
             on_play: move |_| on_play.call(()),
             on_play_next: move |_| player.enqueue_next(song()),

@@ -1179,7 +1179,8 @@ internal object MediaLibraryResolver {
      * under `ReportRealPath=false`).
      *
      * Rules:
-     * - If SQLite marks `freshTrack.isDiscovery == true`, returns `true`.
+     * - If SQLite marks `freshTrack.isDiscovery == true`, returns `true`, but never for a song of
+     *   a seasonal mix, which leaves with its season.
      * - If `requestedPendingDiscovery == false` or `freshTrack.starred == true`, returns `false`.
      * - Otherwise preserves `requestedPendingDiscovery == true` unless SQLite `discovery_tracks`
      *   explicitly records a resolved status (`promoted` or `removed`) for `freshTrack.id` with no
@@ -1190,7 +1191,7 @@ internal object MediaLibraryResolver {
         freshTrack: FfiTrack,
         discoveryTracks: List<FfiDiscoveryTrack> = emptyList(),
     ): Boolean {
-        if (freshTrack.isDiscovery) return true
+        if (freshTrack.isDiscovery) return freshTrack.waitsForDecision
         if (!requestedPendingDiscovery || freshTrack.starred) return false
         val matchingStatuses = discoveryTracks
             .asSequence()
@@ -1222,7 +1223,7 @@ internal object MediaLibraryResolver {
             freshTrack = freshTrack,
             discoveryTracks = discoveryTracks,
         )
-        val pendingDiscoveryId = if (isPendingDiscovery) {
+        val pendingDiscoveryId = if (isPendingDiscovery || freshTrack.isDiscovery) {
             baseContext.discoveryTrackId ?: discoveryTracks.firstOrNull {
                 it.songId == freshTrack.id && it.status.trim().equals("pending", ignoreCase = true)
             }?.id
@@ -3154,7 +3155,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                             currentTrackReplayGain = freshRg
                             updateReplayGainTarget(player)
                         }
-                        if (refreshedContext.isPendingDiscovery) {
+                        if (refreshedContext.isPendingDiscovery || freshTrack.isDiscovery) {
                             confirmPreview(
                                 refreshedContext.trackId,
                                 refreshedContext.discoveryTrackId,
@@ -3227,7 +3228,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 if (preview == null) return@withContext true
                 if (preview) {
                     confirmPreview(trackId)
-                    val updated = context.copy(isPendingDiscovery = true)
+                    val updated = context.copy(isPendingDiscovery = waits)
                     currentTrackContext = updated
                     repository.updateTrackContext(updated)
                     refreshActiveMetadata(updated)
@@ -3256,6 +3257,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 lastActivePositionMs = posMs
                 if (durMs > 0L) lastActiveTrackDurationMs = durMs
 
+            val waits = preview == true && runCatching { core.listDiscoveryTriage(pendingOnly = true) }
+                .getOrDefault(emptyList()).none { it.songId == trackId && it.isSeasonal }
                 val reportedPosMs = if (currentState.isSeekPending) {
                     currentState.positionMs
                 } else {

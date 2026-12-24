@@ -46,7 +46,7 @@ use super::music_server::ServerQuestion;
 use super::types::{
     acquire_key, count_acquire_needs_attention, count_active_acquires,
     discovery_track_days_remaining, is_player_track_hidden_by_pending_drop, pick_ids,
-    AcquireTrackState, GuardModalState, ManualChoiceModalState, PlaylistModalState,
+    AcquireTrackState, GuardModalState, ManualChoiceModalState, PendingPick, PlaylistModalState,
     TrackCurationOverride,
 };
 
@@ -118,7 +118,7 @@ pub struct WebStudioContext {
     pub active_play: Signal<Option<shared::client::ActiveDiscoveryPlay>>,
     /// Derived O(1) lookup of pending discovery `song_id -> (discovery_track_id, days_remaining)`
     /// so playback and scrobble suppression work even when Navidrome `ReportRealPath` is disabled.
-    pub pending_discovery_songs: Signal<HashMap<String, (String, Option<u32>)>>,
+    pub pending_discovery_songs: Signal<HashMap<String, PendingPick>>,
     pub discovery_lifetimes: Signal<HashMap<String, u32>>,
     pub contextual_mixes: Signal<Vec<ContextualMixSummary>>,
     pub contextual_mixes_gen: Signal<u64>,
@@ -717,12 +717,8 @@ impl WebStudioContext {
                 return;
             }
         }
-        if let Some((disc_id, days_rem)) = self.pending_discovery_songs.peek().get(&track.id) {
-            track.is_discovery = true;
-            if track.discovery_track_id.is_none() {
-                track.discovery_track_id = Some(disc_id.clone());
-            }
-            track.days_remaining = *days_rem;
+        if let Some(pick) = self.pending_discovery_songs.peek().get(&track.id) {
+            pick.mark(track);
         }
     }
 
@@ -744,12 +740,8 @@ impl WebStudioContext {
             }
         }
         if explicit_is_discovery.is_none() {
-            if let Some((disc_id, days_rem)) = self.pending_discovery_songs.read().get(&track.id) {
-                track.is_discovery = true;
-                if track.discovery_track_id.is_none() {
-                    track.discovery_track_id = Some(disc_id.clone());
-                }
-                track.days_remaining = *days_rem;
+            if let Some(pick) = self.pending_discovery_songs.read().get(&track.id) {
+                pick.mark(track);
             }
         }
     }
@@ -1171,6 +1163,7 @@ impl WebStudioContext {
             cover_art_id: (!song_id.is_empty()).then_some(song_id),
             duration_secs: None,
             is_discovery: true,
+            is_seasonal: dt.is_seasonal(),
             discovery_track_id: Some(dt.id.clone()),
             days_remaining,
             starred: false,
@@ -1245,6 +1238,7 @@ impl WebStudioContext {
             cover_art_id: (!ct.song_id.is_empty()).then(|| ct.song_id.clone()),
             duration_secs: ct.duration_s,
             is_discovery: !ct.owned || ct.discovery_track_id.is_some(),
+            is_seasonal: ct.seasonal,
             discovery_track_id: ct.discovery_track_id.clone(),
             days_remaining: None,
             starred: ct.starred,
@@ -1284,6 +1278,7 @@ impl WebStudioContext {
             cover_art_id: cover_id,
             duration_secs: (t.duration > 0).then_some(t.duration as u32),
             is_discovery: t.is_discovery,
+            is_seasonal: false,
             discovery_track_id: None,
             days_remaining: None,
             starred: t.starred,

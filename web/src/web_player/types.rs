@@ -247,6 +247,43 @@ pub(crate) fn discovery_track_days_remaining(
     discovery_days_remaining(&dt.created_at, lifetime)
 }
 
+/// What is known of a song of the library that is still in Discovery.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingPick {
+    id: String,
+    days: Option<u32>,
+    seasonal: bool,
+}
+
+impl PendingPick {
+    pub(super) fn new(pick: &DiscoveryTrack, lifetimes: &HashMap<String, u32>) -> Self {
+        Self {
+            id: pick.id.clone(),
+            days: discovery_track_days_remaining(pick, lifetimes),
+            seasonal: pick.is_seasonal(),
+        }
+    }
+
+    #[cfg(feature = "web")]
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(super) fn is_marked_on(&self, track: &PlayerTrack) -> bool {
+        track.is_discovery
+            && track.is_seasonal == self.seasonal
+            && track.discovery_track_id.is_some()
+            && track.days_remaining == self.days
+    }
+
+    pub(super) fn mark(&self, track: &mut PlayerTrack) {
+        track.is_discovery = true;
+        track.is_seasonal = self.seasonal;
+        track.discovery_track_id.get_or_insert_with(|| self.id.clone());
+        track.days_remaining = self.days;
+    }
+}
+
 /// Both ids of a song that waits in Discovery.
 pub(super) fn pick_ids(pick: &DiscoveryTrack) -> Vec<String> {
     song_ids(Some(&pick.id), pick.song_id.as_deref().unwrap_or_default())
@@ -265,4 +302,19 @@ pub(crate) fn is_player_track_hidden_by_pending_drop(
             .as_deref()
             .filter(|d| !d.is_empty())
             .is_some_and(|did| pending.is_hidden(did))
+}
+
+/// Only a removal takes a song out of its mix. One that was added to the library stays.
+pub(crate) fn is_shown_in_mix(
+    pending: &PendingDropQueue,
+    committed: &[(u64, String, Option<String>)],
+    track: &PlayerTrack,
+) -> bool {
+    !is_player_track_hidden_by_pending_drop(pending, track)
+        && !committed.iter().any(|(_, song_id, disc_id)| {
+            (!song_id.is_empty() && track.id == *song_id)
+                || disc_id
+                    .as_deref()
+                    .is_some_and(|did| !did.is_empty() && track.discovery_track_id.as_deref() == Some(did))
+        })
 }

@@ -18,7 +18,7 @@ use ui::{
 
 use super::detail_views::{use_detail_route, DetailBackPill, DetailKind, DetailPageSkeleton};
 use crate::auth::use_auth;
-use crate::web_player::{is_player_track_hidden_by_pending_drop, use_studio};
+use crate::web_player::{is_shown_in_mix, use_studio};
 use crate::Route;
 
 #[component]
@@ -351,16 +351,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                         .tracks
                         .iter()
                         .map(|t| studio.track_from_contextual(t))
-                        .filter(|t| {
-                            !is_player_track_hidden_by_pending_drop(&pending_drops, t)
-                                && !committed_drops.iter().any(|(_, song_id, disc_id)| {
-                                    (!song_id.is_empty() && t.id == *song_id)
-                                        || disc_id.as_deref().is_some_and(|did| {
-                                            !did.is_empty()
-                                                && t.discovery_track_id.as_deref() == Some(did)
-                                        })
-                                })
-                        })
+                        .filter(|t| is_shown_in_mix(&pending_drops, &committed_drops, t))
                         .collect();
                     drop(committed_drops);
                     drop(pending_drops);

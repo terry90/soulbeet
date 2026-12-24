@@ -8,7 +8,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
-use shared::navidrome::DiscoveryStatus;
+use shared::navidrome::{DiscoveryStatus, DiscoveryTrack};
 use soulbeet::knowledge::KnowledgeHosts;
 use soulbeet::listenbrainz::client::ListenBrainzClient;
 use soulbeet::listenbrainz::models::FeedbackScore;
@@ -373,6 +373,23 @@ pub(crate) fn spawn_publish_transition(
     }
 }
 
+/// What a dropped song says about the listener's taste. A seasonal one only changes the mix.
+fn drop_feedback(track: &DiscoveryTrack) -> Option<FeedbackScore> {
+    (!track.is_seasonal()).then_some(FeedbackScore::Hate)
+}
+
+/// Queues the feedback for a song that `user_id` dropped, see [`spawn_publish_if_enabled`].
+pub(crate) fn spawn_publish_drop(
+    db: SqlitePool,
+    user_id: &str,
+    recording_mbid: Option<&str>,
+    track: &DiscoveryTrack,
+) {
+    if let Some(score) = drop_feedback(track) {
+        spawn_publish_if_enabled(db, user_id, recording_mbid, score);
+    }
+}
+
 /// Best-effort lookup of a pending discovery track's MusicBrainz recording ID from Navidrome
 /// before its staged file is deleted. Returns `None` if the track does not belong to `user`,
 /// is not pending, has no `song_id`, or Navidrome is unreachable.
@@ -466,6 +483,30 @@ mod tests {
         );
         // Rating 0 treated identically to None
         assert_eq!(feedback_transition(false, Some(0), false, None), None);
+    }
+
+    #[test]
+    fn a_dropped_seasonal_song_says_nothing_about_taste() {
+        let track = |profile: &str, pack_slug: Option<&str>| DiscoveryTrack {
+            id: "d1".into(),
+            song_id: None,
+            title: "Foglight".into(),
+            artist: "Vela Norte".into(),
+            album: String::new(),
+            path: String::new(),
+            folder_id: "f1".into(),
+            profile: profile.into(),
+            rating: None,
+            status: DiscoveryStatus::Removed,
+            created_at: String::new(),
+            exclude_from_core_taste: false,
+            reason: None,
+            culture_bucket: None,
+            pack_slug: pack_slug.map(Into::into),
+        };
+        assert_eq!(drop_feedback(&track("Balanced", None)), Some(FeedbackScore::Hate));
+        let seasonal = track("Seasonal:winter_holiday", Some("winter_holiday"));
+        assert_eq!(drop_feedback(&seasonal), None);
     }
 
     #[test]

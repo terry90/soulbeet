@@ -49,6 +49,7 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.ui.screens.PlayingBars
 import org.soulbeet.core.FfiTrack
+import org.soulbeet.media.waitsForDecision
 import java.util.Locale
 
 /**
@@ -119,7 +120,7 @@ internal class AlbumPage {
     private var lastNumber = 0
 
     fun remember(track: FfiTrack, days: Long?) {
-        if (track.isDiscovery) daysLeft[track.id] = days ?: daysLeft[track.id]
+        if (track.waitsForDecision) daysLeft[track.id] = days ?: daysLeft[track.id]
     }
 
     fun hadChoices(track: FfiTrack): Boolean = track.id in daysLeft
@@ -208,7 +209,7 @@ internal fun AlbumSongFacts(song: AlbumSong, isUnavailable: Boolean) {
         song.leaves?.let { words ->
             // Unseen after the song was kept.
             add(
-                Fact(isSeen = track.isDiscovery) {
+                Fact(isSeen = track.waitsForDecision) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Icon(Icons.Rounded.Schedule, contentDescription = null, tint = colors.gold, modifier = Modifier.size(12.dp))
                         FactWord(words, type.monoSm.copy(fontWeight = FontWeight.SemiBold), colors.gold)

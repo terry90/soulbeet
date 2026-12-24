@@ -1361,6 +1361,8 @@
     <string name="notifications_unread_dot_aria">Sin leer</string>
     <string name="notifications_untitled_track">Canción sin título</string>
     <string name="notifications_view">Ver</string>
+    <string name="player_add_to_library">Añadir a la biblioteca</string>
+    <string name="player_add_to_library_failed">No se pudo añadir «%1$s» a tu biblioteca: %2$s</string>
     <string name="player_add_to_up_next">Añadir a continuación</string>
     <string name="player_available_offline">Disponible sin conexión</string>
     <string name="player_clear_up_next">Quitar siguientes</string>
@@ -1445,6 +1447,7 @@
     <string name="player_favorite_short">Favorito</string>
     <string name="player_favorite_track">Añadir a favoritos</string>
     <string name="player_favorited">En favoritos</string>
+    <string name="player_favorited_and_added">Añadido a favoritos y a tu biblioteca</string>
     <string name="player_heart_add_failed">No se pudo añadir «%1$s» a favoritos. %2$s</string>
     <string name="player_heart_reason_gone">Ya no está en tu biblioteca.</string>
     <string name="player_heart_reason_refused">Tu servidor no aceptó el cambio.</string>
@@ -1486,6 +1489,9 @@
     </plurals>
     <string name="player_refresh_songs">Buscar otras canciones</string>
     <string name="player_remove">Quitar</string>
+    <string name="player_remove_from_mix">Quitar del mix</string>
+    <string name="player_remove_from_mix_body">Soulbeet busca otra canción para ocupar su lugar. Tu biblioteca no cambia.</string>
+    <string name="player_remove_from_mix_title">¿Quitar de este mix?</string>
     <string name="player_remove_from_queue">Quitar de la cola</string>
     <string name="player_remove_track_from_queue_aria">Quitar %1$s de la cola</string>
     <string name="player_removed_song">Se quitó %1$s</string>
@@ -1976,9 +1982,11 @@
         <item quantity="one">No se quitó %1$d canción</item>
         <item quantity="other">No se quitaron %1$d canciones</item>
     </plurals>
+    <string name="undo_not_removed_from_mix">No se quitó «%1$s» del mix</string>
     <string name="undo_one_star">Una estrella para %1$s. El archivo puede borrarse al sincronizar.</string>
     <string name="undo_one_star_link">Borrado por una estrella</string>
     <string name="undo_one_star_unknown">Una estrella para %1$s. El archivo puede borrarse si el borrado por una estrella está activado.</string>
+    <string name="undo_removed_from_mix">Se quitó «%1$s» del mix</string>
     <string name="undo_restored">Se restauró «%1$s»</string>
     <string name="undo_unfavorited">Se quitó de favoritos: %1$s</string>
     <string name="vibe_energy_and_up">%1$s o más</string>

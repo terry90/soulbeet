@@ -6,8 +6,8 @@ use client_core::models::OutboxMutation;
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use ui::{
-    song_ids, DecisionSong, PendingDropItem, PlayerContext, PlayerState, PlayerTrack, Removal,
-    SongDecision,
+    keep_failed, kept_notice, kept_words, known_guard_preview, song_ids, DecisionSong,
+    PendingDropItem, PlayerContext, PlayerState, PlayerTrack, Removal, SongDecision,
 };
 
 use super::{discard_error, spawn_studio_task, DesktopStudio, SavedLocalPlayerState};
@@ -25,27 +25,30 @@ impl DesktopStudio {
         }
         let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
         // Keeping a song that was just dropped takes the Drop back first.
-        let undoes = matches!(decision, SongDecision::Keep | SongDecision::FavoriteAndKeep)
+        let undoes = decision.keeps()
             && self.undo.is_open(&PendingDropItem::from(&track).undo_key());
         if !undoes && !self.decisions.takes(&ids, decision) {
             return;
         }
         match decision {
-            SongDecision::Drop if track.is_discovery => self.drop_pick(player, track),
-            SongDecision::Drop | SongDecision::Remove => self.ask_to_remove(track),
-            SongDecision::Keep => self.keep_pick(player, track, false),
-            SongDecision::FavoriteAndKeep => self.keep_pick(player, track, true),
+            SongDecision::Drop if track.waits_for_decision() => self.drop_pick(player, track),
+            SongDecision::Drop | SongDecision::Remove | SongDecision::RemoveFromMix => {
+                self.ask_to_remove(track)
+            }
+            SongDecision::Keep | SongDecision::FavoriteAndKeep | SongDecision::AddToLibrary => {
+                self.keep_pick(player, track, decision)
+            }
             SongDecision::Favorite(true) if track.is_discovery => {
-                self.keep_pick(player, track, true)
+                self.keep_pick(player, track, decision)
             }
             SongDecision::Favorite(on) => self.star_track(player, track, on),
             SongDecision::Radio => self.start_local_radio(player, track),
         }
     }
 
-    /// Keeps a Discovery song, `favorite` also as a favorite. Without a connection the decision
-    /// waits on this computer and counts all the same.
-    fn keep_pick(&mut self, player: PlayerContext, track: PlayerTrack, favorite: bool) {
+    /// Keeps a song that is not in the library yet, with a heart also as a favorite. Without a
+    /// connection the decision waits on this computer and counts all the same.
+    fn keep_pick(&mut self, player: PlayerContext, track: PlayerTrack, decision: SongDecision) {
         let item = PendingDropItem::from(&track);
         if self.pending_drops.peek().waits(&item) && !self.undo.undo(&item.undo_key()) {
             return;
@@ -53,11 +56,7 @@ impl DesktopStudio {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        let decision = if favorite {
-            SongDecision::FavoriteAndKeep
-        } else {
-            SongDecision::Keep
-        };
+        let favorite = decision.is_a_heart();
         let ids = song_ids(track.discovery_track_id.as_deref(), &track.id);
         if !self.decisions.begin(&ids, decision) {
             return;
@@ -88,12 +87,15 @@ impl DesktopStudio {
             if let Err(err) = saved {
                 studio.decisions.end_refused(&ids);
                 let reason = discard_error(t, &err);
-                studio.notices.show(t.player_keep_failed(&track.title, &reason));
+                studio.notices.show(keep_failed(t, &track, &reason));
                 return;
             }
             studio.show_kept(player, &track, favorite);
             studio.decisions.end_kept(&ids);
-            studio.decisions.say(if favorite { t.player_favorited() } else { t.player_kept() });
+            match kept_notice(t, &track, favorite) {
+                Some(notice) => studio.notices.show(notice.to_string()),
+                None => studio.decisions.say(kept_words(t, favorite)),
+            }
             studio.finish_curation(&core).await;
         });
     }
@@ -126,7 +128,12 @@ impl DesktopStudio {
         let discovery_id = pick.and_then(|pick| pick.discovery_track_id.as_deref());
         self.change_players(player, |state| {
             if let Some(pick) = pick {
-                state.restore_discovery_state(song_id, discovery_id, pick.days_remaining);
+                state.restore_discovery_state(
+                    song_id,
+                    discovery_id,
+                    pick.days_remaining,
+                    pick.is_seasonal,
+                );
             }
             if starred.is_some() {
                 state.apply_curation_update(song_id, starred, None, false);
@@ -135,6 +142,7 @@ impl DesktopStudio {
         self.change_inspected(&song_ids(discovery_id, song_id), |shown| {
             if let Some(pick) = pick {
                 shown.is_discovery = true;
+                shown.is_seasonal = pick.is_seasonal;
                 shown.discovery_track_id = pick.discovery_track_id.clone();
                 shown.days_remaining = pick.days_remaining;
             }
@@ -204,7 +212,8 @@ impl DesktopStudio {
         }
     }
 
-    /// For a library song the delete guard asks first, and allows nothing while it still loads.
+    /// For a library song the delete guard asks first, and allows nothing while it still loads. A
+    /// seasonal song needs no check and can also go without a connection.
     fn ask_to_remove(&mut self, track: PlayerTrack) {
         if track.id.is_empty()
             || self.decisions.is_locked()
@@ -213,7 +222,10 @@ impl DesktopStudio {
             return;
         }
         self.guard_modal_track.set(Some(track.clone()));
-        self.check_for_dialog(track.id);
+        match known_guard_preview(&track) {
+            Some(known) => self.guard_modal_found.set(Some(known)),
+            None => self.check_for_dialog(track.id),
+        }
     }
 }
 

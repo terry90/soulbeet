@@ -656,11 +656,11 @@ async fn run_recommendations() {
     }
 }
 
-/// Returns true when a calendar-active seasonal mix has fewer staged pending tracks than its
+/// Returns true when a calendar-active seasonal mix has fewer songs (seasonal_pack_size_in) than its
 /// configured `target_tracks` and therefore needs initial generation or top-up.
 #[cfg(feature = "server")]
-pub(crate) fn seasonal_pack_needs_fill(pending_count: usize, target_tracks: u32) -> bool {
-    pending_count < target_tracks as usize
+pub(crate) fn seasonal_pack_needs_fill(count: usize, target_tracks: u32) -> bool {
+    count < target_tracks as usize
 }
 
 /// Runs once shortly after startup: for every user with discovery enabled, a discovery folder,
@@ -669,7 +669,6 @@ pub(crate) fn seasonal_pack_needs_fill(pending_count: usize, target_tracks: u32)
 /// (guarded by the per-user generation lock and an in-memory retry cooldown).
 #[cfg(feature = "server")]
 async fn run_seasonal_asap_check() {
-    use crate::models::discovery_playlist::DiscoveryTrackRow;
     use crate::models::folder::Folder;
     use crate::models::user::User;
     use crate::models::user_settings::UserSettings;
@@ -731,13 +730,14 @@ async fn run_seasonal_asap_check() {
 
         let mut underfilled_slugs = Vec::new();
         for (def, _) in &active_seasonal {
-            let count = DiscoveryTrackRow::get_pending_by_folder_and_pack_in(
+            let count = crate::core::discovery::seasonal_pack_size_in(
                 &crate::db::DB,
+                &user.id,
                 folder_id,
                 &def.slug,
+                now_utc,
             )
             .await
-            .map(|v| v.len())
             .unwrap_or(0);
             if seasonal_pack_needs_fill(count, def.target_tracks) {
                 underfilled_slugs.push(def.slug.as_str());
@@ -945,15 +945,15 @@ async fn run_automation() {
                 .await
             {
                 for (def, _) in &active_seasonal {
-                    let count =
-                        crate::models::discovery_playlist::DiscoveryTrackRow::get_pending_by_folder_and_pack_in(
-                            &crate::db::DB,
-                            &folder.id,
-                            &def.slug,
-                        )
-                        .await
-                        .map(|v| v.len())
-                        .unwrap_or(0);
+                    let count = crate::core::discovery::seasonal_pack_size_in(
+                        &crate::db::DB,
+                        user_id,
+                        &folder.id,
+                        &def.slug,
+                        now,
+                    )
+                    .await
+                    .unwrap_or(0);
                     if seasonal_pack_needs_fill(count, def.target_tracks) {
                         needs_seasonal = true;
                         break;

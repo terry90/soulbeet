@@ -238,7 +238,7 @@ pub(super) fn NowPlayingSheet(
                     }
                     if had_line {
                         div { class: "h-[24px] shrink-0 flex items-center",
-                            if let Some(track) = current.as_ref().filter(|track| track.is_discovery) {
+                            if let Some(track) = current.as_ref().filter(|track| track.waits_for_decision()) {
                                 span {
                                     role: "img",
                                     title: "{preview_hint}",
@@ -539,7 +539,7 @@ fn Song(
 }
 
 fn on_this_device(track: &PlayerTrack) -> bool {
-    !track.is_discovery && track.is_offline_cached
+    !track.waits_for_decision() && track.is_offline_cached
 }
 
 /// What the row of buttons has no place for. It closes when the song changes.

@@ -254,6 +254,11 @@ pub struct LocalTrack {
     pub last_played_at: Option<i64>,
     pub musicbrainz_id: Option<String>,
     pub is_discovery: bool,
+    /// A Discovery song of a seasonal mix. It leaves with its season, so nobody is asked about it.
+    /// Known once `hydrate_tracks_discovery_flags` has looked.
+    #[serde(default)]
+    #[sqlx(default)]
+    pub is_seasonal: bool,
     #[serde(default)]
     pub created_at: Option<String>,
     #[serde(default)]

@@ -1156,6 +1156,28 @@ pub async fn hydrate_tracks_discovery_flags(
     pool: &SqlitePool,
     tracks: &mut [LocalTrack],
 ) -> CoreResult<()> {
+    find_discovery_songs(pool, tracks).await?;
+    let staged: Vec<String> = tracks.iter().filter(|t| t.is_discovery).map(|t| t.id.clone()).collect();
+    let mut seasonal: HashSet<String> = HashSet::new();
+    for chunk in staged.chunks(TRACK_ID_BATCH_SIZE) {
+        let mut qb = QueryBuilder::<Sqlite>::new(format!(
+            "SELECT song_id FROM discovery_tracks WHERE LOWER(status) = 'pending' AND NOT {NON_SEASONAL_DISCOVERY_SQL} AND song_id IN (",
+        ));
+        let mut sep = qb.separated(", ");
+        for id in chunk {
+            sep.push_bind(id);
+        }
+        sep.push_unseparated(")");
+        seasonal.extend(qb.build_query_scalar::<String>().fetch_all(pool).await?);
+    }
+    for track in tracks.iter_mut().filter(|t| t.is_discovery) {
+        track.is_seasonal = seasonal.contains(&track.id)
+            || track.path.as_deref().is_some_and(shared::recommendation::is_seasonal_discovery_path);
+    }
+    Ok(())
+}
+
+async fn find_discovery_songs(pool: &SqlitePool, tracks: &mut [LocalTrack]) -> CoreResult<()> {
     let mut unchecked_ids: Vec<String> = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
     for track in tracks.iter() {
@@ -2165,6 +2187,7 @@ mod tests {
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: Some(-7.5),
             rg_album_gain: Some(-6.25),
@@ -2236,6 +2259,7 @@ mod tests {
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            is_seasonal: false,
             created_at: None,
             rg_track_gain: None,
             rg_album_gain: None,

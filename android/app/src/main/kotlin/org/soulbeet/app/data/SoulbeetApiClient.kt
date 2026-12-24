@@ -198,6 +198,7 @@ data class ContextualMixTrackUi(
     val owned: Boolean,
     val rating: Int = 0,
     val starred: Boolean = false,
+    val seasonal: Boolean = false,
 )
 
 data class UserCultureProfileUi(
@@ -238,6 +239,8 @@ data class DeleteGuardPreviewUi(
     val ownPlaylists: List<String>,
     val blockReason: String?,
     val offlineFallback: Boolean = false,
+    /** It leaves a seasonal mix. The library is not touched. */
+    val isSeasonal: Boolean = false,
 ) {
     val hasHouseholdListenerProtection: Boolean
         get() = otherListeners.any { it.isHouseholdListenerProtection }
@@ -896,6 +899,7 @@ class SoulbeetApiClient(
                                 owned = t.optBoolean("owned", true),
                                 rating = rating,
                                 starred = starred,
+                                seasonal = t.optBoolean("seasonal", false),
                             ),
                         )
                     }

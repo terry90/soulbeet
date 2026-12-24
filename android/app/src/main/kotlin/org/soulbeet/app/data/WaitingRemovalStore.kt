@@ -64,12 +64,15 @@ class WaitingRemovalStore(private val file: File) {
         .put("discovery_track_id", action.discoveryTrackId ?: JSONObject.NULL)
         .put("title", action.title)
         .put("mode", action.mode.name)
+        .put("seasonal", action.isSeasonal)
 
     private fun decode(stored: JSONObject) = stored.getString("account") to PendingDropAction(
         trackId = stored.getString("track_id"),
         title = stored.getString("title"),
         discoveryTrackId = if (stored.isNull("discovery_track_id")) null else stored.getString("discovery_track_id"),
         mode = PendingDropMode.valueOf(stored.getString("mode")),
+        // Notes from before this app knew seasonal songs do not have it.
+        isSeasonal = stored.optBoolean("seasonal"),
     )
 }
 
@@ -79,7 +82,8 @@ fun notRemovedNotice(context: Context, unsent: List<PendingDropAction>): String?
     val only = unsent.singleOrNull()
         ?: return context.resources.getQuantityString(R.plurals.undo_not_removed, unsent.size, unsent.size)
     val text = when (only.mode) {
-        PendingDropMode.DropDiscovery -> R.string.undo_not_dropped
+        PendingDropMode.DropDiscovery ->
+            if (only.isSeasonal) R.string.undo_not_removed_from_mix else R.string.undo_not_dropped
         PendingDropMode.DeleteFromLibrary -> R.string.undo_not_deleted
         PendingDropMode.UnstarAndHide -> R.string.undo_not_hidden
     }

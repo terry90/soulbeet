@@ -39,6 +39,7 @@ import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.data.UndoMessage
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiPinState
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaylist
@@ -468,6 +469,30 @@ class AlbumMenuViewModelTest {
 
     private fun songs(title: String) =
         """{"tracks": [{"song_id": "s-$title", "title": "$title", "artist": "Hollow Pines", "owned": true}]}"""
+
+    @Test
+    fun aSeasonalSongIsNotOfferedAgainWhileTheServerImportsIt() = runTest(main) {
+        val vm = viewModel()
+        val core = ConnectRemoteControlTest.StubCoreClient(emptyMap())
+        vm.coreClientProvider = { core }
+        fun mixSays(owned: Boolean) {
+            answers[songsPath] = """{"tracks": [{"song_id": "s1", "title": "Snow Line", "artist": "Hollow Pines",
+                "owned": $owned, "seasonal": ${!owned}, "discovery_track_id": ${if (owned) null else "\"d1\""}}]}"""
+        }
+        suspend fun openAgain(): DecisionSong {
+            vm.openMixDetail(mix("winter_holiday"))
+            return DecisionSong.of(vm.uiState.first { it.selectedMixDetail?.isLoading == false }.selectedMixDetail!!.tracks.single())
+        }
+        mixSays(owned = false)
+        val song = openAgain()
+        assertTrue(song.isSeasonal)
+        vm.decisions.decide(song, SongDecision.ADD_TO_LIBRARY)
+        waitFor("it was never sent") { core.enqueuedMutations.singleOrNull() is FfiOutboxMutation.Keep }
+
+        assertFalse("the server still imports it", openAgain().let { it.isSeasonal || it.isDiscovery })
+        mixSays(owned = true)
+        assertFalse(openAgain().let { it.isSeasonal || it.isDiscovery })
+    }
 
     @Test
     fun aPlaylistThatBelongsToAMixOpensAsThatMix() = runTest(main) {

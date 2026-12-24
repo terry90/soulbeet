@@ -325,13 +325,15 @@ fn InspectorTabBody(
     };
 
     let track_decide = track.clone();
-    let picked = {
+    let (picked, has_radio) = {
         let song = DecisionSong::from(&track);
         let mut picked = picked.write();
-        if song.discovery || !picked.as_ref().is_some_and(|before| before.is(&song.ids)) {
-            *picked = song.discovery.then_some(song);
+        let decides_here = song.discovery || song.seasonal;
+        if decides_here || !picked.as_ref().is_some_and(|before| before.is(&song.ids)) {
+            *picked = decides_here.then_some(song);
         }
-        picked.is_some()
+        // Radio is one of the three buttons of a seasonal song.
+        (picked.is_some(), picked.as_ref().is_some_and(|came| came.seasonal))
     };
     let track_rate = track.clone();
     let track_radio = track.clone();
@@ -463,27 +465,29 @@ fn InspectorTabBody(
                             }
                         }
                     }
-                    div { class: "flex flex-wrap items-center gap-2",
-                        button {
-                            r#type: "button",
-                            aria_disabled: off.map(|_| "true"),
-                            class: "aria-disabled:opacity-40 aria-disabled:cursor-default flex-auto min-w-fit inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
-                            onclick: move |_| {
-                                if DecisionOff::takes_a_press(off) {
-                                    on_start_radio.call(track_radio.clone());
-                                }
-                            },
-                            IconRadio { size: 13 }
-                            span { class: "truncate", "{t.player_track_radio()}" }
-                        }
-                        if !track.is_discovery && !track.id.is_empty() {
-                            if let Some(share_cb) = on_share {
-                                button {
-                                    r#type: "button",
-                                    class: "flex-auto min-w-fit inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
-                                    onclick: move |_| share_cb.call(track_share.clone()),
-                                    IconShare2 { size: 13 }
-                                    span { class: "truncate", "{t.player_share()}" }
+                    if !has_radio {
+                        div { class: "flex flex-wrap items-center gap-2",
+                            button {
+                                r#type: "button",
+                                aria_disabled: off.map(|_| "true"),
+                                class: "aria-disabled:opacity-40 aria-disabled:cursor-default flex-auto min-w-fit inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
+                                onclick: move |_| {
+                                    if DecisionOff::takes_a_press(off) {
+                                        on_start_radio.call(track_radio.clone());
+                                    }
+                                },
+                                IconRadio { size: 13 }
+                                span { class: "truncate", "{t.player_track_radio()}" }
+                            }
+                            if !track.is_discovery && !track.id.is_empty() {
+                                if let Some(share_cb) = on_share {
+                                    button {
+                                        r#type: "button",
+                                        class: "flex-auto min-w-fit inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
+                                        onclick: move |_| share_cb.call(track_share.clone()),
+                                        IconShare2 { size: 13 }
+                                        span { class: "truncate", "{t.player_share()}" }
+                                    }
                                 }
                             }
                         }
@@ -499,14 +503,14 @@ fn InspectorTabBody(
             }
 
             // Discovery Provenance Card
-            if track.is_discovery || track.reason_label.is_some() {
+            if track.waits_for_decision() || track.reason_label.is_some() {
                 div { class: "rounded-[12px] bg-beet-surface-low border border-beet-accent/25 p-3.5 space-y-2",
                     div { class: "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5",
                         span { class: "inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold text-beet-accent-text",
                             IconDiscover { size: 14 }
                             "{t.player_why_this_song()}"
                         }
-                        if track.is_discovery {
+                        if track.waits_for_decision() {
                             span { class: "shrink-0 whitespace-nowrap rounded-full bg-beet-accent-surface px-2 py-0.5 text-[11px] font-semibold text-beet-accent-text tabular-nums",
                                 "{inspector_discovery_badge_localized(track.days_remaining, t)}"
                             }
@@ -556,7 +560,9 @@ fn InspectorTabBody(
                     div { class: "flex items-center justify-between gap-2 min-w-0",
                         dt { class: "text-beet-text-tertiary shrink-0", "{t.player_storage_label()}" }
                         dd { class: "tabular-nums-mono font-medium text-beet-text-primary wrap-anywhere text-right min-w-0",
-                            if track.is_discovery {
+                            if track.leaves_with_season() {
+                                "{t.player_storage_seasonal()}"
+                            } else if track.is_discovery {
                                 "{t.player_storage_discovery()}"
                             } else if track.is_offline_cached {
                                 "{t.player_storage_cached()}"
@@ -845,6 +851,58 @@ mod tests {
         assert!(!playing_html.contains("Play Now"), "{playing_html}");
         assert!(!playing_html.contains("Play Next"), "{playing_html}");
         assert!(!playing_html.contains("Add to Queue"), "{playing_html}");
+    }
+
+    #[test]
+    fn the_details_of_a_seasonal_song_offer_to_add_it_or_to_take_it_out() {
+        let details = |track: PlayerTrack| {
+            let mut dom = VirtualDom::new_with_props(
+                |track: PlayerTrack| {
+                    let state = use_signal(PlayerState::default);
+                    let (pos, dur) = (use_signal(|| 0.0f64), use_signal(|| 0.0f64));
+                    crate::use_undo_host();
+                    rsx! {
+                        PlayerProvider {
+                            state,
+                            position_secs: pos,
+                            duration_secs: dur,
+                            on_command: move |_: PlayerCommand| {},
+                            StudioRightDrawer {
+                                active_tab: Some(DrawerTab::Inspector),
+                                inspected_track: Some(track),
+                                on_select_tab: move |_| {},
+                                on_close: move |_| {},
+                                on_fetch_lyrics: move |_| {},
+                                on_refresh_guard: move |_| {},
+                                on_open_guard_modal: move |_| {},
+                                on_decide: move |_| {},
+                                on_rate: move |_| {},
+                                on_start_radio: move |_| {},
+                            }
+                        }
+                    }
+                },
+                track,
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let carol = PlayerTrack {
+            is_discovery: true,
+            is_seasonal: true,
+            ..sample_track("carol", "Paper Cranes")
+        };
+        let html = details(carol.clone());
+        for word in ["Remove from mix", "Add to library", "Seasonal mix"] {
+            assert!(html.contains(word), "{word} in {html}");
+        }
+        // The places also hold the words of other songs, unseen.
+        for never in ["Discovery", "\"Keep", "\"Drop", "Delete from Library", "Track Radio"] {
+            assert!(!html.contains(never), "{never} in {html}");
+        }
+        // A song of the library has its own actions further down.
+        let html = details(PlayerTrack { is_discovery: false, ..carol });
+        assert!(html.contains("Delete from Library") && !html.contains("data-decision"), "{html}");
     }
 
     #[test]

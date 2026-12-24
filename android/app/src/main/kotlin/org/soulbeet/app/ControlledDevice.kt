@@ -258,7 +258,7 @@ internal class ControlledDevice(
             null
         }
         val change = when (decision) {
-            SongDecision.KEEP -> FfiOutboxMutation.Keep(songId, rowId, targetFolderId = null)
+            SongDecision.KEEP, SongDecision.ADD_TO_LIBRARY -> FfiOutboxMutation.Keep(songId, rowId, targetFolderId = null)
             SongDecision.FAVORITE_AND_KEEP -> FfiOutboxMutation.Star(songId, rowId)
             SongDecision.FAVORITE ->
                 if (song.isStarred) FfiOutboxMutation.Unstar(songId, null) else FfiOutboxMutation.Star(songId, rowId)

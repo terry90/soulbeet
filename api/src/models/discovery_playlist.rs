@@ -269,6 +269,62 @@ impl DiscoveryTrackRow {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
+    /// The seasonal songs of `user_id` that are in the library, or whose import still runs, oldest
+    /// first. Each `path` is where the import put the file, when it told.
+    pub(crate) async fn kept_seasonal_for_user_in(
+        db: &sqlx::SqlitePool,
+        user_id: &str,
+    ) -> Result<Vec<DiscoveryTrack>, String> {
+        #[derive(sqlx::FromRow)]
+        struct Kept {
+            #[sqlx(flatten)]
+            row: DiscoveryTrackRow,
+            promoted_path: Option<String>,
+        }
+        let rows = sqlx::query_as::<_, Kept>(
+            "SELECT t.* FROM discovery_tracks t JOIN folders f ON f.id = t.folder_id \
+             WHERE f.user_id = ? AND t.status IN (?, ?) AND TRIM(COALESCE(t.pack_slug, '')) <> '' \
+             ORDER BY t.created_at",
+        )
+        .bind(user_id)
+        .bind(DiscoveryStatus::Promoted.to_string())
+        .bind(DiscoveryStatus::Promoting.to_string())
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(rows
+            .into_iter()
+            .map(|Kept { mut row, promoted_path }| {
+                row.path = promoted_path.unwrap_or(row.path);
+                row.into()
+            })
+            .collect())
+    }
+
+    /// The songs of `user_id` kept as `song_id` have their file at `path` now. The seasonal mix one
+    /// of them came with.
+    pub(crate) async fn move_kept_in(
+        db: &sqlx::SqlitePool,
+        user_id: &str,
+        song_id: &str,
+        path: &std::path::Path,
+    ) -> Result<Option<String>, String> {
+        let slugs: Vec<Option<String>> = sqlx::query_scalar(
+            "UPDATE discovery_tracks SET promoted_path = ?
+             WHERE status = ? AND song_id = ?
+               AND folder_id IN (SELECT id FROM folders WHERE user_id = ?)
+             RETURNING pack_slug",
+        )
+        .bind(path.to_str())
+        .bind(DiscoveryStatus::Promoted.to_string())
+        .bind(song_id)
+        .bind(user_id)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(slugs.into_iter().flatten().next())
+    }
+
     /// All discovery track rows (both promoted and non-promoted) across every folder of `user_id`,
     /// preserving the raw SQLite `status` string (including `'Expired'` and any case variants) so
     /// core taste exclusion logic can distinguish active staged rows, historical rows, and promoted

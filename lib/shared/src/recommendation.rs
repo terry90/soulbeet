@@ -2577,6 +2577,9 @@ pub struct ContextualMixTrack {
     pub song_id: String,
     #[serde(default)]
     pub discovery_track_id: Option<String>,
+    /// It came with a seasonal mix and leaves with it, so nobody is asked to keep or drop it.
+    #[serde(default)]
+    pub seasonal: bool,
     pub artist: String,
     pub title: String,
     #[serde(default)]
@@ -2703,16 +2706,26 @@ fn is_disc_subfolder(seg: &str) -> bool {
 /// Windows backslash variants), while avoiding false positives on owned albums titled `Discovery`
 /// such as `Daft Punk/Discovery/01 One More Time.flac` or `Daft Punk/Discovery/Disc 1/01.flac`.
 pub fn is_discovery_path(path: &str) -> bool {
+    staging_folder(path).is_some()
+}
+
+/// Whether `path` is a song of a seasonal mix, which Soulbeet stages in `Discovery/Seasonal/<slug>/`.
+pub fn is_seasonal_discovery_path(path: &str) -> bool {
+    staging_folder(path).is_some_and(|folder| folder.eq_ignore_ascii_case("seasonal"))
+}
+
+/// What follows `Discovery/` in a staged path.
+fn staging_folder(path: &str) -> Option<&str> {
     let segments: Vec<&str> = path
         .split(['/', '\\'])
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != ".")
         .collect();
     if segments.len() < 2 {
-        return false;
+        return None;
     }
     if segments[0].eq_ignore_ascii_case("discovery") {
-        return true;
+        return Some(segments[1]);
     }
     // Under a user or mount prefix (e.g. `alice/Discovery/Balanced/01.flac`), Soulbeet always
     // stages tracks inside a profile or seasonal subdirectory under `Discovery/`, so there are
@@ -2723,10 +2736,10 @@ pub fn is_discovery_path(path: &str) -> bool {
             && idx + 2 < segments.len()
             && !is_disc_subfolder(segments[idx + 1])
         {
-            return true;
+            return Some(segments[idx + 1]);
         }
     }
-    false
+    None
 }
 
 #[cfg(test)]
@@ -3088,6 +3101,26 @@ mod tests {
         assert!(!is_discovery_path("Discovery"));
         assert!(!is_discovery_path("Discovery/"));
         assert!(!is_discovery_path(""));
+    }
+
+    #[test]
+    fn only_the_seasonal_staging_folder_makes_a_seasonal_path() {
+        for path in [
+            "Discovery/Seasonal/winter_holiday/01.flac",
+            "/music/alice/Discovery/Seasonal/winter_holiday/01.flac",
+            "alice\\discovery\\seasonal\\summer\\01.flac",
+        ] {
+            assert!(is_seasonal_discovery_path(path), "{path}");
+        }
+        for path in [
+            "alice/Discovery/Balanced/Seasonal/01.flac",
+            "Seasonal/Discovery/01.flac",
+            "Daft Punk/Discovery/Disc 1/Seasonal.flac",
+            "Mariah Carey/Seasonal/01.flac",
+            "",
+        ] {
+            assert!(!is_seasonal_discovery_path(path), "{path}");
+        }
     }
 
     #[test]
