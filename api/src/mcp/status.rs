@@ -21,14 +21,15 @@ use super::args::Args;
 use super::contract::{failed, success, ToolError};
 use super::paging::fit_whole;
 use super::McpCaller;
-use crate::auth::UserCtx;
+use crate::auth::{Role, UserCtx};
 use crate::connection::ConnectionState;
+use crate::core::health::{plain_navidrome_failure, system_health};
 use crate::core::index::ServerNavidrome;
 use crate::core::library::{library_roots_in, listing, navidrome_failure};
 use crate::core::navidrome_libraries::{inspect_library_warning_in, NavidromeLibraryWarning};
 use crate::core::scan::{scan_by, ScanBy, SCAN_ROLES};
 use crate::core::time;
-use crate::core::{database_failure, folders, health::system_health};
+use crate::core::{database_failure, folders};
 use crate::ledger::store::{running_batches, RunningBatch};
 use crate::models::folder::Folder;
 use crate::oauth::metadata::mcp_url;
@@ -55,6 +56,30 @@ pub(crate) struct NavidromeFacts {
     /// Whose account starts the scans after the user's imports (core::scan).
     pub scan_by: Result<ScanBy, Failure>,
     pub scan: Result<ScanStatus, Failure>,
+}
+
+impl NavidromeFacts {
+    fn for_role(mut self, role: Role) -> Self {
+        if role.is_admin() {
+            return self;
+        }
+        for failure in [
+            self.admin.as_mut().err(),
+            self.scan_by.as_mut().err(),
+            self.scan.as_mut().err(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            plain_navidrome_failure(failure);
+        }
+        if let Ok(scan) = &mut self.scan {
+            if !scan.error.is_empty() {
+                scan.error = "Navidrome could not finish the scan.".into();
+            }
+        }
+        self
+    }
 }
 
 /// A folder and the free space of the filesystem it is on.
@@ -139,11 +164,12 @@ async fn navidrome_facts(db: &SqlitePool, ctx: &UserCtx) -> Option<NavidromeFact
         }
         Err(f) => Err(f.clone()),
     };
-    Some(NavidromeFacts {
+    let facts = NavidromeFacts {
         admin,
         scan_by: scanner,
         scan: scan.map_err(failure),
-    })
+    };
+    Some(facts.for_role(ctx.role))
 }
 
 /// Each folder with the free space of the filesystem it is on, all read at
@@ -511,6 +537,41 @@ mod tests {
             status_fields(&sample_facts(), &admin_caller)["allow_admin"],
             true
         );
+    }
+
+    #[test]
+    fn only_admins_receive_navidrome_diagnostics() {
+        let mut facts = sample_facts();
+        let mut nav = facts.navidrome.take().unwrap();
+        let detail = "Failed reading /private/library";
+        let failure = soulbeet::NavidromeError::CircuitOpen.failure(Stage::LibraryCheck, detail);
+        nav.admin = Err(failure.clone());
+        nav.scan_by = Err(failure.clone());
+        nav.scan.as_mut().unwrap().error = detail.into();
+        let mut caller = alice_caller(false);
+        for scan_failed in [false, true] {
+            if scan_failed {
+                nav.scan = Err(failure.clone());
+            }
+            for role in [Role::User, Role::Admin] {
+                caller.ctx.role = role;
+                facts.navidrome = Some(nav.clone().for_role(role));
+                let doc = status_fields(&facts, &caller);
+                let result = &doc["navidrome"];
+                for field in ["admin_failure", "can_trigger_scan_failure"] {
+                    assert_eq!(result[field]["message"] == detail, role.is_admin());
+                    assert!(result[field]["code"].is_string());
+                }
+                let message = if scan_failed {
+                    &result["scan_failure"]["message"]
+                } else {
+                    &result["scan"]["error"]
+                };
+                assert!(message.is_string());
+                assert_eq!(message == detail, role.is_admin());
+                assert_eq!(result.to_string().contains("/private"), role.is_admin());
+            }
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use crate::auth::UserCtx;
 use crate::core::database_failure;
-use crate::folder_policy::{canonical_folder_path, overlap, Overlap, PolicyFolder, PolicyRows};
+use crate::folder_policy::{canonical_folder_path, overlap, PolicyFolder, PolicyRows};
 use crate::models::folder::Folder;
 use crate::models::library_import::ManifestFile;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
@@ -181,53 +181,46 @@ pub(crate) async fn validate_source_with_policy(
     if raw_path.components().any(|c| c == Component::ParentDir) {
         return Err(invalid_input("Source path must not contain '..'"));
     }
-    // A user who is not an admin learns nothing of a path they may not scan:
-    // missing, a file or a folder, it is refused with the same words. Only
-    // a path in their own library folder or in an approved root is told
-    // apart.
-    let off_limits = |path: &Path| {
-        !actor.role.is_admin()
-            && !path.starts_with(target_canon)
-            && !policy_roots
-                .iter()
-                .any(|root| path != root.as_path() && path.starts_with(root))
+    let denied = || {
+        permission_denied("Choose your own music folder or a folder inside an approved import root")
     };
-    let outside_approved_roots =
-        || permission_denied("Source folder must be strictly inside an admin-approved folder root");
-    // Nor of what another user's folder holds.
-    let another_users = |path: &Path| {
+    let check_access = |path: &Path| {
         if actor.role.is_admin() {
-            return None;
+            return Ok(());
         }
-        let inside = other_user_dirs.iter().find_map(|other| {
-            overlap(path, other).filter(|kind| matches!(kind, Overlap::Equal | Overlap::Inside))
-        })?;
-        Some(permission_denied(if path.starts_with(target_canon) {
-            "Source folder overlaps another user's private library folder"
-        } else if inside == Overlap::Equal {
-            "Source folder is another user's private library folder"
-        } else {
-            "Source folder is inside another user's private library folder"
-        }))
+        let allowed = path.starts_with(target_canon)
+            || policy_roots
+                .iter()
+                .any(|root| path != root.as_path() && path.starts_with(root));
+        if !allowed
+            || other_user_dirs
+                .iter()
+                .any(|other| overlap(path, other).is_some())
+        {
+            return Err(denied());
+        }
+        Ok(())
     };
+    check_access(raw_path)?;
     let source_canon = match tokio::fs::canonicalize(raw_path).await {
         Ok(path) => path,
-        Err(_) if off_limits(raw_path) => return Err(outside_approved_roots()),
         Err(e) => {
-            return Err(another_users(raw_path).unwrap_or_else(|| {
-                invalid_input(format!(
-                    "Source folder {} does not exist or cannot be read: {e}",
-                    raw_path.display()
-                ))
-            }))
+            // A missing child can still have a symlinked parent outside the allowed folders.
+            if !actor.role.is_admin() {
+                let path = raw_path.to_owned();
+                let resolved = tokio::task::spawn_blocking(move || canonical_folder_path(&path))
+                    .await
+                    .map_err(|_| denied())?
+                    .map_err(|_| denied())?;
+                check_access(&resolved)?;
+            }
+            return Err(invalid_input(format!(
+                "Source folder {} does not exist or cannot be read: {e}",
+                raw_path.display()
+            )));
         }
     };
-    if off_limits(&source_canon) {
-        return Err(outside_approved_roots());
-    }
-    if let Some(denied) = another_users(&source_canon) {
-        return Err(denied);
-    }
+    check_access(&source_canon)?;
     let meta = tokio::fs::metadata(&source_canon).await.map_err(|e| {
         invalid_input(format!(
             "Could not inspect source folder {}: {e}",
@@ -260,15 +253,6 @@ pub(crate) async fn validate_source_with_policy(
                 }
             }
         }
-        if !actor.role.is_admin() {
-            for other in &other_user_dirs {
-                if overlap(&source_canon, other).is_some() {
-                    return Err(permission_denied(
-                        "Source folder overlaps another user's private library folder",
-                    ));
-                }
-            }
-        }
         return Ok((
             source_canon,
             target_canon.to_path_buf(),
@@ -293,28 +277,6 @@ pub(crate) async fn validate_source_with_policy(
                         ));
                     }
                 }
-            }
-        }
-    }
-
-    if !actor.role.is_admin() {
-        if matched_root.is_none() {
-            return Err(outside_approved_roots());
-        }
-        for other in &other_user_dirs {
-            if let Some(kind) = overlap(&source_canon, other) {
-                let msg = match kind {
-                    Overlap::Equal => {
-                        "Source folder is another user's private library folder"
-                    }
-                    Overlap::Contains => {
-                        "Source folder contains another user's private library folder"
-                    }
-                    Overlap::Inside => {
-                        "Source folder is inside another user's private library folder"
-                    }
-                };
-                return Err(permission_denied(msg));
             }
         }
     }
@@ -1351,6 +1313,19 @@ mod tests {
         assert_eq!(in_bobs.0, FailureCode::PermissionNotGranted);
         for path in [bob_lib.join("track.flac"), bob_lib.join("missing")] {
             assert_eq!(refusal(path.clone()).await, in_bobs, "{path:?}");
+        }
+        #[cfg(unix)]
+        for (dir, destination, expected) in [
+            ("private", &bob_lib, &in_bobs),
+            ("outside", &outside, &outside_roots),
+        ] {
+            let alias = shared_drop.join(dir);
+            std::os::unix::fs::symlink(destination, &alias).unwrap();
+            assert_eq!(
+                refusal(alias.clone()).await,
+                refusal(destination.clone()).await
+            );
+            assert_eq!(&refusal(alias.join("missing")).await, expected);
         }
         // A path they may scan is still told apart, so a typing mistake is clear.
         let typo = refusal(shared_drop.join("mising")).await;

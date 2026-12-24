@@ -218,7 +218,10 @@ pub async fn redeem_pairing_code(
     let counted = redeems_by_manual_code(token.as_deref(), manual_code.as_deref());
     if counted {
         if let Err(wait) = HANDOFF_LIMITER.admit(std::time::Instant::now()) {
-            return Err(sign_in_wait_error(HandoffLimiter::rate_limit_message(wait), wait));
+            return Err(sign_in_wait_error(
+                HandoffLimiter::rate_limit_message(wait),
+                wait,
+            ));
         }
     }
 

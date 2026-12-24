@@ -1,6 +1,6 @@
 //! What the user's backends report about their health.
 
-use crate::auth::UserCtx;
+use crate::auth::{Role, UserCtx};
 use crate::core::library::navidrome_failure;
 use crate::services::{
     enabled_download_backends, evict_navidrome_client, navidrome_client_for_user, Backends,
@@ -34,22 +34,17 @@ pub async fn system_health(ctx: &UserCtx) -> SystemHealth {
         navidrome_failure,
         storage,
     };
-    if ctx.role.is_admin() {
-        health
-    } else {
-        without_server_detail(health)
-    }
+    health_for_role(health, ctx.role)
 }
 
 const DOWNLOADER_DOWN: &str =
     "The download backend is not available. Ask your server admin to check it.";
 const NAVIDROME_DOWN: &str = "Navidrome is not available. Ask your server admin to check it.";
 
-/// `health` as a user who is not an admin reads it: which parts work and
-/// which do not, and nothing of how the server is set up. The paths, the
-/// addresses and the backends' own error texts are for the admins, who can
-/// act on them.
-fn without_server_detail(mut health: SystemHealth) -> SystemHealth {
+fn health_for_role(mut health: SystemHealth, role: Role) -> SystemHealth {
+    if role.is_admin() {
+        return health;
+    }
     if let Some(failure) = health.downloader_failure.as_mut() {
         plain(failure, DOWNLOADER_DOWN);
     }
@@ -59,24 +54,30 @@ fn without_server_detail(mut health: SystemHealth) -> SystemHealth {
         }
     }
     if let Some(failure) = health.navidrome_failure.as_mut() {
-        plain(failure, NAVIDROME_DOWN);
+        plain_navidrome_failure(failure);
     }
-    for issue in health
-        .importer
-        .issues
-        .iter_mut()
-        .chain(health.storage.issues.iter_mut())
-    {
-        issue.detail.clear();
+    // Clients use issue severity to decide whether an operation can start.
+    for (issues, title) in [
+        (&mut health.importer.issues, "The importer needs attention."),
+        (
+            &mut health.storage.issues,
+            "Server storage needs attention.",
+        ),
+    ] {
+        for issue in issues {
+            issue.title = title.into();
+            issue.detail.clear();
+        }
     }
     health.importer.facts.clear();
     health.storage.facts.clear();
     health
 }
 
-/// Keeps what `failure` is and drops what the backend said. The user's own
-/// Navidrome link is theirs to repair, so its message and action stay plain
-/// ones; every other failure reads as `down`.
+pub(crate) fn plain_navidrome_failure(failure: &mut Failure) {
+    plain(failure, NAVIDROME_DOWN);
+}
+
 fn plain(failure: &mut Failure, down: &'static str) {
     failure.cause = None;
     failure.message = match failure.code {
@@ -346,24 +347,22 @@ mod tests {
             storage: StorageHealth {
                 level: HealthLevel::Broken,
                 issues: vec![issue(
-                    "DOWNLOAD_PATH is not writable",
+                    "Data directory is on NFS network storage",
                     "Soulbeet cannot write to DOWNLOAD_PATH at /srv/downloads (EACCES)",
                 )],
                 facts: vec![("Download path".into(), "/srv/downloads".into())],
             },
         };
 
-        let seen = without_server_detail(health);
+        assert_eq!(health_for_role(health.clone(), Role::Admin), health);
+        let seen = health_for_role(health, Role::User);
 
         // What works and what does not is still there.
         assert!(!seen.downloader_online && !seen.navidrome_online);
         assert_eq!(seen.importer.level, HealthLevel::Broken);
         assert_eq!(seen.storage.level, HealthLevel::Broken);
-        assert_eq!(seen.importer.issues[0].title, "beets config is broken");
-        assert_eq!(
-            seen.storage.issues[0].title,
-            "DOWNLOAD_PATH is not writable"
-        );
+        assert!(seen.importer.blocking_issue().is_some());
+        assert!(seen.storage.blocking_issue().is_some());
         let down = seen.downloader_failure.as_ref().unwrap();
         assert_eq!(
             (down.code, down.retry, down.message.as_str()),
@@ -389,6 +388,8 @@ mod tests {
         assert!(seen.importer.facts.is_empty() && seen.storage.facts.is_empty());
         let wire = serde_json::to_string(&seen).unwrap();
         for secret in [
+            "NFS",
+            "beets config",
             "/srv",
             "/config",
             "slskd:5030",
