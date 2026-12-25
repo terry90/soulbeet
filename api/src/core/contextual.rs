@@ -56,6 +56,7 @@ use crate::core::catalog::{
     fetch_user_catalog_cached, load_recently_deleted_song_ids, CatalogSong, UserCatalog,
 };
 use crate::core::database_failure;
+use crate::core::delete_guard::paths;
 use crate::core::discovery::{
     expires_at_with_seasonal, kept_file_exists, kept_this_season_in, parse_profiles,
     SeasonalExpiryLookup,
@@ -644,20 +645,27 @@ fn normalize_slash_path(raw: &str) -> String {
     out
 }
 
-/// The file on this machine that a natively listed `song` names, when its name is one of `names`.
-fn local_song_path(
-    song: &SubsonicSong,
+enum SongLocation<'a> {
+    Local(PathBuf),
+    Unplaced(&'a Path),
+}
+
+/// Only resolve songs with a filename present in the candidate set.
+fn local_song_path<'a>(
+    song: &'a SubsonicSong,
     names: &HashSet<OsString>,
     learned: &[NavidromeLibraryRow],
     music_path: Option<&Path>,
-) -> Option<PathBuf> {
-    use crate::core::delete_guard::paths;
-
+) -> Option<SongLocation<'a>> {
     let native = song.native_library.as_ref()?;
     let relative = song.path.as_deref().and_then(paths::inside)?;
     relative.file_name().filter(|name| names.contains(*name))?;
-    let row = learned.iter().find(|row| row.library_id == native.id);
-    Some(paths::library_root(native.id, &native.path, row, music_path).join(relative))
+    Some(
+        match paths::library_root(native.id, &native.path, learned, music_path) {
+            Some(root) => SongLocation::Local(root.join(relative)),
+            None => SongLocation::Unplaced(relative),
+        },
+    )
 }
 
 fn is_disc_subfolder(seg: &str) -> bool {
@@ -768,6 +776,7 @@ fn join_norm(root: &str, rel: &str) -> String {
 pub(crate) struct DiscoveryMatches {
     pub assigned: usize,
     pub ambiguous: bool,
+    pub untold: HashSet<String>,
 }
 
 /// Revalidate even live IDs against their library's current local root. Never use a suffix,
@@ -800,9 +809,15 @@ pub(crate) async fn reconcile_native_discovery_song_ids_in(
     let learned = NavidromeLibraryRow::all_in(db)
         .await
         .map_err(|e| database_failure(Stage::LibraryCheck, e))?;
+    let mut hidden = HashSet::new();
     for song in library {
-        let Some(local) = local_song_path(song, &filenames, &learned, music_path) else {
-            continue;
+        let local = match local_song_path(song, &filenames, &learned, music_path) {
+            Some(SongLocation::Local(path)) => path,
+            None => continue,
+            Some(SongLocation::Unplaced(relative)) => {
+                hidden.insert(relative);
+                continue;
+            }
         };
         let Some(slot) = candidates.get_mut(&local) else {
             continue;
@@ -812,12 +827,19 @@ pub(crate) async fn reconcile_native_discovery_song_ids_in(
         }
     }
 
+    let mut untold = HashSet::new();
     let mut reconciled = 0;
     for track in tracks
         .iter_mut()
         .filter(|t| t.status == DiscoveryStatus::Pending)
     {
         let path = Path::new(&track.path);
+        if paths::could_be_unplaced(path, &hidden) {
+            // Keep the stored association until it can be checked, but do not act on it.
+            untold.insert(track.id.clone());
+            track.song_id = None;
+            continue;
+        }
         let matched = candidates[path].filter(|_| !ambiguous.contains(path));
         if track.song_id.as_deref() == matched {
             continue;
@@ -853,6 +875,7 @@ pub(crate) async fn reconcile_native_discovery_song_ids_in(
     Ok(DiscoveryMatches {
         assigned: reconciled,
         ambiguous: !ambiguous.is_empty(),
+        untold,
     })
 }
 
@@ -873,7 +896,12 @@ async fn kept_for_mixes_in(
             .collect();
         let learned = NavidromeLibraryRow::all_in(db).await.map_err(failed)?;
         let listed: HashMap<PathBuf, &str> = (catalog.subsonic.iter())
-            .filter_map(|s| Some((local_song_path(s, &names, &learned, music_path)?, s.id.as_str())))
+            .filter_map(
+                |s| match local_song_path(s, &names, &learned, music_path)? {
+                    SongLocation::Local(path) => Some((path, s.id.as_str())),
+                    SongLocation::Unplaced(_) => None,
+                },
+            )
             .collect();
         kept.retain_mut(|track| {
             if let Some(id) = listed.get(Path::new(&track.path)) {
@@ -4456,8 +4484,6 @@ async fn kept_places_in(
     discovery: &NavidromePlace,
     now: chrono::DateTime<Utc>,
 ) -> Result<HashMap<String, Vec<(i64, String)>>, String> {
-    use crate::core::delete_guard::paths;
-
     let mut places: HashMap<String, Vec<(i64, String)>> = HashMap::new();
     let kept = kept_this_season_in(db, user_id, now).await?;
     if kept.is_empty() {

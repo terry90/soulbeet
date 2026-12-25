@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Library checks for Navidrome 0.66 listeners
+
+Soulbeet can read your songs again when Navidrome hides the library folder from your account.
+
+- **Imports**: Use Check library again to find a song Navidrome has already indexed.
+- **Discovery**: Soulbeet can check which songs you own and read your listening history for seasonal mixes.
+- **File safety**: If Soulbeet can’t verify a song’s location, it leaves the file in place.
+
 ## 1.0.0 - 2026-12-20
 
 ### Build your library and discover new music

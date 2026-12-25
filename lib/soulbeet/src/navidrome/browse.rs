@@ -189,6 +189,18 @@ impl NavidromeClient {
         end: u32,
         missing: Option<bool>,
     ) -> Result<BrowseSongPage> {
+        let mut page = self.browse_song_page(start, end, missing).await?;
+        self.resolve_library_paths(page.songs.iter_mut().map(|row| &mut row.song))
+            .await;
+        Ok(page)
+    }
+
+    async fn browse_song_page(
+        &self,
+        start: u32,
+        end: u32,
+        missing: Option<bool>,
+    ) -> Result<BrowseSongPage> {
         let url = self.base_url.join("api/song")?;
         let mut query = vec![
             ("_start", start.to_string()),
@@ -212,9 +224,7 @@ impl NavidromeClient {
             .ok_or_else(|| {
                 NavidromeError::Parse("Navidrome listed songs without a valid X-Total-Count".into())
             })?;
-        let mut songs: Vec<NativeBrowseSong> = resp.json().await.map_err(parse)?;
-        self.resolve_library_paths(songs.iter_mut().map(|row| &mut row.song))
-            .await?;
+        let songs = resp.json().await.map_err(parse)?;
         Ok(BrowseSongPage { songs, total })
     }
 
@@ -231,7 +241,7 @@ impl NavidromeClient {
             let end = start
                 .checked_add(SONG_PAGE)
                 .ok_or_else(|| inconsistent("page overflow"))?;
-            let page = self.list_browse_songs_filtered(start, end, missing).await?;
+            let page = self.browse_song_page(start, end, missing).await?;
             let total = *expected.get_or_insert(page.total);
             if total != page.total {
                 return Err(inconsistent("total changed during the listing"));
@@ -247,6 +257,8 @@ impl NavidromeClient {
                 songs.push(song);
             }
             if songs.len() as u64 == total {
+                self.resolve_library_paths(songs.iter_mut().map(|row| &mut row.song))
+                    .await;
                 return Ok(BrowseSongPage { songs, total });
             }
             start = end;

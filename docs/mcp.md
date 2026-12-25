@@ -42,7 +42,7 @@ Two environment variables concern MCP access:
 
 One more matters for deletion and for knowing whether Navidrome sees your folders:
 
-- `NAVIDROME_MUSIC_PATH`: optional. Where Soulbeet sees the root of Navidrome's default library, when Soulbeet mounts it at another path than Navidrome does (for example Navidrome at `/music` and Soulbeet at `/media/music`). Without it Soulbeet learns where a library is from the files it imports.
+- `NAVIDROME_MUSIC_PATH`: optional. Where Soulbeet sees the root of Navidrome's default library, when Soulbeet mounts it at another path than Navidrome does (for example Navidrome at `/music` and Soulbeet at `/media/music`). Soulbeet can also learn folder mappings from imports when Navidrome supplies the library path. Navidrome 0.66 hides this path from regular listeners. Library searches still work. For file operations across multiple libraries, configure a [Navidrome admin service account](configuration.md#multi-user-navidrome-admin-service-account).
 
 Navidrome versions, as Soulbeet checks them:
 

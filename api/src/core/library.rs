@@ -18,7 +18,7 @@ use sqlx::SqlitePool;
 
 use crate::auth::UserCtx;
 use crate::core::database_failure;
-use crate::core::delete_guard::paths::DEFAULT_LIBRARY_ID;
+use crate::core::delete_guard::paths::{self, DEFAULT_LIBRARY_ID};
 use crate::core::index::{NavidromeOf, LOOKUP_PAGE};
 use crate::core::time;
 use crate::models::navidrome_library::NavidromeLibraryRow;
@@ -146,8 +146,7 @@ pub(crate) struct FolderResolver {
     folders: Vec<(PathBuf, FolderRef)>,
     /// `NAVIDROME_MUSIC_PATH` for the default library, when set.
     music_path: Option<PathBuf>,
-    /// Learned Navidrome library roots: `(library_id, navidrome_path, local_path)`.
-    learned: Vec<(i64, String, PathBuf)>,
+    learned: Vec<NavidromeLibraryRow>,
 }
 
 impl FolderResolver {
@@ -168,12 +167,7 @@ impl FolderResolver {
         music_path: Option<&Path>,
         all_users: bool,
     ) -> Self {
-        let learned = NavidromeLibraryRow::all_in(db)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|r| (r.library_id, r.navidrome_path, PathBuf::from(r.local_path)))
-            .collect();
+        let learned = NavidromeLibraryRow::all_in(db).await.unwrap_or_default();
         let mut entries: Vec<(PathBuf, bool, FolderRef)> = if all_users {
             crate::models::folder::Folder::get_all_with_owners_in(db)
                 .await
@@ -235,20 +229,15 @@ impl FolderResolver {
     /// Maps `song` (using its library root + library-relative `path`) to its canonicalized local
     /// file path, or `None` when the path is empty or unsafe.
     pub(crate) fn local_path_for(&self, song: &NativeSong) -> Option<PathBuf> {
-        if song.path.is_empty() {
-            return None;
-        }
-        let rel = Path::new(&song.path);
-        if rel.is_absolute()
-            || rel
-                .components()
-                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-        {
-            return None;
-        }
-        let root = self.root_for(song);
+        let rel = paths::inside(&song.path)?;
+        let root = paths::library_root(
+            song.library_id,
+            &song.library_path,
+            &self.learned,
+            self.music_path.as_deref(),
+        )?;
         let root_canonical =
-            crate::folder_policy::canonical_folder_path(&root).unwrap_or(root);
+            crate::folder_policy::canonical_folder_path(root).unwrap_or_else(|_| root.to_owned());
         Some(root_canonical.join(rel))
     }
 
@@ -284,22 +273,6 @@ impl FolderResolver {
             .iter()
             .find(|(folder, _)| local != folder && local.starts_with(folder))
             .map(|(_, info)| info.clone())
-    }
-
-    fn root_for(&self, song: &NativeSong) -> PathBuf {
-        if let Some((_, _, local)) = self
-            .learned
-            .iter()
-            .find(|(id, nd, _)| *id == song.library_id && nd == &song.library_path)
-        {
-            return local.clone();
-        }
-        if let Some(root) = &self.music_path {
-            if song.library_id == DEFAULT_LIBRARY_ID {
-                return root.clone();
-            }
-        }
-        PathBuf::from(&song.library_path)
     }
 
     /// Builds `SongFacts` from `song` with `folder` populated when known.

@@ -1173,6 +1173,14 @@ pub(crate) async fn discovery_place_in(
         let found = library_songs(navi, library, &item)
             .await
             .map_err(|e| navidrome_failure(Stage::Playlist, &e))?;
+        if found.iter().any(|song| song.library_path.is_empty()) {
+            if let Some(root) = paths::playlist_root(&found, &local).await {
+                if let Some(place) = place_in(&discovery, &[root]) {
+                    return Ok(Some(place));
+                }
+            }
+            continue;
+        }
         match paths::learn_in(db, &found, &local).await {
             Ok(learned) if learned.is_empty() => continue,
             Ok(_) => {}
@@ -1654,6 +1662,28 @@ mod tests {
             "bob/Discovery/Balanced/"
         );
         assert_eq!(navi.asked().len(), asked);
+    }
+
+    #[tokio::test]
+    async fn a_hidden_root_places_a_seasonal_playlist_without_saving_a_mapping() {
+        let lib = Library::new().await;
+        let rel = "alice/Discovery/Seasonal/winter/03.flac";
+        lib.write(rel, b"audio");
+        let staged = lib.root.join("music").join(rel);
+        lib.pending_track("t1", "alice-music", "Seasonal:winter", &staged, None)
+            .await;
+        let navi = NavidromeStub::start();
+        let hidden = listed_song(rel).replace(r#""libraryPath":"/navidrome/music","#, "");
+        navi.answer("/api/song", &[&hidden]);
+        let alice = folder(&lib, "alice-music").await;
+        let place = discovery_place_in(&lib.db, &navi.client(), None, &alice)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(place.library_id, 1);
+        assert_eq!(place.path, "alice/Discovery");
+        assert!(known_roots_in(&lib.db, None).await.unwrap().is_empty());
+        assert_eq!(navi.asked(), ["/auth/login", "/api/song"]);
     }
 
     #[tokio::test]

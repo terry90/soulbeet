@@ -207,6 +207,7 @@ pub(crate) async fn inspect_tracks(
             }
         });
 
+        let local_path = local_path.filter(|_| folder_info.is_some());
         let (beets, beets_error) = match (&local_path, &folder_info) {
             (Some(file), Some(folder)) => {
                 match queue.inspect_file(Path::new(&folder.path), file).await {
