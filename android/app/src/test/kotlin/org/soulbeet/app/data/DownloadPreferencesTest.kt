@@ -91,6 +91,29 @@ class DownloadPreferencesTest {
 
     @Test
     @Config(qualifiers = "television")
+    fun aTvFollowsAndroidRenamesAfterLinking() = runTest {
+        Settings.Global.putString(context.contentResolver, Settings.Global.DEVICE_NAME, "Google TV")
+        openStore { store ->
+            assertEquals("Google TV", store.getSnapshot().deviceName)
+            store.saveSession("https://example.test", StoredAuthKind.BEARER, "token", "listener")
+        }
+        Settings.Global.putString(context.contentResolver, Settings.Global.DEVICE_NAME, "Kitchen")
+        repeat(2) { openStore { assertEquals("Kitchen", it.getSnapshot().deviceName) } }
+    }
+
+    @Test
+    @Config(qualifiers = "television")
+    fun aTvRecognizesThePreviousDefaultAfterALanguageChange() = runTest {
+        Settings.Global.putString(context.contentResolver, Settings.Global.DEVICE_NAME, "Kitchen")
+        openStore(legacy = {
+            this[stringPreferencesKey("device_id")] = "previous"
+            this[stringPreferencesKey("device_name")] = "TV du salon"
+        })
+        repeat(2) { openStore { assertEquals("Kitchen", it.getSnapshot().deviceName) } }
+    }
+
+    @Test
+    @Config(qualifiers = "television")
     fun aTvHasTheNameFromItsOwnSettings() = runTest {
         Settings.Global.putString(context.contentResolver, Settings.Global.DEVICE_NAME, " Kitchen ")
         openStore { store ->
