@@ -66,6 +66,7 @@ pub use login::{
 };
 pub use logo::{Logo, LOGO};
 pub use lossy_chip::LossyChip;
+pub use mcp_access::copy_text_to_clipboard;
 pub use mix_sleeve_card::*;
 pub use modal::*;
 pub use multi_listener_guard_modal::*;

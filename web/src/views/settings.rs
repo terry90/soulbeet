@@ -5,12 +5,11 @@ use shared::endless::{EndlessFeel, SonicControlAction, SonicIndexStatus, SonicIn
 use shared::replaygain::{sanitize_preamp_db, ReplayGainMode, MAX_PREAMP_DB, MIN_PREAMP_DB};
 use shared::system::{HealthLevel, StorageHealth};
 use ui::settings::{
-    AccountPanel, AppConfigManager, BadgeTone, ConnectedAppsPanel, ConnectionStatusPanel,
-    DeletionChecksPanel, DiscoverySettingsPanel, FolderAdminPanel, InPlaceOf, LibrarySettingsPanel,
-    LinkDevicePanel, NavidromeAdminServicePanel, NumberStepper, RemoteAccessPanel, ScopeLabel,
-    SecurityStatusPanel, SegmentOption, SegmentedControl, SettingBadge, SettingChoiceRow,
-    SettingLink, SettingList, SettingRow, SettingScope, SettingStatus, SettingSwitchRow,
-    SettingsSection, UserManager,
+    AccountPanel, BadgeTone, ConnectedAppsPanel, ConnectionStatusPanel, DeletionChecksPanel,
+    DiscoverySettingsPanel, FolderAdminPanel, InPlaceOf, LibrarySettingsPanel, LinkDevicePanel,
+    NumberStepper, RemoteAccessPanel, ScopeLabel, SecurityStatusPanel,
+    SegmentOption, SegmentedControl, SettingBadge, SettingChoiceRow, SettingLink, SettingList,
+    SettingRow, SettingScope, SettingStatus, SettingSwitchRow, SettingsSection, UserManager,
 };
 use ui::{
     friendly_error, use_player, use_settings, use_system_health, IconDiscover, IconLibrary,
@@ -227,8 +226,7 @@ fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
                             FolderAdminPanel {}
                         },
                         SettingsTab::Connections if is_admin => rsx! {
-                            AppConfigManager {}
-                            NavidromeAdminServicePanel {}
+                            super::setup::ConnectionSources {}
                         },
                         SettingsTab::System if is_admin => rsx! {
                             ServiceStatus { is_admin }

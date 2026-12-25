@@ -461,6 +461,29 @@
     "context": "In the place of Copy for two seconds after it worked",
     "android": "app"
   },
+  "settings.password.owner_unavailable": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "The bundled music server could not save a new listener password",
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "settings.password.owner_reset": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Another admin cannot reset the initial owner’s password"
+  },
+  "settings.password.current_incorrect": {
+    "slot": "setting_description",
+    "max_chars": 72,
+    "context": "The listener entered the wrong current password"
+  },
+  "settings.users.managed_owner": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Why an admin cannot demote or remove the owner of the bundled server"
+  },
   "settings.link_device.qr_alt": {
     "slot": "aria_label",
     "max_chars": 48,

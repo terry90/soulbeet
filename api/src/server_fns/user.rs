@@ -22,6 +22,9 @@ use dioxus::prelude::*;
 #[cfg(feature = "server")]
 use tower_cookies::Cookies;
 
+#[cfg(feature = "server")]
+mod owner_password;
+
 /// Refuses a name no one could sign in with.
 #[cfg(feature = "server")]
 pub(crate) fn check_username_length(username: &str) -> Result<(), ServerFnError> {
@@ -89,6 +92,7 @@ pub(crate) fn user_change_error(e: models::user::UserChangeError) -> ServerFnErr
     match e {
         UserChangeError::NotFound
         | UserChangeError::LastAdmin
+        | UserChangeError::ManagedOwner
         | UserChangeError::UsernameTaken
         | UserChangeError::InvalidInput(_) => refusal_error(e),
         UserChangeError::Db(_) => server_error(e),
@@ -99,7 +103,9 @@ pub(crate) fn user_change_error(e: models::user::UserChangeError) -> ServerFnErr
 pub async fn set_user_role(user_id: String, role: Role) -> Result<(), ServerFnError> {
     models::user::User::set_role(&user_id, role)
         .await
-        .map_err(user_change_error)
+        .map_err(user_change_error)?;
+    crate::core::soulseek_setup::policy_changed().await;
+    Ok(())
 }
 
 /// Sets `user`'s own password once `current_password` proves the account is
@@ -139,6 +145,9 @@ where
         navidrome,
     )
     .await?;
+    if owner_password::managed(db, &user.id).await? {
+        return owner_password::change(db, user, current_password, password).await;
+    }
     models::user::User::update_password_in(db, &user.id, password)
         .await
         .map(|_| ())
@@ -193,6 +202,12 @@ pub(crate) async fn set_user_password_in(
     if actor.user_id == user_id {
         return Err(refusal_error(
             "Use your current password to change it in Account settings.",
+        ));
+    }
+    if owner_password::managed(db, user_id).await? {
+        // A local reset would leave the old password working at Navidrome.
+        return Err(refusal_error(
+            "The server owner must change their own password in Account settings.",
         ));
     }
     if password.is_empty() {
@@ -250,6 +265,7 @@ pub async fn delete_user(user_id: String) -> Result<(), ServerFnError> {
     )
     .await?;
     crate::security::note_user_deleted(&user_id);
+    crate::core::soulseek_setup::policy_changed().await;
     evict_navidrome_client(&user_id).await;
     Ok(())
 }

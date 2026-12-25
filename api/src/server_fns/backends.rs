@@ -6,7 +6,7 @@ use super::failure_error;
 #[cfg(feature = "server")]
 use crate::{AdminSession, AuthSession};
 
-/// Every download backend currently enabled (always-on or turned on by an admin).
+/// Every download backend currently enabled.
 #[get("/api/backends/enabled", _: AuthSession)]
 pub async fn get_enabled_download_backends() -> Result<Vec<BackendMeta>, ServerFnError> {
     crate::core::backends::enabled()
@@ -28,6 +28,13 @@ pub async fn set_backend_enabled(
     id: String,
     enabled: bool,
 ) -> Result<BackendSwitch, ServerFnError> {
+    if super::source_setup::is_managed().await?
+        && (id != shared::backends::AIRDCPP.id || crate::core::direct_setup::available().await)
+    {
+        return Err(super::refusal_error(
+            "Use music source setup for bundled sources.",
+        ));
+    }
     crate::core::backends::set_enabled(&auth.0, &id, enabled)
         .await
         .map_err(failure_error)?;

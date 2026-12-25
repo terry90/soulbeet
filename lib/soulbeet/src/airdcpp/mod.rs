@@ -16,11 +16,14 @@ mod models;
 mod progress;
 mod queue;
 mod search;
+mod setup;
 #[cfg(test)]
 mod tests;
 
 pub use error::{AirdcppError, Missing};
+pub use health::PERMISSIONS;
 pub use http::{api_base, forget_refusals, Connection, Sidecar};
+pub use setup::{ManagedHub, BUNDLED_URL};
 
 use crate::backend_error::BackendResult;
 use crate::TransferBook;

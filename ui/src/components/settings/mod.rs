@@ -23,6 +23,7 @@ mod toggle;
 mod user_manager;
 
 pub use app_config::{AppConfigManager, ConnectionStatusPanel};
+pub use backends::BackendSwitches;
 pub use choose_password::ChoosePassword;
 pub use connected_apps::ConnectedAppsPanel;
 pub use deletion_checks::DeletionChecksPanel;

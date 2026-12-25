@@ -171,6 +171,7 @@ pub enum FolderRefusal {
         roots: Vec<PathBuf>,
     },
     Overlaps(Overlap),
+    Reserved,
     Unchecked,
     Changed,
 }
@@ -204,6 +205,7 @@ impl fmt::Display for FolderRefusal {
             FolderRefusal::Unchecked => {
                 "Another user's folder cannot be resolved, so this path cannot be checked. An admin can review folders in Settings > Users & Libraries."
             }
+            FolderRefusal::Reserved => "This folder is reserved for public music shares.",
             FolderRefusal::Changed => "The folder path changed while it was being created",
         })
     }
@@ -226,6 +228,12 @@ pub fn check_folder_path(
     folders: &[PolicyFolder],
     roots: &[PathBuf],
 ) -> Result<(), FolderRefusal> {
+    if candidate
+        .components()
+        .any(|c| c.as_os_str() == ".soulbeet-public")
+    {
+        return Err(FolderRefusal::Reserved);
+    }
     if !actor.role.is_admin() && !inside_a_root(candidate, roots) {
         return Err(FolderRefusal::OutsideApprovedRoots {
             roots: roots.to_vec(),

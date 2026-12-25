@@ -287,7 +287,7 @@ fn check_register_rate_limit_in(
 }
 
 #[cfg(feature = "server")]
-fn check_register_rate_limit() -> Result<(), ServerFnError> {
+pub(super) fn check_register_rate_limit() -> Result<(), ServerFnError> {
     let now = std::time::Instant::now();
     let mut attempts = REGISTER_LIMITER
         .lock()
@@ -297,6 +297,7 @@ fn check_register_rate_limit() -> Result<(), ServerFnError> {
 
 #[post("/api/auth/register")]
 pub async fn register(username: String, password: String) -> Result<(), ServerFnError> {
+    super::first_owner::require_initialized().await?;
     if let Some(msg) = registration_refusal(CONFIG.registration()) {
         return Err(refusal_error(msg));
     }
@@ -702,6 +703,7 @@ pub(crate) async fn apply_navidrome_login(
 
 #[post("/api/auth/login", cookies: Cookies, headers: HeaderMap, uri: Uri)]
 pub async fn login(username: String, password: String) -> Result<AuthResponse, ServerFnError> {
+    super::first_owner::require_initialized().await?;
     use crate::crypto;
     use crate::db::DB;
     use crate::services::evict_navidrome_client;
@@ -1354,6 +1356,7 @@ async fn proxy_sign_in_status(
     peer: OptionalPeerAddr
 )]
 pub async fn proxy_login() -> Result<AuthResponse, ServerFnError> {
+    super::first_owner::require_initialized().await?;
     use crate::db::DB;
     use shared::system::NavidromeStatus;
 

@@ -2,7 +2,7 @@
 //! anybody else.
 
 use api::auth::Role;
-use api::models::user::{UserSummary, LAST_ADMIN};
+use api::models::user::{UserSummary, LAST_ADMIN, MANAGED_OWNER};
 use api::{create_user, delete_user, get_users, set_user_password, set_user_role, unlink_sso};
 use dioxus::prelude::*;
 use soulbeet_i18n::Translator;
@@ -127,6 +127,9 @@ fn reason(error: &ServerFnError, t: Translator) -> String {
     match error {
         ServerFnError::ServerError { message, .. } if message == LAST_ADMIN => {
             t.settings_users_last_admin().to_string()
+        }
+        ServerFnError::ServerError { message, .. } if message == MANAGED_OWNER => {
+            t.settings_users_managed_owner().to_string()
         }
         _ => friendly_error(error),
     }
@@ -1087,6 +1090,25 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("listener-a"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn a_protected_owner_is_not_told_to_promote_another_admin() {
+        let mut screen = Screen::known();
+        screen.on(|mut household| {
+            household.open.set(Some("a".into()));
+            assert!(household.begin("a", Part::Role));
+            household.failed(
+                "a".into(),
+                Part::Role,
+                &refused(api::REFUSAL_CODE, MANAGED_OWNER),
+            );
+        });
+        let html = screen.html();
+        assert!(
+            html.contains("The server owner must stay an admin"),
+            "{html}"
+        );
     }
 
     #[tokio::test]

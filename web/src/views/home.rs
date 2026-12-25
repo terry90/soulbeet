@@ -418,6 +418,16 @@ pub(crate) fn compute_setup_checklist_localized(
             cta_label: t.home_checklist_cta_open_connections(),
             target_tab: SettingsTab::Connections,
         }
+    } else if health.downloaders.is_empty() && health.downloader_failure.is_none() {
+        SetupChecklistItem {
+            id: "downloader",
+            label: t.home_checklist_downloader_label(),
+            state: ChecklistState::Ready,
+            summary: t.setup_local_only().to_owned(),
+            detail: None,
+            cta_label: t.home_checklist_cta_open_connections(),
+            target_tab: SettingsTab::Connections,
+        }
     } else {
         let reason = health
             .downloaders
@@ -792,6 +802,9 @@ fn HomeOnboarding(
     let studio = use_studio();
     let nav = use_navigator();
 
+    let health = ui::use_system_health();
+    let local_only = health.is_loaded() && health.get().downloaders.is_empty();
+
     // A read that fails later says nothing new, so the last answer stays and with it the guide.
     let mut known_folder = use_signal(|| None::<Option<String>>);
     let mut known_imports = use_signal(|| None::<api::ActiveImports>);
@@ -904,7 +917,7 @@ fn HomeOnboarding(
                     Some(Ok(None)) => GuideFolder::Missing,
                     _ => GuideFolder::Unknown,
                 },
-                first_way: if navidrome_state == NavidromeOnboardingState::Unconfigured {
+                first_way: if local_only || navidrome_state == NavidromeOnboardingState::Unconfigured {
                     StartingWay::Disk
                 } else {
                     StartingWay::Playlist
@@ -1649,6 +1662,24 @@ mod tests {
     }
 
     #[test]
+    fn setup_checklist_accepts_local_files_only() {
+        let health = SystemHealth {
+            navidrome_online: true,
+            importer: ImporterHealth {
+                level: HealthLevel::Ready,
+                ..Default::default()
+            },
+            storage: StorageHealth {
+                level: HealthLevel::Ready,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let checklist = compute_setup_checklist(NavidromeStatus::Connected, &health);
+        assert!(!checklist.should_show());
+    }
+
+    #[test]
     fn setup_checklist_surfaces_degraded_beets_and_storage_warnings() {
         let health = SystemHealth {
             downloader_online: false,
@@ -1754,6 +1785,12 @@ mod tests {
         // When another component still needs attention, the card shows, and Navidrome stays Optional.
         let degraded_local = SystemHealth {
             downloader_online: false,
+            downloaders: vec![DownloaderHealth {
+                id: "slskd".into(),
+                name: "Soulseek".into(),
+                online: false,
+                failure: None,
+            }],
             importer: ImporterHealth {
                 level: HealthLevel::Ready,
                 ..Default::default()

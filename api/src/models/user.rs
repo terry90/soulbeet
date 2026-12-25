@@ -73,6 +73,7 @@ impl From<&User> for UserSummary {
 /// What the server says when it refuses a change of an account, for clients that say it in the
 /// listener's language.
 pub const LAST_ADMIN: &str = "Soulbeet needs at least one admin";
+pub const MANAGED_OWNER: &str = "The server owner must stay an admin to manage download sources.";
 pub const OWN_ACCOUNT: &str = "You cannot delete the account you are signed in with";
 
 #[cfg(feature = "server")]
@@ -80,6 +81,7 @@ pub const OWN_ACCOUNT: &str = "You cannot delete the account you are signed in w
 pub enum UserChangeError {
     NotFound,
     LastAdmin,
+    ManagedOwner,
     /// Another account has this name, in any letter case.
     UsernameTaken,
     InvalidInput(String),
@@ -92,6 +94,7 @@ impl fmt::Display for UserChangeError {
         match self {
             Self::NotFound => f.write_str("User not found"),
             Self::LastAdmin => f.write_str(LAST_ADMIN),
+            Self::ManagedOwner => f.write_str(MANAGED_OWNER),
             Self::UsernameTaken => f.write_str("That username is taken"),
             Self::InvalidInput(msg) => f.write_str(msg),
             Self::Db(e) => f.write_str(e),
@@ -143,10 +146,16 @@ const NO_PASSWORD: &str = "";
 #[cfg(feature = "server")]
 const USERNAME_TAKEN_RAISED: &str = "username taken";
 
-/// The `users` rows delete_in may remove, with the id bound: any account but the last admin.
+/// Only the owner can change bundled sources, even after setup is complete
+/// (the pending flag changes to false). Keep the check in the write itself.
 #[cfg(feature = "server")]
-const DELETABLE: &str =
-    "id = ? AND (role <> 'admin' OR (SELECT COUNT(*) FROM users WHERE role = 'admin') > 1)";
+const IS_MANAGED_OWNER: &str = "EXISTS (SELECT 1 FROM app_config AS owner \
+    WHERE owner.key = 'setup_owner_id' AND owner.value = users.id \
+    AND EXISTS (SELECT 1 FROM app_config WHERE key = 'setup_sources_pending'))";
+
+#[cfg(feature = "server")]
+const NOT_LAST_ADMIN: &str =
+    "(role <> 'admin' OR (SELECT COUNT(*) FROM users WHERE role = 'admin') > 1)";
 
 #[cfg(feature = "server")]
 fn change_error(e: sqlx::Error) -> UserChangeError {
@@ -170,11 +179,11 @@ fn hash_password(password: &str) -> Result<String, String> {
 #[cfg(feature = "server")]
 impl User {
     pub async fn create(username: &str, password: &str) -> Result<User, UserChangeError> {
-        Self::create_in(&DB, username, password).await
+        Self::create_in(&*DB, username, password).await
     }
 
-    pub(crate) async fn create_in(
-        db: &SqlitePool,
+    pub(crate) async fn create_in<'e>(
+        db: impl SqliteExecutor<'e>,
         username: &str,
         password: &str,
     ) -> Result<User, UserChangeError> {
@@ -276,6 +285,37 @@ impl User {
         Ok(version)
     }
 
+    /// Commit the linked password and the local fallback together, only for
+    /// the account whose credentials were checked before the remote change.
+    pub(crate) async fn update_managed_password_in(
+        db: &SqlitePool,
+        user: &User,
+        password: &str,
+        encrypted: &str,
+    ) -> Result<(), String> {
+        let hash = hash_password(password)?;
+        let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+        let done = sqlx::query(
+            "UPDATE users SET password_hash = ?, navidrome_token = ?, navidrome_status = ?, \
+             credentials_version = credentials_version + 1 \
+             WHERE id = ? AND username = ? AND credentials_version = ?",
+        )
+        .bind(hash)
+        .bind(encrypted)
+        .bind(shared::system::NavidromeStatus::Connected.as_str())
+        .bind(&user.id)
+        .bind(&user.username)
+        .bind(user.credentials_version)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        if done.rows_affected() != 1 {
+            return Err(UserChangeError::NotFound.to_string());
+        }
+        super::push_subscription::delete_all_for_user_in(&mut *tx, &user.id).await?;
+        tx.commit().await.map_err(|e| e.to_string())
+    }
+
     /// An admin's new password for another account: it also removes the
     /// account's OpenID Connect identity, so whoever held that identity is
     /// out, and ends the account's sessions.
@@ -337,11 +377,13 @@ impl User {
             .begin()
             .await
             .map_err(|e| UserChangeError::Db(e.to_string()))?;
-        let done = sqlx::query(&format!("DELETE FROM users WHERE {DELETABLE}"))
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| UserChangeError::Db(e.to_string()))?;
+        let done = sqlx::query(&format!(
+            "DELETE FROM users WHERE id = ? AND {NOT_LAST_ADMIN} AND NOT {IS_MANAGED_OWNER}"
+        ))
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| UserChangeError::Db(e.to_string()))?;
         if done.rows_affected() > 0 {
             // Clean up tables that predate foreign-key cascades on `users(id)`.
             for table in [
@@ -368,12 +410,13 @@ impl User {
     /// What delete_in would do to the account `id` now, changing nothing: Ok when it would
     /// delete it, else its refusal.
     pub(crate) async fn deletable_in(db: &SqlitePool, id: &str) -> Result<(), UserChangeError> {
-        let found: Option<i64> =
-            sqlx::query_scalar(&format!("SELECT 1 FROM users WHERE {DELETABLE}"))
-                .bind(id)
-                .fetch_optional(db)
-                .await
-                .map_err(|e| UserChangeError::Db(e.to_string()))?;
+        let found: Option<i64> = sqlx::query_scalar(&format!(
+            "SELECT 1 FROM users WHERE id = ? AND {NOT_LAST_ADMIN} AND NOT {IS_MANAGED_OWNER}"
+        ))
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| UserChangeError::Db(e.to_string()))?;
         Self::refusal_for_untouched(db, id, u64::from(found.is_some())).await
     }
 
@@ -390,10 +433,10 @@ impl User {
             .begin()
             .await
             .map_err(|e| UserChangeError::Db(e.to_string()))?;
-        let done = sqlx::query(
-            "UPDATE users SET role = ?1 WHERE id = ?2 AND (?1 = 'admin' OR role <> 'admin' \
-             OR (SELECT COUNT(*) FROM users WHERE role = 'admin') > 1)",
-        )
+        let done = sqlx::query(&format!(
+            "UPDATE users SET role = ?1 WHERE id = ?2 AND \
+             (?1 = 'admin' OR ({NOT_LAST_ADMIN} AND NOT {IS_MANAGED_OWNER}))"
+        ))
         .bind(role)
         .bind(id)
         .execute(&mut *tx)
@@ -420,11 +463,18 @@ impl User {
         if rows_affected > 0 {
             return Ok(());
         }
-        match Self::find_by_id_in(db, id).await {
-            Ok(Some(_)) => Err(UserChangeError::LastAdmin),
-            Ok(None) => Err(UserChangeError::NotFound),
-            Err(e) => Err(UserChangeError::Db(e)),
-        }
+        let owner: Option<bool> = sqlx::query_scalar(&format!(
+            "SELECT {IS_MANAGED_OWNER} FROM users WHERE id = ?"
+        ))
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| UserChangeError::Db(e.to_string()))?;
+        Err(match owner {
+            Some(true) => UserChangeError::ManagedOwner,
+            Some(false) => UserChangeError::LastAdmin,
+            None => UserChangeError::NotFound,
+        })
     }
 
     /// The account a name belongs to, matched without ASCII letter case. Of
@@ -928,6 +978,95 @@ mod tests {
                 .unwrap(),
             OidcLink::Linked(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn managed_owner_stays_admin_before_and_after_setup_even_with_another_admin() {
+        use crate::models::app_config::AppConfig;
+
+        let db = test_db::migrated().await;
+        let owner = User::create_in(&db, "owner", "pw").await.unwrap();
+        User::set_role_in(&db, &owner.id, Role::Admin)
+            .await
+            .unwrap();
+        AppConfig::set_in(&db, "setup_owner_id", &owner.id)
+            .await
+            .unwrap();
+        // An external source connection has no pending marker.
+        User::deletable_in(&db, &owner.id).await.unwrap();
+        for pending in ["true", "false"] {
+            AppConfig::set_in(&db, "setup_sources_pending", pending)
+                .await
+                .unwrap();
+            let refused = Err(UserChangeError::ManagedOwner);
+            assert_eq!(User::deletable_in(&db, &owner.id).await, refused);
+            assert_eq!(User::delete_in(&db, &owner.id).await, refused);
+            assert_eq!(User::set_role_in(&db, &owner.id, Role::User).await, refused);
+            let kept = User::find_by_id_in(&db, &owner.id).await.unwrap().unwrap();
+            assert!(kept.role.is_admin());
+        }
+        let other = crate::security::SEEDED_ADMIN_ID;
+        User::set_role_in(&db, other, Role::User).await.unwrap();
+        User::delete_in(&db, other).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn managed_password_change_preserves_sso_and_invalidates_sessions_and_push() {
+        use crate::models::push_subscription;
+
+        let db = test_db::migrated().await;
+        let owner = User::create_oidc_in(&db, "owner", "https://id", "sub")
+            .await
+            .unwrap();
+        push_subscription::upsert_in(
+            &db,
+            &owner.id,
+            "web",
+            "https://push.example/owner",
+            "p256",
+            "auth",
+            None,
+            None,
+            100,
+        )
+        .await
+        .unwrap();
+        let mut renamed = owner.clone();
+        renamed.username = "other".into();
+        assert!(
+            User::update_managed_password_in(&db, &renamed, "pw", "cipher")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            push_subscription::list_for_user_in(&db, &owner.id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        User::update_managed_password_in(&db, &owner, "pw", "cipher")
+            .await
+            .unwrap();
+        // An earlier request must never replace a newer credential.
+        assert!(
+            User::update_managed_password_in(&db, &owner, "stale", "stale")
+                .await
+                .is_err()
+        );
+        let updated = User::find_by_id_in(&db, &owner.id).await.unwrap().unwrap();
+        assert!(updated.password_matches("pw"));
+        assert_eq!(updated.navidrome_token.as_deref(), Some("cipher"));
+        assert_eq!(
+            updated.navidrome_status,
+            shared::system::NavidromeStatus::Connected.as_str()
+        );
+        assert_eq!(updated.credentials_version, owner.credentials_version + 1);
+        assert_eq!(updated.oidc_subject, owner.oidc_subject);
+        assert!(push_subscription::list_for_user_in(&db, &owner.id)
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
