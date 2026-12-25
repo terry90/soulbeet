@@ -81,7 +81,6 @@ import org.soulbeet.core.FfiVoiceMatchKind
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.io.File
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
@@ -1201,15 +1200,8 @@ internal object MediaLibraryResolver {
         discoveryTracks: List<FfiDiscoveryTrack> = emptyList(),
     ): Boolean {
         if (freshTrack.isDiscovery) return freshTrack.waitsForDecision
-        if (!requestedPendingDiscovery || freshTrack.starred) return false
-        val matchingStatuses = discoveryTracks
-            .asSequence()
-            .filter { it.songId == freshTrack.id }
-            .map { it.status.trim().lowercase(Locale.US) }
-            .toList()
-        if (matchingStatuses.isEmpty()) return true
-        if (matchingStatuses.any { it == "pending" }) return true
-        return matchingStatuses.none { it == "promoted" || it == "removed" }
+        if (!requestedPendingDiscovery) return false
+        return isStillStaged(freshTrack, discoveryTracks)
     }
 
     /**

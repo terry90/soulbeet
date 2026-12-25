@@ -815,6 +815,24 @@ class RemoteDecisionTest {
         assertTrue(shown().isStarred)
     }
 
+    /** An app from before seasonal songs left the triage still says that they wait. */
+    @Test
+    fun aSeasonalSongOnAnOlderAppIsNotOfferedForADecision() = controlling {
+        val seasonal = sampleTrack("a", "a", "Artist").copy(isDiscovery = true, isSeasonal = true)
+        core = ConnectRemoteControlTest.StubCoreClient(tracks = mapOf("a" to seasonal))
+        controlTv(snapshot(listOf("a", "b"), pending = true))
+        vm.updateUiStateForTest { it.copy(remoteTrackDetails = seasonal) }
+        runCurrent()
+        assertTrue(song.isSeasonal && !song.isDiscovery)
+        val notified = checkNotNull(ControlledPlayer.current.value).playback
+        assertTrue(notified.isSeasonal && !notified.isPendingDiscovery)
+
+        ViewModelStore().apply { put("screen", vm) }.clear()
+        runCurrent()
+        val closed = checkNotNull(ControlledPlayer.current.value).playback
+        assertTrue("with the app closed", closed.isSeasonal && !closed.isPendingDiscovery)
+    }
+
     @Test
     fun theWidgetGoesOnWithTheTvWhenTheAppIsClosed() = controlling {
         controlTv(snapshot(listOf("a", "b")))

@@ -104,12 +104,15 @@ class LockScreenDecisionTest {
 
         override suspend fun getTracksByIds(ids: List<String>) = ids.mapNotNull { songs[it] }
 
+        /** Songs that another client put in the library. Their rows no longer wait. */
+        val addedElsewhere = CopyOnWriteArrayList<String>()
+
         override suspend fun listDiscoveryTriage(pendingOnly: Boolean): List<FfiDiscoveryTrack> =
-            songs.values.filter { it.isDiscovery }.map {
+            songs.values.filter { it.isDiscovery || (!pendingOnly && it.id in addedElsewhere) }.map {
                 FfiDiscoveryTrack(
                     id = "pick-${it.id}", songId = it.id, artist = it.artistName, title = it.title, album = it.albumName,
                     folderPath = null, profileSlug = "fresh_picks", mixSlug = "winter_holiday".takeIf { _ -> it.isSeasonal },
-                    status = "pending", createdAt = null,
+                    status = if (it.isDiscovery) "pending" else "promoted", createdAt = null,
                     expiresAt = null, reasonJson = null, excludeFromCoreTaste = false, updatedAt = 0L,
                 )
             }
@@ -319,6 +322,16 @@ class LockScreenDecisionTest {
         decide(SongDecision.ADD_TO_LIBRARY)
         shows("Add to favorites", "1★ & Skip")
         assertFalse(song.isSeasonal)
+    }
+
+    @Test
+    fun aSeasonalSongAddedOnAnotherClientIsAnOrdinaryOneAfterTheSync() = playing(isDiscovery = true, signedIn = true, isSeasonal = true) {
+        shows("Add to favorites and library", "1★ & Skip")
+        core.addedElsewhere += "song"
+        core.songs.computeIfPresent("song") { _, it -> it.copy(isDiscovery = false, isSeasonal = false) }
+        core.synced()
+        shows("Add to favorites", "1★ & Skip")
+        assertFalse(song.isSeasonal || song.isDiscovery)
     }
 
     @Test

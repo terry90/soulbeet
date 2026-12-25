@@ -89,7 +89,7 @@ Open **Sound Profile & Similar** from any track menu or the Now Playing sheet (`
 
 A Seasonal Pack is a mix for a time of the year, such as Christmas or New Year's Eve, or one that you or an admin made. Soulbeet fills it with downloaded songs and with songs of your library that fit. The downloaded ones are not Discovery songs: they do not wait for Keep or Drop, and they are not in the triage list.
 
-- **They stay until the season is over.** The built-in mixes add four to nine grace days. After that Soulbeet deletes the songs you did not add to your library. A mix without dates has no end, so its songs stay for as long as it is on. If you turn such a mix off or delete it, they go 30 days after their download. If you delete a mix with dates, its songs still stay until the end it had.
+- **They stay until the season is over.** The built-in mixes add four to nine grace days. After that Soulbeet deletes the songs you did not add to your library. A mix without dates has no end, so its songs stay for as long as it is on. If you turn such a mix or **Seasonal mixes** off, or delete the mix, they go 30 days after their download. If you delete a mix with dates, its songs still stay until the end it had.
 - **Add to library** moves the song into your library. It stays in the mix until the season ends, and no other song is downloaded in its place. From then on it is a song of your library like any other. Next year's mix does not include it only because of this.
 - **Remove from mix** deletes the downloaded song and does not suggest it again. Soulbeet looks for another song to take its place. Your library does not change.
 - **The heart** adds the song to your favorites and to your library. It stays in the mix too.

@@ -269,6 +269,22 @@ impl DiscoveryTrackRow {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
+    /// The users with songs of the seasonal mix `slug` that are still staged.
+    pub(crate) async fn users_with_pending_pack_in(
+        db: &sqlx::SqlitePool,
+        slug: &str,
+    ) -> Result<Vec<String>, String> {
+        sqlx::query_scalar(
+            "SELECT DISTINCT f.user_id FROM discovery_tracks t JOIN folders f ON f.id = t.folder_id \
+             WHERE t.pack_slug = ? AND t.status = ?",
+        )
+        .bind(slug)
+        .bind(DiscoveryStatus::Pending.to_string())
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())
+    }
+
     /// The seasonal songs of `user_id` that are in the library, or whose import still runs, oldest
     /// first. Each `path` is where the import put the file, when it told.
     pub(crate) async fn kept_seasonal_for_user_in(

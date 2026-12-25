@@ -12,7 +12,9 @@ use shared::navidrome::{
     DiscoveryProgress, DiscoveryStatus, DiscoveryTrack, GenerationStatus, LastRun, ProfilePhase,
     ProfileProgress,
 };
-use shared::recommendation::{CalendarWindow, ContextualMixKind, DiscoveryProfile};
+use shared::recommendation::{
+    CalendarWindow, ContextualMixDefinition, ContextualMixKind, DiscoveryProfile,
+};
 use soulbeet::navidrome::NavidromeClient;
 use soulbeet::ImportedItem;
 use sqlx::SqlitePool;
@@ -289,12 +291,13 @@ impl SeasonalExpiryLookup {
         if !has_seasonal {
             return Self::default();
         }
-        let (states, defs) = match (
+        let (states, defs, settings) = match (
             ContextualMixStateRow::list_for_user_in(db, user_id).await,
             ContextualMixDefinitionRow::list_visible_for_user_in(db, user_id).await,
+            UserSettings::get_in(db, user_id).await,
         ) {
-            (Ok(states), Ok(defs)) => (states, defs),
-            (Err(e), _) | (_, Err(e)) => {
+            (Ok(states), Ok(defs), Ok(settings)) => (states, defs, settings),
+            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
                 warn!("Could not read when the seasons of {user_id} end: {e}");
                 return Self {
                     unreadable: true,
@@ -319,7 +322,10 @@ impl SeasonalExpiryLookup {
         for def in defs {
             if let Some(window) = def.calendar_window {
                 lookup.windows.insert(def.slug, window);
-            } else if def.kind == ContextualMixKind::Seasonal && !off.contains(&def.slug) {
+            } else if def.kind == ContextualMixKind::Seasonal
+                && settings.discovery_seasonal_enabled
+                && !off.contains(&def.slug)
+            {
                 lookup.endless.insert(def.slug);
             }
         }
@@ -377,6 +383,33 @@ pub(crate) fn expires_at_with_seasonal(
     let created = parse_created_at(&track.created_at)?;
     let days = lifetime_of(lifetime_days, &track.profile);
     Some(created + Duration::days(days.into()))
+}
+
+/// When the season of `mix` ends for each user with songs of it that nobody decided about, as
+/// `contextual_mix_states.expires_at` keeps it once the mix is gone. `None` for a mix without dates.
+pub(crate) async fn ends_of_mix_in(
+    db: &SqlitePool,
+    mix: &ContextualMixDefinition,
+) -> Result<Vec<(String, Option<String>)>, String> {
+    let mut ends = Vec::new();
+    for user_id in DiscoveryTrackRow::users_with_pending_pack_in(db, &mix.slug).await? {
+        let mut end = None;
+        if mix.calendar_window.is_some() {
+            let mut songs = DiscoveryTrackRow::pending_for_user_in(db, &user_id).await?;
+            songs.retain(|t| t.pack_slug.as_deref() == Some(mix.slug.as_str()));
+            let seasonal = SeasonalExpiryLookup::load_for_tracks_in(db, &user_id, &songs).await;
+            if seasonal.unreadable {
+                return Err(format!("Could not read when '{}' ends", mix.slug));
+            }
+            end = songs
+                .iter()
+                .filter_map(|t| expires_at_with_seasonal(t, &HashMap::new(), &seasonal))
+                .max()
+                .map(|end| end.format("%Y-%m-%d").to_string());
+        }
+        ends.push((user_id, end));
+    }
+    Ok(ends)
 }
 
 /// The songs `user_id` put in the library from a seasonal mix whose season still runs: they stay
@@ -2336,6 +2369,100 @@ mod tests {
         };
         set_mix_enabled_in(&lib.db, &alice, off).await.unwrap();
         assert_eq!(expired("2026-12-24T12:00:00Z").await, 1);
+    }
+
+    /// A seasonal mix that alice made, for the tests of its end.
+    fn made_mix(
+        slug: &str,
+        window: Option<CalendarWindow>,
+    ) -> shared::recommendation::UpsertContextualMixRequest {
+        serde_json::from_value(serde_json::json!({
+            "slug": slug, "kind": "seasonal", "custom_name": slug,
+            "theme_tags": ["polka"], "calendar_window": window,
+        }))
+        .unwrap()
+    }
+
+    async fn stage_seasonal(lib: &Library, slug: &str, created: &str) {
+        let path = lib.root.join(format!("music/alice/Discovery/Seasonal/{slug}/1.flac"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"audio").unwrap();
+        lib.pending_track(slug, "alice-music", slug, &path, None).await;
+        sqlx::query("UPDATE discovery_tracks SET created_at = ?, pack_slug = ?2 WHERE id = ?2")
+            .bind(created)
+            .bind(slug)
+            .execute(&lib.db)
+            .await
+            .unwrap();
+    }
+
+    async fn expired_at(lib: &Library, now: &str) -> u32 {
+        let (queue, _stub) = stub_queue();
+        let folder = Folder::get_by_id_in(&lib.db, "alice-music").await.unwrap().unwrap();
+        let pending = DiscoveryTrackRow::get_pending_by_folder_in(&lib.db, &folder.id).await.unwrap();
+        let all = pending.into_iter().map(|t| t.id).collect();
+        let now = now.parse().unwrap();
+        expire_in(&lib.db, &queue, &folder, &HashMap::new(), now, &all).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn songs_of_a_deleted_mix_stay_until_the_end_it_had_last() {
+        use crate::core::contextual::{delete_mix_definition_in, upsert_mix_definition_in};
+
+        let lib = Library::new().await;
+        let alice = crate::core::test_ctx("alice");
+        let until = |month| Some(CalendarWindow::new(9, 1, month, 30, 5));
+
+        // Made longer after its songs came.
+        upsert_mix_definition_in(&lib.db, &alice, made_mix("longer", until(9))).await.unwrap();
+        ContextualMixStateRow::upsert_playlist_id_in(
+            &lib.db, "alice", "longer", None, Some("2026-10-05"),
+        )
+        .await
+        .unwrap();
+        stage_seasonal(&lib, "longer", "2026-09-05 12:00:00").await;
+        upsert_mix_definition_in(&lib.db, &alice, made_mix("longer", until(11))).await.unwrap();
+        // It had no dates when its songs came, so no end was stored.
+        upsert_mix_definition_in(&lib.db, &alice, made_mix("dated", None)).await.unwrap();
+        stage_seasonal(&lib, "dated", "2026-09-05 12:00:00").await;
+        upsert_mix_definition_in(&lib.db, &alice, made_mix("dated", until(11))).await.unwrap();
+        // It lost its dates: 30 days from the download count, not the end from before.
+        upsert_mix_definition_in(&lib.db, &alice, made_mix("undated", until(9))).await.unwrap();
+        ContextualMixStateRow::upsert_playlist_id_in(
+            &lib.db, "alice", "undated", None, Some("2026-10-05"),
+        )
+        .await
+        .unwrap();
+        stage_seasonal(&lib, "undated", "2026-09-25 12:00:00").await;
+        upsert_mix_definition_in(&lib.db, &alice, made_mix("undated", None)).await.unwrap();
+
+        for slug in ["longer", "dated", "undated"] {
+            delete_mix_definition_in(&lib.db, &alice, slug).await.unwrap();
+        }
+        assert_eq!(expired_at(&lib, "2026-10-25T11:00:00Z").await, 0);
+        assert_eq!(expired_at(&lib, "2026-10-25T12:00:00Z").await, 1);
+        assert_eq!(lib.track_status("undated").await, "Removed");
+        assert_eq!(expired_at(&lib, "2026-12-04T23:00:00Z").await, 0);
+        assert_eq!(expired_at(&lib, "2026-12-05T00:00:00Z").await, 2);
+    }
+
+    #[tokio::test]
+    async fn a_mix_without_dates_ends_when_seasonal_mixes_are_turned_off() {
+        let lib = Library::new().await;
+        let alice = crate::core::test_ctx("alice");
+        crate::core::contextual::upsert_mix_definition_in(&lib.db, &alice, made_mix("endless", None))
+            .await
+            .unwrap();
+        stage_seasonal(&lib, "endless", "2026-01-10 12:00:00").await;
+        assert_eq!(expired_at(&lib, "2026-12-24T12:00:00Z").await, 0);
+
+        let off = crate::models::user_settings::UpdateUserSettings {
+            discovery_seasonal_enabled: Some(false),
+            ..Default::default()
+        };
+        UserSettings::upsert_in(&lib.db, "alice", off).await.unwrap();
+        assert_eq!(expired_at(&lib, "2026-02-09T11:00:00Z").await, 0);
+        assert_eq!(expired_at(&lib, "2026-02-09T12:00:00Z").await, 1);
     }
 
     #[tokio::test]

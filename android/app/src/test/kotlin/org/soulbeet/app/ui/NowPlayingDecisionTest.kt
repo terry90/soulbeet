@@ -298,6 +298,18 @@ class NowPlayingDecisionTest {
         compose.waitForIdle()
     }
 
+    /** Its mix came from the server, and its row here is not synced yet. */
+    @Test
+    fun aSeasonalSongCanBeNeitherSharedNorPutInAPlaylist() {
+        show(kept(waiting).let { it.copy(playback = it.playback.copy(isSeasonal = true), currentDiscoveryInfo = null) })
+        openMore()
+        save("now-menu-seasonal")
+        compose.onNode(hasTextIn("Go to Album"), useUnmergedTree = true).assertExists()
+        for (entry in listOf("Add to Playlist", "Share with Household")) {
+            compose.onNode(hasTextIn(entry), useUnmergedTree = true).assertDoesNotExist()
+        }
+    }
+
     @Test
     fun whatTheRowHasNoPlaceForIsBehindTheDots() {
         show(kept(waiting))

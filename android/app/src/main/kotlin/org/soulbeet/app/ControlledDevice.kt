@@ -166,6 +166,7 @@ internal class ControlledDevice(
         val device = state?.devices?.firstOrNull { it.deviceId == there.deviceId } ?: return
         // It is back without a word about its music: it has none.
         val told = state.snapshotOf(there.deviceId)
+        val isSeasonal = before.isSeasonal && before.currentTrackId == told?.songId
         show(
             there.deviceId,
             before.copy(
@@ -175,8 +176,8 @@ internal class ControlledDevice(
                 artist = told?.artist.orEmpty(),
                 coverArtId = told?.coverArtId ?: told?.songId,
                 isPlaying = told?.isPlaying == true,
-                isPendingDiscovery = told?.isPendingDiscovery == true,
-                isSeasonal = before.isSeasonal && before.currentTrackId == told?.songId,
+                isPendingDiscovery = !isSeasonal && told?.isPendingDiscovery == true,
+                isSeasonal = isSeasonal,
                 isStarred = told?.starred ?: (before.isStarred && before.currentTrackId == told?.songId),
                 durationMs = told?.durationMs?.toLong() ?: 0L,
             ).withKept(kept),
@@ -198,7 +199,8 @@ internal class ControlledDevice(
             val isSeasonal = runCatching { core()?.getTrack(songId) }.getOrNull()?.leavesWithSeason ?: return@launch
             val there = ControlledPlayer.current.value?.takeUnless { hasScreen } ?: return@launch
             if (there.playback.currentTrackId != songId || there.playback.isSeasonal == isSeasonal) return@launch
-            show(there.deviceId, there.playback.copy(isSeasonal = isSeasonal).withKept(kept))
+            val waits = there.playback.isPendingDiscovery && !isSeasonal
+            show(there.deviceId, there.playback.copy(isPendingDiscovery = waits, isSeasonal = isSeasonal).withKept(kept))
         }
     }
 

@@ -648,7 +648,7 @@ fun NowPlayingSheet(
                                 dotsToEnd = 17.dp,
                             ) {
                                 // A song that is not in the library yet can be neither in a playlist nor shared.
-                                if (!pb.isPendingDiscovery && trackDetails?.isDiscovery != true) {
+                                if (!pb.isPendingDiscovery && !pb.isSeasonal && trackDetails?.isDiscovery != true) {
                                     MenuEntry(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.android_common_add_to_playlist), onAddToPlaylist)
                                     MenuEntry(Icons.Rounded.Share, stringResource(R.string.android_comp_share_household), onShareTrack)
                                 }

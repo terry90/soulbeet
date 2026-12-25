@@ -1569,7 +1569,10 @@ pub(crate) async fn delete_mix_definition_in(
         ));
     }
 
-    ContextualMixDefinitionRow::delete_by_slug_in(db, &slug)
+    let ends = crate::core::discovery::ends_of_mix_in(db, &existing)
+        .await
+        .map_err(|e| database_failure(Stage::Input, e))?;
+    ContextualMixDefinitionRow::delete_by_slug_in(db, &slug, &ends)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
     match existing.owner_user_id.as_deref() {
@@ -5923,10 +5926,9 @@ mod tests {
         delete_mix_definition_in(&db, &admin, "midsummer")
             .await
             .unwrap();
-        assert!(ContextualMixStateRow::get_in(&db, "alice", "midsummer")
-            .await
-            .unwrap()
-            .is_none());
+        let left = ContextualMixStateRow::get_in(&db, "alice", "midsummer").await.unwrap().unwrap();
+        assert!(left.expires_at.is_some(), "her song stays until the end the mix had");
+        assert_eq!((left.enabled_override, left.local_ratio), (None, None));
     }
 
     #[tokio::test]

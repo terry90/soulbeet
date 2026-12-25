@@ -448,7 +448,12 @@ impl ContextualMixDefinitionRow {
         Ok(row.into())
     }
 
-    pub async fn delete_by_slug_in(db: &SqlitePool, slug: &str) -> Result<bool, String> {
+    /// `ends` says for each user when the songs of the mix go (ends_of_mix_in).
+    pub async fn delete_by_slug_in(
+        db: &SqlitePool,
+        slug: &str,
+        ends: &[(String, Option<String>)],
+    ) -> Result<bool, String> {
         let mut tx = db.begin().await.map_err(|e| e.to_string())?;
         let res = sqlx::query(
             "DELETE FROM contextual_mix_definitions WHERE slug = ? AND built_in = 0",
@@ -458,6 +463,20 @@ impl ContextualMixDefinitionRow {
         .await
         .map_err(|e| e.to_string())?;
         if res.rows_affected() > 0 {
+            for (user_id, end) in ends {
+                sqlx::query(
+                    "INSERT INTO contextual_mix_states (id, user_id, slug, expires_at) \
+                     VALUES (?, ?, ?, ?) \
+                     ON CONFLICT(user_id, slug) DO UPDATE SET expires_at = excluded.expires_at",
+                )
+                .bind(Uuid::new_v4().to_string())
+                .bind(user_id)
+                .bind(slug)
+                .bind(end.as_deref())
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            }
             // Its songs keep the end of the season, and the cleanup needs the playlist's id. A new
             // mix of the same name starts without the old choices.
             for sql in [
@@ -706,7 +725,7 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        assert!(ContextualMixDefinitionRow::delete_by_slug_in(&db, slug).await.unwrap());
+        assert!(ContextualMixDefinitionRow::delete_by_slug_in(&db, slug, &[]).await.unwrap());
         let left = ContextualMixStateRow::get_in(&db, SEEDED_ADMIN_ID, slug).await.unwrap().unwrap();
         assert_eq!(left.expires_at.as_deref(), Some("2027-01-05"));
         assert_eq!((left.enabled_override, left.local_ratio), (None, None));

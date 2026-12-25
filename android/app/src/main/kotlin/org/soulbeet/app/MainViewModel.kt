@@ -246,6 +246,7 @@ import org.soulbeet.media.SoulbeetWorkScheduler
 import org.soulbeet.media.endlessFeelToKey
 import org.soulbeet.media.isPlayableOffline
 import org.soulbeet.media.isSeasonal
+import org.soulbeet.media.isStillStaged
 import org.soulbeet.media.leavesWithSeason
 import org.soulbeet.media.normalizeEndlessFeelKey
 import org.soulbeet.media.parseEndlessFeel
@@ -994,6 +995,7 @@ data class AppUiState(
                 else -> snap.queueSongIds
             }
             val activeRow = snap?.let(::activeRemoteQueueRow) ?: -1
+            val isSeasonal = details?.leavesWithSeason == true
             return MediaPlaybackUiState(
                 currentTrackId = snap?.songId,
                 title = snap?.title.orEmpty(),
@@ -1007,8 +1009,9 @@ data class AppUiState(
                     ?: ((details?.durationSecs ?: 0L) * 1_000L),
                 queueTrackIds = queueIds,
                 currentIndex = activeRow,
-                isPendingDiscovery = snap?.isPendingDiscovery ?: (discInfo != null),
-                isSeasonal = details?.leavesWithSeason == true,
+                // An older app says of a seasonal song too that it waits.
+                isPendingDiscovery = !isSeasonal && (snap?.isPendingDiscovery ?: (discInfo != null)),
+                isSeasonal = isSeasonal,
                 activePlay = snap?.activePlay?.takeIf { it.songId == snap.songId },
                 isStarred = details?.starred ?: snap?.starred ?: false,
                 userRating = details?.userRating?.toInt() ?: snap?.rating?.toInt() ?: 0,
@@ -7092,7 +7095,7 @@ class MainViewModel @JvmOverloads constructor(
         // Only the core says when off can be relied on. A pick that waits for a decision is never
         // deleted for its stars.
         val deletion = core?.oneStarDeletion()
-        val isPick = playing != null && (playing.isPendingDiscovery ||
+        val isPick = playing != null && (playing.isPendingDiscovery || playing.isSeasonal ||
             _uiState.value.effectiveTrackDetails?.takeIf { it.id == trackId }?.isDiscovery == true)
         if (clamped == 1 && core != null && deletion != false && !isPick) {
             oneStarRatings.hold(trackId, title, playing?.userRating, certain = deletion == true, press) {
@@ -11114,6 +11117,13 @@ class MainViewModel @JvmOverloads constructor(
             val freshCurrentDiscovery: FfiDiscoveryTrack? = activeLocalTrackId?.let { id ->
                 discovery.firstOrNull { it.songId == id }
             }
+            // A song that is not synced yet has no row, but its mix said it. One that was added or removed
+            // on another client has a row that no longer waits.
+            val staysSeasonal = shownBefore?.isSeasonal == true && freshCurrentTrack != null &&
+                freshCurrentDiscovery == null && isStillStaged(
+                    freshCurrentTrack,
+                    runCatching { core.listDiscoveryTriage(pendingOnly = false) }.getOrDefault(emptyList()),
+                )
             val localQueueIds = trackSnap.playback.queueTrackIds
             val freshLocalQueue: List<FfiTrack>? = if (localQueueIds.isNotEmpty()) {
                 val byId = runCatching { core.getTracksByIds(localQueueIds) }
@@ -11276,8 +11286,7 @@ class MainViewModel @JvmOverloads constructor(
                             isStarred = (latestState.currentTrackDetails ?: freshCurrentTrack).starred,
                             userRating = freshCurrentTrack.userRating.toInt(),
                             isPendingDiscovery = freshCurrentDiscovery?.isSeasonal == false,
-                            // A song that is not synced yet has no row, but its mix said it.
-                            isSeasonal = freshCurrentDiscovery?.isSeasonal ?: ctx.isSeasonal,
+                            isSeasonal = freshCurrentDiscovery?.isSeasonal ?: staysSeasonal,
                             discoveryTrackId = freshCurrentDiscovery?.id,
                         ),
                     )

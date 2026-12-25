@@ -148,6 +148,20 @@ class OneStarViewModelTest {
         assertNull(notice)
     }
 
+    /** Its mix came from the server, and its row here is not synced yet. */
+    @Test
+    fun oneStarForASeasonalSongDoesNotWarnAboutItsFile() = runTest(dispatcher) {
+        core.oneStarKnown = true
+        playing("carol")
+        val player = SoulbeetMediaRepository.shared
+        player.updateTrackContext(checkNotNull(player.playbackState.value.toTrackActionContext()).copy(isSeasonal = true))
+        runCurrent()
+        vm.rateTrack("carol", 1)
+        elapse(10)
+        assertEquals(listOf("carol" to 1), sent)
+        assertNull(notice)
+    }
+
     @Test
     fun aNewerRatingReplacesTheOneThatWaits() = runTest(dispatcher) {
         core.oneStarKnown = true
