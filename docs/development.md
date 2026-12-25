@@ -181,7 +181,7 @@ cargo build -p desktop --release --locked
 
 The app targets the build machine’s architecture and links to Homebrew’s `libmpv`. The bundle has an ad hoc signature and is built locally. The script verifies the staged bundle before replacing an existing copy. If you set `OUTPUT_PATH`, choose a path ending in `.app`. The script rejects symlinks and apps with a different bundle identifier.
 
-To run the same check as CI, use a graphical macOS session and the environment above. The test builds a temporary bundle, checks what happens if signing fails, launches the app and verifies that Hide leaves it running and Quit closes it.
+To run the checks on GitHub, open **Actions > Tests > Run workflow** and select **Run macOS desktop checks**. To run the bundle check locally, use a graphical macOS session and the environment above. The test builds a temporary bundle, checks what happens if signing fails, launches the app and verifies that Hide leaves it running and Quit closes it.
 
 ```bash
 cargo build -p desktop --release --features macos-smoke --locked
