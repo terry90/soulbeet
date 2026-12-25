@@ -146,3 +146,4 @@ complexity of the application.
 - Update affected guides, release notes and metadata with behavior changes. Keep project-wide rules here and feature-specific test procedures in [Development](docs/development.md). Keep private plans, prompts, reviews and handoffs out of the repository.
 - The web app reads [CHANGELOG.md](CHANGELOG.md) after login. Keep each release to 3 to 5 highlights. After any edit to that file, run `cargo test --locked -p shared --lib changelog::tests` before building or pushing.
 - Use descriptive branch names without a `feat/` prefix and one-line commit messages. Open PRs ready for review. If the branch already has a PR, update it. Never force-push an open PR. Merging requires separate authorization.
+- When opening or updating a PR, list in the description the name and version of each AI model used for the changes (e.g. `Opus 5.6` or `Astra 6.3`).
