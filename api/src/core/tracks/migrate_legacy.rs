@@ -1241,6 +1241,10 @@ pub(crate) async fn migrate_legacy_folder(
             .await
             {
                 Ok((local, _)) => local,
+                Err(_) if song.library_path.is_empty() => {
+                    snapshot_errors.push(format!("{}: {}", row.owner, paths::HIDDEN_LIBRARY_ROOT));
+                    break;
+                }
                 Err(fail) if fail.message == paths::NO_LIBRARY_ROOT => {
                     user_no_library_root_count += 1;
                     match unambiguous_source_match(&song, &source_root, &audio_files) {
@@ -3178,6 +3182,50 @@ mod tests {
         );
         assert_eq!(
             LegacyFolder::list_unmigrated_for_path_in(&lib.db, &trunc_path)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn hidden_roots_never_match_a_legacy_file_by_name_and_size_alone() {
+        let lib = Library::new().await;
+        let (acq, _) = Acquire::for_test(lib.db.clone());
+        let shared = lib.root.join("music/shared");
+        lib.write("shared/Band/01.flac", b"audio");
+        insert_legacy(&lib.db, "legacy", "bob", &shared, "bob-music").await;
+        let legacy_path = shared.to_string_lossy().into_owned();
+        let navi = crate::test_navidrome::NavidromeStub::start();
+        navi.header("/api/song", "X-Total-Count", "1");
+        navi.answer(
+            "/api/song",
+            &[r#"[{"id":"other","libraryId":2,"path":"Band/01.flac",
+            "size":5,"title":"Song","artist":"Band","albumArtist":"Band","album":"Album",
+            "missing":false,"updatedAt":"2026-11-15T10:01:30Z"}]"#],
+        );
+        let report = migrate_legacy_folder(
+            &lib.guard(),
+            &NavidromeFor(Ok(navi.client())),
+            &acq.queue,
+            &admin_ctx(),
+            MigrateLegacyRequest {
+                legacy_path: legacy_path.clone(),
+                remove_source_after: true,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.contains(paths::HIDDEN_LIBRARY_ROOT)));
+        assert_eq!(report.removed_source_count, 0);
+        assert!(shared.join("Band/01.flac").exists());
+        assert_eq!(
+            LegacyFolder::list_unmigrated_for_path_in(&lib.db, &legacy_path)
                 .await
                 .unwrap()
                 .len(),

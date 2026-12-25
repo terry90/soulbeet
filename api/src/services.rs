@@ -60,8 +60,8 @@ static NAVIDROME_CLIENTS: LazyLock<RwLock<HashMap<String, Arc<NavidromeClient>>>
 type NavidromeAdminClient = (String, Arc<NavidromeClient>);
 
 #[cfg(feature = "server")]
-static NAVIDROME_ADMIN_CLIENT: LazyLock<RwLock<Option<NavidromeAdminClient>>> =
-    LazyLock::new(|| RwLock::new(None));
+static NAVIDROME_ADMIN_CLIENT: tokio::sync::Mutex<Option<NavidromeAdminClient>> =
+    tokio::sync::Mutex::const_new(None);
 
 #[cfg(feature = "server")]
 pub fn available_metadata_providers() -> Vec<(&'static str, &'static str)> {
@@ -810,24 +810,22 @@ pub async fn navidrome_client_for_user(
     )
     .await?;
 
-    if crate::first_owner::bundled_navidrome()
-        && AppConfig::get("setup_owner_id")
-            .await
-            .map_err(NavidromeLookupError::Database)?
-            .is_some()
-    {
-        if let Some((_, service)) = navidrome_admin_client().await? {
-            client = client
-                .with_library_lookup(service)
-                .map_err(NavidromeLookupError::Client)?;
-        }
+    // Keep service account changes and listener cache insertion in the same order.
+    let mut service = NAVIDROME_ADMIN_CLIENT.lock().await;
+    if let Err(e) = load_navidrome_admin_client(&mut service).await {
+        tracing::warn!("Could not load the Navidrome library lookup account: {e}");
+        return Ok(Arc::new(client));
     }
-    let client = Arc::new(client);
-    NAVIDROME_CLIENTS
-        .write()
-        .await
-        .insert(user_id.to_string(), client.clone());
-    Ok(client)
+    if let Some((_, lookup)) = service.as_ref() {
+        client = client
+            .with_library_lookup(lookup.clone())
+            .map_err(NavidromeLookupError::Client)?;
+    }
+    let mut clients = NAVIDROME_CLIENTS.write().await;
+    Ok(clients
+        .entry(user_id.to_string())
+        .or_insert_with(|| Arc::new(client))
+        .clone())
 }
 
 #[cfg(feature = "server")]
@@ -876,22 +874,29 @@ pub async fn navidrome_admin_client_in(
 #[cfg(feature = "server")]
 pub async fn navidrome_admin_client(
 ) -> Result<Option<(String, Arc<NavidromeClient>)>, NavidromeLookupError> {
-    if let Some(cached) = NAVIDROME_ADMIN_CLIENT.read().await.as_ref() {
-        return Ok(Some(cached.clone()));
+    let mut service = NAVIDROME_ADMIN_CLIENT.lock().await;
+    load_navidrome_admin_client(&mut service).await?;
+    Ok(service.clone())
+}
+
+#[cfg(feature = "server")]
+async fn load_navidrome_admin_client(
+    service: &mut Option<NavidromeAdminClient>,
+) -> Result<(), NavidromeLookupError> {
+    if service.is_none() {
+        bootstrap_navidrome_admin_from_env().await;
+        *service = navidrome_admin_client_in(&crate::db::DB).await?;
     }
-    bootstrap_navidrome_admin_from_env().await;
-    let built = navidrome_admin_client_in(&crate::db::DB).await?;
-    let mut guard = NAVIDROME_ADMIN_CLIENT.write().await;
-    if let Some(cached) = guard.as_ref() {
-        return Ok(Some(cached.clone()));
-    }
-    *guard = built.clone();
-    Ok(built)
+    Ok(())
 }
 
 #[cfg(feature = "server")]
 pub async fn evict_navidrome_admin_client() {
-    *NAVIDROME_ADMIN_CLIENT.write().await = None;
+    // Listener clients retain the service account and catalogs retain resolved roots.
+    let mut service = NAVIDROME_ADMIN_CLIENT.lock().await;
+    *service = None;
+    NAVIDROME_CLIENTS.write().await.clear();
+    crate::core::catalog::invalidate_all_user_catalog_caches();
 }
 
 #[cfg(feature = "server")]
@@ -1072,9 +1077,7 @@ pub async fn reload_providers() {
     reload_download_backend(downloaders::SLSKD).await;
     // MUSIC_IMPORTERS stays: importers are built from the environment only,
     // and dropping one would drop its cached health.
-    NAVIDROME_CLIENTS.write().await.clear();
-    *NAVIDROME_ADMIN_CLIENT.write().await = None;
-    crate::core::catalog::invalidate_all_user_catalog_caches();
+    evict_navidrome_admin_client().await;
 }
 
 #[cfg(feature = "server")]

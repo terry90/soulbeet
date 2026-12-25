@@ -14,6 +14,8 @@ On a **fresh install**, open [Soulbeet](http://localhost:9765) before giving oth
 - **Network access.** Open Soulbeet on `SOULBEET_PORT` (default `9765`). The service interfaces bind to `BIND_HOST` (default `127.0.0.1`). Only the [Soulseek peer port](#soulseek) needs inbound access from peers.
 - **Beets.** Each image ships a complete `/app/beets_config.yaml`. Use `BEETS_CONFIG_OVERLAY` to change individual settings or `BEETS_CONFIG` to replace the file.
 
+Navidrome 0.66 hides library folders from regular listeners. Library checks and Discovery still read songs through each listener’s account. For file operations, Soulbeet can look up the folder for each library ID using the Navidrome admin service account. If you only use the default library, you can also set `NAVIDROME_MUSIC_PATH` to its exact location in Soulbeet. Soulbeet leaves files alone when it can’t verify their location.
+
 ## Environment variables
 
 | Variable | Description | Default |
@@ -29,7 +31,7 @@ On a **fresh install**, open [Soulbeet](http://localhost:9765) before giving oth
 | `NAVIDROME_ADMIN_USER` | Optional. Seeds a dedicated Navidrome admin service account username on first start (when none is saved in the database yet) for multi-user households where human listeners are non-admins in Navidrome. Still editable in **Settings > Connections** | |
 | `NAVIDROME_ADMIN_PASSWORD` | Optional. Password seeded alongside `NAVIDROME_ADMIN_USER` on first start (stored encrypted under `SECRET_KEY` and never returned by the API) | |
 | `NAVIDROME_PUBLIC_URL` | Optional direct Navidrome address for clients using Navidrome credentials. Include any path prefix. Leave it unset to use Soulbeet’s built-in proxy. Accounts using a trusted user header always use that proxy. See [client connections](clients.md#navidrome-url-built-in-proxy-and-cors). | |
-| `NAVIDROME_MUSIC_PATH` | Optional. Where Soulbeet sees the root of Navidrome's default library. Set it when Soulbeet mounts that library at another path than Navidrome does (e.g. Navidrome at `/music`, Soulbeet at `/media/music`): deletion checks, the rating sync and the MCP tools use it to find Navidrome's songs on disk. Without it, Soulbeet learns where each library is from the files it imports | |
+| `NAVIDROME_MUSIC_PATH` | Optional. Where Soulbeet sees the root of Navidrome's default library. Set it when Soulbeet mounts that library at another path than Navidrome does (e.g. Navidrome at `/music`, Soulbeet at `/media/music`). Deletion checks, rating sync and MCP tools use it to find songs on disk. Soulbeet can also learn folder mappings from imported files when Navidrome supplies the library path | |
 | `NAVIDROME_PROXY_USER_HEADER` | Optional. Outbound HTTP header name (for example `Remote-User`) sent by Soulbeet to Navidrome when Navidrome runs with `ND_REVERSEPROXYWHITELIST` and `ND_REVERSEPROXYUSERHEADER`, letting users without stored Navidrome passwords use Navidrome-backed features. See [sso.md](sso.md#reverse-proxy-header-authentication-and-navidrome-externalized-auth) | disabled |
 | `REGISTRATION` | Who can create accounts: `navidrome` (accounts appear when a Navidrome user signs in), `admin` (only an admin creates accounts), `open` (anyone can register) | `navidrome` with `NAVIDROME_URL`, else `admin` |
 | `REGISTRATION_RATE_LIMIT` | Maximum number of `/api/auth/register` attempts admitted per 5-minute window. Must be a positive integer (`>= 1`); invalid or zero values warn and fall back to the default | `10` |

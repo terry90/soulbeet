@@ -688,6 +688,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_visible_song_outside_the_listeners_folders_has_no_local_file_details() {
+        let lib = Library::new().await;
+        lib.song("visible", "bob/B/y.flac", b"audio");
+        lib.write("bob/B/y.lrc", b"lyrics");
+        lib.write("bob/B/cover.jpg", b"cover");
+        let (app, token, _) = track_app(&lib, None, false).await;
+        let doc = document(
+            &call_tool(
+                app,
+                &token,
+                "inspect_tracks",
+                json!({"song_ids": ["visible"]}),
+            )
+            .await,
+        );
+        assert_eq!(doc["ok"], true, "{doc}");
+        let item = &doc["results"][0];
+        assert_eq!(item["song"]["path"], "bob/B/y.flac");
+        assert!(item["file"].is_null());
+        assert!(item["folder"].is_null());
+        assert_eq!(item["sidecars"], json!([]));
+        assert_eq!(item["album_art"], json!([]));
+    }
+
+    #[tokio::test]
     async fn admin_with_allow_admin_can_inspect_other_users_track() {
         let lib = Library::new().await;
         sqlx::query("UPDATE users SET role = 'admin' WHERE id = 'alice'")

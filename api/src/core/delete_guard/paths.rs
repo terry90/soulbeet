@@ -9,7 +9,7 @@ use crate::models::navidrome_library::NavidromeLibraryRow;
 use shared::failure::{Failure, Service, Stage};
 use soulbeet::navidrome::models::NativeSong;
 use sqlx::SqlitePool;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use tracing::warn;
 
@@ -28,6 +28,16 @@ pub(crate) fn inside(path: &str) -> Option<&Path> {
         }
     }
     named.then_some(path)
+}
+
+/// A library-relative path can rule out a local file but cannot prove identity.
+pub(crate) fn could_be_unplaced(local: &Path, unplaced: &HashSet<&Path>) -> bool {
+    !unplaced.is_empty()
+        && local.ancestors().any(|dir| {
+            local
+                .strip_prefix(dir)
+                .is_ok_and(|relative| unplaced.contains(relative))
+        })
 }
 
 /// The canonical file on this machine behind `song`, and its identity as read for the size
@@ -113,6 +123,9 @@ pub(crate) async fn local_file_learning_in_roots(
 /// machine: where Soulful looks for Navidrome's library is wrong, which NAVIDROME_MUSIC_PATH
 /// or the music folder's mount fixes.
 pub(crate) const NO_LIBRARY_ROOT: &str = "No folder at this song's library root";
+
+pub(crate) const HIDDEN_LIBRARY_ROOT: &str =
+    "Navidrome hides this library's location. Check the Navidrome admin service account in Settings > Connections";
 
 /// local_file_in's checks: Err for a refusal, Ok(Err) when no file is under the song's root.
 async fn file_under_root(
@@ -226,8 +239,11 @@ pub(super) async fn other_in(
     let Some(relative) = inside(&other.path) else {
         return Ok(Other::Unknown);
     };
-    let listed = Path::new(&song.library_path).join(&song.path);
-    if Path::new(&other.library_path).join(relative) == listed {
+    if !song.library_path.is_empty()
+        && !other.library_path.is_empty()
+        && Path::new(&other.library_path).join(relative)
+            == Path::new(&song.library_path).join(&song.path)
+    {
         return Ok(Other::Same);
     }
     let root = root_in(db, other, music_path).await?;
@@ -320,6 +336,9 @@ async fn rootless(
     song: &NativeSong,
     music_path: Option<&Path>,
 ) -> Result<bool, String> {
+    if song.library_path.is_empty() {
+        return Ok(false);
+    }
     let stored = NavidromeLibraryRow::get_in(db, song.library_id)
         .await?
         .filter(|row| row.navidrome_path == song.library_path);
@@ -344,32 +363,58 @@ pub(crate) async fn root_in(
     song: &NativeSong,
     music_path: Option<&Path>,
 ) -> Result<PathBuf, Failure> {
-    let learned = NavidromeLibraryRow::get_in(db, song.library_id)
+    if song.library_path.is_empty() {
+        if song.library_id != DEFAULT_LIBRARY_ID || music_path.is_none() {
+            return Err(path_unresolved(HIDDEN_LIBRARY_ROOT));
+        }
+        let rows = NavidromeLibraryRow::all_in(db)
+            .await
+            .map_err(|e| database_failure(Stage::Delete, e))?;
+        return library_root(song.library_id, &song.library_path, &rows, music_path)
+            .map(Path::to_owned)
+            .ok_or_else(|| path_unresolved(HIDDEN_LIBRARY_ROOT));
+    }
+    let row = NavidromeLibraryRow::get_in(db, song.library_id)
         .await
         .map_err(|e| database_failure(Stage::Delete, e))?;
-    Ok(library_root(
+    library_root(
         song.library_id,
         &song.library_path,
-        learned.as_ref(),
+        row.as_slice(),
         music_path,
     )
-    .to_path_buf())
+    .map(Path::to_owned)
+    .ok_or_else(|| path_unresolved(HIDDEN_LIBRARY_ROOT))
 }
 
-/// Resolve catalog entries and single native song reads with the same library identity.
+/// A hidden root cannot validate a learned mapping. The explicit default mount
+/// is usable unless a known subfolder or different mount makes it ambiguous.
 pub(crate) fn library_root<'a>(
     id: i64,
     path: &'a str,
-    learned: Option<&'a NavidromeLibraryRow>,
+    learned: &'a [NavidromeLibraryRow],
     music_path: Option<&'a Path>,
-) -> &'a Path {
-    if let Some(row) = learned.filter(|row| row.library_id == id && row.navidrome_path == path) {
-        return Path::new(&row.local_path);
+) -> Option<&'a Path> {
+    let configured = music_path.filter(|_| id == DEFAULT_LIBRARY_ID);
+    if path.is_empty() {
+        return configured.filter(|root| {
+            learned.iter().all(|row| {
+                let local = Path::new(&row.local_path);
+                if row.library_id == id {
+                    local == *root
+                } else {
+                    !local.starts_with(root)
+                }
+            })
+        });
     }
-    if let Some(root) = music_path.filter(|_| id == DEFAULT_LIBRARY_ID) {
-        return root;
+    if let Some(row) = learned
+        .iter()
+        .find(|row| row.library_id == id && row.navidrome_path == path)
+    {
+        return Some(Path::new(&row.local_path));
     }
-    Path::new(path)
+    Some(configured.unwrap_or_else(|| Path::new(path)))
 }
 
 /// Learns where Navidrome's libraries live from `local`, the absolute path beets gave a file
@@ -446,6 +491,9 @@ async fn learn_one(
     local: &Path,
     at: Learner,
 ) -> Result<bool, String> {
+    if song.library_path.is_empty() {
+        return Ok(false);
+    }
     let proven =
         (proven_root(song, local).await).map_err(|e| format!("{}: {e}", local.display()))?;
     match proven {
@@ -545,6 +593,16 @@ struct Proven {
     local: PathBuf,
 }
 
+/// A single matching file can place a playlist for this read, even when
+/// there is no server path to validate a persistent mapping against.
+pub(crate) async fn playlist_root(listed: &[NativeSong], local: &Path) -> Option<(i64, PathBuf)> {
+    let [song] = listed else {
+        return None;
+    };
+    let proven = proven_root(song, local).await.ok()??;
+    Some((song.library_id, proven.canonical_root))
+}
+
 /// The root of `song`'s library that `local` proves: when `local` is a regular file of
 /// `song.size` bytes, with the modification time Navidrome read for `song` (`updated_at`), that
 /// ends with `song.path` by whole components, the part before is the root, and the root's
@@ -594,6 +652,9 @@ async fn store_root(
     proven: &Proven,
     at: Learner,
 ) -> Result<bool, String> {
+    if song.library_path.is_empty() {
+        return Ok(false);
+    }
     let Some(local_path) = proven.root.to_str() else {
         return Err(format!("{} is not valid UTF-8", proven.root.display()));
     };
@@ -717,6 +778,29 @@ mod tests {
             found,
             std::fs::canonicalize(music.join("Marrow Choir/Winter Songs/03.flac")).unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn a_hidden_root_cannot_replace_or_reuse_a_learned_mapping() {
+        let (db, dir) = (test_db::migrated().await, tempfile::tempdir().unwrap());
+        let mount = dir.path();
+        let file = mount.join("A/03.flac");
+        write(&file, b"audio");
+        let mut song = native(Path::new(""), "A/03.flac", 5);
+        assert!(local_file_in(&db, &song, None).await.is_err());
+        assert!(local_file_in(&db, &song, Some(mount)).await.is_ok());
+        let row = NavidromeLibraryRow {
+            library_id: 2,
+            navidrome_path: "/private".into(),
+            local_path: mount.join("A").to_string_lossy().into_owned(),
+        };
+        NavidromeLibraryRow::upsert_in(&db, &row).await.unwrap();
+        assert!(local_file_in(&db, &song, Some(mount)).await.is_err());
+        song.library_id = 2;
+        song.path = "03.flac".into();
+        assert!(local_file_in(&db, &song, Some(mount)).await.is_err());
+        assert!(learn_in(&db, &[song], &file).await.unwrap().is_empty());
+        assert_eq!(NavidromeLibraryRow::all_in(&db).await.unwrap(), [row]);
     }
 
     #[tokio::test]

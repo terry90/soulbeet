@@ -849,7 +849,7 @@ mod tests {
             .map(|plays| {
                 serde_json::json!([{
                     "id": "song-1", "path": "music/Artist/Album/01.flac", "title": "Song",
-                    "size": 1000, "libraryId": 1, "libraryPath": "/music", "missing": false,
+                    "size": 1000, "libraryId": 1, "missing": false,
                     "updatedAt": "2026-07-01T10:00:00Z", "artist": "Artist", "album": "Album",
                     "albumArtist": "Artist", "rating": 5, "duration": 180.0, "starred": false,
                     "playCount": plays

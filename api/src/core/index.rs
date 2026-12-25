@@ -2208,7 +2208,7 @@ mod tests {
         (true, Some(LibraryCheck::Again { last: Some(1_700) }));
 
     #[tokio::test]
-    async fn a_song_looked_for_again_is_found_without_another_scan() {
+    async fn a_song_looked_for_again_is_found_without_another_scan_or_a_library_root() {
         let library = tempfile::tempdir().unwrap();
         let (ledger, db, mut rx, _) = asked_for_again(library.path()).await;
         let files = || {
@@ -2219,7 +2219,8 @@ mod tests {
         let before = files();
         let navi = NavidromeStub::start();
         navi.answer("/rest/getScanStatus", &[IDLE]);
-        let found = song_json("alice/Zzqx Artist/Qzz Album/01 Song Number 1.mp3", 4);
+        let found = song_json("alice/Zzqx Artist/Qzz Album/01 Song Number 1.mp3", 4)
+            .replace(r#""libraryPath":"/music","#, "");
         navi.answer("/api/song", &[&found]);
         let navidrome = NavidromeFor(Ok(navi.client()));
         index_round(&db, &ledger, &navidrome, &mut IndexRunner::default(), 2_001).await;
@@ -2228,6 +2229,8 @@ mod tests {
         // It is not said to be on its way in between.
         assert_eq!(checks(&mut rx), [AGAIN, (false, None)]);
         assert_eq!(scans_asked(&navi), 0);
+        assert!(!navi.asked().contains(&"/api/library".to_string()));
+        assert!(NavidromeLibraryRow::all_in(&db).await.unwrap().is_empty());
         assert_eq!(files(), before);
     }
 
