@@ -1355,18 +1355,6 @@ pub(crate) mod test_support {
         folder_id: &str,
         file: &Path,
     ) {
-        sqlx::query(
-            "INSERT INTO discovery_tracks
-             (id, song_id, title, artist, album, path, folder_id, profile, status, pack_slug,
-              promoted_path)
-             VALUES ('polka-pick', 'polka-staged', 'Tune', 'Act', 'Album', '/staged', ?,
-                     'Seasonal:polka', 'Promoted', 'polka', ?)",
-        )
-        .bind(folder_id)
-        .bind(file.to_str().unwrap())
-        .execute(db)
-        .await
-        .unwrap();
         let update = UpdateUserSettings {
             discovery_enabled: Some(true),
             ..Default::default()
@@ -1382,6 +1370,19 @@ pub(crate) mod test_support {
         ContextualMixStateRow::upsert_playlist_id_in(db, "alice", "polka", Some("pl"), None)
             .await
             .unwrap();
+        // A new mix never inherits an earlier mix's kept songs. Create it before the Keep.
+        sqlx::query(
+            "INSERT INTO discovery_tracks
+             (id, song_id, title, artist, album, path, folder_id, profile, status, pack_slug,
+              promoted_path)
+             VALUES ('polka-pick', 'polka-staged', 'Tune', 'Act', 'Album', '/staged', ?,
+                     'Seasonal:polka', 'Promoted', 'polka', ?)",
+        )
+        .bind(folder_id)
+        .bind(file.to_str().unwrap())
+        .execute(db)
+        .await
+        .unwrap();
         let playlist = native_playlist("pl", "Polka", 1, false, Some(DISCOVERY_RULES));
         navi.answer("/api/playlist/pl", &[&playlist]);
     }
@@ -2699,8 +2700,27 @@ mod tests {
             &dest,
         )
         .unwrap();
-        sqlx::query("UPDATE discovery_tracks SET status='Promoted', song_id='kept', promoted_path=? WHERE id=?")
-            .bind(dest.to_str().unwrap()).bind(slug).execute(&lib.db).await.unwrap();
+        sqlx::query(
+            "UPDATE discovery_tracks SET status='Promoted', song_id='kept', promoted_path=? WHERE id=?",
+        )
+        .bind(dest.to_str().unwrap())
+        .bind(slug)
+        .execute(&lib.db)
+        .await
+        .unwrap();
+
+        let now = "2026-10-25T12:00:00Z".parse().unwrap();
+        let mut edit = made_mix(slug, None);
+        edit.custom_name = Some("Polka night".into());
+        upsert_mix_definition_in(&lib.db, &alice, edit).await.unwrap();
+        assert_eq!(
+            seasonal_pack_size_in(&lib.db, "alice", "alice-music", slug, now)
+                .await
+                .unwrap(),
+            1,
+            "editing the same mix keeps the song",
+        );
+
         delete_mix_definition_in(&lib.db, &alice, slug)
             .await
             .unwrap();
@@ -2711,7 +2731,6 @@ mod tests {
         upsert_mix_definition_in(&lib.db, &alice, replacement)
             .await
             .unwrap();
-        let now = "2026-10-25T12:00:00Z".parse().unwrap();
         assert_eq!(
             seasonal_pack_size_in(&lib.db, "alice", "alice-music", slug, now)
                 .await
