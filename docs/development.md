@@ -31,6 +31,21 @@ The shared Rust HTTP and WebSocket clients use rustls with AWS-LC. Android uses 
 
 For a device check, use a test server with a trusted certificate. Check the negotiated group in the proxy log for sign-in, library refresh, artwork, direct and proxied streams, and a Connect reconnect. Seek on both streams, reopen with the saved account and repeat on a conventional HTTPS server. Keep request bodies, cookies and signed URLs out of the logs.
 
+### Testing bundled setup
+
+Run [the fresh-install check](../e2e/tests/fresh-stack.ts) on a Linux host with Docker Engine, Compose 2.24.4 or newer, Node.js 22 and FFmpeg. The host needs to reach Docker bridge addresses directly. From the repository root, build the test image and run the standalone browser check.
+
+```bash
+docker build --build-arg TIER=light -t soulbeet:e2e .
+cd e2e
+npm ci
+npm run fixtures
+npx playwright install --with-deps chromium
+npx tsx tests/fresh-stack.ts
+```
+
+The check uses an isolated copy of the production stack with empty data directories, no `.env` and no published ports. It runs the bundled Navidrome and slskd services. A local fixture handles Soulseek logins. It checks first-owner creation, local-only setup, generated credentials, which music becomes public, restart and turning sharing off. It needs no public account.
+
 ### Testing upgrades
 
 Keep committed SQL files in `api/migrations/` and `lib/client-core/migrations/` unchanged. SQLx checks the entire file, including comments. Give each new migration a version higher than the last one in its directory. A preview APK can already have applied a migration before a release is tagged.

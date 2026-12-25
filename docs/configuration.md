@@ -4,13 +4,15 @@ This page covers the ready-to-run `compose.yaml` defaults, the environment varia
 
 ## Ready-to-run `compose.yaml` defaults
 
-Running `docker compose up -d` with the root `compose.yaml` launches `soulbeet`, `navidrome`, and `slskd` pre-wired together. Copy `.env.example` to `.env` if you want to customize host paths (`MUSIC_DIR`, `DOWNLOADS_DIR`), exposed ports, or `SOULBEET_TAG`.
+Run `docker compose up -d` with the [supplied Compose file](../compose.yaml). It starts Soulbeet Full, Navidrome and slskd. No `.env` file is required. To change the defaults, copy [`.env.example`](../.env.example) to `.env` before starting.
 
--   **Auto-generated `SECRET_KEY`**: you do not need to generate or pass `SECRET_KEY` manually. On first start, Soulbeet generates a random key and saves it to `/data/secret.key` inside `./soulbeet-data`. Back up `/data/secret.key` together with `soulbeet.db`.
--   **Baked-in `/app/beets_config.yaml`**: you do not need to extract or mount a `beets_config.yaml` file. Each image tier ships its own preconfigured `/app/beets_config.yaml` with the tier's plugins already enabled. Set `BEETS_CONFIG_OVERLAY` to override individual settings on top of the tier defaults, or `BEETS_CONFIG` to replace the shipped file completely.
--   **Single-folder-per-user layout**: each user gets a single personal music folder under `/music/<username>` (for example `/music/admin`, `/music/alice`), created automatically on setup or first sign-in. Each personal folder has its own beets library database under `/data/beets-libraries/` and its own dedicated Navidrome library.
--   **Why `ND_MUSICFOLDER=/music/_default`**: Navidrome's default library (Library ID 1) should point to an empty sibling folder (`/music/_default`) rather than `/music`. Soulbeet provisions a separate Navidrome library per user (`/music/alice`, `/music/bob`). When users share tracks or albums via CoW reflinks or filesystem hardlinks, keeping Library 1 on `/music/_default` ensures Navidrome never scans `/music` as an overlapping parent library and never shows duplicate tracks for shared items.
--   <a id="multi-user-navidrome-admin-service-account"></a>**Multi-user households** should use a separate Navidrome admin service account for Soulbeet. Navidrome admins can see every library. Use ordinary accounts for listening and rating so each person sees only their own library. In **Settings > Connections**, add the service account for library setup, scans and household deletion checks. You can also set `NAVIDROME_ADMIN_USER` and `NAVIDROME_ADMIN_PASSWORD` on first start. A single listener with a linked admin account can use that account instead.
+On a **fresh install**, open [Soulbeet](http://localhost:9765) before giving others access. Choose your username and password. The first account administers Soulbeet. Setup links your music library and prepares slskd automatically. Then choose [download sources](#download-sources) for the server or **Use my own files**. If the music server is still starting, try again with the same details. The first owner’s folder must be new or empty. [Import existing music](../README.md#bringing-an-existing-music-library) after creating your account. [Existing installations](upgrading.md#bundled-setup) keep their accounts.
+
+- <a id="multi-user-navidrome-admin-service-account"></a>**Navidrome accounts.** Setup creates the `soulbeet-service` admin account for scans and library management and links a regular listener to your Soulbeet account. Navidrome admins can see every library. If you run Navidrome separately, add a dedicated admin in **Settings > Connections** or set `NAVIDROME_ADMIN_USER` and `NAVIDROME_ADMIN_PASSWORD` on first start. A single listener with a linked admin account can use that account instead.
+- **Music and downloads.** Each listener has a personal folder under `MUSIC_DIR` (default `./music`), a Navidrome library and a beets database in `/data/beets-libraries/`. Keep `ND_MUSICFOLDER=/music/_default` empty so Navidrome's default library never scans personal folders twice. Mount the same music root at `/music` in Soulbeet and Navidrome. Keep `DOWNLOADS_DIR` (default `./downloads`) separate. Soulbeet sees it at `/downloads` and slskd at `/app/downloads`.
+- **Persistent data.** Keep `./soulbeet-data` on a local disk for SQLite. Back up this directory with Soulbeet stopped. Protect `soulbeet.db`, the generated `secret.key` and `service-config`, which holds service credentials and the Soulseek password in plain text. Preserve `./navidrome-data` and `./slskd-data` alongside it.
+- **Network access.** Open Soulbeet on `SOULBEET_PORT` (default `9765`). The service interfaces bind to `BIND_HOST` (default `127.0.0.1`). Only the [Soulseek peer port](#soulseek) needs inbound access from peers.
+- **Beets.** Each image ships a complete `/app/beets_config.yaml`. Use `BEETS_CONFIG_OVERLAY` to change individual settings or `BEETS_CONFIG` to replace the file.
 
 ## Environment variables
 
@@ -19,8 +21,9 @@ Running `docker compose up -d` with the root `compose.yaml` launches `soulbeet`,
 | `DATABASE_URL` | Connection string for SQLite. The folder of the database file also holds `secret.key` and `beets-libraries`, the beets library database of each music folder (see [Library databases](beets.md#library-databases)). Keep it on a local disk: SQLite cannot lock files on most network shares | `sqlite:soulbeet.db` |
 | `DOWNLOAD_PATH` | Path where slskd saves downloads | `/downloads` |
 | `SECRET_KEY` | Signs sessions and encrypts stored Navidrome passwords and the Web Push VAPID private key. Soulbeet generates `secret.key` beside the database unless you supply at least 32 bytes (for example via `openssl rand -hex 32`). A shorter value triggers a warning in **Settings > System**. Losing or changing the key ends all sessions and invalidates stored passwords. Reconnect Navidrome in **Settings > Account** or sign in with its password. The new VAPID keypair requires each browser to enable alerts again. | generated |
-| `SLSKD_URL` | Optional initial slskd server URL (for example `http://slskd:5030`). When no slskd URL is saved in the database yet, Soulbeet seeds this value on startup so fresh stacks work without manual first-run wiring | |
-| `SLSKD_API_KEY` | Optional initial slskd API key seeded alongside `SLSKD_URL` on first startup when no slskd config exists in the database yet | |
+| `SOULBEET_BUNDLED` | Set by the supplied Compose stack for first-run setup. Leave unset when running your own services. | off |
+| `SLSKD_URL` | Initial URL for an external slskd, saved only if the connection has not already been set up. Leave unset for bundled setup. | |
+| `SLSKD_API_KEY` | Initial API key for the external slskd at `SLSKD_URL`. Bundled setup generates its own key. | |
 | `SLSKD_SEARCH_INACTIVITY_SECS` | Optional. Seconds a Soulseek search waits after the last peer response before it ends. By default Soulbeet uses `15` seconds on the initial pass and automatically runs one patient retry (doubling the window up to `45` seconds, i.e. `30` seconds at the default) if fast peers return only filtered results, so most setups do not need to change this. Raise it when your network or VPN consistently receives late peer replies, keeping in mind higher values slow down interactive searches, background Discovery runs, and may cause MCP `find_sources` (45 s inline wait) to return `pending`. Whole seconds from `5` to `45`: non-negative values outside the range clamp at startup with a warning, and negative or non-integer values warn and fall back to the default | `15` |
 | `NAVIDROME_URL` | Your Navidrome server URL. Optional: without it you log in with local accounts, and discovery playlists, rating sync and one-star deletion are unavailable | |
 | `NAVIDROME_ADMIN_USER` | Optional. Seeds a dedicated Navidrome admin service account username on first start (when none is saved in the database yet) for multi-user households where human listeners are non-admins in Navidrome. Still editable in **Settings > Connections** | |
@@ -70,10 +73,12 @@ When Soulbeet runs behind HTTPS through a reverse proxy, normal HTTP pages and A
 
 2. **Preserve the public host for WebSocket origin checks**:
    - Forward `Host` or `X-Forwarded-Host` with your public domain (for example `soulbeet.example.com`), or set `PUBLIC_URL=https://soulbeet.example.com` on the `soulbeet` container.
-   - If WebSockets still fail to connect, run `docker logs soulbeet` and look for `WebSocket upgrade rejected` (missing proxy `Upgrade`/`Connection` headers) or `Refused a Connect socket` / `Refused a download updates socket` (host mismatch or missing `PUBLIC_URL`).
+   - If WebSockets still fail to connect, run `docker compose logs soulbeet` and look for `WebSocket upgrade rejected` (missing proxy `Upgrade`/`Connection` headers) or `Refused a Connect socket` / `Refused a download updates socket` (host mismatch or missing `PUBLIC_URL`).
    - When the browser omits `Sec-Fetch-Site`, as it can on a local HTTP connection, Soulbeet also checks the origin of changes made with a session cookie. If saving returns 403 with `Cross-origin requests are not allowed.`, check the server log for `Refused POST` and verify the host your proxy forwards.
 
 ## Signing in
+
+Fresh bundled servers ask you to create the first account. If you run Soulbeet separately and start with the seeded `admin` account, sign in with `admin` as the initial password and change it immediately. Use **Settings > Account** to link your own Navidrome login and **Settings > Connections** for server credentials.
 
 For an account linked to Navidrome, Navidrome decides: if it rejects your credentials, the sign-in is refused. Only while Navidrome cannot be reached or gives no answer within 8 seconds (or `NAVIDROME_URL` is not set) does Soulbeet check the password stored in its own database, which follows your Navidrome password after each successful Navidrome login. Accounts not linked to Navidrome sign in with their Soulbeet password.
 
@@ -135,9 +140,26 @@ See [endless.md](endless.md) for details on NAS yielding, idle shutdown, and `/r
 
 ## Download sources
 
-Soulseek through slskd is always on. Administrators can enable other sources under **Settings > Connections** after reviewing the confirmation. Each active source appears in the status list under the search bar. Automatic downloads check standard-only sources such as YouTube Music when other sources have no suitable match.
+On a fresh bundled server, the first owner chooses sources for everyone. Choose **Use my own files** to leave all download sources off. You can return to **Settings > Connections > Manage music sources** even if you already have music. Internet Archive needs no account. Under **More sources**, review the restrictions before enabling YouTube Music (Full only) or NetEase through GD Studio. [Direct Connect](direct-connect.md#bundled-setup) needs an optional service.
 
-Turning a source off stops its searches and its unfinished downloads and deletes their partial files. Downloads still waiting on it fail with "{name} is turned off in Settings > Connections". Files it finished stay where they are.
+Each enabled source appears in the status list under the search bar. Automatic downloads check standard-only sources such as YouTube Music when other sources have no suitable match. Turning off Soulseek disconnects slskd and withdraws your share. Its queue and partial files can remain on disk. Turning off other sources cancels their unfinished downloads and removes partial files. Finished files stay where they are.
+
+### Soulseek
+
+All listeners use the same Soulseek login. Peers can see the public nickname and the server's IP address, even when you keep your music private.
+
+- **New to Soulseek** lets you choose an unused public nickname. Enter a separate password or select **Generate password**. Save it before connecting, because Soulseek has no password reset. If the nickname is taken, choose another.
+- **I have an account** takes your existing nickname and password. Using one login on two devices may disconnect the other device.
+
+**Share my music on Soulseek** is off by default. Turn it on only if you have permission to share the music in your library. Anyone on Soulseek can browse and download your songs, including future additions. Only audio in your personal folder is eligible. Hidden files, symbolic links, downloads in progress, Discovery previews and other listeners' folders stay private. Check the shared song count in **Manage music sources**. An empty library can show zero until songs are added.
+
+Soulbeet publishes hard links in `/music/.soulbeet-public`, mounted read-only in slskd. Keep this reserved folder on the same filesystem as the owner's music and leave it to Soulbeet. Soulbeet checks for library changes after imports and every ten minutes while sharing is on. For immediate removal, turn sharing off before moving or deleting files outside Soulbeet. Turning sharing off removes the public links and leaves the original songs in your library. It cannot recall copies peers already downloaded.
+
+Compose publishes TCP port `50300` for inbound peer connections. Change `SLSKD_PEER_PORT` in `.env` if needed. If your router or VPN blocks incoming connections, some peers may be unable to reach you. Forward the configured TCP port to the Docker host if your network supports it. Keep the slskd web interface (`SLSKD_PORT`, default `5030`) private.
+
+MCP source searches and automatic FLAC upgrades require Soulseek. Turning it off pauses queued upgrades.
+
+For **external slskd** installations, enter the URL and API key under **Settings > Connections**. Manage your Soulseek login and shared folders directly in slskd.
 
 ### Internet Archive
 
@@ -163,6 +185,8 @@ Downloads NetEase's files through GD Studio's public API, each checked against t
 
 ### Direct Connect
 
-Searches the Direct Connect hubs an AirDC++ Web Client you run is connected to, and has it download the files, each checked by AirDC++ against its TTH before it is imported; see [direct-connect.md](direct-connect.md) for setting AirDC++ up. Under its switch, give the AirDC++ address (for example `http://airdcpp:5600`, with no user name or password in it; `http://` only on a private container network or the same machine, since the password goes with every request, `https://` to reach another host), the web user Soulbeet signs in as and its password, then **Save Direct Connect**. The password is stored encrypted under `SECRET_KEY` and never shown again; saving with the password field empty keeps it. **Check AirDC++** shows what Soulbeet sees of it. AirDC++ must save into the same folder as `DOWNLOAD_PATH`.
+Soulbeet searches hubs through AirDC++ Web Client. AirDC++ checks each file against its TTH before import. On AMD64, use the [optional Compose profile](direct-connect.md#bundled-setup) and enter a nickname and hub in source setup.
+
+If you [run your own AirDC++](direct-connect.md#setting-up-airdc), enter its address, web user and password under **Settings > Connections > Direct Connect**. Choose **Save Direct Connect**, then **Check AirDC++**. Use HTTPS between hosts. The password is stored encrypted under `SECRET_KEY`. Saving with the password field empty keeps it. AirDC++ must save into the same folder as `DOWNLOAD_PATH`.
 
 How a download source plugs in is in [download-backends.md](download-backends.md).

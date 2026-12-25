@@ -153,6 +153,10 @@ jobs:
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
 
+      - name: Exercise fresh Compose setup with real Navidrome and slskd
+        if: matrix.first
+        run: npx tsx tests/fresh-stack.ts
+
       - name: Run the suite
         env:
           CI: "true"

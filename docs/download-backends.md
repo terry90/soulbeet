@@ -1,14 +1,14 @@
 # Download backends
 
-A download backend finds files and fetches them. slskd (Soulseek) is the default one and is always on. Every other backend is off until an admin turns it on. This page is for whoever adds a backend: what the app expects of it, where it plugs in, and what turning it off does.
+A download backend finds files and fetches them. On fresh bundled installs, the owner can enable any supported combination or use local files only. A server with no enabled backends can still import and play local music.
 
-The backends in this build:
+## Available backends
 
-- `slskd`, Soulseek through the user's slskd server ([configuration.md](configuration.md#settings-in-the-web-ui)).
+- `slskd`, Soulseek through [bundled or external slskd](configuration.md#soulseek).
 - `archive`, the Internet Archive ([archive.md](archive.md)): searches archive.org and downloads in Soulbeet's own engine, with partial files in `PartialDir` and its transfers in the transfer book, so a restart resumes them.
 - `ytdlp`, YouTube Music ([ytdlp.md](ytdlp.md)): lossy only. A Python helper runs ytmusicapi and yt-dlp, one child process per call; its queue is in memory, so a restart loses what was not finished, and its staging folders are in `PartialDir`.
 - `gdstudio`, NetEase through GD Studio's API ([gdstudio.md](gdstudio.md)): searches and downloads in Soulbeet's own engine under a call budget for the whole install, with partial files in `PartialDir`. Its transfers are kept in memory only: a restart loses the unfinished ones, which reconcile then treats as lost, and the engine clears its partial folder when it starts.
-- `airdcpp`, Direct Connect ([direct-connect.md](direct-connect.md)): an AirDC++ Web Client the admin runs, reached over its Web API as slskd is. AirDC++ downloads and checks each file's TTH; the backend keeps its files in the transfer book, so a restart finds them again, and gives up on a file that got no byte for 5 minutes.
+- `airdcpp`, [Direct Connect](direct-connect.md) through a bundled or external AirDC++ Web Client. AirDC++ downloads each file and checks its TTH. The backend records downloads in the transfer book to recover after a restart. It gives up on a file after 5 minutes without a byte.
 
 ## Studio search and 1-tap Acquire & Play
 
@@ -75,16 +75,19 @@ Each of these takes one block per backend:
 - `lib/shared/src/lib.rs` and `lib/soulbeet/src/lib.rs`: `pub mod <id>;`.
 - `lib/shared/src/failure.rs`: its `Service` variant and the wire test entry. `api/src/core/mod.rs::logged` names each `Service` too.
 - `api/src/services.rs`: its id in `downloaders`, its arm in `init_download_backend`, and its arm in `stop_backend`.
+- `web/src/views/source_setup.rs` for the first owner's source choices. Only offer a source when the running image and stack support it.
 - `ui/src/components/settings/backends.rs`: an `extra_settings` arm, only for a backend with a settings form of its own.
 - `e2e/stubs/src/main.ts` (import and listen), `e2e/compose.e2e.yml` (env in both app services, port).
 - `docs/configuration.md` (a subsection under "Download sources") and `docs/mcp.md` (its `Service` line).
 
 ## Turning a backend off
 
-The switch is the app_config key `<id>_enabled`, `"true"` while on; no key is off. Only an admin changes it, through `set_backend_enabled`. Turning a backend off:
+The switch is the `app_config` key `<id>_enabled`. Only `"true"` enables a source with a saved value. A missing key defaults to off except for Soulseek, where it preserves the original behavior of existing installs. Fresh bundled setup writes `slskd_enabled=false` before the first sign-in. Read the effective choice through `services::turned_on`, even for Soulseek.
 
-1. deletes the key;
-2. drops the built backend (`reload_download_backend(id)`). This waits for a build in flight, so from then on every lookup reads the switch and answers "{name} is turned off in Settings > Connections" (`backend_not_configured`, user action `configure_backend`).
-3. calls `stop_backend(id)`: every search and unfinished transfer it runs stops, their partial files are deleted and their transfer book entries forgotten. Entries of finished transfers stay. A handle taken before the drop is refused `download` and `start_search` from then on, until the backend is built again.
+Administrators can change optional sources through `set_backend_enabled`. Bundled Soulseek and Direct Connect use source setup so the connection and sharing settings are applied before the switch changes. Turning a backend off takes three steps.
+
+1. Delete its key or write `"false"` for Soulseek.
+2. Drop the built backend (`reload_download_backend(id)`). This waits for a build in flight, so from then on every lookup reads the switch and answers "{name} is turned off in Settings > Connections" (`backend_not_configured`, user action `configure_backend`).
+3. Call `stop_backend(id)` to stop all searches and unfinished transfers, delete their partial files and remove their transfer book entries. Entries of finished transfers stay. A handle taken before the drop is refused `download` and `start_search` from then on, until the backend is built again.
 
 Batches still on it then fail through the monitor's lookup with that text. Finished files and their records stay. Turning a backend on writes the key and drops the built backend, so the next lookup builds it. Saving the slskd settings drops only slskd.

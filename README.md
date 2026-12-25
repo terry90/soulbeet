@@ -23,29 +23,22 @@ Discover new music and listen on Android, [Android TV](docs/clients.md#android-t
 [![GitHub License](https://img.shields.io/github/license/terry90/soulbeet)](https://github.com/terry90/soulbeet)
 [![GitHub Repo stars](https://img.shields.io/github/stars/terry90/soulbeet)](https://github.com/terry90/soulbeet)
 
-## Quick Start (2 Minutes)
-<a id="quick-start"></a>
+## Quick start
 
-Requires Docker and Docker Compose (AMD64 and ARM64 supported).
+Run these commands in an empty folder on a local disk. You’ll need Docker Compose on AMD64 or ARM64.
 
-1. **Download `compose.yaml`**:
-   ```bash
-   curl -O https://raw.githubusercontent.com/terry90/soulbeet/master/compose.yaml
-   ```
-   Optional: point to an existing music folder with `MUSIC_DIR=/path/to/music` (or download [`.env.example`](.env.example) as `.env` to customize paths, ports, `SLSKD_API_KEY`, or image tags). Keep `./soulbeet-data` (`/data`) on a local disk so SQLite stays safe from NFS/SMB locking issues, and make sure `/downloads` and `/music` point to the same physical folders mounted into slskd (`/app/downloads`) and Navidrome (`/music`).
+```bash
+curl -fLO https://raw.githubusercontent.com/terry90/soulbeet/master/compose.yaml
+docker compose up -d
+```
 
-2. **Start the stack** (Soulbeet, Navidrome, and slskd pre-wired together):
-   ```bash
-   docker compose up -d
-   ```
+1. Open [Soulbeet](http://localhost:9765) and create your account before giving others access. You’ll be the server admin. Soulbeet prepares your personal library, links Navidrome and sets up slskd. No separate sign-in or API key is needed.
+2. Choose music sources for everyone on this server, or select **Use my own files**. Internet Archive needs no account. For Soulseek, enter an existing login or pick a public nickname and generate a password. Save it somewhere safe. [Public sharing](docs/configuration.md#soulseek) is optional and off by default.
+3. On **Home**, [import your files](#bringing-an-existing-music-library) or start with a public playlist. You can revisit setup under **Settings > Connections > Manage music sources**.
 
-3. **Create your Navidrome account and sign in to Soulbeet**:
-   - Open Navidrome at **`http://localhost:4533`** and create your first admin user (using the same username you want in Soulbeet, such as `admin`).
-   - Open Soulbeet at **`http://localhost:9765`**, sign in with `admin` / `admin`, and choose your new password. Your personal library folder (`/music/admin`) is created automatically, and no manual `SECRET_KEY` or `beets_config.yaml` setup is needed.
-   - Follow the **Admin Setup Checklist** on Home. Link Navidrome in **Settings > Account**. Add your slskd API key or enable another download source in **Settings > Connections**. Check **Service status** in **Settings > System**.
-   - On an empty library, open **Home** to import a public playlist from Spotify, YouTube Music, Deezer or ListenBrainz, scan a music folder, or set up an assistant. You can dismiss the guide and bring it back while your library is empty.
+No `.env` file is required. To change folders or ports before starting, see [configuration](docs/configuration.md) and [`.env.example`](.env.example).
 
-The Compose stack uses the **Full** image by default. For a smaller install, set `SOULBEET_TAG=latest` (Light) or `SOULBEET_TAG=latest-medium` (Medium) in `.env`. The `:latest` tag still points to Light.
+The Compose stack uses the **Full** image by default. For a smaller install, set `SOULBEET_TAG=latest` (Light) or `SOULBEET_TAG=latest-medium` (Medium) in `.env`. The `:latest` tag still points to Light. If you’re testing a Compose file from master ahead of a release, use `SOULBEET_TAG=master-full` for the matching preview image.
 
 <table>
   <thead>
@@ -84,7 +77,7 @@ See [Beets plugins](docs/beets-plugins.md) for full tier details and [NOTICE](NO
 
 Already have MP3s or FLACs on disk? You can scan them before choosing how to import them.
 
-1. Place your files in your personal folder (`/music/<username>`) or make sure your existing folder is mounted under `/music`.
+1. Create your account first. Soulbeet needs a new or empty personal folder. Then put your files in `./music/<username>` on the host, or mount an existing collection under `/music` in a separate folder.
 2. Choose **New import** on Home or **Settings > My Library > Import music**. Check the scan preview. For an approved external folder, Soulbeet copies and organizes the music, leaving the originals in place.
 3. For your personal library, choose how to handle the files.
    - **Leave files untouched** is the default. Soulbeet reads existing tags and leaves names, folders and tags alone.
@@ -125,7 +118,7 @@ See [Existing library import](docs/beets.md#existing-library-import) for details
 - **Listening across devices**. Open **Settings > Account > Link a Device** on any device that is already signed in, then scan the QR code on Android or enter the server address and pairing code on desktop. Both apps also support browser sign-in. Open an album from desktop Search without starting playback, then choose a track or save it for offline listening. Android supports Android Auto, the system share sheet, a home screen widget and a sleep timer. Download Linux and Windows builds or [build the macOS app from source](docs/development.md#building-the-macos-app). See [Clients](docs/clients.md) and [Single sign-on](docs/sso.md).
 - **Playback** continues with similar songs when the queue runs low. Adjust music variety under **Settings > General** or start a radio station from any song. Use **Advanced** to adjust queue timing for your account or volume leveling for this player. See [Endless](docs/endless.md).
 - **Find and play music** from your library or an enabled download source. New accounts automatically look for better copies of eligible downloads and replace the old files. Review **Settings > My Library > Download quality** to change this. See [Download sources](docs/download-backends.md).
-- **Household sharing** adds songs or albums to another listener’s library. Choose whether to receive music in **Settings > My Library**. Control alerts separately under **General**. For multi-user households, keep listener accounts as non-admins in Navidrome and configure a dedicated [Navidrome Admin Service Account](docs/configuration.md#multi-user-navidrome-admin-service-account) in **Settings > Connections**.
+- **Household sharing** adds songs or albums to another listener’s library. Choose whether to receive music in **Settings > My Library**. Control alerts separately under **General**. New Compose installs create a private Navidrome service account. If you run your own Navidrome, keep listener accounts as non-admins there and configure a dedicated [Navidrome Admin Service Account](docs/configuration.md#multi-user-navidrome-admin-service-account) in **Settings > Connections**.
 - **AI assistants**. Connect Claude, ChatGPT, Cursor or another MCP client over OAuth 2.1. On Home, choose **Ask an AI assistant** for the address advertised by your server and setup instructions. You can ask for song suggestions before connecting Navidrome. You need a linked Navidrome account to save playlists. See [MCP Server](docs/mcp.md).
 
 ## Documentation
