@@ -44,6 +44,7 @@ pub struct NavidromeClient {
     circuit_breaker: CircuitBreaker,
     native_token: tokio::sync::Mutex<Option<String>>,
     native_auth_lock: tokio::sync::Mutex<()>,
+    library_lookup: Option<std::sync::Arc<NavidromeClient>>,
 }
 
 #[derive(Default)]
@@ -138,11 +139,55 @@ impl NavidromeClientBuilder {
             circuit_breaker: CircuitBreaker::default(),
             native_token: tokio::sync::Mutex::new(None),
             native_auth_lock: tokio::sync::Mutex::new(()),
+            library_lookup: None,
         })
     }
 }
 
 impl NavidromeClient {
+    /// Use the bundled service account only to resolve the library IDs
+    /// already visible to this listener. Song reads keep the listener's JWT.
+    pub fn with_library_lookup(mut self, service: std::sync::Arc<Self>) -> Result<Self> {
+        if self.base_url != service.base_url {
+            return Err(NavidromeError::Config(
+                "Library lookup must use the same server".into(),
+            ));
+        }
+        self.library_lookup = Some(service);
+        Ok(self)
+    }
+
+    /// Native song responses omit libraryPath for non-admins since 0.66
+    /// (persistence/mediafile_repository.go, hideServerPath). Read the current
+    /// mapping once per page. Never guess a root from the account name, use a
+    /// stale path after a library move, or join an empty path to the process cwd.
+    pub(super) async fn resolve_library_paths<'a>(
+        &self,
+        songs: impl Iterator<Item = &'a mut NativeSong>,
+    ) -> Result<()> {
+        let hidden: Vec<_> = songs.filter(|s| s.library_path.is_empty()).collect();
+        if hidden.is_empty() {
+            return Ok(());
+        }
+        let unavailable =
+            || NavidromeError::Parse("Navidrome did not provide a library path".into());
+        let libraries = self
+            .library_lookup
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .list_libraries()
+            .await?
+            .ok_or_else(unavailable)?;
+        for song in hidden {
+            let library = libraries
+                .iter()
+                .find(|l| l.id == song.library_id && !l.path.is_empty())
+                .ok_or_else(unavailable)?;
+            song.library_path.clone_from(&library.path);
+        }
+        Ok(())
+    }
+
     /// Constructs a `NavidromeClient` using Navidrome Externalized Authentication
     /// (`ReverseProxyWhitelist` + `ReverseProxyUserHeader`), sending `header_name: username`
     /// without requiring a plaintext password.
@@ -1400,7 +1445,8 @@ impl NavidromeClient {
             .ok_or_else(|| {
                 NavidromeError::Parse("Navidrome listed songs without a valid X-Total-Count".into())
             })?;
-        let songs = resp.json().await.map_err(parse)?;
+        let mut songs: Vec<NativeSong> = resp.json().await.map_err(parse)?;
+        self.resolve_library_paths(songs.iter_mut()).await?;
         Ok(SongPage { songs, total })
     }
 
@@ -1653,7 +1699,9 @@ impl NavidromeClient {
             return Err(native_failure(action, resp).await);
         }
 
-        resp.json().await.map_err(parse)
+        let mut songs: Vec<NativeSong> = resp.json().await.map_err(parse)?;
+        self.resolve_library_paths(songs.iter_mut()).await?;
+        Ok(songs)
     }
 }
 
@@ -2256,6 +2304,51 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((legacy.user_rating, legacy.starred), (None, None));
+    }
+
+    #[tokio::test]
+    async fn hidden_library_paths_are_resolved_by_id_for_listener_visible_songs_only() {
+        let hidden = NATIVE_SONG.replace(r#""libraryPath":"/music","#, "");
+        let (url, seen) = serve(vec![
+            Reply {
+                status: 200,
+                body: LOGIN.into(),
+            },
+            Reply {
+                status: 200,
+                body: hidden.clone(),
+            },
+            Reply {
+                status: 200,
+                body: LOGIN.into(),
+            },
+            Reply {
+                status: 200,
+                body: r#"[{"id":2,"path":"/other"},{"id":1,"path":"/music/owner"}]"#.into(),
+            },
+            Reply {
+                status: 200,
+                body: hidden,
+            },
+            Reply {
+                status: 200,
+                body: r#"[{"id":2,"path":"/other"}]"#.into(),
+            },
+        ]);
+        let lookup = std::sync::Arc::new(client(&url));
+        assert!(client("http://127.0.0.1:1")
+            .with_library_lookup(lookup.clone())
+            .is_err());
+        let listener = client(&url).with_library_lookup(lookup).unwrap();
+        let tracks = listener.find_songs("Choir", 0, 10).await.unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].library_path, "/music/owner");
+        assert_eq!(tracks[0].rating, 1);
+        assert!(listener.find_songs("Choir", 0, 10).await.is_err());
+        let requests = seen.lock().unwrap();
+        assert!(requests[1].target.starts_with("/api/song?"));
+        assert_eq!(requests[3].target, "/api/library");
+        assert_eq!(requests[5].target, "/api/library");
     }
 
     #[tokio::test]

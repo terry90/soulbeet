@@ -801,7 +801,7 @@ pub async fn navidrome_client_for_user(
         .map_err(NavidromeLookupError::Database)?
         .ok_or(NavidromeLookupError::UserNotFound)?;
 
-    let client = build_navidrome_client_in(
+    let mut client = build_navidrome_client_in(
         &crate::db::DB,
         crate::secret_key::current(),
         &user,
@@ -810,6 +810,18 @@ pub async fn navidrome_client_for_user(
     )
     .await?;
 
+    if crate::first_owner::bundled_navidrome()
+        && AppConfig::get("setup_owner_id")
+            .await
+            .map_err(NavidromeLookupError::Database)?
+            .is_some()
+    {
+        if let Some((_, service)) = navidrome_admin_client().await? {
+            client = client
+                .with_library_lookup(service)
+                .map_err(NavidromeLookupError::Client)?;
+        }
+    }
     let client = Arc::new(client);
     NAVIDROME_CLIENTS
         .write()

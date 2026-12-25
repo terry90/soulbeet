@@ -541,7 +541,9 @@ pub struct NativeSong {
     /// bytes (model/mediafile.go `Size`)
     pub size: u64,
     pub library_id: i64,
-    /// The library's root as Navidrome sees it.
+    /// Navidrome 0.66 omits this for listeners. The native client resolves
+    /// hidden roots before handing records to any filesystem consumer.
+    #[serde(default)]
     pub library_path: String,
     /// The file is no longer found in the library's folder.
     pub missing: bool,
