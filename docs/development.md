@@ -4,8 +4,6 @@ To start Soulbeet locally, [run the server and web UI](#running-the-server-and-w
 
 ## Choosing checks
 
-For music server changes, see [Navidrome compatibility](navidrome-compatibility.md) for the 0.66 listener response, file access rules and regression checks.
-
 Start with the tests closest to the change, then cover the clients and services that use it. Run these commands from the repository root. See the [test workflow](../.github/workflows/test.yml) for dependencies and lint commands.
 
 | Change | Check |
