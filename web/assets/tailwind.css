@@ -1960,6 +1960,9 @@
   .max-w-\[576px\] {
     max-width: 576px;
   }
+  .max-w-\[640px\] {
+    max-width: 640px;
+  }
   .max-w-\[740px\] {
     max-width: 740px;
   }
@@ -2896,6 +2899,10 @@
     border-inline-style: var(--tw-border-style);
     border-inline-width: 1px;
   }
+  .border-y {
+    border-block-style: var(--tw-border-style);
+    border-block-width: 1px;
+  }
   .border-t {
     border-top-style: var(--tw-border-style);
     border-top-width: 1px;
@@ -3825,6 +3832,9 @@
   .py-\[20px\] {
     padding-block: 20px;
   }
+  .py-\[24px\] {
+    padding-block: 24px;
+  }
   .py-\[32px\] {
     padding-block: 32px;
   }
@@ -4222,11 +4232,17 @@
   .text-center {
     text-align: center;
   }
+  .text-end {
+    text-align: end;
+  }
   .text-left {
     text-align: left;
   }
   .text-right {
     text-align: right;
+  }
+  .text-start {
+    text-align: start;
   }
   .align-\[-2px\] {
     vertical-align: -2px;
@@ -7754,6 +7770,9 @@
     .\@min-\[480px\]\:animate-none {
       animation: none;
     }
+    .\@min-\[480px\]\:grid-cols-2 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
     .\@min-\[480px\]\:grid-cols-\[minmax\(0\,1fr\)_auto_auto\] {
       grid-template-columns: minmax(0,1fr) auto auto;
     }
@@ -7780,8 +7799,17 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .\@min-\[480px\]\:p-\[24px\] {
+      padding: 24px;
+    }
     .\@min-\[480px\]\:px-0 {
       padding-inline: 0px;
+    }
+    .\@min-\[480px\]\:pl-\[32px\] {
+      padding-left: 32px;
+    }
+    .\@min-\[480px\]\:text-\[24px\] {
+      font-size: 24px;
     }
     .\@min-\[480px\]\:\[clip-path\:inset\(-4px_-4px_-4px_11px\)\] {
       clip-path: inset(-4px -4px -4px 11px);
@@ -8183,6 +8211,12 @@
     .max-md\:\[\&\:has\(\>\.w-full\)\]\:w-full:has( > .w-full) {
       width: 100%;
     }
+  }
+  .\[data-bottom-bar\]\:visible:is(data-bottom-bar) {
+    visibility: visible;
+  }
+  .\[data-music-strip\]\:visible:is(data-music-strip) {
+    visibility: visible;
   }
   .\[\&\>\*\]\:pointer-events-none > * {
     pointer-events: none;
