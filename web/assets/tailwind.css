@@ -3832,9 +3832,6 @@
   .py-\[20px\] {
     padding-block: 20px;
   }
-  .py-\[24px\] {
-    padding-block: 24px;
-  }
   .py-\[32px\] {
     padding-block: 32px;
   }
@@ -3924,6 +3921,9 @@
   }
   .pt-\[max\(12dvh\,calc\(1rem\+env\(safe-area-inset-top\,0px\)\)\)\] {
     padding-top: max(12dvh, calc(1rem + env(safe-area-inset-top,0px)));
+  }
+  .pt-\[max\(24px\,calc\(50svh-296px\)\)\] {
+    padding-top: max(24px, calc(50svh - 296px));
   }
   .pt-\[max\(24px\,calc\(50svh-308px\)\)\] {
     padding-top: max(24px, calc(50svh - 308px));
