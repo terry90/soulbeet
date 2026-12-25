@@ -3922,11 +3922,11 @@
   .pt-\[max\(12dvh\,calc\(1rem\+env\(safe-area-inset-top\,0px\)\)\)\] {
     padding-top: max(12dvh, calc(1rem + env(safe-area-inset-top,0px)));
   }
-  .pt-\[max\(24px\,calc\(50svh-296px\)\)\] {
-    padding-top: max(24px, calc(50svh - 296px));
-  }
   .pt-\[max\(24px\,calc\(50svh-308px\)\)\] {
     padding-top: max(24px, calc(50svh - 308px));
+  }
+  .pt-\[max\(24px\,calc\(50svh-376px\)\)\] {
+    padding-top: max(24px, calc(50svh - 376px));
   }
   .pt-\[max\(calc\(28px\+env\(safe-area-inset-top\,0px\)\)\,calc\(50svh-296px\)\)\] {
     padding-top: max(calc(28px + env(safe-area-inset-top,0px)), calc(50svh - 296px));
