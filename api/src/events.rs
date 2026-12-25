@@ -78,6 +78,9 @@ pub fn notify_user(
         return;
     }
 
+    if unique.contains(&StateDomain::Library) {
+        crate::core::soulseek_setup::library_changed();
+    }
     if should_invalidate_catalog_cache(&unique) {
         crate::core::catalog::invalidate_user_catalog_cache(user.as_str());
     } else if should_invalidate_mix_plan_cache(&unique) {
@@ -149,6 +152,9 @@ pub fn notify_all_users(domains: &[StateDomain], resource_id: Option<String>) {
         return;
     }
 
+    if unique.contains(&StateDomain::Library) {
+        crate::core::soulseek_setup::library_changed();
+    }
     if should_invalidate_catalog_cache(&unique) {
         crate::core::catalog::invalidate_all_user_catalog_caches();
     } else if should_invalidate_mix_plan_cache(&unique) {

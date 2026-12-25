@@ -15,6 +15,8 @@ mod not_found;
 mod playlist_imports;
 mod search;
 mod settings;
+pub(crate) mod setup;
+mod source_setup;
 mod share_capture;
 mod shared_batch;
 mod stats_place;

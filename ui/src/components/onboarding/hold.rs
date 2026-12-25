@@ -29,6 +29,7 @@ enum Music {
 #[derive(Clone, Copy, PartialEq)]
 pub struct GuideHold {
     link: Signal<String>,
+    pub(super) search: Signal<String>,
     pub(super) chosen: Signal<Option<StartingWay>>,
     pub(super) disk: DiskDraft,
     pub(super) assistant: AssistantDraft,
@@ -51,6 +52,7 @@ impl GuideHold {
     pub fn use_new(link: Signal<String>, folded: impl FnOnce() -> bool) -> Self {
         Self {
             link,
+            search: use_signal(String::new),
             chosen: use_signal(|| None),
             disk: DiskDraft::use_new(),
             assistant: AssistantDraft::use_new(),
@@ -132,13 +134,18 @@ impl GuideHold {
                 link.clear();
             }
         }
+        self.release_focus();
+    }
+
+    /// Returning focus from the scan dialog should not hide the first playable album.
+    pub fn release_focus(mut self) {
         if let Ok(mut unasked) = self.unasked.try_write() {
             *unasked = true;
         }
     }
 
     fn in_use(self) -> bool {
-        let typed = || !self.link.read().trim().is_empty() || self.disk.has_path();
+        let typed = || !self.link.read().trim().is_empty() || !self.search.read().trim().is_empty() || self.disk.has_path();
         (self.touched)() || self.focus_counts() || (!(self.folded)() && typed())
     }
 

@@ -96,15 +96,64 @@ pub(crate) async fn migrate(
     pool: &SqlitePool,
     running: shared::changelog::Version,
 ) -> Result<(), sqlx::Error> {
+    let bundled = crate::first_owner::bundled_navidrome()
+        && std::path::Path::new("/data-managed/first-run").is_file();
+    migrate_install(pool, running, bundled, crate::first_owner::bundled_slskd()).await
+}
+
+#[cfg(feature = "server")]
+pub(crate) async fn migrate_install(
+    pool: &SqlitePool,
+    running: shared::changelog::Version,
+    bundled: bool,
+    bundled_slskd: bool,
+) -> Result<(), sqlx::Error> {
+    use crate::first_owner::OWNER_PENDING;
     let new: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS (SELECT 1 FROM sqlite_master \
-         WHERE type = 'table' AND name = '_sqlx_migrations')",
+        "SELECT NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%')",
     )
     .fetch_one(pool)
     .await?;
+    if new && bundled {
+        // Persist intent before the first migration. If startup stops halfway
+        // through, the next start must still retire the legacy seeded login.
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query(include_str!("../migrations/20250201000001_app_config.sql"))
+            .execute(&mut *tx)
+            .await?;
+        let source_key =
+            crate::models::app_config::keys::backend_enabled(shared::backends::SLSKD.id);
+        let mut flags = vec![(OWNER_PENDING, "seeding")];
+        if bundled_slskd {
+            flags.extend([
+                ("setup_bundled", "true"),
+                ("setup_sources_pending", "true"),
+                (source_key.as_str(), "false"),
+            ]);
+        }
+        for (key, value) in flags {
+            sqlx::query("INSERT INTO app_config (key, value) VALUES (?, ?)")
+                .bind(key)
+                .bind(value)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+    }
     MIGRATOR.run(pool).await?;
-    if new {
-        let mut tx = pool.begin().await?;
+    let mut tx = pool.begin().await?;
+    let seeded =
+        sqlx::query("UPDATE app_config SET value = 'true' WHERE key = ? AND value = 'seeding'")
+            .bind(OWNER_PENDING)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    if seeded == 1 {
+        sqlx::query("DELETE FROM users WHERE id = ? AND username = 'admin'")
+            .bind(crate::security::SEEDED_ADMIN_ID)
+            .execute(&mut *tx)
+            .await?;
+    } else if new {
         sqlx::query("UPDATE users SET changelog_seen = ?")
             .bind(running.to_string())
             .execute(&mut *tx)
@@ -126,8 +175,8 @@ pub(crate) async fn migrate(
         .bind(defaults.user_id)
         .execute(&mut *tx)
         .await?;
-        tx.commit().await?;
     }
+    tx.commit().await?;
     Ok(())
 }
 

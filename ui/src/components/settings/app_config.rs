@@ -237,7 +237,11 @@ pub fn ConnectionStatusPanel() -> Element {
                         label: "Navidrome",
                         dot_class: navi_dot,
                         summary: navi_summary,
-                        note: t.settings_services_navidrome_note().to_string(),
+                        note: if auth.navidrome_status() == NavidromeStatus::Connected {
+                            t.home_checklist_navidrome_ready().to_string()
+                        } else {
+                            t.settings_services_navidrome_note().to_string()
+                        },
                     }
                 }
                 SettingRow { stack: true,
@@ -309,6 +313,7 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Music server and importer"));
         assert!(html.contains("Connected") && html.contains("Beets"));
+        assert!(!html.contains("Set NAVIDROME_URL"));
         assert!(!html.contains("All nominal") && !html.contains("Service Status"));
     }
 }

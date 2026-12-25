@@ -3,10 +3,43 @@
 # Optional overrides (paths, ports, image tag): copy .env.example to .env.
 # Building from source? Use: docker compose -f docker-compose.dev.yml up --build
 
+x-soulbeet-image: &soulbeet-image ${SOULBEET_IMAGE:-docker.io/docccccc/soulbeet}:${SOULBEET_TAG:-latest-full}
+x-bundled: &bundled
+  SOULBEET_BUNDLED: "true"
+  SLSKD_URL: ${SLSKD_URL:-http://slskd:5030}
+  SLSKD_API_KEY: ${SLSKD_API_KEY:-}
+
+# Older releases ignore setup arguments and would start a second server.
+x-installer: &installer
+  - /usr/bin/python3
+  - -c
+  - |
+    import os, sys
+    if os.getenv("SOULBEET_SETUP_VERSION") != "1":
+        if sys.argv[1] == "--prepare-sources" and os.path.exists("/data/soulbeet.db"):
+            sys.exit(0)
+        sys.exit("This image predates automatic setup. Pull a newer Full image or use SOULBEET_TAG=master-full.")
+    os.execv("/app/server/server", ["/app/server/server", *sys.argv[1:]])
+
 services:
+  setup:
+    image: *soulbeet-image
+    entrypoint: *installer
+    command: ["--prepare-sources"]
+    network_mode: none
+    healthcheck:
+      disable: true
+    environment:
+      <<: *bundled
+      EXTERNAL_NAVIDROME_ADMIN: "${NAVIDROME_ADMIN_PASSWORD:+true}"
+    volumes:
+      - ./soulbeet-data:/data:ro
+      - ./navidrome-data:/navidrome:ro
+      - ./slskd-data:/slskd:ro
+      - ./soulbeet-data/service-config:/data-managed
+
   soulbeet:
-    image: ${SOULBEET_IMAGE:-docker.io/docccccc/soulbeet}:${SOULBEET_TAG:-latest}
-    container_name: soulbeet
+    image: *soulbeet-image
     restart: unless-stopped
     # Optional: run non-root once host volumes (./soulbeet-data, downloads, music) are
     # chowned to match the target UID:GID. The image sets HOME=/tmp so beets works under any UID.
@@ -18,31 +51,28 @@ services:
       - path: .env
         required: false
     environment:
-      - DATABASE_URL=sqlite:/data/soulbeet.db
-      - DOWNLOAD_PATH=/downloads
-      - NAVIDROME_URL=http://navidrome:4533
-      - NAVIDROME_MUSIC_PATH=/music
-      - BEETS_ALBUM_MODE=${BEETS_ALBUM_MODE:-auto}
-      # Auto-bootstraps initial slskd URL (and optional API key) on first start; still editable in Settings.
-      - SLSKD_URL=${SLSKD_URL:-http://slskd:5030}
-      - SLSKD_API_KEY=${SLSKD_API_KEY:-}
+      <<: *bundled
+      DATABASE_URL: sqlite:/data/soulbeet.db
+      DOWNLOAD_PATH: /downloads
+      NAVIDROME_URL: http://navidrome:4533
+      NAVIDROME_MUSIC_PATH: /music
+      BEETS_ALBUM_MODE: ${BEETS_ALBUM_MODE:-auto}
       # Leave unset to use the built-in proxy. A direct URL applies to accounts with
       # Navidrome credentials. Header-authenticated accounts still use the proxy.
-      # - NAVIDROME_PUBLIC_URL=https://music.example.com
-      # Optional (multi-user households): seed a dedicated Navidrome admin service account on
-      # first start so household listeners stay non-admin in Navidrome (keeping libraries isolated)
-      # while Soulbeet can still trigger scans, sync libraries, and run Delete Guard checks.
-      # Still editable in Settings > Connections.
-      # - NAVIDROME_ADMIN_USER=admin
-      # - NAVIDROME_ADMIN_PASSWORD=
+      # NAVIDROME_PUBLIC_URL: https://music.example.com
+      # For existing Navidrome accounts only. Fresh installs create a service admin automatically.
+      # NAVIDROME_ADMIN_USER: admin
+      # NAVIDROME_ADMIN_PASSWORD:
       # Set SONIC=false in .env to skip audio analysis while keeping all full-image plugins.
-      - SONIC=${SONIC:-true}
+      SONIC: "${SONIC:-true}"
       # Optional (:full image only): background worker concurrency for local audio analysis
       # used by Endless playback and Start Radio (default: 1, max: 4; yields during downloads/imports).
-      # - SOULBEET_SONIC_WORKERS=1
+      # SOULBEET_SONIC_WORKERS: 1
     volumes:
       # Local disk required (not NFS/SMB): holds soulbeet.db, auto-generated secret.key, and beets libraries
       - ./soulbeet-data:/data
+      - ./soulbeet-data/service-config:/data-managed
+      - direct-setup:/direct-setup:ro
       # Must match the physical downloads folder mounted into slskd (/app/downloads)
       - ${DOWNLOADS_DIR:-./downloads}:/downloads
       # Must match the physical music folder mounted into navidrome (/music)
@@ -58,11 +88,13 @@ services:
       start_period: 1m
 
   navidrome:
-    image: deluan/navidrome:latest
-    container_name: navidrome
+    image: docker.io/deluan/navidrome:0.66.0
+    depends_on:
+      setup:
+        condition: service_completed_successfully
     restart: unless-stopped
     ports:
-      - "${NAVIDROME_PORT:-4533}:4533"
+      - "${BIND_HOST:-127.0.0.1}:${NAVIDROME_PORT:-4533}:4533"
     environment:
       # Keep Library 1 on an empty sibling folder so per-user libraries (/music/<username>)
       # never overlap with it and hardlinked shared tracks never appear as duplicates.
@@ -78,15 +110,34 @@ services:
       start_period: 20s
 
   slskd:
-    image: slskd/slskd:latest
-    container_name: slskd
+    image: docker.io/slskd/slskd:0.26.2
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ "$$(cat /data-managed/first-run 2>/dev/null || true)" = managed ] && [ ! -s /data-managed/slskd.yml ]; then
+          echo "Missing slskd.yml. Restore soulbeet-data/service-config from backup." >&2
+          exit 1
+        fi
+        if [ -f /data-managed/slskd.yml ]; then
+          export SLSKD_CONFIG=/data-managed/slskd.yml
+        else
+          export SLSKD_REMOTE_CONFIGURATION=true
+        fi
+        exec ./slskd
     restart: unless-stopped
     ports:
       - "${BIND_HOST:-127.0.0.1}:${SLSKD_PORT:-5030}:5030"
+      - "${SLSKD_PEER_PORT:-50300}:${SLSKD_PEER_PORT:-50300}/tcp"
     environment:
-      - SLSKD_REMOTE_CONFIGURATION=true
+      - SLSKD_SLSK_LISTEN_PORT=${SLSKD_PEER_PORT:-50300}
     volumes:
       - ./slskd-data:/app
+      - ./soulbeet-data/service-config:/data-managed:ro
+      - ${MUSIC_DIR:-./music}/.soulbeet-public:/public:ro
       - ${DOWNLOADS_DIR:-./downloads}:/app/downloads
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5030/health"]
@@ -94,3 +145,47 @@ services:
       timeout: 10s
       retries: 3
       start_period: 20s
+
+  # Optional on AMD64. Start with docker compose --profile direct-connect up -d.
+  direct-init:
+    profiles: [direct-connect]
+    image: *soulbeet-image
+    entrypoint: *installer
+    command: ["--init-direct"]
+    network_mode: none
+    healthcheck:
+      disable: true
+    volumes:
+      - direct-data:/direct-data
+      - direct-setup:/direct-setup
+      - ${DOWNLOADS_DIR:-./downloads}:/Downloads
+
+  airdcpp:
+    profiles: [direct-connect]
+    image: docker.io/gangefors/airdcpp-webclient:2.14.0
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      direct-init:
+        condition: service_completed_successfully
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - UMASK=0022
+    volumes:
+      - direct-data:/.airdcpp
+      - direct-setup:/direct-setup
+      - ${DOWNLOADS_DIR:-./downloads}:/Downloads
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        test -s /direct-setup/credentials
+        test -s /.airdcpp/web-users.json
+        test -s /.airdcpp/DCPlusPlus.xml
+        touch /direct-setup/enabled
+        exec /entrypoint.sh
+
+volumes:
+  direct-data:
+  direct-setup:

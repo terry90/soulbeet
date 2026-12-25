@@ -1,6 +1,18 @@
 # Direct Connect
 
-The Direct Connect download source searches hubs through AirDC++ Web Client, which downloads the files. Run AirDC++ alongside Soulbeet and connect its Web API. An administrator can enable the source in **Settings > Connections**.
+The Direct Connect download source searches hubs through AirDC++ Web Client, which downloads the files. Use the [optional Compose profile](#bundled-setup) or [connect an existing client](#setting-up-airdc).
+
+## Bundled setup
+
+On AMD64, start the optional AirDC++ service from the folder containing the supplied Compose file.
+
+```sh
+docker compose --profile direct-connect up -d
+```
+
+In Soulbeet's source setup, open **More sources** and enable **Direct Connect**. Enter a public nickname and the address of a hub you have permission to join. Save your changes. You can reopen setup under **Settings > Connections > Manage music sources**.
+
+Compose prepares the web login and shared downloads folder. It keeps the AirDC++ web interface on the internal network. Soulbeet supplies no default hub and shares no music with hubs. Choose a hub that accepts an empty share. Turn off Direct Connect in Soulbeet before stopping the profile. Keep the `direct-data` and `direct-setup` volumes together when moving your installation.
 
 ## What it offers
 
@@ -35,6 +47,8 @@ Each file is recorded in Soulbeet's database before AirDC++ is asked to queue it
 Soulbeet only ever asks AirDC++ to remove a bundle with `remove_finished` off: finished files stay, and only the partial file of an unfinished one is deleted.
 
 ## Setting up AirDC++
+
+For a separately managed AirDC++ server, configure the connection manually.
 
 1. Run the AirDC++ Web Client 2.14 image, pinned: `gangefors/airdcpp-webclient:2.14.0` (the commented `airdcpp` service in `docker-compose.dev.yml`), on a network Soulbeet reaches. Never publish its web port (5600) to the internet.
 2. Mount the same downloads folder in both containers: AirDC++'s `/Downloads` and Soulbeet's `DOWNLOAD_PATH`. Run AirDC++ with Soulbeet's user and group (`PUID`, `PGID`, the same `UMASK`), so Soulbeet and beets can move what AirDC++ saves.

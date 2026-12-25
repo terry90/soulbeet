@@ -219,6 +219,12 @@ pub(crate) async fn apply_app_config_update_in(
 pub async fn update_app_config(config: AppConfigUpdate) -> Result<AppConfigState, ServerFnError> {
     use crate::services::reload_providers;
 
+    if super::source_setup::is_managed().await? {
+        return Err(super::refusal_error(
+            "Use music source setup for the bundled Soulseek connection.",
+        ));
+    }
+
     save_app_config_in(&crate::db::DB, crate::secret_key::current(), &config)
         .await
         .map_err(server_error)?;

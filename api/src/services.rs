@@ -68,8 +68,7 @@ pub fn available_metadata_providers() -> Vec<(&'static str, &'static str)> {
     vec![(providers::MUSICBRAINZ, "MusicBrainz")]
 }
 
-/// The backends that may be used now: the ones always on, and the ones an admin turned on. A
-/// switch that cannot be read leaves its backend out; the database failure shows elsewhere.
+/// A switch that cannot be read leaves its backend out. The database failure shows elsewhere.
 #[cfg(feature = "server")]
 pub async fn enabled_download_backends() -> Vec<&'static BackendMeta> {
     enabled_in(&crate::db::DB, shared::backends::ALL).await
@@ -89,27 +88,24 @@ pub(crate) async fn enabled_in(
     enabled
 }
 
-/// Ok when `meta`'s backend may be used: always on, or turned on by an admin.
+/// Ok when `meta`'s backend may be used.
 #[cfg(feature = "server")]
 pub(crate) async fn switched_on(
     db: &sqlx::SqlitePool,
     meta: &BackendMeta,
 ) -> Result<(), BackendLookupError> {
-    if meta.switch == Switch::AlwaysOn {
-        return Ok(());
-    }
-    match turned_on(db, meta.id).await {
+    match turned_on(db, meta).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(BackendLookupError::Disabled(meta.name.to_string())),
         Err(e) => Err(BackendLookupError::Settings(e)),
     }
 }
 
-/// Whether an admin turned on the backend `id`: its switch key reads "true".
+/// Older installs have no Soulseek switch. Only an explicit setup choice overrides that default.
 #[cfg(feature = "server")]
-pub(crate) async fn turned_on(db: &sqlx::SqlitePool, id: &str) -> Result<bool, String> {
-    let on = AppConfig::get_in(db, &keys::backend_enabled(id)).await?;
-    Ok(on.as_deref() == Some("true"))
+pub(crate) async fn turned_on(db: &sqlx::SqlitePool, meta: &BackendMeta) -> Result<bool, String> {
+    let on = AppConfig::get_in(db, &keys::backend_enabled(meta.id)).await?;
+    Ok(on.map_or(meta.switch == Switch::AlwaysOn, |v| v == "true"))
 }
 
 #[cfg(feature = "server")]
@@ -195,19 +191,9 @@ pub const SWITCHES_AT: &str = "Settings > Connections";
 async fn init_download_backend(id: &str) -> Result<Arc<dyn DownloadBackend>, BackendLookupError> {
     match id {
         downloaders::SLSKD => {
-            bootstrap_slskd_from_env().await;
-            let url = AppConfig::get(keys::SLSKD_URL)
+            let (url, api_key) = slskd_settings()
                 .await
                 .map_err(BackendLookupError::Settings)?;
-            let api_key = AppConfig::get(keys::SLSKD_API_KEY)
-                .await
-                .map_err(BackendLookupError::Settings)?
-                .map(|stored| {
-                    crate::server_fns::settings::decrypt_slskd_api_key(
-                        crate::secret_key::current(),
-                        &stored,
-                    )
-                });
             let client = SoulseekClientBuilder::from_settings(url, api_key)
                 .and_then(|builder| {
                     builder
@@ -335,14 +321,34 @@ pub(crate) async fn airdcpp_connection_in(
     db: &sqlx::SqlitePool,
     key: &crate::secret_key::SecretKey,
 ) -> Result<soulbeet::airdcpp::Connection, BackendLookupError> {
-    let read = |name| async move {
-        AppConfig::get_in(db, name)
+    use crate::core::direct_setup;
+    // Keep the address and credentials in the same snapshot during a profile change.
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|e| BackendLookupError::Settings(e.to_string()))?;
+    let url = AppConfig::get_in(&mut *tx, keys::AIRDCPP_URL)
+        .await
+        .map_err(BackendLookupError::Settings)?;
+    let username = AppConfig::get_in(&mut *tx, keys::AIRDCPP_USERNAME)
+        .await
+        .map_err(BackendLookupError::Settings)?;
+    if AppConfig::get_in(&mut *tx, direct_setup::MANAGED)
+        .await
+        .map_err(BackendLookupError::Settings)?
+        .is_some()
+        && !direct_setup::available_in(&mut tx)
             .await
-            .map_err(BackendLookupError::Settings)
-    };
-    let url = read(keys::AIRDCPP_URL).await?;
-    let username = read(keys::AIRDCPP_USERNAME).await?;
-    let password = match read(keys::AIRDCPP_PASSWORD).await? {
+            .map_err(BackendLookupError::Settings)?
+    {
+        return Err(BackendLookupError::Backend(
+            AirdcppError::NotConfigured(Missing::Url).into(),
+        ));
+    }
+    let password = match AppConfig::get_in(&mut *tx, keys::AIRDCPP_PASSWORD)
+        .await
+        .map_err(BackendLookupError::Settings)?
+    {
         Some(stored) => Some(crate::crypto::decrypt(key, &stored).map_err(|_| {
             BackendLookupError::Backend(
                 AirdcppError::NotConfigured(Missing::PasswordUnreadable).into(),
@@ -383,6 +389,16 @@ pub async fn check_airdcpp() -> Result<shared::airdcpp::SidecarReport, Failure> 
 /// The backend `download_backend(None)` gives.
 #[cfg(feature = "server")]
 pub const DEFAULT_DOWNLOAD_BACKEND: &str = shared::backends::DEFAULT_ID;
+
+/// Background jobs which require the default source must respect the same switch as searches.
+#[cfg(feature = "server")]
+pub(crate) async fn default_download_switch(
+    db: &sqlx::SqlitePool,
+) -> Result<(), BackendLookupError> {
+    let meta = shared::backends::meta(DEFAULT_DOWNLOAD_BACKEND)
+        .ok_or_else(|| BackendLookupError::Unknown(DEFAULT_DOWNLOAD_BACKEND.into()))?;
+    switched_on(db, meta).await
+}
 
 #[cfg(feature = "server")]
 pub async fn download_backend(
@@ -459,6 +475,9 @@ impl Built {
 #[cfg(feature = "server")]
 pub async fn reload_download_backend(id: &str) {
     DOWNLOAD_BACKENDS.forget(id).await;
+    if id == downloaders::SLSKD {
+        invalidate_storage_health_cache().await;
+    }
 }
 
 /// Stops everything the backend `id` runs in this process: its searches, and its unfinished
@@ -782,7 +801,7 @@ pub async fn navidrome_client_for_user(
         .map_err(NavidromeLookupError::Database)?
         .ok_or(NavidromeLookupError::UserNotFound)?;
 
-    let client = build_navidrome_client_in(
+    let mut client = build_navidrome_client_in(
         &crate::db::DB,
         crate::secret_key::current(),
         &user,
@@ -791,6 +810,18 @@ pub async fn navidrome_client_for_user(
     )
     .await?;
 
+    if crate::first_owner::bundled_navidrome()
+        && AppConfig::get("setup_owner_id")
+            .await
+            .map_err(NavidromeLookupError::Database)?
+            .is_some()
+    {
+        if let Some((_, service)) = navidrome_admin_client().await? {
+            client = client
+                .with_library_lookup(service)
+                .map_err(NavidromeLookupError::Client)?;
+        }
+    }
     let client = Arc::new(client);
     NAVIDROME_CLIENTS
         .write()
@@ -1038,8 +1069,7 @@ pub async fn evict_navidrome_client(user_id: &str) {
 #[cfg(feature = "server")]
 pub async fn reload_providers() {
     // The form saved changes only slskd's settings: the other backends keep running.
-    DOWNLOAD_BACKENDS.forget(downloaders::SLSKD).await;
-    invalidate_storage_health_cache().await;
+    reload_download_backend(downloaders::SLSKD).await;
     // MUSIC_IMPORTERS stays: importers are built from the environment only,
     // and dropping one would drop its cached health.
     NAVIDROME_CLIENTS.write().await.clear();
@@ -1048,20 +1078,44 @@ pub async fn reload_providers() {
 }
 
 #[cfg(feature = "server")]
-pub async fn is_slskd_configured() -> bool {
+async fn slskd_settings() -> Result<(Option<String>, Option<String>), String> {
     bootstrap_slskd_from_env().await;
-    let url = AppConfig::get(keys::SLSKD_URL).await.ok().flatten();
-    let api_key = AppConfig::get(keys::SLSKD_API_KEY)
-        .await
-        .ok()
-        .flatten()
+    // Read the URL and key from the same version of the connection during setup changes.
+    let mut tx = crate::db::DB.begin().await.map_err(|e| e.to_string())?;
+    let url = AppConfig::get_in(&mut *tx, keys::SLSKD_URL).await?;
+    let api_key = AppConfig::get_in(&mut *tx, keys::SLSKD_API_KEY)
+        .await?
         .map(|stored| {
             crate::server_fns::settings::decrypt_slskd_api_key(
                 crate::secret_key::current(),
                 &stored,
             )
         });
-    matches!((url, api_key), (Some(u), Some(k)) if !u.is_empty() && !k.is_empty())
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok((url, api_key))
+}
+
+#[cfg(feature = "server")]
+async fn configured_slskd() -> Option<(String, String)> {
+    let (url, key) = slskd_settings().await.ok()?;
+    let (url, key) = (url?, key?);
+    (!url.trim().is_empty() && !key.trim().is_empty()).then_some((url, key))
+}
+
+/// Client bootstrap advertises acquisition when any enabled source has its settings.
+#[cfg(feature = "server")]
+pub async fn can_acquire_and_play() -> bool {
+    for meta in enabled_download_backends().await {
+        let configured = match meta.id {
+            downloaders::SLSKD => configured_slskd().await.is_some(),
+            downloaders::AIRDCPP => airdcpp_connection().await.is_ok(),
+            _ => true,
+        };
+        if configured {
+            return true;
+        }
+    }
+    false
 }
 
 /// Serialize first setup against other requests and settings edits. Existing installs
@@ -1376,6 +1430,7 @@ static STORAGE_HEALTH_REFRESH: LazyLock<tokio::sync::Mutex<()>> =
 
 #[cfg(feature = "server")]
 async fn invalidate_storage_health_cache() {
+    let _refresh_guard = STORAGE_HEALTH_REFRESH.lock().await;
     *STORAGE_HEALTH_CACHE.write().await = None;
 }
 
@@ -1463,24 +1518,17 @@ pub async fn storage_health() -> StorageHealth {
         &STORAGE_HEALTH_REFRESH,
         STORAGE_HEALTH_TTL,
         || async {
-            bootstrap_slskd_from_env().await;
-            let slskd_url = AppConfig::get(keys::SLSKD_URL).await.ok().flatten();
-            let slskd_key = AppConfig::get(keys::SLSKD_API_KEY)
+            let connection = if switched_on(&crate::db::DB, &shared::backends::SLSKD)
                 .await
-                .ok()
-                .flatten()
-                .map(|stored| {
-                    crate::server_fns::settings::decrypt_slskd_api_key(
-                        crate::secret_key::current(),
-                        &stored,
-                    )
-                });
-            let slskd = match (slskd_url.as_deref(), slskd_key.as_deref()) {
-                (Some(u), Some(k)) if !u.trim().is_empty() && !k.trim().is_empty() => {
-                    Some((u.trim(), k.trim()))
-                }
-                _ => None,
+                .is_ok()
+            {
+                configured_slskd().await
+            } else {
+                None
             };
+            let slskd = connection
+                .as_ref()
+                .map(|(url, key)| (url.trim(), key.trim()));
             let data_dir = data_dir_for_database_url(crate::config::CONFIG.database_url());
             let download_path = crate::config::CONFIG.download_path().clone();
 
@@ -2128,7 +2176,7 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        assert_eq!(ids(enabled_in(&db, METAS).await), ["slskd"]);
+        assert!(enabled_in(&db, METAS).await.is_empty());
         assert!(matches!(
             switched_on(&db, &SWITCHED).await,
             Err(BackendLookupError::Settings(_))

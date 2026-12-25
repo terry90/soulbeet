@@ -81,9 +81,12 @@ type SwitchSaver =
 
 /// One row per backend an admin can turn on; nothing when this build has none.
 #[component]
-pub(super) fn BackendSwitches() -> Element {
+pub fn BackendSwitches(#[props(default)] direct_only: bool) -> Element {
     let switchable: Vec<&'static BackendMeta> = (shared::backends::ALL.iter())
-        .filter(|m| m.switch == Switch::AdminToggle)
+        .filter(|m| {
+            m.switch == Switch::AdminToggle
+                && (!direct_only || m.id == shared::backends::AIRDCPP.id)
+        })
         .collect();
     // Fixed for the build, so the hooks below run on every render or on none.
     if switchable.is_empty() {

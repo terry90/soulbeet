@@ -7,7 +7,11 @@ use api::get_login_options;
 use dioxus::fullstack::RequestError;
 use dioxus::prelude::*;
 use futures::future::{select, Either};
-use ui::{Login, OtherWays, SignInFailure};
+use ui::{
+    submitted_text, use_i18n, Autofill, FieldKind, FieldLook, IconArrowRight, IconLoader, Login,
+    OtherWays, PasswordEye, SignInButton, SignInCard, SignInFailure, SignInMessage,
+    SignInMessagePlace, TextInput, Translator,
+};
 
 use crate::auth::use_auth;
 use crate::{sign_in, Route};
@@ -167,6 +171,231 @@ async fn in_time<T>(
 
 #[component]
 fn LoginView(failure: Option<SignInFailure>, return_to: Option<String>) -> Element {
+    let t = use_i18n();
+    let pending = use_resource(|| in_time(api::first_owner_pending()));
+    let mut claimed = use_signal(|| false);
+    match pending() {
+        None => rsx! {
+            div { role: "status", class: "flex min-h-dvh items-center justify-center gap-[8px] bg-beet-canvas text-beet-text-secondary",
+                IconLoader { size: 20 }
+                "{t.auth_checking()}"
+            }
+        },
+        Some(Ok(true)) if !claimed() => rsx! {
+            OwnerForm { on_claimed: move |_| claimed.set(true) }
+        },
+        // A missing setup endpoint must never lock an existing server out.
+        _ => rsx! { SignInView { failure, return_to, claimed: claimed() } },
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum OwnerFailure {
+    Username,
+    Occupied,
+    Password,
+    ExistingMusic,
+    Storage,
+    Unavailable,
+    Claimed,
+    Request(SignInFailure),
+}
+
+impl OwnerFailure {
+    fn of(error: &ServerFnError) -> Self {
+        if let ServerFnError::ServerError {
+            code: api::REFUSAL_CODE,
+            message,
+            ..
+        } = error
+        {
+            // A server function may prefix the message. Keep only the known reason.
+            for (code, failure) in [
+                ("owner_invalid_username", Self::Username),
+                ("owner_folder_occupied", Self::Occupied),
+                ("owner_invalid_password", Self::Password),
+                ("owner_music_existing", Self::ExistingMusic),
+                ("owner_music_unavailable", Self::Unavailable),
+                ("owner_storage", Self::Storage),
+                ("owner_claimed", Self::Claimed),
+            ] {
+                if message.ends_with(code) {
+                    return failure;
+                }
+            }
+        }
+        Self::Request(SignInFailure::of(error))
+    }
+
+    fn message(self, t: Translator) -> String {
+        match self {
+            Self::Username => t.setup_owner_invalid_username(),
+            Self::Occupied => t.setup_owner_folder_occupied(),
+            Self::Password => t.setup_owner_invalid_password(),
+            Self::ExistingMusic => t.setup_owner_existing(),
+            Self::Storage => t.setup_owner_storage(),
+            Self::Unavailable => t.setup_owner_unavailable(),
+            Self::Claimed => t.setup_owner_claimed(),
+            Self::Request(failure) => return failure.message(t),
+        }
+        .into()
+    }
+}
+
+#[component]
+fn OwnerForm(on_claimed: EventHandler<()>) -> Element {
+    const NAME: &str = "setup-owner-name";
+    const PASSWORD: &str = "setup-owner-password";
+    let t = use_i18n();
+    let mut auth = use_auth();
+    let mut show_password = use_signal(|| false);
+    let mut creating = use_signal(|| false);
+    let mut failure = use_signal(|| None::<OwnerFailure>);
+    let submit = move |e: FormEvent| {
+        e.prevent_default();
+        if *creating.peek() {
+            return;
+        }
+        let username = submitted_text(&e, NAME).trim().to_owned();
+        let password = submitted_text(&e, PASSWORD);
+        if username.is_empty() {
+            failure.set(Some(OwnerFailure::Username));
+            return;
+        }
+        if password.trim().is_empty() || password == "admin" {
+            failure.set(Some(OwnerFailure::Password));
+            return;
+        }
+        creating.set(true);
+        failure.set(None);
+        spawn(async move {
+            if let Err(error) = api::create_first_owner(username.clone(), password.clone()).await {
+                let reason = OwnerFailure::of(&error);
+                creating.set(false);
+                if reason == OwnerFailure::Claimed {
+                    on_claimed.call(());
+                } else {
+                    failure.set(Some(reason));
+                }
+                return;
+            }
+            // The account now exists even if the request for a session fails.
+            // In that case drop the creation form and let the owner sign in.
+            match in_time(sign_in::with_password(username, password)).await {
+                Ok(response) => {
+                    // Carry an explicit welcome-screen language into the new account.
+                    // Otherwise loading its empty settings resets the next step to Auto.
+                    if let Some(locale) = ui::read_stored_locale().filter(|loc| !loc.is_pseudo()) {
+                        let _ = in_time(api::update_user_settings(api::UpdateUserSettings {
+                            expected_user_id: Some(response.user_id.clone()),
+                            locale: Some(locale.bcp47().to_owned()),
+                            ..Default::default()
+                        }))
+                        .await;
+                    }
+                    auth.login(response);
+                }
+                Err(_) => on_claimed.call(()),
+            }
+        });
+    };
+    let room = [
+        OwnerFailure::Username,
+        OwnerFailure::Occupied,
+        OwnerFailure::Password,
+        OwnerFailure::Storage,
+        OwnerFailure::ExistingMusic,
+        OwnerFailure::Unavailable,
+    ]
+    .into_iter()
+    .chain(SignInFailure::ON_THE_WEB.map(OwnerFailure::Request))
+    .map(|reason| SignInMessage::Failure(reason.message(t)))
+    .collect::<Vec<_>>();
+    rsx! {
+        SignInCard {
+            title: t.setup_owner_title(),
+            text: t.setup_owner_subtitle(),
+            footer: Some(rsx! { LoginFooter {} }),
+            form {
+                method: "post",
+                onsubmit: submit,
+                oninput: move |_| failure.set(None),
+                label {
+                    class: "block text-[12px] leading-[16px] font-medium text-beet-text-secondary mb-[4px]",
+                    r#for: NAME,
+                    "{t.auth_username_label()}"
+                }
+                TextInput {
+                    look: FieldLook::Login,
+                    id: NAME, name: NAME,
+                    autofill: Autofill::Username,
+                    placeholder: t.auth_username_placeholder(),
+                    readonly: creating(),
+                    invalid: matches!(failure(), Some(OwnerFailure::Username | OwnerFailure::Occupied)),
+                }
+                label {
+                    class: "block text-[12px] leading-[16px] font-medium text-beet-text-secondary mt-[12px] mb-[4px]",
+                    r#for: PASSWORD,
+                    "{t.auth_password_label()}"
+                }
+                div { class: "relative",
+                    TextInput {
+                        look: FieldLook::Login,
+                        id: PASSWORD, name: PASSWORD,
+                        autofill: Autofill::NewPassword,
+                        placeholder: t.auth_password_placeholder(),
+                        kind: if show_password() { FieldKind::Text } else { FieldKind::Password },
+                        readonly: creating(),
+                        invalid: failure() == Some(OwnerFailure::Password),
+                        class: "pr-[44px]",
+                    }
+                    PasswordEye { shown: show_password(), on_toggle: move |_| show_password.toggle() }
+                }
+                SignInMessagePlace {
+                    room,
+                    shown: failure().map(|reason| SignInMessage::Failure(reason.message(t))),
+                    pending: creating().then(|| t.setup_owner_preparing().to_string()),
+                }
+                SignInButton {
+                    id: "setup-create-owner",
+                    label: t.setup_owner_submit(),
+                    working_label: t.setup_owner_preparing(),
+                    working: creating(),
+                    failed: failure().is_some(),
+                    trailing: Some(rsx! {
+                        IconArrowRight { size: 16, class: "group-hover:translate-x-0.5 transition-transform" }
+                    }),
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn LoginFooter(#[props(default)] claimed: bool) -> Element {
+    let t = use_i18n();
+    rsx! {
+        div { class: "flex max-w-[400px] flex-col items-center gap-[12px]",
+            if claimed {
+                p { role: "status", class: "text-center text-[13px] leading-[18px] text-beet-text-secondary",
+                    "{t.setup_owner_claimed()}"
+                }
+            }
+            ui::CompactLanguagePicker {
+                open_upward: true,
+                on_select: move |choice: Option<ui::Locale>| {
+                    if choice.is_some_and(|loc| loc.is_pseudo()) {
+                        return;
+                    }
+                    ui::write_stored_locale(choice);
+                },
+            }
+        }
+    }
+}
+
+#[component]
+fn SignInView(failure: Option<SignInFailure>, return_to: Option<String>, claimed: bool) -> Element {
     let mut auth = use_auth();
     // The password form stands and can be sent before this is answered. Only
     // a reverse proxy sign-in that the answer starts holds it back meanwhile.
@@ -259,24 +488,42 @@ fn LoginView(failure: Option<SignInFailure>, return_to: Option<String>) -> Eleme
             return_to,
             proxy_login: proxy_auth_enabled.then_some(on_proxy_login),
             proxy_attempting: proxy_attempting(),
-            footer: Some(rsx! {
-                ui::CompactLanguagePicker {
-                    open_upward: true,
-                    on_select: move |choice: Option<ui::Locale>| {
-                        if choice.is_some_and(|loc| loc.is_pseudo()) {
-                            return;
-                        }
-                        ui::write_stored_locale(choice);
-                    },
-                }
-            }),
+            footer: Some(rsx! { LoginFooter { claimed } }),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{query_has_logged_out_flag, should_auto_proxy_login};
+    use super::{query_has_logged_out_flag, should_auto_proxy_login, OwnerFailure};
+    use ui::{SignInFailure, Translator};
+
+    #[test]
+    fn existing_owner_and_existing_music_server_have_different_recovery_paths() {
+        assert_eq!(
+            OwnerFailure::of(&api::refusal_error("owner_folder_occupied")),
+            OwnerFailure::Occupied
+        );
+        assert_eq!(
+            OwnerFailure::of(&api::refusal_error("owner_claimed")),
+            OwnerFailure::Claimed,
+        );
+        assert_eq!(
+            OwnerFailure::of(&api::refusal_error("owner_music_existing")),
+            OwnerFailure::ExistingMusic,
+        );
+        assert_eq!(
+            OwnerFailure::of(&api::refusal_error("owner_music_unavailable")),
+            OwnerFailure::Unavailable,
+        );
+    }
+
+    #[test]
+    fn unknown_owner_refusals_do_not_show_server_details() {
+        let failure = OwnerFailure::of(&api::refusal_error("a private reason"));
+        let t = Translator::default();
+        assert_eq!(failure.message(t), SignInFailure::Refused.message(t));
+    }
 
     #[test]
     fn query_logged_out_flag_detects_explicit_sign_out_params() {
@@ -290,12 +537,26 @@ mod tests {
 
     #[test]
     fn auto_proxy_login_runs_only_once_when_enabled_and_not_explicitly_logged_out() {
-        assert!(should_auto_proxy_login(true, false, false, false, false, false));
-        assert!(!should_auto_proxy_login(false, false, false, false, false, false));
-        assert!(!should_auto_proxy_login(true, true, false, false, false, false));
-        assert!(!should_auto_proxy_login(true, false, true, false, false, false));
-        assert!(!should_auto_proxy_login(true, false, false, true, false, false));
-        assert!(!should_auto_proxy_login(true, false, false, false, true, false));
-        assert!(!should_auto_proxy_login(true, false, false, false, false, true));
+        assert!(should_auto_proxy_login(
+            true, false, false, false, false, false
+        ));
+        assert!(!should_auto_proxy_login(
+            false, false, false, false, false, false
+        ));
+        assert!(!should_auto_proxy_login(
+            true, true, false, false, false, false
+        ));
+        assert!(!should_auto_proxy_login(
+            true, false, true, false, false, false
+        ));
+        assert!(!should_auto_proxy_login(
+            true, false, false, true, false, false
+        ));
+        assert!(!should_auto_proxy_login(
+            true, false, false, false, true, false
+        ));
+        assert!(!should_auto_proxy_login(
+            true, false, false, false, false, true
+        ));
     }
 }

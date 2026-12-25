@@ -212,7 +212,9 @@ impl NavidromeClient {
             .ok_or_else(|| {
                 NavidromeError::Parse("Navidrome listed songs without a valid X-Total-Count".into())
             })?;
-        let songs = resp.json().await.map_err(parse)?;
+        let mut songs: Vec<NativeBrowseSong> = resp.json().await.map_err(parse)?;
+        self.resolve_library_paths(songs.iter_mut().map(|row| &mut row.song))
+            .await?;
         Ok(BrowseSongPage { songs, total })
     }
 

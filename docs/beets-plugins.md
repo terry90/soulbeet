@@ -38,24 +38,18 @@ To stay on releases, use a `:latest` tag or a version tag. Use `:light`, `:mediu
 
 ### Picking a tier
 
-- New install, unsure → start with light (`:latest`). You can switch later without losing data; only the image changes.
-- Library has files where MusicBrainz refuses to match because the track length is off → medium. The `chroma` plugin uses AcoustID fingerprints, which bypass length checks.
-- You want covers embedded, lyrics fetched, normalized loudness, local Sonic audio analysis for Endless playback, and the kitchen sink -> full.
+- **Full** (`:latest-full`) is the Compose default. Keep it for cover art, lyrics, loudness normalization, local audio analysis or YouTube Music.
+- **Medium** (`:latest-medium`) adds AcoustID fingerprint matching to Light. This helps identify tracks when the length differs from the MusicBrainz entry.
+- **Light** (`:latest`) offers MusicBrainz tagging in the smallest image.
 
-Switch tiers by editing `image:` (or `SOULBEET_TAG` in `.env`) in your `compose.yaml` and recreating the container:
-
-```yaml
-services:
-  soulbeet:
-    image: docker.io/docccccc/soulbeet:latest-medium  # was :latest
-```
+To switch to Medium, set `SOULBEET_TAG=latest-medium` in the `.env` file next to `compose.yaml`. This keeps the setup service and server on the same image. Then recreate the stack.
 
 ```sh
 docker compose pull soulbeet
-docker compose up -d soulbeet
+docker compose up -d
 ```
 
-Your library, database, and config are unaffected.
+Your library, database and configuration stay in place.
 
 ### What ships in `:full`
 
