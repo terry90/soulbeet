@@ -595,6 +595,21 @@ mod tests {
     }
 
     #[test]
+    fn a_public_export_is_never_an_assignable_music_folder() {
+        let (_dir, tmp) = tmp();
+        let music = tmp.join("music");
+        let share = music.join(".soulbeet-public");
+        for role in [Role::Admin, Role::User] {
+            for path in [share.clone(), share.join("grant/Music")] {
+                assert_eq!(
+                    check_folder_path(&path, &actor("a", role), &[], std::slice::from_ref(&music)),
+                    Err(FolderRefusal::Reserved)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_root_itself_is_not_a_place_for_a_non_admin_folder() {
         let (_dir, tmp) = tmp();
         let roots = [tmp.join("users")];
