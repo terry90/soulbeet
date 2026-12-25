@@ -135,6 +135,7 @@
   "setup.owner.claimed": "An owner already exists. Sign in to continue.",
   "setup.owner.unavailable": "Your music server isn’t ready yet. Try again with the same details.",
   "setup.owner.existing": "This music server is already set up. Check the connection before trying again.",
+  "setup.owner.folder_occupied": "This username already has a music folder with files in it. Choose another name to keep those files private.",
   "setup.owner.storage": "Can’t prepare your library. Check that Soulbeet can write to your music folder.",
   "auth.choose_password_title": "Choose Password · Soulbeet",
   "setup.title": "Connect to your music library",

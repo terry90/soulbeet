@@ -192,6 +192,7 @@ fn LoginView(failure: Option<SignInFailure>, return_to: Option<String>) -> Eleme
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum OwnerFailure {
     Username,
+    Occupied,
     Password,
     ExistingMusic,
     Storage,
@@ -211,6 +212,7 @@ impl OwnerFailure {
             // A server function may prefix the message. Keep only the known reason.
             for (code, failure) in [
                 ("owner_invalid_username", Self::Username),
+                ("owner_folder_occupied", Self::Occupied),
                 ("owner_invalid_password", Self::Password),
                 ("owner_music_existing", Self::ExistingMusic),
                 ("owner_music_unavailable", Self::Unavailable),
@@ -228,6 +230,7 @@ impl OwnerFailure {
     fn message(self, t: Translator) -> String {
         match self {
             Self::Username => t.setup_owner_invalid_username(),
+            Self::Occupied => t.setup_owner_folder_occupied(),
             Self::Password => t.setup_owner_invalid_password(),
             Self::ExistingMusic => t.setup_owner_existing(),
             Self::Storage => t.setup_owner_storage(),
@@ -298,6 +301,7 @@ fn OwnerForm(on_claimed: EventHandler<()>) -> Element {
     };
     let room = [
         OwnerFailure::Username,
+        OwnerFailure::Occupied,
         OwnerFailure::Password,
         OwnerFailure::Storage,
         OwnerFailure::ExistingMusic,
@@ -327,7 +331,7 @@ fn OwnerForm(on_claimed: EventHandler<()>) -> Element {
                     autofill: Autofill::Username,
                     placeholder: t.auth_username_placeholder(),
                     readonly: creating(),
-                    invalid: failure() == Some(OwnerFailure::Username),
+                    invalid: matches!(failure(), Some(OwnerFailure::Username | OwnerFailure::Occupied)),
                 }
                 label {
                     class: "block text-[12px] leading-[16px] font-medium text-beet-text-secondary mt-[12px] mb-[4px]",
@@ -496,6 +500,10 @@ mod tests {
 
     #[test]
     fn existing_owner_and_existing_music_server_have_different_recovery_paths() {
+        assert_eq!(
+            OwnerFailure::of(&api::refusal_error("owner_folder_occupied")),
+            OwnerFailure::Occupied
+        );
         assert_eq!(
             OwnerFailure::of(&api::refusal_error("owner_claimed")),
             OwnerFailure::Claimed,

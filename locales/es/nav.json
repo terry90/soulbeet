@@ -135,6 +135,7 @@
   "setup.owner.claimed": "Ya hay una cuenta de propietario. Inicia sesión para continuar.",
   "setup.owner.unavailable": "Tu servidor de música aún no está listo. Vuelve a intentarlo con los mismos datos.",
   "setup.owner.existing": "Este servidor de música ya está configurado. Comprueba la conexión antes de volver a intentarlo.",
+  "setup.owner.folder_occupied": "La carpeta de música de este usuario ya contiene archivos. Elige otro nombre para mantenerlos privados.",
   "setup.owner.storage": "No se pudo preparar tu biblioteca. Comprueba que Soulbeet pueda escribir en tu carpeta de música.",
   "auth.choose_password_title": "Elegir contraseña · Soulbeet",
   "setup.title": "Conecta tu biblioteca musical",

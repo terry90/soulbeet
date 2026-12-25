@@ -398,7 +398,7 @@
   "settings.password.mismatch_error": "New passwords do not match",
   "settings.password.owner_unavailable": "Couldn’t change your password in Navidrome. Try again when it’s available.",
   "settings.password.owner_reset": "The server owner must change their own password in Settings > Account.",
-  "settings.password.current_incorrect": "Your current password is incorrect.",
+  "settings.password.current_incorrect": "Wrong password.",
   "settings.password.updated": "Password updated",
   "settings.sso.section": "Single sign-on",
   "settings.sso.unlinked": "Single sign-on unlinked",

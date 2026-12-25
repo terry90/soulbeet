@@ -237,6 +237,11 @@
     "max_chars": 128,
     "context": "Avoid overwriting a music server already in use"
   },
+  "setup.owner.folder_occupied": {
+    "slot": "sign_in_message",
+    "max_chars": 144,
+    "context": "First account cannot claim a folder containing music. A different username is safe."
+  },
   "setup.owner.storage": {
     "slot": "sign_in_message",
     "max_chars": 144,

@@ -21,9 +21,22 @@ pub(crate) fn SourceGate(children: Element) -> Element {
                 }
             }
         },
+        Some(Ok(SetupMode::Owner | SetupMode::FirstRun)) => rsx! {
+            OwnerPlayer { {children} }
+        },
         // A temporary settings outage must not lock an existing administrator out.
         _ => children,
     }
+}
+
+/// Only this owner can choose sources for the whole server from Home.
+#[derive(Clone, Copy)]
+pub(super) struct BundledOwner;
+
+#[component]
+fn OwnerPlayer(children: Element) -> Element {
+    use_context_provider(|| BundledOwner);
+    children
 }
 
 #[component]
@@ -40,7 +53,7 @@ fn Retry(on_retry: EventHandler<()>) -> Element {
 }
 
 #[component]
-fn EditSources(on_done: EventHandler<SourceSetupState>) -> Element {
+pub(super) fn EditSources(on_done: EventHandler<SourceSetupState>) -> Element {
     let auth = use_auth();
     let health = use_system_health();
     let mut sources = use_resource(move || async move { auth.call(api::get_source_setup()).await });
@@ -57,6 +70,36 @@ fn EditSources(on_done: EventHandler<SourceSetupState>) -> Element {
         },
         _ => rsx! { Retry { on_retry: move |_| sources.restart() } },
     }
+}
+
+/// slskd can accept a scan before its share count is ready. Keep the last
+/// confirmed settings visible during refresh, and stop once the scan settles.
+pub(super) fn use_sources(enabled: bool) -> Resource<Option<SourceSetupState>> {
+    let auth = use_auth();
+    let mut sources = use_resource(move || async move {
+        if !enabled {
+            return None;
+        }
+        auth.call(api::get_source_setup()).await.ok().flatten()
+    });
+    let mut retries = use_signal(|| 0_usize);
+    use_resource(move || async move {
+        const DELAYS: [u32; 6] = [800, 1_500, 3_000, 6_000, 12_000, 30_000];
+        let pending = sources().flatten().is_some_and(|state| {
+            state.soulseek.sharing && state.soulseek.shared_files.is_none()
+        });
+        if !pending {
+            retries.set(0);
+            return;
+        }
+        let attempt = *retries.peek();
+        if let Some(&delay) = DELAYS.get(attempt) {
+            ui::sleep_ms(delay).await;
+            retries.set(attempt + 1);
+            sources.restart();
+        }
+    });
+    sources
 }
 
 #[component]
@@ -87,42 +130,47 @@ pub(crate) fn ConnectionSources() -> Element {
 }
 
 #[component]
+pub(super) fn SourceDetails(state: SourceSetupState) -> Element {
+    let t = use_i18n();
+    let names = std::iter::once(t.settings_desktop_files())
+        .chain(state.enabled.iter().filter_map(|id| shared::backends::meta(id).map(|m| m.name)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let status = state.soulseek;
+    rsx! {
+        div { class: "min-w-0 space-y-1 text-[14px] font-medium [overflow-wrap:anywhere]",
+            p { "{names}" }
+            if status.username.is_some() {
+                p { role: "status", class: "text-[13px] text-beet-text-secondary",
+                    "Soulseek · "
+                    if status.connected { "{t.settings_status_connected()}" }
+                    else { "{t.settings_status_offline()}" }
+                    " · "
+                    if !status.sharing { "{t.setup_sharing_off()}" }
+                    else if let Some(n) = status.shared_files { "{t.setup_sharing_count(n)}" }
+                    else { "{t.setup_indexing()}" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn SourceSummary(on_edit: EventHandler<()>) -> Element {
     use ui::settings::{SettingList, SettingRow, SettingsSection};
 
-    let auth = use_auth();
     let t = use_i18n();
-    let sources = use_resource(move || async move { auth.call(api::get_source_setup()).await });
-    let current = sources().and_then(Result::ok).flatten();
-    let names = current.as_ref().map(|state| {
-        std::iter::once(t.settings_desktop_files())
-            .chain(
-                state
-                    .enabled
-                    .iter()
-                    .filter_map(|id| shared::backends::meta(id).map(|m| m.name)),
-            )
-            .collect::<Vec<_>>()
-            .join(", ")
-    });
+    let sources = use_sources(true);
+    let current = sources().flatten();
     let external = current.as_ref().is_some_and(|s| !s.direct_available);
     rsx! {
         SettingsSection { title: t.settings_discovery_sources_title(),
             SettingList {
                 SettingRow {
-                    div { class: "min-w-0 space-y-1 text-[14px] font-medium [overflow-wrap:anywhere]",
-                        if let Some(names) = names { p { "{names}" } }
-                        if let Some(status) = current.map(|s| s.soulseek).filter(|s| s.username.is_some()) {
-                            p { role: "status", class: "text-[13px] text-beet-text-secondary",
-                                "Soulseek · "
-                                if status.connected { "{t.settings_status_connected()}" }
-                                else { "{t.settings_status_offline()}" }
-                                " · "
-                                if !status.sharing { "{t.setup_sharing_off()}" }
-                                else if let Some(n) = status.shared_files { "{t.setup_sharing_count(n)}" }
-                                else { "{t.setup_indexing()}" }
-                            }
-                        }
+                    if let Some(state) = current {
+                        SourceDetails { state }
+                    } else if !sources.pending() {
+                        p { role: "alert", "{t.setup_sources_unavailable()}" }
                     }
                     button { r#type: "button", id: "manage-music-sources", class: "{BUTTON} shrink-0 max-w-full {FOCUS_RING}",
                         onclick: move |_| on_edit.call(()), "{t.setup_sources_manage()}"

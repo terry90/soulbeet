@@ -124,6 +124,7 @@ mod setup {
     const SERVICE: &str = "soulbeet-service";
     pub(super) const CLAIMED: &str = "owner_claimed";
     const STORAGE: &str = "owner_storage";
+    const OCCUPIED: &str = "owner_folder_occupied";
     pub(super) const UNAVAILABLE: &str = "owner_music_unavailable";
     pub(super) const EXISTING: &str = "owner_music_existing";
 
@@ -159,7 +160,7 @@ mod setup {
                 if entries.next_entry().await.map_err(|_| STORAGE)?.is_none() {
                     Ok(path)
                 } else {
-                    Err(STORAGE)
+                    Err(OCCUPIED)
                 }
             }
             _ => Err(STORAGE),
@@ -571,7 +572,9 @@ mod setup {
             let private = root.path().join("private");
             std::fs::create_dir(&private).unwrap();
             std::fs::write(private.join("track.flac"), []).unwrap();
-            assert_eq!(personal_path(&db, "private").await, Err(STORAGE));
+            assert_eq!(personal_path(&db, "private").await, Err(OCCUPIED));
+            assert!(User::get_all_in(&db).await.unwrap().is_empty());
+            assert_eq!(personal_path(&db, "new").await.unwrap(), root.path().join("new"));
             #[cfg(unix)]
             {
                 let elsewhere = tempfile::tempdir().unwrap();

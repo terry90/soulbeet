@@ -135,6 +135,7 @@
   "setup.owner.claimed": "Das erste Konto existiert bereits. Melde dich an, um fortzufahren.",
   "setup.owner.unavailable": "Dein Musikserver ist noch nicht bereit. Versuche es mit denselben Anmeldedaten erneut.",
   "setup.owner.existing": "Dieser Musikserver ist bereits eingerichtet. Prüfe die Verbindung und versuche es erneut.",
+  "setup.owner.folder_occupied": "Der Musikordner für diesen Benutzernamen enthält schon Dateien. Wähle einen anderen Namen, damit sie privat bleiben.",
   "setup.owner.storage": "Die Mediathek lässt sich nicht einrichten. Prüfe, ob Soulbeet in deinen Musikordner schreiben darf.",
   "auth.choose_password_title": "Passwort wählen · Soulbeet",
   "setup.title": "Mit deiner Mediathek verbinden",
