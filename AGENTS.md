@@ -135,7 +135,8 @@ complexity of the application.
 ## Verification before delivery
 
 - Start with focused tests. Follow the [development guide](docs/development.md#choosing-checks) for each affected platform. Check both server and browser builds when they share the changed code.
-- For bugs, reproduce the reported sequence on the affected build when available. Add a regression test that fails on the old behavior and runs in CI.
+- **Reproduce each bug, review finding or suspected regression before fixing it.** Run the failing sequence on the affected build or revision. Record the steps, expected behavior and actual result. If you cannot reproduce it, flag it as unconfirmed, report what you tried and hold off on the fix.
+- Add a regression test that runs in CI. Confirm it fails for the expected reason before implementing the fix. Then verify that the test and the original sequence both pass.
 - Verify the actual workflow under realistic conditions. Test relevant interruptions, retries, restarts, cache states and network changes. Measure resource use and confirm that repeated actions do not duplicate work or affect unrelated items.
 - For every UI change, show **Before** and **After** screenshots side by side in **both the PR description and the final reply**. Capture the same view at the same size with the same sample data. Check long translations, large text and narrow screens.
   - Embed the images directly in the PR description and verify they render on GitHub. If later commits change the UI, refresh the comparison in place and preserve the rest of the description.
