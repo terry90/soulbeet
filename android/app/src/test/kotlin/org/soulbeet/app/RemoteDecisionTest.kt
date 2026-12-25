@@ -44,6 +44,7 @@ import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiMoveReceipt
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiRefusedDecision
@@ -813,6 +814,55 @@ class RemoteDecisionTest {
         assertEquals("a", (core.enqueuedMutations.single() as FfiOutboxMutation.Star).songId)
         assertEquals("Added to favorites and your library", ShadowToast.getTextOfLatestToast())
         assertTrue(shown().isStarred)
+    }
+
+    private fun seasonalPick() = FfiDiscoveryTrack(
+        id = "mix-a", songId = "a", artist = "artist", title = "title", album = null, folderPath = null,
+        profileSlug = "Seasonal:winter_holiday", mixSlug = "winter_holiday", status = "pending",
+        createdAt = null, expiresAt = null, reasonJson = null, excludeFromCoreTaste = false, updatedAt = 0L,
+    )
+
+    @Test
+    fun aSyncCorrectsTheOldRemoteButtonsWithTheAppClosed() = controlling {
+        vm.viewModelScope.cancel()
+        runCurrent()
+        val tv = online(device("tv", "Living room", snapshot(listOf("a", "b"), pending = true)))
+        val controlled = ControlledDevice(
+            context = null, repository = SoulbeetMediaRepository.shared, core = { core },
+            room = { tv }, connectState = { tv }, left = LeftDevices(), ownDeviceId = { "phone" },
+            names = { DeviceNames(emptyList()) }, scope = this,
+        )
+        ControlledPlayer.show(ControlledPlayer("tv", MediaPlaybackUiState(), {}, {}, { _, _ -> }))
+        fun playback() = checkNotNull(ControlledPlayer.current.value).playback
+        controlled.heard(tv)
+        runCurrent()
+        assertTrue(playback().isPendingDiscovery)
+        core.waitingPicks = listOf(seasonalPick())
+        controlled.synced()
+        runCurrent()
+        assertTrue(playback().isSeasonal && !playback().isPendingDiscovery)
+        core = ConnectRemoteControlTest.StubCoreClient(tracks = mapOf("a" to sampleTrack("a", "title", "artist")))
+        controlled.synced()
+        runCurrent()
+        controlled.heard(tv)
+        runCurrent()
+        assertFalse(playback().isSeasonal || playback().isPendingDiscovery)
+    }
+
+    @Test
+    fun aSeasonalRowIsEnoughBeforeTheRemoteTrackArrives() = controlling {
+        controlTv(snapshot(listOf("a", "b"), pending = true))
+        runCurrent()
+        core.waitingPicks = listOf(seasonalPick())
+        vm.refreshLibrarySnapshot(afterSync = true)
+        runCurrent()
+        assertTrue("shown=$song", song.isSeasonal && !song.isDiscovery)
+
+        core = ConnectRemoteControlTest.StubCoreClient(tracks = mapOf("a" to sampleTrack("a", "title", "artist")))
+        vm.refreshLibrarySnapshot(afterSync = true)
+        tvShows(snapshot(listOf("a", "b"), pending = true))
+        runCurrent()
+        assertFalse("already kept even if the device repeats the old state", song.isSeasonal || song.isDiscovery)
     }
 
     /** An app from before seasonal songs left the triage still says that they wait. */

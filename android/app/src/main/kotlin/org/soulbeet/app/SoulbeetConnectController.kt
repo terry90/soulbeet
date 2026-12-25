@@ -817,6 +817,7 @@ class SoulbeetConnectController internal constructor(
                 override fun onSyncCompleted(report: FfiSyncReport) {
                     if (!attached.get()) return
                     mediaRepository.notifyMixesSynced()
+                    appScope.launch(mainDispatcher) { controlled.synced() }
                     _events.tryEmit(ConnectControllerEvent.SyncCompleted(report))
                 }
 

@@ -246,7 +246,6 @@ import org.soulbeet.media.SoulbeetWorkScheduler
 import org.soulbeet.media.endlessFeelToKey
 import org.soulbeet.media.isPlayableOffline
 import org.soulbeet.media.isSeasonal
-import org.soulbeet.media.isStillStaged
 import org.soulbeet.media.leavesWithSeason
 import org.soulbeet.media.normalizeEndlessFeelKey
 import org.soulbeet.media.parseEndlessFeel
@@ -911,6 +910,8 @@ data class AppUiState(
     val settingsAtOneStar: Boolean = false,
     /** Songs whose removal can still be taken back or is on its way. */
     val removals: List<PendingDropAction> = emptyList(),
+    /** A removed song can finish playing here, but it no longer accepts decisions. */
+    val droppedHere: String? = null,
     /** A song that is dropped for good while the controlled device still shows it. */
     val droppedThere: String? = null,
     /** Kept here or on another device. A player that has not heard of it still says that they wait. */
@@ -995,7 +996,7 @@ data class AppUiState(
                 else -> snap.queueSongIds
             }
             val activeRow = snap?.let(::activeRemoteQueueRow) ?: -1
-            val isSeasonal = details?.leavesWithSeason == true
+            val isSeasonal = discInfo?.isSeasonal == true || details?.leavesWithSeason == true
             return MediaPlaybackUiState(
                 currentTrackId = snap?.songId,
                 title = snap?.title.orEmpty(),
@@ -1980,7 +1981,7 @@ class MainViewModel @JvmOverloads constructor(
                     is ConnectControllerEvent.SyncCompleted -> {
                         setFavoritesOutdated(false)
                         libraryTracks.synced()
-                        refreshLibrarySnapshot()
+                        refreshLibrarySnapshot(afterSync = true)
                     }
                     is ConnectControllerEvent.OutboxDrained -> refreshOutboxAndCacheStats()
                     is ConnectControllerEvent.TransferImported -> onTransferImportedDebounced(event.title)
@@ -10718,7 +10719,7 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    internal fun applyRemoteCurationPatch(patch: FfiCurationPatch) {
+    internal fun applyRemoteCurationPatch(patch: FfiCurationPatch, alreadyRemoved: Boolean = false) {
         val songId = patch.songId.trim()
         if (songId.isEmpty()) return
         patch.starred?.let { showRemoteHeart(songId, it) }
@@ -10735,7 +10736,7 @@ class MainViewModel @JvmOverloads constructor(
             mediaRepository.songIsGone(songId)
             removeUpcomingTrackFromQueueAction(songId)
             oneStarRatings.forget(songId)
-            viewModelScope.launch(ioDispatcher) {
+            if (!alreadyRemoved) viewModelScope.launch(ioDispatcher) {
                 coreClientProvider()?.let { core ->
                     runCatching { core.deleteTracksLocal(listOf(songId)) }
                 }
@@ -10885,7 +10886,7 @@ class MainViewModel @JvmOverloads constructor(
         connectController.connectWsIfOnline(core, cfg, force = force)
     }
 
-    internal suspend fun refreshLibrarySnapshot(refreshTracks: Boolean = true) {
+    internal suspend fun refreshLibrarySnapshot(refreshTracks: Boolean = true, afterSync: Boolean = false) {
         val core = coreClientProvider() ?: return
         val gen = librarySnapshotGen.incrementAndGet()
         val hidden = hiddenTriageIds.value
@@ -10900,8 +10901,8 @@ class MainViewModel @JvmOverloads constructor(
             val starred = runCatching { core.listStarredTracks() }.getOrNull()
             val synced = runCatching { core.hasSynced() }.getOrDefault(false)
             val linked = synced || runCatching { core.hasMusicServer() }.getOrDefault(false)
-            val discovery = runCatching { core.listDiscoveryTriage(pendingOnly = true) }
-                .getOrDefault(emptyList())
+            val pending = runCatching { core.listDiscoveryTriage(pendingOnly = true) }.getOrNull()
+            val discovery = pending ?: _uiState.value.discoveryTracks
             val offlineEntries = runCatching {
                 core.listOfflineTracks().filter { it.isPlayableOffline() }
             }.getOrDefault(emptyList())
@@ -11011,34 +11012,27 @@ class MainViewModel @JvmOverloads constructor(
             }
 
             // 2. Reload open selectedMixDetail and inlineMixPreview tracks from SQLite.
+            // The mix may arrive before the song is indexed, including while a Keep is
+            // being imported. A local metadata refresh must not undo that decision.
+            suspend fun refreshMixSongs(tracks: List<FfiTrack>): List<FfiTrack>? {
+                if (tracks.isEmpty()) return null
+                val fresh = runCatching { core.getTracksByIds(tracks.map { it.id }) }
+                    .getOrNull()?.associateBy { it.id } ?: return null
+                return tracks.mapNotNull { old ->
+                    fresh[old.id] ?: old.takeIf { it.id in trackSnap.keptSongs }
+                }.withKept(trackSnap.keptSongs)
+            }
             val openMixDetail = trackSnap.selectedMixDetail
-            val refreshedMixDetailTracks: List<FfiTrack>? = if (openMixDetail != null && !openMixDetail.isLoading) {
-                val plId = openMixDetail.mix.navidromePlaylistId?.takeIf { it.isNotBlank() }
-                val fromPlaylist = plId?.let { id ->
+            val refreshedMixDetailTracks = openMixDetail?.takeUnless { it.isLoading }?.let { detail ->
+                val playlist = detail.mix.navidromePlaylistId?.takeIf { it.isNotBlank() }?.let { id ->
                     runCatching { core.listTracksByPlaylist(id) }.getOrNull()?.takeIf { it.isNotEmpty() }
                 }
-                fromPlaylist ?: if (openMixDetail.tracks.isNotEmpty()) {
-                    val freshById = runCatching { core.getTracksByIds(openMixDetail.tracks.map { it.id }) }
-                        .getOrDefault(emptyList())
-                        .associateBy { it.id }
-                    openMixDetail.tracks.mapNotNull { old -> freshById[old.id] }
-                } else {
-                    null
-                }
-            } else {
-                null
+                playlist?.withKept(trackSnap.keptSongs) ?: refreshMixSongs(detail.tracks)
             }
-
             val openInlinePreview = trackSnap.inlineMixPreview
-            val refreshedInlinePreviewTracks: List<FfiTrack>? =
-                if (openInlinePreview != null && !openInlinePreview.isLoading && openInlinePreview.tracks.isNotEmpty()) {
-                    val freshById = runCatching { core.getTracksByIds(openInlinePreview.tracks.map { it.id }) }
-                        .getOrDefault(emptyList())
-                        .associateBy { it.id }
-                    openInlinePreview.tracks.mapNotNull { old -> freshById[old.id] }
-                } else {
-                    null
-                }
+            val refreshedInlinePreviewTracks = openInlinePreview?.takeUnless { it.isLoading }?.let {
+                refreshMixSongs(it.tracks)
+            }
 
             // 3. Refresh open Search local results & local ownership across Search / RemoteAlbum / RemoteArtist.
             val openSearchQuery = trackSnap.searchQuery.trim()
@@ -11111,19 +11105,28 @@ class MainViewModel @JvmOverloads constructor(
 
             // 4. Reload active local playback track details, discovery info, and queue tracks.
             val activeLocalTrackId = trackSnap.playback.currentTrackId?.takeIf { it.isNotBlank() }
-            val freshCurrentTrack: FfiTrack? = activeLocalTrackId?.let { id ->
-                runCatching { core.getTrack(id) }.getOrNull()
+            val localRead = activeLocalTrackId?.let { id -> runCatching { core.getTrack(id) } }
+            val freshCurrentTrack = localRead?.getOrNull()
+            val freshCurrentDiscovery = activeLocalTrackId?.let { id -> discovery.firstOrNull { it.songId == id } }
+            // Sync removes the pending row for both decisions. Only an addition leaves a library track.
+            val wasSeasonal = shownBefore?.isSeasonal == true && shownBefore.trackId == activeLocalTrackId
+            val knownPick = wasSeasonal && (trackSnap.currentDiscoveryInfo?.songId == activeLocalTrackId ||
+                trackSnap.currentTrackDetails?.leavesWithSeason == true)
+            val removed = afterSync && knownPick && pending != null && freshCurrentDiscovery == null &&
+                localRead?.isSuccess == true && freshCurrentTrack == null
+            val staysSeasonal = when {
+                freshCurrentDiscovery != null -> freshCurrentDiscovery.isSeasonal
+                freshCurrentTrack?.isDiscovery == true -> freshCurrentTrack.isSeasonal
+                !wasSeasonal || freshCurrentTrack == null || freshCurrentTrack.starred -> false
+                pending == null -> true
+                knownPick -> false
+                // A mix can arrive before its first local row. Unknown still means a preview.
+                afterSync -> runCatching { core.classifyDiscovery(freshCurrentTrack.id) }.getOrNull() != false
+                else -> true
             }
-            val freshCurrentDiscovery: FfiDiscoveryTrack? = activeLocalTrackId?.let { id ->
-                discovery.firstOrNull { it.songId == id }
-            }
-            // A song that is not synced yet has no row, but its mix said it. One that was added or removed
-            // on another client has a row that no longer waits.
-            val staysSeasonal = shownBefore?.isSeasonal == true && freshCurrentTrack != null &&
-                freshCurrentDiscovery == null && isStillStaged(
-                    freshCurrentTrack,
-                    runCatching { core.listDiscoveryTriage(pendingOnly = false) }.getOrDefault(emptyList()),
-                )
+            val remoteId = trackSnap.controlledSnapshot?.songId?.takeIf { afterSync && pending != null }
+            val remoteRead = remoteId?.let { id -> runCatching { core.getTrack(id) } }
+            val remotePick = remoteId?.let { id -> discovery.firstOrNull { it.songId == id } }
             val localQueueIds = trackSnap.playback.queueTrackIds
             val freshLocalQueue: List<FfiTrack>? = if (localQueueIds.isNotEmpty()) {
                 val byId = runCatching { core.getTracksByIds(localQueueIds) }
@@ -11179,16 +11182,14 @@ class MainViewModel @JvmOverloads constructor(
                     }
                 }
                 val nextMixDetail = if (refreshedMixDetailTracks != null &&
-                    state.selectedMixDetail?.mix?.slug == openMixDetail?.mix?.slug &&
-                    state.selectedMixDetail?.isLoading == false
+                    state.selectedMixDetail != null && state.selectedMixDetail === openMixDetail
                 ) {
                     state.selectedMixDetail.copy(tracks = refreshedMixDetailTracks)
                 } else {
                     state.selectedMixDetail
                 }
                 val nextInlinePreview = if (refreshedInlinePreviewTracks != null &&
-                    state.inlineMixPreview?.slug == openInlinePreview?.slug &&
-                    state.inlineMixPreview?.isLoading == false
+                    state.inlineMixPreview != null && state.inlineMixPreview === openInlinePreview
                 ) {
                     state.inlineMixPreview.copy(tracks = refreshedInlinePreviewTracks)
                 } else {
@@ -11217,7 +11218,13 @@ class MainViewModel @JvmOverloads constructor(
                 }
                 val sameActiveTrack = activeLocalTrackId != null &&
                     state.playback.currentTrackId == activeLocalTrackId
-                val shown = libraryTracks.apply(state, rereadTracks).copy(
+                val refreshed = if (remoteId != null && state.controlledSnapshot?.songId == remoteId &&
+                    state.controlledDeviceId == trackSnap.controlledDeviceId && remoteId !in state.keptSongs &&
+                    (remotePick != null || remoteRead?.isSuccess == true)
+                ) {
+                    state.afterRemoteSync(remoteId, remoteRead?.getOrNull(), remotePick)
+                } else state
+                val shown = libraryTracks.apply(refreshed, rereadTracks).copy(
                     hasLoadedLibrarySnapshot = true,
                     libraryOpenFailed = false,
                     quickResume = if (quickRevision == resumeRevision.get()) quickItems else state.quickResume,
@@ -11271,14 +11278,23 @@ class MainViewModel @JvmOverloads constructor(
             // Push fresh active track context to SoulbeetMediaRepository so MiniPlayer and
             // NowPlayingSheet reflect cross-device star/rating/keep/cache changes immediately.
             val latestState = _uiState.value
-            if (!latestState.isRemoteControlling &&
-                activeLocalTrackId != null &&
-                latestState.playback.currentTrackId == activeLocalTrackId &&
-                freshCurrentTrack != null &&
-                // A decision made here or on the lock screen while this was read is newer.
-                mediaRepository.playbackState.value.toTrackActionContext() == shownBefore &&
-                librarySnapshotGen.get() == gen
-            ) {
+            // A decision made here or on the lock screen while this was read is newer.
+            if (activeLocalTrackId == null || latestState.playback.currentTrackId != activeLocalTrackId ||
+                mediaRepository.playbackState.value.toTrackActionContext() != shownBefore ||
+                librarySnapshotGen.get() != gen
+            ) return@withContext
+            if (removed) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (librarySnapshotGen.get() == gen &&
+                        mediaRepository.playbackState.value.toTrackActionContext() == shownBefore
+                    ) {
+                        applyRemoteCurationPatch(
+                            FfiCurationPatch(activeLocalTrackId, null, null, dropped = true, kept = null),
+                            alreadyRemoved = true,
+                        )
+                    }
+                }
+            } else if (freshCurrentTrack != null && (!latestState.isRemoteControlling || wasSeasonal)) {
                 latestState.playback.toTrackActionContext()?.let { ctx ->
                     mediaRepository.updateTrackContext(
                         ctx.copy(
@@ -11286,7 +11302,7 @@ class MainViewModel @JvmOverloads constructor(
                             isStarred = (latestState.currentTrackDetails ?: freshCurrentTrack).starred,
                             userRating = freshCurrentTrack.userRating.toInt(),
                             isPendingDiscovery = freshCurrentDiscovery?.isSeasonal == false,
-                            isSeasonal = freshCurrentDiscovery?.isSeasonal ?: staysSeasonal,
+                            isSeasonal = staysSeasonal,
                             discoveryTrackId = freshCurrentDiscovery?.id,
                         ),
                     )
@@ -11726,6 +11742,7 @@ class MainViewModel @JvmOverloads constructor(
                     playback = pb,
                     currentTrackDetails = null,
                     currentDiscoveryInfo = null,
+                    droppedHere = null,
                     queueTracks = emptyList(),
                     isLoadingQueue = false,
                     lyricsData = if (trackChanged) null else state.lyricsData,
@@ -11747,6 +11764,7 @@ class MainViewModel @JvmOverloads constructor(
             val loadingQueue = known == null && queueIds.isNotEmpty() && (queueChanged || state.queueTracks.isEmpty())
             state.copy(
                 playback = pb,
+                droppedHere = state.droppedHere?.takeIf { it == trackId },
                 currentTrackDetails = if (trackChanged) null else state.currentTrackDetails,
                 currentDiscoveryInfo = if (trackChanged) null else state.currentDiscoveryInfo,
                 queueTracks = known ?: state.queueTracks,

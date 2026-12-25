@@ -104,15 +104,12 @@ class LockScreenDecisionTest {
 
         override suspend fun getTracksByIds(ids: List<String>) = ids.mapNotNull { songs[it] }
 
-        /** Songs that another client put in the library. Their rows no longer wait. */
-        val addedElsewhere = CopyOnWriteArrayList<String>()
-
         override suspend fun listDiscoveryTriage(pendingOnly: Boolean): List<FfiDiscoveryTrack> =
-            songs.values.filter { it.isDiscovery || (!pendingOnly && it.id in addedElsewhere) }.map {
+            songs.values.filter { it.isDiscovery }.map {
                 FfiDiscoveryTrack(
                     id = "pick-${it.id}", songId = it.id, artist = it.artistName, title = it.title, album = it.albumName,
                     folderPath = null, profileSlug = "fresh_picks", mixSlug = "winter_holiday".takeIf { _ -> it.isSeasonal },
-                    status = if (it.isDiscovery) "pending" else "promoted", createdAt = null,
+                    status = "pending", createdAt = null,
                     expiresAt = null, reasonJson = null, excludeFromCoreTaste = false, updatedAt = 0L,
                 )
             }
@@ -325,9 +322,54 @@ class LockScreenDecisionTest {
     }
 
     @Test
+    fun promotionWithoutAStoredRowRestoresTheOneStarWarning() = playing(isDiscovery = true, signedIn = true, isSeasonal = true) {
+        shows("Add to favorites and library", "1★ & Skip")
+        core.stub.oneStarKnown = true
+        core.songs.computeIfPresent("song") { _, it -> it.copy(isDiscovery = false, isSeasonal = false, starred = false) }
+        core.synced()
+        waitFor("synced") { vm.uiState.value.currentTrackDetails?.isDiscovery == false && vm.uiState.value.currentDiscoveryInfo == null }
+        shows("Add to favorites", "1★ & Skip")
+        val seasonal = song.isSeasonal
+        vm.rateTrack("song", 1, vm.uiState.value.effectiveDiscoveryInfo?.id)
+        settle()
+        assertTrue("seasonal=$seasonal, sent=${core.sent}, undo=${vm.uiState.value.undoNotice}",
+            core.sent.isEmpty() && !seasonal && vm.uiState.value.undoNotice != null)
+    }
+
+    @Test
+    fun aSeasonalSongRemovedElsewhereLosesItsActions() = playing(isDiscovery = true, signedIn = true, isSeasonal = true) {
+        shows("Add to favorites and library", "1★ & Skip")
+        waitFor("pending row before removal") { vm.uiState.value.currentDiscoveryInfo != null }
+        // While audio is playing the bridge only cuts upcoming copies.
+        val removed = mutableListOf<String>()
+        vm.removeUpcomingTrackFromQueueAction = { removed += it }
+        core.songs.remove("song")
+        core.synced()
+        waitFor("synced") { vm.uiState.value.currentDiscoveryInfo == null }
+        settle()
+        assertEquals(listOf("song"), removed)
+        assertEquals("song", song.trackId)
+        assertFalse(song.isSeasonal)
+        assertTrue(vm.uiState.value.isDecisionOff(song))
+        shows()
+        decide(SongDecision.FAVORITE)
+        assertTrue(core.sent.isEmpty())
+    }
+
+    @Test
+    fun aRemovedSeasonalSongThatWasPausedMakesWayForTheNextSong() = playing(isDiscovery = true, signedIn = true, isSeasonal = true) {
+        shows("Add to favorites and library", "1★ & Skip")
+        waitFor("pending row before removal") { vm.uiState.value.currentDiscoveryInfo != null }
+        core.songs.remove("song")
+        core.synced()
+        waitFor("the next song") { vm.uiState.value.playback.currentTrackId == "next" }
+        assertFalse(vm.uiState.value.isDecisionOff(song))
+    }
+
+    @Test
     fun aSeasonalSongAddedOnAnotherClientIsAnOrdinaryOneAfterTheSync() = playing(isDiscovery = true, signedIn = true, isSeasonal = true) {
         shows("Add to favorites and library", "1★ & Skip")
-        core.addedElsewhere += "song"
+        waitFor("pending row before sync") { vm.uiState.value.currentDiscoveryInfo != null }
         core.songs.computeIfPresent("song") { _, it -> it.copy(isDiscovery = false, isSeasonal = false) }
         core.synced()
         shows("Add to favorites", "1★ & Skip")

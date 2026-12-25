@@ -1819,6 +1819,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 .collect(::followShownSong)
         }
 
+        // A removed song can finish playing, but its old buttons must stop accepting presses.
+        serviceScope.launch {
+            repository.goneSongIds.drop(1).collect {
+                publishControllerCustomLayouts(currentTrackContext, repository.playbackState.value.librarySecondaryAction)
+            }
+        }
+
         // Refresh Android Auto & lockscreen custom layouts live when Settings change the secondary library action.
         serviceScope.launch {
             repository.playbackState
@@ -3743,7 +3750,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         forceRefresh: Boolean = false,
     ) {
         // The listener sees the song of another device then, and this one is paused.
-        val shown = trackContext.takeUnless { repository.playbackState.value.isRemoteControlling }
+        val shown = trackContext?.takeUnless {
+            repository.playbackState.value.isRemoteControlling || it.trackId in repository.goneSongIds.value
+        }
         // A catalog refresh can supply a discovery row ID without changing a single button.
         // Keep the existing binding in that case, including any action already in flight.
         val allowRadio = !offlinePlayback(player)

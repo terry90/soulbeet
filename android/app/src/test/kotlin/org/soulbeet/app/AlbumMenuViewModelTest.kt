@@ -489,7 +489,12 @@ class AlbumMenuViewModelTest {
         vm.decisions.decide(song, SongDecision.ADD_TO_LIBRARY)
         waitFor("it was never sent") { core.enqueuedMutations.singleOrNull() is FfiOutboxMutation.Keep }
 
+        // The post-Keep library refresh can finish after the mix opens again.
         assertFalse("the server still imports it", openAgain().let { it.isSeasonal || it.isDiscovery })
+        vm.refreshLibrarySnapshot()
+        val kept = vm.uiState.value.selectedMixDetail!!.tracks.single()
+        assertEquals("s1", kept.id)
+        assertFalse(kept.isDiscovery)
         mixSays(owned = true)
         assertFalse(openAgain().let { it.isSeasonal || it.isDiscovery })
     }
