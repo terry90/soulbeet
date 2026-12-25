@@ -193,6 +193,224 @@
     "max_chars": 40,
     "context": "Section for authorizing connected apps"
   },
+  "setup.sources.manage": {
+    "slot": "button",
+    "max_chars": 44,
+    "context": "Reopen server-wide source setup from Connections"
+  },
+  "setup.sources.back": {
+    "slot": "button",
+    "max_chars": 36,
+    "context": "Leave source setup and return to Settings"
+  },
+  "setup.sources.unavailable": {
+    "slot": "status_message",
+    "max_chars": 88,
+    "context": "A request for the current source choices failed"
+  },
+  "setup.choose_sources": {
+    "slot": "page_title",
+    "max_chars": 56,
+    "context": "Question at the top of music source setup"
+  },
+  "setup.source_hint": {
+    "slot": "setting_description",
+    "max_chars": 144,
+    "context": "The server owner chooses sources for all listeners"
+  },
+  "setup.soulseek_hint": {
+    "slot": "setting_description",
+    "max_chars": 86,
+    "context": "Short explanation below the Soulseek source"
+  },
+  "setup.soulseek_privacy": {
+    "slot": "setting_description",
+    "max_chars": 166,
+    "context": "All listeners share one outgoing account on the peer network"
+  },
+  "setup.youtube_hint": {
+    "slot": "setting_description",
+    "max_chars": 142,
+    "context": "Explain the source’s download restrictions before enabling YouTube Music"
+  },
+  "setup.netease_hint": {
+    "slot": "setting_description",
+    "max_chars": 108,
+    "context": "Download restrictions stated by NetEase provider GD Studio",
+    "protected_terms": [
+      "GD Studio"
+    ]
+  },
+  "setup.archive_hint": {
+    "slot": "setting_description",
+    "max_chars": 86,
+    "context": "Internet Archive requires no account"
+  },
+  "setup.more_sources": {
+    "slot": "button",
+    "max_chars": 28,
+    "context": "Reveal other supported music providers"
+  },
+  "setup.local_only": {
+    "slot": "button",
+    "max_chars": 34,
+    "context": "Continue with personal files only"
+  },
+  "setup.start": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Finish source selection and continue to the music library"
+  },
+  "setup.new_login": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Start using Soulseek with a new nickname",
+    "protected_terms": [
+      "Soulseek"
+    ]
+  },
+  "setup.existing_login": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Switch to the existing Soulseek login form"
+  },
+  "setup.nickname": {
+    "slot": "setting_label",
+    "max_chars": 30,
+    "context": "Public name other people will see on the network"
+  },
+  "setup.soulseek_password": {
+    "slot": "setting_label",
+    "max_chars": 30,
+    "context": "Password for the server’s Soulseek login",
+    "protected_terms": [
+      "Soulseek"
+    ]
+  },
+  "setup.make_password": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Generate a password when creating a Soulseek account"
+  },
+  "setup.new_hint": {
+    "slot": "setting_description",
+    "max_chars": 140,
+    "context": "A new Soulseek login is created on first connection and has no password reset",
+    "protected_terms": [
+      "Soulseek"
+    ]
+  },
+  "setup.existing_hint": {
+    "slot": "setting_description",
+    "max_chars": 172,
+    "context": "Signing in to Soulseek twice can disconnect another client",
+    "protected_terms": [
+      "Soulseek"
+    ]
+  },
+  "setup.share": {
+    "slot": "setting_label",
+    "max_chars": 54,
+    "context": "Explicit opt-in to publish the owner’s music to Soulseek peers",
+    "protected_terms": [
+      "Soulseek"
+    ]
+  },
+  "setup.share_hint": {
+    "slot": "setting_description",
+    "max_chars": 220,
+    "context": "Describe who can see and download current and future songs before the owner opts in",
+    "protected_terms": [
+      "Soulseek"
+    ]
+  },
+  "setup.sharing_count": {
+    "slot": "status_message",
+    "max_chars": 58,
+    "context": "Number of songs actually indexed for public Soulseek sharing"
+  },
+  "setup.indexing": {
+    "slot": "status_message",
+    "max_chars": 58,
+    "context": "While Soulseek is preparing the public file list"
+  },
+  "setup.change_login": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Replace the Soulseek credentials used by this server"
+  },
+  "setup.missing_login": {
+    "slot": "status_message",
+    "max_chars": 92,
+    "context": "Both fields are needed to connect",
+    "protected_terms": [
+      "Soulseek"
+    ]
+  },
+  "setup.generation_failed": {
+    "slot": "status_message",
+    "max_chars": 110,
+    "context": "A password could not be generated automatically"
+  },
+  "setup.login_error": {
+    "slot": "status_message",
+    "max_chars": 155,
+    "context": "Invalid Soulseek credentials or chosen nickname already in use"
+  },
+  "setup.connection_error": {
+    "slot": "status_message",
+    "max_chars": 110,
+    "context": "A successful sign-in to Soulseek could not be verified",
+    "protected_terms": [
+      "Soulseek"
+    ]
+  },
+  "setup.sharing_error": {
+    "slot": "status_message",
+    "max_chars": 159,
+    "context": "The public share state could not be verified",
+    "protected_terms": [
+      "Soulseek"
+    ]
+  },
+  "setup.storage_error": {
+    "slot": "status_message",
+    "max_chars": 135,
+    "context": "The server cannot prepare the music folder for sharing"
+  },
+  "setup.source_error": {
+    "slot": "status_message",
+    "max_chars": 100,
+    "context": "The server could not save source choices"
+  },
+  "setup.direct_error": {
+    "slot": "status_message",
+    "max_chars": 143,
+    "context": "Connection to the selected Direct Connect hub failed",
+    "protected_terms": [
+      "Direct Connect"
+    ]
+  },
+  "setup.hub_error": {
+    "slot": "status_message",
+    "max_chars": 100,
+    "context": "Both fields are needed to join a Direct Connect hub"
+  },
+  "setup.hub": {
+    "slot": "setting_label",
+    "max_chars": 27,
+    "context": "Direct Connect hub address input"
+  },
+  "setup.stopping": {
+    "slot": "setting_description",
+    "max_chars": 165,
+    "context": "Consequence of disabling an active source"
+  },
+  "setup.sharing_off": {
+    "slot": "status_message",
+    "max_chars": 42,
+    "context": "No music is being shared on Soulseek"
+  },
   "settings.slskd.title": {
     "slot": "section_title",
     "max_chars": 24,

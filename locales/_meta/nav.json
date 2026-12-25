@@ -189,6 +189,62 @@
       "Soulbeet"
     ]
   },
+  "setup.owner.title": {
+    "slot": "page_title",
+    "max_chars": 36,
+    "context": "Welcome at the first launch of the web app",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "setup.owner.subtitle": {
+    "slot": "sign_in_message",
+    "max_chars": 96,
+    "context": "The first account manages this installation"
+  },
+  "setup.owner.submit": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Create the first account on the server"
+  },
+  "setup.owner.preparing": {
+    "slot": "button",
+    "max_chars": 44,
+    "context": "While Soulbeet connects the owner and creates the first music folder"
+  },
+  "setup.owner.invalid_username": {
+    "slot": "sign_in_message",
+    "max_chars": 110,
+    "context": "A username must be safe to use as a folder name"
+  },
+  "setup.owner.invalid_password": {
+    "slot": "sign_in_message",
+    "max_chars": 88,
+    "context": "Reject the initial default password during setup"
+  },
+  "setup.owner.claimed": {
+    "slot": "sign_in_message",
+    "max_chars": 110,
+    "context": "Another browser or tab finished creating the first account"
+  },
+  "setup.owner.unavailable": {
+    "slot": "sign_in_message",
+    "max_chars": 128,
+    "context": "Retry a slow music server without changing the new credentials"
+  },
+  "setup.owner.existing": {
+    "slot": "sign_in_message",
+    "max_chars": 128,
+    "context": "Avoid overwriting a music server already in use"
+  },
+  "setup.owner.storage": {
+    "slot": "sign_in_message",
+    "max_chars": 144,
+    "context": "The server cannot create or write to the owner’s music folder",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
   "auth.choose_password_title": {
     "slot": "page_title",
     "max_chars": 40,
