@@ -130,6 +130,9 @@ internal fun AppUiState.afterRemoteSync(
     val fresh = withLibraryAnswer(track, pick, remoteQueueTracks)
     return when {
         !seasonal || pick != null || track?.isDiscovery == true -> fresh
+        // A Keep clears the pick before the first library lookup necessarily succeeds.
+        // Only a previously indexed song can be known to have disappeared from this device.
+        track == null && remoteTrackDetails?.id != id -> this
         track == null -> fresh.afterDrop(id)
         else -> fresh.copy(keptSongs = keptSongs + id)
     }

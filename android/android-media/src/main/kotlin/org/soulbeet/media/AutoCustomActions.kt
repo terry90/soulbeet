@@ -483,7 +483,8 @@ object AutoCustomActions {
                         FfiOutboxMutation.Rate(
                             songId = current.trackId,
                             rating = 1u,
-                            discoveryTrackId = current.discoveryTrackId,
+                            // A kept song can still have a preview ID for its listening history.
+                            discoveryTrackId = current.discoveryTrackId.takeIf { current.isSeasonal },
                         ),
                     )?.let { return it }
 

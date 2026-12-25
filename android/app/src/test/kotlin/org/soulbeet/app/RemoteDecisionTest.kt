@@ -9,9 +9,11 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import java.time.Duration
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -50,6 +52,7 @@ import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.core.FfiRefusedDecision
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiTrack
+import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.media.ElsewhereAct
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -821,6 +824,88 @@ class RemoteDecisionTest {
         profileSlug = "Seasonal:winter_holiday", mixSlug = "winter_holiday", status = "pending",
         createdAt = null, expiresAt = null, reasonJson = null, excludeFromCoreTaste = false, updatedAt = 0L,
     )
+
+    @Test
+    fun anOverlappingLibraryRefreshStillAppliesTheRemotePromotion() = controlling {
+        controlTv(snapshot(listOf("a", "b"), pending = true))
+        runCurrent()
+        core.waitingPicks = listOf(seasonalPick())
+        vm.refreshLibrarySnapshot(afterSync = true)
+        runCurrent()
+        assertTrue(song.isSeasonal)
+        core = ConnectRemoteControlTest.StubCoreClient(tracks = mapOf("a" to sampleTrack("a", "title", "artist")))
+        val readStarted = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        vm.coreClientProvider = {
+            object : CoreClient by core {
+                override suspend fun listDiscoveryTriage(pendingOnly: Boolean): List<FfiDiscoveryTrack> {
+                    if (readStarted.complete(Unit)) finish.await()
+                    return emptyList()
+                }
+            }
+        }
+        val completedEvent = launch { vm.refreshLibrarySnapshot(afterSync = true) }
+        readStarted.await()
+        vm.refreshLibrarySnapshot()
+        finish.complete(Unit)
+        completedEvent.join()
+        runCurrent()
+        assertFalse("a second refresh lost the promotion", song.isSeasonal || song.isDiscovery)
+    }
+
+    @Test
+    fun aDroppedSongRejectsAStaleFavoriteWithTheScreenClosed() = controlling {
+        vm.viewModelScope.cancel()
+        runCurrent()
+        val tv = online(device("tv", "Living room", snapshot(listOf("a", "b"), pending = true)))
+        val controlled = ControlledDevice(
+            context = null, repository = SoulbeetMediaRepository.shared, core = { core },
+            room = { tv }, connectState = { tv }, left = LeftDevices(), ownDeviceId = { "phone" },
+            names = { DeviceNames(emptyList()) }, scope = this,
+        )
+        ControlledPlayer.show(ControlledPlayer("tv", MediaPlaybackUiState(), {}, {}, { _, _ -> }))
+        fun playback() = checkNotNull(ControlledPlayer.current.value).playback
+        controlled.heard(tv)
+        runCurrent()
+        assertTrue(playback().isPendingDiscovery)
+        core.waitingPicks = listOf(seasonalPick())
+        controlled.synced()
+        runCurrent()
+        assertTrue(playback().isSeasonal && !playback().isPendingDiscovery)
+        core.waitingPicks = emptyList()
+        controlled.heard(FfiCurationPatch("a", null, null, dropped = true, kept = null))
+        controlled.synced()
+        runCurrent()
+        controlled.heard(tv)
+        runCurrent()
+        val current = checkNotNull(ControlledPlayer.current.value)
+        if (current.playback.currentTrackId == "a") {
+            current.decide(DecisionSong.of(current.playback), SongDecision.FAVORITE)
+        }
+        runCurrent()
+        assertTrue("sent=${core.enqueuedMutations}", core.enqueuedMutations.isEmpty())
+    }
+
+    @Test
+    fun aRemotePromotionCanArriveBeforeTheLibraryTrack() = controlling {
+        controlTv(snapshot(listOf("a", "b"), pending = true))
+        runCurrent()
+        core.waitingPicks = listOf(seasonalPick())
+        vm.refreshLibrarySnapshot(afterSync = true)
+        runCurrent()
+        assertTrue(song.isSeasonal)
+        // The server reports a promotion but getSong has not succeeded yet.
+        core.waitingPicks = emptyList()
+        vm.refreshLibrarySnapshot(afterSync = true)
+        runCurrent()
+        assertTrue("the track is still being indexed", song.isSeasonal && !song.isDiscovery)
+        core = ConnectRemoteControlTest.StubCoreClient(tracks = mapOf("a" to sampleTrack("a", "title", "artist")))
+        vm.refreshLibrarySnapshot(afterSync = true)
+        runCurrent()
+        assertEquals("a", song.trackId)
+        assertFalse(song.isSeasonal || song.isDiscovery)
+        assertFalse("a kept song should accept decisions once indexed", vm.uiState.value.isDecisionOff(song))
+    }
 
     @Test
     fun aSyncCorrectsTheOldRemoteButtonsWithTheAppClosed() = controlling {

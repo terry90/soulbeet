@@ -1310,7 +1310,9 @@ class MainViewModel @JvmOverloads constructor(
     private val resumeRevision = java.util.concurrent.atomic.AtomicLong()
 
     private val heartPresses = HeartPresses()
-    private val librarySnapshotGen = java.util.concurrent.atomic.AtomicLong(0L)
+    // Only the latest read can update the screens. It inherits any sync still to be applied.
+    private class LibraryRead(val afterSync: Boolean = false)
+    private val libraryRead = java.util.concurrent.atomic.AtomicReference(LibraryRead())
     private val localeChangeGen = java.util.concurrent.atomic.AtomicLong(0L)
     internal var localePreferenceJob: Job? = null
     private val signOut = soulbeetApp?.signOut ?: SignOut(appScope)
@@ -2541,7 +2543,7 @@ class MainViewModel @JvmOverloads constructor(
         albumGuardPreviewGen.incrementAndGet()
         runningAlbumDeletions.clear()
         libraryTracks.reset()
-        librarySnapshotGen.incrementAndGet()
+        libraryRead.set(LibraryRead())
         discoverRefreshGen.incrementAndGet()
         stopDiscoveryProgressPolling()
         lastHandledTerminalProgressKey = null
@@ -2599,7 +2601,7 @@ class MainViewModel @JvmOverloads constructor(
         savedLink?.join()
         forgetAccount(appContext, prefsStore, shareNotificationStateStore, ioDispatcher) { cancelShareNotificationWorkAction() }
         connectController.accountLeft()
-        librarySnapshotGen.incrementAndGet()
+        libraryRead.set(LibraryRead())
         clearScreens()
         return unsent
     }
@@ -6475,11 +6477,13 @@ class MainViewModel @JvmOverloads constructor(
                 ?.let { undoHost.undo(it.undoKey) }
         }
         if (!decisions.takes(known, decision)) return
+        // A widget or notification can still send the old button after the song has gone.
+        if (decision != SongDecision.RADIO && _uiState.value.isDecisionOff(known)) return
         when (decision) {
             SongDecision.DROP -> when {
                 !song.isDiscovery -> askToRemove(known)
                 // A second press must not cut short the time to undo the first.
-                !state.isDecisionOff(known) && decisions.begin(known, decision) ->
+                decisions.begin(known, decision) ->
                     dropDiscoveryTrackWithUndo(known.trackId, known.title, known.discoveryTrackId)
             }
             SongDecision.REMOVE -> askToRemove(known)
@@ -6493,11 +6497,11 @@ class MainViewModel @JvmOverloads constructor(
     /** Takes a Discovery or seasonal song into the library. Without a connection it counts all the same. */
     private fun keepPick(song: DecisionSong, decision: SongDecision) {
         val favorite = decision == SongDecision.FAVORITE_AND_KEEP
-        if (_uiState.value.isDecisionOff(song) || !decisions.begin(song, decision)) return
+        if (!decisions.begin(song, decision)) return
         val before = _uiState.value
         hiddenTriageIds.update { it + song.ids }
         // What is being read right now is from before the decision.
-        librarySnapshotGen.incrementAndGet()
+        libraryRead.updateAndGet { LibraryRead(it.afterSync) }
         // With its heart it is one press among the others of that heart.
         val press = if (favorite) {
             undoHost.withdraw(heartKey(song.trackId))
@@ -10888,7 +10892,7 @@ class MainViewModel @JvmOverloads constructor(
 
     internal suspend fun refreshLibrarySnapshot(refreshTracks: Boolean = true, afterSync: Boolean = false) {
         val core = coreClientProvider() ?: return
-        val gen = librarySnapshotGen.incrementAndGet()
+        val read = libraryRead.updateAndGet { LibraryRead(afterSync || it.afterSync) }
         val hidden = hiddenTriageIds.value
         heartPresses.beginRead()
         showRefusedChanges(core)
@@ -11014,20 +11018,29 @@ class MainViewModel @JvmOverloads constructor(
             // 2. Reload open selectedMixDetail and inlineMixPreview tracks from SQLite.
             // The mix may arrive before the song is indexed, including while a Keep is
             // being imported. A local metadata refresh must not undo that decision.
+            val keptInMix = trackSnap.keptSongs - droppedSongs.value
             suspend fun refreshMixSongs(tracks: List<FfiTrack>): List<FfiTrack>? {
                 if (tracks.isEmpty()) return null
                 val fresh = runCatching { core.getTracksByIds(tracks.map { it.id }) }
                     .getOrNull()?.associateBy { it.id } ?: return null
                 return tracks.mapNotNull { old ->
-                    fresh[old.id] ?: old.takeIf { it.id in trackSnap.keptSongs }
-                }.withKept(trackSnap.keptSongs)
+                    fresh[old.id] ?: old.takeIf { it.id in keptInMix }
+                }.withKept(keptInMix)
             }
             val openMixDetail = trackSnap.selectedMixDetail
             val refreshedMixDetailTracks = openMixDetail?.takeUnless { it.isLoading }?.let { detail ->
                 val playlist = detail.mix.navidromePlaylistId?.takeIf { it.isNotBlank() }?.let { id ->
                     runCatching { core.listTracksByPlaylist(id) }.getOrNull()?.takeIf { it.isNotEmpty() }
                 }
-                playlist?.withKept(trackSnap.keptSongs) ?: refreshMixSongs(detail.tracks)
+                if (playlist == null) {
+                    refreshMixSongs(detail.tracks)
+                } else {
+                    // A kept preview still carries the mix's seasonal flag until the playlist
+                    // supplies the library copy. Later playlist changes then apply normally.
+                    detail.tracks.filter { it.isSeasonal && it.id in keptInMix }.fold(playlist) { songs, kept ->
+                        songs.restoreItem(detail.tracks, kept.id) { it.id }
+                    }.withKept(keptInMix)
+                }
             }
             val openInlinePreview = trackSnap.inlineMixPreview
             val refreshedInlinePreviewTracks = openInlinePreview?.takeUnless { it.isLoading }?.let {
@@ -11108,12 +11121,13 @@ class MainViewModel @JvmOverloads constructor(
             val localRead = activeLocalTrackId?.let { id -> runCatching { core.getTrack(id) } }
             val freshCurrentTrack = localRead?.getOrNull()
             val freshCurrentDiscovery = activeLocalTrackId?.let { id -> discovery.firstOrNull { it.songId == id } }
-            // Sync removes the pending row for both decisions. Only an addition leaves a library track.
+            // Both decisions clear the pick. A Keep can arrive before the first local track does.
             val wasSeasonal = shownBefore?.isSeasonal == true && shownBefore.trackId == activeLocalTrackId
-            val knownPick = wasSeasonal && (trackSnap.currentDiscoveryInfo?.songId == activeLocalTrackId ||
-                trackSnap.currentTrackDetails?.leavesWithSeason == true)
-            val removed = afterSync && knownPick && pending != null && freshCurrentDiscovery == null &&
-                localRead?.isSuccess == true && freshCurrentTrack == null
+            val indexed = trackSnap.currentTrackDetails?.takeIf { it.id == activeLocalTrackId }
+            val knownPick = wasSeasonal &&
+                (trackSnap.currentDiscoveryInfo?.songId == activeLocalTrackId || indexed?.leavesWithSeason == true)
+            val missing = knownPick && freshCurrentDiscovery == null && freshCurrentTrack == null
+            val removed = read.afterSync && missing && indexed != null && pending != null && localRead?.isSuccess == true
             val staysSeasonal = when {
                 freshCurrentDiscovery != null -> freshCurrentDiscovery.isSeasonal
                 freshCurrentTrack?.isDiscovery == true -> freshCurrentTrack.isSeasonal
@@ -11121,10 +11135,10 @@ class MainViewModel @JvmOverloads constructor(
                 pending == null -> true
                 knownPick -> false
                 // A mix can arrive before its first local row. Unknown still means a preview.
-                afterSync -> runCatching { core.classifyDiscovery(freshCurrentTrack.id) }.getOrNull() != false
+                read.afterSync -> runCatching { core.classifyDiscovery(freshCurrentTrack.id) }.getOrNull() != false
                 else -> true
             }
-            val remoteId = trackSnap.controlledSnapshot?.songId?.takeIf { afterSync && pending != null }
+            val remoteId = trackSnap.controlledSnapshot?.songId?.takeIf { read.afterSync && pending != null }
             val remoteRead = remoteId?.let { id -> runCatching { core.getTrack(id) } }
             val remotePick = remoteId?.let { id -> discovery.firstOrNull { it.songId == id } }
             val localQueueIds = trackSnap.playback.queueTrackIds
@@ -11142,10 +11156,10 @@ class MainViewModel @JvmOverloads constructor(
                 null
             }
 
-            if (librarySnapshotGen.get() != gen) return@withContext
+            if (libraryRead.get() !== read) return@withContext
 
             _uiState.update { state ->
-                if (librarySnapshotGen.get() != gen) return@update state
+                if (libraryRead.get() !== read) return@update state
                 val mergedPins = buildList {
                     for (pin in pins) {
                         if (pin.target !in state.unpinningTargets) {
@@ -11256,7 +11270,7 @@ class MainViewModel @JvmOverloads constructor(
                     } else {
                         state.currentTrackDetails
                     },
-                    currentDiscoveryInfo = if (sameActiveTrack) {
+                    currentDiscoveryInfo = if (sameActiveTrack && (!missing || removed)) {
                         freshCurrentDiscovery
                     } else {
                         state.currentDiscoveryInfo
@@ -11279,13 +11293,12 @@ class MainViewModel @JvmOverloads constructor(
             // NowPlayingSheet reflect cross-device star/rating/keep/cache changes immediately.
             val latestState = _uiState.value
             // A decision made here or on the lock screen while this was read is newer.
-            if (activeLocalTrackId == null || latestState.playback.currentTrackId != activeLocalTrackId ||
-                mediaRepository.playbackState.value.toTrackActionContext() != shownBefore ||
-                librarySnapshotGen.get() != gen
-            ) return@withContext
-            if (removed) {
+            val stillCurrent = latestState.playback.currentTrackId == activeLocalTrackId &&
+                mediaRepository.playbackState.value.toTrackActionContext() == shownBefore &&
+                libraryRead.get() === read
+            if (stillCurrent && removed) {
                 withContext(Dispatchers.Main.immediate) {
-                    if (librarySnapshotGen.get() == gen &&
+                    if (libraryRead.get() === read &&
                         mediaRepository.playbackState.value.toTrackActionContext() == shownBefore
                     ) {
                         applyRemoteCurationPatch(
@@ -11294,7 +11307,7 @@ class MainViewModel @JvmOverloads constructor(
                         )
                     }
                 }
-            } else if (freshCurrentTrack != null && (!latestState.isRemoteControlling || wasSeasonal)) {
+            } else if (stillCurrent && freshCurrentTrack != null && (!latestState.isRemoteControlling || wasSeasonal)) {
                 latestState.playback.toTrackActionContext()?.let { ctx ->
                     mediaRepository.updateTrackContext(
                         ctx.copy(
@@ -11307,6 +11320,9 @@ class MainViewModel @JvmOverloads constructor(
                         ),
                     )
                 }
+            }
+            if (read.afterSync && pending != null && localRead?.isFailure != true && remoteRead?.isFailure != true) {
+                libraryRead.compareAndSet(read, LibraryRead())
             }
         }
     }

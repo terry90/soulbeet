@@ -322,6 +322,22 @@ class LockScreenDecisionTest {
     }
 
     @Test
+    fun aLockScreenRatingAfterPromotionTargetsTheLibrarySong() =
+        playing(isDiscovery = true, signedIn = true, isSeasonal = true) {
+            shows("Add to favorites and library", "1★ & Skip")
+            waitFor("pending row before promotion") { vm.uiState.value.currentDiscoveryInfo != null }
+            core.songs.computeIfPresent("song") { _, it -> it.copy(isDiscovery = false, isSeasonal = false) }
+            core.synced()
+            waitFor("synced") { vm.uiState.value.currentTrackDetails?.isDiscovery == false && vm.uiState.value.currentDiscoveryInfo == null }
+            shows("Add to favorites", "1★ & Skip")
+            assertEquals(SessionResult.RESULT_SUCCESS, press(lockScreen.customLayout[1]))
+            waitFor("the one-star rating") { core.sent.any { it is FfiOutboxMutation.Rate } }
+            val rating = core.sent.filterIsInstance<FfiOutboxMutation.Rate>().single()
+            assertEquals("song", rating.songId)
+            assertEquals(null, rating.discoveryTrackId)
+        }
+
+    @Test
     fun promotionWithoutAStoredRowRestoresTheOneStarWarning() = playing(isDiscovery = true, signedIn = true, isSeasonal = true) {
         shows("Add to favorites and library", "1★ & Skip")
         core.stub.oneStarKnown = true
@@ -335,6 +351,26 @@ class LockScreenDecisionTest {
         assertTrue("seasonal=$seasonal, sent=${core.sent}, undo=${vm.uiState.value.undoNotice}",
             core.sent.isEmpty() && !seasonal && vm.uiState.value.undoNotice != null)
     }
+
+    @Test
+    fun aSeasonalPromotionCanArriveBeforeTheLocalTrackIsIndexed() =
+        playing(isDiscovery = true, signedIn = true, isSeasonal = true) {
+            shows("Add to favorites and library", "1★ & Skip")
+            waitFor("pending row before promotion") { vm.uiState.value.currentDiscoveryInfo != null }
+            val removed = mutableListOf<String>()
+            vm.removeUpcomingTrackFromQueueAction = { removed += it }
+            // The mix supplied the playing song and the pending row arrived before the track.
+            val track = checkNotNull(core.songs.remove("song"))
+            vm.updateUiStateForTest { it.copy(currentTrackDetails = null) }
+            core.synced()
+            settle()
+            core.songs["song"] = track.copy(isDiscovery = false, isSeasonal = false)
+            core.synced()
+            settle()
+            assertTrue("removed=$removed", removed.isEmpty())
+            assertFalse(vm.uiState.value.isDecisionOff(song))
+            shows("Add to favorites", "1★ & Skip")
+        }
 
     @Test
     fun aSeasonalSongRemovedElsewhereLosesItsActions() = playing(isDiscovery = true, signedIn = true, isSeasonal = true) {
@@ -353,7 +389,8 @@ class LockScreenDecisionTest {
         assertTrue(vm.uiState.value.isDecisionOff(song))
         shows()
         decide(SongDecision.FAVORITE)
-        assertTrue(core.sent.isEmpty())
+        settle()
+        assertTrue("sent=${core.sent}", core.sent.isEmpty())
     }
 
     @Test

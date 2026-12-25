@@ -3717,7 +3717,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             confirmPreview(known.trackId, known.discoveryTrackId)
             repository.updatePlay(scrobbleTracker.snapshot())
         }
-        val updated = shown.copy(discoveryTrackId = known.discoveryTrackId)
+        val updated = if (shown.isPendingDiscovery || shown.isSeasonal) {
+            shown.copy(discoveryTrackId = known.discoveryTrackId)
+        } else shown
         currentTrackContext = updated
         refreshActiveMetadata(updated)
         publishControllerCustomLayouts(updated, repository.playbackState.value.librarySecondaryAction)

@@ -233,6 +233,11 @@ internal class ControlledDevice(
     fun heard(patch: FfiCurationPatch) {
         val there = ControlledPlayer.current.value?.takeUnless { hasScreen } ?: return
         val songId = patch.songId.trim()
+        if (patch.dropped == true) {
+            // The player can keep reporting this song while it finishes.
+            repository.songIsGone(songId)
+            return
+        }
         if (patch.kept == true || patch.starred == true) kept = kept + songId
         if (there.playback.currentTrackId != songId) return
         show(there.deviceId, there.playback.copy(isStarred = patch.starred ?: there.playback.isStarred).withKept(kept))
@@ -295,6 +300,7 @@ internal class ControlledDevice(
 
     private suspend fun decide(deviceId: String, song: DecisionSong, decision: SongDecision): Boolean {
         val songId = song.trackId
+        if (songId in repository.goneSongIds.value) return true
         // Two presses on the same song: the first one has decided.
         val shown = ControlledPlayer.current.value?.playback?.takeIf { it.currentTrackId == songId } ?: return true
         if (shown.isPendingDiscovery != song.isDiscovery || shown.isStarred != song.isStarred) return true
@@ -320,6 +326,8 @@ internal class ControlledDevice(
             SongDecision.REMOVE, SongDecision.RADIO -> return false
         }
         if (decision == SongDecision.DROP && !reach(deviceId) { it.removalsOf(songId) }) return false
+        // A confirmed removal can arrive while waiting for the core or the device.
+        if (songId in repository.goneSongIds.value) return true
         if (runCatching { core.enqueueMutation(change) }.isFailure) return false
         context?.let { runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(it) } }
         if (decision == SongDecision.DROP) leaves(deviceId, songId) else heard(change.asPatch(songId))
