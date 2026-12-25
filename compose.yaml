@@ -5,7 +5,7 @@
 
 services:
   soulbeet:
-    image: ${SOULBEET_IMAGE:-docker.io/docccccc/soulbeet}:${SOULBEET_TAG:-latest}
+    image: ${SOULBEET_IMAGE:-docker.io/docccccc/soulbeet}:${SOULBEET_TAG:-latest-full}
     container_name: soulbeet
     restart: unless-stopped
     # Optional: run non-root once host volumes (./soulbeet-data, downloads, music) are

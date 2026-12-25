@@ -45,7 +45,7 @@ Requires Docker and Docker Compose (AMD64 and ARM64 supported).
    - Follow the **Admin Setup Checklist** on Home. Link Navidrome in **Settings > Account**. Add your slskd API key or enable another download source in **Settings > Connections**. Check **Service status** in **Settings > System**.
    - On an empty library, open **Home** to import a public playlist from Spotify, YouTube Music, Deezer or ListenBrainz, scan a music folder, or set up an assistant. You can dismiss the guide and bring it back while your library is empty.
 
-Want AcoustID fingerprinting (`:latest-medium`) or cover art, lyrics, ReplayGain, YouTube Music, and local audio analysis for Endless playback, Daily Mixes, Play a Mood, and Track Sound Profiles (`:latest-full`)? Set `SOULBEET_TAG=latest-medium` or `SOULBEET_TAG=latest-full` in `.env`:
+The Compose stack uses the **Full** image by default. For a smaller install, set `SOULBEET_TAG=latest` (Light) or `SOULBEET_TAG=latest-medium` (Medium) in `.env`. The `:latest` tag still points to Light.
 
 <table>
   <thead>
