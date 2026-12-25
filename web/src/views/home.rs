@@ -1167,7 +1167,9 @@ fn SessionHome(user_id: String) -> Element {
         .as_ref()
         .filter(|boot| boot.user_id == user_id)
         .map(|boot| boot.navidrome.is_some());
-    let check_albums = shelves_empty
+    // A single imported song can immediately generate mixes. Keep the actual
+    // album in reach until the new owner has listening history of their own.
+    let check_albums = (shelves_empty || (owner && recent_albums.is_empty()))
         && !offline_only
         && has_session == Some(true)
         && matches!(
@@ -1228,9 +1230,12 @@ fn SessionHome(user_id: String) -> Element {
     if waiting_health && library == HomeLibrary::Checking && health_stalled() == Some(true) {
         library = HomeLibrary::Unavailable;
     }
-    let albums = match newest_page {
-        Some(Ok(albums)) if library == HomeLibrary::RecentlyAdded => albums,
-        _ => recent_albums,
+    let show_newest = library == HomeLibrary::RecentlyAdded
+        || (library == HomeLibrary::Shelves && check_albums);
+    let albums = if show_newest {
+        newest_page.and_then(Result::ok).unwrap_or_default()
+    } else {
+        recent_albums
     };
     let has_music =
         home_ready && matches!(library, HomeLibrary::Shelves | HomeLibrary::RecentlyAdded);
@@ -1303,7 +1308,7 @@ fn SessionHome(user_id: String) -> Element {
         }
     }
     cards.retain(|card| !card.removed(player));
-    let recently_added = library == HomeLibrary::RecentlyAdded && cards.is_empty();
+    let recently_added = show_newest && cards.is_empty();
     // Navidrome's recent albums are a listening history without precise bookmarks.
     if recently_added || library == HomeLibrary::Shelves {
         for album in &albums {

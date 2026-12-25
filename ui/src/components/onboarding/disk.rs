@@ -185,6 +185,7 @@ pub(super) fn DiskPanel(
         p {
             id: PATH_MISSING,
             role: "alert",
+            hidden: compose_path.is_some(),
             class: "mt-[4px] min-h-[18px] text-[13px] leading-[18px] text-beet-crimson-text break-words",
             if path_missing() {
                 "{t.home_onboarding_disk_empty_external_hint()}"
