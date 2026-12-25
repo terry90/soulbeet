@@ -3,6 +3,7 @@ package org.soulbeet.app.data
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
@@ -179,8 +180,16 @@ class AppPreferencesStore internal constructor(
 
     private val television by lazy { context.isTelevision }
 
-    private fun defaultDeviceName(): String =
-        if (television) context.getString(R.string.android_tv_name) else phoneDeviceName()
+    private fun defaultDeviceName(): String = if (television) tvDeviceName() else phoneDeviceName()
+
+    private fun tvDeviceName(): String =
+        Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+            .orEmpty().trim().take(MAX_DEVICE_NAME_CHARS)
+            .ifBlank { context.getString(R.string.android_tv_name) }
+
+    /** Older versions saved the same name on every TV, so that one was never chosen. */
+    private fun savedDeviceName(prefs: Preferences): String = prefs[KEY_DEVICE_NAME].orEmpty()
+        .takeUnless { television && it == context.getString(R.string.android_tv_name) }.orEmpty()
 
     // Called on the core's blocking I/O pool at the start of each transfer.
     internal val audioStorage = DeviceAudioStorage(context) {
@@ -250,7 +259,7 @@ class AppPreferencesStore internal constructor(
             role = prefs[KEY_USER_ROLE].orEmpty(),
             navidrome = naviCreds,
             deviceId = prefs[KEY_DEVICE_ID].orEmpty(),
-            deviceName = prefs[KEY_DEVICE_NAME].orEmpty().ifBlank { defaultDeviceName() },
+            deviceName = savedDeviceName(prefs).ifBlank { defaultDeviceName() },
             oledMode = prefs[KEY_OLED_MODE] ?: false,
             localePreference = prefs[KEY_UI_LOCALE]?.trim()?.takeIf { it.isNotEmpty() },
             offlineOnly = prefs[KEY_OFFLINE_ONLY] ?: false,
