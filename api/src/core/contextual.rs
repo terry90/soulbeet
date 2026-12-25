@@ -1275,6 +1275,21 @@ pub(crate) async fn list_mix_definitions_in(
     Ok(defs)
 }
 
+/// Serialize definition edits with the final import of a song into this mix.
+async fn lock_mix(slug: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    crate::core::playlists::lock(&format!("contextual-mix:{slug}")).await
+}
+
+/// Downloads and playlist requests can outlive the definition that started them.
+pub(crate) async fn lock_current_mix(
+    db: &SqlitePool,
+    mix: &ContextualMixDefinition,
+) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, String> {
+    let guard = lock_mix(&mix.slug).await;
+    let current = ContextualMixDefinitionRow::current_in(db, &mix.slug).await?;
+    Ok((current.as_ref() == Some(mix)).then_some(guard))
+}
+
 /// Creates or updates a contextual mix definition.
 /// - Non-admins create/update private mixes (`owner_user_id = Some(ctx.user_id)`).
 /// - Admins may also create/update global mixes (`req.global == true`) or edit built-in parameters.
@@ -1403,7 +1418,7 @@ pub(crate) async fn upsert_mix_definition_in(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("custom_mix");
-        crate::core::vibe::derive_unique_custom_slug(db, &ctx.user_id, base_title).await?
+        crate::core::vibe::derive_unique_custom_slug(db, base_title).await?
     } else {
         canonical_slug(&req.slug)?
     };
@@ -1415,6 +1430,7 @@ pub(crate) async fn upsert_mix_definition_in(
             "Slug prefix 'taste_island_' is reserved for automatic daily mixes",
         ));
     }
+    let _mix = lock_mix(&slug).await;
     let existing = ContextualMixDefinitionRow::get_by_slug_in(db, &slug)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
@@ -1429,6 +1445,16 @@ pub(crate) async fn upsert_mix_definition_in(
                 format!("Mix '{slug}' is unavailable or cannot be modified"),
             ));
         }
+    } else if DiscoveryTrackRow::has_staged_pack_in(db, &slug, None)
+        .await
+        .map_err(|e| database_failure(Stage::Input, e))?
+    {
+        return Err(Failure::new(
+            FailureCode::InvalidInput,
+            Stage::Input,
+            RetryAdvice::NotRetryable,
+            format!("Mix '{slug}' is unavailable or cannot be modified"),
+        ));
     }
 
     let built_in = existing.as_ref().is_some_and(|e| e.built_in);
@@ -1538,6 +1564,7 @@ pub(crate) async fn delete_mix_definition_in(
     slug: &str,
 ) -> Result<(), Failure> {
     let slug = canonical_slug(slug)?;
+    let _mix = lock_mix(&slug).await;
     let existing = ContextualMixDefinitionRow::get_by_slug_in(db, &slug)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?
@@ -1569,12 +1596,24 @@ pub(crate) async fn delete_mix_definition_in(
         ));
     }
 
-    let ends = crate::core::discovery::ends_of_mix_in(db, &existing)
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| database_failure(Stage::Input, e.to_string()))?;
+    let ends = crate::core::discovery::ends_of_mix_in(&mut tx, &existing)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
-    ContextualMixDefinitionRow::delete_by_slug_in(db, &slug, &ends)
+    ContextualMixDefinitionRow::delete_by_slug_in(
+        &mut tx,
+        &slug,
+        existing.owner_user_id.as_deref(),
+        &ends,
+    )
+    .await
+    .map_err(|e| database_failure(Stage::Input, e))?;
+    tx.commit()
         .await
-        .map_err(|e| database_failure(Stage::Input, e))?;
+        .map_err(|e| database_failure(Stage::Input, e.to_string()))?;
     match existing.owner_user_id.as_deref() {
         None => crate::events::notify_all_users(
             &[shared::events::StateDomain::Mixes],
@@ -4667,15 +4706,23 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
                 }
             };
 
-            if let Err(e) = ContextualMixStateRow::upsert_playlist_id_in(
-                db,
-                user_id,
-                &def.slug,
-                Some(&playlist_id),
-                expires_at.as_deref(),
-            )
-            .await
-            {
+            // The request may have outlived its mix. Roll back a newly created playlist
+            // in that case, just as when persisting its id fails.
+            let saved = match lock_current_mix(db, def).await {
+                Ok(Some(_guard)) => {
+                    ContextualMixStateRow::upsert_playlist_id_in(
+                        db,
+                        user_id,
+                        &def.slug,
+                        Some(&playlist_id),
+                        expires_at.as_deref(),
+                    )
+                    .await
+                }
+                Ok(None) => Err("seasonal mix changed".to_string()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = saved {
                 failed = true;
                 if created_new {
                     let undone = match navi.delete_smart_playlist(&playlist_id).await {
@@ -4709,7 +4756,7 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
                         user_id,
                         &def.slug,
                         None,
-                        st.expires_at.as_deref(),
+                        None,
                     )
                     .await
                     {
@@ -4783,7 +4830,8 @@ async fn cleanup_orphaned_seasonal_states_in(
         }
         let has_pending = pending
             .iter()
-            .any(|t| t.pack_slug.as_deref() == Some(st.slug.as_str()));
+            .any(|t| t.pack_slug.as_deref() == Some(st.slug.as_str()))
+            || DiscoveryTrackRow::has_staged_pack_in(db, &st.slug, Some(user_id)).await?;
         if !has_pending {
             let cleaned = match st.navidrome_playlist_id.as_deref() {
                 Some(pl_id) => delete_seasonal_smart_playlist(navi, &st.slug, pl_id, user_id).await,
@@ -4810,7 +4858,7 @@ async fn cleanup_orphaned_seasonal_states_in(
                         user_id,
                         &st.slug,
                         None,
-                        st.expires_at.as_deref(),
+                        None,
                     )
                     .await
                     {
@@ -4907,7 +4955,7 @@ pub(crate) async fn cleanup_stale_seasonal_playlists_in(
                 user_id,
                 &def.slug,
                 None,
-                st.expires_at.as_deref(),
+                None,
             )
             .await
             {

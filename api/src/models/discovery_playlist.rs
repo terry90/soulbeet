@@ -269,18 +269,38 @@ impl DiscoveryTrackRow {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
-    /// The users with songs of the seasonal mix `slug` that are still staged.
-    pub(crate) async fn users_with_pending_pack_in(
+    pub(crate) async fn has_staged_pack_in(
         db: &sqlx::SqlitePool,
         slug: &str,
-    ) -> Result<Vec<String>, String> {
+        user: Option<&str>,
+    ) -> Result<bool, String> {
         sqlx::query_scalar(
-            "SELECT DISTINCT f.user_id FROM discovery_tracks t JOIN folders f ON f.id = t.folder_id \
-             WHERE t.pack_slug = ? AND t.status = ?",
+            "SELECT EXISTS(SELECT 1 FROM discovery_tracks t JOIN folders f ON f.id = t.folder_id
+             WHERE t.pack_slug = ?1 AND (?2 IS NULL OR f.user_id = ?2)
+             AND t.status IN ('Pending', 'Promoting', 'Removing'))",
         )
         .bind(slug)
-        .bind(DiscoveryStatus::Pending.to_string())
-        .fetch_all(db)
+        .bind(user)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
+    }
+
+    pub(crate) async fn staged_dates_in(
+        conn: &mut sqlx::SqliteConnection,
+        slug: &str,
+        owner: Option<&str>,
+    ) -> Result<Vec<(String, String, Option<String>)>, String> {
+        sqlx::query_as(
+            "SELECT f.user_id, t.created_at, s.expires_at FROM discovery_tracks t
+             JOIN folders f ON f.id = t.folder_id
+             LEFT JOIN contextual_mix_states s ON s.user_id = f.user_id AND s.slug = t.pack_slug
+             WHERE t.pack_slug = ?1 AND (?2 IS NULL OR f.user_id = ?2)
+             AND t.status IN ('Pending', 'Promoting', 'Removing')",
+        )
+        .bind(slug)
+        .bind(owner)
+        .fetch_all(conn)
         .await
         .map_err(|e| e.to_string())
     }

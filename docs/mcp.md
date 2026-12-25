@@ -360,7 +360,7 @@ MCP source searches require [Soulseek](configuration.md#soulseek). When it is di
 
 - `set_rating`: sets the user's own rating of a song or album; a 1-star song rating and any rating of a pending discovery track other than clearing it are refused.
 - `set_star`: adds a song or album to the user's favorites or removes it.
-- `update_settings` turns one-star deletion off, toggles `accept_shares` and changes Discovery mixes, seasonal mixes, live recording preferences, profiles, track counts, review periods and playlist names. Connected apps cannot change [preview history](clients.md#discovery-previews-in-listening-history), enable deletion or adjust the minimum rating to keep a pick.
+- `update_settings` turns one-star deletion off, toggles `accept_shares` and changes Discovery mixes, seasonal mixes, live recording preferences, profiles, track counts, review periods and playlist names. When seasonal mixes are turned off, unkept songs from mixes without dates expire 30 days after download. The next cleanup can delete songs already past that age. Connected apps cannot change [preview history](clients.md#discovery-previews-in-listening-history), enable deletion or adjust the minimum rating to keep a pick.
 
 ### Discovery
 
