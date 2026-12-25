@@ -181,6 +181,19 @@ Global shortcuts are active across both Web and Desktop whenever focus is outsid
 
 The search field at the top names the keys of your computer: `Ctrl K` on Windows and Linux, `⌘K` on macOS.
 
+### Lyrics
+
+Synced lyrics follow the song line by line on the web, desktop and Android. Click or tap a line to go there. The line being sung fills with colour: word by word where the words are timed, and from top to bottom where only the line is. With reduced motion turned on, the line lights up as a whole.
+
+Word times come from the first place that has them:
+
+1. **Your own files.** Navidrome reads them from enhanced LRC (`[00:12.00]<00:12.00>Hold <00:12.40>on`), TTML or Lyricsfile lyrics and passes them on.
+2. **[LRCLIB](https://lrclib.net).** For lyrics that are timed by line only, the server asks LRCLIB for the same recording, by artist, title and length. It adds the times to lines with the same words at about the same moment and leaves every other line as it is, so lyrics you corrected or moved to fit your recording stay yours.
+
+The server remembers the answer for 12 hours. When LRCLIB is slow or cannot be reached, the lyrics appear without word times. Lyrics files next to your music are not changed, and new ones from LRCLIB stay timed by line so that other Subsonic players can read them.
+
+LRCLIB is open to everyone: word times published there reach every player that reads them.
+
 ### Album pages and the player bar
 
 - The top of an album says what all its songs share: artist, year, number of songs, length and format. A song only says what is different, such as a guest artist or another format. A format is shown for the album when it is known for every song. Songs have the number of their file if the album has one disc and every song a number of its own, otherwise the number of their place on the page.

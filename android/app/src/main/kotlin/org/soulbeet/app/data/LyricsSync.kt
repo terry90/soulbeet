@@ -6,6 +6,15 @@ package org.soulbeet.app.data
 data class LyricLine(
     val startMs: Long?,
     val text: String,
+    /** When each word is sung; empty where only the line is timed. Their texts make up [text]. */
+    val words: List<LyricWord> = emptyList(),
+)
+
+/** One word of a [LyricLine] with the space after it. [endMs] is null when the next word follows at once. */
+data class LyricWord(
+    val startMs: Long,
+    val endMs: Long?,
+    val text: String,
 )
 
 /**

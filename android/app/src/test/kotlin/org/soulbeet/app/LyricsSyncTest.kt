@@ -2,10 +2,18 @@ package org.soulbeet.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.soulbeet.app.data.LyricFill
 import org.soulbeet.app.data.LyricLine
 import org.soulbeet.app.data.LyricsSync
+import org.soulbeet.app.data.SoulbeetApiClient
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class LyricsSyncTest {
 
     @Test
@@ -82,5 +90,39 @@ class LyricsSyncTest {
         )
         assertEquals(-1, LyricsSync.findActiveLyricIndex(unsynced, positionMs = 15_000L))
         assertEquals(-1, LyricsSync.findActiveLyricIndex(emptyList(), positionMs = 15_000L))
+    }
+
+    @Test
+    fun wordsOfTheServerFillOneAfterTheOther() {
+        val line = SoulbeetApiClient.parseLyricsResponse(
+            """[{"synced":true,"lines":[{"start_ms":1000,"text":"Hold on now","words":[
+                {"start_ms":900,"text":"Hold "},{"start_ms":1400,"end_ms":1600,"text":"on "},{"start_ms":3000,"text":"now"}
+            ]},{"start_ms":3200,"text":"No words"}]}]""",
+        )!!.lines.first()
+        assertEquals(
+            LyricFill.Words(
+                listOf(
+                    LyricFill.Word(0, 5, 1_000L, 400L),
+                    LyricFill.Word(5, 8, 1_400L, 200L),
+                    LyricFill.Word(8, 11, 3_000L, 200L),
+                ),
+            ),
+            LyricFill.of(line, 3_200L),
+        )
+        // Words that do not make up the line would colour the wrong letters.
+        assertTrue(LyricFill.of(line.copy(text = "Hold on"), 3_200L) is LyricFill.Sweep)
+    }
+
+    @Test
+    fun linesWithoutWordTimesSweepWithoutRunningIntoTheNext() {
+        fun sweep(next: Long?) =
+            (LyricFill.of(LyricLine(10_000L, "Cut my life into pieces"), next) as LyricFill.Sweep).durationMs
+        val natural = sweep(null)
+        assertTrue("$natural", natural in 1_500L..3_000L)
+        assertEquals(850L, sweep(11_000L))
+        assertTrue("not across a solo", sweep(60_000L) <= natural * 17 / 10)
+        assertEquals(200L, sweep(10_000L))
+        assertNull(LyricFill.of(LyricLine(1_000L, " "), null))
+        assertNull(LyricFill.of(LyricLine(null, "Plain"), null))
     }
 }

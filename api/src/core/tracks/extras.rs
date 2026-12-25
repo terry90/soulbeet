@@ -17,7 +17,7 @@ use soulbeet::navidrome::models::NativeSong;
 use tracing::info;
 
 use super::{
-    find_sidecars, is_inside_discovery, trigger_and_wait_scan, ScanWaitOutcome, TrackSelection,
+    find_sidecars, is_inside_discovery, trigger_and_wait_scan, word_lyrics, ScanWaitOutcome, TrackSelection,
     ALBUM_MAX_TRACKS, SCAN_WAIT_MAX, SONGS_PER_CALL,
 };
 use crate::auth::UserCtx;
@@ -288,6 +288,68 @@ impl LiveExtrasFetcher {
         Ok(pick_best_lrclib_result(
             &items, artist, title, album, duration_s,
         ))
+    }
+
+    /// The lines of this recording with word times that people published on LRCLIB; empty when
+    /// there are none.
+    pub(super) async fn fetch_published_words(
+        &self,
+        artist: &str,
+        title: &str,
+        duration_s: u32,
+    ) -> Result<Vec<TrackLyricLine>, String> {
+        let duration = duration_s.to_string();
+        let named = [("artist_name", artist), ("track_name", title), ("duration", &duration)];
+        let words = |found: Option<LrcLibPublished>| {
+            found
+                .and_then(|item| item.lyricsfile)
+                .map(|yaml| word_lyrics::parse_lyricsfile(&yaml))
+                .filter(|lines| !lines.is_empty())
+        };
+        if let Some(lines) = words(self.ask_lrclib("get", &named).await?) {
+            return Ok(lines);
+        }
+        // Another release of the same recording may have them.
+        let query = format!("{artist} {title}");
+        let found: Vec<LrcLibListed> = self
+            .ask_lrclib("v2/search", &[("q", query.as_str())])
+            .await?
+            .unwrap_or_default();
+        let gap = |item: &LrcLibListed| (item.duration.unwrap_or(f64::MAX) - f64::from(duration_s)).abs();
+        let Some(best) = found
+            .iter()
+            .filter(|item| {
+                item.has_word_sync
+                    && word_lyrics::same_name(&item.track_name, title)
+                    && word_lyrics::same_name(&item.artist_name, artist)
+                    && gap(item) <= word_lyrics::SAME_RECORDING_SECS
+            })
+            .min_by(|a, b| gap(a).total_cmp(&gap(b)))
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(words(self.ask_lrclib(&format!("get/{}", best.id), &[]).await?).unwrap_or_default())
+    }
+
+    async fn ask_lrclib<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Option<T>, String> {
+        let resp = self
+            .client
+            .get(format!("{}/api/{path}", self.lrclib_base))
+            .query(query)
+            .send()
+            .await
+            .map_err(|e| format!("LRCLIB request failed: {e}"))?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(format!("LRCLIB returned HTTP {}", resp.status().as_u16()));
+        }
+        read_capped_json(resp, MAX_LYRICS_BYTES, "LRCLIB").await.map(Some)
     }
 
     /// The front cover of a release: a small one for a gap, else the largest that can be had.
@@ -615,6 +677,28 @@ struct LrcLibSearchItem {
     plain_lyrics: Option<String>,
 }
 
+/// A record of LRCLIB with the file that holds its word times.
+#[derive(Deserialize)]
+struct LrcLibPublished {
+    #[serde(default)]
+    lyricsfile: Option<String>,
+}
+
+/// A search result of LRCLIB that says whether there are word times, without the lyrics.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LrcLibListed {
+    id: i64,
+    #[serde(default)]
+    track_name: String,
+    #[serde(default)]
+    artist_name: String,
+    #[serde(default)]
+    duration: Option<f64>,
+    #[serde(default)]
+    has_word_sync: bool,
+}
+
 /// Computes token-overlap similarity in `[0.0, 1.0]` between two normalized music strings.
 fn text_similarity(a: &str, b: &str) -> f64 {
     let na = normalize_for_matching(a);
@@ -822,6 +906,7 @@ pub(crate) fn parse_lrc(
         plain_lines.push(TrackLyricLine {
             start_ms: None,
             text: raw_line.trim_end().to_string(),
+            words: Vec::new(),
         });
     }
 
@@ -838,6 +923,7 @@ pub(crate) fn parse_lrc(
                 .map(|(ms, _, text)| TrackLyricLine {
                     start_ms: Some(ms),
                     text,
+                    words: Vec::new(),
                 })
                 .collect(),
         };
@@ -2037,11 +2123,11 @@ mod tests {
         assert_eq!(
             parsed.lines,
             vec![
-                TrackLyricLine { start_ms: Some(12_340), text: "First verse line".into() },
-                TrackLyricLine { start_ms: Some(25_123), text: "Millisecond precision".into() },
-                TrackLyricLine { start_ms: Some(40_500), text: "Repeated chorus".into() },
-                TrackLyricLine { start_ms: Some(65_200), text: "Colon fractional line".into() },
-                TrackLyricLine { start_ms: Some(80_000), text: "Repeated chorus".into() },
+                TrackLyricLine { start_ms: Some(12_340), text: "First verse line".into(), words: Vec::new() },
+                TrackLyricLine { start_ms: Some(25_123), text: "Millisecond precision".into(), words: Vec::new() },
+                TrackLyricLine { start_ms: Some(40_500), text: "Repeated chorus".into(), words: Vec::new() },
+                TrackLyricLine { start_ms: Some(65_200), text: "Colon fractional line".into(), words: Vec::new() },
+                TrackLyricLine { start_ms: Some(80_000), text: "Repeated chorus".into(), words: Vec::new() },
             ]
         );
     }
@@ -2054,8 +2140,8 @@ mod tests {
         assert_eq!(
             parsed.lines,
             vec![
-                TrackLyricLine { start_ms: None, text: "I'm a high school lover".into() },
-                TrackLyricLine { start_ms: None, text: "And you're my favorite flavor".into() },
+                TrackLyricLine { start_ms: None, text: "I'm a high school lover".into(), words: Vec::new() },
+                TrackLyricLine { start_ms: None, text: "And you're my favorite flavor".into(), words: Vec::new() },
             ]
         );
 
@@ -2130,6 +2216,52 @@ mod tests {
         assert_eq!(found.content, "[00:10.00] I'm a high school lover");
     }
 
+    #[tokio::test]
+    async fn published_words_come_from_the_exact_song_or_the_same_recording_elsewhere() {
+        use axum::extract::{Path as UrlPath, Query};
+        const WORDS: &str = "lines:\n- text: Hold on\n  start_ms: 1000\n  words:\n  - text: 'Hold '\n    start_ms: 1000\n  - text: 'on'\n    start_ms: 1400\n";
+        let listed = |id: i64, title: &str, duration: f64, words: bool| {
+            serde_json::json!({"id": id, "trackName": title, "artistName": "Air", "duration": duration, "hasWordSync": words})
+        };
+        let list = serde_json::json!([
+            listed(1, "Playground Love", 213.0, false),
+            listed(2, "Playground Hate", 213.0, true),
+            listed(3, "Playground Love", 240.0, true),
+            listed(4, "Playground Love (Remastered)", 212.0, true),
+        ]);
+        let app = axum::Router::new()
+            .route(
+                "/api/get",
+                axum::routing::get(|Query(q): Query<HashMap<String, String>>| async move {
+                    match q["track_name"].as_str() {
+                        "Exact" => Ok(axum::Json(serde_json::json!({"lyricsfile": WORDS}))),
+                        "Playground Love" => Ok(axum::Json(serde_json::json!({"lyricsfile": "lines: []"}))),
+                        "Busy" => Err(axum::http::StatusCode::TOO_MANY_REQUESTS),
+                        _ => Err(axum::http::StatusCode::NOT_FOUND),
+                    }
+                }),
+            )
+            .route("/api/v2/search", axum::routing::get(|| async move { axum::Json(list) }))
+            .route(
+                "/api/get/{id}",
+                axum::routing::get(|UrlPath(id): UrlPath<i64>| async move {
+                    assert_eq!(id, 4, "the same song, as long, with word times");
+                    axum::Json(serde_json::json!({"lyricsfile": WORDS}))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let fetcher = LiveExtrasFetcher::with_bases(base.clone(), base.clone(), base);
+
+        for title in ["Exact", "Playground Love"] {
+            let lines = fetcher.fetch_published_words("Air", title, 213).await.unwrap();
+            assert_eq!(lines[0].words.len(), 2, "{title}");
+        }
+        assert!(fetcher.fetch_published_words("Air", "Unknown", 213).await.unwrap().is_empty());
+        assert!(fetcher.fetch_published_words("Air", "Busy", 213).await.is_err());
+    }
+
     #[test]
     fn parse_lrc_handles_spaces_between_timestamps_and_rejects_overflow() {
         assert_eq!(parse_lrc_timestamp_ms("99999999999999999999:00.00"), None);
@@ -2144,8 +2276,8 @@ mod tests {
         assert_eq!(
             parsed.lines,
             vec![
-                TrackLyricLine { start_ms: Some(10_000), text: "Hello world".into() },
-                TrackLyricLine { start_ms: Some(20_000), text: "Hello world".into() },
+                TrackLyricLine { start_ms: Some(10_000), text: "Hello world".into(), words: Vec::new() },
+                TrackLyricLine { start_ms: Some(20_000), text: "Hello world".into(), words: Vec::new() },
             ]
         );
     }

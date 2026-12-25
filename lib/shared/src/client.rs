@@ -126,6 +126,19 @@ pub struct TrackLyricLine {
     #[serde(default)]
     pub start_ms: Option<i64>,
     pub text: String,
+    /// When each word is sung, if known. Their texts, spaces included, make up `text`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<TrackLyricWord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackLyricWord {
+    /// Timestamp in milliseconds from start of track.
+    pub start_ms: i64,
+    /// When it ends, if that is known and not simply the start of the next word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_ms: Option<i64>,
+    pub text: String,
 }
 
 // --- Unified Curation ---

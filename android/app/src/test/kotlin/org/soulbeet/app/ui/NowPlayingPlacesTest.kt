@@ -50,6 +50,7 @@ import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.app.data.LyricLine
+import org.soulbeet.app.data.LyricWord
 import org.soulbeet.app.data.TrackLyricsData
 import org.soulbeet.app.data.UndoMessage
 import org.soulbeet.app.data.UndoNotice
@@ -156,6 +157,53 @@ class NowPlayingPlacesTest {
         assertEquals("the cover comes back", cover, tagged("NowPlayingCover").box())
     }
 
+    /** At 10 seconds the words before "of" are sung. Without word times the colour comes down through all of them. */
+    @Test
+    fun theSungLineFillsWithColour() {
+        val words = listOf("Line " to 9_000L, "2 " to 9_300L, "of " to 11_000L, "the " to 11_400L, "song" to 11_800L)
+        show()
+        change { now ->
+            val lyrics = now.lyricsData!!
+            now.copy(
+                playback = now.playback.copy(isPlaying = false),
+                lyricsData = lyrics.copy(lines = lyrics.lines.mapIndexed { at, line ->
+                    if (at == 1) line.copy(words = words.map { (text, start) -> LyricWord(start, null, text) }) else line
+                }),
+            )
+        }
+        lyrics(true)
+        save("now-lyrics-words")
+        val byWord = sungColumns()
+        assertTrue("the first letters are sung", byWord.first)
+        assertFalse("the last letters are not", byWord.second)
+        change { now ->
+            val lyrics = now.lyricsData!!
+            now.copy(lyricsData = lyrics.copy(offsetMs = 800L, lines = lyrics.lines.map { it.copy(words = emptyList()) }))
+        }
+        save("now-lyrics-sweep")
+        val whole = sungColumns()
+        assertTrue("without word times both ends fill alike", whole.first && whole.second)
+    }
+
+    /** Whether the first and the last fifth of the sung line have its colour. */
+    private fun sungColumns(): Pair<Boolean, Boolean> {
+        val node = compose.onNodeWithText("Line 2 of the song", useUnmergedTree = true)
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val at = node.fetchSemanticsNode().boundsInWindow
+        val view = WindowInspector.getGlobalWindowViews().last()
+        val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { view.draw(Canvas(picture)) }
+        val length = layouts.single().getLineRight(0)
+        fun green(from: Float, to: Float) = (from.toInt() until to.toInt()).any { x ->
+            (at.top.toInt() until at.bottom.toInt()).any { y ->
+                val pixel = picture.getPixel(at.left.toInt() + x, y)
+                Color.green(pixel) > Color.red(pixel) + 60 && Color.green(pixel) > 150
+            }
+        }
+        return green(0f, length / 5) to green(length * 4 / 5, length)
+    }
+
     @Test
     fun lyricsTakeTheBoxOfTheCoverOnAPhone() = lyricsTakeTheBoxOfTheCover("phone")
 
@@ -244,7 +292,10 @@ class NowPlayingPlacesTest {
         )
         for ((at, text) in rows.withIndex()) {
             change {
-                val lines = List(24) { n -> LyricLine(n * 9_000L, if (n == 1) text else "Line ${n + 1} of the song") }
+                val lines = List(24) { n ->
+                    // Sung to the end already, so that only the edges could make a row pale.
+                    if (n == 1) LyricLine(9_000L, text, listOf(LyricWord(9_000L, 9_100L, text))) else LyricLine(n * 9_000L, "Line ${n + 1} of the song")
+                }
                 it.copy(showLyricsPanel = true, lyricsData = TrackLyricsData(synced = true, lines = lines))
             }
             val bright = rowsOfTheSungLine(text)

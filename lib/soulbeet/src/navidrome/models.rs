@@ -747,10 +747,37 @@ pub struct StructuredLyrics {
     pub lang: String,
     #[serde(default, deserialize_with = "null_as_default")]
     pub line: Vec<LyricLine>,
+    /// When the words of a line are sung; one entry for each voice of the line.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub cue_line: Vec<LyricCueLine>,
+    /// "main", or a "translation" or "pronunciation" of it. Empty before Navidrome knew kinds.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub kind: String,
     #[serde(default)]
     pub offset: Option<i64>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub synced: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricCueLine {
+    /// The line in [`StructuredLyrics::line`] it belongs to.
+    pub index: usize,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub value: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub cue: Vec<LyricCue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricCue {
+    pub start: i64,
+    #[serde(default)]
+    pub end: Option<i64>,
+    /// Where the word begins in [`LyricCueLine::value`], in bytes of UTF-8.
+    pub byte_start: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
