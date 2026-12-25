@@ -8212,12 +8212,6 @@
       width: 100%;
     }
   }
-  .\[data-bottom-bar\]\:visible:is(data-bottom-bar) {
-    visibility: visible;
-  }
-  .\[data-music-strip\]\:visible:is(data-music-strip) {
-    visibility: visible;
-  }
   .\[\&\>\*\]\:pointer-events-none > * {
     pointer-events: none;
   }
