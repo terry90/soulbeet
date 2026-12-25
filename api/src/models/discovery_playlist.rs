@@ -290,9 +290,9 @@ impl DiscoveryTrackRow {
         conn: &mut sqlx::SqliteConnection,
         slug: &str,
         owner: Option<&str>,
-    ) -> Result<Vec<(String, String, Option<String>)>, String> {
+    ) -> Result<Vec<(String, String, String, Option<String>)>, String> {
         sqlx::query_as(
-            "SELECT f.user_id, t.created_at, s.expires_at FROM discovery_tracks t
+            "SELECT t.id, f.user_id, t.created_at, s.expires_at FROM discovery_tracks t
              JOIN folders f ON f.id = t.folder_id
              LEFT JOIN contextual_mix_states s ON s.user_id = f.user_id AND s.slug = t.pack_slug
              WHERE t.pack_slug = ?1 AND (?2 IS NULL OR f.user_id = ?2)

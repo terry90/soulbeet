@@ -373,6 +373,7 @@ impl ContextualMixDefinitionRow {
     pub async fn upsert_in(
         db: &SqlitePool,
         def: &ContextualMixDefinition,
+        creating: bool,
     ) -> Result<ContextualMixDefinition, String> {
         let theme_tags = serde_json::to_string(&def.theme_tags).map_err(|e| e.to_string())?;
         let intl =
@@ -400,6 +401,24 @@ impl ContextualMixDefinitionRow {
             .transpose()
             .map_err(|e| e.to_string())?;
 
+        let mut tx = db
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| e.to_string())?;
+        if creating {
+            // A name can be used again once staging is empty. A kept song retains
+            // its file, profile and history, but belongs to the previous mix.
+            sqlx::query("UPDATE discovery_tracks SET pack_slug = NULL WHERE pack_slug = ? AND status = 'Promoted'")
+                .bind(&def.slug)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            sqlx::query("UPDATE contextual_mix_states SET expires_at = NULL, last_generated_at = NULL WHERE slug = ?")
+                .bind(&def.slug)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         let row = sqlx::query_as::<_, Self>(
             "INSERT INTO contextual_mix_definitions \
                 (slug, owner_user_id, kind, i18n_key, custom_name, custom_description, \
@@ -456,13 +475,14 @@ impl ContextualMixDefinitionRow {
         .bind(i64::from(def.target_tracks))
         .bind(i64::from(def.sync_to_navidrome))
         .bind(selection_rules.as_deref())
-        .fetch_one(db)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())?;
         Ok(row.into())
     }
 
-    /// `ends` says for each user when the songs of the mix go (ends_of_mix_in).
+    /// `ends` says for each user when the songs of the mix go (save_mix_deadlines_in).
     pub(crate) async fn delete_by_slug_in(
         conn: &mut sqlx::SqliteConnection,
         slug: &str,

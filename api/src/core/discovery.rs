@@ -31,7 +31,7 @@ use crate::core::folders::folder_not_found;
 use crate::core::index::library_songs;
 use crate::core::library::{known_roots_in, navidrome_failure, place_in, NavidromePlace};
 use crate::import_queue::ImportQueue;
-use crate::models::contextual::{ContextualMixDefinitionRow, ContextualMixStateRow};
+use crate::models::contextual::ContextualMixDefinitionRow;
 use crate::models::discovery_history::DiscoveryHistoryRow;
 use crate::models::discovery_playlist::DiscoveryTrackRow;
 use crate::models::engine_report::EngineReportRow;
@@ -264,95 +264,95 @@ fn calendar_window_expiry(
     }
 }
 
-/// Preloaded seasonal mix expiry metadata for one user, combining persisted
-/// `contextual_mix_states.expires_at` timestamps with visible `contextual_mix_definitions`
-/// calendar windows.
+/// A missing entry means no end is known. A failed read must never authorize removal.
 #[derive(Debug, Default)]
 pub(crate) struct SeasonalExpiryLookup {
-    state_expiries: HashMap<String, DateTime<Utc>>,
-    windows: HashMap<String, CalendarWindow>,
-    /// The mixes without a calendar that are on: their season has no end.
-    endless: HashSet<String>,
-    /// The seasons could not be read, so no end is known.
-    unreadable: bool,
+    by_track: HashMap<String, DateTime<Utc>>,
 }
 
 impl SeasonalExpiryLookup {
-    /// Loads seasonal expiry data for `user_id` when at least one track in `tracks` belongs to a
-    /// seasonal pack (`pack_slug` is non-empty).
     pub(crate) async fn load_for_tracks_in(
         db: &SqlitePool,
         user_id: &str,
         tracks: &[DiscoveryTrack],
     ) -> Self {
-        let has_seasonal = tracks
+        let ids: Vec<_> = tracks
             .iter()
-            .any(|t| t.pack_slug.as_deref().is_some_and(|s| !s.trim().is_empty()));
-        if !has_seasonal {
+            .filter(|t| t.pack_slug.as_deref().is_some_and(|s| !s.trim().is_empty()))
+            .map(|t| t.id.as_str())
+            .collect();
+        if ids.is_empty() {
             return Self::default();
         }
-        // A deletion changes the definition and saved deadline together. Never pair a
-        // missing definition with its earlier, potentially shorter deadline.
         let snapshot = async {
             ContextualMixDefinitionRow::seed_builtins_in(db).await?;
-            let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-            let defs = ContextualMixDefinitionRow::read_visible(&mut *tx, user_id).await?;
-            let states = ContextualMixStateRow::list_for_user_in(&mut *tx, user_id).await?;
-            let settings = UserSettings::read(&mut *tx, user_id).await?;
-            tx.commit().await.map_err(|e| e.to_string())?;
-            Ok::<_, String>((states, defs, settings))
+            Self::read_in(db, user_id, &ids).await
         };
-        let (states, defs, settings) = match snapshot.await {
-            Ok(data) => data,
-            Err(e) => {
-                warn!("Could not read when the seasons of {user_id} end: {e}");
-                return Self {
-                    unreadable: true,
-                    ..Self::default()
-                };
-            }
-        };
-        let mut lookup = Self::default();
-        let mut off = HashSet::new();
-        for state in states {
-            if state.enabled_override == Some(0) {
-                off.insert(state.slug.clone());
-            }
-            if let Some(ts) = state
-                .expires_at
-                .as_deref()
-                .and_then(parse_expiry_timestamp)
-            {
-                lookup.state_expiries.insert(state.slug, ts);
-            }
-        }
-        for def in defs {
-            if let Some(window) = def.calendar_window {
-                lookup.windows.insert(def.slug, window);
-            } else if def.kind == ContextualMixKind::Seasonal {
-                // A former calendar must not change the 30 days after switching off.
-                lookup.state_expiries.remove(&def.slug);
-                if settings.discovery_seasonal_enabled && !off.contains(&def.slug) {
-                    lookup.endless.insert(def.slug);
-                }
-            }
-        }
-        lookup
+        snapshot.await.unwrap_or_else(|e| {
+            warn!("Could not read when the seasons of {user_id} end: {e}");
+            Self::default()
+        })
     }
 
-    fn expires_at_for_slug(
-        &self,
-        slug: &str,
-        created: Option<DateTime<Utc>>,
-    ) -> Option<DateTime<Utc>> {
-        if self.unreadable || self.endless.contains(slug) {
-            return None;
+    /// The listing and the final removal check use the same snapshot query. Only
+    /// the latter holds a write transaction, and only for the song being claimed.
+    async fn read_in<'a>(
+        db: impl sqlx::Executor<'a, Database = sqlx::Sqlite>,
+        user_id: &str,
+        ids: &[&str],
+    ) -> Result<Self, String> {
+        #[derive(sqlx::FromRow)]
+        struct Season {
+            id: String,
+            created_at: String,
+            retired_mix_expires_at: Option<String>,
+            expires_at: Option<String>,
+            calendar_window: Option<sqlx::types::Json<CalendarWindow>>,
+            kind: Option<String>,
+            enabled_override: Option<bool>,
+            discovery_seasonal_enabled: Option<bool>,
         }
-        Self::deadline(
-            created,
-            self.state_expiries.get(slug).copied(),
-            self.windows.get(slug),
+        let rows = sqlx::query_as::<_, Season>(
+            "SELECT t.id, t.created_at, t.retired_mix_expires_at, s.expires_at,
+                    d.calendar_window, d.kind, s.enabled_override, u.discovery_seasonal_enabled
+             FROM discovery_tracks t JOIN folders f ON f.id = t.folder_id
+             LEFT JOIN contextual_mix_states s ON s.user_id = f.user_id AND s.slug = t.pack_slug
+             LEFT JOIN contextual_mix_definitions d ON d.slug = t.pack_slug
+                AND (d.owner_user_id IS NULL OR d.owner_user_id = f.user_id)
+             LEFT JOIN user_settings u ON u.user_id = f.user_id
+             WHERE f.user_id = ? AND t.id IN (SELECT value FROM json_each(?))",
         )
+        .bind(user_id)
+        .bind(sqlx::types::Json(ids))
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        let mut lookup = Self::default();
+        for row in rows {
+            let created = parse_created_at(&row.created_at);
+            let end = if let Some(saved) = row.retired_mix_expires_at {
+                parse_expiry_timestamp(&saved)
+            } else if row.kind.as_deref() == Some("seasonal") && row.calendar_window.is_none() {
+                // Turning off an undated mix restores the 30 days from download,
+                // even if an earlier calendar left a different playlist deadline.
+                if row.discovery_seasonal_enabled.unwrap_or(true)
+                    && row.enabled_override != Some(false)
+                {
+                    continue;
+                }
+                Self::deadline(created, None, None)
+            } else {
+                Self::deadline(
+                    created,
+                    row.expires_at.as_deref().and_then(parse_expiry_timestamp),
+                    row.calendar_window.as_deref(),
+                )
+            };
+            if let Some(end) = end {
+                lookup.by_track.insert(row.id, end);
+            }
+        }
+        Ok(lookup)
     }
 
     fn deadline(
@@ -384,7 +384,8 @@ impl SeasonalExpiryLookup {
 }
 
 /// The moment the automation expires `track`, accounting for seasonal packs via `seasonal`:
-/// - When `track.pack_slug` is set, compares `contextual_mix_states.expires_at` (ignoring stale
+/// - A deleted mix leaves each staged song its own last deadline.
+/// - For other seasonal tracks, compares `contextual_mix_states.expires_at` (ignoring stale
 ///   timestamps at or before `track.created_at`) against the mix definition's `CalendarWindow`
 ///   end + `cleanup_grace_days` for the track's creation cycle, taking the later of the two when
 ///   both are valid, and falling back to 30 days if the slug is unknown. `None` while the mix has
@@ -395,8 +396,12 @@ pub(crate) fn expires_at_with_seasonal(
     lifetime_days: &HashMap<String, u32>,
     seasonal: &SeasonalExpiryLookup,
 ) -> Option<DateTime<Utc>> {
-    if let Some(slug) = track.pack_slug.as_deref().filter(|s| !s.trim().is_empty()) {
-        return seasonal.expires_at_for_slug(slug, parse_created_at(&track.created_at));
+    if track
+        .pack_slug
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return seasonal.by_track.get(&track.id).copied();
     }
     let created = parse_created_at(&track.created_at)?;
     let days = lifetime_of(lifetime_days, &track.profile);
@@ -404,7 +409,7 @@ pub(crate) fn expires_at_with_seasonal(
 }
 
 /// Preserve the last deadline even if an interrupted import returns to Pending.
-pub(crate) async fn ends_of_mix_in(
+pub(crate) async fn save_mix_deadlines_in(
     conn: &mut sqlx::SqliteConnection,
     mix: &ContextualMixDefinition,
 ) -> Result<HashMap<String, Option<String>>, String> {
@@ -414,15 +419,24 @@ pub(crate) async fn ends_of_mix_in(
     }
     let rows =
         DiscoveryTrackRow::staged_dates_in(conn, &mix.slug, mix.owner_user_id.as_deref()).await?;
-    for (user, created, stored) in rows {
-        let end = mix.calendar_window.as_ref().and_then(|window| {
-            SeasonalExpiryLookup::deadline(
-                parse_created_at(&created),
-                stored.as_deref().and_then(parse_expiry_timestamp),
-                Some(window),
-            )
-            .map(|end| end.format("%Y-%m-%d").to_string())
-        });
+    for (id, user, created, stored) in rows {
+        let window = mix.calendar_window.as_ref();
+        let saved = stored.as_deref().and_then(parse_expiry_timestamp);
+        let deadline = SeasonalExpiryLookup::deadline(
+            parse_created_at(&created),
+            saved.filter(|_| window.is_some()),
+            window,
+        );
+        sqlx::query("UPDATE discovery_tracks SET retired_mix_expires_at = ? WHERE id = ?")
+            .bind(deadline.map(|end| end.to_rfc3339()))
+            .bind(id)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| e.to_string())?;
+        // The playlist stays until its last song expires. Each song keeps its own date.
+        let end = deadline
+            .filter(|_| window.is_some())
+            .map(|end| end.format("%Y-%m-%d").to_string());
         let latest = ends.entry(user).or_default();
         if end > *latest {
             *latest = end;
@@ -489,6 +503,41 @@ pub(crate) async fn expire_in(
     expire_checked_in(db, queue, folder, lifetime_days, now, expirable, None).await
 }
 
+/// A listener can re-enable or extend a season while we wait for a rating.
+/// Recheck and claim together, with no network or file operations under the write lock.
+async fn claim_expired_seasonal_in(
+    db: &SqlitePool,
+    user_id: &str,
+    track: &DiscoveryTrack,
+    now: DateTime<Utc>,
+) -> Result<bool, String> {
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    let fresh = SeasonalExpiryLookup::read_in(&mut *tx, user_id, &[&track.id]).await?;
+    if fresh.by_track.get(&track.id).is_none_or(|end| now < *end) {
+        return Ok(false);
+    }
+    // Only the exact file and song whose rating was checked can be removed.
+    let claimed = sqlx::query(
+        "UPDATE discovery_tracks SET status = 'Removing'
+         WHERE id = ? AND status = 'Pending' AND folder_id = ? AND path = ?
+           AND song_id IS ? AND pack_slug = ? AND created_at = ?",
+    )
+    .bind(&track.id)
+    .bind(&track.folder_id)
+    .bind(&track.path)
+    .bind(&track.song_id)
+    .bind(&track.pack_slug)
+    .bind(&track.created_at)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(claimed.rows_affected() == 1)
+}
+
 /// Removes, as expired (remove_staged_in), each pending track of `folder` in `expirable` whose
 /// expires_at is at or before `now`. `expirable` is what the cycle's rating sync found not rated
 /// to keep (SyncReport::expirable): any other track waits for a sync that tells. A track that
@@ -540,7 +589,36 @@ pub(crate) async fn expire_checked_in(
                 }
             }
         }
-        match remove_staged_in(db, queue, track, folder, StagedOutcome::Expired).await {
+        let removal = if track
+            .pack_slug
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            match claim_expired_seasonal_in(db, &folder.user_id, track, now).await {
+                Ok(true) => {
+                    remove_claimed_with_mbid_in(
+                        db,
+                        queue,
+                        track,
+                        folder,
+                        StagedOutcome::Expired,
+                        None,
+                    )
+                    .await
+                }
+                Ok(false) => continue,
+                Err(e) => {
+                    warn!(
+                        "Could not verify the season before expiring {}: {e}",
+                        track.id
+                    );
+                    continue;
+                }
+            }
+        } else {
+            remove_staged_in(db, queue, track, folder, StagedOutcome::Expired).await
+        };
+        match removal {
             Ok(()) => {
                 expired += 1;
                 if let Some(sid) = track
@@ -1430,6 +1508,7 @@ mod tests {
     use crate::core::delete_guard::test_support::Library;
     use crate::core::test_ctx;
     use crate::import_queue::test_support::stub_queue;
+    use crate::models::contextual::ContextualMixStateRow;
     use crate::models::user_settings::{UpdateUserSettings, UserSettings};
     use crate::test_navidrome::NavidromeStub;
 
@@ -2482,6 +2561,224 @@ mod tests {
         UserSettings::upsert_in(&lib.db, "alice", off).await.unwrap();
         assert_eq!(expired_at(&lib, "2026-02-09T11:00:00Z").await, 0);
         assert_eq!(expired_at(&lib, "2026-02-09T12:00:00Z").await, 1);
+    }
+
+    #[tokio::test]
+    async fn seasonal_import_survives_a_description_edit_but_not_a_new_theme() {
+        use crate::core::contextual::{lock_seasonal_import, upsert_mix_definition_in};
+
+        let lib = Library::new().await;
+        let alice = crate::core::test_ctx("alice");
+        let slug = "autumnsongs";
+        let before = upsert_mix_definition_in(&lib.db, &alice, made_mix(slug, None))
+            .await
+            .unwrap();
+        let mut edited = made_mix(slug, None);
+        edited.custom_description = Some("Evenings by the fire".into());
+        upsert_mix_definition_in(&lib.db, &alice, edited.clone())
+            .await
+            .unwrap();
+        assert!(lock_seasonal_import(&lib.db, &alice.user_id, &before)
+            .await
+            .unwrap()
+            .is_some());
+
+        edited.theme_tags = vec!["jazz".into()];
+        upsert_mix_definition_in(&lib.db, &alice, edited)
+            .await
+            .unwrap();
+        assert!(lock_seasonal_import(&lib.db, &alice.user_id, &before)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn seasonal_import_respects_a_mute_or_account_switch_during_download() {
+        use crate::core::contextual::{
+            lock_seasonal_import, set_mix_enabled_in, upsert_mix_definition_in,
+        };
+
+        let lib = Library::new().await;
+        let alice = crate::core::test_ctx("alice");
+        let slug = "mutedsongs";
+        let before = upsert_mix_definition_in(&lib.db, &alice, made_mix(slug, None))
+            .await
+            .unwrap();
+        let toggle = |enabled| shared::recommendation::SetMixEnabledRequest {
+            slug: slug.into(),
+            enabled,
+        };
+        set_mix_enabled_in(&lib.db, &alice, toggle(false))
+            .await
+            .unwrap();
+        assert!(lock_seasonal_import(&lib.db, &alice.user_id, &before)
+            .await
+            .unwrap()
+            .is_none());
+
+        set_mix_enabled_in(&lib.db, &alice, toggle(true))
+            .await
+            .unwrap();
+        assert!(lock_seasonal_import(&lib.db, &alice.user_id, &before)
+            .await
+            .unwrap()
+            .is_some());
+        let off = crate::models::user_settings::UpdateUserSettings {
+            discovery_seasonal_enabled: Some(false),
+            ..Default::default()
+        };
+        UserSettings::upsert_in(&lib.db, &alice.user_id, off)
+            .await
+            .unwrap();
+        assert!(lock_seasonal_import(&lib.db, &alice.user_id, &before)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn seasonal_reenable_while_cleanup_waits_protects_the_file() {
+        let lib = Library::new().await;
+        let alice = crate::core::test_ctx("alice");
+        let slug = "waiting";
+        crate::core::contextual::upsert_mix_definition_in(&lib.db, &alice, made_mix(slug, None))
+            .await
+            .unwrap();
+        stage_seasonal(&lib, slug, "2026-09-05 12:00:00").await;
+        let setting = |enabled| crate::models::user_settings::UpdateUserSettings {
+            discovery_seasonal_enabled: Some(enabled),
+            ..Default::default()
+        };
+        UserSettings::upsert_in(&lib.db, "alice", setting(false))
+            .await
+            .unwrap();
+        let lock = crate::core::ratings::lock_rating(slug).await;
+        let expiry = expired_at(&lib, "2026-10-25T12:00:00Z");
+        tokio::pin!(expiry);
+        // The global registry holds only weak references. Wait for the worker to
+        // take a second strong reference after it has read the disabled setting.
+        let mutex = tokio::sync::OwnedMutexGuard::mutex(&lock);
+        let waiting = async {
+            while std::sync::Arc::strong_count(mutex) == 1 {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            _ = &mut expiry => panic!("cleanup finished before checking the rating"),
+            result = tokio::time::timeout(std::time::Duration::from_secs(5), waiting) => result.unwrap(),
+        }
+        UserSettings::upsert_in(&lib.db, "alice", setting(true))
+            .await
+            .unwrap();
+        drop(lock);
+        let count = expiry.await;
+        assert!(lib
+            .root
+            .join(format!("music/alice/Discovery/Seasonal/{slug}/1.flac"))
+            .exists());
+        assert_eq!(count, 0);
+        assert_eq!(lib.track_status(slug).await, "Pending");
+    }
+
+    #[tokio::test]
+    async fn seasonal_recreated_mix_starts_empty() {
+        use crate::core::contextual::{delete_mix_definition_in, upsert_mix_definition_in};
+
+        let lib = Library::new().await;
+        let alice = crate::core::test_ctx("alice");
+        let slug = "again";
+        upsert_mix_definition_in(&lib.db, &alice, made_mix(slug, None))
+            .await
+            .unwrap();
+        stage_seasonal(&lib, slug, "2025-09-05 12:00:00").await;
+        let dest = lib.root.join("music/alice/kept.flac");
+        std::fs::rename(
+            lib.root
+                .join(format!("music/alice/Discovery/Seasonal/{slug}/1.flac")),
+            &dest,
+        )
+        .unwrap();
+        sqlx::query("UPDATE discovery_tracks SET status='Promoted', song_id='kept', promoted_path=? WHERE id=?")
+            .bind(dest.to_str().unwrap()).bind(slug).execute(&lib.db).await.unwrap();
+        delete_mix_definition_in(&lib.db, &alice, slug)
+            .await
+            .unwrap();
+        let replacement = serde_json::from_value(serde_json::json!({
+            "slug": slug, "kind": "seasonal", "custom_name": slug, "theme_tags": ["jazz"],
+        }))
+        .unwrap();
+        upsert_mix_definition_in(&lib.db, &alice, replacement)
+            .await
+            .unwrap();
+        let now = "2026-10-25T12:00:00Z".parse().unwrap();
+        assert_eq!(
+            seasonal_pack_size_in(&lib.db, "alice", "alice-music", slug, now)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(dest.exists());
+    }
+
+    #[tokio::test]
+    async fn seasonal_song_from_before_per_track_deadlines_keeps_its_saved_end() {
+        use crate::db::test_db;
+        const MIGRATION: i64 = 20261231000001;
+        let db = test_db::migrated_before(MIGRATION).await;
+        sqlx::raw_sql(
+            "INSERT INTO users (id, username, password_hash) VALUES ('old', 'old', 'x');
+             INSERT INTO folders (id, user_id, name, path) VALUES ('f', 'old', 'Music', '/music');
+             INSERT INTO discovery_tracks (id, title, artist, album, path, folder_id, created_at, pack_slug)
+                 VALUES ('song', 'Snow', 'Lark', '', '/music/Discovery/Seasonal/frost/1.flac',
+                         'f', '2026-09-05 12:00:00', 'frost');
+             INSERT INTO contextual_mix_states (id, user_id, slug, expires_at)
+                 VALUES ('s', 'old', 'frost', '2026-12-05');",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        test_db::apply_from(&db, MIGRATION).await;
+        let pending = DiscoveryTrackRow::get_pending_by_folder_in(&db, "f")
+            .await
+            .unwrap();
+        let seasons = SeasonalExpiryLookup::load_for_tracks_in(&db, "old", &pending).await;
+        assert_eq!(
+            expires_at_with_seasonal(&pending[0], &HashMap::new(), &seasons),
+            Some("2026-12-05T00:00:00Z".parse().unwrap()),
+        );
+    }
+
+    #[tokio::test]
+    async fn seasonal_deletion_respects_separate_seasons() {
+        use crate::core::contextual::{delete_mix_definition_in, upsert_mix_definition_in};
+
+        let lib = Library::new().await;
+        let alice = crate::core::test_ctx("alice");
+        let slug = "separateseasons";
+        upsert_mix_definition_in(&lib.db, &alice, made_mix(slug, None))
+            .await
+            .unwrap();
+        stage_seasonal(&lib, slug, "2025-09-05 12:00:00").await;
+        let path = lib
+            .root
+            .join("music/alice/Discovery/Seasonal/separateseasons/2.flac");
+        std::fs::write(&path, b"audio").unwrap();
+        lib.pending_track("second", "alice-music", slug, &path, None)
+            .await;
+        sqlx::query("UPDATE discovery_tracks SET pack_slug=?, created_at='2026-09-05 12:00:00' WHERE id='second'")
+            .bind(slug).execute(&lib.db).await.unwrap();
+        let dates = Some(CalendarWindow::new(9, 1, 11, 30, 5));
+        upsert_mix_definition_in(&lib.db, &alice, made_mix(slug, dates))
+            .await
+            .unwrap();
+        delete_mix_definition_in(&lib.db, &alice, slug)
+            .await
+            .unwrap();
+        assert_eq!(expired_at(&lib, "2026-10-25T12:00:00Z").await, 1);
+        assert_eq!(lib.track_status(slug).await, "Removed");
+        assert_eq!(lib.track_status("second").await, "Pending");
+        assert_eq!(expired_at(&lib, "2026-12-05T00:00:00Z").await, 1);
     }
 
     #[tokio::test]

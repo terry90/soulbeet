@@ -544,7 +544,7 @@ const SEASONAL_ALREADY_RUNNING_MAX_RETRIES: u8 = 3;
 #[derive(Debug, Default)]
 pub(crate) struct SeasonalGenerationOutcome {
     pub total_imported: u32,
-    /// Slugs that needed tracks (`needed > 0`) mapped to how many tracks were newly imported.
+    /// Completed refills and their import counts. Cancelled refills never start a dry-run cooldown.
     pub per_slug_imported: HashMap<String, u32>,
 }
 
@@ -3718,7 +3718,7 @@ async fn generate_seasonal_packs_with_work(
                 }
 
                 let Some(mix_guard) =
-                    crate::core::contextual::lock_current_mix(&crate::db::DB, &def)
+                    crate::core::contextual::lock_seasonal_import(&crate::db::DB, user_id, &def)
                         .await
                         .map_err(|e| run_database_failure(Stage::Import, e))?
                 else {
@@ -3823,7 +3823,9 @@ async fn generate_seasonal_packs_with_work(
         )
         .await;
 
-        per_slug_imported.insert(def.slug.clone(), pack_imported as u32);
+        if !invalidated {
+            per_slug_imported.insert(def.slug.clone(), pack_imported as u32);
+        }
     }
 
     Ok(SeasonalGenerationOutcome {

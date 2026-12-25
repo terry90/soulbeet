@@ -1280,7 +1280,7 @@ async fn lock_mix(slug: &str) -> tokio::sync::OwnedMutexGuard<()> {
     crate::core::playlists::lock(&format!("contextual-mix:{slug}")).await
 }
 
-/// Downloads and playlist requests can outlive the definition that started them.
+/// A playlist request can outlive the definition that supplied its name and rules.
 pub(crate) async fn lock_current_mix(
     db: &SqlitePool,
     mix: &ContextualMixDefinition,
@@ -1288,6 +1288,33 @@ pub(crate) async fn lock_current_mix(
     let guard = lock_mix(&mix.slug).await;
     let current = ContextualMixDefinitionRow::current_in(db, &mix.slug).await?;
     Ok((current.as_ref() == Some(mix)).then_some(guard))
+}
+
+/// Recheck the listener's switches and the selection that started this download.
+/// Presentation edits do not change which songs belong in the mix.
+pub(crate) async fn lock_seasonal_import(
+    db: &SqlitePool,
+    user_id: &str,
+    mix: &ContextualMixDefinition,
+) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, String> {
+    let guard = lock_mix(&mix.slug).await;
+    let Some(mut current) = ContextualMixDefinitionRow::current_in(db, &mix.slug).await? else {
+        return Ok(None);
+    };
+    current.custom_name.clone_from(&mix.custom_name);
+    current
+        .custom_description
+        .clone_from(&mix.custom_description);
+    if &current != mix {
+        return Ok(None);
+    }
+
+    let settings = UserSettings::get_in(db, user_id).await?;
+    if !settings.discovery_enabled || !settings.discovery_seasonal_enabled {
+        return Ok(None);
+    }
+    let state = ContextualMixStateRow::get_in(db, user_id, &mix.slug).await?;
+    Ok((state.and_then(|s| s.enabled_override) != Some(0)).then_some(guard))
 }
 
 /// Creates or updates a contextual mix definition.
@@ -1539,7 +1566,7 @@ pub(crate) async fn upsert_mix_definition_in(
         selection_rules,
     };
 
-    let saved = ContextualMixDefinitionRow::upsert_in(db, &def)
+    let saved = ContextualMixDefinitionRow::upsert_in(db, &def, existing.is_none())
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
     match saved.owner_user_id.as_deref() {
@@ -1600,7 +1627,7 @@ pub(crate) async fn delete_mix_definition_in(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| database_failure(Stage::Input, e.to_string()))?;
-    let ends = crate::core::discovery::ends_of_mix_in(&mut tx, &existing)
+    let ends = crate::core::discovery::save_mix_deadlines_in(&mut tx, &existing)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
     ContextualMixDefinitionRow::delete_by_slug_in(
