@@ -18,7 +18,7 @@ pub(super) async fn managed(db: &SqlitePool, id: &str) -> Result<bool, ServerFnE
 }
 
 fn unavailable() -> ServerFnError {
-    refusal_error("Could not change your password in Navidrome. Try again when it is available.")
+    refusal_error(super::OWNER_PASSWORD_UNAVAILABLE)
 }
 
 pub(super) async fn change(
@@ -50,10 +50,11 @@ async fn change_in(
     current: &str,
     password: &str,
 ) -> Result<(), ServerFnError> {
-    if password.trim().is_empty() || password == "admin" {
-        return Err(refusal_error(
-            "Choose a password other than the default one.",
-        ));
+    if password.trim().is_empty() {
+        return Err(refusal_error("Password cannot be empty"));
+    }
+    if password == "admin" {
+        return Err(refusal_error(super::DEFAULT_PASSWORD_REFUSED));
     }
     let encrypted = crate::crypto::encrypt(key, password).map_err(server_error)?;
     let client = Client::builder()

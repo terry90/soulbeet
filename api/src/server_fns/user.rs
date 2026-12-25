@@ -25,6 +25,13 @@ use tower_cookies::Cookies;
 #[cfg(feature = "server")]
 mod owner_password;
 
+/// Password refusals shared with clients for localized explanations.
+pub const OWNER_PASSWORD_UNAVAILABLE: &str =
+    "Could not change your password in Navidrome. Try again when it is available.";
+pub const OWNER_PASSWORD_RESET: &str =
+    "The server owner must change their own password in Account settings.";
+pub const DEFAULT_PASSWORD_REFUSED: &str = "Choose a password other than the default one.";
+
 /// Refuses a name no one could sign in with.
 #[cfg(feature = "server")]
 pub(crate) fn check_username_length(username: &str) -> Result<(), ServerFnError> {
@@ -132,9 +139,7 @@ where
         return Err(refusal_error("Password cannot be empty"));
     }
     if crate::security::is_default_password(&user.id, password) {
-        return Err(refusal_error(
-            "Choose a password other than the default one.",
-        ));
+        return Err(refusal_error(DEFAULT_PASSWORD_REFUSED));
     }
     prove_password_in(
         limiter,
@@ -206,17 +211,13 @@ pub(crate) async fn set_user_password_in(
     }
     if owner_password::managed(db, user_id).await? {
         // A local reset would leave the old password working at Navidrome.
-        return Err(refusal_error(
-            "The server owner must change their own password in Account settings.",
-        ));
+        return Err(refusal_error(OWNER_PASSWORD_RESET));
     }
     if password.is_empty() {
         return Err(refusal_error("Password cannot be empty"));
     }
     if crate::security::is_default_password(user_id, password) {
-        return Err(refusal_error(
-            "Choose a password other than the default one.",
-        ));
+        return Err(refusal_error(DEFAULT_PASSWORD_REFUSED));
     }
     models::user::User::reset_password_in(db, user_id, password)
         .await
