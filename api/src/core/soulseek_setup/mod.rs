@@ -3,6 +3,8 @@
 mod client;
 mod config;
 mod export;
+#[cfg(test)]
+mod tests;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,9 +19,21 @@ use tokio::sync::{Mutex, Notify};
 use tokio::time::Instant;
 
 const URL: &str = "http://slskd:5030/api/v0";
-static UPDATE: Mutex<()> = Mutex::const_new(());
+static UPDATE: Mutex<Option<Scan>> = Mutex::const_new(None);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static CHANGED: Notify = Notify::const_new();
+
+struct Scan {
+    grant: uuid::Uuid,
+    files: u64,
+    submitted: bool,
+}
+
+impl Scan {
+    fn confirmed(&self, count: Option<u64>) -> bool {
+        self.submitted && count == Some(self.files)
+    }
+}
 
 pub(crate) fn reserved_segment(name: &str) -> bool {
     name.starts_with('.')
@@ -69,7 +83,20 @@ pub async fn status() -> SoulseekSetupStatus {
     {
         if config.loaded(&options) {
             status.connected = connected(&state, &config.login.username);
-            status.shared_files = client.files(&config, &state).await;
+            let count = client.files(&config, &state).await;
+            if let Ok(mut pending) = UPDATE.try_lock() {
+                if let Some(scan) = &*pending {
+                    if config.grant.as_ref().is_none_or(|g| g.id != scan.grant)
+                        || !scan.confirmed(count)
+                    {
+                        return status;
+                    }
+                    if export::scanned(scan.grant).is_ok() {
+                        *pending = None;
+                    }
+                }
+                status.shared_files = count;
+            }
         }
     }
     status
@@ -103,9 +130,10 @@ async fn revoke(config: &mut Config, client: &Slskd, logout: bool) -> Result<(),
 }
 
 pub async fn disable() -> Result<(), String> {
-    let _guard = UPDATE.lock().await;
+    let mut pending = UPDATE.lock().await;
     let mut config = managed().await?;
     let client = Slskd::new(URL, &config)?;
+    *pending = None;
     revoke(&mut config, &client, true).await
 }
 
@@ -115,7 +143,7 @@ pub async fn configure(
     password: &str,
     share: bool,
 ) -> Result<(), String> {
-    let _guard = UPDATE.lock().await;
+    let mut pending = UPDATE.lock().await;
     let mut config = managed().await?;
     let client = Slskd::new(URL, &config)?;
     if config.grant.as_ref().is_some_and(|g| {
@@ -123,62 +151,115 @@ pub async fn configure(
             || g.owner != owner_id
             || (!username.is_empty() && username.trim() != config.login.username)
     }) {
+        *pending = None;
         revoke(&mut config, &client, false).await?;
     }
     let login = Login::new(username, password, &config.login)?;
+    with_login(
+        &mut config,
+        &client,
+        Path::new(FILE),
+        login,
+        async |config| {
+            if share {
+                enable_share(config, &client, owner_id, &mut pending).await?;
+            }
+            Ok(())
+        },
+    )
+    .await
+}
+
+async fn with_login(
+    config: &mut Config,
+    client: &Slskd,
+    path: &Path,
+    login: Login,
+    apply: impl AsyncFnOnce(&mut Config) -> Result<(), String>,
+) -> Result<(), String> {
     let previous = if login != config.login {
+        let reconnect = !config.login.username.is_empty()
+            && connected(&client.get("application").await?, &config.login.username);
         // Stop the retry loop before changing either half of the pair.
         client.disconnect().await?;
         let previous = std::mem::replace(&mut config.login, login);
-        config.save(Path::new(FILE))?;
-        Some(previous)
+        config.save(path)?;
+        Some((previous, reconnect))
     } else {
         None
     };
     let result = async {
-        client.wait_loaded(&config).await?;
-        client.connect(&config.login.username).await
+        client.wait_loaded(config).await?;
+        client.connect(&config.login.username).await?;
+        apply(config).await
     }
     .await;
     if let Err(e) = result {
-        if let Some(previous) = previous {
-            let _ = client.disconnect().await;
+        if let Some((previous, reconnect)) = previous {
+            // Restore only the login. A revoked grant stays revoked.
+            let disconnected = client.disconnect().await;
             config.login = previous;
-            config.save(Path::new(FILE))?;
+            config.save(path)?;
+            disconnected?;
+            client.wait_loaded(config).await?;
+            if reconnect {
+                client.connect(&config.login.username).await?;
+            }
         }
         return Err(e);
-    }
-    if !share {
-        return Ok(());
-    }
-    if config.grant.is_some() {
-        return refresh(&mut config, &client, false).await;
-    }
-    let grant = export::select(owner_id).await?;
-    let result = async {
-        export::refresh(&grant).await?;
-        config.grant = Some(grant.clone());
-        config.save(Path::new(FILE))
-    }
-    .await;
-    if let Err(e) = result {
-        let _ = export::revoke(&grant).await;
-        return Err(e);
-    }
-    ACTIVE.store(true, Ordering::Release);
-    if client.wait_loaded(&config).await.is_err() || client.scan(false).await.is_err() {
-        let _ = revoke(&mut config, &client, false).await;
-        return Err("sharing".into());
     }
     Ok(())
 }
 
-async fn refresh(config: &mut Config, client: &Slskd, force_scan: bool) -> Result<(), String> {
+async fn enable_share(
+    config: &mut Config,
+    client: &Slskd,
+    owner_id: &str,
+    pending: &mut Option<Scan>,
+) -> Result<(), String> {
+    if config.grant.is_some() {
+        return refresh(config, client, pending, false).await;
+    }
+    let grant = export::select(owner_id).await?;
+    let result = async {
+        let snapshot = export::refresh(&grant).await?;
+        config.grant = Some(grant.clone());
+        config.save(Path::new(FILE))?;
+        Ok(snapshot)
+    }
+    .await;
+    let snapshot = match result {
+        Ok(s) => s,
+        Err(e) => {
+            config.grant = None;
+            let _ = export::revoke(&grant).await;
+            return Err(e);
+        }
+    };
+    ACTIVE.store(true, Ordering::Release);
+    if client.wait_loaded(config).await.is_err() || client.scan(false).await.is_err() {
+        let _ = revoke(config, client, false).await;
+        return Err("sharing".into());
+    }
+    *pending = Some(Scan {
+        grant: grant.id,
+        files: snapshot.files,
+        submitted: true,
+    });
+    Ok(())
+}
+
+async fn refresh(
+    config: &mut Config,
+    client: &Slskd,
+    pending: &mut Option<Scan>,
+    check_cache: bool,
+) -> Result<(), String> {
     let Some(grant) = &config.grant else {
         return Ok(());
     };
-    let changed = match export::refresh(grant).await {
-        Ok(changed) => changed,
+    let snapshot = match export::refresh(grant).await {
+        Ok(snapshot) => snapshot,
         Err(e) => {
             // Path changed, grant lost or unreadable tree. Never keep serving
             // a stale copy after the original library is no longer authorized.
@@ -186,10 +267,51 @@ async fn refresh(config: &mut Config, client: &Slskd, force_scan: bool) -> Resul
             return Err(e);
         }
     };
-    if changed || force_scan {
-        client.wait_loaded(config).await?;
-        client.scan(false).await?;
+    if snapshot.changed || check_cache || (snapshot.pending && pending.is_none()) {
+        *pending = Some(Scan {
+            grant: grant.id,
+            files: snapshot.files,
+            submitted: !snapshot.pending,
+        });
     }
+    advance(config, client, pending).await
+}
+
+// A successful PUT only queues the scan. Verify it on a status read or
+// the next tick, without walking the library again during a long scan.
+async fn advance(
+    config: &Config,
+    client: &Slskd,
+    pending: &mut Option<Scan>,
+) -> Result<(), String> {
+    let Some(scan) = pending else { return Ok(()) };
+    if config.grant.as_ref().is_none_or(|g| g.id != scan.grant) {
+        *pending = None;
+        return Ok(());
+    }
+    let state = client.get("application").await?;
+    if state["shares"]["scanning"] == true {
+        return Ok(());
+    }
+    if scan.submitted {
+        let count = client.files(config, &state).await;
+        if scan.confirmed(count) {
+            export::scanned(scan.grant).map_err(|_| "storage")?;
+            *pending = None;
+            return Ok(());
+        }
+        // A missing status response alone doesn't warrant a full rescan.
+        if count.is_none()
+            && !["faulted", "cancelled", "scanPending"]
+                .iter()
+                .any(|key| state["shares"][*key] == true)
+        {
+            return Ok(());
+        }
+    }
+    client.wait_loaded(config).await?;
+    client.scan(false).await?;
+    scan.submitted = true;
     Ok(())
 }
 
@@ -250,7 +372,6 @@ pub fn start() {
         let mut timer = tokio::time::interval(Duration::from_secs(30));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut boot = true;
-        let mut retry_scan = false;
         loop {
             let changed = tokio::select! {
                 _ = timer.tick() => false,
@@ -259,14 +380,14 @@ pub fn start() {
                     true
                 }
             };
-            let _guard = UPDATE.lock().await;
+            let mut pending = UPDATE.lock().await;
             let Ok(mut config) = managed().await else {
                 break;
             };
             ACTIVE.store(config.grant.is_some(), Ordering::Release);
             if config.login.username.is_empty() {
                 boot = false;
-                retry_scan = false;
+                *pending = None;
                 continue;
             }
             let Ok(client) = Slskd::new(URL, &config) else {
@@ -282,9 +403,11 @@ pub fn start() {
                     .await
                     .is_ok_and(|s| client::just_started(&s));
             let due = config.grant.is_some() && Instant::now() >= next_reconcile;
-            if !boot && !resume && !retry_scan && !changed && !due {
+            if !boot && !resume && !changed && !due {
+                let _ = advance(&config, &client, &mut pending).await;
                 continue;
             }
+            let check_cache = boot || resume;
             boot = false;
             if resume
                 && AppConfig::get(&keys::backend_enabled(shared::backends::SLSKD.id))
@@ -300,12 +423,13 @@ pub fn start() {
                 let _ = revoke(&mut config, &client, true).await;
                 continue;
             }
-            if refresh(&mut config, &client, retry_scan).await.is_err() {
-                retry_scan = config.grant.is_some();
+            if refresh(&mut config, &client, &mut pending, check_cache)
+                .await
+                .is_err()
+            {
                 continue;
             }
             next_reconcile = Instant::now() + RECONCILE;
-            retry_scan = false;
             if resume && client.wait_loaded(&config).await.is_ok() {
                 let _ = client.connect(&config.login.username).await;
             }

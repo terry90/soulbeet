@@ -22,6 +22,14 @@ use uuid::Uuid;
 const MUSIC: &str = "/music";
 const PUBLIC: &str = ".soulbeet-public";
 const MARKER: &str = ".soulbeet-owned";
+const PENDING: &str = ".scan-pending";
+
+#[derive(Default)]
+pub(super) struct Snapshot {
+    pub files: u64,
+    pub changed: bool,
+    pub pending: bool,
+}
 
 fn target<'a>(owner: &str, folders: &'a [PolicyFolder]) -> Option<&'a PolicyFolder> {
     let folder = folders
@@ -66,7 +74,7 @@ pub(super) async fn authorized(grant: &Grant) -> bool {
         .is_ok_and(|rows| still_selected(grant, &rows.inputs().0))
 }
 
-pub(super) async fn refresh(grant: &Grant) -> Result<bool, String> {
+pub(super) async fn refresh(grant: &Grant) -> Result<Snapshot, String> {
     let guard = IMPORT_QUEUE
         .folder_locks()
         .read_pair(&grant.path, &Path::new(MUSIC).join(PUBLIC))
@@ -203,12 +211,25 @@ fn remove(music: &Path, id: Uuid) -> io::Result<()> {
     if names(&folder)?.contains(OsStr::new("Music")) {
         delete(&folder, "Music".as_ref())?;
     }
+    clear_pending(&folder)?;
     fs::unlinkat(&folder, MARKER, AtFlags::empty())?;
     fs::unlinkat(&public, id.as_str(), AtFlags::REMOVEDIR)?;
     Ok(())
 }
 
-fn mirror(music: &Path, grant: &Grant, skip: &HashSet<PathBuf>) -> io::Result<bool> {
+fn clear_pending(folder: &OwnedFd) -> io::Result<()> {
+    match fs::unlinkat(folder, PENDING, AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(super) fn scanned(id: Uuid) -> io::Result<()> {
+    let public = directory(&root(Path::new(MUSIC))?, PUBLIC.as_ref())?;
+    clear_pending(&owned(&public, &id.to_string(), false)?)
+}
+
+fn mirror(music: &Path, grant: &Grant, skip: &HashSet<PathBuf>) -> io::Result<Snapshot> {
     let root = root(music)?;
     let owner = grant.path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     if grant.path.parent() != Some(music) || !allowed(owner) {
@@ -218,22 +239,46 @@ fn mirror(music: &Path, grant: &Grant, skip: &HashSet<PathBuf>) -> io::Result<bo
     let public = ensure(&root, PUBLIC.as_ref())?;
     let work = owned(&public, &grant.id.to_string(), true)?;
     let target = ensure(&work, "Music".as_ref())?;
+    let pending = match fs::statat(&work, PENDING, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => true,
+        Err(Errno::NOENT) => false,
+        Err(e) => return Err(e.into()),
+    };
     let mut view = Mirror {
         work,
         skip,
-        changed: false,
+        snapshot: Snapshot {
+            pending,
+            ..Default::default()
+        },
     };
     view.sync(&source, &target, &grant.path)?;
-    Ok(view.changed)
+    Ok(view.snapshot)
 }
 
 struct Mirror<'a> {
     work: OwnedFd,
     skip: &'a HashSet<PathBuf>,
-    changed: bool,
+    snapshot: Snapshot,
 }
 
 impl Mirror<'_> {
+    // slskd can restore its old index even after a restart. Record the need
+    // to scan before the first change, including renames with the same count.
+    fn changing(&mut self) -> io::Result<()> {
+        if !self.snapshot.pending {
+            fs::openat(
+                &self.work,
+                PENDING,
+                OFlags::CREATE | OFlags::WRONLY | OFlags::EXCL | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )?;
+            self.snapshot.pending = true;
+        }
+        self.snapshot.changed = true;
+        Ok(())
+    }
+
     /// Walk via directory descriptors so switching a parent for a symlink can
     /// never cause a descent into another user's library.
     fn sync(&mut self, src: &OwnedFd, dst: &OwnedFd, path: &Path) -> io::Result<bool> {
@@ -256,12 +301,14 @@ impl Mirror<'_> {
                 }
             } else if kind.is_file() && is_audio_path(&child) {
                 populated = true;
+                self.snapshot.files += 1;
                 let matches = |s: fs::Stat| {
                     s.st_dev == source.st_dev
                         && s.st_ino == source.st_ino
                         && FileType::from_raw_mode(s.st_mode).is_file()
                 };
                 if !fs::statat(dst, &name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(matches) {
+                    self.changing()?;
                     // Stage outside the share, verify the inode, then publish.
                     let tmp = Uuid::new_v4().to_string();
                     fs::linkat(src, &name, &self.work, &tmp, AtFlags::empty())?;
@@ -273,7 +320,6 @@ impl Mirror<'_> {
                         fs::unlinkat(&self.work, &tmp, AtFlags::empty())?;
                         return Err(e.into());
                     }
-                    self.changed = true;
                 }
             } else {
                 continue;
@@ -281,8 +327,8 @@ impl Mirror<'_> {
             stale.remove(&name);
         }
         for name in stale {
+            self.changing()?;
             delete(dst, name.as_os_str())?;
-            self.changed = true;
         }
         Ok(populated)
     }
@@ -365,7 +411,7 @@ mod tests {
         let (temp, grant, target) = fixture();
         let skip = HashSet::from([grant.path.join("pending.ogg")]);
         let sync = || mirror(temp.path(), &grant, &skip).unwrap();
-        assert!(!sync());
+        assert!(!sync().changed);
         assert!(target.is_dir());
         let other = temp.path().join("other");
         fs::create_dir(&other).unwrap();
@@ -385,8 +431,8 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, []).unwrap();
         }
-        assert!(sync());
-        assert!(!sync(), "no rescan for an unchanged library");
+        assert!(sync().changed);
+        assert!(!sync().changed, "no rescan for an unchanged library");
         assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
         let track = grant.path.join("Album/Track.FLAC");
         assert_eq!(
@@ -394,15 +440,40 @@ mod tests {
             fs::metadata(target.join("Album/Track.FLAC")).unwrap().ino()
         );
         fs::remove_file(&track).unwrap();
-        assert!(sync());
+        assert!(sync().changed);
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
         fs::write(&track, []).unwrap();
-        assert!(sync());
+        assert!(sync().changed);
         remove(temp.path(), grant.id).unwrap();
         remove(temp.path(), grant.id).unwrap();
         assert!(!target.exists());
         assert!(track.is_file());
         assert!(other.join("other.mp3").is_file());
+    }
+
+    #[test]
+    fn interrupted_export_stays_pending_even_after_a_same_count_rename() {
+        let (temp, grant, target) = fixture();
+        let sync = || mirror(temp.path(), &grant, &HashSet::new()).unwrap();
+        let work = || root(target.parent().unwrap()).unwrap();
+        let a = grant.path.join("a.flac");
+        let b = grant.path.join("b.flac");
+        fs::write(&a, []).unwrap();
+        assert!(sync().pending);
+        clear_pending(&work()).unwrap();
+        assert!(!sync().pending);
+        fs::rename(a, &b).unwrap();
+        assert!(sync().changed);
+        let resumed = sync();
+        assert!(!resumed.changed && resumed.pending);
+        assert_eq!(resumed.files, 1);
+        clear_pending(&work()).unwrap();
+        assert!(!sync().pending);
+        fs::remove_file(b).unwrap();
+        assert!(sync().pending);
+        assert_eq!(sync().files, 0);
+        remove(temp.path(), grant.id).unwrap();
+        assert!(!target.parent().unwrap().exists());
     }
 
     #[test]
