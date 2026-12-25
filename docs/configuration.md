@@ -153,6 +153,8 @@ All listeners use the same Soulseek login. Peers can see the public nickname and
 
 **Share my music on Soulseek** is off by default. Turn it on only if you have permission to share the music in your library. Anyone on Soulseek can browse and download your songs, including future additions. Only audio in your personal folder is eligible. Hidden files, symbolic links, downloads in progress, Discovery previews and other listeners' folders stay private. Check the shared song count in **Manage music sources**. An empty library can show zero until songs are added.
 
+When you choose **Change login**, sharing starts unchecked for the new account. Saving a different nickname withdraws the old share even if the new sign-in fails. You can keep using the previous login and choose whether to share again. If another tab changed your login or sharing, review the updated settings before saving.
+
 Soulbeet publishes hard links in `/music/.soulbeet-public`, mounted read-only in slskd. Keep this reserved folder on the same filesystem as the owner's music and leave it to Soulbeet. Soulbeet checks for library changes after imports and every ten minutes while sharing is on. For immediate removal, turn sharing off before moving or deleting files outside Soulbeet. Turning sharing off removes the public links and leaves the original songs in your library. It cannot recall copies peers already downloaded.
 
 Compose publishes TCP port `50300` for inbound peer connections. Change `SLSKD_PEER_PORT` in `.env` if needed. If your router or VPN blocks incoming connections, some peers may be unable to reach you. Forward the configured TCP port to the Docker host if your network supports it. Keep the slskd web interface (`SLSKD_PORT`, default `5030`) private.

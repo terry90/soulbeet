@@ -46,6 +46,10 @@ pub struct SourceSetupRequest {
     pub username: String,
     pub password: String,
     pub share: bool,
+    #[serde(default)]
+    pub expected_username: Option<String>,
+    #[serde(default)]
+    pub expected_sharing: bool,
     pub nickname: String,
     pub hub: String,
 }
@@ -206,6 +210,13 @@ mod server {
     }
 
     fn validate(current: &SourceSetupState, request: &SourceSetupRequest) -> Result<(), String> {
+        // A tab opened before a revoke or login change must not re-publish
+        // the library (or disconnect a replacement login) on the next save.
+        if request.expected_username != current.soulseek.username
+            || request.expected_sharing != current.soulseek.sharing
+        {
+            return Err("changed".into());
+        }
         for (index, id) in request.enabled.iter().enumerate() {
             let allowed = [SLSKD.id, ARCHIVE.id, GDSTUDIO.id].contains(&id.as_str())
                 || id == AIRDCPP.id && current.direct_available
@@ -327,7 +338,7 @@ mod server {
             .await
             .err()
             .map(|error| match error.as_str() {
-                "missing_login" | "unavailable" | "login" | "connection" | "sharing"
+                "changed" | "missing_login" | "unavailable" | "login" | "connection" | "sharing"
                 | "storage" | "direct" | "direct_hub" => error,
                 _ => "source".into(),
             });
@@ -375,9 +386,30 @@ mod server {
                 assert!(validate(&current, &request).is_err());
             }
             current.soulseek.username = Some("listener".into());
+            request.expected_username = current.soulseek.username.clone();
             assert!(validate(&current, &request).is_ok());
             request.enabled = vec![ARCHIVE.id.into(), ARCHIVE.id.into()];
             assert!(validate(&current, &request).is_err());
+        }
+
+        #[test]
+        fn a_stale_form_cannot_republish_or_replace_another_login() {
+            let mut current = SourceSetupState::default();
+            current.soulseek.username = Some("listener".into());
+            let mut request = SourceSetupRequest {
+                enabled: vec![SLSKD.id.into()],
+                share: true,
+                expected_username: current.soulseek.username.clone(),
+                expected_sharing: true,
+                ..Default::default()
+            };
+            assert_eq!(validate(&current, &request).unwrap_err(), "changed");
+            request.expected_sharing = false;
+            assert!(validate(&current, &request).is_ok());
+            current.soulseek.username = Some("different".into());
+            assert_eq!(validate(&current, &request).unwrap_err(), "changed");
+            request.enabled.clear();
+            assert_eq!(validate(&current, &request).unwrap_err(), "changed");
         }
     }
 }

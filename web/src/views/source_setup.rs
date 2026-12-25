@@ -22,6 +22,7 @@ fn selected(enabled: &[String], source: BackendMeta) -> bool {
 
 fn error_text(t: Translator, code: &str) -> &'static str {
     match code {
+        "changed" => t.setup_account_changed(),
         "missing_login" => t.setup_missing_login(),
         "login" => t.setup_login_error(),
         "connection" => t.setup_connection_error(),
@@ -73,6 +74,7 @@ pub fn SourceSetup(state: SourceSetupState, on_saved: EventHandler<SourceSetupSt
     let enabled = use_signal(|| state.enabled.clone());
     let mut sharing = use_signal(|| state.soulseek.sharing);
     let mut editing = use_signal(|| state.soulseek.username.is_none());
+    let mut before_edit = use_signal(|| false);
     let mut more = use_signal(|| {
         [YTDLP, GDSTUDIO, AIRDCPP]
             .into_iter()
@@ -86,6 +88,20 @@ pub fn SourceSetup(state: SourceSetupState, on_saved: EventHandler<SourceSetupSt
         (true, true) => t.setup_local_only(),
         (true, false) => t.setup_start(),
     };
+    let mut update = move |updated: SourceSetupState| {
+        // A credential change or a folder change can withdraw a share
+        // even when a different part of the save failed.
+        let changed_login = stored.peek().soulseek.username != updated.soulseek.username;
+        if changed_login || stored.peek().soulseek.sharing != updated.soulseek.sharing {
+            sharing.set(updated.soulseek.sharing);
+            before_edit.set(false);
+        }
+        if changed_login {
+            editing.set(updated.soulseek.username.is_none());
+        }
+        error.set(updated.error.clone());
+        stored.set(updated);
+    };
     let submit = move |e: FormEvent| {
         e.prevent_default();
         if *saving.peek() || *refreshing.peek() {
@@ -96,6 +112,8 @@ pub fn SourceSetup(state: SourceSetupState, on_saved: EventHandler<SourceSetupSt
             username: submitted_text(&e, NAME),
             password: submitted_text(&e, PASSWORD),
             share: sharing(),
+            expected_username: stored.peek().soulseek.username.clone(),
+            expected_sharing: stored.peek().soulseek.sharing,
             nickname: submitted_text(&e, NICK),
             hub: submitted_text(&e, HUB),
         };
@@ -117,18 +135,17 @@ pub fn SourceSetup(state: SourceSetupState, on_saved: EventHandler<SourceSetupSt
             match result {
                 Ok(updated) if updated.error.is_none() => on_saved.call(updated),
                 Ok(updated) => {
-                    // A change can revoke an account even if another source failed.
-                    // Always offer the login fields again when no pair remains.
-                    if updated.soulseek.username.is_none() {
-                        editing.set(true);
-                    }
                     if matches!(updated.error.as_deref(), Some("direct" | "direct_hub")) {
                         more.set(true);
                     }
-                    error.set(updated.error.clone());
-                    stored.set(updated);
+                    update(updated);
                 }
-                Err(_) => error.set(Some("source".into())),
+                Err(_) => {
+                    // The save may have reached slskd even if the reply was lost.
+                    before_edit.set(false);
+                    sharing.set(false);
+                    error.set(Some("source".into()));
+                }
             }
         });
     };
@@ -139,13 +156,7 @@ pub fn SourceSetup(state: SourceSetupState, on_saved: EventHandler<SourceSetupSt
         refreshing.set(true);
         spawn(async move {
             match auth.call(api::get_source_setup()).await {
-                Ok(Some(updated)) => {
-                    if updated.soulseek.username.is_none() {
-                        editing.set(true);
-                    }
-                    error.set(updated.error.clone());
-                    stored.set(updated);
-                }
+                Ok(Some(updated)) => update(updated),
                 _ => error.set(Some("unavailable".into())),
             }
             refreshing.set(false);
@@ -178,9 +189,29 @@ pub fn SourceSetup(state: SourceSetupState, on_saved: EventHandler<SourceSetupSt
                     disabled: saving() || refreshing(),
                     SourceRow {
                         source: SLSKD, enabled, hint: t.setup_soulseek_hint(),
+                        on_disable: move |_| {
+                            sharing.set(false);
+                            before_edit.set(false);
+                        },
                         online: has_account.then_some(current.soulseek.connected),
                         SoulseekLogin {
-                            editing,
+                            key: "{current.soulseek.username:?}",
+                            editing: editing(),
+                            on_method_change: move |_| sharing.set(false),
+                            on_toggle: move |_| {
+                                // Consent belongs to the login it was given for.
+                                // Cancelling must never reinstate a withdrawn grant.
+                                if editing() {
+                                    sharing.set(before_edit() && stored.peek().soulseek.sharing);
+                                } else {
+                                    before_edit.set(sharing());
+                                    sharing.set(false);
+                                }
+                                editing.toggle();
+                                if matches!(error.peek().as_deref(), Some("login" | "missing_login" | "connection")) {
+                                    error.set(None);
+                                }
+                            },
                             username: current.soulseek.username.clone(),
                             connected: current.soulseek.connected,
                         }
@@ -285,6 +316,7 @@ fn SourceRow(
     source: BackendMeta,
     mut enabled: Signal<Vec<String>>,
     hint: &'static str,
+    #[props(default)] on_disable: Option<EventHandler<()>>,
     #[props(default)] online: Option<bool>,
     #[props(default)] link: Option<&'static str>,
     #[props(default)] children: Element,
@@ -308,6 +340,9 @@ fn SourceRow(
                     if yes {
                         enabled.write().push(source.id.into());
                     } else {
+                        if let Some(disable) = on_disable {
+                            disable.call(());
+                        }
                         enabled.write().retain(|id| id != source.id);
                     }
                 },
@@ -387,7 +422,13 @@ fn SetupField(
 }
 
 #[component]
-fn SoulseekLogin(mut editing: Signal<bool>, username: Option<String>, connected: bool) -> Element {
+fn SoulseekLogin(
+    editing: bool,
+    on_toggle: EventHandler<()>,
+    on_method_change: EventHandler<()>,
+    username: Option<String>,
+    connected: bool,
+) -> Element {
     let t = use_i18n();
     let mut existing = use_signal(|| username.is_some());
     let mut password = use_signal(String::new);
@@ -402,14 +443,14 @@ fn SoulseekLogin(mut editing: Signal<bool>, username: Option<String>, connected:
                     button {
                         id: "setup-soulseek-login", r#type: "button", class: "{LINK} {FOCUS_RING}",
                         onclick: move |_| {
-                            editing.toggle();
+                            on_toggle.call(());
                             password.set(String::new());
                         },
-                        if editing() { "{t.settings_cancel()}" } else { "{t.setup_change_login()}" }
+                        if editing { "{t.settings_cancel()}" } else { "{t.setup_change_login()}" }
                     }
                 }
             }
-            if editing() {
+            if editing {
                 SegmentedControl {
                     aria_label: t.setup_method_aria(), full_width_mobile: true,
                     options: vec![
@@ -418,6 +459,7 @@ fn SoulseekLogin(mut editing: Signal<bool>, username: Option<String>, connected:
                     ],
                     value: if existing() { "existing" } else { "new" },
                     on_change: move |value| {
+                        on_method_change.call(());
                         existing.set(value == "existing");
                         password.set(String::new());
                     },
@@ -513,6 +555,8 @@ mod tests {
             username: "  my-name ".into(),
             password: "  keep spaces  ".into(),
             share: true,
+            expected_username: None,
+            expected_sharing: false,
             nickname: "  listener  ".into(),
             hub: " adcs://hub.example.org:411 ".into(),
         }

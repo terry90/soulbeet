@@ -262,6 +262,7 @@
   "setup.change_login": "Cambiar datos de acceso",
   "setup.missing_login": "Escribe tu alias y contraseña de Soulseek.",
   "setup.generation_failed": "No se pudo generar una contraseña. Escribe la tuya.",
+  "setup.account_changed": "El acceso a Soulseek o el uso compartido ha cambiado. Revisa los ajustes actuales antes de volver a guardar.",
   "setup.login_error": "El alias o la contraseña no son válidos. Comprueba tus datos o elige otro alias.",
   "setup.connection_error": "No se pudo confirmar la conexión a Soulseek. Inténtalo de nuevo.",
   "setup.sharing_error": "No se pudo comprobar qué se comparte en Soulseek. Vuelve a comprobarlo antes de salir de esta página.",

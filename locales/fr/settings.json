@@ -262,6 +262,7 @@
   "setup.change_login": "Changer d’identifiants",
   "setup.missing_login": "Saisissez votre pseudo et votre mot de passe Soulseek.",
   "setup.generation_failed": "Impossible de générer un mot de passe. Saisissez-en un vous-même.",
+  "setup.account_changed": "La connexion ou le partage sur Soulseek a changé. Vérifiez les réglages actuels avant de réessayer.",
   "setup.login_error": "Pseudo ou mot de passe incorrect. Vérifiez vos identifiants ou choisissez un autre pseudo.",
   "setup.connection_error": "Impossible de confirmer la connexion à Soulseek. Réessayez.",
   "setup.sharing_error": "Impossible de vérifier les partages sur Soulseek. Réessayez avant de quitter cette page.",

@@ -352,6 +352,14 @@
     "max_chars": 110,
     "context": "A password could not be generated automatically"
   },
+  "setup.account_changed": {
+    "slot": "status_message",
+    "max_chars": 165,
+    "context": "A different session changed the Soulseek login or sharing while this form was open",
+    "protected_terms": [
+      "Soulseek"
+    ]
+  },
   "setup.login_error": {
     "slot": "status_message",
     "max_chars": 155,

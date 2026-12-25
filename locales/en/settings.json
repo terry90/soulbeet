@@ -262,6 +262,7 @@
   "setup.change_login": "Change login",
   "setup.missing_login": "Enter your Soulseek nickname and password.",
   "setup.generation_failed": "Couldn’t generate a password. Enter one of your own.",
+  "setup.account_changed": "Your Soulseek login or sharing changed. Review the current settings before saving again.",
   "setup.login_error": "That nickname or password didn’t work. Check your login or choose another nickname.",
   "setup.connection_error": "Couldn’t confirm the Soulseek connection. Please try again.",
   "setup.sharing_error": "Couldn’t verify what’s shared on Soulseek. Check again before leaving this page.",

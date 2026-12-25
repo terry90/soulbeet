@@ -262,6 +262,7 @@
   "setup.change_login": "Anmeldedaten ändern",
   "setup.missing_login": "Gib deinen Spitznamen und dein Passwort für Soulseek ein.",
   "setup.generation_failed": "Das Passwort konnte nicht erstellt werden. Gib ein eigenes ein.",
+  "setup.account_changed": "Deine Soulseek-Anmeldung oder Freigabe hat sich geändert. Prüfe die aktuellen Einstellungen, bevor du erneut speicherst.",
   "setup.login_error": "Spitzname oder Passwort wurde abgelehnt. Prüfe deine Anmeldedaten oder wähle einen anderen Spitznamen.",
   "setup.connection_error": "Die Verbindung zu Soulseek ließ sich nicht bestätigen. Versuche es erneut.",
   "setup.sharing_error": "Es ist unklar, welche Musik du auf Soulseek teilst. Prüfe das noch einmal, bevor du diese Seite verlässt.",
