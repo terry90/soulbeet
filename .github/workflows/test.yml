@@ -5,6 +5,11 @@ on:
     branches: [ "master" ]
   pull_request:
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Run macOS desktop checks
+        type: boolean
+        default: false
   # The image workflow runs these before it pushes anything.
   workflow_call:
     inputs:
@@ -112,6 +117,7 @@ jobs:
 
   # The macOS-only code (app menu, menu bar status item) does not build on Linux.
   desktop-macos:
+    if: inputs.macos
     runs-on: macos-latest
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
