@@ -1,4 +1,4 @@
-"""Accept slskd's login on the isolated Compose network. No peers or transfers."""
+"""Exercise slskd login and refusal on the isolated network. No public peers."""
 
 import socketserver
 import struct
@@ -13,7 +13,13 @@ class Login(socketserver.StreamRequestHandler):
         length, code = struct.unpack("<II", header)
         if code != 1 or not 4 <= length <= 4096:
             return
-        self.rfile.read(length - 4)  # Discard the login, including credentials.
+        # Inspect only the length-prefixed nickname. Never log the credentials.
+        login = self.rfile.read(length - 4)
+        if login.startswith(struct.pack("<I", 8) + b"occupied"):
+            reason = b"INVALIDPASS"
+            reply = struct.pack("<IBI", 1, 0, len(reason)) + reason
+            self.wfile.write(struct.pack("<I", len(reply)) + reply)
+            return
         # Login success, empty greeting, loopback IP, empty hash, no privileges.
         reply = struct.pack("<IBI4sIB", 1, 1, 0, bytes([1, 0, 0, 127]), 0, 0)
         self.wfile.write(struct.pack("<I", len(reply)) + reply)

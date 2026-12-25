@@ -36,15 +36,20 @@ For a device check, use a test server with a trusted certificate. Check the nego
 Run [the fresh-install check](../e2e/tests/fresh-stack.ts) on a Linux host with Docker Engine, Compose 2.24.4 or newer, Node.js 22 and FFmpeg. The host needs to reach Docker bridge addresses directly. From the repository root, build the test image and run the standalone browser check.
 
 ```bash
-docker build --build-arg TIER=light -t soulbeet:e2e .
+docker build --build-arg TIER=full -t soulbeet:e2e .
 cd e2e
 npm ci
 npm run fixtures
 npx playwright install --with-deps chromium
 npx tsx tests/fresh-stack.ts
+npx tsx tests/fresh-stack.ts --archive
 ```
 
-The check uses an isolated copy of the production stack with empty data directories, no `.env` and no published ports. It runs the bundled Navidrome and slskd services. A local fixture handles Soulseek logins. It checks first-owner creation, local-only setup, generated credentials, which music becomes public, restart and turning sharing off. It needs no public account.
+Each run starts a separate copy of the production stack with empty data directories, no `.env` and no published ports. Both use the Full image, the bundled Navidrome and slskd services, and generated test tones. The browser checks that the playback clock advances on a decoded stream.
+
+The first run tries an occupied folder, creates the owner, resumes setup, starts locally, recovers from a rejected Soulseek nickname, imports a song and checks exactly what slskd can share. It restarts the stack, signs in again, plays the song, revokes sharing and changes the password. A local login fixture keeps credentials and music off the public network.
+
+The second run chooses Internet Archive, searches from Home, downloads an album and waits for indexing before playing it. The isolated catalog serves the generated recordings and metadata. The test overlay disables automatic lyrics, cover and genre lookups that would require public services.
 
 ### Testing upgrades
 

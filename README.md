@@ -34,7 +34,7 @@ docker compose up -d
 
 1. Open [Soulbeet](http://localhost:9765) and create your account before giving others access. You’ll be the server admin. Soulbeet prepares your personal library, links Navidrome and sets up slskd. No separate sign-in or API key is needed.
 2. Choose music sources for everyone on this server, or select **Use my own files**. Internet Archive needs no account. For Soulseek, enter an existing login or pick a public nickname and generate a password. Save it somewhere safe. [Public sharing](docs/configuration.md#soulseek) is optional and off by default.
-3. On **Home**, [import your files](#bringing-an-existing-music-library) or start with a public playlist. You can revisit setup under **Settings > Connections > Manage music sources**.
+3. On **Home**, search for your first song, import a public playlist or [scan your own files](#bringing-an-existing-music-library). You can change sources from Home while your library is empty and anytime under **Settings > Connections > Manage music sources**.
 
 No `.env` file is required. To change folders or ports before starting, see [configuration](docs/configuration.md) and [`.env.example`](.env.example).
 
@@ -78,7 +78,7 @@ See [Beets plugins](docs/beets-plugins.md) for full tier details and [NOTICE](NO
 Already have MP3s or FLACs on disk? You can scan them before choosing how to import them.
 
 1. Create your account first. Soulbeet needs a new or empty personal folder. Then put your files in `./music/<username>` on the host, or mount an existing collection under `/music` in a separate folder.
-2. Choose **New import** on Home or **Settings > My Library > Import music**. Check the scan preview. For an approved external folder, Soulbeet copies and organizes the music, leaving the originals in place.
+2. Choose **Scan & review files** under **New import** on Home or go to **Settings > My Library > Import music**. Check the scan preview. For an approved external folder, Soulbeet copies and organizes the music, leaving the originals in place.
 3. For your personal library, choose how to handle the files.
    - **Leave files untouched** is the default. Soulbeet reads existing tags and leaves names, folders and tags alone.
    - **Tag In-Place** updates tags without moving or renaming files.
