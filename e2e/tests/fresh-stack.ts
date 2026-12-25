@@ -171,6 +171,15 @@ async function afterRestart(browser: Browser) {
   expect(privateAgain.enabled).toEqual(['slskd']);
   expect(privateAgain.soulseek).toMatchObject({ username: nickname, connected: true, sharing: false });
   expect(exportedFiles()).toEqual([]);
+
+  const password = uniqueUser('changed').password;
+  expect((await api.post('/api/users/password', {
+    headers: { Origin: baseURL }, data: { current_password: owner.password, password },
+  })).ok()).toBe(true);
+  const fresh = await browser.newContext({ baseURL });
+  expect((await fresh.request.post('/api/auth/login', { data: owner })).ok()).toBe(false);
+  await loginViaApi(fresh, { username: owner.username, password });
+  await fresh.close();
   await context.close();
 }
 

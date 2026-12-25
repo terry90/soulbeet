@@ -279,7 +279,19 @@ fn OwnerForm(on_claimed: EventHandler<()>) -> Element {
             // The account now exists even if the request for a session fails.
             // In that case drop the creation form and let the owner sign in.
             match in_time(sign_in::with_password(username, password)).await {
-                Ok(response) => auth.login(response),
+                Ok(response) => {
+                    // Carry an explicit welcome-screen language into the new account.
+                    // Otherwise loading its empty settings resets the next step to Auto.
+                    if let Some(locale) = ui::read_stored_locale().filter(|loc| !loc.is_pseudo()) {
+                        let _ = in_time(api::update_user_settings(api::UpdateUserSettings {
+                            expected_user_id: Some(response.user_id.clone()),
+                            locale: Some(locale.bcp47().to_owned()),
+                            ..Default::default()
+                        }))
+                        .await;
+                    }
+                    auth.login(response);
+                }
                 Err(_) => on_claimed.call(()),
             }
         });

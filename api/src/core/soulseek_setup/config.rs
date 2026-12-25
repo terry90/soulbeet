@@ -166,7 +166,7 @@ impl Config {
     }
 
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
-        if !Self::read(path).is_some_and(|c| c.auth.username == self.auth.username) {
+        if Self::read(path).is_none_or(|c| c.auth.username != self.auth.username) {
             return Err("storage".into());
         }
         self.auth.username = random();

@@ -64,11 +64,6 @@ pub async fn get_setup_mode() -> Result<SetupMode, ServerFnError> {
     server::mode(&auth.0.user_id).await
 }
 
-#[get("/api/setup/direct", _: AdminSession)]
-pub async fn bundled_direct_available() -> Result<bool, ServerFnError> {
-    Ok(crate::core::direct_setup::available().await)
-}
-
 #[get("/api/setup/sources", auth: AdminSession)]
 pub async fn get_source_setup() -> Result<Option<SourceSetupState>, ServerFnError> {
     match server::mode(&auth.0.user_id).await? {

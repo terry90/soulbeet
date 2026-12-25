@@ -82,25 +82,62 @@ pub(crate) fn ConnectionSources() -> Element {
                 EditSources { on_done: move |_| editing.set(false) }
             }
         },
-        Some(Ok(_)) => rsx! {
-            div { class: "space-y-6",
-                button { r#type: "button", id: "manage-music-sources", class: "{BUTTON} {FOCUS_RING}",
-                    onclick: move |_| editing.set(true), "{t.setup_sources_manage()}"
-                }
-                ExternalDirectConnect {}
-            }
-        },
+        Some(Ok(_)) => rsx! { SourceSummary { on_edit: move |_| editing.set(true) } },
     }
 }
 
 #[component]
-fn ExternalDirectConnect() -> Element {
+fn SourceSummary(on_edit: EventHandler<()>) -> Element {
+    use ui::settings::{SettingList, SettingRow, SettingsSection};
+
     let auth = use_auth();
-    let available =
-        use_resource(move || async move { auth.call(api::bundled_direct_available()).await });
+    let t = use_i18n();
+    let sources = use_resource(move || async move { auth.call(api::get_source_setup()).await });
+    let current = sources().and_then(Result::ok).flatten();
+    let names = current.as_ref().map(|state| {
+        std::iter::once(t.settings_desktop_files())
+            .chain(
+                state
+                    .enabled
+                    .iter()
+                    .filter_map(|id| shared::backends::meta(id).map(|m| m.name)),
+            )
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
+    let external = current.as_ref().is_some_and(|s| !s.direct_available);
     rsx! {
-        if matches!(&*available.read(), Some(Ok(false))) {
-            ui::settings::BackendSwitches { direct_only: true }
+        SettingsSection { title: t.settings_discovery_sources_title(),
+            SettingList {
+                SettingRow {
+                    div { class: "min-w-0 space-y-1 text-[14px] font-medium [overflow-wrap:anywhere]",
+                        if let Some(names) = names { p { "{names}" } }
+                        if let Some(status) = current.map(|s| s.soulseek).filter(|s| s.username.is_some()) {
+                            p { role: "status", class: "text-[13px] text-beet-text-secondary",
+                                "Soulseek · "
+                                if status.connected { "{t.settings_status_connected()}" }
+                                else { "{t.settings_status_offline()}" }
+                                " · "
+                                if !status.sharing { "{t.setup_sharing_off()}" }
+                                else if let Some(n) = status.shared_files { "{t.setup_sharing_count(n)}" }
+                                else { "{t.setup_indexing()}" }
+                            }
+                        }
+                    }
+                    button { r#type: "button", id: "manage-music-sources", class: "{BUTTON} shrink-0 max-w-full {FOCUS_RING}",
+                        onclick: move |_| on_edit.call(()), "{t.setup_sources_manage()}"
+                    }
+                }
+            }
+        }
+        ui::settings::ConnectionStatusPanel {}
+        if external {
+            details { class: "space-y-3",
+                summary { class: "min-h-[44px] cursor-pointer text-[14px] font-medium text-beet-text-secondary hover:text-beet-text-primary {FOCUS_RING}",
+                    "{t.settings_dc_title()}"
+                }
+                ui::settings::BackendSwitches { direct_only: true }
+            }
         }
     }
 }
