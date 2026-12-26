@@ -77,6 +77,7 @@ data class PersistedAppConfig(
     val deviceId: String = "",
     val deviceName: String = "",
     val oledMode: Boolean = false,
+    val followPlayingDevice: Boolean = false,
     val localePreference: String? = null,
     val offlineOnly: Boolean = false,
     val liveWeatherLocationEnabled: Boolean = false,
@@ -265,6 +266,7 @@ class AppPreferencesStore internal constructor(
             deviceId = prefs[KEY_DEVICE_ID].orEmpty(),
             deviceName = savedDeviceName(prefs).ifBlank { defaultDeviceName() },
             oledMode = prefs[KEY_OLED_MODE] ?: false,
+            followPlayingDevice = prefs[KEY_FOLLOW_PLAYING_DEVICE] ?: false,
             localePreference = prefs[KEY_UI_LOCALE]?.trim()?.takeIf { it.isNotEmpty() },
             offlineOnly = prefs[KEY_OFFLINE_ONLY] ?: false,
             liveWeatherLocationEnabled = prefs[KEY_LIVE_WEATHER_LOCATION_ENABLED] ?: false,
@@ -415,6 +417,10 @@ class AppPreferencesStore internal constructor(
     suspend fun setOledMode(enabled: Boolean) {
         dataStore.edit { it[KEY_OLED_MODE] = enabled }
         writeOledModeSync(enabled)
+    }
+
+    suspend fun setFollowPlayingDevice(enabled: Boolean) {
+        dataStore.edit { it[KEY_FOLLOW_PLAYING_DEVICE] = enabled }
     }
 
     suspend fun setLocalePreference(tag: String?) {
@@ -620,6 +626,7 @@ class AppPreferencesStore internal constructor(
         private val KEY_DEVICE_ID = stringPreferencesKey("device_id")
         private val KEY_DEVICE_NAME = stringPreferencesKey("device_name")
         private val KEY_OLED_MODE = booleanPreferencesKey("oled_mode")
+        private val KEY_FOLLOW_PLAYING_DEVICE = booleanPreferencesKey("follow_playing_device")
         private val KEY_UI_LOCALE = stringPreferencesKey("ui_locale")
         private val KEY_OFFLINE_ONLY = booleanPreferencesKey("offline_only")
         private val KEY_LIVE_WEATHER_LOCATION_ENABLED = booleanPreferencesKey("live_weather_location_enabled")

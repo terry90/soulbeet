@@ -94,7 +94,7 @@ Some choices follow you when you change players. Others stay where you made them
 - **Each player** keeps its own theme, volume adjustments, notification permissions and offline downloads. Receiving a shared song and showing an alert for it are separate choices.
 - **Language** in **General** follows your account. Choose **Auto (System)** to use each device’s language. On Android and desktop, both selecting a language and returning to Auto work offline. If your server lacks language support, the change stays local until you reconnect to a compatible server. Disconnecting the account clears the local choice.
 
-**Advanced** contains **Listening history**, **Volume** and **Queue and radio**. The [web app](configuration.md#settings-in-the-web-ui) also has **Ratings from other apps** here. Desktop adds **Device details** for playback and file locations.
+**Advanced** contains **Listening history**, **Volume** and **Queue and radio**. Android phones also have [Follow other devices](#soulbeet-connect). The [web app](configuration.md#settings-in-the-web-ui) adds **Ratings from other apps**. Desktop adds **Device details** for playback and file locations.
 
 ## Discovery previews in listening history
 
@@ -214,7 +214,9 @@ Moving an Endless song up among your own keeps it in the queue when you refresh 
 
 Soulbeet Connect provides live multi-device presence and playback handoff over WebSocket (`WS /api/ws/connect?device_id=<id>&name=<name>&platform=<platform>`). Each signed-in Web, Desktop, or Android client announces its device and publishes `PlaybackSnapshot` updates so you can transfer the active track, queue (`Up Next` and `Endless` provenance), Endless state, and playback position between devices from **Devices** in the player. Connect 2.0 remote control also supports `SetEndless` to toggle Endless mode on a remote device.
 
-On Android, reopening the app brings back the phone's queue and your place in the song. If Android stopped the player, the queue comes back paused. The phone automatically controls another device only when its own queue is empty and the other device is playing. If the widget or the notification showed another device while the app was closed, the app goes on with that one when you open it.
+On Android, reopening the app brings back the phone's queue and your place in the song. If Android stopped the player, the queue comes back paused. If the widget or notification showed another device while the app was closed, the app keeps controlling it.
+
+By default, the phone automatically controls the device playing music only when its own queue is empty. To use your phone as a remote even with a paused queue, turn on **Settings > Advanced > Follow other devices**. This setting applies only to this phone. To return to your saved position without moving the music, open **Devices**, tap **This phone** and choose your paused song.
 
 **Devices** shows where the music is and every other place to listen:
 

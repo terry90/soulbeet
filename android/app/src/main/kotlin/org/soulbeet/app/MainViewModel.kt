@@ -1515,6 +1515,13 @@ class MainViewModel @JvmOverloads constructor(
     private var lastSeenDevice: FfiConnectDevice? = null
     internal var phoneQueueChecked = false
     private var automaticRemote = false
+    private val musicMover = MusicMover(
+        scope = viewModelScope,
+        dispatcher = { ioDispatcher },
+        core = { coreClientProvider() },
+        moves = connectController.moves,
+        phone = PhoneMoving(),
+    )
     private val remoteSnapshotHydrator = RemoteSnapshotHydrator(
         scope = viewModelScope,
         ioDispatcher = Dispatchers.IO,
@@ -1711,7 +1718,9 @@ class MainViewModel @JvmOverloads constructor(
                     )
                 }
                 vibeStudioController.onConnectionChanged(cfg)
-                if (prev?.deviceId != cfg.deviceId && cfg.deviceId.isNotBlank()) {
+                if (cfg.deviceId.isNotBlank() &&
+                    (prev?.deviceId != cfg.deviceId || prev.followPlayingDevice != cfg.followPlayingDevice)
+                ) {
                     _uiState.value.connectState?.let { onConnectStateUpdated(it) }
                 }
                 SoulbeetMediaRepository.shared.setOfflineOnly(cfg.offlineOnly)
@@ -1777,7 +1786,9 @@ class MainViewModel @JvmOverloads constructor(
 
                 val localStarted = (pb.isPlaying && !prev.isPlaying) || (pb.playWhenReady && !prev.playWhenReady)
                 if (localStarted) followedBefore.value = null
-                if (_controlledDeviceId.value != null && (localStarted || (automaticRemote && pb.hasLocalSession()))) {
+                if (_controlledDeviceId.value != null &&
+                    (localStarted || (automaticRemote && pb.blocksAutomaticControl(prevState.config.followPlayingDevice)))
+                ) {
                     setControlledDeviceInternal(null, clearDismissed = true)
                 }
 
@@ -2828,6 +2839,10 @@ class MainViewModel @JvmOverloads constructor(
 
     fun toggleOledMode(enabled: Boolean) {
         viewModelScope.launch { prefsStore.setOledMode(enabled) }
+    }
+
+    fun setFollowPlayingDevice(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setFollowPlayingDevice(enabled) }
     }
 
     fun setLocalePreference(tag: String?) {
@@ -4336,8 +4351,12 @@ class MainViewModel @JvmOverloads constructor(
         if (_uiState.value.selectedTab == AppTab.HOME) refreshResume()
         checkFolder()
         mediaBridge.connect()
-        reconnectConnect(force = false)
         val cfg = _uiState.value.config
+        // The phone may have paused while the list of devices stayed the same.
+        if (cfg.followPlayingDevice && _controlledDeviceId.value == null) {
+            _uiState.value.connectState?.let(::onConnectStateUpdated)
+        }
+        reconnectConnect(force = false)
         if (cfg.offlineOnly && cfg.downloadTreeUri != null && !_uiState.value.showSettingsSheet) {
             viewModelScope.launch { checkDownloadFolder() }
         }
@@ -10092,14 +10111,6 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    private val musicMover = MusicMover(
-        scope = viewModelScope,
-        dispatcher = { ioDispatcher },
-        core = { coreClientProvider() },
-        moves = connectController.moves,
-        phone = PhoneMoving(),
-    )
-
     /** The move that is still open, for the screens. */
     val deviceMove: StateFlow<DeviceMove?> = connectController.moves.open
 
@@ -10342,10 +10353,11 @@ class MainViewModel @JvmOverloads constructor(
                 selfDeviceId = selfId,
                 currentControlledId = prevControlled ?: goesOnWith,
                 localPlayback = SoulbeetMediaRepository.shared.playbackState.value.takeIf {
-                    phoneQueueChecked && !it.offlineOnly
+                    phoneQueueChecked && !it.offlineOnly && !musicMover.hasPendingMove
                 },
                 dismissedDeviceId = state?.activeDeviceId?.takeIf { it in leftDevices },
                 automaticRemote = automaticRemote,
+                followPlayingDevice = config.followPlayingDevice,
             )
         }
 
@@ -12360,10 +12372,11 @@ internal fun trackSortLabel(sort: FfiTrackSort): String = when (sort) {
     FfiTrackSort.DURATION -> "Duration"
 }
 
-private fun MediaPlaybackUiState.hasLocalSession(): Boolean =
-    isPlaying || playWhenReady || isBuffering || !currentTrackId.isNullOrBlank() || queueTrackIds.isNotEmpty()
+private fun MediaPlaybackUiState.blocksAutomaticControl(followPlayingDevice: Boolean): Boolean =
+    isPlaying || playWhenReady || isBuffering ||
+        (!followPlayingDevice && (!currentTrackId.isNullOrBlank() || queueTrackIds.isNotEmpty()))
 
-// A null playback state means the phone has not finished checking its saved queue.
+// A null playback state holds off automatic control during restore and moves.
 internal fun resolveRemoteControlTarget(
     connectState: FfiConnectState?,
     selfDeviceId: String,
@@ -12371,10 +12384,12 @@ internal fun resolveRemoteControlTarget(
     localPlayback: MediaPlaybackUiState?,
     dismissedDeviceId: String?,
     automaticRemote: Boolean = false,
+    followPlayingDevice: Boolean = false,
 ): String? {
+    val blocked = localPlayback == null || localPlayback.blocksAutomaticControl(followPlayingDevice)
     if (currentControlledId != null) {
         if (currentControlledId == selfDeviceId) return null
-        if (automaticRemote && (localPlayback == null || localPlayback.hasLocalSession())) return null
+        if (automaticRemote && blocked) return null
         // A short break ends nothing: the device comes back, or [MainViewModel] gives up on it.
         if (!connectState.shows(currentControlledId)) return currentControlledId
         if (!automaticRemote || connectState?.activeDeviceId == currentControlledId) return currentControlledId
@@ -12384,7 +12399,7 @@ internal fun resolveRemoteControlTarget(
     }
 
     if (connectState == null || !connectState.connected) return null
-    if (localPlayback == null || localPlayback.hasLocalSession() || selfDeviceId.isBlank()) return null
+    if (blocked || selfDeviceId.isBlank()) return null
     val activeId = connectState.activeDeviceId ?: return null
     if (activeId.isBlank() || activeId == selfDeviceId || activeId == dismissedDeviceId) return null
     val activeSnap = connectState.takeIf { it.shows(activeId) }?.snapshotOf(activeId)

@@ -98,6 +98,8 @@ internal class MusicMover(
 
     private val isBusy get() = preparing || moves.open.value?.isMoving == true
 
+    val hasPendingMove get() = preparing || moves.open.value != null || moves.question.value != null
+
     /**
      * [replaces] is what the listener agreed to lose there, see [givesWay]. Anything else that is
      * there by now opens the question.

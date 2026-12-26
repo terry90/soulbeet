@@ -907,6 +907,7 @@ private fun MainStudioShell(
             state = state,
             onDismiss = { viewModel.setShowSettingsSheet(false) },
             onToggleOled = viewModel::toggleOledMode,
+            onToggleFollowPlayingDevice = viewModel::setFollowPlayingDevice,
             onSelectLocale = viewModel::setLocalePreference,
             onSelectAutoSecondaryAction = viewModel::setLibrarySecondaryAction,
             onSelectQualityProfile = viewModel::setAudioQualityProfile,

@@ -61,6 +61,7 @@ class DownloadPreferencesTest {
         repeat(3) {
             openStore { store ->
                 val config = store.getSnapshot()
+                assertFalse(config.followPlayingDevice)
                 assertTrue(config.autoPinDriveMix)
                 assertTrue(config.autoPinStarred)
                 assertFalse(config.autoPinWeeklyRadar)
@@ -154,6 +155,20 @@ class DownloadPreferencesTest {
             val config = it.configFlow.first()
             assertFalse(config.autoPinWeeklyRadar)
             assertTrue(config.autoPinActiveSeasonal)
+        }
+    }
+
+    @Test
+    fun anUpgradeKeepsControlLocalUntilThisPhoneOptsIn() = runTest {
+        openStore(legacy = { this[stringPreferencesKey("device_id")] = "previous" })
+        repeat(2) { openStore { assertFalse(it.getSnapshot().followPlayingDevice) } }
+        openStore { it.setFollowPlayingDevice(true) }
+        repeat(2) {
+            openStore {
+                val config = it.getSnapshot()
+                assertEquals("previous", config.deviceId)
+                assertTrue(config.followPlayingDevice)
+            }
         }
     }
 

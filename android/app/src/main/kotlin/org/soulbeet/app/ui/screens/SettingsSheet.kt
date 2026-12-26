@@ -161,6 +161,7 @@ fun SettingsSheet(
     state: AppUiState,
     onDismiss: () -> Unit,
     onToggleOled: (Boolean) -> Unit,
+    onToggleFollowPlayingDevice: (Boolean) -> Unit = {},
     onSelectLocale: (String?) -> Unit = {},
     onSelectAutoSecondaryAction: (LibrarySecondaryAction) -> Unit,
     onSelectQualityProfile: (String) -> Unit,
@@ -481,7 +482,7 @@ fun SettingsSheet(
                             }
                             SettingsPage.Account ->
                                 AccountSettings(state, onOpenChangePassword, onOpenLinkDevice, askToDisconnect)
-                            SettingsPage.Advanced -> AdvancedSettings(state, history, historySummary, open)
+                            SettingsPage.Advanced -> AdvancedSettings(state, history, historySummary, open, onToggleFollowPlayingDevice)
                             SettingsPage.History -> ListeningHistory(history, state.config.offlineOnly, onChangeHistory, onRetryHistory)
                             SettingsPage.Volume -> {
                                 ScopeHeading(R.string.settings_scope_device)
@@ -621,7 +622,7 @@ private fun SettingsHome(historyAvailable: Boolean, storageFull: Boolean, open: 
             R.string.android_settings_account_summary, R.string.android_settings_change_password,
             R.string.settings_link_device_title, R.string.android_settings_disconnect_server,
         ),
-        SettingsPage.Advanced to listOf(R.string.android_settings_advanced_summary),
+        SettingsPage.Advanced to listOf(R.string.android_settings_advanced_summary, R.string.android_settings_follow_devices),
         SettingsPage.Downloads to listOf(
             R.string.android_settings_offline_cache, R.string.android_settings_quality_title,
             R.string.android_settings_download_location, R.string.android_settings_auto_download,
@@ -812,6 +813,7 @@ private fun AdvancedSettings(
     history: DiscoveryHistoryState,
     historySummary: String,
     open: (SettingsPage) -> Unit,
+    onToggleFollowPlayingDevice: (Boolean) -> Unit,
 ) {
     var changedOnly by rememberSaveable { mutableStateOf(false) }
     val pb = state.playback
@@ -827,7 +829,15 @@ private fun AdvancedSettings(
     }
     if (!changedOnly || volumeChanged) SettingLink(SettingsPage.Volume, mode.localizedLabel(), open)
     if (!changedOnly || queueChanged) SettingLink(SettingsPage.Queue, queueSummary(state), open)
-    if (changedOnly && !volumeChanged && !queueChanged && !historyChanged) {
+    val follow = state.config.followPlayingDevice
+    if (!changedOnly || follow) {
+        SettingsToggle(
+            stringResource(R.string.android_settings_follow_devices),
+            stringResource(R.string.android_settings_follow_devices_sub),
+            follow,
+            onToggleFollowPlayingDevice,
+        )
+    } else if (!volumeChanged && !queueChanged && !historyChanged) {
         SettingsDetail(stringResource(R.string.android_settings_no_changes))
     }
 }

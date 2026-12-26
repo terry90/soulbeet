@@ -27,6 +27,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.tv.tvHandoff
 import org.soulbeet.core.FfiAudioQualityProfile
@@ -82,9 +83,12 @@ class PhoneQueueConnectTest {
 
     private fun withDelayedQueue(
         saved: FfiPersistedPlaybackSession?,
+        followPlayingDevice: Boolean = false,
         check: suspend (MainViewModel, FfiConnectState) -> Unit,
     ) = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
+        val preferences = AppPreferencesStore(app)
+        if (followPlayingDevice) preferences.setFollowPlayingDevice(true)
         val tracks = (phoneIds + listOf("x", "y")).associateWith { sampleTrack(it, it, "Artist") }
         val readStarted = CompletableDeferred<Unit>()
         val proceed = CompletableDeferred<Unit>()
@@ -129,6 +133,45 @@ class PhoneQueueConnectTest {
             ControlledPlayer.show(null)
             SoulbeetCoreProvider.clear()
             SoulbeetMediaRepository.shared.reset()
+            preferences.setFollowPlayingDevice(false)
+        }
+    }
+
+    @Test
+    fun followingThePlayingDeviceKeepsThePausedPhoneQueueAndPosition() {
+        val saved = FfiPersistedPlaybackSession(phoneIds, 1u, 32_000uL, false, "Phone", 1L)
+        withDelayedQueue(saved, followPlayingDevice = true) { vm, online ->
+            awaitMain { vm.phoneQueueChecked && vm.uiState.value.queueTracks.size == 2 }
+            assertEquals("web", vm.controlledDeviceId.value)
+            vm.onAppForegrounded()
+            vm.onConnectStateUpdated(online)
+            assertEquals("pc", vm.uiState.value.effectivePlayback.currentTrackId)
+            assertEquals(phoneIds, vm.uiState.value.playback.queueTrackIds)
+            assertFalse(vm.uiState.value.playback.playWhenReady)
+            vm.switchToLocalControl()
+            vm.onAppForegrounded()
+            vm.onConnectStateUpdated(online)
+            assertEquals("second", vm.uiState.value.effectivePlayback.currentTrackId)
+            awaitMain { vm.playbackPositionMs.value == 32_000L }
+        }
+    }
+
+    @Test
+    fun changingAutomaticControlRechecksTheCurrentDevicesButKeepsManualControl() {
+        val saved = FfiPersistedPlaybackSession(phoneIds, 1u, 32_000uL, false, "Phone", 1L)
+        withDelayedQueue(saved) { vm, _ ->
+            awaitMain { vm.phoneQueueChecked && vm.uiState.value.queueTracks.size == 2 }
+            assertFalse(vm.uiState.value.isRemoteControlling)
+            vm.setFollowPlayingDevice(true)
+            awaitMain { vm.uiState.value.isRemoteControlling }
+            vm.setFollowPlayingDevice(false)
+            awaitMain { !vm.uiState.value.isRemoteControlling }
+            vm.selectRemoteDeviceToControl("web")
+            vm.setFollowPlayingDevice(true)
+            awaitMain { vm.uiState.value.config.followPlayingDevice }
+            vm.setFollowPlayingDevice(false)
+            awaitMain { !vm.uiState.value.config.followPlayingDevice }
+            assertEquals("web", vm.controlledDeviceId.value)
         }
     }
 
