@@ -4,9 +4,11 @@ import android.content.Context
 import android.content.res.Resources
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -27,6 +29,7 @@ import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.SoulbeetWorkScheduler
+import org.soulbeet.media.isSeasonal
 import org.soulbeet.media.leavesWithSeason
 
 /** A broadcast has ten seconds for everything. */
@@ -56,6 +59,7 @@ internal class ControlledDevice(
     private var written: Map<String, Any?>? = null
     private val deviceReach = DeviceReach(scope, ::isLost, ::heard)
     private var askedAbout: String? = null
+    private var query: Job? = null
 
     @Volatile
     private var hasScreen = false
@@ -75,6 +79,7 @@ internal class ControlledDevice(
         if (player == null) ControlledPlayer.showNotReached(false)
         hasScreen = true
         askedAbout = null
+        query?.cancel()
         deviceReach.forget()
         save(player)
         ControlledPlayer.show(player)
@@ -138,6 +143,7 @@ internal class ControlledDevice(
 
     private fun letGo() {
         askedAbout = null
+        query?.cancel()
         deviceReach.forget()
         repository.setRemoteControlling(false)
         ControlledPlayer.showNotReached(false)
@@ -166,6 +172,7 @@ internal class ControlledDevice(
         val device = state?.devices?.firstOrNull { it.deviceId == there.deviceId } ?: return
         // It is back without a word about its music: it has none.
         val told = state.snapshotOf(there.deviceId)
+        val isSeasonal = before.isSeasonal && before.currentTrackId == told?.songId
         show(
             there.deviceId,
             before.copy(
@@ -175,8 +182,8 @@ internal class ControlledDevice(
                 artist = told?.artist.orEmpty(),
                 coverArtId = told?.coverArtId ?: told?.songId,
                 isPlaying = told?.isPlaying == true,
-                isPendingDiscovery = told?.isPendingDiscovery == true,
-                isSeasonal = before.isSeasonal && before.currentTrackId == told?.songId,
+                isPendingDiscovery = !isSeasonal && told?.isPendingDiscovery == true,
+                isSeasonal = isSeasonal,
                 isStarred = told?.starred ?: (before.isStarred && before.currentTrackId == told?.songId),
                 durationMs = told?.durationMs?.toLong() ?: 0L,
             ).withKept(kept),
@@ -190,21 +197,47 @@ internal class ControlledDevice(
         told?.songId?.let(::askIfSeasonal)
     }
 
+    fun synced() {
+        val there = ControlledPlayer.current.value?.takeUnless { hasScreen } ?: return
+        askedAbout = null
+        there.playback.currentTrackId?.let(::askIfSeasonal)
+    }
+
     /** The device does not say it. The library here knows the songs of a seasonal mix. */
     private fun askIfSeasonal(songId: String) {
-        if (songId == askedAbout) return
+        if (songId == askedAbout || songId in kept) return
+        val before = ControlledPlayer.current.value ?: return
         askedAbout = songId
-        scope.launch {
-            val isSeasonal = runCatching { core()?.getTrack(songId) }.getOrNull()?.leavesWithSeason ?: return@launch
+        query?.cancel()
+        query = scope.launch {
+            val isSeasonal = runCatching {
+                val library = core() ?: return@launch
+                val track = library.getTrack(songId)
+                when {
+                    track?.isDiscovery == true -> track.leavesWithSeason
+                    track != null && !before.playback.isPendingDiscovery && !before.playback.isSeasonal -> false
+                    else -> library.listDiscoveryTriage(pendingOnly = true)
+                        .firstOrNull { it.songId == songId }?.isSeasonal ?: track?.leavesWithSeason
+                }
+            }.getOrNull() ?: return@launch
             val there = ControlledPlayer.current.value?.takeUnless { hasScreen } ?: return@launch
-            if (there.playback.currentTrackId != songId || there.playback.isSeasonal == isSeasonal) return@launch
-            show(there.deviceId, there.playback.copy(isSeasonal = isSeasonal).withKept(kept))
+            if (there.deviceId != before.deviceId || there.playback.currentTrackId != songId ||
+                there.playback.isSeasonal == isSeasonal || !isActive
+            ) return@launch
+            if (!isSeasonal && there.playback.isSeasonal) kept = kept + songId
+            val waits = there.playback.isPendingDiscovery && !isSeasonal
+            show(there.deviceId, there.playback.copy(isPendingDiscovery = waits, isSeasonal = isSeasonal).withKept(kept))
         }
     }
 
     fun heard(patch: FfiCurationPatch) {
         val there = ControlledPlayer.current.value?.takeUnless { hasScreen } ?: return
         val songId = patch.songId.trim()
+        if (patch.dropped == true) {
+            // The player can keep reporting this song while it finishes.
+            repository.songIsGone(songId)
+            return
+        }
         if (patch.kept == true || patch.starred == true) kept = kept + songId
         if (there.playback.currentTrackId != songId) return
         show(there.deviceId, there.playback.copy(isStarred = patch.starred ?: there.playback.isStarred).withKept(kept))
@@ -267,12 +300,19 @@ internal class ControlledDevice(
 
     private suspend fun decide(deviceId: String, song: DecisionSong, decision: SongDecision): Boolean {
         val songId = song.trackId
+        if (songId in repository.goneSongIds.value) return true
         // Two presses on the same song: the first one has decided.
         val shown = ControlledPlayer.current.value?.playback?.takeIf { it.currentTrackId == songId } ?: return true
         if (shown.isPendingDiscovery != song.isDiscovery || shown.isStarred != song.isStarred) return true
         val core = core() ?: return false
         val rowId = if (song.isDiscovery) {
-            runCatching { core.listDiscoveryTriage(pendingOnly = true) }.getOrNull()?.firstOrNull { it.songId == songId }?.id
+            val pick = runCatching { core.listDiscoveryTriage(pendingOnly = true) }.getOrNull()?.firstOrNull { it.songId == songId }
+            // The row may have arrived after the old device offered Keep and Drop.
+            if (pick?.isSeasonal == true) {
+                synced()
+                return true
+            }
+            pick?.id
         } else {
             null
         }
@@ -286,6 +326,8 @@ internal class ControlledDevice(
             SongDecision.REMOVE, SongDecision.RADIO -> return false
         }
         if (decision == SongDecision.DROP && !reach(deviceId) { it.removalsOf(songId) }) return false
+        // A confirmed removal can arrive while waiting for the core or the device.
+        if (songId in repository.goneSongIds.value) return true
         if (runCatching { core.enqueueMutation(change) }.isFailure) return false
         context?.let { runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(it) } }
         if (decision == SongDecision.DROP) leaves(deviceId, songId) else heard(change.asPatch(songId))

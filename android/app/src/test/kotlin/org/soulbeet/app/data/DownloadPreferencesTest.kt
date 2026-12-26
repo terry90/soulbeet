@@ -1,6 +1,7 @@
 package org.soulbeet.app.data
 
 import android.app.Application
+import android.provider.Settings
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -85,6 +86,55 @@ class DownloadPreferencesTest {
             val config = store.getSnapshot()
             assertEquals("Den", config.deviceName)
             assertTrue(config.autoPinStarred)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "television")
+    fun aTvFollowsAndroidRenamesAfterLinking() = runTest {
+        Settings.Global.putString(context.contentResolver, Settings.Global.DEVICE_NAME, "Google TV")
+        openStore { store ->
+            assertEquals("Google TV", store.getSnapshot().deviceName)
+            store.saveSession("https://example.test", StoredAuthKind.BEARER, "token", "listener")
+        }
+        Settings.Global.putString(context.contentResolver, Settings.Global.DEVICE_NAME, "Kitchen")
+        repeat(2) { openStore { assertEquals("Kitchen", it.getSnapshot().deviceName) } }
+    }
+
+    @Test
+    @Config(qualifiers = "television")
+    fun aTvRecognizesThePreviousDefaultAfterALanguageChange() = runTest {
+        Settings.Global.putString(context.contentResolver, Settings.Global.DEVICE_NAME, "Kitchen")
+        openStore(legacy = {
+            this[stringPreferencesKey("device_id")] = "previous"
+            this[stringPreferencesKey("device_name")] = "TV du salon"
+        })
+        repeat(2) { openStore { assertEquals("Kitchen", it.getSnapshot().deviceName) } }
+    }
+
+    @Test
+    @Config(qualifiers = "television")
+    fun aTvHasTheNameFromItsOwnSettings() = runTest {
+        Settings.Global.putString(context.contentResolver, Settings.Global.DEVICE_NAME, " Kitchen ")
+        openStore { store ->
+            assertEquals("Kitchen", store.getSnapshot().deviceName)
+            assertEquals("Kitchen", store.getSnapshot().deviceName)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "television")
+    fun aTvLinkedBeforeTakesTheNameFromItsSettingsAndKeepsAChosenOne() = runTest {
+        Settings.Global.putString(context.contentResolver, Settings.Global.DEVICE_NAME, "Kitchen")
+        openStore(legacy = {
+            this[stringPreferencesKey("device_id")] = "previous"
+            this[stringPreferencesKey("device_name")] = context.getString(R.string.android_tv_name)
+        })
+        openStore { store ->
+            assertEquals("Kitchen", store.getSnapshot().deviceName)
+            assertEquals("previous", store.getSnapshot().deviceId)
+            store.setDeviceName("Den")
+            assertEquals("Den", store.getSnapshot().deviceName)
         }
     }
 

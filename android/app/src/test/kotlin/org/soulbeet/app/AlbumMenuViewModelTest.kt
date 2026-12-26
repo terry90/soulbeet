@@ -471,6 +471,46 @@ class AlbumMenuViewModelTest {
         """{"tracks": [{"song_id": "s-$title", "title": "$title", "artist": "Hollow Pines", "owned": true}]}"""
 
     @Test
+    fun aPartialPlaylistKeepsTheSongBeingImportedInPlace() = runTest(main) {
+        val vm = viewModel()
+        val core = ConnectRemoteControlTest.StubCoreClient(emptyMap())
+        val existing = sampleTrack("already", "Existing", "Hollow Pines")
+        var playlist = listOf(existing)
+        vm.coreClientProvider = {
+            object : CoreClient by core {
+                override suspend fun listTracksByPlaylist(playlistId: String) = playlist
+            }
+        }
+        fun mixSays(owned: Boolean) {
+            answers[songsPath] = """{"tracks": [{"song_id":"already","title":"Existing","artist":"Hollow Pines","owned":true}, {"song_id": "s1", "title": "Snow Line", "artist": "Hollow Pines",
+                "owned": $owned, "seasonal": ${!owned}, "discovery_track_id": ${if (owned) null else "\"d1\""}}]}"""
+        }
+        suspend fun openAgain(): DecisionSong {
+            vm.openMixDetail(mix("winter_holiday"))
+            return DecisionSong.of(vm.uiState.first { it.selectedMixDetail?.isLoading == false }.selectedMixDetail!!.tracks.first { it.id == "s1" })
+        }
+        mixSays(owned = false)
+        val song = openAgain()
+        assertTrue(song.isSeasonal)
+        vm.decisions.decide(song, SongDecision.ADD_TO_LIBRARY)
+        waitFor("it was never sent") { core.enqueuedMutations.singleOrNull() is FfiOutboxMutation.Keep }
+
+        // The post-Keep library refresh can finish after the mix opens again.
+        assertFalse("the server still imports it", openAgain().let { it.isSeasonal || it.isDiscovery })
+        vm.refreshLibrarySnapshot()
+        val tracks = vm.uiState.value.selectedMixDetail!!.tracks
+        assertEquals(listOf("already", "s1"), tracks.map { it.id })
+
+        // Once the playlist includes the import, a later change can take it out again.
+        playlist = listOf(existing, sampleTrack("s1", "Snow Line", "Hollow Pines"))
+        vm.refreshLibrarySnapshot()
+        assertEquals(playlist, vm.uiState.value.selectedMixDetail!!.tracks)
+        playlist = listOf(existing)
+        vm.refreshLibrarySnapshot()
+        assertEquals(listOf("already"), vm.uiState.value.selectedMixDetail!!.tracks.map { it.id })
+    }
+
+    @Test
     fun aSeasonalSongIsNotOfferedAgainWhileTheServerImportsIt() = runTest(main) {
         val vm = viewModel()
         val core = ConnectRemoteControlTest.StubCoreClient(emptyMap())
@@ -489,7 +529,12 @@ class AlbumMenuViewModelTest {
         vm.decisions.decide(song, SongDecision.ADD_TO_LIBRARY)
         waitFor("it was never sent") { core.enqueuedMutations.singleOrNull() is FfiOutboxMutation.Keep }
 
+        // The post-Keep library refresh can finish after the mix opens again.
         assertFalse("the server still imports it", openAgain().let { it.isSeasonal || it.isDiscovery })
+        vm.refreshLibrarySnapshot()
+        val kept = vm.uiState.value.selectedMixDetail!!.tracks.single()
+        assertEquals("s1", kept.id)
+        assertFalse(kept.isDiscovery)
         mixSays(owned = true)
         assertFalse(openAgain().let { it.isSeasonal || it.isDiscovery })
     }

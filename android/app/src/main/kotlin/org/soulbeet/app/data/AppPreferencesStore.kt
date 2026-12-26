@@ -3,6 +3,7 @@ package org.soulbeet.app.data
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
@@ -179,8 +180,20 @@ class AppPreferencesStore internal constructor(
 
     private val television by lazy { context.isTelevision }
 
-    private fun defaultDeviceName(): String =
-        if (television) context.getString(R.string.android_tv_name) else phoneDeviceName()
+    private fun defaultDeviceName(): String = if (television) tvDeviceName() else phoneDeviceName()
+
+    private fun tvDeviceName(): String =
+        Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+            .orEmpty().trim().take(MAX_DEVICE_NAME_CHARS)
+            .ifBlank { context.getString(R.string.android_tv_name) }
+
+    // Older versions saved a localized default. The language can change before the upgrade.
+    private val previousTvNames by lazy {
+        LocalizedContext.SUPPORTED_LOCALES.map { LocalizedContext.wrap(context, it).getString(R.string.android_tv_name) }
+    }
+
+    private fun savedDeviceName(prefs: Preferences): String = prefs[KEY_DEVICE_NAME].orEmpty()
+        .takeUnless { television && it.isNotBlank() && it in previousTvNames }.orEmpty()
 
     // Called on the core's blocking I/O pool at the start of each transfer.
     internal val audioStorage = DeviceAudioStorage(context) {
@@ -250,7 +263,7 @@ class AppPreferencesStore internal constructor(
             role = prefs[KEY_USER_ROLE].orEmpty(),
             navidrome = naviCreds,
             deviceId = prefs[KEY_DEVICE_ID].orEmpty(),
-            deviceName = prefs[KEY_DEVICE_NAME].orEmpty().ifBlank { defaultDeviceName() },
+            deviceName = savedDeviceName(prefs).ifBlank { defaultDeviceName() },
             oledMode = prefs[KEY_OLED_MODE] ?: false,
             localePreference = prefs[KEY_UI_LOCALE]?.trim()?.takeIf { it.isNotEmpty() },
             offlineOnly = prefs[KEY_OFFLINE_ONLY] ?: false,
@@ -287,14 +300,13 @@ class AppPreferencesStore internal constructor(
         syncLocaleMirror()
         if (current.deviceId.isNotBlank()) return current
         val newId = "android-${UUID.randomUUID()}"
-        val name = defaultDeviceName()
         dataStore.edit { prefs ->
             prefs[KEY_DEVICE_ID] = newId
-            if (prefs[KEY_DEVICE_NAME].isNullOrBlank()) {
-                prefs[KEY_DEVICE_NAME] = name
+            if (!television && prefs[KEY_DEVICE_NAME].isNullOrBlank()) {
+                prefs[KEY_DEVICE_NAME] = current.deviceName
             }
         }
-        return current.copy(deviceId = newId, deviceName = name)
+        return current.copy(deviceId = newId)
     }
 
     suspend fun saveSession(
@@ -322,7 +334,7 @@ class AppPreferencesStore internal constructor(
             if (prefs[KEY_DEVICE_ID].isNullOrBlank()) {
                 prefs[KEY_DEVICE_ID] = existing.deviceId
             }
-            if (prefs[KEY_DEVICE_NAME].isNullOrBlank()) {
+            if (!television && prefs[KEY_DEVICE_NAME].isNullOrBlank()) {
                 prefs[KEY_DEVICE_NAME] = existing.deviceName
             }
             if (navidrome != null) {
@@ -394,7 +406,9 @@ class AppPreferencesStore internal constructor(
     suspend fun setDeviceName(name: String): String {
         val clean = name.trim().take(MAX_DEVICE_NAME_CHARS)
         val effective = clean.ifBlank { defaultDeviceName() }
-        dataStore.edit { it[KEY_DEVICE_NAME] = effective }
+        dataStore.edit {
+            if (television && clean.isBlank()) it.remove(KEY_DEVICE_NAME) else it[KEY_DEVICE_NAME] = effective
+        }
         return effective
     }
 

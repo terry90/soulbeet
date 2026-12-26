@@ -81,7 +81,6 @@ import org.soulbeet.core.FfiVoiceMatchKind
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.io.File
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
@@ -1201,15 +1200,8 @@ internal object MediaLibraryResolver {
         discoveryTracks: List<FfiDiscoveryTrack> = emptyList(),
     ): Boolean {
         if (freshTrack.isDiscovery) return freshTrack.waitsForDecision
-        if (!requestedPendingDiscovery || freshTrack.starred) return false
-        val matchingStatuses = discoveryTracks
-            .asSequence()
-            .filter { it.songId == freshTrack.id }
-            .map { it.status.trim().lowercase(Locale.US) }
-            .toList()
-        if (matchingStatuses.isEmpty()) return true
-        if (matchingStatuses.any { it == "pending" }) return true
-        return matchingStatuses.none { it == "promoted" || it == "removed" }
+        if (!requestedPendingDiscovery) return false
+        return isStillStaged(freshTrack, discoveryTracks)
     }
 
     /**
@@ -1825,6 +1817,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 .map { it.toTrackActionContext() }
                 .distinctUntilChanged()
                 .collect(::followShownSong)
+        }
+
+        // A removed song can finish playing, but its old buttons must stop accepting presses.
+        serviceScope.launch {
+            repository.goneSongIds.drop(1).collect {
+                publishControllerCustomLayouts(currentTrackContext, repository.playbackState.value.librarySecondaryAction)
+            }
         }
 
         // Refresh Android Auto & lockscreen custom layouts live when Settings change the secondary library action.
@@ -3718,7 +3717,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             confirmPreview(known.trackId, known.discoveryTrackId)
             repository.updatePlay(scrobbleTracker.snapshot())
         }
-        val updated = shown.copy(discoveryTrackId = known.discoveryTrackId)
+        val updated = if (shown.isPendingDiscovery || shown.isSeasonal) {
+            shown.copy(discoveryTrackId = known.discoveryTrackId)
+        } else shown
         currentTrackContext = updated
         refreshActiveMetadata(updated)
         publishControllerCustomLayouts(updated, repository.playbackState.value.librarySecondaryAction)
@@ -3751,7 +3752,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         forceRefresh: Boolean = false,
     ) {
         // The listener sees the song of another device then, and this one is paused.
-        val shown = trackContext.takeUnless { repository.playbackState.value.isRemoteControlling }
+        val shown = trackContext?.takeUnless {
+            repository.playbackState.value.isRemoteControlling || it.trackId in repository.goneSongIds.value
+        }
         // A catalog refresh can supply a discovery row ID without changing a single button.
         // Keep the existing binding in that case, including any action already in flight.
         val allowRadio = !offlinePlayback(player)

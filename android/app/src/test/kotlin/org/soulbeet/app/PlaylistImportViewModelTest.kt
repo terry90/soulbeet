@@ -27,6 +27,8 @@ import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ReviewStage
 import org.soulbeet.app.data.ShareCaptureUiState
 import org.soulbeet.app.data.StoredAuthKind
+import org.soulbeet.core.FfiSyncReport
+import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -108,14 +110,15 @@ class PlaylistImportViewModelTest {
     private fun import(meanwhile: (MainViewModel) -> Unit, check: suspend (MainViewModel, syncs: () -> Int) -> Unit) = runTest(dispatcher) {
         val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext()))
         var syncs = 0
-        val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
-        vm.ioDispatcher = dispatcher
-        vm.uiState.first { !it.isBooting }
-        runCurrent()
-        vm.coreClientProvider = {
-            syncs++
-            core
+        val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap()) {
+            override suspend fun syncNow(forceFull: Boolean): FfiSyncReport {
+                syncs++
+                return FfiSyncReport(false, 0uL, 0uL, 0uL, 0uL, 0uL, 0uL, emptyList())
+            }
         }
+        vm.ioDispatcher = dispatcher
+        models.started(vm)
+        vm.coreClientProvider = { core }
         vm.updateUiStateForTest {
             it.copy(
                 config = PersistedAppConfig(

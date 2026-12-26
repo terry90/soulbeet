@@ -414,7 +414,7 @@ pub(crate) async fn save_vibe_as_living_mix_in(
 
     let slug = match req.slug.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(explicit) => explicit.to_string(),
-        None => derive_unique_custom_slug(db, &ctx.user_id, &title).await?,
+        None => derive_unique_custom_slug(db, &title).await?,
     };
 
     let has_trigger = req.hour_window.is_some()
@@ -856,7 +856,6 @@ fn slugify_title(title: &str) -> String {
 
 pub(crate) async fn derive_unique_custom_slug(
     db: &SqlitePool,
-    user_id: &str,
     title: &str,
 ) -> Result<String, Failure> {
     let base = slugify_title(title);
@@ -869,15 +868,15 @@ pub(crate) async fn derive_unique_custom_slug(
         let existing = ContextualMixDefinitionRow::get_by_slug_in(db, &candidate)
             .await
             .map_err(|e| crate::core::database_failure(Stage::Input, e))?;
-        match existing {
-            None => return Ok(candidate),
-            // Never overwrite built-ins or another user's private mix when auto-deriving.
-            Some(ex) if !ex.built_in && ex.owner_user_id.as_deref() == Some(user_id) => {
-                // Keep looking for a fresh slug on "Save as Living Mix" so two mixes with
-                // similar titles don't silently clobber each other unless `req.slug` was explicit.
-                continue;
-            }
-            Some(_) => continue,
+        // A deleted mix still owns its folder until the last staged song has left.
+        if existing.is_none()
+            && !crate::models::discovery_playlist::DiscoveryTrackRow::has_staged_pack_in(
+                db, &candidate, None,
+            )
+            .await
+            .map_err(|e| crate::core::database_failure(Stage::Input, e))?
+        {
+            return Ok(candidate);
         }
     }
     Ok(format!(

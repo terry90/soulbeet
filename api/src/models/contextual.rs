@@ -311,6 +311,13 @@ impl ContextualMixDefinitionRow {
         user_id: &str,
     ) -> Result<Vec<ContextualMixDefinition>, String> {
         Self::seed_builtins_in(db).await?;
+        Self::read_visible(db, user_id).await
+    }
+
+    pub(crate) async fn read_visible<'a>(
+        db: impl sqlx::Executor<'a, Database = sqlx::Sqlite>,
+        user_id: &str,
+    ) -> Result<Vec<ContextualMixDefinition>, String> {
         let rows = sqlx::query_as::<_, Self>(
             "SELECT * FROM contextual_mix_definitions \
              WHERE owner_user_id IS NULL OR owner_user_id = ? \
@@ -346,6 +353,13 @@ impl ContextualMixDefinitionRow {
         slug: &str,
     ) -> Result<Option<ContextualMixDefinition>, String> {
         Self::seed_builtins_in(db).await?;
+        Self::current_in(db, slug).await
+    }
+
+    pub(crate) async fn current_in(
+        db: &SqlitePool,
+        slug: &str,
+    ) -> Result<Option<ContextualMixDefinition>, String> {
         let row = sqlx::query_as::<_, Self>(
             "SELECT * FROM contextual_mix_definitions WHERE slug = ?",
         )
@@ -359,6 +373,7 @@ impl ContextualMixDefinitionRow {
     pub async fn upsert_in(
         db: &SqlitePool,
         def: &ContextualMixDefinition,
+        creating: bool,
     ) -> Result<ContextualMixDefinition, String> {
         let theme_tags = serde_json::to_string(&def.theme_tags).map_err(|e| e.to_string())?;
         let intl =
@@ -386,6 +401,24 @@ impl ContextualMixDefinitionRow {
             .transpose()
             .map_err(|e| e.to_string())?;
 
+        let mut tx = db
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| e.to_string())?;
+        if creating {
+            // A name can be used again once staging is empty. A kept song retains
+            // its file, profile and history, but belongs to the previous mix.
+            sqlx::query("UPDATE discovery_tracks SET pack_slug = NULL WHERE pack_slug = ? AND status = 'Promoted'")
+                .bind(&def.slug)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            sqlx::query("UPDATE contextual_mix_states SET expires_at = NULL, last_generated_at = NULL WHERE slug = ?")
+                .bind(&def.slug)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         let row = sqlx::query_as::<_, Self>(
             "INSERT INTO contextual_mix_definitions \
                 (slug, owner_user_id, kind, i18n_key, custom_name, custom_description, \
@@ -442,38 +475,60 @@ impl ContextualMixDefinitionRow {
         .bind(i64::from(def.target_tracks))
         .bind(i64::from(def.sync_to_navidrome))
         .bind(selection_rules.as_deref())
-        .fetch_one(db)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())?;
         Ok(row.into())
     }
 
-    pub async fn delete_by_slug_in(db: &SqlitePool, slug: &str) -> Result<bool, String> {
-        let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    /// `ends` says for each user when the songs of the mix go (save_mix_deadlines_in).
+    pub(crate) async fn delete_by_slug_in(
+        conn: &mut sqlx::SqliteConnection,
+        slug: &str,
+        owner: Option<&str>,
+        ends: &std::collections::HashMap<String, Option<String>>,
+    ) -> Result<bool, String> {
         let res = sqlx::query(
-            "DELETE FROM contextual_mix_definitions WHERE slug = ? AND built_in = 0",
+            "DELETE FROM contextual_mix_definitions WHERE slug = ? AND built_in = 0 AND owner_user_id IS ?",
         )
         .bind(slug)
-        .execute(&mut *tx)
+        .bind(owner)
+        .execute(&mut *conn)
         .await
         .map_err(|e| e.to_string())?;
         if res.rows_affected() > 0 {
+            for (user_id, end) in ends {
+                sqlx::query(
+                    "INSERT INTO contextual_mix_states (id, user_id, slug, expires_at) \
+                     VALUES (?, ?, ?, ?) \
+                     ON CONFLICT(user_id, slug) DO UPDATE SET expires_at = excluded.expires_at",
+                )
+                .bind(Uuid::new_v4().to_string())
+                .bind(user_id)
+                .bind(slug)
+                .bind(end.as_deref())
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| e.to_string())?;
+            }
             // Its songs keep the end of the season, and the cleanup needs the playlist's id. A new
             // mix of the same name starts without the old choices.
             for sql in [
-                "DELETE FROM contextual_mix_states WHERE slug = ?
+                "DELETE FROM contextual_mix_states WHERE slug = ?1 AND (?2 IS NULL OR user_id = ?2)
                  AND expires_at IS NULL AND navidrome_playlist_id IS NULL",
                 "UPDATE contextual_mix_states
-                 SET enabled_override = NULL, steering = 'balanced', local_ratio = NULL WHERE slug = ?",
+                 SET enabled_override = NULL, steering = 'balanced', local_ratio = NULL
+                 WHERE slug = ?1 AND (?2 IS NULL OR user_id = ?2)",
             ] {
                 sqlx::query(sql)
                     .bind(slug)
-                    .execute(&mut *tx)
+                    .bind(owner)
+                    .execute(&mut *conn)
                     .await
                     .map_err(|e| e.to_string())?;
             }
         }
-        tx.commit().await.map_err(|e| e.to_string())?;
         Ok(res.rows_affected() > 0)
     }
 }
@@ -509,7 +564,10 @@ impl ContextualMixStateRow {
         .map_err(|e| e.to_string())
     }
 
-    pub async fn list_for_user_in(db: &SqlitePool, user_id: &str) -> Result<Vec<Self>, String> {
+    pub async fn list_for_user_in<'a>(
+        db: impl sqlx::Executor<'a, Database = sqlx::Sqlite>,
+        user_id: &str,
+    ) -> Result<Vec<Self>, String> {
         sqlx::query_as::<_, Self>("SELECT * FROM contextual_mix_states WHERE user_id = ?")
             .bind(user_id)
             .fetch_all(db)
@@ -574,6 +632,28 @@ impl ContextualMixStateRow {
         .fetch_one(db)
         .await
         .map_err(|e| e.to_string())
+    }
+
+    pub(crate) async fn record_generation_in(
+        db: &SqlitePool,
+        user_id: &str,
+        slug: &str,
+        end: Option<&str>,
+    ) -> Result<(), String> {
+        sqlx::query(
+            "INSERT INTO contextual_mix_states (id, user_id, slug, expires_at, last_generated_at)
+             VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+             ON CONFLICT(user_id, slug) DO UPDATE SET
+                 expires_at = excluded.expires_at, last_generated_at = CURRENT_TIMESTAMP",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(user_id)
+        .bind(slug)
+        .bind(end)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub async fn upsert_playlist_id_in(
@@ -706,7 +786,16 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        assert!(ContextualMixDefinitionRow::delete_by_slug_in(&db, slug).await.unwrap());
+        let mut tx = db.begin().await.unwrap();
+        assert!(ContextualMixDefinitionRow::delete_by_slug_in(
+            &mut tx,
+            slug,
+            None,
+            &Default::default()
+        )
+        .await
+        .unwrap());
+        tx.commit().await.unwrap();
         let left = ContextualMixStateRow::get_in(&db, SEEDED_ADMIN_ID, slug).await.unwrap().unwrap();
         assert_eq!(left.expires_at.as_deref(), Some("2027-01-05"));
         assert_eq!((left.enabled_override, left.local_ratio), (None, None));
