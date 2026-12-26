@@ -193,7 +193,7 @@ fn bootstrap_navidrome_session(
 }
 
 #[cfg(feature = "server")]
-use shared::client::{NavidromeSessionInfo, ServerCapabilities, TrackLyricLine};
+use shared::client::{NavidromeSessionInfo, ServerCapabilities};
 #[cfg(feature = "server")]
 use shared::failure::Stage;
 #[cfg(feature = "server")]
@@ -217,7 +217,7 @@ use crate::core::library::{navidrome_failure, navidrome_for};
 #[cfg(feature = "server")]
 use crate::core::tracks::extras::{parse_lrc, write_new_file, ExtrasFetcher, LiveExtrasFetcher};
 #[cfg(feature = "server")]
-use crate::core::tracks::is_inside_discovery;
+use crate::core::tracks::{is_inside_discovery, word_lyrics};
 #[cfg(feature = "server")]
 use crate::folder_policy::PolicyRows;
 #[cfg(feature = "server")]
@@ -434,7 +434,8 @@ pub async fn submit_discovery_play(
 /// (with legacy `getLyrics` fallback), and falls back to LRCLIB when Navidrome returns no lyrics.
 /// When LRCLIB returns lyrics and the audio file resolves inside one of the caller's library
 /// folders without an existing `.lrc` sidecar, saves the sidecar best-effort so Navidrome serves
-/// it natively on future plays.
+/// it natively on future plays. Line-synced lyrics get the word times published on LRCLIB for the
+/// same recording; the sidecar stays line-synced, as other Subsonic players expect it.
 #[get("/api/client/lyrics?song_id&artist&title", auth: AuthSession, headers: axum::http::HeaderMap)]
 pub async fn get_track_lyrics(
     song_id: String,
@@ -449,31 +450,17 @@ pub async fn get_track_lyrics(
         .await
         .map_err(|e| failure_error(navidrome_failure(Stage::LibraryCheck, &e)))?;
 
-    let mapped: Vec<TrackLyrics> = lyrics
+    let mut mapped: Vec<TrackLyrics> = lyrics
         .into_iter()
-        .map(|entry| TrackLyrics {
-            display_artist: entry.display_artist,
-            display_title: entry.display_title,
-            lang: entry.lang,
-            synced: entry.synced,
-            offset_ms: entry.offset,
-            lines: entry
-                .line
-                .into_iter()
-                .map(|l| TrackLyricLine {
-                    start_ms: l.start,
-                    text: l.value,
-                })
-                .collect(),
-        })
+        .map(word_lyrics::from_navidrome)
         .filter(|entry| !entry.lines.is_empty())
         .collect();
 
-    if !mapped.is_empty() {
+    if !mapped.is_empty() && !word_lyrics::wants_words(&mapped) {
         return Ok(mapped);
     }
 
-    // Fallback to LRCLIB using native Navidrome track metadata (or query params).
+    // For LRCLIB: native Navidrome track metadata (or query params).
     let native_song = navi.get_native_song(&song_id).await.ok().flatten();
     let eff_artist = native_song
         .as_ref()
@@ -495,8 +482,20 @@ pub async fn get_track_lyrics(
         .map(|s| s.duration.round() as u32);
 
     let (Some(eff_artist), Some(eff_title)) = (eff_artist, eff_title) else {
-        return Ok(vec![]);
+        return Ok(mapped);
     };
+
+    if !mapped.is_empty() {
+        word_lyrics::add_published_words(
+            &LRCLIB_FETCHER,
+            &mut mapped,
+            &eff_artist,
+            &eff_title,
+            eff_duration_s,
+        )
+        .await;
+        return Ok(mapped);
+    }
 
     let fetched = match LRCLIB_FETCHER
         .fetch_lyrics(
@@ -521,11 +520,11 @@ pub async fn get_track_lyrics(
         }
     };
 
-    let parsed = parse_lrc(
+    let mut parsed = parse_lrc(
         &fetched.content,
         fetched.synced,
-        Some(eff_artist),
-        Some(eff_title),
+        Some(eff_artist.clone()),
+        Some(eff_title.clone()),
     );
     if parsed.lines.is_empty() {
         return Ok(vec![]);
@@ -540,6 +539,14 @@ pub async fn get_track_lyrics(
         }
     }
 
+    word_lyrics::add_published_words(
+        &LRCLIB_FETCHER,
+        std::slice::from_mut(&mut parsed),
+        &eff_artist,
+        &eff_title,
+        eff_duration_s,
+    )
+    .await;
     Ok(vec![parsed])
 }
 

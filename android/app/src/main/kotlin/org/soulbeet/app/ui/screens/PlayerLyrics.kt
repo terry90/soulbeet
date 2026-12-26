@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.screens
 
+import androidx.compose.animation.core.withInfiniteAnimationFrameMillis
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
@@ -24,7 +25,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LongState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,11 +39,15 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -49,14 +57,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
+import org.soulbeet.app.data.LyricFill
 import org.soulbeet.app.data.LyricsSync
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.rememberIsReducedMotionEnabled
 
 private val FadeAbove = 12.dp
 private val FadeBelow = 24.dp
 private val LineEdge = 4.dp
+private const val TickSlackMs = 400L
+private const val LongestTickMs = 1_500L
 
 /** A line of two rows between the soft edges. */
 @Composable
@@ -87,6 +99,12 @@ internal fun PlayerLyrics(
             -1
         }
     }
+
+    val still = rememberIsReducedMotionEnabled()
+    val sungMs = rememberSungPosition(
+        positionMs = positionMs,
+        running = state.effectivePlayback.isPlaying && activeIndex >= 0 && !still,
+    )
 
     Box(modifier.testTag("NowPlayingLyrics")) {
         when {
@@ -170,19 +188,92 @@ internal fun PlayerLyrics(
                             isPast -> colors.textMuted
                             else -> colors.textSecondary
                         }
+                        val fill = if (isActive && !still) {
+                            remember(lyrics, idx) {
+                                LyricFill.of(line, lyrics.lines.drop(idx + 1).firstNotNullOfOrNull { it.startMs })
+                            }
+                        } else {
+                            null
+                        }
+                        val layout = remember(line) { mutableStateOf<TextLayoutResult?>(null) }
                         Text(
                             text = line.text,
                             style = if (isActive) type.titleMd else type.body,
-                            color = textColor,
+                            color = if (fill == null) textColor else colors.textSecondary,
+                            onTextLayout = { layout.value = it },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(SoulbeetShapes.sm)
                                 .clickable(enabled = line.startMs != null) {
                                     line.startMs?.let { onSeekTo(it) }
                                 }
-                                .padding(vertical = LineEdge),
+                                .padding(vertical = LineEdge)
+                                .fills(fill, colors.leafText, { layout.value }) {
+                                    sungMs.longValue + lyrics.offsetMs
+                                },
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/** The position runs on between its ticks, so that the colour flows. Only drawing reads it. */
+@Composable
+private fun rememberSungPosition(positionMs: Long, running: Boolean): LongState {
+    val shown = remember { mutableLongStateOf(positionMs) }
+    LaunchedEffect(positionMs, running) {
+        // A tick that comes a little late does not take colour back.
+        val late = shown.longValue - positionMs
+        val from = if (running && late in 0L..TickSlackMs) shown.longValue else positionMs
+        shown.longValue = from
+        if (!running) return@LaunchedEffect
+        val begin = withInfiniteAnimationFrameMillis { it }
+        while (true) {
+            val passed = withInfiniteAnimationFrameMillis { it } - begin
+            shown.longValue = maxOf(from, positionMs + passed.coerceAtMost(LongestTickMs))
+        }
+    }
+    return shown
+}
+
+/** Lays [sung] over the letters that are sung by [positionMs]. */
+private fun Modifier.fills(
+    fill: LyricFill?,
+    sung: Color,
+    layout: () -> TextLayoutResult?,
+    positionMs: () -> Long,
+): Modifier = if (fill == null) this else drawWithContent {
+    drawContent()
+    val text = layout() ?: return@drawWithContent
+    val now = positionMs()
+    when (fill) {
+        is LyricFill.Sweep -> {
+            val done = ((now - fill.fromMs).toFloat() / fill.durationMs).coerceIn(0f, 1f)
+            val edge = size.height * 0.2f
+            val y = -edge + (size.height + edge) * done
+            if (done > 0f) drawText(text, Brush.verticalGradient(listOf(sung, Color.Transparent), y, y + edge))
+        }
+
+        is LyricFill.Words -> for (word in fill.words) {
+            // The text can be a moment behind the line when the lyrics change.
+            if (now <= word.fromMs || word.end > text.layoutInput.text.length) break
+            val done = ((now - word.fromMs).toFloat() / word.durationMs).coerceAtMost(1f)
+            val letters = text.getPathForRange(word.start, word.end)
+            clipPath(letters) {
+                if (done >= 1f) {
+                    drawText(text, sung)
+                } else {
+                    val box = letters.getBounds()
+                    val edge = box.width * 0.2f
+                    val x = (box.width + edge) * done - edge
+                    val brush = if (text.getBidiRunDirection(word.start) == ResolvedTextDirection.Rtl) {
+                        Brush.horizontalGradient(listOf(Color.Transparent, sung), box.right - x - edge, box.right - x)
+                    } else {
+                        Brush.horizontalGradient(listOf(sung, Color.Transparent), box.left + x, box.left + x + edge)
+                    }
+                    drawText(text, brush)
                 }
             }
         }

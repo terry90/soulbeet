@@ -810,10 +810,11 @@ impl NavidromeClient {
     }
 
     /// OpenSubsonic `getLyricsBySongId` (`server/subsonic/media_retrieval.go:133-153`).
-    /// Returns an empty list on DATA_NOT_FOUND or when no lyrics exist.
+    /// Returns an empty list on DATA_NOT_FOUND or when no lyrics exist. Word times come along where
+    /// Navidrome has them; servers that do not know `enhanced` ignore it.
     pub async fn get_lyrics_by_song_id(&self, id: &str) -> Result<Vec<StructuredLyrics>> {
         let Some(body) = found(
-            self.get::<LyricsListBody>("getLyricsBySongId", &[("id", id)])
+            self.get::<LyricsListBody>("getLyricsBySongId", &[("id", id), ("enhanced", "true")])
                 .await,
         )?
         else {
@@ -822,7 +823,10 @@ impl NavidromeClient {
         Ok(body
             .lyrics_list
             .map(|l| l.structured_lyrics)
-            .unwrap_or_default())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|l| matches!(l.kind.as_str(), "" | "main"))
+            .collect())
     }
 
     /// Legacy Subsonic `getLyrics` (`server/subsonic/media_retrieval.go:94-131`).
@@ -890,6 +894,8 @@ impl NavidromeClient {
             display_title: legacy.title.or_else(|| Some(title.to_string())),
             lang: String::new(),
             line: lines,
+            cue_line: Vec::new(),
+            kind: String::new(),
             offset: None,
             synced: false,
         }])
