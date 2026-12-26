@@ -774,6 +774,8 @@
   "android_settings_general_summary": "Wiedergabe, Design und Hinweise",
   "android_settings_library_summary": "Downloads, Teilen und Synchronisierung",
   "android_settings_advanced_summary": "Hörverlauf, Lautstärke und Warteschlange",
+  "android_settings_follow_devices": "Anderen Geräten folgen",
+  "android_settings_follow_devices_sub": "Wenn die Musik auf diesem Handy pausiert, automatisch das Gerät steuern, auf dem sie spielt.",
   "android_settings_volume_switch": "Lautstärke angleichen",
   "android_settings_history_sharing": "Dein Server kann diese Wiedergaben mit verknüpften Diensten teilen, auch wenn das Teilen auf diesem Telefon aus ist. Schaltest du die Option aus, wird keine Vorschau mehr gemeldet. Frühere Wiedergaben bleiben im Verlauf.",
   "android_settings_history_failed": "Deine Einstellung zum Hörverlauf ließ sich nicht bestätigen. Stell die Verbindung wieder her und versuch es erneut.",

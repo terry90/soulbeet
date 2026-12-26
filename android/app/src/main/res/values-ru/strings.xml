@@ -691,6 +691,8 @@
     <string name="android_settings_folder_hint_shared">Новые загрузки доступны другим приложениям и останутся после удаления Soulbeet. При очистке могут удалиться временные и автоматически скачанные треки.</string>
     <string name="android_settings_folder_refused">Выберите папку на этом телефоне и разрешите Soulbeet сохранять в неё музыку.</string>
     <string name="android_settings_folder_saved">Папка для загрузок сохранена</string>
+    <string name="android_settings_follow_devices">Следовать за музыкой</string>
+    <string name="android_settings_follow_devices_sub">Если музыка на телефоне на паузе, автоматически управлять устройством, на котором она играет.</string>
     <string name="android_settings_general_summary">Плеер, оформление и уведомления</string>
     <string name="android_settings_history_failed">Не удалось подтвердить настройку истории. Подключитесь к сети и повторите попытку.</string>
     <string name="android_settings_history_off">Превью из Обзора не учитываются</string>

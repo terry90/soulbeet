@@ -637,6 +637,8 @@
     <string name="android_settings_folder_hint_shared">Other apps can play new downloads here. They stay if you uninstall Soulbeet. Cleanup can remove temporary and automatic downloads.</string>
     <string name="android_settings_folder_refused">Choose a folder on this phone and allow Soulbeet to save music there.</string>
     <string name="android_settings_folder_saved">Download folder saved</string>
+    <string name="android_settings_follow_devices">Follow other devices</string>
+    <string name="android_settings_follow_devices_sub">If music is paused on this phone, automatically control the device that’s playing.</string>
     <string name="android_settings_general_summary">Playback, appearance and alerts</string>
     <string name="android_settings_history_failed">Couldn’t confirm your history setting. Reconnect and try again.</string>
     <string name="android_settings_history_off">Discovery previews excluded</string>

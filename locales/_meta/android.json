@@ -4231,6 +4231,18 @@
     "context": "Advanced preferences",
     "android": "app"
   },
+  "android_settings_follow_devices": {
+    "slot": "android_title",
+    "max_chars": 36,
+    "context": "Advanced setting on this phone for automatic remote control",
+    "android": "app"
+  },
+  "android_settings_follow_devices_sub": {
+    "slot": "setting_description",
+    "max_chars": 140,
+    "context": "The phone can follow a playing device even with a paused queue of its own",
+    "android": "app"
+  },
   "android_settings_volume_switch": {
     "slot": "android_title",
     "max_chars": 32,

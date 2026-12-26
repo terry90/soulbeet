@@ -2,13 +2,14 @@
 
 ## Unreleased
 
-### Library checks for Navidrome 0.66 listeners
+### Android remote control and Navidrome 0.66 library checks
 
 Soulbeet can read your songs again when Navidrome hides the library folder from your account.
 
 - **Imports**: Use Check library again to find a song Navidrome has already indexed.
 - **Discovery**: Soulbeet can check which songs you own and read your listening history for seasonal mixes.
 - **File safety**: If Soulbeet can’t verify a song’s location, it leaves the file in place.
+- **Android**: Turn on Follow other devices in Settings > Advanced to automatically control the device playing music without losing your place in a paused queue.
 
 ## 1.0.0 - 2026-12-20
 

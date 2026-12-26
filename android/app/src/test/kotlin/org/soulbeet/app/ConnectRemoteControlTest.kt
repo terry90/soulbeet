@@ -547,6 +547,15 @@ class ConnectRemoteControlTest {
             positionMs = 42_000L,
         )
         val empty = MediaPlaybackUiState()
+        fun optedIn(local: MediaPlaybackUiState?, state: FfiConnectState = online, dismissed: String? = null) =
+            resolveRemoteControlTarget(state, "phone", null, local, dismissed, followPlayingDevice = true)
+        assertEquals("web", optedIn(phone))
+        assertNull(optedIn(phone, paused))
+        assertNull(optedIn(phone, dismissed = "web"))
+        assertNull(optedIn(null))
+        assertNull(optedIn(phone.copy(isPlaying = true)))
+        assertNull(optedIn(phone.copy(playWhenReady = true)))
+        assertNull(optedIn(phone.copy(isBuffering = true)))
         for (local in listOf(
             null, phone, empty.copy(queueTrackIds = phone.queueTrackIds),
             empty.copy(currentTrackId = "local"), empty.copy(playWhenReady = true),

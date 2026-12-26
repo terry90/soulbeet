@@ -79,6 +79,10 @@ class PlaybackSettingsTest {
                     state = state,
                     onDismiss = {},
                     onToggleOled = {},
+                    onToggleFollowPlayingDevice = {
+                        asked += "follow $it"
+                        state = state.copy(config = state.config.copy(followPlayingDevice = it))
+                    },
                     onSelectAutoSecondaryAction = {},
                     onSelectQualityProfile = {},
                     onSelectReplayGainMode = { asked += "volume $it" },
@@ -166,6 +170,42 @@ class PlaybackSettingsTest {
         open(R.string.settings_tab_advanced)
         words(R.string.settings_scope_device).assertDoesNotExist()
         words(R.string.settings_scope_account).assertDoesNotExist()
+        compose.saveScreen("playback-advanced-${suffix()}")
+    }
+
+    @Test
+    fun automaticControlIsOptionalInAdvanced() {
+        showSettings()
+        open(R.string.settings_tab_advanced)
+        val follow = compose.onNode(isToggleable() and hasText(text(R.string.android_settings_follow_devices)))
+        follow.performScrollTo().assertIsOff().assertHeightIsAtLeast(48.dp)
+        assertTrue(asked.isEmpty())
+        val initial = follow.getUnclippedBoundsInRoot()
+        follow.performClick()
+        assertEquals(initial, follow.assertIsOn().getUnclippedBoundsInRoot())
+        compose.onNodeWithText(text(R.string.settings_advanced_changed)).performClick()
+        words(R.string.android_settings_no_changes).assertDoesNotExist()
+        follow.assertIsOn().performClick()
+        follow.assertDoesNotExist()
+        words(R.string.android_settings_no_changes).assertExists()
+        assertEquals(listOf("follow true", "follow false"), asked)
+    }
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun automaticControlFitsWithLargeText() {
+        showSettings()
+        open(R.string.settings_tab_advanced)
+        val title = R.string.android_settings_follow_devices
+        val detail = R.string.android_settings_follow_devices_sub
+        words(detail).performScrollTo()
+        for (id in listOf(title, detail)) {
+            val layout = words(id).layout()
+            assertTrue(!layout.hasVisualOverflow)
+            assertEquals(text(id).length, layout.getLineEnd(layout.lineCount - 1))
+        }
+        compose.saveScreen("playback-advanced-de-320-200")
+        compose.onNode(isToggleable() and hasText(text(title))).performScrollTo().performClick().assertIsOn()
     }
 
     @Test
