@@ -1,8 +1,7 @@
-//! How the line being sung fills with colour: word by word where the lyrics say when each word is
-//! sung, else as a whole from top to bottom.
+//! How the line being sung fills with colour, word by word, where the lyrics say when each word is
+//! sung.
 
 use dioxus::prelude::*;
-use shared::client::TrackLyricWord;
 
 use super::lyrics::NormalizedLyricLine;
 
@@ -14,23 +13,25 @@ pub(super) struct WordTiming {
     pub duration_ms: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum LineFill {
-    /// Each word fills from left to right as it is sung.
-    Words(Vec<WordTiming>),
-    /// Only the start of the line is known. Guessed times of its words would visibly miss the
-    /// voice, so the whole line fills from top to bottom.
-    Sweep { duration_ms: i64 },
-}
-
 /// How much of the time of a line a word is assumed to take.
 fn word_weight(word: &str) -> i64 {
     let letters = word.chars().filter(|c| c.is_alphanumeric()).count() as i64;
     letters.max(1) + 1
 }
 
-fn word_fill(words: &[TrackLyricWord], start: i64, next_start_ms: Option<i64>) -> Vec<WordTiming> {
-    words
+/// The words of a synced line, each filling from left to right as it is sung, or `None` where only
+/// the line is timed. Guessed times of its words would visibly miss the voice, so that line is lit
+/// as a whole.
+pub(super) fn line_fill(
+    line: &NormalizedLyricLine,
+    next_start_ms: Option<i64>,
+) -> Option<Vec<WordTiming>> {
+    let start = line.start_ms?;
+    if line.words.is_empty() {
+        return None;
+    }
+    let words = &line.words;
+    let fill = words
         .iter()
         .enumerate()
         .map(|(i, word)| {
@@ -48,43 +49,8 @@ fn word_fill(words: &[TrackLyricWord], start: i64, next_start_ms: Option<i64>) -
                 duration_ms: (end - begin).max(60),
             }
         })
-        .collect()
-}
-
-/// The fill of a synced line, or `None` for untimed lines and pauses.
-///
-/// A sweep lasts as long as the line likely takes to sing (about a letter every 70 ms plus a
-/// little per word), stretched towards the next line but never into it, and not across a long
-/// instrumental gap.
-pub(super) fn line_fill(
-    line: &NormalizedLyricLine,
-    next_start_ms: Option<i64>,
-) -> Option<LineFill> {
-    let start = line.start_ms?;
-    if !line.words.is_empty() {
-        return Some(LineFill::Words(word_fill(
-            &line.words,
-            start,
-            next_start_ms,
-        )));
-    }
-    let (words, weight) = line
-        .text
-        .split_whitespace()
-        .fold((0, 0), |(n, sum), word| (n + 1, sum + word_weight(word)));
-    if words == 0 {
-        return None;
-    }
-    let natural = weight * 70 + words * 60;
-    let duration_ms = match next_start_ms.map(|next| (next - start).max(0)) {
-        Some(gap) => natural
-            .max((gap * 6 / 10).min(natural * 17 / 10))
-            .min((gap - 150).max(200)),
-        None => natural,
-    };
-    Some(LineFill::Sweep {
-        duration_ms: duration_ms.max(200),
-    })
+        .collect();
+    Some(fill)
 }
 
 /// The line that is lit and how far into it the song was at that moment.
@@ -123,33 +89,26 @@ pub(super) fn playback_jumped(previous_ms: i64, position_ms: i64) -> bool {
     position_ms > previous_ms.saturating_add(1_500) || position_ms.saturating_add(400) < previous_ms
 }
 
-/// The line being sung, filling with colour.
+/// The line being sung, filling with colour word by word.
 #[component]
-pub(super) fn SungLine(text: String, fill: LineFill, elapsed_ms: i64, playing: bool) -> Element {
+pub(super) fn SungLine(words: Vec<WordTiming>, elapsed_ms: i64, playing: bool) -> Element {
     let play_state = if playing { "running" } else { "paused" };
-    match fill {
-        LineFill::Words(timings) => rsx! {
-            for (i, word) in timings.iter().enumerate() {
-                span {
-                    key: "{i}",
-                    class: "beet-sung-word",
-                    style: "animation-duration: {word.duration_ms}ms; animation-delay: {word.offset_ms - elapsed_ms}ms; animation-play-state: {play_state};",
-                    "{word.text}"
-                }
-            }
-        },
-        LineFill::Sweep { duration_ms } => rsx! {
+    rsx! {
+        for (i, word) in words.iter().enumerate() {
             span {
-                class: "beet-sung-line",
-                style: "animation-duration: {duration_ms}ms; animation-delay: {-elapsed_ms}ms; animation-play-state: {play_state};",
-                "{text}"
+                key: "{i}",
+                class: "beet-sung-word",
+                style: "animation-duration: {word.duration_ms}ms; animation-delay: {word.offset_ms - elapsed_ms}ms; animation-play-state: {play_state};",
+                "{word.text}"
             }
-        },
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use shared::client::TrackLyricWord;
+
     use super::*;
 
     fn line(start_ms: Option<i64>, text: &str) -> NormalizedLyricLine {
@@ -177,11 +136,11 @@ mod tests {
             word(3_000, None, "now"),
         ];
         let spans = |next| match line_fill(&sung, next) {
-            Some(LineFill::Words(words)) => words
+            Some(words) => words
                 .iter()
                 .map(|w| (w.offset_ms, w.duration_ms))
                 .collect::<Vec<_>>(),
-            other => panic!("expected words, got {other:?}"),
+            None => panic!("expected words"),
         };
         assert_eq!(spans(None), [(0, 400), (400, 200), (2_000, 480)]);
         assert_eq!(
@@ -197,22 +156,9 @@ mod tests {
     }
 
     #[test]
-    fn lines_without_word_times_sweep_without_running_into_the_next() {
-        let sweep = |text: &str, next| match line_fill(&line(Some(10_000), text), next) {
-            Some(LineFill::Sweep { duration_ms }) => duration_ms,
-            other => panic!("expected a sweep, got {other:?}"),
-        };
-        let words = "Cut my life into pieces";
-        let natural = sweep(words, None);
-        assert!((1_500..3_000).contains(&natural), "{natural}");
-        assert_eq!(sweep(words, Some(11_000)), 850);
-        assert!(
-            sweep(words, Some(60_000)) <= natural * 17 / 10,
-            "not across a solo"
-        );
-        assert_eq!(sweep(words, Some(10_000)), 200);
-        assert_eq!(line_fill(&line(Some(1), "  "), None), None);
-        assert_eq!(line_fill(&line(None, words), None), None);
+    fn lines_without_word_times_do_not_fill() {
+        assert_eq!(line_fill(&line(Some(1_000), "Hold on"), Some(3_000)), None);
+        assert_eq!(line_fill(&line(None, "Hold on"), None), None);
     }
 
     #[test]

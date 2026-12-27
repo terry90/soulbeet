@@ -183,7 +183,7 @@ The search field at the top names the keys of your computer: `Ctrl K` on Windows
 
 ### Lyrics
 
-Synced lyrics follow the song line by line on the web, desktop and Android. Click or tap a line to go there. The line being sung fills with colour: word by word where the words are timed, and from top to bottom where only the line is. With reduced motion turned on, the line lights up as a whole.
+Synced lyrics follow the song line by line on the web, desktop and Android. Click or tap a line to go there. The line being sung lights up. Where its words are timed, it fills with colour word by word, unless reduced motion is turned on.
 
 Word times come from the first place that has them:
 

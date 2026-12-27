@@ -2,7 +2,6 @@ package org.soulbeet.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -100,7 +99,7 @@ class LyricsSyncTest {
             ]},{"start_ms":3200,"text":"No words"}]}]""",
         )!!.lines.first()
         assertEquals(
-            LyricFill.Words(
+            LyricFill(
                 listOf(
                     LyricFill.Word(0, 5, 1_000L, 400L),
                     LyricFill.Word(5, 8, 1_400L, 200L),
@@ -110,19 +109,12 @@ class LyricsSyncTest {
             LyricFill.of(line, 3_200L),
         )
         // Words that do not make up the line would colour the wrong letters.
-        assertTrue(LyricFill.of(line.copy(text = "Hold on"), 3_200L) is LyricFill.Sweep)
+        assertNull(LyricFill.of(line.copy(text = "Hold on"), 3_200L))
     }
 
     @Test
-    fun linesWithoutWordTimesSweepWithoutRunningIntoTheNext() {
-        fun sweep(next: Long?) =
-            (LyricFill.of(LyricLine(10_000L, "Cut my life into pieces"), next) as LyricFill.Sweep).durationMs
-        val natural = sweep(null)
-        assertTrue("$natural", natural in 1_500L..3_000L)
-        assertEquals(850L, sweep(11_000L))
-        assertTrue("not across a solo", sweep(60_000L) <= natural * 17 / 10)
-        assertEquals(200L, sweep(10_000L))
-        assertNull(LyricFill.of(LyricLine(1_000L, " "), null))
+    fun linesWithoutWordTimesDoNotFill() {
+        assertNull(LyricFill.of(LyricLine(1_000L, "Hold on"), 3_000L))
         assertNull(LyricFill.of(LyricLine(null, "Plain"), null))
     }
 }

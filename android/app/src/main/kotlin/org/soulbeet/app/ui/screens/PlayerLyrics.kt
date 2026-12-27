@@ -248,33 +248,24 @@ private fun Modifier.fills(
     drawContent()
     val text = layout() ?: return@drawWithContent
     val now = positionMs()
-    when (fill) {
-        is LyricFill.Sweep -> {
-            val done = ((now - fill.fromMs).toFloat() / fill.durationMs).coerceIn(0f, 1f)
-            val edge = size.height * 0.2f
-            val y = -edge + (size.height + edge) * done
-            if (done > 0f) drawText(text, Brush.verticalGradient(listOf(sung, Color.Transparent), y, y + edge))
-        }
-
-        is LyricFill.Words -> for (word in fill.words) {
-            // The text can be a moment behind the line when the lyrics change.
-            if (now <= word.fromMs || word.end > text.layoutInput.text.length) break
-            val done = ((now - word.fromMs).toFloat() / word.durationMs).coerceAtMost(1f)
-            val letters = text.getPathForRange(word.start, word.end)
-            clipPath(letters) {
-                if (done >= 1f) {
-                    drawText(text, sung)
+    for (word in fill.words) {
+        // The text can be a moment behind the line when the lyrics change.
+        if (now <= word.fromMs || word.end > text.layoutInput.text.length) break
+        val done = ((now - word.fromMs).toFloat() / word.durationMs).coerceAtMost(1f)
+        val letters = text.getPathForRange(word.start, word.end)
+        clipPath(letters) {
+            if (done >= 1f) {
+                drawText(text, sung)
+            } else {
+                val box = letters.getBounds()
+                val edge = box.width * 0.2f
+                val x = (box.width + edge) * done - edge
+                val brush = if (text.getBidiRunDirection(word.start) == ResolvedTextDirection.Rtl) {
+                    Brush.horizontalGradient(listOf(Color.Transparent, sung), box.right - x - edge, box.right - x)
                 } else {
-                    val box = letters.getBounds()
-                    val edge = box.width * 0.2f
-                    val x = (box.width + edge) * done - edge
-                    val brush = if (text.getBidiRunDirection(word.start) == ResolvedTextDirection.Rtl) {
-                        Brush.horizontalGradient(listOf(Color.Transparent, sung), box.right - x - edge, box.right - x)
-                    } else {
-                        Brush.horizontalGradient(listOf(sung, Color.Transparent), box.left + x, box.left + x + edge)
-                    }
-                    drawText(text, brush)
+                    Brush.horizontalGradient(listOf(sung, Color.Transparent), box.left + x, box.left + x + edge)
                 }
+                drawText(text, brush)
             }
         }
     }

@@ -157,7 +157,7 @@ class NowPlayingPlacesTest {
         assertEquals("the cover comes back", cover, tagged("NowPlayingCover").box())
     }
 
-    /** At 10 seconds the words before "of" are sung. Without word times the colour comes down through all of them. */
+    /** At 10 seconds the words before "of" are sung. Without word times the whole line is lit. */
     @Test
     fun theSungLineFillsWithColour() {
         val words = listOf("Line " to 9_000L, "2 " to 9_300L, "of " to 11_000L, "the " to 11_400L, "song" to 11_800L)
@@ -178,11 +178,11 @@ class NowPlayingPlacesTest {
         assertFalse("the last letters are not", byWord.second)
         change { now ->
             val lyrics = now.lyricsData!!
-            now.copy(lyricsData = lyrics.copy(offsetMs = 800L, lines = lyrics.lines.map { it.copy(words = emptyList()) }))
+            now.copy(lyricsData = lyrics.copy(lines = lyrics.lines.map { it.copy(words = emptyList()) }))
         }
-        save("now-lyrics-sweep")
+        save("now-lyrics-line")
         val whole = sungColumns()
-        assertTrue("without word times both ends fill alike", whole.first && whole.second)
+        assertTrue("without word times the whole line is lit", whole.first && whole.second)
     }
 
     /** Whether the first and the last fifth of the sung line have its colour. */
@@ -292,10 +292,7 @@ class NowPlayingPlacesTest {
         )
         for ((at, text) in rows.withIndex()) {
             change {
-                val lines = List(24) { n ->
-                    // Sung to the end already, so that only the edges could make a row pale.
-                    if (n == 1) LyricLine(9_000L, text, listOf(LyricWord(9_000L, 9_100L, text))) else LyricLine(n * 9_000L, "Line ${n + 1} of the song")
-                }
+                val lines = List(24) { n -> LyricLine(n * 9_000L, if (n == 1) text else "Line ${n + 1} of the song") }
                 it.copy(showLyricsPanel = true, lyricsData = TrackLyricsData(synced = true, lines = lines))
             }
             val bright = rowsOfTheSungLine(text)

@@ -618,11 +618,10 @@ pub fn LyricsPanel(
                                     class: if in_player { "[@container(max-height:150px)]:py-0" },
 
                                     onclick: move |_| player.seek(seek_secs),
-                                    if let Some((lit, fill)) = lit.filter(|_| is_active).zip(fill.clone()) {
+                                    if let Some((lit, words)) = lit.filter(|_| is_active).zip(fill.clone()) {
                                         SungLine {
                                             key: "{lit.generation}",
-                                            text: display_text,
-                                            fill,
+                                            words,
                                             elapsed_ms: lit.elapsed_ms,
                                             playing,
                                         }
