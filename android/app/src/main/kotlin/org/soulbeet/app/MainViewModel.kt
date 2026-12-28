@@ -1703,6 +1703,10 @@ class MainViewModel @JvmOverloads constructor(
     private var isClosed = false
     private var nextQueueUndo = 0L
 
+    /** Above init: a queue that the service already has is read there. */
+    @Volatile
+    private var queueTracksById: Map<String, FfiTrack> = emptyMap()
+
     init {
         apiClient.sessions = sessions
         viewModelScope.launch {
@@ -11876,9 +11880,6 @@ class MainViewModel @JvmOverloads constructor(
             }
         }
     }
-
-    @Volatile
-    private var queueTracksById: Map<String, FfiTrack> = emptyMap()
 
     private fun loadActiveTrackDetails(
         pb: MediaPlaybackUiState,
