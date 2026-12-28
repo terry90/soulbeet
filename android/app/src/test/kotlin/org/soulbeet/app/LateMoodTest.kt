@@ -223,7 +223,7 @@ class LateMoodTest {
                 notification?.release()
                 widget?.release()
                 store.clear()
-                preferences.clearSession()
+                preferences.clearTestSession()
                 building.destroy()
                 SoulbeetCoreProvider.clear()
                 SoulbeetMediaRepository.shared.reset()

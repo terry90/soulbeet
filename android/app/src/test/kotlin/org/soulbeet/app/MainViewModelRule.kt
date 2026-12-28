@@ -16,6 +16,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.rules.ExternalResource
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.data.StoredAuthKind
 import java.util.UUID
 
 /**
@@ -62,7 +63,7 @@ class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResour
                     it.viewModelScope.end()
                 }
                 (ApplicationProvider.getApplicationContext<Application>() as? SoulbeetApplication)?.appScope?.end()
-                signedInStore?.clearSession()
+                signedInStore?.clearTestSession()
             }
         } finally {
             SoulbeetApplication.setForegroundForTesting(false)
@@ -75,3 +76,9 @@ class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResour
 
 /** Robolectric has no Android Keystore. Store only synthetic credentials in its app preferences. */
 internal fun testPreferences() = AppPreferencesStore(ApplicationProvider.getApplicationContext(), { it }, { it })
+
+/** Sign-out remembers the server for the next sign-in. Robolectric shares that address across tests. */
+internal suspend fun AppPreferencesStore.clearTestSession() {
+    saveSession(serverUrl = "", authKind = StoredAuthKind.NONE, authToken = "", username = "")
+    clearSession()
+}
