@@ -14,3 +14,6 @@ xcuserdata/
 
 # Your Apple team ID
 /App/Local.xcconfig
+*.p8
+*.p12
+*.mobileprovision

@@ -4,7 +4,7 @@
 
 A native iPhone app for [Soulbeet](https://github.com/terry90/soulbeet), the self-hosted music player powered by Navidrome and beets. Play your library, keep songs for when you are offline, find new music and send it to your speakers.
 
-[Install](#install) · [Screenshots](#screenshots) · [Features](#features) · [Build from source](#build-from-source)
+[Install](#install) · [Screenshots](#screenshots) · [Features](#features) · [Build from source](#build-from-source) · [Privacy](PRIVACY.md)
 
 <p align="center">
   <a href="screenshots/home-glass.jpg"><img src="screenshots/home-glass.jpg" alt="Home in Liquid Glass" width="300" /></a>
@@ -89,11 +89,40 @@ ios/scripts/build-core.sh
 open ios/App/Soulbeet.xcodeproj
 ```
 
-Choose the **Soulbeet** scheme and an iPhone simulator. To run on a phone, put `DEVELOPMENT_TEAM = <your Apple team ID>` in the ignored file `ios/App/Local.xcconfig` and select your phone in Xcode.
+Choose the **Soulbeet** scheme and an iPhone simulator. To run on your phone, select it in Xcode and put your own values in the ignored file `ios/App/Local.xcconfig`.
+
+```xcconfig
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+SOULBEET_BUNDLE_ID = com.example.soulbeet
+```
 
 - Run `ios/scripts/build-core.sh` again after changes to the Rust core or its dependencies. It builds [client-core](../lib/client-core) for the device and simulator and generates the Swift bindings in [SoulbeetCore](SoulbeetCore).
 - Run `ios/scripts/test.sh` for the simulator suite. It defaults to **iPhone 17**. To select a different simulator, use its name, for example `ios/scripts/test.sh all "iPhone 16"`. Replace `all` with `logic`, `pages` or `sheets` to run a single group.
-- Run `ios/scripts/build-ipa.sh 19` to produce an unsigned IPA in `ios/build/`. The argument is the build number. Both scripts regenerate the Xcode project from [project.yml](App/project.yml).
+- Run `ios/scripts/build-ipa.sh 1` to produce an unsigned IPA and Xcode archive in `ios/build/`. The argument is the build number. Both scripts regenerate the Xcode project from [project.yml](App/project.yml).
+
+## Distribution
+
+The [iPhone workflow](../.github/workflows/ios.yml) builds on a GitHub-hosted Mac. By default it runs the simulator suite and makes an unsigned archive. Pull requests and server releases never upload a build to Apple.
+
+### Set up signing
+
+1. In the organization's [Apple Developer account](https://developer.apple.com/account/), register the explicit App ID `fr.insynia.soulbeet`. Create the corresponding iOS app in [App Store Connect](https://appstoreconnect.apple.com/). Confirm the identifier before the first upload. The original standalone app has a different identifier, so its downloads and sign-in stay in that installation.
+2. Create an [App Store Connect team API key](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api/) with access to cloud signing and uploads. Store the downloaded key securely. Xcode uses [cloud-managed signing](https://developer.apple.com/help/account/certificates/cloud-managed-certificates/).
+3. Use a GitHub environment named `app-store-connect` restricted to the `master` branch, with a required reviewer and administrator bypass disabled. Add the following **environment secrets**. Keep signing credentials out of repository secrets, project files and logs.
+
+   | Secret | Value |
+   | --- | --- |
+   | `APPLE_TEAM_ID` | Team ID from Apple Developer membership details |
+   | `ASC_ISSUER_ID` | Issuer ID from App Store Connect |
+   | `ASC_KEY_ID` | Team key ID |
+   | `ASC_PRIVATE_KEY` | Complete contents of the downloaded `.p8` file, including line breaks |
+
+### Betas and stable releases
+
+1. Run **Actions > iPhone > Run workflow** on `master` and select **Send this master build to App Store Connect after approval**. Check the commit and the test results before approving the deployment. The archive is kept for one day. Only the upload job uses the key.
+2. The marketing version comes from `lib/client-core/Cargo.toml` without any prerelease suffix. The workflow run number identifies the build. Start a new run for a replacement build. Rerunning the same job preserves its number.
+3. For a **beta**, select the processed build in [TestFlight](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview/) and assign tester groups. Complete the export questions for the app and its linked Rust libraries. Check [Apple's requirements for France](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption/) before enabling distribution there.
+4. For a **stable release**, finish the [device checks](../docs/development.md#iphone-ios) and select the tested build for that version in App Store Connect. Provide current device screenshots, support and [privacy](PRIVACY.md) links, privacy disclosures, and a working review account on an isolated server with authorized demo media. [Submit for App Review](https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-app/) separately.
 
 ## Credits and license
 

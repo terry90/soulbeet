@@ -66,4 +66,9 @@ mkdir -p "$PACKAGE/Sources/SoulbeetCore/Generated"
 cp "$OUT/swift/client_core.swift" "$PACKAGE/Sources/SoulbeetCore/Generated/"
 rm -rf "$PACKAGE/client_coreFFI.xcframework"
 mv "$OUT/client_coreFFI.xcframework" "$PACKAGE/"
+
+# Apple uses a numeric version even for TestFlight builds of prerelease tags.
+version="$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)(-[^"]+)?"/\1/p' lib/client-core/Cargo.toml)"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || stop "Cannot read the client-core version."
+printf 'MARKETING_VERSION = %s\n' "$version" > "$ROOT/build/Version.xcconfig"
 echo "Done: $PACKAGE"

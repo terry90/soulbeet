@@ -158,35 +158,7 @@ jobs:
 
   ios:
     if: inputs.ios
-    runs-on: xcode-27
-    timeout-minutes: 90
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install XcodeGen and Rust targets
-        run: |
-          brew install --quiet xcodegen
-          rustup toolchain install 1.91 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
-
-      - name: Build the XCFramework and generate Swift bindings
-        run: ios/scripts/build-core.sh
-
-      - name: Run iPhone simulator tests
-        run: ios/scripts/test.sh
-
-      - name: Build the unsigned app
-        run: ios/scripts/build-ipa.sh "$GITHUB_RUN_NUMBER"
-
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: ios-logs
-          path: ios/build/*.log
-          retention-days: 7
+    uses: ./.github/workflows/ios.yml
 
   probe:
     runs-on: ubuntu-latest

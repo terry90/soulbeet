@@ -9,8 +9,7 @@ configFiles:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: 0.6.11
-    CURRENT_PROJECT_VERSION: 19 # Raise it with every build for the phone.
+    CURRENT_PROJECT_VERSION: 1 # App Store Connect uploads use the workflow run number.
     TARGETED_DEVICE_FAMILY: "1"
 packages:
   SoulbeetCore:
@@ -63,7 +62,9 @@ targets:
   SoulbeetTests:
     type: bundle.unit-test
     platform: iOS
-    sources: Tests
+    sources:
+      - Tests
+      - ../SoulbeetCore/Tests/SoulbeetCoreTests
     dependencies:
       - target: Soulbeet
     settings:

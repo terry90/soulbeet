@@ -1,0 +1,29 @@
+# Soulbeet for iPhone privacy policy
+
+INSYNIA publishes Soulbeet for iPhone. The app connects to a server you choose. INSYNIA does not run a central listening service or include advertising or analytics SDKs in the app.
+
+## Signing in
+
+Your server receives your sign-in request. If you choose browser sign-in, your server's identity provider handles authentication. If you scan a pairing code, the app uses the camera to read it on your iPhone and sends the pairing token to the server. It does not upload the camera images.
+
+The app stores your server address, account details and session token in the iOS Keychain. Use HTTPS when possible. With HTTP, people on the network may be able to read sign-in details, requests and music streams.
+
+## Your library and playback
+
+The app keeps library information, a playback queue, artwork, offline audio, selected lyrics and pending changes on the phone. It checks available storage to show free space and pause downloads when space runs low.
+
+Your server receives searches, music requests, playback reports, ratings, favorites and playlist edits. The app can send pending changes when you reconnect. Soulbeet Connect shares a device identifier, the device name and playback state with your server so you can control playback from other devices on your account.
+
+The server operator controls storage, retention and any services connected to that server, including Navidrome and listening history services. Ask the operator to delete server data or your account.
+
+## Other connections
+
+- **Music catalog.** The app can load artwork directly from the image host named in a search result. The host sees your IP address and the requested image. The app uses an in-memory cache and sends no cookies with these requests.
+- **Lyrics.** Searching LRCLIB sends the song title and artist you search for directly to [LRCLIB](https://lrclib.net/), along with the app version. Like any internet service you contact directly, LRCLIB can see your IP address.
+- **Speakers.** Local network access lets the app find Cast speakers. When you select a speaker, it receives playback commands, song details and links to stream music and load artwork. Only cast to devices you trust.
+
+## Removing data
+
+**Settings > Sign Out** removes the saved session, local library, downloads and artwork. Changes that could not sync may be lost. Device preferences such as audio quality and appearance can remain. Signing out leaves your server account and its music in place.
+
+For privacy questions about the iPhone app, contact [INSYNIA](mailto:contact@insynia.fr). Avoid sharing passwords, pairing codes or private server links in public issues.

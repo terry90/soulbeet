@@ -15,6 +15,7 @@ Start with the tests closest to the change, then cover the clients and services 
 | Native client core | `cargo test -p client-core --locked` |
 | Desktop | `cargo test -p desktop --locked` |
 | Android | Regenerate [Rust bindings](../android/core-bindings/README.md) with `./scripts/build-android-core.sh`, then run `(cd android && ./gradlew :android-media:testDebugUnitTest :app:testDebugUnitTest)` |
+| iPhone | On an Apple silicon Mac, run `ios/scripts/build-core.sh` and `ios/scripts/test.sh`. See [iPhone setup](../ios/README.md#build-from-source). |
 | Python helpers | `python -m pytest -q lib/soulbeet/tests/probe lib/soulbeet/tests/import lib/soulbeet/tests/sonic` with Python 3.11+, beets, numpy and pytest |
 
 For changes to Android seeking, buffering or stream reuse, run the [seek checks](#verifying-android-seeks). For Android player UI changes, [check the layout](#checking-the-android-player-layout) on the candidate build.
@@ -189,6 +190,14 @@ bash desktop/packaging/macos/test-app-bundle.sh
 ```
 
 The `macos-smoke` feature lets the test request Hide after the window appears. Run the ordinary release build again before packaging a copy for everyday use.
+
+## iPhone (`ios/`)
+
+Follow the [build instructions](../ios/README.md#build-from-source) to generate the Swift bindings and Xcode project. The app reads fonts from `android/app/src/main/res/font/`, font licenses from `web/assets/fonts/` and test cases from `lib/shared/tests/`. Change these in their original locations.
+
+On GitHub, choose **Actions > Tests > Run workflow > Run iPhone simulator tests and build an unsigned IPA**. The check runs on demand and needs no signing credentials. It does not publish a build.
+
+Before distribution, test password sign-in, pairing and browser sign-in against a disposable server. Play a song, save an album, restart offline and play a saved track. Reconnect and verify that a favorite syncs only once. Check lock screen controls, interruptions and device transfers on a real phone. See [iPhone distribution](../ios/README.md#distribution).
 
 ## Android and Android Auto (`android/`)
 

@@ -1,10 +1,16 @@
 # Clients
 
-Soulbeet connects your server and Navidrome library to the Web Studio Player, the native desktop app (Linux, macOS and Windows) and one Android app for phones, [TVs](#android-tv) and Android Auto.
+Soulbeet connects your server and Navidrome library to the Web Studio Player, the desktop app (Linux, macOS and Windows), the [iPhone app](../ios/README.md) and one Android app for phones, [TVs](#android-tv) and Android Auto.
 
-Desktop and Android use `lib/client-core` to mirror your library in SQLite, cache audio and artwork and connect to other players. The apps queue offline ratings and ordinary plays together. They keep preview reports separate so a pending report cannot delay a change to the song.
+Desktop, Android and iPhone use `lib/client-core` to mirror your library in SQLite, cache audio and artwork and connect to other players. The apps queue offline ratings and ordinary plays together. They keep preview reports separate so a pending report cannot delay a change to the song.
 
 If the server cannot refresh the mix list, Desktop and Android keep the last synced mixes, their pins and songs downloaded just for those mixes. A successful refresh removes mixes that are no longer active.
+
+## iPhone
+
+[Build the app](../ios/README.md#build-from-source) for an iPhone running iOS 18 or later. Sign in with your server address or scan a [pairing code](sso.md#qr-device-pairing-link-a-device). **Library > Downloaded** shows music stored on your phone. To play only those songs, turn on **Settings > Playback > Offline Only**.
+
+See [iPhone screenshots and features](../ios/README.md#screenshots) and [iPhone privacy](../ios/PRIVACY.md). The detailed instructions below cover web, desktop and Android unless they mention iPhone.
 
 ## HTTPS connections
 
@@ -20,14 +26,16 @@ If the other ways to sign in could not load, choose **Retry options**. It only a
 
 ## Library
 
-**Library** has the same sections on every client:
+Open **Library** to find your music.
 
-| Section | Website | Desktop app | Android app |
-| --- | --- | --- | --- |
-| Playlists, Tracks, Albums, Artists, Favorites, Discovery | Yes | Yes | Yes |
-| Care | Yes | | |
-| Stats | Yes | Yes | Yes |
-| Cached (songs saved on this device) | | | Yes |
+| Section | Website | Desktop app | Android app | iPhone app |
+| --- | --- | --- | --- | --- |
+| Playlists, Albums, Artists, Favorites | Yes | Yes | Yes | Yes |
+| Tracks | Yes | Yes | Yes | Songs |
+| Discovery | Yes | Yes | Yes | Separate Discover tab |
+| Care | Yes | | | Yes |
+| Stats | Yes | Yes | Yes | Yes |
+| Songs saved on this device | | | Cached | Downloaded |
 
 Where every name fits, the sections are tabs. Use the arrow keys, `Home` and `End` to move between them. In a narrow window and on phones, one button shows the open section. Press it to see all of them and choose another.
 
