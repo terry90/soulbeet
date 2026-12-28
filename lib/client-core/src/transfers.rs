@@ -362,6 +362,19 @@ impl TransfersClient {
         self.supervisor.retry_now(&self.feed).await
     }
 
+    /// Keep the live list and its ownership in sync while the caller holds the auth write lock.
+    pub(crate) async fn renew_auth(
+        &self,
+        current: &mut Option<SoulbeetAuth>,
+        renewed: SoulbeetAuth,
+    ) {
+        let mut list = self.feed.inner.write().await;
+        if list.account == *current {
+            list.account = Some(renewed.clone());
+        }
+        *current = Some(renewed);
+    }
+
     /// The list of one account is never shown to the next one.
     pub(crate) async fn account_changed(&self) {
         let account = self.soulbeet_auth.read().await.clone();
@@ -756,13 +769,8 @@ impl TransfersClient {
             // Bearer JWTs as well as old session cookies. Always adopt the renewed
             // session token so subsequent HTTP and WebSocket calls stay authenticated.
             let mut auth_guard = self.soulbeet_auth.write().await;
-            let renewed = Some(SoulbeetAuth::SessionCookie(token.clone()));
-            // It is still the list of the same account.
-            let mut list = self.feed.inner.write().await;
-            if list.account == *auth_guard {
-                list.account = renewed.clone();
-            }
-            *auth_guard = renewed;
+            self.renew_auth(&mut auth_guard, SoulbeetAuth::SessionCookie(token.clone()))
+                .await;
         }
         Ok(renewed_token)
     }

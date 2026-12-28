@@ -1983,6 +1983,7 @@ class ConnectRemoteControlTest {
         override suspend fun unpin(target: FfiPinTarget): ULong = 0uL
         override suspend fun setNavidromeCredentials(creds: FfiNavidromeCredentials) = Unit
         override suspend fun setSoulbeetAuth(auth: FfiSoulbeetAuth) = Unit
+        override suspend fun renewSoulbeetAuth(expected: FfiSoulbeetAuth, renewed: FfiSoulbeetAuth) = true
         override suspend fun voiceSearch(query: String): FfiVoiceMatchResult? = null
         override suspend fun voiceSearchWithOffline(query: String, offlineOnly: Boolean): FfiVoiceMatchResult? = null
         override suspend fun warmCoverArtCache(maxItems: UInt, size: UInt?): UInt = 0u
