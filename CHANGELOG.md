@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-### Android remote control and Navidrome 0.66 library checks
+### Word-by-word lyrics, Android remote control and Navidrome 0.66 library checks
 
 Soulbeet can read your songs again when Navidrome hides the library folder from your account.
 
+- **Lyrics**: Follow each word as it’s sung on web, desktop and Android. In Settings > My Library, turn on Look up word timing to ask LRCLIB for times when your lyrics only have line times.
 - **Imports**: Use Check library again to find a song Navidrome has already indexed.
 - **Discovery**: Soulbeet can check which songs you own and read your listening history for seasonal mixes.
 - **File safety**: If Soulbeet can’t verify a song’s location, it leaves the file in place.

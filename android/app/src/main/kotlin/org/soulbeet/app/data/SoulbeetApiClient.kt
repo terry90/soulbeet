@@ -2434,7 +2434,21 @@ class SoulbeetApiClient(
                     }
                     val text = rawText.trim()
                     if (text.isEmpty() && startMs == null) continue
-                    add(LyricLine(startMs = startMs, text = text))
+                    val wordsArr = obj.optJSONArray("words")
+                    val words = buildList {
+                        for (w in 0 until (wordsArr?.length() ?: 0)) {
+                            val word = wordsArr?.optJSONObject(w) ?: continue
+                            if (!word.has("start_ms")) continue
+                            add(
+                                LyricWord(
+                                    startMs = word.optLong("start_ms"),
+                                    endMs = if (word.isNull("end_ms")) null else word.optLong("end_ms"),
+                                    text = word.optString("text", ""),
+                                ),
+                            )
+                        }
+                    }
+                    add(LyricLine(startMs = startMs, text = text, words = words))
                 }
             }
             val isWireSynced = selected.optBoolean("synced", false)

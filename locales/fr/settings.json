@@ -685,6 +685,8 @@
   "settings.quality.flac_hint_kept": "Les titres avec perte sont mis à niveau en FLAC lossless uniquement après les avoir ajoutés aux favoris ou gardés depuis Découverte.",
   "settings.quality.flac_hint_all": "Chaque titre avec perte ajouté à votre bibliothèque (YouTube Music, MP3 Soulseek, imports manuels ou playlists) est automatiquement mis en file pour une mise à niveau FLAC, en préservant favoris, notes et playlists.",
   "settings.quality.view_queue": "Voir la file",
+  "settings.lyrics.word_timing": "Rechercher le minutage des mots",
+  "settings.lyrics.word_timing_desc": "Si les paroles sont synchronisées ligne par ligne, envoyer à LRCLIB le nom de l’artiste, le titre et la durée du morceau pour surligner chaque mot.",
   "settings.sharing.title": "Partage et notes",
   "settings.sharing.accept_title": "Accepter la musique partagée",
   "settings.sharing.accept_desc": "Permet aux autres membres du foyer d'ajouter des titres et des albums à votre bibliothèque.",

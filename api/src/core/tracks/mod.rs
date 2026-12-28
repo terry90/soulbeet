@@ -11,6 +11,7 @@ pub mod migrate_legacy;
 pub mod replacement;
 pub mod retag;
 pub mod share;
+pub(crate) mod word_lyrics;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

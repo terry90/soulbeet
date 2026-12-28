@@ -144,6 +144,8 @@ pub struct UserSettings {
     pub archival_upgrade_mode: ArchivalUpgradeMode,
     pub external_rating_sync_enabled: bool,
     pub accept_shares: bool,
+    #[serde(default)]
+    pub lrclib_word_timing: bool,
     #[serde(default = "default_endless_enabled")]
     pub endless_enabled: bool,
     #[serde(default = "default_endless_feel")]
@@ -245,6 +247,8 @@ pub struct UpdateUserSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accept_shares: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lrclib_word_timing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endless_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endless_feel: Option<String>,
@@ -281,6 +285,7 @@ macro_rules! settings_columns {
             archival_upgrade_mode,
             external_rating_sync_enabled,
             accept_shares,
+            lrclib_word_timing,
             endless_enabled,
             endless_feel,
             endless_batch_size,
@@ -397,8 +402,9 @@ impl UserSettings {
              CAST(discovery_lifetime_days AS TEXT) AS discovery_lifetime_days, discovery_profiles,
              discovery_playlist_name, discovery_navidrome_playlist_id, discovery_last_generated_at,
              deezer_recommendations, lossy_fallback, archival_upgrade_mode, external_rating_sync_enabled,
-             accept_shares, endless_enabled, endless_feel, endless_batch_size, endless_trigger_remaining,
-             endless_include_discovery, locale, scrobble_discovery_previews, scrobble_discovery_generation,
+             accept_shares, lrclib_word_timing, endless_enabled, endless_feel, endless_batch_size,
+             endless_trigger_remaining, endless_include_discovery, locale,
+             scrobble_discovery_previews, scrobble_discovery_generation,
              1 AS supports_settings_preconditions FROM user_settings WHERE user_id = ?",
         )
         .bind(user_id)
@@ -622,6 +628,7 @@ impl UserSettings {
             archival_upgrade_mode: ArchivalUpgradeMode::AllLossy,
             external_rating_sync_enabled: false,
             accept_shares: true,
+            lrclib_word_timing: false,
             endless_enabled: true,
             endless_feel: "balanced".to_string(),
             endless_batch_size: 5,
@@ -674,9 +681,11 @@ mod tests {
         fields.remove("supports_settings_preconditions");
         fields.remove("scrobble_discovery_previews");
         fields.remove("scrobble_discovery_generation");
+        fields.remove("lrclib_word_timing");
         let saved: UserSettings = serde_json::from_value(json).unwrap();
         assert!(!saved.supports_settings_preconditions);
         assert!(!saved.scrobble_discovery_previews);
+        assert!(!saved.lrclib_word_timing);
         assert_eq!(saved.scrobble_discovery_generation, 0);
         let mut no_op = UpdateUserSettings {
             discovery_track_count: Some(

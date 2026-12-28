@@ -122,7 +122,8 @@ fn checked_against(
     let history = update.scrobble_discovery_previews.is_some();
     let user = update.expected_user_id.take();
     let generation = update.expected_scrobble_discovery_generation.take();
-    if (history && (user.is_none() || generation.is_none()))
+    if ((history || update.lrclib_word_timing.is_some()) && user.is_none())
+        || (history && generation.is_none())
         || user.is_some_and(|id| id != old.user_id)
         || generation.is_some_and(|g| g != old.scrobble_discovery_generation)
         || update
@@ -452,19 +453,25 @@ pub(crate) async fn update_in_detailed(
     } else {
         &[shared::events::StateDomain::Settings]
     };
-    let history_only = update.scrobble_discovery_previews.is_some()
-        && update
-            == (UpdateUserSettings {
-                scrobble_discovery_previews: update.scrobble_discovery_previews,
-                ..Default::default()
-            });
-    let resource = history_only.then(|| "scrobble_discovery_previews".to_owned());
+    let resource = settings_resource(update);
     crate::events::notify_user(&ctx.id(), domains, None, resource);
 
     Ok(UpdateOutcome {
         settings: saved,
         empty_profiles_to_generate,
     })
+}
+
+fn settings_resource(mut update: UpdateUserSettings) -> Option<String> {
+    let resource = match (
+        update.scrobble_discovery_previews.take(),
+        update.lrclib_word_timing.take(),
+    ) {
+        (Some(_), None) => "scrobble_discovery_previews",
+        (None, Some(_)) => "lrclib_word_timing",
+        _ => return None,
+    };
+    (update == UpdateUserSettings::default()).then(|| resource.to_owned())
 }
 
 async fn cleanup_stale_discovery_playlists(
@@ -869,6 +876,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_word_timing_edits_identify_the_lyrics_setting() {
+        use shared::{download::DownloadEvent, events::StateDomain};
+
+        let db = test_db::migrated().await;
+        let ctx = test_ctx("lyrics-events");
+        folder_of(&db, &ctx.user_id).await;
+        let mut events = crate::globals::get_or_create_user_channel(&ctx.id())
+            .await
+            .subscribe();
+        for (enabled, shares, history, resource) in [
+            (true, Some(true), None, Some("lrclib_word_timing")),
+            (false, None, None, Some("lrclib_word_timing")),
+            (true, Some(false), None, None),
+            (false, None, Some(true), None),
+        ] {
+            let edit = UpdateUserSettings {
+                expected_user_id: Some(ctx.user_id.clone()),
+                lrclib_word_timing: Some(enabled),
+                accept_shares: shares,
+                expected_scrobble_discovery_generation: history.map(|_| 0),
+                scrobble_discovery_previews: history,
+                ..Default::default()
+            };
+            update_in(&db, &NOT_LINKED, None, &ctx, edit).await.unwrap();
+            let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let DownloadEvent::DomainChanged {
+                domain,
+                resource_id,
+                ..
+            } = event
+            else {
+                panic!("expected a settings change");
+            };
+            assert_eq!(domain, StateDomain::Settings);
+            assert_eq!(resource_id.as_deref(), resource);
+            assert!(events.is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn unchanged_settings_do_not_write_or_start_work() {
         let db = test_db::migrated().await;
         let ctx = test_ctx("unchanged");
@@ -879,6 +929,7 @@ mod tests {
             expected_user_id: Some(ctx.user_id.clone()),
             expected_scrobble_discovery_generation: Some(0),
             scrobble_discovery_previews: Some(false),
+            lrclib_word_timing: Some(false),
             discovery_enabled: Some(true),
             discovery_seasonal_enabled: Some(true),
             discovery_track_count: Some(
@@ -1270,6 +1321,44 @@ mod tests {
             kept.discovery_navidrome_playlist_id,
             Some(format!(r#"{{"Balanced":"{ADVENT}"}}"#))
         );
+    }
+
+    #[tokio::test]
+    async fn lrclib_word_timing_requires_each_listener_to_opt_in() {
+        let db = test_db::migrated().await;
+        let alice = test_ctx("alice");
+        let bob = test_ctx("bob");
+        for ctx in [&alice, &bob] {
+            folder_of(&db, &ctx.user_id).await;
+            assert!(!get_in(&db, ctx).await.unwrap().lrclib_word_timing);
+        }
+        for expected_user_id in [None, Some(bob.user_id.clone())] {
+            let edit = UpdateUserSettings {
+                expected_user_id,
+                lrclib_word_timing: Some(true),
+                ..Default::default()
+            };
+            assert!(update_in(&db, &NOT_LINKED, None, &alice, edit)
+                .await
+                .is_err());
+        }
+        assert!(!get_in(&db, &alice).await.unwrap().lrclib_word_timing);
+        for enabled in [true, false] {
+            let edit = UpdateUserSettings {
+                expected_user_id: Some(alice.user_id.clone()),
+                lrclib_word_timing: Some(enabled),
+                ..Default::default()
+            };
+            let saved = update_in(&db, &NOT_LINKED, None, &alice, edit)
+                .await
+                .unwrap();
+            assert_eq!(saved.lrclib_word_timing, enabled);
+            assert_eq!(
+                get_in(&db, &alice).await.unwrap().lrclib_word_timing,
+                enabled
+            );
+            assert!(!get_in(&db, &bob).await.unwrap().lrclib_word_timing);
+        }
     }
 
     #[tokio::test]

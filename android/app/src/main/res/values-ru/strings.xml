@@ -2117,6 +2117,8 @@
     <string name="settings_link_device_too_many">Слишком много кодов за короткое время. Теперь можно повторить.</string>
     <string name="settings_link_device_too_many_wait">Слишком много кодов за короткое время. Повторить можно через %1$s.</string>
     <string name="settings_link_device_waiting">Ждём ваше устройство</string>
+    <string name="settings_lyrics_word_timing">Искать время для каждого слова</string>
+    <string name="settings_lyrics_word_timing_desc">Если текст синхронизирован по строкам, отправлять в LRCLIB имя исполнителя, название и длительность трека, чтобы подсвечивать каждое слово.</string>
     <string name="settings_navidrome_creds_connecting">Подключение...</string>
     <string name="settings_queue_summary">Добавлять %1$s, когда останется %2$s</string>
     <string name="settings_save">Сохранить</string>

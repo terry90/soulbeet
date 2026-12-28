@@ -8958,6 +8958,33 @@ input[type="search"]::-webkit-search-decoration, input[type="search"]::-webkit-s
   border-radius: 6px;
   background-color: var(--beet-surface-high);
 }
+.beet-sung-word {
+  --beet-sung: var(--color-beet-leaf-text);
+  --beet-unsung: var(--color-beet-text-secondary);
+  color: transparent;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  animation: beet-sung-word linear both;
+  background-image: linear-gradient(90deg, var(--beet-sung) 44%, var(--beet-unsung) 56%);
+  background-size: 230% 100%;
+}
+@keyframes beet-sung-word {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .beet-sung-word {
+    color: inherit;
+    background: none;
+    animation: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .seam-light, .beet-seam-light {
     animation: none;

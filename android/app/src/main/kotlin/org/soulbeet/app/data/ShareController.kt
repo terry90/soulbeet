@@ -30,7 +30,7 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Coordinates Track & Album Sharing, Share History, and the Accept Incoming Shares preference.
+ * Coordinates track and album sharing, share history and the account preferences read together in My Library.
  *
  * Keeps generation guards, in-flight job cancellation, optimistic toggle rollback, and server error
  * extraction isolated from [org.soulbeet.app.MainViewModel] so all sharing state transitions can be
@@ -42,17 +42,21 @@ internal class ShareController(
     private val updateState: ((AppUiState) -> AppUiState) -> Unit,
     private val coreProvider: () -> CoreClient?,
     private val onNotice: (message: String, isError: Boolean) -> Unit,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val ioDispatcher: () -> CoroutineDispatcher = { Dispatchers.IO },
+    /** Other settings read by the same GET. The completion receives whether the request succeeded. */
+    private val beginSettingsRead: (CoreClient) -> (Boolean) -> Unit = { {} },
 ) {
     private val shareSheetGen = AtomicLong(0L)
     private val shareHistoryGen = AtomicLong(0L)
-    private val acceptSharesGen = AtomicLong(0L)
+    private val preferencesGen = AtomicLong(0L)
 
     private var recipientsJob: Job? = null
     private var submitJob: Job? = null
     private var historyJob: Job? = null
-    private var acceptSharesLoadJob: Job? = null
-    private var acceptSharesSaveJob: Job? = null
+    private var preferencesCore: CoreClient? = null
+    private var preferencesLoadJob: Job? = null
+    private var preferencesSaveJob: Job? = null
+    private var preferencesRefreshPending = false
 
     private fun isOfflineOnly(): Boolean {
         val stateOffline = readState().config.offlineOnly
@@ -168,7 +172,7 @@ internal class ShareController(
 
         recipientsJob = scope.launch {
             try {
-                val check = withContext(ioDispatcher) {
+                val check = withContext(ioDispatcher()) {
                     core.checkShareTarget(songId = songId, albumId = albumId)
                 }
                 if (shareSheetGen.get() != gen) return@launch
@@ -331,7 +335,7 @@ internal class ShareController(
         submitJob?.cancel()
         submitJob = scope.launch {
             try {
-                val response = withContext(ioDispatcher) { core.shareTracks(request) }
+                val response = withContext(ioDispatcher()) { core.shareTracks(request) }
                 if (shareSheetGen.get() != gen) return@launch
                 updateState { state ->
                     val cur = state.shareSheet ?: return@updateState state
@@ -436,7 +440,7 @@ internal class ShareController(
 
         historyJob = scope.launch {
             try {
-                val page = withContext(ioDispatcher) {
+                val page = withContext(ioDispatcher()) {
                     core.getShareHistory(
                         direction = direction,
                         limit = HISTORY_PAGE_LIMIT,
@@ -470,13 +474,20 @@ internal class ShareController(
         }
     }
 
-    fun loadAcceptShares() {
-        if (readState().acceptSharesSaving) return
+    fun loadLibraryPreferences() {
+        if (readState().run { acceptSharesSaving || wordTimingSaving }) {
+            preferencesRefreshPending = true
+            return
+        }
+        preferencesRefreshPending = false
+        preferencesCore = null
+        preferencesLoadJob?.cancel()
+        val gen = preferencesGen.incrementAndGet()
         if (isOfflineOnly()) {
             updateState {
                 it.copy(
-                    acceptSharesLoading = false,
-                    acceptSharesError = null,
+                    libraryPreferencesLoading = false,
+                    libraryPreferencesError = null,
                 )
             }
             return
@@ -485,44 +496,49 @@ internal class ShareController(
         if (core == null) {
             updateState {
                 it.copy(
-                    acceptSharesLoading = false,
-                    acceptSharesError = "Not connected to Soulbeet.",
+                    libraryPreferencesLoading = false,
+                    libraryPreferencesError = "Not connected to Soulbeet.",
                 )
             }
             return
         }
-        acceptSharesLoadJob?.cancel()
-        val gen = acceptSharesGen.incrementAndGet()
         updateState {
             it.copy(
-                acceptSharesLoading = true,
-                acceptSharesError = null,
+                libraryPreferencesLoading = true,
+                libraryPreferencesError = null,
             )
         }
 
-        acceptSharesLoadJob = scope.launch {
+        val finish = beginSettingsRead(core)
+        preferencesLoadJob = scope.launch {
             try {
-                val accepted = withContext(ioDispatcher) { core.getAcceptShares() }
-                if (acceptSharesGen.get() != gen) return@launch
+                val preferences = withContext(ioDispatcher()) { core.getLibraryPreferences() }
+                if (preferencesGen.get() != gen || coreProvider() !== core) return@launch
+                preferencesCore = core
                 updateState {
                     it.copy(
-                        acceptShares = accepted,
-                        acceptSharesLoading = false,
-                        acceptSharesError = null,
+                        acceptShares = preferences.acceptShares,
+                        lrclibWordTiming = preferences.lrclibWordTiming,
+                        wordTimingProblem = null,
+                        libraryPreferencesLoading = false,
+                        libraryPreferencesError = null,
                     )
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                if (acceptSharesGen.get() != gen) return@launch
+                if (preferencesGen.get() != gen || coreProvider() !== core) return@launch
                 val msg = formatShareError(t)
                 updateState {
                     it.copy(
-                        acceptSharesLoading = false,
-                        acceptSharesError = msg,
+                        libraryPreferencesLoading = false,
+                        libraryPreferencesError = msg,
                     )
                 }
+                finish(false)
+                return@launch
             }
+            finish(true)
         }
     }
 
@@ -532,7 +548,9 @@ internal class ShareController(
             return
         }
         val stateSnapshot = readState()
-        if (stateSnapshot.acceptSharesSaving) return
+        if (stateSnapshot.acceptSharesSaving || stateSnapshot.wordTimingSaving ||
+            stateSnapshot.libraryPreferencesLoading || stateSnapshot.libraryPreferencesError != null
+        ) return
         val core = coreProvider()
         if (core == null) {
             onNotice("Not connected to Soulbeet.", true)
@@ -540,28 +558,28 @@ internal class ShareController(
         }
 
         val previous = stateSnapshot.acceptShares
-        acceptSharesLoadJob?.cancel()
-        acceptSharesSaveJob?.cancel()
-        val gen = acceptSharesGen.incrementAndGet()
+        preferencesLoadJob?.cancel()
+        preferencesSaveJob?.cancel()
+        val gen = preferencesGen.incrementAndGet()
 
         updateState {
             it.copy(
                 acceptShares = enabled,
-                acceptSharesLoading = false,
+                libraryPreferencesLoading = false,
                 acceptSharesSaving = true,
-                acceptSharesError = null,
+                libraryPreferencesError = null,
             )
         }
 
-        acceptSharesSaveJob = scope.launch {
+        preferencesSaveJob = scope.launch {
             try {
-                val persisted = withContext(ioDispatcher) { core.setAcceptShares(enabled) }
-                if (acceptSharesGen.get() != gen) return@launch
+                val persisted = withContext(ioDispatcher()) { core.setAcceptShares(enabled) }
+                if (preferencesGen.get() != gen || coreProvider() !== core) return@launch
                 updateState {
                     it.copy(
                         acceptShares = persisted,
                         acceptSharesSaving = false,
-                        acceptSharesError = null,
+                        libraryPreferencesError = null,
                     )
                 }
                 onNotice(
@@ -571,7 +589,7 @@ internal class ShareController(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                if (acceptSharesGen.get() != gen) return@launch
+                if (preferencesGen.get() != gen || coreProvider() !== core) return@launch
                 updateState {
                     it.copy(
                         acceptShares = previous,
@@ -580,6 +598,39 @@ internal class ShareController(
                 }
                 onNotice(formatShareError(t), true)
             }
+            if (preferencesRefreshPending) loadLibraryPreferences()
+        }
+    }
+
+    fun setLrclibWordTiming(enabled: Boolean) {
+        val state = readState()
+        val previous = state.lrclibWordTiming ?: return
+        if (previous == enabled || state.libraryPreferencesLoading ||
+            state.wordTimingSaving || state.acceptSharesSaving || isOfflineOnly()
+        ) return
+        // Only the session that reported support for this preference can change it.
+        val core = preferencesCore ?: return
+        if (coreProvider() !== core) return
+        val gen = preferencesGen.incrementAndGet()
+        updateState { it.copy(wordTimingSaving = true) }
+        preferencesSaveJob = scope.launch {
+            val result = try {
+                Result.success(withContext(ioDispatcher()) { core.setLrclibWordTiming(enabled) })
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            if (preferencesGen.get() != gen || coreProvider() !== core) return@launch
+            // A lost reply leaves the switch unknown. Retry reads the account before another choice.
+            updateState {
+                it.copy(
+                    lrclibWordTiming = result.getOrNull(),
+                    wordTimingSaving = false,
+                    wordTimingProblem = result.exceptionOrNull()?.let { problem -> SettingNotSaved.of(problem) },
+                )
+            }
+            if (preferencesRefreshPending) loadLibraryPreferences()
         }
     }
 
@@ -590,9 +641,12 @@ internal class ShareController(
                 shareSheet = null,
                 shareHistory = state.shareHistory.copy(isLoading = false, offline = true),
                 acceptShares = if (state.acceptSharesSaving) null else state.acceptShares,
-                acceptSharesLoading = false,
+                lrclibWordTiming = if (state.wordTimingSaving) null else state.lrclibWordTiming,
+                wordTimingSaving = false,
+                wordTimingProblem = null,
+                libraryPreferencesLoading = false,
                 acceptSharesSaving = false,
-                acceptSharesError = null,
+                libraryPreferencesError = null,
             )
         }
     }
@@ -602,7 +656,7 @@ internal class ShareController(
             refreshShareHistory()
         }
         if (readState().showSettingsSheet) {
-            loadAcceptShares()
+            loadLibraryPreferences()
         }
     }
 
@@ -613,13 +667,15 @@ internal class ShareController(
         submitJob = null
         historyJob?.cancel()
         historyJob = null
-        acceptSharesLoadJob?.cancel()
-        acceptSharesLoadJob = null
-        acceptSharesSaveJob?.cancel()
-        acceptSharesSaveJob = null
+        preferencesLoadJob?.cancel()
+        preferencesLoadJob = null
+        preferencesRefreshPending = false
+        preferencesCore = null
+        preferencesSaveJob?.cancel()
+        preferencesSaveJob = null
         shareSheetGen.incrementAndGet()
         shareHistoryGen.incrementAndGet()
-        acceptSharesGen.incrementAndGet()
+        preferencesGen.incrementAndGet()
     }
 
     fun reset() {
@@ -629,9 +685,12 @@ internal class ShareController(
                 shareSheet = null,
                 shareHistory = ShareHistoryUiState(),
                 acceptShares = null,
-                acceptSharesLoading = false,
+                lrclibWordTiming = null,
+                wordTimingSaving = false,
+                wordTimingProblem = null,
+                libraryPreferencesLoading = false,
                 acceptSharesSaving = false,
-                acceptSharesError = null,
+                libraryPreferencesError = null,
             )
         }
     }

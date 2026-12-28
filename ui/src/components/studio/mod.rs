@@ -11,6 +11,7 @@ mod devices;
 pub mod discovery_decision;
 pub mod i18n;
 pub mod lyrics;
+mod lyrics_fill;
 pub mod menu;
 mod music_strip;
 pub mod now_playing;

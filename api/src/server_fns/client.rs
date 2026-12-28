@@ -16,7 +16,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 #[cfg(feature = "server")]
-static LRCLIB_FETCHER: LazyLock<LiveExtrasFetcher> = LazyLock::new(LiveExtrasFetcher::new);
+static LRCLIB_FETCHER: LazyLock<Arc<LiveExtrasFetcher>> =
+    LazyLock::new(|| Arc::new(LiveExtrasFetcher::new()));
 
 #[cfg(feature = "server")]
 const CURATION_IDEMPOTENCY_TTL: Duration = Duration::from_secs(300);
@@ -193,7 +194,7 @@ fn bootstrap_navidrome_session(
 }
 
 #[cfg(feature = "server")]
-use shared::client::{NavidromeSessionInfo, ServerCapabilities, TrackLyricLine};
+use shared::client::{NavidromeSessionInfo, ServerCapabilities};
 #[cfg(feature = "server")]
 use shared::failure::Stage;
 #[cfg(feature = "server")]
@@ -217,7 +218,7 @@ use crate::core::library::{navidrome_failure, navidrome_for};
 #[cfg(feature = "server")]
 use crate::core::tracks::extras::{parse_lrc, write_new_file, ExtrasFetcher, LiveExtrasFetcher};
 #[cfg(feature = "server")]
-use crate::core::tracks::is_inside_discovery;
+use crate::core::tracks::{is_inside_discovery, word_lyrics};
 #[cfg(feature = "server")]
 use crate::folder_policy::PolicyRows;
 #[cfg(feature = "server")]
@@ -434,7 +435,8 @@ pub async fn submit_discovery_play(
 /// (with legacy `getLyrics` fallback), and falls back to LRCLIB when Navidrome returns no lyrics.
 /// When LRCLIB returns lyrics and the audio file resolves inside one of the caller's library
 /// folders without an existing `.lrc` sidecar, saves the sidecar best-effort so Navidrome serves
-/// it natively on future plays.
+/// it natively on future plays. Looking up extra word times for existing lyrics requires the
+/// listener's permission. Newly written sidecars keep line timing for other Subsonic players.
 #[get("/api/client/lyrics?song_id&artist&title", auth: AuthSession, headers: axum::http::HeaderMap)]
 pub async fn get_track_lyrics(
     song_id: String,
@@ -444,47 +446,90 @@ pub async fn get_track_lyrics(
     let navi = navidrome_for(&ServerNavidrome, &auth.0, Stage::LibraryCheck)
         .await
         .map_err(failure_error)?;
+    read_lyrics(
+        &navi,
+        &LRCLIB_FETCHER,
+        (!is_cross_site_fetch(&headers)).then_some(&auth.0),
+        async {
+            UserSettings::get(&auth.0.user_id)
+                .await
+                .is_ok_and(|s| s.lrclib_word_timing)
+        },
+        song_id,
+        artist,
+        title,
+    )
+    .await
+}
+
+#[cfg(all(test, feature = "server"))]
+mod lyrics_tests;
+
+#[cfg(feature = "server")]
+async fn read_lyrics(
+    navi: &soulbeet::navidrome::NavidromeClient,
+    fetcher: &Arc<LiveExtrasFetcher>,
+    sidecar: Option<&crate::auth::UserCtx>,
+    allow_timing_lookup: impl std::future::Future<Output = bool>,
+    song_id: String,
+    artist: Option<String>,
+    title: Option<String>,
+) -> Result<Vec<TrackLyrics>, ServerFnError> {
     let lyrics = navi
         .get_song_lyrics(&song_id, artist.as_deref(), title.as_deref())
         .await
         .map_err(|e| failure_error(navidrome_failure(Stage::LibraryCheck, &e)))?;
 
-    let mapped: Vec<TrackLyrics> = lyrics
+    let mut mapped: Vec<TrackLyrics> = lyrics
         .into_iter()
-        .map(|entry| TrackLyrics {
-            display_artist: entry.display_artist,
-            display_title: entry.display_title,
-            lang: entry.lang,
-            synced: entry.synced,
-            offset_ms: entry.offset,
-            lines: entry
-                .line
-                .into_iter()
-                .map(|l| TrackLyricLine {
-                    start_ms: l.start,
-                    text: l.value,
-                })
-                .collect(),
-        })
+        .map(word_lyrics::from_navidrome)
         .filter(|entry| !entry.lines.is_empty())
         .collect();
 
     if !mapped.is_empty() {
+        if word_lyrics::wants_words(&mapped) {
+            let enrich = async {
+                if !allow_timing_lookup.await {
+                    return;
+                }
+                let Ok(Some(song)) = navi.get_native_song(&song_id).await else {
+                    return;
+                };
+                word_lyrics::add_published_words(
+                    fetcher,
+                    &mut mapped,
+                    &song.artist,
+                    &song.title,
+                    Some(song.duration.round() as u32),
+                    false,
+                )
+                .await;
+            };
+            let _ = tokio::time::timeout(word_lyrics::WAIT, enrich).await;
+        }
         return Ok(mapped);
     }
 
-    // Fallback to LRCLIB using native Navidrome track metadata (or query params).
+    // For LRCLIB: native Navidrome track metadata (or query params).
     let native_song = navi.get_native_song(&song_id).await.ok().flatten();
     let eff_artist = native_song
         .as_ref()
         .map(|s| s.artist.trim().to_string())
         .filter(|s| !s.is_empty())
-        .or_else(|| artist.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+        .or_else(|| {
+            artist
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
     let eff_title = native_song
         .as_ref()
         .map(|s| s.title.trim().to_string())
         .filter(|s| !s.is_empty())
-        .or_else(|| title.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+        .or_else(|| {
+            title
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
     let eff_album = native_song
         .as_ref()
         .map(|s| s.album.trim().to_string())
@@ -495,10 +540,10 @@ pub async fn get_track_lyrics(
         .map(|s| s.duration.round() as u32);
 
     let (Some(eff_artist), Some(eff_title)) = (eff_artist, eff_title) else {
-        return Ok(vec![]);
+        return Ok(mapped);
     };
 
-    let fetched = match LRCLIB_FETCHER
+    let fetched = match fetcher
         .fetch_lyrics(
             &eff_artist,
             &eff_title,
@@ -510,22 +555,16 @@ pub async fn get_track_lyrics(
         Ok(Some(f)) => f,
         Ok(None) => return Ok(vec![]),
         Err(e) => {
-            tracing::warn!(
-                "LRCLIB fallback failed for song {} ({} - {}): {}",
-                song_id,
-                eff_artist,
-                eff_title,
-                e
-            );
+            tracing::warn!("LRCLIB fallback failed for song {song_id}: {e}");
             return Ok(vec![]);
         }
     };
 
-    let parsed = parse_lrc(
+    let mut parsed = parse_lrc(
         &fetched.content,
         fetched.synced,
-        Some(eff_artist),
-        Some(eff_title),
+        Some(eff_artist.clone()),
+        Some(eff_title.clone()),
     );
     if parsed.lines.is_empty() {
         return Ok(vec![]);
@@ -534,12 +573,34 @@ pub async fn get_track_lyrics(
     // Best-effort: cache the .lrc sidecar next to the audio file when safely inside the user's
     // own library folder and not already present. Skip disk writes on cross-site GET requests.
     // Never fail the HTTP response.
-    if !is_cross_site_fetch(&headers) {
+    if let Some(ctx) = sidecar {
         if let Some(native) = native_song {
-            cache_lrc_sidecar_best_effort(&auth.0, &native, fetched.content).await;
+            cache_lrc_sidecar_best_effort(ctx, &native, fetched.content).await;
         }
     }
 
+    if parsed.synced
+        && !word_lyrics::apply_lyricsfile(
+            &mut parsed,
+            fetched.lyricsfile.as_deref(),
+            eff_duration_s,
+        )
+    {
+        let enrich = async {
+            if allow_timing_lookup.await {
+                word_lyrics::add_published_words(
+                    fetcher,
+                    std::slice::from_mut(&mut parsed),
+                    &eff_artist,
+                    &eff_title,
+                    eff_duration_s,
+                    true,
+                )
+                .await;
+            }
+        };
+        let _ = tokio::time::timeout(word_lyrics::WAIT, enrich).await;
+    }
     Ok(vec![parsed])
 }
 

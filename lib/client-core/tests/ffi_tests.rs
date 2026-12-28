@@ -1538,6 +1538,59 @@ async fn ffi_list_tracks_supports_sorting_fts5_filtering_flags_and_pagination() 
 }
 
 #[tokio::test]
+async fn library_preferences_bind_word_timing_to_the_listener_who_read_it() {
+    let posted = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let sent = posted.clone();
+    let wait = release.clone();
+    let app = Router::new().route(
+        "/api/settings",
+        get(|| async {
+            Json(json!({"user_id":"u1", "accept_shares":true, "lrclib_word_timing":true}))
+        })
+        .post(move |Json(body): Json<Value>| async move {
+            assert_eq!(
+                body,
+                json!({"update": {
+                    "expected_user_id": "u1", "lrclib_word_timing": false,
+                }})
+            );
+            sent.notify_one();
+            wait.notified().await;
+            Json(json!({"user_id":"u1", "lrclib_word_timing":false}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let tmp = TempDir::new().unwrap();
+    let cfg = test_config(&tmp, Some(format!("http://{addr}")), false);
+    let auth = cfg.soulbeet_auth.clone();
+    let handle = SoulbeetCoreHandle::open(cfg).await.unwrap();
+    let preferences = handle.get_library_preferences().await.unwrap();
+    assert!(preferences.accept_shares);
+    assert_eq!(preferences.lrclib_word_timing, Some(true));
+
+    release.notify_one();
+    assert!(!handle.set_lrclib_word_timing(false).await.unwrap());
+    posted.notified().await;
+    let (result, ()) = tokio::join!(handle.set_lrclib_word_timing(false), async {
+        tokio::time::timeout(Duration::from_secs(5), posted.notified())
+            .await
+            .unwrap();
+        handle
+            .set_soulbeet_auth(FfiSoulbeetAuth::None)
+            .await
+            .unwrap();
+        handle.set_soulbeet_auth(auth).await.unwrap();
+        release.notify_one();
+    });
+    assert!(result.is_err());
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn ffi_sharing_roundtrip_and_error_mapping() {
     #[derive(Clone, Default)]
     struct FfiShareState {

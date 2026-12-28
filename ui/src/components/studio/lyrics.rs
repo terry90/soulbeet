@@ -2,9 +2,10 @@
 
 use dioxus::core::Task;
 use dioxus::prelude::*;
-use shared::client::TrackLyrics;
+use shared::client::{TrackLyricWord, TrackLyrics};
 use soulbeet_i18n::use_i18n;
 
+use super::lyrics_fill::{line_fill, playback_jumped, LitLine, SungLine};
 use crate::{sleep_ms, use_player, IconLoader, IconMic2, IconRefreshCw, PlayerState};
 
 /// Normalized lyric line ready for synced or plain display.
@@ -13,6 +14,8 @@ pub struct NormalizedLyricLine {
     /// Timestamp in milliseconds from track start when synced.
     pub start_ms: Option<i64>,
     pub text: String,
+    /// When each word is sung; empty where only the line is timed.
+    pub words: Vec<TrackLyricWord>,
 }
 
 /// Parses an LRC timestamp prefix (`[mm:ss.xx]` or `[mm:ss.xxx]` or `[mm:ss]`) from a line.
@@ -87,12 +90,14 @@ pub fn parse_lrc_lines(raw: &str) -> (bool, Vec<NormalizedLyricLine>) {
                 synced_lines.push(NormalizedLyricLine {
                     start_ms: Some(ts),
                     text: text.clone(),
+                    words: Vec::new(),
                 });
             }
         } else if !(trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.contains(':')) {
             plain_lines.push(NormalizedLyricLine {
                 start_ms: None,
                 text: trimmed.to_string(),
+                words: Vec::new(),
             });
         }
     }
@@ -126,13 +131,23 @@ pub fn normalize_track_lyrics(entries: &[TrackLyrics]) -> (bool, Vec<NormalizedL
             .iter()
             .filter_map(|line| {
                 // Per LRC / OpenSubsonic spec: positive offset displays lyrics earlier (ms - offset).
-                let ts = line.start_ms.map(|ms| ms.saturating_sub(offset).max(0));
+                let shift = |ms: i64| ms.saturating_sub(offset).max(0);
+                let ts = line.start_ms.map(shift);
                 if line.text.trim().is_empty() && ts.is_none() {
                     None
                 } else {
                     Some(NormalizedLyricLine {
                         start_ms: ts,
                         text: line.text.clone(),
+                        words: line
+                            .words
+                            .iter()
+                            .map(|word| TrackLyricWord {
+                                start_ms: shift(word.start_ms),
+                                end_ms: word.end_ms.map(shift),
+                                text: word.text.clone(),
+                            })
+                            .collect(),
                     })
                 }
             })
@@ -181,6 +196,7 @@ pub fn normalize_track_lyrics(entries: &[TrackLyrics]) -> (bool, Vec<NormalizedL
         .map(|l| NormalizedLyricLine {
             start_ms: None,
             text: l.text.clone(),
+            words: Vec::new(),
         })
         .collect();
     (false, plain)
@@ -223,7 +239,7 @@ pub fn find_active_lyric_line(lines: &[NormalizedLyricLine], position_ms: i64) -
     }
 }
 
-/// Animation-only lead: a line lights up this early so its transition lands on the vocal.
+/// Start the transition early unless the previous line is still filling word by word.
 pub const LYRIC_LEAD_MS: i64 = 140;
 
 /// A position tick this far or less before the line a timer just lit keeps that line lit:
@@ -267,22 +283,27 @@ fn lyric_schedule(
     position_ms: i64,
     shown: Option<usize>,
 ) -> (Option<usize>, Option<(usize, i64)>) {
-    let lit_ms = position_ms.saturating_add(LYRIC_LEAD_MS);
-    let held = shown.and_then(|idx| {
-        let start = lines.get(idx)?.start_ms?;
-        (start > lit_ms && start - lit_ms <= LYRIC_TICK_SLACK_MS).then_some((idx, start))
-    });
-    let (active, from_ms) = match held {
-        Some((idx, start)) => (Some(idx), start),
-        None => (find_active_lyric_line(lines, lit_ms), lit_ms),
-    };
-    // Timed lines are sorted with untimed ones last, so this is the first line after `from_ms`.
-    let after = lines.partition_point(|l| l.start_ms.is_some_and(|ts| ts <= from_ms));
-    let next = lines
-        .get(after)
-        .and_then(|l| l.start_ms)
-        .and_then(|start| find_active_lyric_line(lines, start).map(|idx| (idx, start - lit_ms)));
-    (active, next)
+    let mut active = find_active_lyric_line(lines, position_ms);
+    loop {
+        let after = active.map_or(0, |idx| idx + 1);
+        let Some(start) = lines.get(after).and_then(|line| line.start_ms) else {
+            return (active, None);
+        };
+        // The last line at a shared timestamp wins, just as on a seek.
+        let idx = lines.partition_point(|l| l.start_ms.is_some_and(|ts| ts <= start)) - 1;
+        // Switching early would unmount the outgoing line's final word while it is sung.
+        let lead = if active.is_some_and(|i| !lines[i].words.is_empty()) {
+            0
+        } else {
+            LYRIC_LEAD_MS
+        };
+        let wait_ms = start - position_ms - lead;
+        let held = shown == Some(idx) && wait_ms <= LYRIC_TICK_SLACK_MS;
+        if wait_ms > 0 && !held {
+            return (active, Some((idx, wait_ms)));
+        }
+        active = Some(idx);
+    }
 }
 
 /// Script that centers the active lyric line in its scroll container.
@@ -325,18 +346,23 @@ pub fn LyricsPanel(
     let playback = use_memo(move || LyricPlayback::from_state(&player.state_signal().read()));
 
     // Lit from the position at mount, so the first render (and SSR) shows the right line.
-    let mut active_idx = use_signal(move || {
+    let mut lit = use_signal(move || {
         let pos_ms = (*player.position_signal().peek() * 1000.0).round() as i64;
         let norm = normalized.peek();
         let (is_synced, lines) = &*norm;
         if *is_synced {
-            lyric_schedule(lines, pos_ms, None).0
+            let idx = lyric_schedule(lines, pos_ms, None).0;
+            let start_ms = idx.and_then(|i| lines[i].start_ms).unwrap_or(pos_ms);
+            LitLine::light(None, idx, pos_ms - start_ms, false)
         } else {
             None
         }
     });
     let mut line_timer = use_signal(|| None::<Task>);
     let mut timed_line = use_signal(|| None::<TimedLine>);
+    // Track, seek count and position at the last tick, to start the fill again after a jump.
+    let last_tick =
+        use_hook(|| std::rc::Rc::new(std::cell::Cell::new((None::<(Option<String>, u64)>, 0i64))));
     // Every position tick, play/pause, seek or track change re-anchors the active line and,
     // while playing, arms a one-shot timer for the next line, so lines change on time between
     // ticks. The player exposes no playback rate, so playback time is waited as wall time.
@@ -361,17 +387,28 @@ pub fn LyricsPanel(
             now == Some(line.index)
                 && lines[line.index]
                     .start_ms
-                    .is_some_and(|start| start > pos_ms.saturating_add(LYRIC_LEAD_MS))
+                    .is_some_and(|start| start > pos_ms)
         }) {
             line.position_ms = pos_ms;
             timed_line.set(Some(line));
         }
+        let start_ms = now.and_then(|i| lines[i].start_ms).unwrap_or(pos_ms);
+        let next = next.and_then(|(idx, wait_ms)| {
+            let elapsed_ms = pos_ms + wait_ms - lines[idx].start_ms?;
+            Some((idx, wait_ms, elapsed_ms))
+        });
         drop(norm);
 
-        if *active_idx.peek() != now {
-            active_idx.set(now);
+        let source = Some((current.track_id.clone(), current.seek_revision));
+        let (last_source, last_pos_ms) = last_tick.replace((source.clone(), pos_ms));
+        let restart = last_source.is_some()
+            && (last_source != source || playback_jumped(last_pos_ms, pos_ms));
+        let shown = *lit.peek();
+        let next_lit = LitLine::light(shown, now, pos_ms - start_ms, restart);
+        if shown != next_lit {
+            lit.set(next_lit);
         }
-        if let Some((idx, wait_ms)) = next.filter(|_| current.playing) {
+        if let Some((idx, wait_ms, elapsed_ms)) = next.filter(|_| current.playing) {
             line_timer.set(Some(spawn(async move {
                 sleep_ms(u32::try_from(wait_ms).unwrap_or(u32::MAX)).await;
                 if LyricPlayback::from_state(&player.state_signal().peek()) != current {
@@ -382,10 +419,13 @@ pub fn LyricsPanel(
                     playback: current,
                     position_ms: pos_ms,
                 }));
-                active_idx.set(Some(idx));
+                let shown = *lit.peek();
+                lit.set(LitLine::light(shown, Some(idx), elapsed_ms, false));
             })));
         }
     });
+
+    let active_idx = use_memo(move || lit().map(|line| line.idx));
 
     // Auto-scroll active synced line into view inside an effect so render stays side-effect free
     // and respects `prefers-reduced-motion: reduce`. Tracking track ID and normalized lines resets
@@ -420,7 +460,10 @@ pub fn LyricsPanel(
     });
 
     let (is_synced, lines) = normalized.read().clone();
-    let active_idx = active_idx();
+    // Lyrics can be replaced a moment before the lit line catches up with them.
+    let lit = lit().filter(|line| line.idx < lines.len());
+    let active_idx = lit.map(|line| line.idx);
+    let playing = playback.read().playing;
     // As high as its words at least, so that a low box scrolls to all of them.
     let middle = if in_player {
         "h-full overflow-y-auto studio-scrollbar flex flex-col items-center *:first:mt-auto *:last:mb-auto text-center px-[20px]"
@@ -562,6 +605,12 @@ pub fn LyricsPanel(
                         };
                         if let Some(start_ms) = line.start_ms {
                             let seek_secs = (start_ms as f64) / 1000.0;
+                            let fill = if is_active {
+                                let next_start = lines.get(idx + 1).and_then(|l| l.start_ms);
+                                line_fill(line, next_start)
+                            } else {
+                                None
+                            };
                             // Keep line metrics stable so text never wraps differently as playback advances.
                             let line_class = if is_active {
                                 "scale-[1.04] motion-reduce:scale-100 text-beet-leaf-text bg-beet-leaf-surface/70 border-beet-leaf-solid"
@@ -579,7 +628,16 @@ pub fn LyricsPanel(
                                     class: if in_player { "[@container(max-height:150px)]:py-0" },
 
                                     onclick: move |_| player.seek(seek_secs),
-                                    "{display_text}"
+                                    if let Some((lit, words)) = lit.zip(fill) {
+                                        SungLine {
+                                            key: "{lit.generation}",
+                                            words,
+                                            elapsed_ms: lit.elapsed_ms,
+                                            playing,
+                                        }
+                                    } else {
+                                        "{display_text}"
+                                    }
                                 }
                             }
                         } else {
@@ -635,6 +693,7 @@ mod tests {
                 lines: vec![TrackLyricLine {
                     start_ms: None,
                     text: "Plain line".into(),
+                    words: Vec::new(),
                 }],
             },
             TrackLyrics {
@@ -647,10 +706,12 @@ mod tests {
                     TrackLyricLine {
                         start_ms: Some(5_000),
                         text: "Second".into(),
+                        words: Vec::new(),
                     },
                     TrackLyricLine {
                         start_ms: Some(1_000),
                         text: "First".into(),
+                        words: Vec::new(),
                     },
                 ],
             },
@@ -681,10 +742,12 @@ mod tests {
                 TrackLyricLine {
                     start_ms: None,
                     text: "[00:01.00]Line A".into(),
+                    words: Vec::new(),
                 },
                 TrackLyricLine {
                     start_ms: None,
                     text: "[00:05.50]Line B".into(),
+                    words: Vec::new(),
                 },
             ],
         }];
@@ -703,14 +766,17 @@ mod tests {
             NormalizedLyricLine {
                 start_ms: Some(1_000),
                 text: "Line 0".into(),
+                words: Vec::new(),
             },
             NormalizedLyricLine {
                 start_ms: Some(5_000),
                 text: "Line 1".into(),
+                words: Vec::new(),
             },
             NormalizedLyricLine {
                 start_ms: Some(12_500),
                 text: "Line 2".into(),
+                words: Vec::new(),
             },
         ];
 
@@ -731,14 +797,17 @@ mod tests {
             NormalizedLyricLine {
                 start_ms: Some(1_000),
                 text: "Line 0".into(),
+                words: Vec::new(),
             },
             NormalizedLyricLine {
                 start_ms: Some(5_000),
                 text: "Line 1".into(),
+                words: Vec::new(),
             },
             NormalizedLyricLine {
                 start_ms: Some(10_000),
                 text: "Line 2".into(),
+                words: Vec::new(),
             },
         ];
         let at = |pos: i64| find_active_lyric_line(&lines, pos.saturating_add(LYRIC_LEAD_MS));
@@ -761,6 +830,7 @@ mod tests {
         let immediate = vec![NormalizedLyricLine {
             start_ms: Some(0),
             text: "Intro".into(),
+            words: Vec::new(),
         }];
         assert_eq!(
             find_active_lyric_line(&immediate, 0i64.saturating_add(LYRIC_LEAD_MS)),
@@ -769,10 +839,39 @@ mod tests {
     }
 
     #[test]
+    fn last_word_keeps_its_time_until_the_next_line_starts() {
+        let mut lines = [1_000, 2_000, 3_000].map(|start| NormalizedLyricLine {
+            start_ms: Some(start),
+            text: "First phrase".into(),
+            words: Vec::new(),
+        });
+        lines[0].words = [(1_000, "First "), (1_900, "phrase")]
+            .map(|(start_ms, text)| TrackLyricWord {
+                start_ms,
+                end_ms: None,
+                text: text.into(),
+            })
+            .into();
+
+        assert_eq!(
+            lyric_schedule(&lines, 1_900, None),
+            (Some(0), Some((1, 100)))
+        );
+        assert_eq!(lyric_schedule(&lines, 1_999, None).0, Some(0));
+        assert_eq!(lyric_schedule(&lines, 2_000, None).0, Some(1));
+        assert_eq!(lyric_schedule(&lines, 1_960, Some(1)).0, Some(1));
+        assert_eq!(
+            lyric_schedule(&lines, 3_000 - LYRIC_LEAD_MS, None).0,
+            Some(2)
+        );
+    }
+
+    #[test]
     fn schedule_lights_lines_lead_early_and_holds_a_line_a_timer_lit() {
         let line = |start_ms: Option<i64>| NormalizedLyricLine {
             start_ms,
             text: "Line".into(),
+            words: Vec::new(),
         };
         // Two lines share 5s (the last one of a timestamp is the one lit); the untimed sorts last.
         let lines = vec![
@@ -832,6 +931,7 @@ mod tests {
         let lines = [1_000, 5_300].map(|start| NormalizedLyricLine {
             start_ms: Some(start),
             text: String::new(),
+            words: Vec::new(),
         });
         let active = |state: &PlayerState, position_ms| {
             let held = fired
@@ -899,14 +999,17 @@ mod tests {
                     TrackLyricLine {
                         start_ms: Some(1_000),
                         text: "Past line".into(),
+                        words: Vec::new(),
                     },
                     TrackLyricLine {
                         start_ms: Some(5_000),
                         text: "Active line".into(),
+                        words: Vec::new(),
                     },
                     TrackLyricLine {
                         start_ms: Some(10_000),
                         text: "Upcoming line".into(),
+                        words: Vec::new(),
                     },
                 ],
             }];

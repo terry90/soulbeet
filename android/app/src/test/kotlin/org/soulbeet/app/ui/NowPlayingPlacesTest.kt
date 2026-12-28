@@ -7,7 +7,9 @@ import android.os.SystemClock
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LongState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -50,11 +52,13 @@ import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.app.data.LyricLine
+import org.soulbeet.app.data.LyricWord
 import org.soulbeet.app.data.TrackLyricsData
 import org.soulbeet.app.data.UndoMessage
 import org.soulbeet.app.data.UndoNotice
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.NowPlayingSheet
+import org.soulbeet.app.ui.screens.PlayerLyrics
 import org.soulbeet.app.ui.screens.QueueActions
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SleepTimerMode
@@ -154,6 +158,88 @@ class NowPlayingPlacesTest {
         assertTrue("the line that is sung stands inside: $line in $words", line.top >= words.top && line.bottom <= words.bottom - 12.dp)
         lyrics(false)
         assertEquals("the cover comes back", cover, tagged("NowPlayingCover").box())
+    }
+
+    @Test
+    fun lyricsOnlyAdvanceBetweenTicksWhileThereAreWordsToFill() {
+        val position = MutableStateFlow(10_000L)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            SoulbeetTheme {
+                PlayerLyrics(state.value, position, onSeekTo = {}, onFetchLyrics = {})
+            }
+        }
+        fun positionChanges(): Int {
+            var changes = 0
+            val observer = Snapshot.registerApplyObserver { values, _ ->
+                if (values.any { it is LongState }) changes++
+            }
+            try {
+                compose.mainClock.advanceTimeBy(160)
+            } finally {
+                observer.dispose()
+            }
+            return changes
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals("line timing only", 0, positionChanges())
+        change { now ->
+            val lyrics = now.lyricsData!!
+            now.copy(lyricsData = lyrics.copy(lines = lyrics.lines.mapIndexed { i, line ->
+                if (i == 1) line.copy(words = listOf(LyricWord(9_000L, 10_400L, line.text))) else line
+            }))
+        }
+        compose.mainClock.advanceTimeBy(64)
+        assertTrue("filling the line", positionChanges() > 0)
+        compose.mainClock.advanceTimeBy(400)
+        assertEquals("finished the line", 0, positionChanges())
+    }
+
+    /** At 10 seconds the words before "of" are sung. Without word times the whole line is lit. */
+    @Test
+    fun theSungLineFillsWithColour() {
+        val words = listOf("Line " to 9_000L, "2 " to 9_300L, "of " to 11_000L, "the " to 11_400L, "song" to 11_800L)
+        show()
+        change { now ->
+            val lyrics = now.lyricsData!!
+            now.copy(
+                playback = now.playback.copy(isPlaying = false),
+                lyricsData = lyrics.copy(lines = lyrics.lines.mapIndexed { at, line ->
+                    if (at == 1) line.copy(words = words.map { (text, start) -> LyricWord(start, null, text) }) else line
+                }),
+            )
+        }
+        lyrics(true)
+        save("now-lyrics-words")
+        val byWord = sungColumns()
+        assertTrue("the first letters are sung", byWord.first)
+        assertFalse("the last letters are not", byWord.second)
+        change { now ->
+            val lyrics = now.lyricsData!!
+            now.copy(lyricsData = lyrics.copy(lines = lyrics.lines.map { it.copy(words = emptyList()) }))
+        }
+        save("now-lyrics-line")
+        val whole = sungColumns()
+        assertTrue("without word times the whole line is lit", whole.first && whole.second)
+    }
+
+    /** Whether the first and the last fifth of the sung line have its colour. */
+    private fun sungColumns(): Pair<Boolean, Boolean> {
+        val node = compose.onNodeWithText("Line 2 of the song", useUnmergedTree = true)
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val at = node.fetchSemanticsNode().boundsInWindow
+        val view = WindowInspector.getGlobalWindowViews().last()
+        val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { view.draw(Canvas(picture)) }
+        val length = layouts.single().getLineRight(0)
+        fun green(from: Float, to: Float) = (from.toInt() until to.toInt()).any { x ->
+            (at.top.toInt() until at.bottom.toInt()).any { y ->
+                val pixel = picture.getPixel(at.left.toInt() + x, y)
+                Color.green(pixel) > Color.red(pixel) + 60 && Color.green(pixel) > 150
+            }
+        }
+        return green(0f, length / 5) to green(length * 4 / 5, length)
     }
 
     @Test

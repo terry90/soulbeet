@@ -97,7 +97,7 @@ On the web, search Settings or open one of five sections. You can bookmark a sec
 | Section | What you can change | Where it applies |
 | --- | --- | --- |
 | General | Language, theme, shared music alerts, volume, continuous playback and music variety | Language and queue choices follow your account. Theme, alerts and volume stay in this browser. |
-| My Library | Music folder, imports, download quality, incoming shares, ratings from other apps and one-star deletion | Your library on the server |
+| My Library | Music folder, imports, download quality, incoming shares, [lyric timing lookups](clients.md#lyrics), ratings from other apps and one-star deletion | Your library on the server |
 | Discovery | [Mix names, sizes and days to review](discovery.md#soulbeet-configuration), live recordings, connected services, region, languages and weather | Your account |
 | Account | Password, single sign-on, Navidrome login, device pairing and connected apps. Check **Service status** here too. | Your account |
 | Advanced | [Listening history](clients.md#discovery-previews-in-listening-history), volume, queue and radio, and [ratings from other apps](discovery.md#ratings-from-other-apps) | Volume stays in this browser. Other choices follow your account. |

@@ -463,7 +463,8 @@ mod tests {
                 connect_cmd_gen connect_queue_edits transfers_gen transfers_supervisor_running
                 volume_debounce_gen endless_in_flight endless_retry_after endless_empty_key
                 resume_on_endless_append endless_settings_gen radio_req_gen media_controls
-                scrobbler live_source_gen automatic_attempts discovery_history history_saving
+                scrobbler live_source_gen automatic_attempts library_preferences_revision
+                discovery_history history_saving
                 history_loaded history_fetch_failed history_drain_id preview_can_count taken_out
                 telling heart_bumps pressed_hearts refreshing_favorites first_songs_link
                 refused_acquires acquire_session transfers_refused;

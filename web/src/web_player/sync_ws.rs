@@ -412,10 +412,28 @@ async fn ask_for_missed_end(
 }
 
 #[cfg(any(feature = "web", test))]
-fn history_only(domain: StateDomain, previous: u64, rev: u64, resource_id: Option<&str>) -> bool {
-    domain == StateDomain::Settings
-        && previous.checked_add(1) == Some(rev)
-        && resource_id == Some("scrobble_discovery_previews")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsOnly {
+    PreviewHistory,
+    WordTiming,
+}
+
+/// A skipped revision may have changed the music server too.
+#[cfg(any(feature = "web", test))]
+fn settings_only(
+    domain: StateDomain,
+    previous: u64,
+    rev: u64,
+    resource_id: Option<&str>,
+) -> Option<SettingsOnly> {
+    if domain != StateDomain::Settings || previous.checked_add(1) != Some(rev) {
+        return None;
+    }
+    match resource_id? {
+        "scrobble_discovery_previews" => Some(SettingsOnly::PreviewHistory),
+        "lrclib_word_timing" => Some(SettingsOnly::WordTiming),
+        _ => None,
+    }
 }
 
 /// Download, Acquire-and-Play & Reactive State Sync WebSocket (`/api/downloads/updates`).
@@ -799,11 +817,15 @@ pub(super) fn use_downloads_and_state_sync_ws(
                     curation_patch,
                     resource_id,
                 } => {
-                    if let Some(settings) = settings_ctx.filter(|_| domain == StateDomain::Settings) {
-                        settings.check_one_star();
-                    }
                     let mut s = studio;
                     let current_rev = s.applied_revisions.peek().get(domain);
+                    let single = settings_only(domain, current_rev, rev, resource_id.as_deref())
+                        .filter(|_| curation_patch.is_none() && s.server_epoch.peek().is_some());
+                    if let Some(settings) = settings_ctx.filter(|_| {
+                        domain == StateDomain::Settings && single != Some(SettingsOnly::WordTiming)
+                    }) {
+                        settings.check_one_star();
+                    }
                     if rev <= current_rev {
                         return;
                     }
@@ -824,16 +846,14 @@ pub(super) fn use_downloads_and_state_sync_ws(
                         }
                     }
                     s.applied_revisions.write().set(domain, rev);
-                    if let Some(settings) = settings_ctx {
-                        if s.server_epoch.peek().is_some()
-                            && curation_patch.is_none()
-                            && history_only(domain, current_rev, rev, resource_id.as_deref())
-                        {
-                            if !s.dirty_domains.peek().contains(&domain) {
-                                settings.refresh_history();
+                    if let (Some(settings), Some(setting)) = (settings_ctx, single) {
+                        if !s.dirty_domains.peek().contains(&domain) {
+                            match setting {
+                                SettingsOnly::PreviewHistory => settings.refresh_history(),
+                                SettingsOnly::WordTiming => settings.refresh_silently(),
                             }
-                            return;
                         }
+                        return;
                     }
                     schedule_domain_refresh(domain);
                 }
@@ -916,12 +936,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_contiguous_history_change_can_skip_bootstrap() {
-        let history = Some("scrobble_discovery_previews");
-        assert!(history_only(StateDomain::Settings, 0, 1, history));
-        assert!(!history_only(StateDomain::Settings, 1, 3, history));
-        assert!(!history_only(StateDomain::Settings, 1, 2, None));
-        assert!(!history_only(StateDomain::Settings, 1, 2, Some("locale")));
-        assert!(!history_only(StateDomain::Discovery, 1, 2, history));
+    fn only_a_contiguous_history_or_word_timing_change_can_skip_bootstrap() {
+        for (resource, expected) in [
+            ("scrobble_discovery_previews", SettingsOnly::PreviewHistory),
+            ("lrclib_word_timing", SettingsOnly::WordTiming),
+        ] {
+            let resource = Some(resource);
+            assert_eq!(settings_only(StateDomain::Settings, 0, 1, resource), Some(expected));
+            assert_eq!(settings_only(StateDomain::Settings, 1, 3, resource), None);
+            assert_eq!(settings_only(StateDomain::Settings, 1, 1, resource), None);
+            assert_eq!(settings_only(StateDomain::Discovery, 1, 2, resource), None);
+        }
+        assert_eq!(settings_only(StateDomain::Settings, 1, 2, None), None);
+        assert_eq!(settings_only(StateDomain::Settings, 1, 2, Some("locale")), None);
     }
 }

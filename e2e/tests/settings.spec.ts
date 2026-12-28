@@ -175,7 +175,13 @@ test('opening personal settings requires no saves and says once what counts for 
   for (const name of ['General', 'My Library', 'Discovery', 'Account', 'Advanced']) {
     await page.getByRole('tab', { name, exact: true }).click();
     await expect(panel).toHaveAccessibleName(name);
-    await expect(panel.getByText(/^(Your account|This browser|This device)$/)).toHaveText(name === 'General' ? ['This browser', 'Your account'] : []);
+    const scopes = panel.getByText(/^(Your account|This browser|This device)$/);
+    if (name === 'My Library') {
+      await expect(scopes).toHaveText(['Your account']);
+      await expect(panel.getByRole('region', { name: 'Lyrics' }).getByText('Your account', { exact: true })).toBeVisible();
+    } else {
+      await expect(scopes).toHaveText(name === 'General' ? ['This browser', 'Your account'] : []);
+    }
   }
   await expect(panel.locator('#settings-focus-history')).toBeVisible();
   await expect(panel.locator('#settings-focus-mixes')).toHaveCount(0);

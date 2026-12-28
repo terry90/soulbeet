@@ -198,7 +198,7 @@ impl SoulbeetCore {
     /// Asks the server. None when it does not know the setting, or off could not be relied on.
     pub async fn refresh_one_star_deletion(&self) -> CoreResult<Option<bool>> {
         self.sync.one_star.may_have_changed();
-        let asked = self.request_history(None).await;
+        let asked = self.refresh_discovery_history().await;
         match self.one_star_deletion() {
             None => asked.map(|_| None),
             known => Ok(known),
@@ -234,7 +234,7 @@ impl SoulbeetCore {
         };
         tracing::warn!("One-star deletion got no good answer: {problem}");
         let asked = rule.may_have_changed();
-        self.request_history(None).await?;
+        self.refresh_discovery_history().await?;
         match rule.said_since(asked) {
             Some(has) if has == on => Ok(()),
             Some(_) => Err(problem),

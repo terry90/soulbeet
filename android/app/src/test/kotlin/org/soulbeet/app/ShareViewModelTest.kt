@@ -16,6 +16,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.data.SettingNotSaved
 import org.soulbeet.app.data.ShareController
 import org.soulbeet.app.data.ShareScanStatusTone
 import org.soulbeet.app.data.extractServerJsonMessage
@@ -56,6 +57,7 @@ import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiImportControl
 import org.soulbeet.core.FfiImportRefusal
 import org.soulbeet.core.FfiImportTags
+import org.soulbeet.core.FfiLibraryPreferences
 import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
@@ -110,7 +112,7 @@ class ShareViewModelTest {
     private class Harness(
         scope: TestScope,
         initialState: AppUiState = AppUiState(config = PersistedAppConfig(username = "alice")),
-        val core: FakeShareCoreClient = FakeShareCoreClient(),
+        var core: FakeShareCoreClient = FakeShareCoreClient(),
     ) {
         val state = MutableStateFlow(initialState)
         val notices = mutableListOf<Pair<String, Boolean>>()
@@ -121,7 +123,7 @@ class ShareViewModelTest {
             updateState = { transform -> state.update(transform) },
             coreProvider = { core },
             onNotice = { msg, isError -> notices.add(msg to isError) },
-            ioDispatcher = dispatcher,
+            ioDispatcher = { dispatcher },
         )
     }
 
@@ -590,7 +592,102 @@ class ShareViewModelTest {
     }
 
     @Test
-    fun loadAcceptSharesSurfacesErrorAndClearsOnRetrySuccess() = runTest {
+    fun sharingAndTimingLoadTogetherAndOnlySupportedAccountsCanOptIn() = runTest {
+        val h = Harness(this)
+        h.controller.loadLibraryPreferences()
+        advanceUntilIdle()
+        h.controller.setLrclibWordTiming(true)
+        advanceUntilIdle()
+        assertTrue(h.core.timingWrites.isEmpty())
+        assertNull(h.state.value.lrclibWordTiming)
+
+        h.core.acceptSharesFlag = false
+        h.core.wordTiming = false
+        h.controller.loadLibraryPreferences()
+        advanceUntilIdle()
+        assertEquals(2, h.core.libraryReads)
+        assertEquals(false, h.state.value.acceptShares)
+        assertEquals(false, h.state.value.lrclibWordTiming)
+
+        val saved = CompletableDeferred<Boolean>()
+        h.core.saveTiming = { saved.await() }
+        h.controller.setLrclibWordTiming(true)
+        h.controller.setLrclibWordTiming(true)
+        h.controller.loadLibraryPreferences()
+        runCurrent()
+        assertTrue(h.state.value.wordTimingSaving)
+        assertEquals(false, h.state.value.lrclibWordTiming)
+        assertEquals(listOf(true), h.core.timingWrites)
+        assertEquals(2, h.core.libraryReads)
+        h.core.wordTiming = true
+        saved.complete(true)
+        advanceUntilIdle()
+        assertEquals("Changes reported while saving are read once", 3, h.core.libraryReads)
+        assertEquals(true, h.state.value.lrclibWordTiming)
+        assertFalse(h.state.value.wordTimingSaving)
+        assertEquals(false, h.state.value.acceptShares)
+    }
+
+    @Test
+    fun aLostReplyRequiresReadingTheAccountBeforeAnotherChoice() = runTest {
+        val h = Harness(this)
+        h.core.wordTiming = true
+        h.controller.loadLibraryPreferences()
+        advanceUntilIdle()
+        h.core.saveTiming = {
+            h.core.wordTiming = it
+            error("reply lost")
+        }
+        h.controller.setLrclibWordTiming(false)
+        advanceUntilIdle()
+        assertNull(h.state.value.lrclibWordTiming)
+        assertEquals(SettingNotSaved.Other, h.state.value.wordTimingProblem)
+        h.controller.setLrclibWordTiming(false)
+        h.controller.loadLibraryPreferences()
+        advanceUntilIdle()
+        assertEquals(2, h.core.libraryReads)
+        assertEquals(listOf(false), h.core.timingWrites)
+        assertNull(h.state.value.wordTimingProblem)
+        assertEquals(false, h.state.value.lrclibWordTiming)
+    }
+
+    @Test
+    fun goingOfflineOrChangingAccountsDropsPendingWordTiming() = runTest {
+        val h = Harness(this, AppUiState(showSettingsSheet = true))
+        h.core.wordTiming = false
+        h.controller.loadLibraryPreferences()
+        advanceUntilIdle()
+        val saved = CompletableDeferred<Boolean>()
+        h.core.saveTiming = { saved.await() }
+        h.controller.setLrclibWordTiming(true)
+        runCurrent()
+        h.core.offlineOnlyFlag = true
+        h.controller.onEnterOfflineMode()
+        saved.complete(true)
+        advanceUntilIdle()
+        assertNull(h.state.value.lrclibWordTiming)
+        assertFalse(h.state.value.wordTimingSaving)
+        h.core.offlineOnlyFlag = false
+        h.controller.onReturnOnline()
+        advanceUntilIdle()
+        assertEquals(false, h.state.value.lrclibWordTiming)
+        val late = CompletableDeferred<Boolean>()
+        h.core.saveTiming = { late.await() }
+        h.controller.setLrclibWordTiming(true)
+        runCurrent()
+        h.controller.reset()
+        h.core = FakeShareCoreClient()
+        late.complete(true)
+        advanceUntilIdle()
+        assertNull(h.state.value.lrclibWordTiming)
+        assertFalse(h.state.value.wordTimingSaving)
+        h.controller.setLrclibWordTiming(true)
+        advanceUntilIdle()
+        assertTrue(h.core.timingWrites.isEmpty())
+    }
+
+    @Test
+    fun loadLibraryPreferencesSurfacesErrorAndClearsOnRetrySuccess() = runTest {
         val h = Harness(this)
         h.core.getAcceptSharesHandler = {
             throw FfiException.ServerHttp(
@@ -599,26 +696,26 @@ class ShareViewModelTest {
             )
         }
 
-        h.controller.loadAcceptShares()
+        h.controller.loadLibraryPreferences()
         advanceUntilIdle()
 
         assertNull(h.state.value.acceptShares)
-        assertFalse(h.state.value.acceptSharesLoading)
-        assertEquals("Upstream timeout", h.state.value.acceptSharesError)
+        assertFalse(h.state.value.libraryPreferencesLoading)
+        assertEquals("Upstream timeout", h.state.value.libraryPreferencesError)
 
         val retryGate = CompletableDeferred<Boolean>()
         h.core.getAcceptSharesHandler = { retryGate.await() }
 
-        h.controller.loadAcceptShares()
-        assertTrue(h.state.value.acceptSharesLoading)
-        assertNull(h.state.value.acceptSharesError)
+        h.controller.loadLibraryPreferences()
+        assertTrue(h.state.value.libraryPreferencesLoading)
+        assertNull(h.state.value.libraryPreferencesError)
 
         retryGate.complete(false)
         advanceUntilIdle()
 
         assertEquals(false, h.state.value.acceptShares)
-        assertFalse(h.state.value.acceptSharesLoading)
-        assertNull(h.state.value.acceptSharesError)
+        assertFalse(h.state.value.libraryPreferencesLoading)
+        assertNull(h.state.value.libraryPreferencesError)
     }
 
     @Test
@@ -632,7 +729,7 @@ class ShareViewModelTest {
         )
         h.core.acceptSharesFlag = true
 
-        h.controller.loadAcceptShares()
+        h.controller.loadLibraryPreferences()
         advanceUntilIdle()
         assertEquals(true, h.state.value.acceptShares)
 
@@ -651,8 +748,8 @@ class ShareViewModelTest {
 
         assertNull(h.state.value.acceptShares)
         assertFalse(h.state.value.acceptSharesSaving)
-        assertFalse(h.state.value.acceptSharesLoading)
-        assertNull(h.state.value.acceptSharesError)
+        assertFalse(h.state.value.libraryPreferencesLoading)
+        assertNull(h.state.value.libraryPreferencesError)
 
         // Stale save completing later does not overwrite state
         saveGate.complete(false)
@@ -666,8 +763,8 @@ class ShareViewModelTest {
         advanceUntilIdle()
 
         assertEquals(true, h.state.value.acceptShares)
-        assertFalse(h.state.value.acceptSharesLoading)
-        assertNull(h.state.value.acceptSharesError)
+        assertFalse(h.state.value.libraryPreferencesLoading)
+        assertNull(h.state.value.libraryPreferencesError)
 
         // Even when acceptShares was already loaded (not mid-save), reconnecting with Settings open reloads
         h.core.acceptSharesFlag = false
@@ -690,10 +787,10 @@ class ShareViewModelTest {
         h.core.acceptSharesFlag = true
 
         // Initial load
-        h.controller.loadAcceptShares()
+        h.controller.loadLibraryPreferences()
         advanceUntilIdle()
         assertEquals(true, h.state.value.acceptShares)
-        assertFalse(h.state.value.acceptSharesLoading)
+        assertFalse(h.state.value.libraryPreferencesLoading)
 
         // Optimistic toggle to false with delayed server failure -> rolls back to true
         val gate = CompletableDeferred<Boolean>()
@@ -952,6 +1049,20 @@ class ShareViewModelTest {
         ): FfiShareHistoryPage {
             getShareHistoryHandler?.let { return it(direction, limit, offset) }
             return FfiShareHistoryPage(entries = shareHistoryEntries.toList(), nextCursor = null)
+        }
+
+        var libraryReads = 0
+        var wordTiming: Boolean? = null
+        val timingWrites = mutableListOf<Boolean>()
+        var saveTiming: suspend (Boolean) -> Boolean = { it }
+        override suspend fun getLibraryPreferences(): FfiLibraryPreferences {
+            libraryReads++
+            return FfiLibraryPreferences(getAcceptShares(), wordTiming)
+        }
+
+        override suspend fun setLrclibWordTiming(enabled: Boolean): Boolean {
+            timingWrites += enabled
+            return saveTiming(enabled)
         }
 
         override suspend fun getAcceptShares(): Boolean =

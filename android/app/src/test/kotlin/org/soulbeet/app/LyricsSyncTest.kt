@@ -3,9 +3,16 @@ package org.soulbeet.app
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.soulbeet.app.data.LyricFill
 import org.soulbeet.app.data.LyricLine
 import org.soulbeet.app.data.LyricsSync
+import org.soulbeet.app.data.SoulbeetApiClient
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class LyricsSyncTest {
 
     @Test
@@ -82,5 +89,47 @@ class LyricsSyncTest {
         )
         assertEquals(-1, LyricsSync.findActiveLyricIndex(unsynced, positionMs = 15_000L))
         assertEquals(-1, LyricsSync.findActiveLyricIndex(emptyList(), positionMs = 15_000L))
+    }
+
+    @Test
+    fun wordsOfTheServerFillOneAfterTheOther() {
+        val line = SoulbeetApiClient.parseLyricsResponse(
+            """[{"synced":true,"lines":[{"start_ms":1000,"text":"Hold on now","words":[
+                {"start_ms":900,"text":"Hold "},{"start_ms":1400,"end_ms":1600,"text":"on "},{"start_ms":3000,"text":"now"}
+            ]},{"start_ms":3200,"text":"No words"}]}]""",
+        )!!.lines.first()
+        assertEquals(
+            LyricFill(
+                listOf(
+                    LyricFill.Word(0, 5, 1_000L, 400L),
+                    LyricFill.Word(5, 8, 1_400L, 200L),
+                    LyricFill.Word(8, 11, 3_000L, 200L),
+                ),
+            ),
+            LyricFill.of(line, 3_200L),
+        )
+        // Words that do not make up the line would colour the wrong letters.
+        assertNull(LyricFill.of(line.copy(text = "Hold on"), 3_200L))
+    }
+
+    @Test
+    fun wordRangesStayInsideTheTrimmedLine() {
+        val lines = SoulbeetApiClient.parseLyricsResponse(
+            """[{"synced":true,"lines":[{"start_ms":1000,"text":" Test case  ","words":[
+                {"start_ms":1000,"text":" "},{"start_ms":1100,"text":"Test "},{"start_ms":1450,"text":"case "},
+                {"start_ms":1500,"text":" "},{"start_ms":1600,"text":""}
+            ]},{"start_ms":2000,"text":" ","words":[{"start_ms":2000,"text":" "}]}]}]""",
+        )!!.lines
+        assertEquals(
+            listOf(LyricFill.Word(0, 5, 1_100L, 350L), LyricFill.Word(5, 9, 1_450L, 60L)),
+            LyricFill.of(lines.first(), 2_000L)?.words,
+        )
+        assertNull(LyricFill.of(lines.last(), null))
+    }
+
+    @Test
+    fun linesWithoutWordTimesDoNotFill() {
+        assertNull(LyricFill.of(LyricLine(1_000L, "Hold on"), 3_000L))
+        assertNull(LyricFill.of(LyricLine(null, "Plain"), null))
     }
 }

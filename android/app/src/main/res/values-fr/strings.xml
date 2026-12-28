@@ -1927,6 +1927,8 @@
     <string name="settings_link_device_too_many">Trop de codes en peu de temps. Vous pouvez réessayer maintenant.</string>
     <string name="settings_link_device_too_many_wait">Trop de codes en peu de temps. Vous pourrez réessayer dans %1$s.</string>
     <string name="settings_link_device_waiting">En attente de votre appareil</string>
+    <string name="settings_lyrics_word_timing">Rechercher le minutage des mots</string>
+    <string name="settings_lyrics_word_timing_desc">Si les paroles sont synchronisées ligne par ligne, envoyer à LRCLIB le nom de l’artiste, le titre et la durée du morceau pour surligner chaque mot.</string>
     <string name="settings_navidrome_creds_connecting">Connexion...</string>
     <string name="settings_queue_summary">En ajouter %1$s quand il en reste %2$s</string>
     <string name="settings_save">Enregistrer</string>
