@@ -15,29 +15,12 @@ A native iPhone app for [Soulbeet](https://github.com/terry90/soulbeet), the sel
 
 On iOS 26 and later you choose between two looks: **Liquid Glass**, made for the newest iPhones, and **Classic**, which looks like Soulbeet on Android. iOS 18 always shows Classic.
 
-[![Latest release](https://img.shields.io/github/v/release/RizwanAhsan99/Soulbeet-iOS)](https://github.com/RizwanAhsan99/Soulbeet-iOS/releases/latest)
-[![Tests](https://img.shields.io/github/actions/workflow/status/RizwanAhsan99/Soulbeet-iOS/main.yml?branch=main&label=tests)](https://github.com/RizwanAhsan99/Soulbeet-iOS/actions/workflows/main.yml)
-![iOS 18 or later](https://img.shields.io/badge/iOS-18%2B-blue)
-[![License](https://img.shields.io/github/license/RizwanAhsan99/Soulbeet-iOS)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/RizwanAhsan99/Soulbeet-iOS)](https://github.com/RizwanAhsan99/Soulbeet-iOS)
-
 ## Install
 
-You need
+You need an iPhone with iOS 18 or later and an account on a [Soulbeet server](../README.md#quick-start) linked to Navidrome.
 
-- an iPhone with iOS 18 or later,
-- a running [Soulbeet server](https://github.com/terry90/soulbeet#quick-start) (the app is built for version 1.0.0) and an account on it that is linked to Navidrome,
-- an app that signs and installs `.ipa` files, such as [SideStore](https://sidestore.io). The app is not in the App Store.
-
-1. **Add the source** to SideStore. New versions then show up there by themselves.
-   ```text
-   https://raw.githubusercontent.com/RizwanAhsan99/Soulbeet-iOS/source/apps.json
-   ```
-   This was tested on SideStore. Other apps that read AltStore sources should work too. You can also download the `.ipa` from the [latest release](https://github.com/RizwanAhsan99/Soulbeet-iOS/releases/latest) and open it in SideStore.
-
-2. **Install Soulbeet.** Apps signed with a free Apple account stop opening after 7 days, until SideStore signs them again.
-
-3. **Sign in.** Enter the address of your server and sign in with your password or your server's single sign-on. Or open **Settings > Account > Link a Device** on the Soulbeet website and scan the QR code.
+1. [Build the app](#build-from-source) and install it from Xcode, or sign and install the unsigned `.ipa` with a tool such as [SideStore](https://sidestore.io).
+2. Enter your server address and sign in with your password or single sign-on. To pair instead, open **Settings > Account > Link a Device** on the Soulbeet website and scan the QR code with the app.
 
 ## Screenshots
 
@@ -95,43 +78,25 @@ Server settings and importing folders of music stay on the Soulbeet website.
 
 ## Build from source
 
-You need a Mac with Apple silicon, Xcode 27 and [Homebrew](https://brew.sh).
+Use a Mac with Apple silicon, Xcode 27 and [Homebrew](https://brew.sh). Run these commands from the root of your Soulbeet checkout.
 
-1. **Get the code**, with Soulbeet's core:
-   ```bash
-   git clone --recurse-submodules https://github.com/RizwanAhsan99/Soulbeet-iOS.git
-   cd Soulbeet-iOS
-   ```
+```bash
+brew install rustup xcodegen
+export PATH="$(brew --prefix)/opt/rustup/bin:$PATH"
+rustup toolchain install 1.91 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
+ios/scripts/build-core.sh
+(cd ios/App && xcodegen)
+open ios/App/Soulbeet.xcodeproj
+```
 
-2. **Install the tools**:
-   ```bash
-   brew install rustup xcodegen
-   export PATH="$(brew --prefix)/opt/rustup/bin:$PATH"
-   rustup toolchain install 1.91 --profile minimal
-   rustup target add --toolchain 1.91 aarch64-apple-ios aarch64-apple-ios-sim
-   ```
+Choose the **Soulbeet** scheme and an iPhone simulator. To run on a phone, put `DEVELOPMENT_TEAM = <your Apple team ID>` in the ignored file `ios/App/Local.xcconfig` and select your phone in Xcode.
 
-3. **Build the core**. The first time takes several minutes.
-   ```bash
-   scripts/build-core.sh
-   ```
-
-4. **Build the app**:
-   - For an unsigned `.ipa` in `build/`, run `scripts/build-ipa.sh 1`.
-   - For Xcode, write `DEVELOPMENT_TEAM = <your Apple team ID>` into `App/Local.xcconfig`, run `xcodegen` in `App` and open `App/Soulbeet.xcodeproj`.
-
-Run the tests with `scripts/test.sh`. They need a simulator named iPhone 17.
-
-| Folder | What is in it |
-| :--- | :--- |
-| `App/Sources` | The app, in SwiftUI |
-| `App/Tests` | Its tests |
-| `SoulbeetCore` | The Swift package around Soulbeet's shared Rust core |
-| `vendor/soulbeet` | Soulbeet itself, unchanged |
-| `scripts` | Building, testing and releasing |
+- Run `ios/scripts/build-core.sh` again after changes to the Rust core or its dependencies. It builds [client-core](../lib/client-core) for the device and simulator and generates the Swift bindings in [SoulbeetCore](SoulbeetCore).
+- Run `ios/scripts/test.sh` for the simulator suite. It defaults to **iPhone 17**. To select a different simulator, use its name, for example `ios/scripts/test.sh all "iPhone 16"`. Replace `all` with `logic`, `pages` or `sheets` to run a single group.
+- Run `ios/scripts/build-ipa.sh 19` to produce an unsigned IPA in `ios/build/`. The argument is the build number. Both scripts regenerate the Xcode project from [project.yml](App/project.yml).
 
 ## Credits and license
 
-Built on [Soulbeet](https://github.com/terry90/soulbeet) by Terry Raimondo. The core, the logo, the colors and the sample covers in the screenshots come from there. This is a separate project, so please report problems with the iPhone app [here](https://github.com/RizwanAhsan99/Soulbeet-iOS/issues).
+Rizwan Ahsan wrote [Soulbeet for iPhone 0.6.11](https://github.com/RizwanAhsan99/Soulbeet-iOS/tree/69a3d669f5f2d8b1986fed64a550bbd7cb799fe5). This directory includes the SwiftUI app, tests and screenshots from that revision. The core, logo, colors and sample covers come from Soulbeet by Terry Raimondo.
 
-[MIT License](LICENSE). See [NOTICE](NOTICE) for Soulbeet, the icons and the fonts.
+See the [MIT license](LICENSE) and [notices](NOTICE) for Soulbeet and the icons. The app also bundles the licenses for [Space Grotesk](../web/assets/fonts/SpaceGrotesk-OFL.txt) and [Commit Mono](../web/assets/fonts/CommitMono-OFL.txt).

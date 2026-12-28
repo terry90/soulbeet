@@ -25,7 +25,7 @@ struct ServerAddressTests {
     /// Soulbeet's own list, so the app warns for the same addresses as the website and Android.
     @Test func warnsOnlyForPublicAddressesWithoutEncryption() throws {
         let list = URL(filePath: #filePath).deletingLastPathComponent()
-            .appending(path: "../../vendor/soulbeet/lib/shared/tests/server_addresses.json")
+            .appending(path: "../../../lib/shared/tests/server_addresses.json")
         let groups = try JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: list))
         for (group, exposed) in [("protected", false), ("this_computer", false), ("open", true)] {
             let addresses = try #require(groups[group]).compactMap { try? ServerAddress(typed: $0) }

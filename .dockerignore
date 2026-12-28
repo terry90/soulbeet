@@ -38,6 +38,7 @@ my-plugins/
 
 # Non-server clients (keep desktop/Cargo.toml + desktop/src/main.rs for workspace manifest loading)
 android/
+ios/
 desktop/*
 !desktop/Cargo.toml
 !desktop/src

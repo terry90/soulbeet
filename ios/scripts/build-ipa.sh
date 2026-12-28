@@ -17,6 +17,7 @@ xcodebuild build -project App/Soulbeet.xcodeproj -scheme Soulbeet -configuration
   || { grep 'error:' build/build-ipa.log | sort -u >&2; exit 1; }
 
 app="$derived/Build/Products/Release-iphoneos/Soulbeet.app"
+plutil -lint "$app/PrivacyInfo.xcprivacy"
 version="$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")"
 ipa="$PWD/build/Soulbeet-$version-$build.ipa"
 stage="$(mktemp -d)"

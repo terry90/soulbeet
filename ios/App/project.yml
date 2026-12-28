@@ -21,16 +21,18 @@ targets:
     platform: iOS
     sources:
       - Sources
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
       # Shown in Settings.
       - path: ../LICENSE
         buildPhase: resources
       - path: ../NOTICE
         buildPhase: resources
       # Design/Typeface.swift reads these by file: inside, all weights have the same name.
-      - path: ../vendor/soulbeet/android/app/src/main/res/font
+      - path: ../../android/app/src/main/res/font
         buildPhase: resources
         type: group
-      - path: ../vendor/soulbeet/web/assets/fonts
+      - path: ../../web/assets/fonts
         buildPhase: resources
         type: group
         includes: ["*.txt"]
@@ -38,7 +40,7 @@ targets:
       - package: SoulbeetCore
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.rizwanahsan99.soulbeet
+        PRODUCT_BUNDLE_IDENTIFIER: $(SOULBEET_BUNDLE_ID)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     info:

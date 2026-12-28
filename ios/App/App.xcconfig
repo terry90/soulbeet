@@ -1,2 +1,3 @@
-// Local.xcconfig is not in the repository. It holds DEVELOPMENT_TEAM = <your Apple team ID>.
+SOULBEET_BUNDLE_ID = fr.insynia.soulbeet
+// Set DEVELOPMENT_TEAM and any personal bundle ID override in this ignored file.
 #include? "Local.xcconfig"

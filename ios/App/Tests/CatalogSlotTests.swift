@@ -7,8 +7,8 @@ import Testing
 struct CatalogSlotTests {
     /// The table of Soulbeet itself, which its website and Android app are tested with.
     private static let cases: [String] = {
-        let project = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let table = project.appending(path: "vendor/soulbeet/lib/shared/tests/standing_cases.txt")
+        let table = URL(filePath: #filePath).deletingLastPathComponent()
+            .appending(path: "../../../lib/shared/tests/standing_cases.txt")
         let text = (try? String(contentsOf: table, encoding: .utf8)) ?? ""
         return text.split(separator: "\n").map(String.init).filter { !$0.hasPrefix("#") }
     }()

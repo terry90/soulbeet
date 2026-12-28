@@ -4,10 +4,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SOULBEET="$ROOT/vendor/soulbeet"
+SOULBEET="$(cd "$ROOT/.." && pwd)"
 PACKAGE="$ROOT/SoulbeetCore"
 OUT="$ROOT/build/core"
-COMMIT="cde551f431d0abf6135e97b9d9b8fe0391af98cd" # v1.0.0
 RUST="1.91"
 DEVICE="aarch64-apple-ios"
 SIMULATOR="aarch64-apple-ios-sim"
@@ -21,8 +20,7 @@ if command -v brew >/dev/null; then
     PATH="$(brew --prefix)/opt/rustup/bin:$PATH"
 fi
 
-[ -f "$SOULBEET/Cargo.toml" ] || stop "Soulbeet is missing. Run: git submodule update --init"
-[ "$(git -C "$SOULBEET" rev-parse HEAD)" = "$COMMIT" ] || stop "vendor/soulbeet is not at v1.0.0 ($COMMIT)."
+[ -f "$SOULBEET/lib/client-core/Cargo.toml" ] || stop "Missing lib/client-core in $SOULBEET."
 command -v rustup >/dev/null || stop "Rust is missing. Run: brew install rustup"
 installed="$(rustup target list --toolchain "$RUST" --installed 2>/dev/null)" ||
     stop "Rust $RUST is missing. Run: rustup toolchain install $RUST --profile minimal"
