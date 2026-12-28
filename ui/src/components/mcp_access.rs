@@ -111,7 +111,7 @@ pub(super) async fn load_access() -> Access {
 
 /// Copies text using the async Clipboard API on secure origins and a synchronous
 /// hidden-textarea `execCommand('copy')` fallback on plain `http://` LAN homelabs.
-pub(super) async fn copy_text_to_clipboard(text: &str) -> bool {
+pub async fn copy_text_to_clipboard(text: &str) -> bool {
     let Ok(js_val) = serde_json::to_string(text) else {
         return false;
     };

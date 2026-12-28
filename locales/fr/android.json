@@ -774,6 +774,8 @@
   "android_settings_general_summary": "Lecture, apparence et alertes",
   "android_settings_library_summary": "Téléchargements, partage et synchronisation",
   "android_settings_advanced_summary": "Historique, volume et file d'attente",
+  "android_settings_follow_devices": "Suivre les autres appareils",
+  "android_settings_follow_devices_sub": "Quand la musique est en pause sur ce téléphone, contrôler automatiquement l’appareil qui la joue.",
   "android_settings_volume_switch": "Garder un volume constant",
   "android_settings_history_sharing": "Votre serveur peut transmettre ces écoutes aux services connectés même si le partage est désactivé sur ce téléphone. Désactiver cette option arrête les envois sans effacer les écoutes passées.",
   "android_settings_history_failed": "Impossible de confirmer votre choix pour l'historique. Reconnectez-vous et réessayez.",

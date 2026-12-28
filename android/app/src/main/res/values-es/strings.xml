@@ -637,6 +637,8 @@
     <string name="android_settings_folder_hint_shared">Otras apps pueden reproducir las nuevas descargas de esta carpeta. Se conservan si desinstalas Soulbeet. La limpieza puede borrar descargas temporales y automáticas.</string>
     <string name="android_settings_folder_refused">Elige una carpeta de este teléfono y permite que Soulbeet guarde música en ella.</string>
     <string name="android_settings_folder_saved">Carpeta de descargas guardada</string>
+    <string name="android_settings_follow_devices">Seguir otros dispositivos</string>
+    <string name="android_settings_follow_devices_sub">Si la música está en pausa en este teléfono, controla automáticamente el dispositivo que la reproduce.</string>
     <string name="android_settings_general_summary">Reproducción, aspecto y alertas</string>
     <string name="android_settings_history_failed">No se pudo confirmar el ajuste del historial. Vuelve a conectarte e inténtalo de nuevo.</string>
     <string name="android_settings_history_off">Sin vistas previas de Descubrimiento</string>

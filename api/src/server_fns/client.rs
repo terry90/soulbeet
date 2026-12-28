@@ -287,7 +287,7 @@ pub(crate) async fn build_client_bootstrap_for_user(
         Err(_) => None,
     };
 
-    let acquire_and_play = crate::services::is_slskd_configured().await;
+    let acquire_and_play = crate::services::can_acquire_and_play().await;
     let lyrics_fetch = navidrome.is_some();
 
     let active_culture_profile = crate::core::contextual::get_culture_profile_in(

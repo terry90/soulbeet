@@ -1,0 +1,23 @@
+# An isolated network lets real slskd sign in against a local login fixture.
+# The Linux Docker host can reach the services by private IP. No host ports.
+networks:
+  default:
+    internal: true
+
+services:
+  soulbeet:
+    ports: !reset []
+  navidrome:
+    ports: !reset []
+  slskd:
+    ports: !reset []
+    environment:
+      SLSKD_SLSK_ADDRESS: soulseek
+      SLSKD_SLSK_PORT: "2271"
+  soulseek:
+    image: soulbeet:e2e
+    entrypoint: ["/usr/bin/python3", "/login.py", "0.0.0.0"]
+    volumes:
+      - ./soulseek-login.py:/login.py:ro
+    healthcheck:
+      disable: true

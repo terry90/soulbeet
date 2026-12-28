@@ -31,9 +31,7 @@ impl Lifecycle for Server {
     }
 }
 
-/// Turns the backend `id` on or off, for an admin. Off deletes its switch, drops it, so every
-/// later lookup reads the switch, then stops what it runs: batches still on it then fail through
-/// the monitor's lookup, and finished files stay where they are.
+/// Turns an optional backend on or off.
 pub async fn set_enabled(ctx: &UserCtx, id: &str, enabled: bool) -> Result<(), Failure> {
     set_enabled_in(
         &crate::db::DB,
@@ -46,6 +44,12 @@ pub async fn set_enabled(ctx: &UserCtx, id: &str, enabled: bool) -> Result<(), F
     .await
 }
 
+/// Source setup manages the Soulseek connection and sharing before changing this switch.
+pub async fn set_soulseek_enabled(ctx: &UserCtx, enabled: bool) -> Result<(), Failure> {
+    require_admin(ctx)?;
+    write_switch_in(&crate::db::DB, &Server, &shared::backends::SLSKD, enabled).await
+}
+
 fn refused(message: String) -> Failure {
     Failure::new(
         FailureCode::InvalidInput,
@@ -53,6 +57,18 @@ fn refused(message: String) -> Failure {
         RetryAdvice::NotRetryable,
         message,
     )
+}
+
+fn require_admin(ctx: &UserCtx) -> Result<(), Failure> {
+    if !ctx.role.is_admin() {
+        return Err(Failure::new(
+            FailureCode::PermissionNotGranted,
+            Stage::Input,
+            RetryAdvice::NotRetryable,
+            crate::server_fns::guard::ADMIN_ONLY,
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) async fn set_enabled_in(
@@ -63,23 +79,34 @@ pub(crate) async fn set_enabled_in(
     id: &str,
     enabled: bool,
 ) -> Result<(), Failure> {
-    if !ctx.role.is_admin() {
-        return Err(Failure::new(
-            FailureCode::PermissionNotGranted,
-            Stage::Input,
-            RetryAdvice::NotRetryable,
-            crate::server_fns::guard::ADMIN_ONLY,
-        ));
-    }
+    require_admin(ctx)?;
     let meta = (all.iter())
         .find(|m| m.id == id)
         .ok_or_else(|| refused(format!("Unknown download backend: {id}")))?;
     if meta.switch == Switch::AlwaysOn {
-        return Err(refused(format!("{} cannot be turned off", meta.name)));
+        return Err(refused(format!("Manage {} in source setup.", meta.name)));
     }
+    write_switch_in(db, life, meta, enabled).await
+}
+
+async fn write_switch_in(
+    db: &SqlitePool,
+    life: &dyn Lifecycle,
+    meta: &BackendMeta,
+    enabled: bool,
+) -> Result<(), Failure> {
+    if turned_on(db, meta)
+        .await
+        .map_err(|e| database_failure(Stage::Input, e))?
+        == enabled
+    {
+        return Ok(());
+    }
+    let id = meta.id;
     let key = keys::backend_enabled(id);
-    if enabled {
-        AppConfig::set_in(db, &key, "true")
+    // Missing keys preserve the defaults of existing installations.
+    if enabled || meta.switch == Switch::AlwaysOn {
+        AppConfig::set_in(db, &key, if enabled { "true" } else { "false" })
             .await
             .map_err(|e| database_failure(Stage::Input, e))?;
     } else {
@@ -110,7 +137,7 @@ pub(crate) async fn switches_in(
 ) -> Result<Vec<BackendSwitch>, Failure> {
     let mut switches = Vec::new();
     for meta in all.iter().filter(|m| m.switch == Switch::AdminToggle) {
-        let enabled = turned_on(db, meta.id)
+        let enabled = turned_on(db, meta)
             .await
             .map_err(|e| database_failure(Stage::Input, e))?;
         switches.push(BackendSwitch {
@@ -121,7 +148,7 @@ pub(crate) async fn switches_in(
     Ok(switches)
 }
 
-/// Every download backend currently enabled (always-on or admin-toggled on in `app_config`).
+/// Every download backend currently enabled, including the source setup choice.
 pub async fn enabled() -> Result<Vec<BackendMeta>, Failure> {
     enabled_in(&crate::db::DB, shared::backends::ALL).await
 }
@@ -132,13 +159,10 @@ pub(crate) async fn enabled_in(
 ) -> Result<Vec<BackendMeta>, Failure> {
     let mut out = Vec::new();
     for meta in all {
-        let is_on = match meta.switch {
-            Switch::AlwaysOn => true,
-            Switch::AdminToggle => turned_on(db, meta.id)
-                .await
-                .map_err(|e| database_failure(Stage::Input, e))?,
-        };
-        if is_on {
+        if turned_on(db, meta)
+            .await
+            .map_err(|e| database_failure(Stage::Input, e))?
+        {
             out.push(*meta);
         }
     }
@@ -180,6 +204,40 @@ mod tests {
             username: "alice".into(),
             role,
         }
+    }
+
+    #[tokio::test]
+    async fn soulseek_can_be_skipped_then_enabled_without_changing_other_sources() {
+        let db = test_db::migrated().await;
+        let life = Recorded::default();
+        let admin = user(Role::Admin);
+        let slskd = &shared::backends::SLSKD;
+
+        assert_eq!(
+            set_soulseek_enabled(&user(Role::User), false)
+                .await
+                .unwrap_err()
+                .code,
+            FailureCode::PermissionNotGranted
+        );
+        for _ in 0..2 {
+            write_switch_in(&db, &life, slskd, false).await.unwrap();
+        }
+        assert_eq!(*life.0.lock().unwrap(), ["reload slskd", "stop slskd"]);
+        assert_eq!(
+            AppConfig::get_in(&db, "slskd_enabled")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("false")
+        );
+        assert!(enabled_in(&db, METAS).await.unwrap().is_empty());
+        set_enabled_in(&db, METAS, &life, &admin, "archive", true)
+            .await
+            .unwrap();
+        assert_eq!(enabled_in(&db, METAS).await.unwrap(), vec![ARCHIVE]);
+        write_switch_in(&db, &life, slskd, true).await.unwrap();
+        assert_eq!(enabled_in(&db, METAS).await.unwrap(), vec![*slskd, ARCHIVE]);
     }
 
     #[tokio::test]
@@ -230,7 +288,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             (f.code, f.message.as_str()),
-            (FailureCode::InvalidInput, "Soulseek cannot be turned off")
+            (
+                FailureCode::InvalidInput,
+                "Manage Soulseek in source setup."
+            )
         );
         let f = set_enabled_in(&db, METAS, &life, &admin, "nicotine", true)
             .await

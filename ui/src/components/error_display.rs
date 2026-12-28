@@ -44,7 +44,19 @@ pub fn friendly_error_in(error: &ServerFnError, t: Translator) -> String {
             }
         }
         ServerFnError::ServerError {
-            code: api::REFUSAL_CODE | api::FORBIDDEN_CODE | api::RATE_LIMITED_CODE,
+            code: api::REFUSAL_CODE,
+            message,
+            ..
+        } => match message.as_str() {
+            api::OWNER_PASSWORD_UNAVAILABLE => t.settings_password_owner_unavailable().to_string(),
+            api::OWNER_PASSWORD_RESET => t.settings_password_owner_reset().to_string(),
+            api::DEFAULT_PASSWORD_REFUSED => t.setup_owner_invalid_password().to_string(),
+            "Password cannot be empty" => t.settings_password_empty_error().to_string(),
+            "Wrong password." => t.settings_password_current_incorrect().to_string(),
+            _ => message.clone(),
+        },
+        ServerFnError::ServerError {
+            code: api::FORBIDDEN_CODE | api::RATE_LIMITED_CODE,
             message,
             ..
         } => message.clone(),
@@ -382,6 +394,32 @@ mod tests {
             why(&failure("rate_limited", "input"), Locale::De),
             german.errors_code_rate_limited()
         );
+    }
+
+    #[test]
+    fn owner_password_refusals_use_the_listeners_language() {
+        for locale in [Locale::En, Locale::Fr, Locale::De, Locale::Es, Locale::Ru] {
+            let t = Translator(locale);
+            for (cause, expected) in [
+                (
+                    api::OWNER_PASSWORD_UNAVAILABLE,
+                    t.settings_password_owner_unavailable(),
+                ),
+                (api::OWNER_PASSWORD_RESET, t.settings_password_owner_reset()),
+                (
+                    api::DEFAULT_PASSWORD_REFUSED,
+                    t.setup_owner_invalid_password(),
+                ),
+                (
+                    "Password cannot be empty",
+                    t.settings_password_empty_error(),
+                ),
+                ("Wrong password.", t.settings_password_current_incorrect()),
+            ] {
+                let error = server_error(api::REFUSAL_CODE, cause);
+                assert_eq!(friendly_error_in(&error, t), expected);
+            }
+        }
     }
 
     #[test]

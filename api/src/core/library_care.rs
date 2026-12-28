@@ -1531,6 +1531,19 @@ pub(crate) fn compose_system_readiness(
                 technical_detail: None,
             }
         }
+    } else if inputs.health.downloaders.is_empty() && inputs.health.downloader_failure.is_none() {
+        ReadinessCheckItem {
+            id: "downloads".into(),
+            title: "Music Downloads".into(),
+            severity: ReadinessSeverity::Optional,
+            summary: "Download sources are turned off.".into(),
+            impact: None,
+            fix_hint: None,
+            action_label: None,
+            action_route: None,
+            admin_only_fix: false,
+            technical_detail: None,
+        }
     } else {
         let tech = is_admin
             .then(|| {
@@ -1538,6 +1551,13 @@ pub(crate) fn compose_system_readiness(
                     .health
                     .downloader_failure
                     .as_ref()
+                    .or_else(|| {
+                        inputs
+                            .health
+                            .downloaders
+                            .iter()
+                            .find_map(|d| d.failure.as_ref())
+                    })
                     .map(|f| f.message.clone())
             })
             .flatten();
@@ -2753,6 +2773,13 @@ mod tests {
                 since: "2026-12-01T00:00:00Z".into(),
             }],
         };
+
+        let mut no_sources = degraded_inputs.clone();
+        no_sources.health.downloader_failure = None;
+        let report = compose_system_readiness(no_sources, true);
+        let downloads = report.checks.iter().find(|c| c.id == "downloads").unwrap();
+        assert_eq!(downloads.severity, ReadinessSeverity::Optional);
+        assert!(downloads.action_route.is_none());
 
         let listener_view = compose_system_readiness(degraded_inputs.clone(), false);
         assert_eq!(listener_view.overall, ReadinessSeverity::ActionNeeded);

@@ -19,7 +19,7 @@ use tokio::time::Instant;
 const PROBE_EVERY: Duration = Duration::from_secs(600);
 
 /// The permissions Soulful's web user needs: no admin, no share or settings edits.
-pub(crate) const PERMISSIONS: [&str; 12] = [
+pub const PERMISSIONS: [&str; 12] = [
     "search",
     "download",
     "transfers",
@@ -41,7 +41,7 @@ pub(crate) async fn read_settings(sidecar: &Sidecar) -> Result<SidecarSettings, 
 }
 
 /// The permissions of `PERMISSIONS` the web user lacks; an AirDC++ admin has every one.
-fn missing(granted: &[String]) -> Vec<String> {
+pub(super) fn missing(granted: &[String]) -> Vec<String> {
     if granted.iter().any(|p| p == "admin") {
         return vec![];
     }
@@ -64,7 +64,11 @@ async fn hubs(sidecar: &Sidecar) -> Result<(u32, u32), AirdcppError> {
 /// Makes a folder through the sidecar in its download folder and looks for it in Soulbeet's:
 /// Ok once Soulbeet found it, wrote a file in it and deleted both. A folder Soulbeet finds is
 /// deleted even when the write failed.
-async fn probe(sidecar: &Sidecar, root: &str, download_path: &Path) -> Result<(), AirdcppError> {
+pub(super) async fn probe(
+    sidecar: &Sidecar,
+    root: &str,
+    download_path: &Path,
+) -> Result<(), AirdcppError> {
     let name = format!(".soulful-check-{}", uuid::Uuid::new_v4());
     let root = match root.ends_with('/') {
         true => root.to_string(),

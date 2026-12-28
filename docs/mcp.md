@@ -33,7 +33,7 @@ Long work goes on in Soulbeet after the chat ends: a batch of downloads keeps ru
 - **Soulbeet at the root of that name.** Soulbeet cannot run under a sub-path: `https://music.example.com` works, `https://example.com/music` does not.
 - **Security Checks** must pass in **Settings > System**. Until then, the OAuth and `/mcp` endpoints return `mcp_unavailable`.
   - Leave `SECRET_KEY` unset to use a generated key or supply at least 32 bytes. A shorter value triggers a warning and Soulbeet uses the key in `secret.key` instead. Changing keys ends sessions and requires users to sign back in with Navidrome or re-enter their passwords under **Settings > Account > Connect Navidrome**.
-  - Change the seeded `admin` password when prompted at first sign-in.
+  - Create the first account in Soulbeet. On installs with a seeded `admin` account, change its default password when prompted.
 
 Two environment variables concern MCP access:
 
@@ -42,7 +42,7 @@ Two environment variables concern MCP access:
 
 One more matters for deletion and for knowing whether Navidrome sees your folders:
 
-- `NAVIDROME_MUSIC_PATH`: optional. Where Soulbeet sees the root of Navidrome's default library, when Soulbeet mounts it at another path than Navidrome does (for example Navidrome at `/music` and Soulbeet at `/media/music`). Without it Soulbeet learns where a library is from the files it imports.
+- `NAVIDROME_MUSIC_PATH`: optional. Where Soulbeet sees the root of Navidrome's default library, when Soulbeet mounts it at another path than Navidrome does (for example Navidrome at `/music` and Soulbeet at `/media/music`). Soulbeet can also learn folder mappings from imports when Navidrome supplies the library path. Navidrome 0.66 hides this path from regular listeners. Library searches still work. For file operations across multiple libraries, configure a [Navidrome admin service account](configuration.md#multi-user-navidrome-admin-service-account).
 
 Navidrome versions, as Soulbeet checks them:
 
@@ -121,7 +121,7 @@ Labels on the Soulbeet container, with a `websecure` entrypoint on port 443 and 
 ```yaml
 services:
   soulbeet:
-    image: docker.io/docccccc/soulbeet:latest
+    image: docker.io/docccccc/soulbeet:latest-full
     labels:
       - traefik.enable=true
       - traefik.http.routers.soulbeet.rule=Host(`music.example.com`)
@@ -303,7 +303,11 @@ What each tool does, in the order an MCP client sees them. Every tool answers on
 
 ### Status, settings and folders
 
-- `get_status`: what Soulbeet can do for this user now: whether each enabled download backend and beets work (`download_backends`, one `{id, name, online, failure}` per backend, the default first; `download_backend` describes the default one, slskd), the Navidrome link and scan status, whether Soulbeet can start a Navidrome scan after the user's imports (`can_trigger_scan`, with `scan_note` saying how, see [Navidrome scans](#navidrome-scans)), `navidrome_library_warning` when the user's personal folder is not yet configured as a Navidrome library, the user's personal folder with free space and `in_navidrome` (`listed` when a Navidrome library Soulbeet has located on this machine holds the folder, so imports into it show up in Navidrome; `unknown` otherwise), the batches still running, whether this app may delete music and whether `allow_admin` is on, and Soulbeet's address. Listeners see status, error codes and what they can do about a problem. Only admins see diagnostic details such as backend addresses, storage paths and raw scan errors.
+- `get_status` reports which actions are available to this user. Listeners see status, error codes and how to fix problems. Only admins see backend addresses, storage paths and raw scan errors.
+  - `download_backends` lists only enabled sources as `{id, name, online, failure}`, with Soulseek first when enabled. `download_backend` always describes slskd. Check `download_backend.enabled` to distinguish a disabled source from an outage.
+  - The response includes beets, Navidrome link and scan status. `can_trigger_scan` and `scan_note` explain whether Soulbeet can [scan after imports](#navidrome-scans).
+  - The personal folder includes free space and `in_navidrome`. A value of `listed` means the folder belongs to a Navidrome library Soulbeet located on this machine. Otherwise it reads `unknown`. Check `navidrome_library_warning` for missing library setup.
+  - Other fields cover running batches, permission to delete music, `allow_admin` and Soulbeet's address.
 - `get_settings` returns one-star deletion, `accept_shares`, `archival_upgrade_mode`, ListenBrainz name and feedback preferences, and Discovery settings including `discovery.deezer_recommendations`. It omits the ListenBrainz token and preview history choice.
 - `list_folders`: the user's personal library folder (or all users' personal folders when an admin app has `allow_admin`) with ids, paths, owner, `is_own`, free space and `in_navidrome`.
 
@@ -324,6 +328,8 @@ What each tool does, in the order an MCP client sees them. Every tool answers on
 - `get_recording_releases`: a recording and the releases it appears on, to tell a studio album from a compilation or a live record.
 
 ### Downloads
+
+MCP source searches require [Soulseek](configuration.md#soulseek). When it is disabled, `find_sources` returns `backend_not_configured`. Other sources remain available in the web app.
 
 - `find_sources`: searches Soulseek through slskd for a track or an album and ranks what it finds; searches run one at a time for the whole server. Another download backend an admin turned on, such as the Internet Archive or YouTube Music, is not searched here nor by the jobs this tool's results start: the web app's auto-download searches it. A search no peer answers at all is sent again with wildcards (see [Known limits](#known-limits)), and `facts.query_texts_retried` lists the texts sent after `query_text_sent`.
 - `get_sources`: reads a search `find_sources` started, a page at a time.
@@ -354,7 +360,7 @@ What each tool does, in the order an MCP client sees them. Every tool answers on
 
 - `set_rating`: sets the user's own rating of a song or album; a 1-star song rating and any rating of a pending discovery track other than clearing it are refused.
 - `set_star`: adds a song or album to the user's favorites or removes it.
-- `update_settings` turns one-star deletion off, toggles `accept_shares` and changes Discovery mixes, seasonal mixes, live recording preferences, profiles, track counts, review periods and playlist names. Connected apps cannot change [preview history](clients.md#discovery-previews-in-listening-history), enable deletion or adjust the minimum rating to keep a pick.
+- `update_settings` turns one-star deletion off, toggles `accept_shares` and changes Discovery mixes, seasonal mixes, live recording preferences, profiles, track counts, review periods and playlist names. When seasonal mixes are turned off, unkept songs from mixes without dates expire 30 days after download. The next cleanup can delete songs already past that age. Connected apps cannot change [preview history](clients.md#discovery-previews-in-listening-history), enable deletion or adjust the minimum rating to keep a pick.
 
 ### Discovery
 

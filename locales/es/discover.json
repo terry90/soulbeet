@@ -695,6 +695,7 @@
   "home.onboarding.disk_mode_inplace_desc": "Actualiza las etiquetas con MusicBrainz y deja cada archivo en su carpeta.",
   "home.onboarding.disk_mode_asis_title": "Dejar los archivos intactos",
   "home.onboarding.disk_mode_asis_desc": "Añade canciones sin cambiar sus etiquetas, nombres ni carpetas.",
+  "home.onboarding.compose_folder": "Con la configuración predeterminada, copia tu música en {path} junto a compose.yaml y escanea la carpeta.",
   "home.onboarding.disk_empty_hint": "¿Carpeta vacía? Copia álbumes FLAC o MP3 en {path} en tu servidor y pulsa Escanear.",
   "home.onboarding.disk_empty_hint_generic": "¿Carpeta vacía? Copia álbumes FLAC o MP3 en la carpeta de música de tu servidor y pulsa Escanear.",
   "home.onboarding.mcp_lead": "Conecta tu asistente a Soulbeet, elige un tema y pídele una lista.",

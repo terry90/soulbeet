@@ -268,6 +268,16 @@ class SettingsSheetComposeTest {
     }
 
     @Test
+    fun searchFindsAutomaticControlInAdvanced() {
+        val writes = mutableListOf<String>()
+        showSettings(writes)
+        composeRule.onNode(hasSetTextAction()).performTextInput("other devices")
+        composeRule.onNodeWithText("Advanced").performScrollTo().performClick()
+        composeRule.onNodeWithText("Follow other devices").performScrollTo().assertIsOff()
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test
     fun mixSearchOpensDiscoveryAndKeepsTasteAndHistoryReachable() {
         val writes = mutableListOf<String>()
         showSettings(writes)

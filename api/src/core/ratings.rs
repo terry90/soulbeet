@@ -445,9 +445,8 @@ fn write_failure(target: &Target, e: &NavidromeError) -> Failure {
 pub(crate) struct PendingSongs<'p> {
     /// The pending track each song is, keyed by song id.
     pub found: HashMap<String, &'p DiscoveryTrack>,
-    /// The ids of the pending tracks that a song at the promote threshold or above may be, when
-    /// its record or file could not be read: those whose staged file has its size, or all when
-    /// search3 gave none.
+    /// Pending tracks that may match a song whose library or file could not be verified.
+    /// Keep these tracks until a later sync can identify them.
     pub untold: HashSet<String>,
 }
 
@@ -480,7 +479,7 @@ pub(crate) async fn pending_songs<'p>(
             .collect();
         return Ok(PendingSongs {
             found,
-            untold: HashSet::new(),
+            untold: matches.untold,
         });
     }
 
@@ -917,9 +916,8 @@ pub(crate) async fn sync_in(
         found: pending,
         untold,
     } = pending_songs(deps.guard, &user, &songs, &mut tracks_of_folder, threshold).await?;
+    expirable.retain(|id| !untold.contains(id));
     let (mut tracks, mut not_pending) = if external_rating_sync {
-        expirable.retain(|id| !untold.contains(id));
-
         // A crash can leave an unconfirmed marker equal to the remote rating.
         // A late neutral score or clear also bypasses pending_action. Settle
         // these now so a later external change is recognized. NULL matches
@@ -1934,6 +1932,33 @@ mod tests {
             .await,
             Err(NotSet::WriteFailed(song_not_found()))
         );
+    }
+
+    #[tokio::test]
+    async fn a_hidden_library_root_defers_discovery_ratings_without_erasing_the_stored_id() {
+        let lib = Library::new().await;
+        let rel = "alice/Discovery/Explore/01.flac";
+        let local = lib.root.join("music").join(rel);
+        let mut tracks = [lib
+            .pending_track("staged", "alice-music", "Explore", &local, Some("listed"))
+            .await];
+        let songs = [SubsonicSong {
+            path: Some(rel.into()),
+            native_library: Some(soulbeet::navidrome::models::NativeSongLibrary {
+                id: 2,
+                path: "".into(),
+            }),
+            ..subsonic_song("listed", "Staged", Some(1))
+        }];
+        let pending = pending_songs(&lib.guard(), &lib.alice(), &songs, &mut tracks, 4)
+            .await
+            .unwrap();
+        assert!(pending.found.is_empty());
+        assert!(pending.untold.contains("staged"));
+        let stored = DiscoveryTrackRow::pending_for_user_in(&lib.db, "alice")
+            .await
+            .unwrap();
+        assert_eq!(stored[0].song_id.as_deref(), Some("listed"));
     }
 
     #[tokio::test]

@@ -133,6 +133,13 @@ pub async fn get_navidrome_admin_settings() -> Result<NavidromeAdminSettings, Se
 pub async fn update_navidrome_admin_settings(
     update: NavidromeAdminSettingsUpdate,
 ) -> Result<NavidromeAdminSettings, ServerFnError> {
+    if crate::models::app_config::AppConfig::get("setup_owner_id")
+        .await
+        .map_err(super::server_error)?
+        .is_some()
+    {
+        return Err(super::refusal_error("Soulbeet manages this music server account."));
+    }
     stored_admin::store_in(&crate::db::DB, crate::secret_key::current(), &update)
         .await
         .map_err(failure_error)?;

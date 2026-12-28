@@ -22,6 +22,16 @@ use dioxus::prelude::*;
 #[cfg(feature = "server")]
 use tower_cookies::Cookies;
 
+#[cfg(feature = "server")]
+mod owner_password;
+
+/// Password refusals shared with clients for localized explanations.
+pub const OWNER_PASSWORD_UNAVAILABLE: &str =
+    "Could not change your password in Navidrome. Try again when it is available.";
+pub const OWNER_PASSWORD_RESET: &str =
+    "The server owner must change their own password in Account settings.";
+pub const DEFAULT_PASSWORD_REFUSED: &str = "Choose a password other than the default one.";
+
 /// Refuses a name no one could sign in with.
 #[cfg(feature = "server")]
 pub(crate) fn check_username_length(username: &str) -> Result<(), ServerFnError> {
@@ -89,6 +99,7 @@ pub(crate) fn user_change_error(e: models::user::UserChangeError) -> ServerFnErr
     match e {
         UserChangeError::NotFound
         | UserChangeError::LastAdmin
+        | UserChangeError::ManagedOwner
         | UserChangeError::UsernameTaken
         | UserChangeError::InvalidInput(_) => refusal_error(e),
         UserChangeError::Db(_) => server_error(e),
@@ -99,7 +110,9 @@ pub(crate) fn user_change_error(e: models::user::UserChangeError) -> ServerFnErr
 pub async fn set_user_role(user_id: String, role: Role) -> Result<(), ServerFnError> {
     models::user::User::set_role(&user_id, role)
         .await
-        .map_err(user_change_error)
+        .map_err(user_change_error)?;
+    crate::core::soulseek_setup::policy_changed().await;
+    Ok(())
 }
 
 /// Sets `user`'s own password once `current_password` proves the account is
@@ -126,9 +139,7 @@ where
         return Err(refusal_error("Password cannot be empty"));
     }
     if crate::security::is_default_password(&user.id, password) {
-        return Err(refusal_error(
-            "Choose a password other than the default one.",
-        ));
+        return Err(refusal_error(DEFAULT_PASSWORD_REFUSED));
     }
     prove_password_in(
         limiter,
@@ -139,6 +150,9 @@ where
         navidrome,
     )
     .await?;
+    if owner_password::managed(db, &user.id).await? {
+        return owner_password::change(db, user, current_password, password).await;
+    }
     models::user::User::update_password_in(db, &user.id, password)
         .await
         .map(|_| ())
@@ -195,13 +209,15 @@ pub(crate) async fn set_user_password_in(
             "Use your current password to change it in Account settings.",
         ));
     }
+    if owner_password::managed(db, user_id).await? {
+        // A local reset would leave the old password working at Navidrome.
+        return Err(refusal_error(OWNER_PASSWORD_RESET));
+    }
     if password.is_empty() {
         return Err(refusal_error("Password cannot be empty"));
     }
     if crate::security::is_default_password(user_id, password) {
-        return Err(refusal_error(
-            "Choose a password other than the default one.",
-        ));
+        return Err(refusal_error(DEFAULT_PASSWORD_REFUSED));
     }
     models::user::User::reset_password_in(db, user_id, password)
         .await
@@ -250,6 +266,7 @@ pub async fn delete_user(user_id: String) -> Result<(), ServerFnError> {
     )
     .await?;
     crate::security::note_user_deleted(&user_id);
+    crate::core::soulseek_setup::policy_changed().await;
     evict_navidrome_client(&user_id).await;
     Ok(())
 }

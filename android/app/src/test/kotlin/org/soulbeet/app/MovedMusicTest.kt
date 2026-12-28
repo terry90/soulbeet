@@ -177,6 +177,57 @@ class MovedMusicTest {
         }
     }
 
+    private fun followPlayingDevice() {
+        vm.phoneQueueChecked = true
+        vm.updateUiStateForTest { it.copy(config = it.config.copy(followPlayingDevice = true)) }
+    }
+
+    @Test
+    fun followingAnotherPlayerWaitsForTheListenersMove() = withPhone {
+        followPlayingDevice()
+        holds("a", "b", playing = true)
+        val (_, id) = leaves()
+        val tv = device("tv", remoteSnapshot(listOf("c")), active = true)
+        hears(device(phone, own), device("pc", null), tv)
+        assertNull("waiting for Studio", controlled)
+        vm.connectController.moves.unanswered(checkNotNull(id))
+        hears(device(phone, own), device("pc", null), tv)
+        assertNull("the listener can retry", controlled)
+        vm.moveMusicAgain()
+        waitFor { core.moves.size == 2 }
+        assertEquals(listOf("a", "b"), core.moves.last().second.queueSongIds)
+    }
+
+    @Test
+    fun followingAnotherPlayerKeepsTheMusicInTheMoveQuestion() = withPhone {
+        followPlayingDevice()
+        holds("a", "b")
+        val pc = device("pc", remoteSnapshot(listOf("x"), playing = false))
+        hears(device(phone, own), pc)
+        vm.transferPlaybackToDevice("pc")
+        assertEquals("pc", vm.moveQuestion.value?.device?.deviceId)
+        hears(device(phone, own), pc, device("tv", remoteSnapshot(listOf("c")), active = true))
+        assertNull("the listener is choosing", controlled)
+        assertEquals("a", vm.uiState.value.effectivePlayback.currentTrackId)
+    }
+
+    @Test
+    fun returningToAPausedPhoneFollowsTheDeviceThatWasAlreadyPlaying() = withPhone {
+        followPlayingDevice()
+        holds("a", "b")
+        says(isBuffering = true)
+        hears(device(phone, own), device("pc", remoteSnapshot(listOf("x")), active = true))
+        assertNull(controlled)
+        says()
+        runCurrent()
+        repeat(2) {
+            vm.onAppForegrounded()
+            runCurrent()
+            assertEquals("pc", controlled)
+        }
+        assertTrue(core.sentCommands.isEmpty() && core.moves.isEmpty() && core.claims == 0)
+    }
+
     @Test
     fun aPausedSongGoesThereAsPaused() = withPhone {
         holds("a", "b")

@@ -408,6 +408,9 @@ pub(crate) async fn ready_in(
 }
 
 pub(crate) async fn automatic_discovery_ready(user_id: &str, start: DiscoveryStart) -> bool {
+    if crate::services::default_download_switch(&DB).await.is_err() {
+        return false;
+    }
     match ready_in(
         &DB,
         &crate::core::index::ServerNavidrome,

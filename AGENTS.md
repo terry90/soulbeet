@@ -135,7 +135,8 @@ complexity of the application.
 ## Verification before delivery
 
 - Start with focused tests. Follow the [development guide](docs/development.md#choosing-checks) for each affected platform. Check both server and browser builds when they share the changed code.
-- For bugs, reproduce the reported sequence on the affected build when available. Add a regression test that fails on the old behavior and runs in CI.
+- **Reproduce each bug, review finding or suspected regression before fixing it.** Run the failing sequence on the affected build or revision. Record the steps, expected behavior and actual result. If you cannot reproduce it, flag it as unconfirmed, report what you tried and hold off on the fix.
+- Add a regression test that runs in CI. Confirm it fails for the expected reason before implementing the fix. Then verify that the test and the original sequence both pass.
 - Verify the actual workflow under realistic conditions. Test relevant interruptions, retries, restarts, cache states and network changes. Measure resource use and confirm that repeated actions do not duplicate work or affect unrelated items.
 - For every UI change, show **Before** and **After** screenshots side by side in **both the PR description and the final reply**. Capture the same view at the same size with the same sample data. Check long translations, large text and narrow screens.
   - Embed the images directly in the PR description and verify they render on GitHub. If later commits change the UI, refresh the comparison in place and preserve the rest of the description.
@@ -146,3 +147,4 @@ complexity of the application.
 - Update affected guides, release notes and metadata with behavior changes. Keep project-wide rules here and feature-specific test procedures in [Development](docs/development.md). Keep private plans, prompts, reviews and handoffs out of the repository.
 - The web app reads [CHANGELOG.md](CHANGELOG.md) after login. Keep each release to 3 to 5 highlights. After any edit to that file, run `cargo test --locked -p shared --lib changelog::tests` before building or pushing.
 - Use descriptive branch names without a `feat/` prefix and one-line commit messages. Open PRs ready for review. If the branch already has a PR, update it. Never force-push an open PR. Merging requires separate authorization.
+- When opening or updating a PR, list in the description the name and version of each AI model used for the changes (e.g. `Opus 5.6` or `Astra 6.3`).

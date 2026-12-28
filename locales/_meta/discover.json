@@ -339,6 +339,13 @@
       "MusicBrainz"
     ]
   },
+  "home.onboarding.compose_folder": {
+    "slot": "body",
+    "context": "Where to copy local files for the default Compose installation. The path is relative to the Compose file.",
+    "protected_terms": [
+      "compose.yaml"
+    ]
+  },
   "home.onboarding.disk_empty_hint": {
     "slot": "body",
     "context": "Empty folder hint referencing specific path on server",

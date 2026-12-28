@@ -297,6 +297,7 @@ ENV PATH="/opt/venv/bin:/usr/local/bin:$PATH"
 ENV PYTHONPATH="/opt/venv/lib/python3.11/site-packages"
 
 ENV DATABASE_URL=sqlite:/data/soulbeet.db
+ENV SOULBEET_SETUP_VERSION=1
 ENV PORT=9765
 ENV IP=0.0.0.0
 

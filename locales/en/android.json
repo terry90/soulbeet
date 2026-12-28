@@ -774,6 +774,8 @@
   "android_settings_general_summary": "Playback, appearance and alerts",
   "android_settings_library_summary": "Downloads, sharing and sync",
   "android_settings_advanced_summary": "History, volume and queue",
+  "android_settings_follow_devices": "Follow other devices",
+  "android_settings_follow_devices_sub": "If music is paused on this phone, automatically control the device that’s playing.",
   "android_settings_volume_switch": "Keep volume consistent",
   "android_settings_history_sharing": "Your server may share these plays with linked services even if sharing is off on this phone. Turning this off stops future sends but keeps past plays.",
   "android_settings_history_failed": "Couldn’t confirm your history setting. Reconnect and try again.",

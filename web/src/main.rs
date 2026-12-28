@@ -347,6 +347,13 @@ fn main() {
         use tower_cookies::CookieManagerLayer;
 
         dioxus::logger::initialize_default();
+        if let Some(result) = api::source_setup::prepare(std::env::args().nth(1).as_deref()) {
+            if let Err(e) = result {
+                eprintln!("Could not prepare bundled services: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -381,6 +388,7 @@ fn main() {
             // Sync per-user Navidrome libraries in the background so HTTP startup
             // never blocks on Navidrome network calls.
             api::core::navidrome_libraries::start_startup_sync();
+            api::core::soulseek_setup::start();
             api::folder_policy::log_folder_conflicts().await;
             api::models::user::log_username_collisions().await;
             if let Some(problem) = api::config::CONFIG.navidrome_music_path_problem() {
@@ -653,7 +661,13 @@ fn AuthGuard() -> Element {
 
     rsx! {
         ui::FloatingNotice { notices }
-        Outlet::<Route> {}
+        if auth.is_admin() {
+            views::setup::SourceGate { key: "{auth.user_id().unwrap_or_default()}",
+                Outlet::<Route> {}
+            }
+        } else {
+            Outlet::<Route> {}
+        }
     }
 }
 

@@ -25,6 +25,20 @@ impl Health {
         (self.loaded)()
     }
 
+    /// Fetch changed provider status before the next periodic poll.
+    pub fn refresh(&self, auth: crate::Auth) {
+        let user = auth.peek_user_id();
+        let mut health = *self;
+        dioxus::core::spawn_forever(async move {
+            if let Ok(value) = auth.call(api::get_system_health()).await {
+                if user.is_some() && user == auth.peek_user_id() {
+                    health.state.set(value);
+                    health.loaded.set(true);
+                }
+            }
+        });
+    }
+
     pub fn navidrome_online(&self) -> bool {
         self.state.read().navidrome_online
     }

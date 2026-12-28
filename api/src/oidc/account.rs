@@ -35,6 +35,9 @@ pub(super) async fn sign_in_account_in(
     identity: &Identity,
     config: &OidcConfig,
 ) -> Result<OidcSignIn, SsoError> {
+    if crate::first_owner::pending_in(db).await.map_err(db_error)? {
+        return Err(SsoError::Failed);
+    }
     let OidcSignIn {
         user,
         sync_libraries,
@@ -434,6 +437,17 @@ mod tests {
         find_or_create_account(db, &identity(subject, username), &not_by_name())
             .await
             .map(|signed| signed.user)
+    }
+
+    #[tokio::test]
+    async fn first_owner_cannot_be_auto_registered_by_sso() {
+        let db = test_db::empty().await;
+        crate::db::migrate_install(&db, shared::changelog::running_version(), true, true)
+            .await
+            .unwrap();
+        let result = sign_in_account_in(&db, &identity("sub-new", "alice"), &test_config()).await;
+        assert!(matches!(result, Err(SsoError::Failed)));
+        assert!(User::get_all_in(&db).await.unwrap().is_empty());
     }
 
     #[tokio::test]

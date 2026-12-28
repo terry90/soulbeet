@@ -30,6 +30,7 @@ pub enum GuidePlace {
 pub enum StartingWay {
     #[default]
     Playlist,
+    Search,
     Disk,
     Assistant,
 }
@@ -73,6 +74,9 @@ pub fn FirstSongs(
     #[props(default)] arriving: Option<Arriving>,
     on_preview: EventHandler<String>,
     on_find: EventHandler<()>,
+    /// The bundled owner's first search and the sources they just chose.
+    #[props(default)] on_search: Option<EventHandler<String>>,
+    #[props(default)] sources: Option<Element>,
     /// Where `on_find` leads, for the browser's own ways to open a link.
     #[props(default)]
     find_href: Option<String>,
@@ -93,13 +97,15 @@ pub fn FirstSongs(
 ) -> Element {
     let t = use_i18n();
     let mut chosen = hold.chosen;
-    let way = chosen().unwrap_or(first_way);
+    let local = sources.is_some() && on_search.is_none();
+    let way = if local { StartingWay::Disk } else { chosen().unwrap_or(first_way) };
     let show = use_callback(move |way: StartingWay| {
         chosen.set(Some(way));
         focus_element_by_id(WAY_HEADING);
     });
     let name = move |way: StartingWay| match way {
         StartingWay::Playlist => t.home_onboarding_tab_playlist_title(),
+        StartingWay::Search => t.home_onboarding_find_song(),
         StartingWay::Disk => t.activity_new_import(),
         StartingWay::Assistant => t.home_onboarding_tab_mcp_title(),
     };
@@ -107,7 +113,7 @@ pub fn FirstSongs(
     let row = move |slot: StartingWay| {
         let target = if slot == way { StartingWay::Playlist } else { slot };
         let elsewhere = match target {
-            StartingWay::Playlist => None,
+            StartingWay::Playlist | StartingWay::Search => None,
             StartingWay::Disk => on_new_import,
             StartingWay::Assistant => on_assistant,
         };
@@ -115,6 +121,7 @@ pub fn FirstSongs(
             WayRow {
                 icon: match target {
                     StartingWay::Playlist => rsx! { IconListMusic { size: 20 } },
+                    StartingWay::Search => rsx! { IconSearch { size: 20 } },
                     StartingWay::Disk => rsx! { IconFolder { size: 20 } },
                     StartingWay::Assistant => rsx! { IconSparkles { size: 20 } },
                 },
@@ -161,11 +168,16 @@ pub fn FirstSongs(
                             "{name(way)}"
                         }
                         match way {
+                            StartingWay::Search => rsx! {
+                                if let Some(search) = on_search {
+                                    SongSearch { query: hold.search, on_search: search }
+                                }
+                            },
                             StartingWay::Playlist => rsx! {
                                 PlaylistLinkForm { link, navidrome_state, is_admin, no_folder: folder == GuideFolder::Missing, on_preview, on_settings }
                             },
                             StartingWay::Disk => rsx! {
-                                DiskPanel { draft: hold.disk, folder: folder.clone(), on_disk, on_settings }
+                                DiskPanel { draft: hold.disk, folder: folder.clone(), on_disk, on_settings, bundled: sources.is_some() }
                             },
                             StartingWay::Assistant => rsx! {
                                 AssistantPanel { draft: hold.assistant, navidrome_state, is_admin, on_settings }
@@ -174,30 +186,38 @@ pub fn FirstSongs(
                     }
                 }
                 div { class: "min-w-0",
-                    if !folded {
+                    if !folded && !local {
                         Heading {
                             level: level + 1,
                             class: "flex min-h-[44px] items-center border-b border-beet-border-subtle text-[16px] leading-[24px] font-semibold",
                             "{t.home_onboarding_more_ways()}"
                         }
                     }
-                    ul { class: "divide-y divide-beet-border-subtle",
-                        if !folded {
-                            li { {row(StartingWay::Disk)} }
-                        }
-                        li {
-                            WayRow {
-                                icon: rsx! { IconSearch { size: 20 } },
-                                name: t.home_onboarding_find_song(),
-                                href: find_href,
-                                onclick: on_find,
+                    if !local {
+                        ul { class: "divide-y divide-beet-border-subtle",
+                            if !folded {
+                                li { {row(StartingWay::Disk)} }
+                            }
+                            li {
+                                if on_search.is_some() && !folded {
+                                    {row(StartingWay::Search)}
+                                } else {
+                                    WayRow {
+                                        icon: rsx! { IconSearch { size: 20 } },
+                                        name: t.home_onboarding_find_song(),
+                                        href: find_href,
+                                        onclick: on_find,
+                                    }
+                                }
+                            }
+                            if !folded {
+                                li { {row(StartingWay::Assistant)} }
                             }
                         }
-                        if !folded {
-                            li { {row(StartingWay::Assistant)} }
-                        }
                     }
-                    if let Some(on_taste) = on_taste.filter(|_| !folded) {
+                    if let Some(sources) = sources {
+                        {sources}
+                    } else if let Some(on_taste) = on_taste.filter(|_| !folded) {
                         div { class: "mt-[8px]",
                             Destination {
                                 href: taste_href,
@@ -207,6 +227,41 @@ pub fn FirstSongs(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SongSearch(mut query: Signal<String>, on_search: EventHandler<String>) -> Element {
+    let t = use_i18n();
+    rsx! {
+        form {
+            class: "@container mt-[16px] min-w-0",
+            onsubmit: move |event: FormEvent| {
+                event.prevent_default();
+                let words = query.peek().trim().to_string();
+                if words.is_empty() {
+                    focus_element_by_id("first-song-search");
+                } else {
+                    on_search.call(words);
+                }
+            },
+            div { class: "flex min-w-0 flex-col gap-[8px] @min-[440px]:flex-row",
+                crate::TextInput {
+                    id: "first-song-search",
+                    look: crate::FieldLook::Tall,
+                    aria_label: t.search_bar_aria(),
+                    placeholder: t.library_search_placeholder(),
+                    class: "min-w-0 text-ellipsis @min-[440px]:flex-1",
+                    enterkeyhint: "search",
+                    value: query(),
+                    oninput: move |text| query.set(text),
+                }
+                button { r#type: "submit", class: "{PILL} {PRIMARY} shrink-0",
+                    IconSearch { size: 16 }
+                    "{t.nav_search()}"
                 }
             }
         }

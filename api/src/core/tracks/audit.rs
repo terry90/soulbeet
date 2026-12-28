@@ -4,7 +4,7 @@
 //! art, and tracks missing `.lrc`/`.txt` lyrics sidecars.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use shared::failure::{cut_json, Failure, FailureCode, RetryAdvice, Stage, TEXT_MAX_CHARS};
@@ -16,7 +16,7 @@ use sqlx::SqlitePool;
 use super::{find_sidecars, is_album_art};
 use crate::auth::UserCtx;
 use crate::core::database_failure;
-use crate::core::delete_guard::paths::DEFAULT_LIBRARY_ID;
+use crate::core::delete_guard::paths;
 use crate::core::folders::{list_in, owned_in};
 use crate::folder_policy::canonical_folder_path;
 use crate::models::folder::Folder;
@@ -316,6 +316,7 @@ fn build_audit_report_blocking(
 
     // Track canonical paths listed by Navidrome and metadata per album directory.
     let mut tracked_paths: HashSet<PathBuf> = HashSet::new();
+    let mut unplaced = HashSet::new();
     struct DirMeta {
         album: String,
         artist: Option<String>,
@@ -350,6 +351,11 @@ fn build_audit_report_blocking(
             &learned,
             &mut root_cache,
         );
+        if expected_local.is_none() && song.library_path.is_empty() {
+            if let Some(relative) = paths::inside(&song.path) {
+                unplaced.insert(relative);
+            }
+        }
 
         let user_folder_id = expected_local
             .as_deref()
@@ -518,6 +524,8 @@ fn build_audit_report_blocking(
         .audio_files
         .iter()
         .filter(|(path, _)| !tracked_paths.contains(path))
+        // A hidden library may account for this file. Do not report it as untracked.
+        .filter(|(path, _)| !paths::could_be_unplaced(path, &unplaced))
         .map(|(path, fid)| UntrackedFileIssue {
             path: cut(&path.to_string_lossy()),
             folder_id: fid.clone(),
@@ -662,51 +670,19 @@ fn deepest_folder(path: &Path, folders_by_depth: &[(PathBuf, String)]) -> Option
         .map(|(_, id)| id.clone())
 }
 
-fn relative_inside(path: &str) -> Option<&Path> {
-    let p = Path::new(path);
-    let mut named = false;
-    for c in p.components() {
-        match c {
-            Component::Normal(_) => named = true,
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
-        }
-    }
-    named.then_some(p)
-}
-
 pub(super) fn resolve_song_path(
     song: &NativeSong,
     music_path: Option<&Path>,
     learned: &[NavidromeLibraryRow],
     root_cache: &mut HashMap<(i64, String), PathBuf>,
 ) -> Option<PathBuf> {
-    let rel = relative_inside(&song.path)?;
+    let rel = paths::inside(&song.path)?;
     let key = (song.library_id, song.library_path.clone());
+    let raw = paths::library_root(song.library_id, &song.library_path, learned, music_path)?;
     let root = root_cache
         .entry(key)
-        .or_insert_with(|| {
-            let raw = if let Some(mp) = music_path {
-                if song.library_id == DEFAULT_LIBRARY_ID {
-                    mp.to_path_buf()
-                } else {
-                    learned_or_navidrome(song, learned)
-                }
-            } else {
-                learned_or_navidrome(song, learned)
-            };
-            canonical_folder_path(&raw).unwrap_or(raw)
-        })
-        .clone();
+        .or_insert_with(|| canonical_folder_path(raw).unwrap_or_else(|_| raw.to_owned()));
     Some(root.join(rel))
-}
-
-fn learned_or_navidrome(song: &NativeSong, learned: &[NavidromeLibraryRow]) -> PathBuf {
-    learned
-        .iter()
-        .find(|r| r.library_id == song.library_id && r.navidrome_path == song.library_path)
-        .map(|r| PathBuf::from(&r.local_path))
-        .unwrap_or_else(|| PathBuf::from(&song.library_path))
 }
 
 /// Recursively walks `roots` (canonical folder roots, deepest first), skipping symlinks, hidden
@@ -841,6 +817,34 @@ mod tests {
             "duration": 200.0,
             "mbzRecordingID": mbid,
         })
+    }
+
+    #[tokio::test]
+    async fn a_hidden_root_does_not_make_listed_files_look_untracked() {
+        let lib = Library::new().await;
+        lib.write("alice/B/x.flac", b"audio");
+        let stub = NavidromeStub::start();
+        let mut listed = song_json(
+            "hidden-root-audit",
+            "A/x.flac",
+            "X",
+            "Artist",
+            "A",
+            "al1",
+            2,
+            "",
+            None,
+            false,
+        );
+        listed.as_object_mut().unwrap().remove("libraryPath");
+        stub.answer("/api/song", &[&json!([listed]).to_string()]);
+        stub.header("/api/song", "X-Total-Count", "1");
+        let report = audit_library(&lib.db, &stub.client(), None, &test_ctx("alice"), None, 25)
+            .await
+            .unwrap();
+        assert_eq!(report.summary.untracked_on_disk, 1);
+        assert!(report.untracked_on_disk[0].path.ends_with("B/x.flac"));
+        assert_eq!(report.summary.missing_in_navidrome, 0);
     }
 
     #[tokio::test]

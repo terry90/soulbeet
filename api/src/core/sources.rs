@@ -303,7 +303,7 @@ fn no_results_failure(first: &SearchStop, rest: &[SearchStop]) -> Failure {
     }
 }
 
-/// No backend was available, `e` saying why the default one was not.
+/// No backend was available, `e` saying why the first lookup failed.
 fn no_backends(e: &BackendLookupError) -> Failure {
     e.failure(Stage::SourceSearch, "No download backends available")
 }
@@ -319,8 +319,7 @@ pub struct Usable {
     pub lossy: LossyFallback,
 }
 
-/// The backends to search for a user who takes lossy files as `lossy` says, the default one
-/// first when it is available, or the default one's lookup error as `no_backends` when none is.
+/// The enabled backends in registry order, respecting the user's lossy fallback choice.
 pub async fn usable_backends(lossy: LossyFallback) -> Result<Usable, Failure> {
     usable_from(&Registry, &enabled_download_backends().await, lossy).await
 }
@@ -338,44 +337,39 @@ pub(crate) async fn usable_from(
         last_resort: Vec::new(),
         lossy,
     };
-    let default = backends.get(DEFAULT_DOWNLOAD_BACKEND).await;
-    let default_failed = match default {
-        Ok(b) => {
-            if let Some(tier) = usable.tier(delivery(DEFAULT_DOWNLOAD_BACKEND)) {
-                tier.push((DEFAULT_DOWNLOAD_BACKEND.to_string(), b));
-            }
-            None
-        }
-        Err(e) => {
-            warn!(
-                "Backend {} unavailable for auto-download: {}",
-                DEFAULT_DOWNLOAD_BACKEND, e
-            );
-            Some(e)
-        }
-    };
-    for meta in enabled.iter().filter(|m| m.id != DEFAULT_DOWNLOAD_BACKEND) {
-        if usable.tier(meta.delivery).is_none() {
+    let mut first_failure = None;
+    for meta in enabled {
+        let Some(tier) = usable.tier(meta.delivery) else {
             continue;
-        }
+        };
         match backends.get(meta.id).await {
-            Ok(b) => {
-                if let Some(tier) = usable.tier(meta.delivery) {
-                    tier.push((meta.id.to_string(), b));
-                }
-            }
+            Ok(b) => tier.push((meta.id.to_string(), b)),
             Err(e @ BackendLookupError::Disabled(_)) => {
                 debug!("Backend {} skipped: {}", meta.id, e)
             }
-            Err(e) => warn!("Backend {} unavailable for auto-download: {}", meta.id, e),
+            Err(e) => {
+                warn!("Backend {} unavailable for auto-download: {}", meta.id, e);
+                first_failure.get_or_insert(e);
+            }
         }
     }
-    match default_failed {
-        Some(e) if usable.primary.is_empty() && usable.last_resort.is_empty() => {
-            Err(no_backends(&e))
-        }
-        _ => Ok(usable),
+    if !usable.primary.is_empty() || !usable.last_resort.is_empty() {
+        return Ok(usable);
     }
+    if let Some(e) = first_failure {
+        return Err(no_backends(&e));
+    }
+    Err(Failure::new(
+        FailureCode::BackendNotConfigured,
+        Stage::SourceSearch,
+        RetryAdvice::NeedsUser,
+        "No enabled download source matches your audio preferences.",
+    )
+    .with_user_action(shared::failure::UserAction::new(
+        shared::failure::UserActionCode::ConfigureBackend,
+        "Choose a download source",
+        crate::services::SWITCHES_AT,
+    )))
 }
 
 impl Usable {
@@ -2683,6 +2677,21 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(!searches.runs("f4"));
+    }
+
+    #[tokio::test]
+    async fn automatic_search_only_looks_up_selected_sources() {
+        use crate::server_fns::download::test_support::StubBackends;
+        use shared::backends::ARCHIVE;
+        let backends = StubBackends::default().with(ARCHIVE.id, StubBackend::new(vec![]));
+        let empty = usable_from(&backends, &[], LossyFallback::Ask).await;
+        assert_eq!(empty.err().unwrap().code, FailureCode::BackendNotConfigured);
+        assert!(backends.asked().is_empty());
+        let usable = usable_from(&backends, &[&ARCHIVE], LossyFallback::Ask)
+            .await
+            .unwrap();
+        assert_eq!(backends.asked(), [ARCHIVE.id]);
+        assert_eq!(usable.primary[0].0, ARCHIVE.id);
     }
 
     #[tokio::test]

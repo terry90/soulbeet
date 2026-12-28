@@ -774,6 +774,8 @@
   "android_settings_general_summary": "Reproducción, aspecto y alertas",
   "android_settings_library_summary": "Descargas, música compartida y sincronización",
   "android_settings_advanced_summary": "Historial, volumen y cola",
+  "android_settings_follow_devices": "Seguir otros dispositivos",
+  "android_settings_follow_devices_sub": "Si la música está en pausa en este teléfono, controla automáticamente el dispositivo que la reproduce.",
   "android_settings_volume_switch": "Mantener el volumen estable",
   "android_settings_history_sharing": "Tu servidor puede compartir estas escuchas con los servicios vinculados aunque el uso compartido esté desactivado en este móvil. Si desactivas este ajuste, se dejarán de enviar. Las anteriores se conservan.",
   "android_settings_history_failed": "No se pudo confirmar el ajuste del historial. Vuelve a conectarte e inténtalo de nuevo.",

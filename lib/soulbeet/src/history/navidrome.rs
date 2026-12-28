@@ -589,7 +589,7 @@ mod tests {
     ) -> serde_json::Value {
         let mut json = serde_json::json!({
             "id": id, "path": format!("{artist}/{title}.flac"), "title": title,
-            "size": 1000, "libraryId": 1, "libraryPath": "/music", "missing": false,
+            "size": 1000, "libraryId": 1, "missing": false,
             "updatedAt": "2026-11-01T18:20:03Z", "artist": artist, "album": "Winter Songs",
             "albumArtist": artist, "playCount": plays, "rating": rating, "starred": starred,
         });

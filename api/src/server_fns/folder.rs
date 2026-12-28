@@ -197,6 +197,7 @@ pub async fn create_user_folder(
     };
 
     crate::core::navidrome_libraries::request_library_sync();
+    crate::core::soulseek_setup::policy_changed().await;
     crate::events::notify_user(
         &auth.0.id(),
         &[shared::events::StateDomain::Settings],
@@ -359,6 +360,7 @@ pub async fn update_folder(
     }
 
     crate::core::navidrome_libraries::request_library_sync();
+    crate::core::soulseek_setup::policy_changed().await;
     crate::events::notify_user(
         &auth.0.id(),
         &[shared::events::StateDomain::Settings],
@@ -373,6 +375,7 @@ pub async fn delete_folder(folder_id: String) -> Result<(), ServerFnError> {
     crate::core::folders::delete(&auth.0, &folder_id)
         .await
         .map_err(failure_error)?;
+    crate::core::soulseek_setup::policy_changed().await;
     crate::events::notify_user(
         &auth.0.id(),
         &[shared::events::StateDomain::Settings],
@@ -397,6 +400,7 @@ pub async fn delete_any_folder(folder_id: String) -> Result<(), ServerFnError> {
     models::folder::Folder::delete(&folder_id)
         .await
         .map_err(server_error)?;
+    crate::core::soulseek_setup::policy_changed().await;
     crate::events::notify_all_users(&[shared::events::StateDomain::Settings], None);
     Ok(())
 }

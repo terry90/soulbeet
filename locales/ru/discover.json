@@ -711,6 +711,7 @@
   "home.onboarding.disk_mode_inplace_desc": "Обновляет теги по данным MusicBrainz, оставляя файлы в их папках.",
   "home.onboarding.disk_mode_asis_title": "Не менять файлы",
   "home.onboarding.disk_mode_asis_desc": "Добавить треки, сохранив их теги, имена файлов и папки.",
+  "home.onboarding.compose_folder": "При стандартной настройке скопируйте музыку в {path} рядом с compose.yaml и запустите сканирование папки.",
   "home.onboarding.disk_empty_hint": "Папка пуста? Скопируйте альбомы в FLAC или MP3 в {path} на сервере и нажмите «Сканировать».",
   "home.onboarding.disk_empty_hint_generic": "Папка пуста? Скопируйте альбомы в FLAC или MP3 в музыкальную папку на сервере и нажмите «Сканировать».",
   "home.onboarding.mcp_lead": "Подключите ассистента к Soulbeet, выберите тему и попросите собрать плейлист.",

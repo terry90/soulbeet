@@ -58,7 +58,7 @@ pub async fn check_airdcpp() -> Result<SidecarReport, ServerFnError> {
 #[cfg(feature = "server")]
 pub(crate) mod stored {
     use super::{SidecarSettings, SidecarSettingsUpdate};
-    use crate::core::database_failure;
+    use crate::core::{database_failure, direct_setup};
     use crate::models::app_config::{keys, AppConfig};
     use crate::secret_key::SecretKey;
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
@@ -94,26 +94,53 @@ pub(crate) mod stored {
             })?;
         }
         let stored = |e| database_failure(Stage::Input, e);
-        let set_or_clear = |name, value: &str| {
-            let value = value.trim().to_string();
-            async move {
-                match value.is_empty() {
-                    true => AppConfig::delete_in(db, name).await,
-                    false => AppConfig::set_in(db, name, &value).await,
-                }
-            }
-        };
-        set_or_clear(keys::AIRDCPP_URL, url).await.map_err(stored)?;
-        set_or_clear(keys::AIRDCPP_USERNAME, &update.username)
+        let mut tx = db
+            .begin_with("BEGIN IMMEDIATE")
             .await
-            .map_err(stored)?;
-        if let Some(password) = update.password.as_deref().filter(|p| !p.is_empty()) {
-            let encrypted = crate::crypto::encrypt(key, password).map_err(stored)?;
-            AppConfig::set_in(db, keys::AIRDCPP_PASSWORD, &encrypted)
+            .map_err(|e| database_failure(Stage::Input, e))?;
+        if direct_setup::available_in(&mut tx).await.map_err(stored)? {
+            return Err(Failure::new(
+                FailureCode::InvalidInput,
+                Stage::Input,
+                RetryAdvice::NotRetryable,
+                "Manage Direct Connect in source setup.",
+            ));
+        }
+        // When an installation moves away from the bundled profile, never carry its
+        // generated password over to a user-supplied URL.
+        if AppConfig::get_in(&mut *tx, direct_setup::MANAGED)
+            .await
+            .map_err(stored)?
+            .is_some()
+        {
+            AppConfig::delete_in(&mut *tx, keys::AIRDCPP_PASSWORD)
+                .await
+                .map_err(stored)?;
+            AppConfig::delete_in(&mut *tx, direct_setup::MANAGED)
                 .await
                 .map_err(stored)?;
         }
-        Ok(())
+        for (name, value) in [
+            (keys::AIRDCPP_URL, url),
+            (keys::AIRDCPP_USERNAME, update.username.trim()),
+        ] {
+            if value.is_empty() {
+                AppConfig::delete_in(&mut *tx, name).await.map_err(stored)?;
+            } else {
+                AppConfig::set_in(&mut *tx, name, value)
+                    .await
+                    .map_err(stored)?;
+            }
+        }
+        if let Some(password) = update.password.as_deref().filter(|p| !p.is_empty()) {
+            let encrypted = crate::crypto::encrypt(key, password).map_err(stored)?;
+            AppConfig::set_in(&mut *tx, keys::AIRDCPP_PASSWORD, &encrypted)
+                .await
+                .map_err(stored)?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| database_failure(Stage::Input, e))
     }
 }
 

@@ -1,0 +1,31 @@
+# Use the existing synthetic catalog inside the isolated first-run network.
+# Keep Full's beets plugins installed. Public enrichment services are offline.
+services:
+  soulbeet:
+    environment:
+      ARCHIVE_HOST: catalog:5064
+      MUSICBRAINZ_HOST: catalog:5050
+      DEEZER_HOST: catalog:5062
+      BEETS_CONFIG_OVERLAY: /beets-offline.yml
+    configs:
+      - source: offline
+        target: /beets-offline.yml
+  catalog:
+    build:
+      context: ${E2E_ROOT}
+      dockerfile: stubs/Dockerfile
+    volumes:
+      - ${E2E_ROOT}/.fixtures/audio:/e2e/.fixtures/audio:ro
+
+configs:
+  offline:
+    content: |
+      musicbrainz:
+        host: catalog:5050
+        https: false
+      lyrics:
+        auto: false
+      fetchart:
+        auto: false
+      lastgenre:
+        auto: false

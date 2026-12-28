@@ -1,5 +1,13 @@
 # Upgrading
 
+## Bundled setup
+
+The [new first-run flow](configuration.md#ready-to-run-composeyaml-defaults) applies only to fresh installations of the supplied stack. Existing servers keep their accounts, connections and download settings. Continue using **Settings > Connections** for separately managed services. Updating Soulbeet never opts you into public sharing.
+
+- **Keep your data.** Back up the service data directories with the stack stopped. Preserve the existing volume paths, `.env` and `secret.key`. On bundled installations, keep `./soulbeet-data/service-config` with the database. It contains credentials. Leave `MUSIC_DIR/.soulbeet-public` reserved for [Soulseek sharing](configuration.md#soulseek).
+- **Check image tags.** The new Compose file runs Full (`latest-full`) by default, including [local audio analysis](endless.md). An explicit `SOULBEET_TAG` still takes precedence. Set `SOULBEET_TAG=latest` to keep Light. Use a Compose file that matches your release, since the new `setup` service needs an image that supports `--prepare-sources`.
+- **Check network access.** The supplied stack now binds Navidrome and slskd to loopback by default. If clients used Navidrome directly, check their route or [use the built-in proxy](clients.md#navidrome-url-built-in-proxy-and-cors). Changing `BIND_HOST` exposes both services on that interface. Compose also publishes `SLSKD_PEER_PORT` (TCP `50300` by default) for peer connections.
+
 ## Listener settings
 
 Update the server and players in place. Keep your database and app data. Existing accounts keep their preferences, including custom mix names, sizes and review periods. Accounts without a saved settings row keep the previous defaults. The [new account defaults](configuration.md#settings-in-the-web-ui) apply only to new listeners.

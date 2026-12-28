@@ -226,16 +226,34 @@ class NowPlayingDecisionTest {
         assertEquals(before, places())
     }
 
-    @Test
-    fun theButtonsWaitInTheirPlacesUntilTheOtherDeviceIsBack() {
+    private fun livingRoom(): AppUiState {
         val shown = buildPlaybackSnapshotFromState(
             waiting.playback, 81_000L, emptyList(), 0.7f, false, false, FfiConnectRepeatMode.OFF,
         )
         val tv = FfiConnectDevice("tv", "Living room", FfiDevicePlatform.ANDROID, true, 100L, shown)
-        val there = waiting.copy(
+        return waiting.copy(
             connectState = FfiConnectState(true, listOf(tv), tv.deviceId, mapOf(tv.deviceId to shown)),
             controlledDeviceId = tv.deviceId,
         )
+    }
+
+    @Test
+    fun aSeasonalPickFromAnOlderRemoteHasNoKeepOrDropBeforeTrackDetailsArrive() {
+        show(livingRoom().copy(
+            remoteDiscoveryInfo = waiting.currentDiscoveryInfo!!.copy(
+                profileSlug = "Seasonal:winter_holiday", mixSlug = "winter_holiday",
+            ),
+        ))
+        save("remote-seasonal")
+        compose.onNodeWithContentDescription("Keep").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Drop").assertDoesNotExist()
+        assertTrue(state.value.playingSong?.isSeasonal == true)
+    }
+
+    @Test
+    fun theButtonsWaitInTheirPlacesUntilTheOtherDeviceIsBack() {
+        val there = livingRoom()
+        val tv = there.controlledDevice!!
         show(there)
         save("now-remote")
         val before = places()
@@ -296,6 +314,29 @@ class NowPlayingDecisionTest {
     private fun openMore() {
         compose.onNodeWithContentDescription("More options", substring = true).performClick()
         compose.waitForIdle()
+    }
+
+    /** Its mix came from the server, and its row here is not synced yet. */
+    @Test
+    fun aSeasonalSongCanBeNeitherSharedNorPutInAPlaylist() {
+        show(kept(waiting).let { it.copy(playback = it.playback.copy(isSeasonal = true), currentDiscoveryInfo = null) })
+        openMore()
+        save("now-menu-seasonal")
+        compose.onNode(hasTextIn("Go to Album"), useUnmergedTree = true).assertExists()
+        for (entry in listOf("Add to Playlist", "Share with Household")) {
+            compose.onNode(hasTextIn(entry), useUnmergedTree = true).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun aRemovedSongCanFinishButCannotBeRatedOrShared() {
+        show(kept(waiting).copy(droppedHere = "song-a"))
+        compose.onNodeWithContentDescription("Rate 3 stars").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Next track").assertIsEnabled()
+        openMore()
+        for (entry in listOf("Add to Playlist", "Share with Household")) {
+            compose.onNode(hasTextIn(entry), useUnmergedTree = true).assertDoesNotExist()
+        }
     }
 
     @Test

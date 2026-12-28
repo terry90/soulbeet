@@ -55,7 +55,9 @@ use crate::models::user::User;
 use crate::models::user_settings::{ArchivalUpgradeMode, UserSettings};
 use crate::server_fns::download::enqueue::not_enqueued_failure;
 use crate::server_fns::download::failover::MAX_SOURCES_PER_TRACK;
-use crate::services::{Backends, DEFAULT_DOWNLOAD_BACKEND};
+use crate::services::{
+    default_download_switch, BackendLookupError, Backends, DEFAULT_DOWNLOAD_BACKEND,
+};
 
 /// Maximum background search/enqueue attempts for one archival upgrade job.
 pub const MAX_UPGRADE_ATTEMPTS: i64 = 3;
@@ -1543,6 +1545,13 @@ async fn enqueue_upgrade_inner(
         folders::owned_in(db, ctx, folder_id).await?;
     }
 
+    if let Err(e) = default_download_switch(db).await {
+        if reason != "manual" && matches!(e, BackendLookupError::Disabled(_)) {
+            return Ok(ArchivalUpgradeOutcome::Disabled);
+        }
+        return Err(e.failure(Stage::Input, e.to_string()));
+    }
+
     // Never allow upgrading a discovery track that is still Pending (unpromoted).
     if has_pending_discovery_track(
         db,
@@ -2171,6 +2180,15 @@ pub(crate) async fn process_next_upgrade_with_deps_in(
 ) -> Result<WorkerTickOutcome, Failure> {
     reconcile_downloading_upgrades_with_deps_in(db, navidrome, queue).await?;
 
+    // Keep existing requests queued while the owner has opted out of this source.
+    if archival_backend_id == DEFAULT_DOWNLOAD_BACKEND {
+        match default_download_switch(db).await {
+            Ok(()) => {}
+            Err(BackendLookupError::Disabled(_)) => return Ok(WorkerTickOutcome::Idle),
+            Err(e) => return Err(e.failure(Stage::SourceSearch, e.to_string())),
+        }
+    }
+
     let active_downloads = ArchivalUpgradeRow::count_downloading_in(db)
         .await
         .map_err(|e| database_failure(Stage::SourceSearch, e))?;
@@ -2230,6 +2248,7 @@ pub(crate) async fn process_next_upgrade_with_deps_in(
 
     let backend = match backends.get(archival_backend_id).await {
         Ok(b) => b,
+        Err(BackendLookupError::Disabled(_)) => return Ok(WorkerTickOutcome::Idle),
         Err(e) => {
             // Do not burn retry attempts on transient backend lookup/connectivity downtime;
             // keep the upgrade queued and defer until the archival backend comes back.
@@ -2771,6 +2790,54 @@ mod tests {
             role: Role::User,
         };
         (ctx, folder_id, dir)
+    }
+
+    #[tokio::test]
+    async fn opting_out_pauses_archival_requests_without_retrying_or_losing_them() {
+        let db = test_db::migrated().await;
+        let (ctx, folder_id, _dir) = seed_user_and_folder(&db).await;
+        let mut req = TriggerArchivalUpgradeRequest {
+            navidrome_song_id: Some("track-1".into()),
+            discovery_track_id: None,
+            artist: "Kowloon".into(),
+            title: "Wake Up".into(),
+            album: None,
+            recording_mbid: Some("mbid-1".into()),
+            folder_id: Some(folder_id),
+            codec: Some("opus".into()),
+            duration_s: Some(235),
+            trigger_reason: "manual".into(),
+        };
+        assert!(matches!(
+            enqueue_on_keep_in(&db, &ctx, &req).await.unwrap(),
+            ArchivalUpgradeOutcome::Enqueued { .. }
+        ));
+        crate::models::app_config::AppConfig::set_in(&db, "slskd_enabled", "false")
+            .await
+            .unwrap();
+        let ledger = Ledger::start(db.clone());
+        let backends = StubBackends::default();
+        let outcome = process_next_upgrade_in(&db, &ledger, &backends, DEFAULT_DOWNLOAD_BACKEND)
+            .await
+            .unwrap();
+        assert_eq!(outcome, WorkerTickOutcome::Idle);
+        assert!(backends.asked().is_empty());
+        assert!(
+            ArchivalUpgradeRow::next_queued_in(&db, MAX_UPGRADE_ATTEMPTS)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        req.navidrome_song_id = Some("track-2".into());
+        assert_eq!(
+            enqueue_on_keep_in(&db, &ctx, &req).await.unwrap_err().code,
+            FailureCode::BackendNotConfigured
+        );
+        req.trigger_reason = "keep".into();
+        assert_eq!(
+            enqueue_on_keep_in(&db, &ctx, &req).await.unwrap(),
+            ArchivalUpgradeOutcome::Disabled
+        );
     }
 
     #[tokio::test]

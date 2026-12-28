@@ -695,6 +695,7 @@
   "home.onboarding.disk_mode_inplace_desc": "Met à jour les tags de vos fichiers avec MusicBrainz sans déplacer les fichiers.",
   "home.onboarding.disk_mode_asis_title": "Ne pas modifier les fichiers",
   "home.onboarding.disk_mode_asis_desc": "Ajoute les titres sans modifier leurs tags, leurs noms ni leurs dossiers.",
+  "home.onboarding.compose_folder": "Avec la configuration par défaut, copiez votre musique dans {path} à côté de compose.yaml, puis analysez le dossier.",
   "home.onboarding.disk_empty_hint": "Dossier vide ? Copiez vos albums FLAC ou MP3 dans {path} sur votre serveur puis cliquez sur Analyser.",
   "home.onboarding.disk_empty_hint_generic": "Dossier vide ? Copiez vos albums FLAC ou MP3 dans le dossier musical de votre serveur puis cliquez sur Analyser.",
   "home.onboarding.mcp_lead": "Connectez votre assistant à Soulbeet, choisissez un thème et demandez une playlist.",

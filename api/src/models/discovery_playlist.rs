@@ -269,6 +269,42 @@ impl DiscoveryTrackRow {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
+    pub(crate) async fn has_staged_pack_in(
+        db: &sqlx::SqlitePool,
+        slug: &str,
+        user: Option<&str>,
+    ) -> Result<bool, String> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM discovery_tracks t JOIN folders f ON f.id = t.folder_id
+             WHERE t.pack_slug = ?1 AND (?2 IS NULL OR f.user_id = ?2)
+             AND t.status IN ('Pending', 'Promoting', 'Removing'))",
+        )
+        .bind(slug)
+        .bind(user)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
+    }
+
+    pub(crate) async fn staged_dates_in(
+        conn: &mut sqlx::SqliteConnection,
+        slug: &str,
+        owner: Option<&str>,
+    ) -> Result<Vec<(String, String, String, Option<String>)>, String> {
+        sqlx::query_as(
+            "SELECT t.id, f.user_id, t.created_at, s.expires_at FROM discovery_tracks t
+             JOIN folders f ON f.id = t.folder_id
+             LEFT JOIN contextual_mix_states s ON s.user_id = f.user_id AND s.slug = t.pack_slug
+             WHERE t.pack_slug = ?1 AND (?2 IS NULL OR f.user_id = ?2)
+             AND t.status IN ('Pending', 'Promoting', 'Removing')",
+        )
+        .bind(slug)
+        .bind(owner)
+        .fetch_all(conn)
+        .await
+        .map_err(|e| e.to_string())
+    }
+
     /// The seasonal songs of `user_id` that are in the library, or whose import still runs, oldest
     /// first. Each `path` is where the import put the file, when it told.
     pub(crate) async fn kept_seasonal_for_user_in(

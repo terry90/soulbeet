@@ -382,6 +382,7 @@ pub(crate) fn status_fields(facts: &StatusFacts, caller: &McpCaller) -> Map<Stri
         "user": {"username": caller.ctx.username, "role": caller.ctx.role},
         "download_backend": {
             "backend": DEFAULT_DOWNLOAD_BACKEND,
+            "enabled": health.downloaders.iter().any(|d| d.id == DEFAULT_DOWNLOAD_BACKEND),
             "online": health.downloader_online,
             "failure": health.downloader_failure,
         },
@@ -489,7 +490,7 @@ mod tests {
                 "base_url": "https://music.example.com",
                 "mcp_url": "https://music.example.com/mcp",
                 "user": {"username": "alice", "role": "user"},
-                "download_backend": {"backend": "slskd", "online": true, "failure": null},
+                "download_backend": {"backend": "slskd", "enabled": true, "online": true, "failure": null},
                 "download_backends": [{"id": "slskd", "name": "Soulseek", "online": true, "failure": null}],
                 "importer": {"level": "degraded", "issues": [{"severity": "degraded", "title": "beets config check timed out",
                              "detail": "A plugin may be waiting on the network or for input."}]},
@@ -575,6 +576,19 @@ mod tests {
     }
 
     #[test]
+    fn a_disabled_default_is_distinct_from_an_outage() {
+        let mut facts = sample_facts();
+        facts.health.downloader_online = false;
+        facts.health.downloaders.clear();
+        let doc = status_fields(&facts, &alice_caller(false));
+        assert_eq!(
+            doc["download_backend"],
+            json!({"backend": "slskd", "enabled": false, "online": false, "failure": null})
+        );
+        assert_eq!(doc["download_backends"], json!([]));
+    }
+
+    #[test]
     fn unread_facts_are_null_with_their_failure() {
         let circuit = || {
             soulbeet::NavidromeError::CircuitOpen.failure(
@@ -605,7 +619,7 @@ mod tests {
         let failure = |f: &Failure| serde_json::to_value(f).unwrap();
         assert_eq!(
             doc["download_backend"],
-            json!({"backend": "slskd", "online": false,
+            json!({"backend": "slskd", "enabled": true, "online": false,
                 "failure": failure(facts.health.downloader_failure.as_ref().unwrap())})
         );
         assert_eq!(

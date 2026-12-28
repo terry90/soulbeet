@@ -637,6 +637,8 @@
     <string name="android_settings_folder_hint_shared">Andere Apps können neue Downloads hier abspielen. Sie bleiben, wenn du Soulbeet deinstallierst. Beim Aufräumen können temporäre und automatische Downloads gelöscht werden.</string>
     <string name="android_settings_folder_refused">Wähle einen Ordner auf diesem Handy und erlaube Soulbeet, dort Musik zu speichern.</string>
     <string name="android_settings_folder_saved">Download-Ordner gespeichert</string>
+    <string name="android_settings_follow_devices">Anderen Geräten folgen</string>
+    <string name="android_settings_follow_devices_sub">Wenn die Musik auf diesem Handy pausiert, automatisch das Gerät steuern, auf dem sie spielt.</string>
     <string name="android_settings_general_summary">Wiedergabe, Design und Hinweise</string>
     <string name="android_settings_history_failed">Deine Einstellung zum Hörverlauf ließ sich nicht bestätigen. Stell die Verbindung wieder her und versuch es erneut.</string>
     <string name="android_settings_history_off">Ohne Vorschau aus „Entdecken“</string>

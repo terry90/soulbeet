@@ -56,6 +56,7 @@ use crate::core::catalog::{
     fetch_user_catalog_cached, load_recently_deleted_song_ids, CatalogSong, UserCatalog,
 };
 use crate::core::database_failure;
+use crate::core::delete_guard::paths;
 use crate::core::discovery::{
     expires_at_with_seasonal, kept_file_exists, kept_this_season_in, parse_profiles,
     SeasonalExpiryLookup,
@@ -644,20 +645,27 @@ fn normalize_slash_path(raw: &str) -> String {
     out
 }
 
-/// The file on this machine that a natively listed `song` names, when its name is one of `names`.
-fn local_song_path(
-    song: &SubsonicSong,
+enum SongLocation<'a> {
+    Local(PathBuf),
+    Unplaced(&'a Path),
+}
+
+/// Only resolve songs with a filename present in the candidate set.
+fn local_song_path<'a>(
+    song: &'a SubsonicSong,
     names: &HashSet<OsString>,
     learned: &[NavidromeLibraryRow],
     music_path: Option<&Path>,
-) -> Option<PathBuf> {
-    use crate::core::delete_guard::paths;
-
+) -> Option<SongLocation<'a>> {
     let native = song.native_library.as_ref()?;
     let relative = song.path.as_deref().and_then(paths::inside)?;
     relative.file_name().filter(|name| names.contains(*name))?;
-    let row = learned.iter().find(|row| row.library_id == native.id);
-    Some(paths::library_root(native.id, &native.path, row, music_path).join(relative))
+    Some(
+        match paths::library_root(native.id, &native.path, learned, music_path) {
+            Some(root) => SongLocation::Local(root.join(relative)),
+            None => SongLocation::Unplaced(relative),
+        },
+    )
 }
 
 fn is_disc_subfolder(seg: &str) -> bool {
@@ -768,6 +776,7 @@ fn join_norm(root: &str, rel: &str) -> String {
 pub(crate) struct DiscoveryMatches {
     pub assigned: usize,
     pub ambiguous: bool,
+    pub untold: HashSet<String>,
 }
 
 /// Revalidate even live IDs against their library's current local root. Never use a suffix,
@@ -800,9 +809,15 @@ pub(crate) async fn reconcile_native_discovery_song_ids_in(
     let learned = NavidromeLibraryRow::all_in(db)
         .await
         .map_err(|e| database_failure(Stage::LibraryCheck, e))?;
+    let mut hidden = HashSet::new();
     for song in library {
-        let Some(local) = local_song_path(song, &filenames, &learned, music_path) else {
-            continue;
+        let local = match local_song_path(song, &filenames, &learned, music_path) {
+            Some(SongLocation::Local(path)) => path,
+            None => continue,
+            Some(SongLocation::Unplaced(relative)) => {
+                hidden.insert(relative);
+                continue;
+            }
         };
         let Some(slot) = candidates.get_mut(&local) else {
             continue;
@@ -812,12 +827,19 @@ pub(crate) async fn reconcile_native_discovery_song_ids_in(
         }
     }
 
+    let mut untold = HashSet::new();
     let mut reconciled = 0;
     for track in tracks
         .iter_mut()
         .filter(|t| t.status == DiscoveryStatus::Pending)
     {
         let path = Path::new(&track.path);
+        if paths::could_be_unplaced(path, &hidden) {
+            // Keep the stored association until it can be checked, but do not act on it.
+            untold.insert(track.id.clone());
+            track.song_id = None;
+            continue;
+        }
         let matched = candidates[path].filter(|_| !ambiguous.contains(path));
         if track.song_id.as_deref() == matched {
             continue;
@@ -853,6 +875,7 @@ pub(crate) async fn reconcile_native_discovery_song_ids_in(
     Ok(DiscoveryMatches {
         assigned: reconciled,
         ambiguous: !ambiguous.is_empty(),
+        untold,
     })
 }
 
@@ -873,7 +896,12 @@ async fn kept_for_mixes_in(
             .collect();
         let learned = NavidromeLibraryRow::all_in(db).await.map_err(failed)?;
         let listed: HashMap<PathBuf, &str> = (catalog.subsonic.iter())
-            .filter_map(|s| Some((local_song_path(s, &names, &learned, music_path)?, s.id.as_str())))
+            .filter_map(
+                |s| match local_song_path(s, &names, &learned, music_path)? {
+                    SongLocation::Local(path) => Some((path, s.id.as_str())),
+                    SongLocation::Unplaced(_) => None,
+                },
+            )
             .collect();
         kept.retain_mut(|track| {
             if let Some(id) = listed.get(Path::new(&track.path)) {
@@ -1247,6 +1275,48 @@ pub(crate) async fn list_mix_definitions_in(
     Ok(defs)
 }
 
+/// Serialize definition edits with the final import of a song into this mix.
+async fn lock_mix(slug: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    crate::core::playlists::lock(&format!("contextual-mix:{slug}")).await
+}
+
+/// A playlist request can outlive the definition that supplied its name and rules.
+pub(crate) async fn lock_current_mix(
+    db: &SqlitePool,
+    mix: &ContextualMixDefinition,
+) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, String> {
+    let guard = lock_mix(&mix.slug).await;
+    let current = ContextualMixDefinitionRow::current_in(db, &mix.slug).await?;
+    Ok((current.as_ref() == Some(mix)).then_some(guard))
+}
+
+/// Recheck the listener's switches and the selection that started this download.
+/// Presentation edits do not change which songs belong in the mix.
+pub(crate) async fn lock_seasonal_import(
+    db: &SqlitePool,
+    user_id: &str,
+    mix: &ContextualMixDefinition,
+) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, String> {
+    let guard = lock_mix(&mix.slug).await;
+    let Some(mut current) = ContextualMixDefinitionRow::current_in(db, &mix.slug).await? else {
+        return Ok(None);
+    };
+    current.custom_name.clone_from(&mix.custom_name);
+    current
+        .custom_description
+        .clone_from(&mix.custom_description);
+    if &current != mix {
+        return Ok(None);
+    }
+
+    let settings = UserSettings::get_in(db, user_id).await?;
+    if !settings.discovery_enabled || !settings.discovery_seasonal_enabled {
+        return Ok(None);
+    }
+    let state = ContextualMixStateRow::get_in(db, user_id, &mix.slug).await?;
+    Ok((state.and_then(|s| s.enabled_override) != Some(0)).then_some(guard))
+}
+
 /// Creates or updates a contextual mix definition.
 /// - Non-admins create/update private mixes (`owner_user_id = Some(ctx.user_id)`).
 /// - Admins may also create/update global mixes (`req.global == true`) or edit built-in parameters.
@@ -1375,7 +1445,7 @@ pub(crate) async fn upsert_mix_definition_in(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("custom_mix");
-        crate::core::vibe::derive_unique_custom_slug(db, &ctx.user_id, base_title).await?
+        crate::core::vibe::derive_unique_custom_slug(db, base_title).await?
     } else {
         canonical_slug(&req.slug)?
     };
@@ -1387,6 +1457,7 @@ pub(crate) async fn upsert_mix_definition_in(
             "Slug prefix 'taste_island_' is reserved for automatic daily mixes",
         ));
     }
+    let _mix = lock_mix(&slug).await;
     let existing = ContextualMixDefinitionRow::get_by_slug_in(db, &slug)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
@@ -1401,6 +1472,16 @@ pub(crate) async fn upsert_mix_definition_in(
                 format!("Mix '{slug}' is unavailable or cannot be modified"),
             ));
         }
+    } else if DiscoveryTrackRow::has_staged_pack_in(db, &slug, None)
+        .await
+        .map_err(|e| database_failure(Stage::Input, e))?
+    {
+        return Err(Failure::new(
+            FailureCode::InvalidInput,
+            Stage::Input,
+            RetryAdvice::NotRetryable,
+            format!("Mix '{slug}' is unavailable or cannot be modified"),
+        ));
     }
 
     let built_in = existing.as_ref().is_some_and(|e| e.built_in);
@@ -1485,7 +1566,7 @@ pub(crate) async fn upsert_mix_definition_in(
         selection_rules,
     };
 
-    let saved = ContextualMixDefinitionRow::upsert_in(db, &def)
+    let saved = ContextualMixDefinitionRow::upsert_in(db, &def, existing.is_none())
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
     match saved.owner_user_id.as_deref() {
@@ -1510,6 +1591,7 @@ pub(crate) async fn delete_mix_definition_in(
     slug: &str,
 ) -> Result<(), Failure> {
     let slug = canonical_slug(slug)?;
+    let _mix = lock_mix(&slug).await;
     let existing = ContextualMixDefinitionRow::get_by_slug_in(db, &slug)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?
@@ -1541,9 +1623,24 @@ pub(crate) async fn delete_mix_definition_in(
         ));
     }
 
-    ContextualMixDefinitionRow::delete_by_slug_in(db, &slug)
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| database_failure(Stage::Input, e.to_string()))?;
+    let ends = crate::core::discovery::save_mix_deadlines_in(&mut tx, &existing)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
+    ContextualMixDefinitionRow::delete_by_slug_in(
+        &mut tx,
+        &slug,
+        existing.owner_user_id.as_deref(),
+        &ends,
+    )
+    .await
+    .map_err(|e| database_failure(Stage::Input, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| database_failure(Stage::Input, e.to_string()))?;
     match existing.owner_user_id.as_deref() {
         None => crate::events::notify_all_users(
             &[shared::events::StateDomain::Mixes],
@@ -4456,8 +4553,6 @@ async fn kept_places_in(
     discovery: &NavidromePlace,
     now: chrono::DateTime<Utc>,
 ) -> Result<HashMap<String, Vec<(i64, String)>>, String> {
-    use crate::core::delete_guard::paths;
-
     let mut places: HashMap<String, Vec<(i64, String)>> = HashMap::new();
     let kept = kept_this_season_in(db, user_id, now).await?;
     if kept.is_empty() {
@@ -4638,15 +4733,23 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
                 }
             };
 
-            if let Err(e) = ContextualMixStateRow::upsert_playlist_id_in(
-                db,
-                user_id,
-                &def.slug,
-                Some(&playlist_id),
-                expires_at.as_deref(),
-            )
-            .await
-            {
+            // The request may have outlived its mix. Roll back a newly created playlist
+            // in that case, just as when persisting its id fails.
+            let saved = match lock_current_mix(db, def).await {
+                Ok(Some(_guard)) => {
+                    ContextualMixStateRow::upsert_playlist_id_in(
+                        db,
+                        user_id,
+                        &def.slug,
+                        Some(&playlist_id),
+                        expires_at.as_deref(),
+                    )
+                    .await
+                }
+                Ok(None) => Err("seasonal mix changed".to_string()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = saved {
                 failed = true;
                 if created_new {
                     let undone = match navi.delete_smart_playlist(&playlist_id).await {
@@ -4680,7 +4783,7 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
                         user_id,
                         &def.slug,
                         None,
-                        st.expires_at.as_deref(),
+                        None,
                     )
                     .await
                     {
@@ -4754,7 +4857,8 @@ async fn cleanup_orphaned_seasonal_states_in(
         }
         let has_pending = pending
             .iter()
-            .any(|t| t.pack_slug.as_deref() == Some(st.slug.as_str()));
+            .any(|t| t.pack_slug.as_deref() == Some(st.slug.as_str()))
+            || DiscoveryTrackRow::has_staged_pack_in(db, &st.slug, Some(user_id)).await?;
         if !has_pending {
             let cleaned = match st.navidrome_playlist_id.as_deref() {
                 Some(pl_id) => delete_seasonal_smart_playlist(navi, &st.slug, pl_id, user_id).await,
@@ -4781,7 +4885,7 @@ async fn cleanup_orphaned_seasonal_states_in(
                         user_id,
                         &st.slug,
                         None,
-                        st.expires_at.as_deref(),
+                        None,
                     )
                     .await
                     {
@@ -4878,7 +4982,7 @@ pub(crate) async fn cleanup_stale_seasonal_playlists_in(
                 user_id,
                 &def.slug,
                 None,
-                st.expires_at.as_deref(),
+                None,
             )
             .await
             {
@@ -5897,10 +6001,9 @@ mod tests {
         delete_mix_definition_in(&db, &admin, "midsummer")
             .await
             .unwrap();
-        assert!(ContextualMixStateRow::get_in(&db, "alice", "midsummer")
-            .await
-            .unwrap()
-            .is_none());
+        let left = ContextualMixStateRow::get_in(&db, "alice", "midsummer").await.unwrap().unwrap();
+        assert!(left.expires_at.is_some(), "her song stays until the end the mix had");
+        assert_eq!((left.enabled_override, left.local_ratio), (None, None));
     }
 
     #[tokio::test]

@@ -176,7 +176,12 @@ pub struct Sidecar {
 impl Sidecar {
     pub fn new(connection: Connection) -> Result<Sidecar, AirdcppError> {
         let base = api_base(&connection.url)?;
-        let http = Client::builder()
+        let mut builder = Client::builder();
+        if connection.url == super::BUNDLED_URL {
+            // Both internal accounts talk only to the private Compose service.
+            builder = builder.no_proxy();
+        }
+        let http = builder
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .pool_idle_timeout(Duration::from_secs(90))

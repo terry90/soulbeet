@@ -83,6 +83,7 @@ impl DiskDraft {
 #[component]
 pub(super) fn DiskPanel(
     draft: DiskDraft,
+    bundled: bool,
     folder: GuideFolder,
     on_disk: Option<EventHandler<DiskImportRequest>>,
     on_settings: EventHandler<GuideSettings>,
@@ -97,10 +98,20 @@ pub(super) fn DiskPanel(
     let other_folder = external();
     let shown_mode = effective_disk_mode(mode(), other_folder);
     let has_folder = matches!(folder, GuideFolder::Set(_));
+    let compose_path = match &folder {
+        GuideFolder::Set(path) if bundled && !other_folder && path.starts_with("/music/") => {
+            Some(format!(".{path}"))
+        }
+        _ => None,
+    };
 
     rsx! {
         p { class: "mt-[4px] text-[13px] leading-[19.5px] text-beet-text-secondary break-words",
-            "{t.home_onboarding_disk_lead()}"
+            if let Some(path) = &compose_path {
+                "{t.home_onboarding_compose_folder(path)}"
+            } else {
+                "{t.home_onboarding_disk_lead()}"
+            }
         }
         div { class: "mt-[16px] flex min-w-0 flex-col gap-[12px] rounded-[12px] border border-beet-border-default bg-beet-sunken p-[14px] @min-[600px]:flex-row @min-[600px]:flex-wrap @min-[600px]:items-center @min-[600px]:justify-between",
             match &folder {
@@ -174,6 +185,7 @@ pub(super) fn DiskPanel(
         p {
             id: PATH_MISSING,
             role: "alert",
+            hidden: compose_path.is_some(),
             class: "mt-[4px] min-h-[18px] text-[13px] leading-[18px] text-beet-crimson-text break-words",
             if path_missing() {
                 "{t.home_onboarding_disk_empty_external_hint()}"
@@ -202,49 +214,53 @@ pub(super) fn DiskPanel(
                 }
             }
         }
-        div {
-            role: "radiogroup",
-            aria_label: "{t.home_onboarding_disk_mode_aria()}",
-            class: "mt-[4px] grid min-w-0 grid-cols-1 gap-[8px] @min-[600px]:grid-cols-3",
-            for option in ORDER {
-                DiskModeRadioCard {
-                    key: "{disk_mode_radio_id(option)}",
-                    id: disk_mode_radio_id(option).to_string(),
-                    selected: shown_mode == option,
-                    disabled: other_folder && option != LibraryImportMode::TagAndOrganize,
-                    title: match option {
-                        LibraryImportMode::TagInPlace => t.home_onboarding_disk_mode_inplace_title(),
-                        LibraryImportMode::TagAndOrganize => t.home_onboarding_disk_mode_organize_title(),
-                        _ => t.home_onboarding_disk_mode_asis_title(),
-                    }.to_string(),
-                    description: match option {
-                        LibraryImportMode::TagInPlace => t.home_onboarding_disk_mode_inplace_desc(),
-                        LibraryImportMode::TagAndOrganize if other_folder => t.home_onboarding_disk_external_mode(),
-                        LibraryImportMode::TagAndOrganize => t.home_onboarding_disk_mode_organize_desc(),
-                        _ => t.home_onboarding_disk_mode_asis_desc(),
-                    }.to_string(),
-                    badge: (option == LibraryImportMode::RegisterAsIs && !other_folder)
-                        .then(|| t.home_onboarding_disk_default_badge().to_string()),
-                    on_select: move |_| {
-                        if !*external.peek() {
-                            mode.set(option);
-                        }
-                    },
-                    on_step: move |forward| {
-                        if *external.peek() {
-                            return;
-                        }
-                        let next = step_disk_mode(option, forward);
-                        mode.set(next);
-                        focus_element_by_id(disk_mode_radio_id(next));
-                    },
+        // The review dialog already offers every mode. Start with untouched
+        // files and let the first listener make this decision only once.
+        if compose_path.is_none() {
+            div {
+                role: "radiogroup",
+                aria_label: "{t.home_onboarding_disk_mode_aria()}",
+                class: "mt-[4px] grid min-w-0 grid-cols-1 gap-[8px] @min-[600px]:grid-cols-3",
+                for option in ORDER {
+                    DiskModeRadioCard {
+                        key: "{disk_mode_radio_id(option)}",
+                        id: disk_mode_radio_id(option).to_string(),
+                        selected: shown_mode == option,
+                        disabled: other_folder && option != LibraryImportMode::TagAndOrganize,
+                        title: match option {
+                            LibraryImportMode::TagInPlace => t.home_onboarding_disk_mode_inplace_title(),
+                            LibraryImportMode::TagAndOrganize => t.home_onboarding_disk_mode_organize_title(),
+                            _ => t.home_onboarding_disk_mode_asis_title(),
+                        }.to_string(),
+                        description: match option {
+                            LibraryImportMode::TagInPlace => t.home_onboarding_disk_mode_inplace_desc(),
+                            LibraryImportMode::TagAndOrganize if other_folder => t.home_onboarding_disk_external_mode(),
+                            LibraryImportMode::TagAndOrganize => t.home_onboarding_disk_mode_organize_desc(),
+                            _ => t.home_onboarding_disk_mode_asis_desc(),
+                        }.to_string(),
+                        badge: (option == LibraryImportMode::RegisterAsIs && !other_folder)
+                            .then(|| t.home_onboarding_disk_default_badge().to_string()),
+                        on_select: move |_| {
+                            if !*external.peek() {
+                                mode.set(option);
+                            }
+                        },
+                        on_step: move |forward| {
+                            if *external.peek() {
+                                return;
+                            }
+                            let next = step_disk_mode(option, forward);
+                            mode.set(next);
+                            focus_element_by_id(disk_mode_radio_id(next));
+                        },
+                    }
                 }
             }
-        }
-        p { class: "mt-[16px] text-[13px] leading-[18px] text-beet-text-tertiary break-words",
-            match &folder {
-                GuideFolder::Set(folder) => t.home_onboarding_disk_empty_hint(folder),
-                _ => t.home_onboarding_disk_empty_hint_generic().to_string(),
+            p { class: "mt-[16px] text-[13px] leading-[18px] text-beet-text-tertiary break-words",
+                match &folder {
+                    GuideFolder::Set(folder) => t.home_onboarding_disk_empty_hint(folder),
+                    _ => t.home_onboarding_disk_empty_hint_generic().to_string(),
+                }
             }
         }
     }

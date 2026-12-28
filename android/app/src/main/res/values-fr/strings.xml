@@ -637,6 +637,8 @@
     <string name="android_settings_folder_hint_shared">Les autres apps peuvent lire les nouveaux titres, même si vous désinstallez Soulbeet. Le nettoyage peut supprimer les téléchargements temporaires et automatiques.</string>
     <string name="android_settings_folder_refused">Choisissez un dossier de ce téléphone et autorisez Soulbeet à y enregistrer de la musique.</string>
     <string name="android_settings_folder_saved">Dossier de téléchargement enregistré</string>
+    <string name="android_settings_follow_devices">Suivre les autres appareils</string>
+    <string name="android_settings_follow_devices_sub">Quand la musique est en pause sur ce téléphone, contrôler automatiquement l’appareil qui la joue.</string>
     <string name="android_settings_general_summary">Lecture, apparence et alertes</string>
     <string name="android_settings_history_failed">Impossible de confirmer votre choix pour l\'historique. Reconnectez-vous et réessayez.</string>
     <string name="android_settings_history_off">Aperçus Découverte exclus</string>

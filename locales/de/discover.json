@@ -695,6 +695,7 @@
   "home.onboarding.disk_mode_inplace_desc": "Aktualisiert die Tags über MusicBrainz und lässt jede Datei in ihrem Ordner.",
   "home.onboarding.disk_mode_asis_title": "Dateien unverändert lassen",
   "home.onboarding.disk_mode_asis_desc": "Titel hinzufügen, ohne Tags, Dateinamen oder Ordner zu ändern.",
+  "home.onboarding.compose_folder": "Kopiere deine Musik bei der Standardeinrichtung nach {path} neben compose.yaml und scanne den Ordner.",
   "home.onboarding.disk_empty_hint": "Ordner leer? Kopiere FLAC- oder MP3-Alben nach {path} auf deinem Server und klicke auf Scannen.",
   "home.onboarding.disk_empty_hint_generic": "Ordner leer? Kopiere FLAC- oder MP3-Alben in den Musikordner deines Servers und klicke auf Scannen.",
   "home.onboarding.mcp_lead": "Verbinde deinen Assistenten mit Soulbeet, wähle ein Thema und bitte um eine Playlist.",

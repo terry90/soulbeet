@@ -279,6 +279,13 @@ fn arriving(active_downloads: usize, active_library_import: bool) -> Option<Arri
     })
 }
 
+/// Older servers report only the default source's status and omit the list.
+fn local_files_only(health: &SystemHealth) -> bool {
+    !health.downloader_online
+        && health.downloader_failure.is_none()
+        && health.downloaders.is_empty()
+}
+
 fn is_navidrome_unconfigured(health: &SystemHealth) -> bool {
     let Some(failure) = health.navidrome_failure.as_ref() else {
         return false;
@@ -414,6 +421,16 @@ pub(crate) fn compute_setup_checklist_localized(
             label: t.home_checklist_downloader_label(),
             state: ChecklistState::Checking,
             summary: t.home_checklist_downloader_checking().to_string(),
+            detail: None,
+            cta_label: t.home_checklist_cta_open_connections(),
+            target_tab: SettingsTab::Connections,
+        }
+    } else if local_files_only(health) {
+        SetupChecklistItem {
+            id: "downloader",
+            label: t.home_checklist_downloader_label(),
+            state: ChecklistState::Ready,
+            summary: t.setup_local_only().to_owned(),
             detail: None,
             cta_label: t.home_checklist_cta_open_connections(),
             target_tab: SettingsTab::Connections,
@@ -792,6 +809,15 @@ fn HomeOnboarding(
     let studio = use_studio();
     let nav = use_navigator();
 
+    let health = ui::use_system_health();
+    let owner = try_use_context::<super::setup::BundledOwner>().is_some();
+    let mut sources = super::setup::use_sources(owner);
+    let mut editing = use_signal(|| false);
+    let local_only = sources().flatten().map_or_else(
+        || health.is_loaded() && local_files_only(&health.get()),
+        |state| state.enabled.is_empty(),
+    );
+
     // A read that fails later says nothing new, so the last answer stays and with it the guide.
     let mut known_folder = use_signal(|| None::<Option<String>>);
     let mut known_imports = use_signal(|| None::<api::ActiveImports>);
@@ -867,7 +893,7 @@ fn HomeOnboarding(
     let library_running = active.is_some_and(|a| a.library_batch_id.is_some());
     let active_downloads = count_active_downloads(&studio.downloads.read(), ids);
     let arriving = arriving(active_downloads, library_running);
-    let waiting = loading || hold.settles(arriving.is_some());
+    let waiting = loading || (owner && sources().is_none()) || hold.settles(arriving.is_some());
     let show_imports = active.is_some_and(|a| a.has_direct_playlist_jobs)
         || (library_running && active_downloads == 0);
     let search = || Route::SearchPage {
@@ -878,7 +904,22 @@ fn HomeOnboarding(
     };
 
     rsx! {
-        if let Some(error) = error {
+        if editing() {
+            button {
+                r#type: "button", class: "min-h-[44px] font-semibold text-beet-leaf-text hover:underline cursor-pointer {ui::FOCUS_RING}",
+                onclick: move |_| {
+                    sources.restart();
+                    editing.set(false);
+                },
+                "{t.settings_cancel()}"
+            }
+            super::setup::EditSources {
+                on_done: move |_| {
+                    sources.restart();
+                    editing.set(false);
+                }
+            }
+        } else if let Some(error) = error {
             div { role: "alert", class: "space-y-2 text-sm text-beet-text-secondary",
                 p { "{error}" }
                 button {
@@ -904,11 +945,28 @@ fn HomeOnboarding(
                     Some(Ok(None)) => GuideFolder::Missing,
                     _ => GuideFolder::Unknown,
                 },
-                first_way: if navidrome_state == NavidromeOnboardingState::Unconfigured {
+                first_way: if local_only || navidrome_state == NavidromeOnboardingState::Unconfigured {
                     StartingWay::Disk
+                } else if owner {
+                    StartingWay::Search
                 } else {
                     StartingWay::Playlist
                 },
+                on_search: (owner && !local_only).then(|| EventHandler::new(move |q: String| {
+                    nav.push(Route::SearchPage { query: crate::views::SearchRouteQuery::with_query(q) });
+                })),
+                sources: owner.then(|| rsx! {
+                    div { class: "mt-[12px] min-w-0 space-y-1",
+                        if let Some(state) = sources().flatten() {
+                            super::setup::SourceDetails { state }
+                        }
+                        button {
+                            r#type: "button", class: "min-h-[44px] text-[14px] font-semibold text-beet-leaf-text hover:underline cursor-pointer {ui::FOCUS_RING}",
+                            onclick: move |_| editing.set(true),
+                            "{t.setup_sources_manage()}"
+                        }
+                    }
+                }),
                 arriving,
                 on_preview,
                 on_disk: on_open_disk_import,
@@ -959,6 +1017,7 @@ pub fn HomePage() -> Element {
 
 #[component]
 fn SessionHome(user_id: String) -> Element {
+    let owner = try_use_context::<super::setup::BundledOwner>().is_some();
     let t = use_i18n();
     let locale = use_locale_signal();
     let auth = use_auth();
@@ -1108,7 +1167,9 @@ fn SessionHome(user_id: String) -> Element {
         .as_ref()
         .filter(|boot| boot.user_id == user_id)
         .map(|boot| boot.navidrome.is_some());
-    let check_albums = shelves_empty
+    // A single imported song can immediately generate mixes. Keep the actual
+    // album in reach until the new owner has listening history of their own.
+    let check_albums = (shelves_empty || (owner && recent_albums.is_empty()))
         && !offline_only
         && has_session == Some(true)
         && matches!(
@@ -1169,9 +1230,12 @@ fn SessionHome(user_id: String) -> Element {
     if waiting_health && library == HomeLibrary::Checking && health_stalled() == Some(true) {
         library = HomeLibrary::Unavailable;
     }
-    let albums = match newest_page {
-        Some(Ok(albums)) if library == HomeLibrary::RecentlyAdded => albums,
-        _ => recent_albums,
+    let show_newest = library == HomeLibrary::RecentlyAdded
+        || (library == HomeLibrary::Shelves && check_albums);
+    let albums = if show_newest {
+        newest_page.and_then(Result::ok).unwrap_or_default()
+    } else {
+        recent_albums
     };
     let has_music =
         home_ready && matches!(library, HomeLibrary::Shelves | HomeLibrary::RecentlyAdded);
@@ -1244,7 +1308,7 @@ fn SessionHome(user_id: String) -> Element {
         }
     }
     cards.retain(|card| !card.removed(player));
-    let recently_added = library == HomeLibrary::RecentlyAdded && cards.is_empty();
+    let recently_added = show_newest && cards.is_empty();
     // Navidrome's recent albums are a listening history without precise bookmarks.
     if recently_added || library == HomeLibrary::Shelves {
         for album in &albums {
@@ -1588,10 +1652,17 @@ fn SessionHome(user_id: String) -> Element {
                 open: import_modal_open,
                 initial_mode: import_modal_mode(),
                 initial_source_path: import_modal_source(),
-                on_started: move |_| {
-                    nav.push(Route::ActivityPage {
-                        tab: Some("imports".to_string()),
-                    });
+                on_started: move |batch: shared::library_import::LibraryImportBatch| {
+                    if owner && batch.mode == LibraryImportMode::RegisterAsIs {
+                        // Home follows the import and replaces the guide with the first
+                        // playable albums. Other modes may need decisions in Activity.
+                        studio.library_imports.started(batch);
+                        guide_hold.release_focus();
+                    } else {
+                        nav.push(Route::ActivityPage {
+                            tab: Some("imports".to_string()),
+                        });
+                    }
                 },
             }
 
@@ -1645,6 +1716,34 @@ mod tests {
         };
         let checklist = compute_setup_checklist(NavidromeStatus::Connected, &health);
         assert_eq!(checklist.ready_count(), 4);
+        assert!(!checklist.should_show());
+    }
+
+    #[test]
+    fn setup_guide_keeps_playlists_for_an_online_source_without_a_source_list() {
+        let legacy: SystemHealth = serde_json::from_value(serde_json::json!({
+            "navidrome_online": true, "downloader_online": true
+        }))
+        .unwrap();
+        assert!(!local_files_only(&legacy));
+    }
+
+    #[test]
+    fn setup_checklist_accepts_local_files_only() {
+        let health = SystemHealth {
+            navidrome_online: true,
+            importer: ImporterHealth {
+                level: HealthLevel::Ready,
+                ..Default::default()
+            },
+            storage: StorageHealth {
+                level: HealthLevel::Ready,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(local_files_only(&health));
+        let checklist = compute_setup_checklist(NavidromeStatus::Connected, &health);
         assert!(!checklist.should_show());
     }
 
@@ -1754,6 +1853,12 @@ mod tests {
         // When another component still needs attention, the card shows, and Navidrome stays Optional.
         let degraded_local = SystemHealth {
             downloader_online: false,
+            downloaders: vec![DownloaderHealth {
+                id: "slskd".into(),
+                name: "Soulseek".into(),
+                online: false,
+                failure: None,
+            }],
             importer: ImporterHealth {
                 level: HealthLevel::Ready,
                 ..Default::default()

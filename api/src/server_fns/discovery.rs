@@ -544,7 +544,7 @@ const SEASONAL_ALREADY_RUNNING_MAX_RETRIES: u8 = 3;
 #[derive(Debug, Default)]
 pub(crate) struct SeasonalGenerationOutcome {
     pub total_imported: u32,
-    /// Slugs that needed tracks (`needed > 0`) mapped to how many tracks were newly imported.
+    /// Completed refills and their import counts. Cancelled refills never start a dry-run cooldown.
     pub per_slug_imported: HashMap<String, u32>,
 }
 
@@ -3432,12 +3432,13 @@ async fn generate_seasonal_packs_with_work(
 
         let profile_label = format!("Seasonal:{}", def.slug);
         let mut pack_imported = 0usize;
+        let mut invalidated = false;
         let mut cand_cursor = 0usize;
         let mut searched_count = 0u32;
 
         for round in 0..2u32 {
             let remaining = needed.saturating_sub(pack_imported);
-            if remaining == 0 || cand_cursor >= candidates.len() {
+            if invalidated || remaining == 0 || cand_cursor >= candidates.len() {
                 break;
             }
             if let Some(failure) = crate::importer_health::blocking_failure().await {
@@ -3637,7 +3638,7 @@ async fn generate_seasonal_packs_with_work(
                     qt.release();
                     continue;
                 }
-                if pack_imported >= needed {
+                if invalidated || pack_imported >= needed {
                     if let Ok(src) = crate::server_fns::download::process::resolve_on_disk(
                         &qt.key.filename,
                         &download_base,
@@ -3716,6 +3717,16 @@ async fn generate_seasonal_packs_with_work(
                     }
                 }
 
+                let Some(mix_guard) =
+                    crate::core::contextual::lock_seasonal_import(&crate::db::DB, user_id, &def)
+                        .await
+                        .map_err(|e| run_database_failure(Stage::Import, e))?
+                else {
+                    invalidated = true;
+                    discard_download(&src, &download_base).await;
+                    qt.release();
+                    continue;
+                };
                 let outcome = IMPORT_QUEUE
                     .submit(ImportJob {
                         stamps: None,
@@ -3778,6 +3789,22 @@ async fn generate_seasonal_packs_with_work(
                     .await
                     .map_err(|e| run_database_failure(Stage::Import, e))?;
                 }
+                if pack_imported == 0 {
+                    if let Err(e) = ContextualMixStateRow::record_generation_in(
+                        &crate::db::DB,
+                        user_id,
+                        &def.slug,
+                        seasonal_expires_at.as_deref(),
+                    )
+                    .await
+                    {
+                        warn!(
+                            "Could not record seasonal mix '{}' for {user_id}: {e}",
+                            def.slug
+                        );
+                    }
+                }
+                drop(mix_guard);
                 let _ =
                     DiscoveryHistoryRow::record(user_id, &qt.artist, &qt.track, &profile_label)
                         .await;
@@ -3796,23 +3823,8 @@ async fn generate_seasonal_packs_with_work(
         )
         .await;
 
-        per_slug_imported.insert(def.slug.clone(), pack_imported as u32);
-
-        if pack_imported > 0 {
-            if let Err(e) = ContextualMixStateRow::upsert_playlist_id_in(
-                &crate::db::DB,
-                user_id,
-                &def.slug,
-                state.as_ref().and_then(|s| s.navidrome_playlist_id.as_deref()),
-                seasonal_expires_at.as_deref(),
-            )
-            .await
-            {
-                warn!(
-                    "Could not persist seasonal expiry metadata for '{}' (user {}): {}",
-                    def.slug, user_id, e
-                );
-            }
+        if !invalidated {
+            per_slug_imported.insert(def.slug.clone(), pack_imported as u32);
         }
     }
 

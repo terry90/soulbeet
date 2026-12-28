@@ -535,14 +535,6 @@ mod tests {
     #[tokio::test]
     async fn get_discovery_shows_the_end_of_the_listeners_own_season() {
         let lib = Library::new().await;
-        let staged = lib.root.join("music/alice/Discovery/Seasonal/polka/03.flac");
-        lib.pending_track("t1", "alice-music", "Seasonal:polka", &staged, None).await;
-        sqlx::query(
-            "UPDATE discovery_tracks SET created_at = '2026-09-05 20:00:00', pack_slug = 'polka'",
-        )
-        .execute(&lib.db)
-        .await
-        .unwrap();
         let mut end = Vec::new();
         for calendar in [Some(shared::recommendation::CalendarWindow::new(9, 1, 11, 30, 5)), None] {
             let mix = json!({
@@ -552,6 +544,20 @@ mod tests {
             let mix = serde_json::from_value(mix).unwrap();
             let alice = crate::core::test_ctx("alice");
             crate::core::contextual::upsert_mix_definition_in(&lib.db, &alice, mix).await.unwrap();
+            // A new mix cannot take over a folder with songs from a deleted mix.
+            if end.is_empty() {
+                let staged = lib
+                    .root
+                    .join("music/alice/Discovery/Seasonal/polka/03.flac");
+                lib.pending_track("t1", "alice-music", "Seasonal:polka", &staged, None)
+                    .await;
+                sqlx::query(
+                    "UPDATE discovery_tracks SET created_at = '2026-09-05 20:00:00', pack_slug = 'polka'",
+                )
+                .execute(&lib.db)
+                .await
+                .unwrap();
+            }
             let (app, token) = discovery_app(&lib, Arc::new(TestDiscovery::default())).await;
             let doc = document(&call_tool(app, &token, "get_discovery", json!({})).await);
             end.push(doc["pending"][0]["expires_at"].clone());

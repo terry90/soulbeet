@@ -175,6 +175,13 @@ async fn start_search(
     if waiting.len() >= FINDS_WAITING_PER_USER {
         return Err(too_many_waiting(waiting));
     }
+    let backend = (acquire.effects.backends())
+        .get(DEFAULT_DOWNLOAD_BACKEND)
+        .await
+        .map_err(|e| {
+            let f = backend_unavailable(Stage::SourceSearch, &e);
+            failure_of(f, Map::new(), &spec, &Failed::Elsewhere)
+        })?;
     let mut query = wanted.query();
     if let Err(f) = acquire.effects.hydrate(&mut query).await {
         let mut facts = Map::new();
@@ -183,13 +190,6 @@ async fn start_search(
         }
         return Err(failure_of(f, facts, &spec, &Failed::Elsewhere));
     }
-    let backend = (acquire.effects.backends())
-        .get(DEFAULT_DOWNLOAD_BACKEND)
-        .await
-        .map_err(|e| {
-            let f = backend_unavailable(Stage::SourceSearch, &e);
-            failure_of(f, Map::new(), &spec, &Failed::Elsewhere)
-        })?;
     let id = uuid::Uuid::new_v4().to_string();
     let run = SearchRun {
         id: id.clone(),
@@ -697,6 +697,11 @@ mod tests {
                 json!({"reference": reference}),
             )
         };
+        let off = BackendLookupError::Disabled("Soulseek".into());
+        let error = document(&find(&effects, off).await)["error"].clone();
+        assert_eq!(error["code"], "backend_not_configured");
+        assert_eq!(error["user_action"]["code"], "configure_backend");
+        assert_eq!(error["next"], json!([]));
         // No slskd URL saved: a person sets it.
         let unset =
             BackendLookupError::Backend(SoulseekError::NotConfigured(MissingSetting::Url).into());

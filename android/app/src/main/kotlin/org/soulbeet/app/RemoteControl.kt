@@ -14,6 +14,8 @@ import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SoulbeetMediaRepository
+import org.soulbeet.media.isSeasonal
+import org.soulbeet.media.leavesWithSeason
 
 /** How long a controlled device may be gone while this phone is connected. */
 internal const val DEVICE_RETURNS_WITHIN_MS = 60_000L
@@ -21,7 +23,7 @@ internal const val DEVICE_RETURNS_WITHIN_MS = 60_000L
 /** The songs nothing can be decided about now. */
 internal val AppUiState.decisionsOff: DecisionsOff
     get() = DecisionsOff(
-        leaving = removals.flatMapTo(HashSet()) { it.ids } + setOfNotNull(droppedThere),
+        leaving = removals.flatMapTo(HashSet()) { it.ids } + setOfNotNull(droppedHere, droppedThere),
         away = awayDevice?.snapshot?.songIds.orEmpty(),
     )
 
@@ -92,7 +94,9 @@ internal fun AppUiState.afterDrop(songId: String): AppUiState =
 
 /** A decision made on another device. The device that plays the song may repeat its old state for a while. */
 internal fun AppUiState.afterDecisionElsewhere(patch: FfiCurationPatch, songId: String): AppUiState = when {
-    patch.dropped == true -> afterDrop(songId)
+    patch.dropped == true -> afterDrop(songId).copy(
+        droppedHere = if (playback.currentTrackId == songId) songId else droppedHere,
+    )
     patch.kept == true || patch.starred == true -> copy(keptSongs = keptSongs + songId)
     else -> this
 }
@@ -114,6 +118,25 @@ internal fun AppUiState.withLibraryAnswer(
     remoteDiscoveryInfo = discovery,
     remoteQueueTracks = queue.withKept(keptSongs),
 )
+
+/** Sync can arrive before an older player stops reporting that a seasonal song waits. */
+internal fun AppUiState.afterRemoteSync(
+    id: String,
+    track: FfiTrack?,
+    pick: FfiDiscoveryTrack?,
+): AppUiState {
+    val seasonal = remoteDiscoveryInfo?.takeIf { it.songId == id }?.isSeasonal == true ||
+        remoteTrackDetails?.takeIf { it.id == id }?.leavesWithSeason == true
+    val fresh = withLibraryAnswer(track, pick, remoteQueueTracks)
+    return when {
+        !seasonal || pick != null || track?.isDiscovery == true -> fresh
+        // A Keep clears the pick before the first library lookup necessarily succeeds.
+        // Only a previously indexed song can be known to have disappeared from this device.
+        track == null && remoteTrackDetails?.id != id -> this
+        track == null -> fresh.afterDrop(id)
+        else -> fresh.copy(keptSongs = keptSongs + id)
+    }
+}
 
 /**
  * Takes every copy of the songs out of the queue of the controlled device, the last row first. Each

@@ -695,6 +695,7 @@
   "home.onboarding.disk_mode_inplace_desc": "Updates your files’ tags using MusicBrainz and leaves each file in its current folder.",
   "home.onboarding.disk_mode_asis_title": "Leave files untouched",
   "home.onboarding.disk_mode_asis_desc": "Add songs without changing their tags, names or folders.",
+  "home.onboarding.compose_folder": "With the default setup, copy your music into {path} next to compose.yaml, then scan the folder.",
   "home.onboarding.disk_empty_hint": "Folder empty? Copy FLAC or MP3 albums into {path} on your server and click Scan.",
   "home.onboarding.disk_empty_hint_generic": "Folder empty? Copy FLAC or MP3 albums into your server music folder and click Scan.",
   "home.onboarding.mcp_lead": "Connect your assistant to Soulbeet, then choose a theme and ask for a playlist.",
