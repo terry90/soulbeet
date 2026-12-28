@@ -127,6 +127,26 @@ impl HistoryState {
         Ok(())
     }
 
+    /// Keep the session ID used by pending plays and active playback, but bind
+    /// restored consent to the new credential before publishing it to callers.
+    pub(crate) async fn rebind(
+        &self,
+        pool: &SqlitePool,
+        expected: &SoulbeetAuth,
+        renewed: &SoulbeetAuth,
+    ) -> CoreResult<()> {
+        let Some(policy) = self.current() else {
+            return Ok(());
+        };
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        if read_history(&mut tx, expected).await?.as_ref() != Some(&policy) {
+            return Err(stale());
+        }
+        write_history(&mut tx, &policy, renewed).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub(crate) async fn invalidate(&self, pool: &SqlitePool) -> CoreResult<()> {
         {
             let mut snapshot = self.snapshot.write().unwrap();
@@ -251,25 +271,7 @@ impl SoulbeetCore {
         expected: SoulbeetAuth,
         renewed: SoulbeetAuth,
     ) -> CoreResult<bool> {
-        let mut current = self.soulbeet_auth.write().await;
-        if current.as_ref() != Some(&expected) {
-            return Ok(false);
-        }
-        if expected == renewed {
-            return Ok(true);
-        }
-        // Keep the session ID used by pending plays and active playback, but bind
-        // restored consent to the new credential before publishing it to callers.
-        if let Some(policy) = self.discovery_history_sync() {
-            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-            if read_history(&mut tx, &expected).await?.as_ref() != Some(&policy) {
-                return Err(stale());
-            }
-            write_history(&mut tx, &policy, &renewed).await?;
-            tx.commit().await?;
-        }
-        self.transfers.renew_auth(&mut current, renewed).await;
-        Ok(true)
+        self.transfers.renew_auth(expected, renewed).await
     }
 
     /// Return true if a late HTTP refusal can be retried under a renewed credential.

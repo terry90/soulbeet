@@ -1472,12 +1472,10 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(8), server.refusal.wait())
             .await
             .unwrap();
-        {
-            let mut auth = client.soulbeet_auth.write().await;
-            client
-                .renew_auth(&mut auth, SoulbeetAuth::Bearer("renewed".into()))
-                .await;
-        }
+        assert!(client
+            .renew_auth(signed_in("first").unwrap(), signed_in("renewed").unwrap())
+            .await
+            .unwrap());
         server.refuses.store(0, Ordering::SeqCst);
         server.refusal.wait().await;
         let _renewed = server.socket().await;

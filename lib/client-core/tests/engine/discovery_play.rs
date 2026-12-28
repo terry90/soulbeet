@@ -67,6 +67,17 @@ async fn fixture(
     let stub = Arc::new(StubState::default());
     let routes = Router::new()
         .route("/api/settings", get(settings))
+        .route(
+            "/api/users/password",
+            post(|State(history): State<Arc<History>>, headers: HeaderMap| async move {
+                assert_eq!(headers["cookie"], "auth_token=test-token");
+                if history.block.load(Ordering::SeqCst) {
+                    history.entered.notify_one();
+                    history.release.notified().await;
+                }
+                ([("set-cookie", "auth_token=changed-password; Path=/; HttpOnly")], "null")
+            }),
+        )
         .route("/api/client/discovery-classification", get(
             |State(h): State<Arc<History>>, Query(q): Query<HashMap<String,String>>| async move {
                 assert_eq!(q["expected_user_id"], "alice");
@@ -125,6 +136,54 @@ async fn renewing_auth_keeps_queued_plays_and_consent_across_a_cold_start() {
     let reopened = SoulbeetCore::init(config).await.unwrap();
     assert_eq!(reopened.discovery_history_sync(), Some(policy));
     assert_eq!(pending(&reopened).await, 1);
+}
+
+#[tokio::test]
+async fn password_change_then_renewal_keeps_queued_plays_across_a_cold_start() {
+    let dir = TempDir::new().unwrap();
+    let (_, _, mut config, core, play) = fixture(&dir).await;
+    let policy = core.discovery_history_sync().unwrap();
+    assert!(core.enqueue_discovery_play(play).await.unwrap());
+
+    let changed = core.change_password("old", "new").await.unwrap().unwrap();
+    assert_eq!(changed, "changed-password");
+    let renewed = SoulbeetAuth::SessionCookie("renewed".into());
+    assert!(core
+        .renew_soulbeet_auth(SoulbeetAuth::SessionCookie(changed), renewed.clone())
+        .await
+        .unwrap());
+    core.pool().close().await;
+
+    config.soulbeet_auth = Some(renewed);
+    config.offline_only = true;
+    let reopened = SoulbeetCore::init(config).await.unwrap();
+    assert_eq!(reopened.discovery_history_sync(), Some(policy));
+    assert_eq!(pending(&reopened).await, 1);
+}
+
+#[tokio::test]
+async fn password_change_cannot_restore_a_signed_out_session() {
+    let dir = TempDir::new().unwrap();
+    let (_, history, _, core, _) = fixture(&dir).await;
+    history.block.store(true, Ordering::SeqCst);
+    let logout = async {
+        history.entered.notified().await;
+        core.set_soulbeet_auth(None).await;
+        history.release.notify_one();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(core.change_password("old", "new"), logout)
+    })
+    .await
+    .unwrap();
+    assert!(result.is_err());
+    assert!(!core
+        .renew_soulbeet_auth(
+            SoulbeetAuth::SessionCookie("changed-password".into()),
+            SoulbeetAuth::SessionCookie("renewed".into())
+        )
+        .await
+        .unwrap());
 }
 
 #[tokio::test]

@@ -254,7 +254,8 @@ impl SoulbeetCore {
                 config.soulbeet_base_url.clone(),
                 soulbeet_auth.clone(),
             )
-            .with_one_star(sync.one_star.clone()),
+            .with_one_star(sync.one_star.clone())
+            .with_history(pool.clone(), sync.history.clone()),
         );
         let sources = transfers.sources();
         let playlist_imports = PlaylistImportsClient::new(
