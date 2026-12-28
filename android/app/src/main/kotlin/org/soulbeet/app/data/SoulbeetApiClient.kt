@@ -17,8 +17,10 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import org.soulbeet.app.SessionRenewal
 import org.soulbeet.core.FfiNavidromeCredentials
 import org.soulbeet.core.FfiOnlineAlbumMatch
+import org.soulbeet.media.SessionSignInRequired
 import org.soulbeet.media.SoulbeetHttp
 import org.soulbeet.media.isSoulbeetProxyUrl
 import java.io.IOException
@@ -385,7 +387,7 @@ data class CommitPlaylistImportResult(
  * and Taste DNA culture profile.
  */
 class SoulbeetApiClient(
-    private val httpClient: OkHttpClient = SoulbeetHttp.default.newBuilder()
+    httpClient: OkHttpClient = SoulbeetHttp.default.newBuilder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
@@ -394,7 +396,15 @@ class SoulbeetApiClient(
     /** After this a sign-in is taken back, as on the web and on the desktop. */
     private val signInLimit: Duration = 20.seconds,
 ) {
+    internal var sessions: SessionRenewal? = null
+
+    /** A final authorized removal and its receipt must never start a renewal during logout. */
+    internal fun forSignOut() = SoulbeetApiClient(sessionClient, ioDispatcher, signInLimit)
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    // OkHttp can forward custom headers across redirects. Session secrets belong to this server only.
+    private val sessionClient = httpClient.newBuilder().followRedirects(false).build()
 
     suspend fun login(
         baseUrl: String,
@@ -445,7 +455,7 @@ class SoulbeetApiClient(
         read: (Response, String) -> T,
     ): T {
         val reached = AtomicBoolean(false)
-        val client = httpClient.newBuilder()
+        val client = sessionClient.newBuilder()
             .callTimeout(signInLimit.inWholeMilliseconds, TimeUnit.MILLISECONDS)
             .eventListener(
                 object : EventListener() {
@@ -479,8 +489,16 @@ class SoulbeetApiClient(
         sendSignIn(request) { _, rawBody -> JSONObject(rawBody).getString("username") }
     }
 
-    // OkHttp can forward custom headers across redirects. Both secrets belong to this server only.
-    private val sessionClient = httpClient.newBuilder().followRedirects(false).build()
+    /** A native sync can also be refused by Navidrome. Check Soulbeet directly without renewing. */
+    internal suspend fun sessionRejected(config: PersistedAppConfig): Boolean = runInterruptible(ioDispatcher) {
+        if (!config.isConfigured || config.offlineOnly) return@runInterruptible false
+        runCatching {
+            val request = signInRequest(config.serverUrl, "api/auth/me").applyAuth(config).build()
+            val call = sessionClient.newCall(request)
+            call.timeout().timeout(8, TimeUnit.SECONDS)
+            call.execute().use { it.code == 401 }
+        }.getOrDefault(false)
+    }
 
     private fun sessionRequest(config: PersistedAppConfig, action: String, enrollment: String? = null): Request =
         Request.Builder()
@@ -548,10 +566,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url(urlBuilder.build())
                 .get()
-                .applyAuth(config)
                 .build()
 
-            sessionClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 if (!response.isSuccessful) throw HttpRefusal(response.code, null)
                 parseLyricsResponse(response.body?.string().orEmpty())
             }
@@ -575,10 +592,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url(url)
                 .get()
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Guard preview HTTP ${response.code}")
@@ -635,10 +651,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url(url)
                 .get()
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Album guard preview HTTP ${response.code}")
@@ -699,25 +714,23 @@ class SoulbeetApiClient(
         return postCuration(config, "drop", song)
     }
 
-    // Both are interruptible, because closing the app and signing out only wait for a moment.
     private suspend fun postCuration(config: PersistedAppConfig, action: String, body: JSONObject): Boolean =
-        runInterruptible(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             runCatching {
                 val request = Request.Builder()
                     .url("${normalizeBaseUrl(config.serverUrl)}/api/curation/$action")
                     .post(JSONObject().put("req", body).toString().toRequestBody(jsonMediaType))
-                    .applyAuth(config)
                     .build()
-                httpClient.newCall(request).execute().use { it.isSuccessful }
+                sendAs(config, request) { it.isSuccessful }
             }.getOrDefault(false)
         }
 
     /** Whether the server still has a song that was to be deleted. Null if it cannot tell now. */
-    suspend fun hasSong(config: PersistedAppConfig, songId: String): Boolean? = runInterruptible(Dispatchers.IO) {
+    suspend fun hasSong(config: PersistedAppConfig, songId: String): Boolean? = withContext(Dispatchers.IO) {
         runCatching {
             val url = "${normalizeBaseUrl(config.serverUrl)}/api/curation/guard-preview".toHttpUrlOrNull()!!
                 .newBuilder().addPathSegment(songId).build()
-            httpClient.newCall(Request.Builder().url(url).get().applyAuth(config).build()).execute().use { response ->
+            sendAs(config, Request.Builder().url(url).get().build()) { response ->
                 val answer = JSONObject(response.body?.string().orEmpty())
                 if (response.isSuccessful) {
                     val listeners = answer.optJSONArray("other_listeners")?.length() ?: 0
@@ -751,13 +764,12 @@ class SoulbeetApiClient(
                 .url("$base/api/curation/drop-album")
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .header("X-Idempotency-Key", idempotencyKey)
-                .applyAuth(config)
                 .build()
 
-            val dropClient = httpClient.newBuilder()
+            val dropClient = sessionClient.newBuilder()
                 .readTimeout(120, TimeUnit.SECONDS)
                 .build()
-            dropClient.newCall(request).execute().use { response ->
+            sendAs(config, request, dropClient, unauthorized = { throw ServerAnswerException(it.status) }) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw ServerAnswerException(response.code, refusalCode(raw))
@@ -813,13 +825,12 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/acquire-and-play")
                 .post(payload.toRequestBody(jsonMediaType))
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    return@use AcquireAndPlayOutcome.Failed(
+                    return@sendAs AcquireAndPlayOutcome.Failed(
                         message = extractErrorMessage(raw) ?: "Acquire failed (HTTP ${response.code})",
                         answer = raw,
                     )
@@ -832,7 +843,7 @@ class SoulbeetApiClient(
                     val songId = statusObj?.optNonNullString("navidrome_song_id").orEmpty()
                     val codec = statusObj?.optNonNullString("codec")
                     if (songId.isNotBlank()) {
-                        return@use AcquireAndPlayOutcome.AlreadyOwned(songId = songId, codec = codec)
+                        return@sendAs AcquireAndPlayOutcome.AlreadyOwned(songId = songId, codec = codec)
                     }
                 }
                 AcquireAndPlayOutcome.Started(
@@ -866,10 +877,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url(url)
                 .get()
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Mixes HTTP ${response.code}")
@@ -899,10 +909,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url(url)
                 .get()
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Mix playlist HTTP ${response.code}")
@@ -959,10 +968,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/discovery/seasonal/steer")
                 .post(payload.toRequestBody(jsonMediaType))
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Steer HTTP ${response.code}")
@@ -1011,9 +1019,8 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("${normalizeBaseUrl(config.serverUrl)}/$path")
                 .post(body.toString().toRequestBody(jsonMediaType))
-                .applyAuth(config)
                 .build()
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "HTTP ${response.code}")
@@ -1030,10 +1037,9 @@ class SoulbeetApiClient(
                 val request = Request.Builder()
                     .url("$base/api/discovery/progress")
                     .get()
-                    .applyAuth(config)
                     .build()
 
-                httpClient.newCall(request).execute().use { response ->
+                sendAs(config, request) { response ->
                     val raw = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         throw IOException(extractErrorMessage(raw) ?: "Discovery progress HTTP ${response.code}")
@@ -1082,10 +1088,9 @@ class SoulbeetApiClient(
                 val request = Request.Builder()
                     .url("$base/api/discovery/culture-profile")
                     .get()
-                    .applyAuth(config)
                     .build()
 
-                httpClient.newCall(request).execute().use { response ->
+                sendAs(config, request) { response ->
                     val raw = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         throw IOException(extractErrorMessage(raw) ?: "Profile HTTP ${response.code}")
@@ -1114,10 +1119,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/discovery/culture-profile")
                 .post(payload.toRequestBody(jsonMediaType))
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Update profile HTTP ${response.code}")
@@ -1146,10 +1150,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/playlists/create")
                 .post(payload.toRequestBody(jsonMediaType))
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request, unauthorized = { throw RefusedException(it.status, null) }) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw RefusedException.of(response.code, raw)
@@ -1178,10 +1181,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/playlists/update")
                 .post(payload.toRequestBody(jsonMediaType))
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Update playlist HTTP ${response.code}")
@@ -1204,10 +1206,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/playlists/delete")
                 .post(payload.toRequestBody(jsonMediaType))
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Delete playlist HTTP ${response.code}")
@@ -1231,10 +1232,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/playlists/add-tracks")
                 .post(payload.toRequestBody(jsonMediaType))
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Add tracks HTTP ${response.code}")
@@ -1259,10 +1259,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/playlists/remove-tracks")
                 .post(payload.toRequestBody(jsonMediaType))
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Remove tracks HTTP ${response.code}")
@@ -1281,6 +1280,36 @@ class SoulbeetApiClient(
             songCount = obj.optInt("song_count", 0).coerceAtLeast(0),
             duration = obj.optInt("duration", 0).coerceAtLeast(0),
         )
+
+    /** Sign each attempt with the current credential. A refused write can renew but must never be replayed. */
+    private suspend fun <T> sendAs(
+        config: PersistedAppConfig,
+        request: Request,
+        client: OkHttpClient = sessionClient,
+        unauthorized: (HttpRefusal) -> T = { throw it },
+        read: (Response) -> T,
+    ): T {
+        // Interruptible so closing the app and signing out need not wait for an outbox request.
+        suspend fun send(active: PersistedAppConfig): T = runInterruptible {
+            val signed = request.newBuilder().applyAuth(active).build()
+            client.newCall(signed).execute().use { response ->
+                if (response.code == 401) throw HttpRefusal(401, null)
+                read(response)
+            }
+        }
+
+        val renewal = sessions
+        val retry = request.method == "GET" || request.method == "HEAD"
+        return try {
+            if (renewal != null && config.isConfigured) renewal.authenticated(config, retry, ::send)
+            else send(config)
+        } catch (_: SessionSignInRequired) {
+            unauthorized(HttpRefusal(401, null))
+        } catch (failure: HttpRefusal) {
+            if (failure.status != 401) throw failure
+            unauthorized(failure)
+        }
+    }
 
     private fun Request.Builder.applyAuth(config: PersistedAppConfig): Request.Builder {
         header("Accept", "application/json")
@@ -1303,9 +1332,9 @@ class SoulbeetApiClient(
         body: JSONObject?,
         read: (status: Int, body: String) -> T,
     ): T = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url("${normalizeBaseUrl(config.serverUrl)}/$path").applyAuth(config)
+        val request = Request.Builder().url("${normalizeBaseUrl(config.serverUrl)}/$path")
         if (body != null) request.post(body.toString().toRequestBody(jsonMediaType))
-        httpClient.newCall(request.build()).execute().use { response ->
+        sendAs(config, request.build(), unauthorized = { read(it.status, "") }) { response ->
             read(response.code, response.body?.string().orEmpty())
         }
     }
@@ -1564,11 +1593,11 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url(normalizeBaseUrl(config.serverUrl) + path)
                 .apply { if (body != null) post(body.toString().toRequestBody(jsonMediaType)) }
-                .applyAuth(config)
-                .header("Accept", "application/json")
                 .build()
-            val patient = httpClient.newBuilder().readTimeout(180, TimeUnit.SECONDS).build()
-            patient.newCall(request).execute().use { response ->
+            val patient = sessionClient.newBuilder().readTimeout(180, TimeUnit.SECONDS).build()
+            sendAs(config, request, patient, unauthorized = {
+                throw PlaylistImportException(ImportFailure.of(it.status, null))
+            }) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw PlaylistImportException(ImportFailure.of(response.code, refusalCode(raw)))
@@ -1730,10 +1759,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/vibe/capabilities")
                 .get()
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw HttpRefusal.from(response.code, raw)
@@ -1755,10 +1783,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/vibe/preview")
                 .post(payload.toRequestBody(jsonMediaType))
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw HttpRefusal.from(response.code, raw)
@@ -1778,10 +1805,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/vibe/save-mix")
                 .post(payload.toRequestBody(jsonMediaType))
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw HttpRefusal.from(response.code, raw)
@@ -1808,10 +1834,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url(url)
                 .get()
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Track sound profile HTTP ${response.code}")
@@ -1829,10 +1854,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/vibe/your-sound")
                 .get()
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Your Sound HTTP ${response.code}")
@@ -1850,10 +1874,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/discovery/mix-definitions")
                 .get()
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Living Mixes HTTP ${response.code}")
@@ -1879,10 +1902,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/discovery/mix-definitions")
                 .post(payload.toRequestBody(jsonMediaType))
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw HttpRefusal.from(response.code, raw)
@@ -1903,10 +1925,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/discovery/mix-definitions/delete")
                 .post(payload.toRequestBody(jsonMediaType))
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Delete Living Mix HTTP ${response.code}")
@@ -1929,10 +1950,9 @@ class SoulbeetApiClient(
             val request = Request.Builder()
                 .url("$base/api/discovery/mix-definitions/enabled")
                 .post(payload.toRequestBody(jsonMediaType))
-                .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sendAs(config, request) { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException(extractErrorMessage(raw) ?: "Toggle Living Mix HTTP ${response.code}")

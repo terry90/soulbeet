@@ -85,7 +85,9 @@ internal fun TvHome(
     onNowPlaying: () -> Unit,
     onPlay: (TvCard) -> Unit,
     onRetry: () -> Unit,
+    onSignIn: () -> Unit,
 ) {
+    val needsSignIn = state.needsSignIn && !state.config.offlineOnly
     val split = remote != null || !state.playback.currentTrackId.isNullOrBlank()
     val first = playlists.firstOrNull() ?: mixes.firstOrNull()
     val side = remember { FocusRequester() }
@@ -137,9 +139,10 @@ internal fun TvHome(
                 }
                 if (first == null) {
                     EmptyShelves(
-                        busy = state.isSyncing || state.isCompletingInitialSync,
+                        busy = !needsSignIn && (state.isSyncing || state.isCompletingInitialSync),
                         focusRetry = !split,
-                        onRetry = onRetry,
+                        needsSignIn = needsSignIn,
+                        onRetry = if (needsSignIn) onSignIn else onRetry,
                     )
                 } else {
                     val playlistId = state.activePlayingPlaylistId ?: FAVORITES_CARD.takeIf {
@@ -190,7 +193,20 @@ internal fun TvHome(
                     reconnecting = true
                 }
             }
-            if (!split && (connected || reconnecting)) {
+            if (needsSignIn && first != null) {
+                Row(
+                    Modifier.width(rowWidth - margin),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    TvAction(stringResource(R.string.android_onboarding_sign_in), onSignIn)
+                    Text(
+                        stringResource(R.string.errors_session_expired),
+                        style = LocalSoulbeetTypography.current.body,
+                        color = LocalSoulbeetColors.current.textPrimary,
+                    )
+                }
+            } else if (!needsSignIn && !split && (connected || reconnecting)) {
                 val colors = LocalSoulbeetColors.current
                 Row(
                     Modifier.width(rowWidth - margin).padding(start = 6.dp, top = 14.dp),
@@ -441,7 +457,7 @@ internal fun TvAction(
 }
 
 @Composable
-private fun EmptyShelves(busy: Boolean, focusRetry: Boolean, onRetry: () -> Unit) {
+private fun EmptyShelves(busy: Boolean, focusRetry: Boolean, needsSignIn: Boolean, onRetry: () -> Unit) {
     val focus = remember { FocusRequester() }
     Column(
         Modifier.fillMaxSize().padding(horizontal = 30.dp),
@@ -449,12 +465,19 @@ private fun EmptyShelves(busy: Boolean, focusRetry: Boolean, onRetry: () -> Unit
         verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
     ) {
         Text(
-            stringResource(if (busy) R.string.android_home_syncing_library else R.string.android_tv_empty),
+            stringResource(
+                when {
+                    needsSignIn -> R.string.errors_session_expired
+                    busy -> R.string.android_home_syncing_library
+                    else -> R.string.android_tv_empty
+                },
+            ),
             style = LocalSoulbeetTypography.current.titleMd,
             color = LocalSoulbeetColors.current.textSecondary,
         )
         if (!busy) {
-            TvAction(stringResource(R.string.android_common_retry), onRetry, Modifier.focusRequester(focus))
+            val label = if (needsSignIn) R.string.android_onboarding_sign_in else R.string.android_common_retry
+            TvAction(stringResource(label), onRetry, Modifier.focusRequester(focus))
             LaunchedEffect(focusRetry) { if (focusRetry) focus.requestFocusIfPresent() }
         }
     }

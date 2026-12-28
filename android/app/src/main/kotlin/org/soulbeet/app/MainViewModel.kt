@@ -70,7 +70,6 @@ import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.DiscoveryCacheStore
 import org.soulbeet.app.data.DiscoveryProgressUi
 import org.soulbeet.app.data.FailedSignIn
-import org.soulbeet.app.data.HttpRefusal
 import org.soulbeet.app.data.SignInException
 import org.soulbeet.app.data.sessionClaims
 import org.soulbeet.app.data.FavoriteEraPortraitUi
@@ -217,6 +216,7 @@ import org.soulbeet.core.FfiTransferState
 import org.soulbeet.core.FfiUserNotification
 import org.soulbeet.core.FfiWaiting
 import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.media.SessionSignInRequired
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.AutoCustomActions
@@ -1345,7 +1345,11 @@ class MainViewModel @JvmOverloads constructor(
             apiClient.createPlaylist(config = config, name = name, songIds = songIds).map { it.name }
         }
     internal var openCoreAction: suspend (PersistedAppConfig) -> CoreClient =
-        { SoulbeetCoreProvider.open(it.toFfiClientConfig(appContext), prefsStore.audioStorage) }
+        { config ->
+            SoulbeetCoreProvider.open(config.toFfiClientConfig(appContext), prefsStore.audioStorage) {
+                SessionCoreClient(it, sessions)
+            }
+        }
     internal var removeTrackFromQueueAction: (String) -> Unit = { mediaBridge.removeTrackFromQueue(it) }
     internal var removeUpcomingTrackFromQueueAction: (String) -> Unit = {
         mediaBridge.removeUpcomingTrackFromQueue(it)
@@ -1621,6 +1625,7 @@ class MainViewModel @JvmOverloads constructor(
 
     private val libraryImportController = LibraryImportController(
         scope = viewModelScope,
+        prepare = { sessions.prepareCore(it) },
         readState = { _uiState.value },
         updateState = { transform -> _uiState.update(transform) },
         coreProvider = { SoulbeetCoreProvider.getOrNull() },
@@ -1693,6 +1698,12 @@ class MainViewModel @JvmOverloads constructor(
     private var nextQueueUndo = 0L
 
     init {
+        apiClient.sessions = sessions
+        viewModelScope.launch {
+            sessions.rejected.collect {
+                _uiState.update { state -> state.copy(needsSignIn = sessions.needsSignIn(state.config)) }
+            }
+        }
         mediaBridge.onMusicChosen = musicChosen
         SoulbeetMediaRepository.shared.onMusicChosen = musicChosen
         mediaBridge.connect()
@@ -1725,7 +1736,7 @@ class MainViewModel @JvmOverloads constructor(
                             cfg.copy(localePreference = it.config.localePreference)
                         } else cfg,
                         liveWeatherLocationEnabled = cfg.liveWeatherLocationEnabled,
-                        needsSignIn = it.needsSignIn && !changed,
+                        needsSignIn = sessions.needsSignIn(cfg),
                         signingBackIn = it.signingBackIn && !changed,
                     )
                 }
@@ -2367,10 +2378,19 @@ class MainViewModel @JvmOverloads constructor(
                     it.copy(config = current, connecting = null, failedSignIn = null, needsSignIn = false, signingBackIn = false)
                 }
                 if (_uiState.value.showLyricsPanel) fetchCurrentTrackLyrics()
+                val pending = interruptedRefresh
+                interruptedRefresh = null
                 if (core != null) {
                     connectWsIfOnline(core, current, force = true)
-                    refreshBootstrapFromCore(core, backfillRole = true)
+                    DiscoveryPlayWorker.recover(appContext, core)
+                    if (pending == null) {
+                        refreshBootstrapFromCore(core, backfillRole = true)
+                        // A worker may have parked the outbox or a download while the user was away.
+                        runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
+                        runCatching { SoulbeetWorkScheduler.enqueueManualPins(appContext, onlyIfIdle = true) }
+                    }
                 }
+                if (pending != null) refresh(pending)
                 return
             }
 
@@ -2559,6 +2579,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** First whatever could still bring music, then the music. A decision that is being written down goes on. */
     private fun leaveAccount() {
+        interruptedRefresh = null
         sessionGen.incrementAndGet()
         SoulbeetCoreProvider.getOrNull()?.let { core ->
             runCatching { core.setWeatherCoordinates(null, null) }
@@ -2651,7 +2672,9 @@ class MainViewModel @JvmOverloads constructor(
             }
             runCatching { core?.close() }
         }
-        signOut.tellServer(apiClient, account)
+        sessions.forget()
+        val leaving = runCatching { prefsStore.leavingAccount() }.getOrNull()
+        signOut.tellServer(apiClient, leaving?.takeIf { it.isConfigured && it.account == account.account } ?: account)
         savedLink?.join()
         forgetAccount(appContext, prefsStore, shareNotificationStateStore, ioDispatcher) { cancelShareNotificationWorkAction() }
         connectController.accountLeft()
@@ -2874,6 +2897,8 @@ class MainViewModel @JvmOverloads constructor(
             false
         } catch (e: CancellationException) {
             throw e
+        } catch (_: SessionSignInRequired) {
+            null
         } catch (e: Exception) {
             // It answered, and signing in again has a place of its own.
             if (e is FfiException.ServerHttp && e.status.toInt() in 400..499) null else false
@@ -4535,6 +4560,17 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** A pull that could not start can continue after sign-in. Never replay a drain already attempted. */
+    private data class Refresh(
+        val forceFull: Boolean = false,
+        val aboveTracks: Boolean = false,
+        val asked: Boolean = true,
+        val discovery: Boolean = false,
+        val drain: Boolean = true,
+    )
+
+    private var interruptedRefresh: Refresh? = null
+
     fun refreshDiscoverNow() {
         val cfg = _uiState.value.config
         if (!cfg.isConfigured) return
@@ -4542,98 +4578,101 @@ class MainViewModel @JvmOverloads constructor(
             showNotice(needsServer(cfg))
             return
         }
-        discoverRefreshJob?.cancel()
-        val gen = discoverRefreshGen.incrementAndGet()
-        _uiState.update { it.copy(isRefreshingDiscovery = true) }
-        refreshRemoteDiscoveryData()
-        val metaJob = discoveryMetaJob
-        discoverRefreshJob = viewModelScope.launch {
-            try {
-                val core = SoulbeetCoreProvider.getOrNull()
-                if (core != null) {
-                    pushWeatherCoordinatesToCore(core, cfg)
-                    val localeGenBefore = localeChangeGen.get()
-                    val syncOk = withContext(Dispatchers.IO) {
-                        runCatching {
-                            SoulbeetWorkScheduler.drainOutbox(appContext, core)
-                            SoulbeetWorkScheduler.syncLibrary(appContext, core)
-                        }.isSuccess
-                    }
-                    if (discoverRefreshGen.get() == gen) {
-                        if (syncOk) {
-                            reconcileLocaleFromCore(core, localeGenBefore)
-                        }
-                        refreshLibrarySnapshot()
-                    }
+        refresh(Refresh(discovery = true))
+    }
+
+    /** [aboveTracks] puts failures above Tracks. [isAsked] requests feedback for a manual refresh. */
+    fun triggerManualSync(forceFull: Boolean = false, aboveTracks: Boolean = false, isAsked: Boolean = true) {
+        refresh(Refresh(forceFull, aboveTracks, isAsked))
+    }
+
+    private fun refresh(request: Refresh) {
+        if (request.discovery) {
+            discoverRefreshJob?.cancel()
+            val gen = discoverRefreshGen.incrementAndGet()
+            _uiState.update { it.copy(isRefreshingDiscovery = true) }
+            discoverRefreshJob = viewModelScope.launch {
+                try {
+                    runRefresh(request)
+                } finally {
+                    if (discoverRefreshGen.get() == gen) _uiState.update { it.copy(isRefreshingDiscovery = false) }
                 }
-                metaJob?.join()
-            } finally {
-                if (discoverRefreshGen.get() == gen) {
-                    _uiState.update { it.copy(isRefreshingDiscovery = false) }
+            }
+        } else {
+            if (_uiState.value.isSyncing || manualSyncJob?.isActive == true) return
+            val session = sessionGen.get()
+            manualSyncJob = viewModelScope.launch {
+                _uiState.update { it.copy(isSyncing = true, librarySyncFailed = false) }
+                try {
+                    runRefresh(request)
+                } finally {
+                    if (sessionGen.get() == session) _uiState.update { it.copy(isSyncing = false) }
                 }
             }
         }
     }
 
-    /**
-     * [aboveTracks] says a failure in the line above the Tracks list, where it was asked for.
-     * [isAsked] tells the end, because the listener waits for it.
-     */
-    fun triggerManualSync(forceFull: Boolean = false, aboveTracks: Boolean = false, isAsked: Boolean = true) {
-        if (_uiState.value.isSyncing || manualSyncJob?.isActive == true) return
+    private suspend fun runRefresh(request: Refresh) {
         val session = sessionGen.get()
-        manualSyncJob = viewModelScope.launch {
-            _uiState.update { it.copy(isSyncing = true, librarySyncFailed = false) }
-            try {
-                val current = coreClientProvider()
-                val core = current ?: withContext(ioDispatcher) { SoulbeetCoreProvider.awaitOrNull() }
-                if (sessionGen.get() != session) return@launch
-                if (core == null) {
-                    _uiState.update { it.copy(libraryOpenFailed = true) }
-                    return@launch
-                }
-                if (current == null || _uiState.value.libraryOpenFailed) {
-                    attachCoreListener(core)
-                    refreshLibrarySnapshot()
-                }
-                if (core.isOfflineOnly()) {
-                    showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_refresh_offline))
-                    return@launch
-                }
-                pushWeatherCoordinatesToCore(core, _uiState.value.config)
-                val localeGenBefore = localeChangeGen.get()
-                libraryTracks.syncStarted()
-                withContext(ioDispatcher) {
-                    SoulbeetWorkScheduler.drainOutbox(appContext, core)
-                    SoulbeetWorkScheduler.syncLibrary(appContext, core, forceFull)
-                }
-                if (sessionGen.get() != session) return@launch
-                libraryTracks.synced()
-                reconcileLocaleFromCore(core, localeGenBefore)
-                setFavoritesOutdated(false)
+        var resume = request
+        try {
+            val current = coreClientProvider()
+            val core = current ?: withContext(ioDispatcher) { SoulbeetCoreProvider.awaitOrNull() }
+            if (sessionGen.get() != session) return
+            if (core == null) {
+                _uiState.update { it.copy(libraryOpenFailed = true) }
+                return
+            }
+            if (current == null || _uiState.value.libraryOpenFailed) {
+                attachCoreListener(core)
                 refreshLibrarySnapshot()
+            }
+            if (core.isOfflineOnly() || _uiState.value.staysOffline) {
+                showNotice(localized(R.string.android_library_refresh_offline))
+                return
+            }
+            if (!request.discovery) libraryTracks.syncStarted()
+            // Check before starting any parallel metadata reads or handing edits to the native outbox.
+            val config = _uiState.value.config
+            if (config.isConfigured) sessions.prepareCore(core, config, manual = request.asked)
+            if (sessionGen.get() != session) return
+            if (request.discovery) refreshRemoteDiscoveryData()
+            pushWeatherCoordinatesToCore(core, _uiState.value.config)
+            val localeGenBefore = localeChangeGen.get()
+            resume = request.copy(drain = false)
+            withContext(ioDispatcher) {
+                if (request.drain) SoulbeetWorkScheduler.drainOutbox(appContext, core)
+                SoulbeetWorkScheduler.syncLibrary(appContext, core, request.forceFull)
+            }
+            if (sessionGen.get() != session) return
+            libraryTracks.synced()
+            reconcileLocaleFromCore(core, localeGenBefore)
+            setFavoritesOutdated(false)
+            refreshLibrarySnapshot()
+            if (request.discovery) {
+                discoveryMetaJob?.join()
+            } else {
                 refreshResume()
                 refreshRemoteDiscoveryData()
                 warmCoverArtInBackground(core)
-                if (isAsked) showNotice(LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_refresh_done))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (err: Exception) {
-                if (sessionGen.get() == session) {
-                    _uiState.update { it.copy(librarySyncFailed = true) }
-                    android.util.Log.w("SoulbeetSync", "Library refresh failed (${err.javaClass.simpleName})")
-                    setFavoritesOutdated(true)
-                    val said = libraryTracks.syncFailed() && aboveTracks
-                    if (!said) {
-                        showNotice(
-                            LocalizedContext.wrapSaved(appContext).getString(R.string.android_library_refresh_failed),
-                            isError = true,
-                        )
-                    }
-                }
-            } finally {
-                if (sessionGen.get() == session) _uiState.update { it.copy(isSyncing = false) }
+                if (request.asked) showNotice(localized(R.string.android_library_refresh_done))
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Exception) {
+            if (sessionGen.get() != session) return
+            if (sessions.needsSignIn(_uiState.value.config)) {
+                if (request.asked) interruptedRefresh = resume
+                _uiState.update { it.copy(needsSignIn = true, librarySyncFailed = false) }
+                return
+            }
+            android.util.Log.w("SoulbeetSync", "Library refresh failed (${err.javaClass.simpleName})")
+            if (!request.discovery) {
+                _uiState.update { it.copy(librarySyncFailed = true) }
+                setFavoritesOutdated(true)
+                if (libraryTracks.syncFailed() && request.aboveTracks) return
+            }
+            showNotice(localized(R.string.android_library_refresh_failed), isError = true)
         }
     }
 
@@ -6734,7 +6773,8 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The app closes or the session ends, so the outbox is too late for what is still open. */
     private suspend fun sendLastRemoval(cfg: PersistedAppConfig, action: PendingDropAction) {
-        if (leavesOffline || !apiClient.sendRemoval(cfg, action)) return
+        val api = if (signOut.isRunning) apiClient.forSignOut() else apiClient
+        if (leavesOffline || !api.sendRemoval(cfg, action)) return
         waitingRemovals.forget(accountOf(cfg), action)
         if (action.leavesLists && action.trackId.isNotBlank()) {
             runCatching { coreClientProvider()?.deleteTracksLocal(listOf(action.trackId)) }
@@ -6787,8 +6827,9 @@ class MainViewModel @JvmOverloads constructor(
         val there = ConcurrentHashMap<PendingDropAction, Boolean>()
         withContext(ioDispatcher) {
             withTimeoutOrNull(LAST_QUESTION_MS) {
+                val receipts = apiClient.forSignOut()
                 doubtful.forEach { action ->
-                    launch { apiClient.hasSong(cfg, action.trackId)?.let { there[action] = it } }
+                    launch { receipts.hasSong(cfg, action.trackId)?.let { there[action] = it } }
                 }
             }
         }
@@ -10044,9 +10085,12 @@ class MainViewModel @JvmOverloads constructor(
     // =========================================================================
 
     fun onLyricsAction() {
+        if (_uiState.value.needsSignIn) signInAgain() else fetchCurrentTrackLyrics()
+    }
+
+    fun signInAgain() {
         val state = _uiState.value
-        if (!state.needsSignIn) return fetchCurrentTrackLyrics()
-        if (!state.config.offlineOnly && state.config.isConfigured) {
+        if (state.needsSignIn && !state.staysOffline && state.config.isConfigured) {
             _uiState.update { it.copy(signingBackIn = true, failedSignIn = null) }
         }
     }
@@ -10084,22 +10128,12 @@ class MainViewModel @JvmOverloads constructor(
                     state.config.isConfigured && state.config.account == cfg.account
             }
             try {
-                var current = sessions.current(cfg) ?: return@launch
+                val answer = apiClient.fetchLyrics(cfg, songId, pb.artist, pb.title)
                 if (!stillHere()) return@launch
-                var answer = apiClient.fetchLyrics(current, songId, pb.artist, pb.title)
-                if ((answer.exceptionOrNull() as? HttpRefusal)?.status == 401 && stillHere()) {
-                    val renewed = sessions.current(current, rejected = true) ?: return@launch
-                    if (!renewed.sameSession(current) && stillHere()) {
-                        current = renewed
-                        answer = apiClient.fetchLyrics(current, songId, pb.artist, pb.title)
-                    }
-                }
-                if (!prefsStore.getSnapshot().sameSession(current) || !stillHere()) return@launch
                 val failure = answer.exceptionOrNull()
-                val expired = (failure as? HttpRefusal)?.status == 401
                 _uiState.update {
+                    val expired = sessions.needsSignIn(it.config)
                     it.copy(
-                        config = it.config.copy(authToken = current.authToken, renewalToken = current.renewalToken),
                         lyricsData = answer.getOrNull(),
                         lyricsFetched = true,
                         needsSignIn = expired,

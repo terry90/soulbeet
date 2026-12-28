@@ -9,7 +9,7 @@ Soulbeet can read your songs again when Navidrome hides the library folder from 
 - **Imports**: Use Check library again to find a song Navidrome has already indexed.
 - **Discovery**: Soulbeet can check which songs you own and read your listening history for seasonal mixes.
 - **File safety**: If Soulbeet can’t verify a song’s location, it leaves the file in place.
-- **Android**: Your sign-in renews automatically. If it already expired, sign in from Lyrics without losing your queue or downloads. Turn on Follow other devices in Settings > Advanced to control the device playing music and keep your place in a paused queue.
+- **Android**: Your sign-in renews automatically, even during background sync. If you need to sign in again, you can pick up where you left off without losing your queue or downloads. Turn on Follow other devices in Settings > Advanced to control the device playing music and keep your place in a paused queue.
 
 ## 1.0.0 - 2026-12-20
 

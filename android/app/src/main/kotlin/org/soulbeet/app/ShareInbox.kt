@@ -21,6 +21,7 @@ import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiNotificationListPage
 import org.soulbeet.core.FfiUserNotification
 import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.media.SessionSignInRequired
 
 /** How long a request may go without an answer. */
 private const val ANSWER_WAIT_MS = 15_000L
@@ -150,6 +151,8 @@ class ShareInbox internal constructor(
                 ?: Answer.Unclear
         } catch (e: CancellationException) {
             throw e
+        } catch (_: SessionSignInRequired) {
+            Answer.Refused
         } catch (e: FfiException) {
             if (e.isRefusal()) Answer.Refused else Answer.Unclear
         } catch (_: Exception) {

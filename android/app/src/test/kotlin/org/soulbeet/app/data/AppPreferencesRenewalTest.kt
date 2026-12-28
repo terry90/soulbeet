@@ -118,11 +118,21 @@ class AppPreferencesRenewalTest {
             val retry = checkNotNull(store.pendingEnrollment(cookieOnly))
             assertFalse(enrollment == retry)
             val anotherLogin = store.login()
-            val next = checkNotNull(store.pendingEnrollment(anotherLogin))
-            assertFalse(retry == next)
+            enrollment = checkNotNull(store.pendingEnrollment(anotherLogin))
+            assertFalse(retry == enrollment)
+            assertNull(store.getSnapshot().renewalToken)
+            assertNull(store.leavingAccount())
             store.beginSignOut()
             assertNull(store.pendingEnrollment(anotherLogin))
-            assertFalse(file.readText().contains(next.reversed()))
+            assertNull(store.getSnapshot().renewalToken)
+            assertEquals(enrollment, store.leavingAccount()?.renewalToken)
+        }
+        openStore { store ->
+            assertFalse(store.getSnapshot().isConfigured)
+            assertEquals(enrollment, store.leavingAccount()?.renewalToken)
+            store.clearSession()
+            assertNull(store.leavingAccount())
+            assertFalse(file.readText().contains(enrollment.reversed()))
         }
     }
 

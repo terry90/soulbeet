@@ -35,8 +35,12 @@ import org.soulbeet.app.data.SignInFailure
 import org.soulbeet.app.data.SignInPlace
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
+import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiClientBootstrap
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiHttpHeader
+import org.soulbeet.core.FfiPlaybackSource
+import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.MediaPlaybackUiState
 import java.io.File
@@ -66,6 +70,7 @@ class SignInViewModelTest {
         return "e30." + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(claims.toByteArray()) + ".test"
     }
     private val renewed = session(30)
+    private var loginCookie = "session"
     private lateinit var api: SoulbeetApiClient
     private val asked = CopyOnWriteArrayList<String>()
     private val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
@@ -116,7 +121,7 @@ class SignInViewModelTest {
                 held[chain.request().url.encodedPath]?.await(10, TimeUnit.SECONDS)
                 val path = chain.request().url.encodedPath
                 if (path == LYRICS) lyricAuth += chain.request().header("Authorization") ?: chain.request().header("Cookie")
-                val cookie = if (path == REFRESH) renewed else "session"
+                val cookie = if (path == REFRESH) renewed else loginCookie
                 val body = when {
                     path != LYRICS -> """{"auth_token":"t","auth_kind":"bearer","user_id":"u","username":"$listener","role":"user"}"""
                     refused[path] != null -> "Invalid token: ExpiredSignature"
@@ -167,6 +172,95 @@ class SignInViewModelTest {
     }
 
     private suspend fun MainViewModel.failure(): FailedSignIn = uiState.first { it.failedSignIn != null }.failedSignIn!!
+
+    private suspend fun pullBeforeExpiryCheck(registered: Boolean): MainViewModel {
+        val model = model(bootstrap = null)
+        val client = object : org.soulbeet.corebindings.CoreClient by core {
+            override suspend fun drainOutbox(): org.soulbeet.core.FfiDrainReport {
+                asked += "drain"
+                return core.drainOutbox()
+            }
+
+            override suspend fun syncNow(forceFull: Boolean): org.soulbeet.core.FfiSyncReport {
+                asked += if (forceFull) "full" else "sync"
+                val access = store.getSnapshot().authToken
+                if (access != renewed && access != "session") {
+                    throw FfiException.ServerHttp(401u, "Invalid token: ExpiredSignature")
+                }
+                return org.soulbeet.core.FfiSyncReport(false, 0uL, 0uL, 0uL, 0uL, 0uL, 0uL, emptyList())
+            }
+        }
+        store.saveSession(SERVER, StoredAuthKind.BEARER, session(-1), "mara")
+        val initial = store.getSnapshot()
+        if (registered) assertTrue(store.renewSession(initial, initial.copy(renewalToken = "registered")))
+        else refused[REFRESH] = 401
+        model.uiState.first { it.config.isConfigured && (it.config.renewalToken != null) == registered }
+        model.coreClientProvider = { client }
+        return model
+    }
+
+    private suspend fun MainViewModel.pull() {
+        triggerManualSync(forceFull = true)
+        uiState.first { it.isSyncing }
+        uiState.first { !it.isSyncing }
+    }
+
+    @Test
+    fun pullRenewsBeforeQueuedEditsAndSyncWithoutOpeningLyrics() = runTest(dispatcher) {
+        val model = pullBeforeExpiryCheck(true)
+        model.pull()
+        assertEquals(listOf(REFRESH, "drain", "full"), asked.filter { it in setOf(REFRESH, "drain", "full") })
+        assertFalse(model.uiState.value.librarySyncFailed)
+        assertFalse(model.uiState.value.needsSignIn)
+        assertTrue(LYRICS !in asked)
+    }
+
+    @Test
+    fun pullThatNeedsANewLoginKeepsPendingChangesAndResumesOnce() = runTest(dispatcher) {
+        val model = pullBeforeExpiryCheck(false)
+        model.pull()
+        assertTrue(model.uiState.value.needsSignIn)
+        assertFalse(model.uiState.value.librarySyncFailed)
+        assertFalse("drain" in asked || "full" in asked)
+        refused.remove(REFRESH)
+        loginCookie = renewed
+        model.signInAgain()
+        model.connectWithPassword(SERVER, "mara", "password")
+        val done = model.uiState.first {
+            it.failedSignIn != null || it.librarySyncFailed || (!it.needsSignIn && !it.isSyncing && "full" in asked)
+        }
+        assertNull(done.failedSignIn)
+        assertFalse(done.librarySyncFailed)
+        assertEquals(1, asked.count { it == "drain" })
+        assertEquals(1, asked.count { it == "full" })
+        assertTrue(LYRICS !in asked)
+    }
+
+    @Test
+    fun aManualRetryAfterAnOutageCanRenewImmediatelyWithoutLosingEdits() = runTest(dispatcher) {
+        val model = pullBeforeExpiryCheck(true)
+        refused[REFRESH] = 503
+        model.pull()
+        assertEquals(asked.toString(), 1, asked.count { it == REFRESH })
+        assertTrue(model.uiState.value.librarySyncFailed)
+        assertFalse(model.uiState.value.needsSignIn)
+        assertFalse("drain" in asked || "full" in asked)
+        refused.remove(REFRESH)
+        model.pull()
+        assertEquals(asked.toString(), 2, asked.count { it == REFRESH })
+        assertEquals(1, asked.count { it == "drain" })
+        assertEquals(1, asked.count { it == "full" })
+        assertFalse(model.uiState.value.librarySyncFailed)
+    }
+
+    @Test
+    fun discoverPullWaitsForRenewalBeforeLoadingThePage() = runTest(dispatcher) {
+        val model = pullBeforeExpiryCheck(false)
+        model.refreshDiscoverNow()
+        model.uiState.first { !it.isRefreshingDiscovery }
+        assertTrue(model.uiState.value.needsSignIn)
+        assertEquals(listOf(REFRESH), asked.toList())
+    }
 
     @Test
     fun nearExpiryThePlayerRenewsBeforeAskingForLyrics() = runTest(dispatcher) {
@@ -305,11 +399,11 @@ class SignInViewModelTest {
     @Test
     fun aRefusedRenewalDoesNotTurnEverySongIntoAnotherLoginAttempt() = runTest(dispatcher) {
         val model = model(bootstrap = null)
-        model.coreClientProvider = { core }
         store.saveSession(SERVER, StoredAuthKind.COOKIE, session(-1), "mara")
         val initial = store.getSnapshot()
         assertTrue(store.renewSession(initial, initial.copy(renewalToken = "revoked")))
         model.uiState.first { it.config.renewalToken != null }
+        model.coreClientProvider = { core }
         model.updateUiStateForTest { it.copy(playback = MediaPlaybackUiState(currentTrackId = "song")) }
         refused[REFRESH] = 401
         refused[LYRICS] = 401
@@ -318,7 +412,7 @@ class SignInViewModelTest {
         model.fetchCurrentTrackLyrics()
         advanceUntilIdle()
         assertEquals(listOf(REFRESH), signInsAsked())
-        assertEquals(1, lyricAuth.size)
+        assertTrue(lyricAuth.isEmpty())
     }
 
     @Test
@@ -630,5 +724,173 @@ class SignInViewModelTest {
         password.countDown()
         model.uiState.first { it.config.isConfigured && it.connecting == null }
         assertEquals(StoredAuthKind.COOKIE, model.uiState.value.config.authKind)
+    }
+
+    private fun sessionClient(delegate: CoreClient): SessionCoreClient {
+        lateinit var wrapped: SessionCoreClient
+        val sessions = SessionRenewal(store, api, { wrapped }, { false })
+        wrapped = SessionCoreClient(delegate, sessions)
+        return wrapped
+    }
+
+    @Test
+    fun aRefusedEnrollmentDoesNotBlockAStillValidPastedKey() = runTest(dispatcher) {
+        model(bootstrap = null)
+        store.saveSession(SERVER, StoredAuthKind.BEARER, session(20), "mara")
+        val saved = store.getSnapshot()
+        refused[REFRESH] = 401
+        val sessions = SessionRenewal(store, api, { core }, { false })
+        assertEquals(saved.authToken, sessions.current(saved)?.authToken)
+        assertFalse(sessions.needsSignIn(saved))
+    }
+
+    @Test
+    fun changingPasswordRenewsAnExpiredSessionBeforeTheWrite() = runTest(dispatcher) {
+        model(bootstrap = null)
+        store.saveSession(SERVER, StoredAuthKind.BEARER, session(-1), "mara")
+        val saved = store.getSnapshot()
+        assertTrue(store.renewSession(saved, saved.copy(renewalToken = "grant")))
+        val client = object : CoreClient by core {
+            override suspend fun changePassword(currentPassword: String, newPassword: String): String {
+                assertEquals(renewed, store.getSnapshot().authToken)
+                return "new"
+            }
+        }
+        val sessions = SessionRenewal(store, api, { client }, { false })
+        assertEquals("new", sessions.changePassword(client, "old", "new")?.authToken)
+        assertEquals(listOf(REFRESH), signInsAsked())
+    }
+
+    @Test
+    fun onlyARejectedProxySessionCanRotatePlaybackHeaders() = runTest(dispatcher) {
+        model(bootstrap = null)
+        store.saveSession(SERVER, StoredAuthKind.BEARER, session(20), "mara")
+        val initial = store.getSnapshot()
+        assertTrue(store.renewSession(initial, initial.copy(renewalToken = "registered")))
+        val proxy = "$SERVER/api/navidrome-proxy/rest/stream?u=mara"
+        val client = object : CoreClient by core {
+            override suspend fun playbackSessionHeaders(url: String): List<FfiHttpHeader> {
+                if (url != proxy) return emptyList()
+                return listOf(FfiHttpHeader("Authorization", "Bearer ${store.getSnapshot().authToken}"))
+            }
+        }
+        val sessions = SessionRenewal(store, api, { client }, { false })
+        val original = client.playbackSessionHeaders(proxy)
+        assertFalse(sessions.recoverPlaybackSession(client, "https://music.example.net/stream", original))
+        assertTrue(signInsAsked().isEmpty())
+        assertFalse(sessions.recoverPlaybackSession(client, proxy, original))
+        refused[ME] = 401
+        assertTrue(sessions.recoverPlaybackSession(client, proxy, original))
+        assertFalse(sessions.recoverPlaybackSession(client, proxy, original))
+        assertEquals(listOf(ME, ME, REFRESH), signInsAsked())
+    }
+
+    @Test
+    fun nativeSessionReadRetriesOnceWithTheReplacementCredential() = runTest(dispatcher) {
+        model(bootstrap = null)
+        store.saveSession(SERVER, StoredAuthKind.BEARER, session(20), "mara")
+        val initial = store.getSnapshot()
+        assertTrue(store.renewSession(initial, initial.copy(renewalToken = "registered")))
+        var reads = 0
+        val client = sessionClient(object : CoreClient by core {
+            override suspend fun getUnreadNotificationCount(): ULong {
+                if (++reads == 1) throw FfiException.ServerHttp(401u, "Invalid token: ExpiredSignature")
+                assertEquals(renewed, store.getSnapshot().authToken)
+                return 3uL
+            }
+        })
+        assertEquals(3uL, client.getUnreadNotificationCount())
+        assertEquals(2, reads)
+        assertEquals(listOf(REFRESH), signInsAsked())
+    }
+
+    @Test
+    fun nativeSessionRefreshesBeforeWritingAndNeverReplaysTheWrite() = runTest(dispatcher) {
+        model(bootstrap = null)
+        store.saveSession(SERVER, StoredAuthKind.COOKIE, session(1), "mara")
+        val writes = mutableListOf<String>()
+        val client = sessionClient(object : CoreClient by core {
+            override suspend fun markNotificationsRead(ids: List<String>, all: Boolean): ULong {
+                writes += store.getSnapshot().authToken
+                throw FfiException.ServerHttp(401u, "Invalid token: ExpiredSignature")
+            }
+        })
+        assertNull(client.getTrack("missing"))
+        assertTrue(signInsAsked().isEmpty())
+        val result = runCatching { client.markNotificationsRead(listOf("id"), false) }
+        assertTrue(result.isFailure)
+        assertEquals(listOf(renewed), writes)
+        assertEquals(listOf(REFRESH), signInsAsked())
+    }
+
+    @Test
+    fun nativeSessionDoesNotRetrySyncOrTreatAMusicServerRefusalAsSignOut() = runTest(dispatcher) {
+        model(bootstrap = null)
+        store.saveSession(SERVER, StoredAuthKind.COOKIE, session(20), "mara")
+        val initial = store.getSnapshot()
+        assertTrue(store.renewSession(initial, initial.copy(renewalToken = "registered")))
+        var syncs = 0
+        val client = sessionClient(object : CoreClient by core {
+            override suspend fun syncNow(forceFull: Boolean): Nothing {
+                ++syncs
+                throw FfiException.ServerHttp(401u, "Music server refused credentials")
+            }
+        })
+        assertTrue(runCatching { client.syncNow(false) }.isFailure)
+        assertEquals(1, syncs)
+        assertEquals(listOf(ME), signInsAsked())
+        assertEquals(initial.authToken, store.getSnapshot().authToken)
+    }
+
+    @Test
+    fun nativeSessionPreparesAnOutboxDrainOnceAndLeavesRetriesToRust() = runTest(dispatcher) {
+        model(bootstrap = null)
+        store.saveSession(SERVER, StoredAuthKind.BEARER, session(-1), "mara")
+        val initial = store.getSnapshot()
+        assertTrue(store.renewSession(initial, initial.copy(renewalToken = "registered")))
+        val drains = mutableListOf<String>()
+        val client = sessionClient(object : CoreClient by core {
+            override suspend fun drainOutbox(): Nothing {
+                drains += store.getSnapshot().authToken
+                throw FfiException.ServerHttp(401u, "Expired")
+            }
+        })
+        assertTrue(runCatching { client.drainOutbox() }.isFailure)
+        assertEquals(listOf(renewed), drains)
+        assertEquals(listOf(REFRESH), signInsAsked())
+    }
+
+    @Test
+    fun nativeSessionOnlyChecksPlaybackWhenRustProvidesAProxyHeader() = runTest(dispatcher) {
+        model(bootstrap = null)
+        store.saveSession(SERVER, StoredAuthKind.BEARER, session(1), "mara")
+        val profile = FfiAudioQualityProfile.LosslessFlac
+        val local = FfiPlaybackSource.LocalFile("saved", "flac", null)
+        val external = FfiPlaybackSource.StreamUrl("https://music.example.net/stream", "flac", null, emptyList())
+        val proxy = "$SERVER/api/navidrome-proxy/rest/stream?u=mara"
+        val client = sessionClient(object : CoreClient by core {
+            override suspend fun resolvePlaybackSourceWithOffline(
+                trackId: String,
+                profile: FfiAudioQualityProfile,
+                offlineOnly: Boolean,
+            ) = when (trackId) {
+                "saved" -> local
+                "direct" -> external
+                else -> FfiPlaybackSource.StreamUrl(proxy, "flac", null, playbackSessionHeaders(proxy))
+            }
+
+            override suspend fun playbackSessionHeaders(url: String): List<FfiHttpHeader> {
+                if (url != proxy) return emptyList()
+                return listOf(FfiHttpHeader("Authorization", "Bearer ${store.getSnapshot().authToken}"))
+            }
+        })
+        assertEquals(local, client.resolvePlaybackSourceWithOffline("saved", profile, true))
+        assertEquals(external, client.resolvePlaybackSourceWithOffline("direct", profile, false))
+        assertTrue(client.playbackSessionHeaders(external.url).isEmpty())
+        assertTrue(signInsAsked().isEmpty())
+        val stream = client.resolvePlaybackSourceWithOffline("proxy", profile, false) as FfiPlaybackSource.StreamUrl
+        assertEquals("Bearer $renewed", stream.headers.single().value)
+        assertEquals(stream.headers, client.playbackSessionHeaders(proxy))
+        assertEquals(listOf(REFRESH), signInsAsked())
     }
 }

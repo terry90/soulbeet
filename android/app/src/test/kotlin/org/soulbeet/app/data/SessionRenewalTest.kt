@@ -1,6 +1,9 @@
 package org.soulbeet.app.data
 
 import android.app.Application
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -8,12 +11,18 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.soulbeet.app.ConnectRemoteControlTest
+import org.soulbeet.app.SessionRenewal
+import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.Base64
@@ -59,6 +68,104 @@ class SessionRenewalTest {
                     .build()
             }.build(),
         )
+
+    @get:Rule val folder = TemporaryFolder()
+
+    private val renewed = token(now + 30 * 86_400)
+
+    private suspend fun TestScope.authenticated(
+        expires: Long = now + 14 * 86_400,
+        alwaysRefuse: Boolean = false,
+    ): Pair<SoulbeetApiClient, PersistedAppConfig> {
+        val data = PreferenceDataStoreFactory.create(scope = backgroundScope) { File(folder.root, "app.preferences_pb") }
+        val store = AppPreferencesStore(ApplicationProvider.getApplicationContext(), { it }, { it }, data)
+        store.saveSession(session.serverUrl, session.authKind, token(expires), session.username)
+        val initial = store.getSnapshot()
+        val enrolled = initial.copy(renewalToken = "grant")
+        assertTrue(store.renewSession(initial, enrolled))
+        val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
+        val api = SoulbeetApiClient(
+            OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                sent.add(request)
+                val refresh = request.url.encodedPath.endsWith("/auth/refresh")
+                val allowed = refresh || (!alwaysRefuse && request.header("Cookie") == "auth_token=$renewed")
+                Response.Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(if (allowed) 200 else 401)
+                    .message("x")
+                    .apply { if (refresh) header("Set-Cookie", "auth_token=$renewed; HttpOnly") }
+                    .body((if (allowed) "{}" else "Invalid token: ExpiredSignature").toResponseBody())
+                    .build()
+            }.build(),
+        )
+        api.sessions = SessionRenewal(store, api, { core }, { false })
+        return api to enrolled
+    }
+
+    @Test
+    fun onlyARefusalFromSoulbeetConfirmsTheSessionWasRejected() = runTest {
+        val (api, config) = authenticated(expires = now + 60)
+        assertTrue(api.sessionRejected(config))
+        assertEquals("/home/api/auth/me", sent.single().url.encodedPath)
+        assertEquals("GET", sent.single().method)
+        assertEquals("auth_token=${config.authToken}", sent.single().header("Cookie"))
+        assertNull(sent.single().header("X-Soulbeet-Renewal"))
+        for (status in listOf(200, 302, 403, 429, 503)) {
+            assertFalse(server(status).sessionRejected(config))
+        }
+        assertFalse(server(401).sessionRejected(config.copy(offlineOnly = true)))
+        assertFalse(server(401).sessionRejected(config.signedOut()))
+        val unavailable = SoulbeetApiClient(
+            OkHttpClient.Builder().addInterceptor { throw java.io.IOException("No connection") }.build(),
+        )
+        assertFalse(unavailable.sessionRejected(config))
+    }
+
+    @Test
+    fun aRefusedReadRetriesOnceWithTheReplacementCookie() = runTest {
+        val (api, config) = authenticated()
+        assertTrue(api.hasLibraryFolder(config).getOrThrow())
+        assertEquals(listOf("folder", "refresh", "folder"), sent.map { it.url.pathSegments.last() })
+        assertEquals("auth_token=${config.authToken}", sent.first().header("Cookie"))
+        assertEquals("auth_token=$renewed", sent.last().header("Cookie"))
+        assertNull(sent.last().header("X-Soulbeet-Renewal"))
+    }
+
+    @Test
+    fun aSecondUnauthorizedAnswerStopsTheRetryAndDiscardsTheServersText() = runTest {
+        val (api, config) = authenticated(alwaysRefuse = true)
+        val error = api.fetchGuardPreview(config, "song", "Title", "Artist").exceptionOrNull() as HttpRefusal
+        assertEquals("HTTP 401", error.message)
+        assertEquals(listOf("GET", "POST", "GET"), sent.map { it.method })
+    }
+
+    @Test
+    fun aKnownRefusalKeepsTheEndpointStatusWithoutSendingMoreRequests() = runTest {
+        val (api, config) = authenticated(alwaysRefuse = true)
+        api.hasLibraryFolder(config)
+        val before = sent.size
+        val failure = api.deletePlaylist(config, "playlist").exceptionOrNull()
+        assertTrue(failure is HttpRefusal && failure.status == 401)
+        assertEquals(before, sent.size)
+    }
+
+    @Test
+    fun aRefusedWriteRenewsForTheNextRequestWithoutRepeatingTheMutation() = runTest {
+        val (api, config) = authenticated()
+        val error = api.deletePlaylist(config, "playlist").exceptionOrNull() as HttpRefusal
+        assertEquals("HTTP 401", error.message)
+        assertTrue(api.hasLibraryFolder(config).getOrThrow())
+        assertEquals(listOf("delete", "refresh", "folder"), sent.map { it.url.pathSegments.last() })
+    }
+
+    @Test
+    fun aWriteNearExpiryRenewsBeforeSendingAnything() = runTest {
+        val (api, config) = authenticated(expires = now + 60)
+        api.deletePlaylist(config, "playlist").getOrThrow()
+        assertEquals(listOf("refresh", "delete"), sent.map { it.url.pathSegments.last() })
+    }
 
     @Test
     fun firstRegistrationCanReturnTheSameCookieAndLaterRenewAnExpiredSession() = runTest {
@@ -123,25 +230,28 @@ class SessionRenewalTest {
     }
 
     @Test
-    fun aRedirectCannotForwardTheRenewalToken() = runTest {
-        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { listener ->
-            val base = "http://127.0.0.1:${listener.localPort}"
-            listener.soTimeout = 5000
-            val redirect = thread {
-                listener.accept().use { socket ->
-                    socket.soTimeout = 5000
-                    listener.close()
-                    val reader = socket.getInputStream().bufferedReader()
-                    while (!reader.readLine().isNullOrEmpty()) Unit
-                    reader.read()
-                    reader.read()
-                    val reply = "HTTP/1.1 302 Found\r\nLocation: $base/next\r\nContent-Length: 0\r\n\r\n"
-                    socket.getOutputStream().write(reply.toByteArray())
+    fun aRedirectCannotForwardAnyCredential() = runTest {
+        val api = SoulbeetApiClient(OkHttpClient())
+        for (renew in listOf(false, true)) {
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { listener ->
+                val base = "http://127.0.0.1:${listener.localPort}"
+                listener.soTimeout = 5000
+                val redirect = thread {
+                    listener.accept().use { socket ->
+                        socket.soTimeout = 5000
+                        listener.close()
+                        val reader = socket.getInputStream().bufferedReader()
+                        while (!reader.readLine().isNullOrEmpty()) Unit
+                        if (renew) repeat(2) { reader.read() }
+                        val reply = "HTTP/1.1 302 Found\r\nLocation: $base/next\r\nContent-Length: 0\r\n\r\n"
+                        socket.getOutputStream().write(reply.toByteArray())
+                    }
                 }
+                val config = session.copy(serverUrl = base, renewalToken = "first")
+                val result = if (renew) api.renewSession(config) else api.fetchLyrics(config, "song", null, null)
+                redirect.join()
+                assertEquals(302, (result.exceptionOrNull() as HttpRefusal).status)
             }
-            val result = SoulbeetApiClient(OkHttpClient()).renewSession(session.copy(serverUrl = base, renewalToken = "first"))
-            redirect.join()
-            assertEquals(302, (result.exceptionOrNull() as HttpRefusal).status)
         }
     }
 }

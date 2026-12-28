@@ -234,6 +234,18 @@ class AppPreferencesStore internal constructor(
         stored(prefs).let { if (prefs[KEY_SIGNING_OUT] == true) it.signedOut() else it }
     }
 
+    // DataStore snapshots are immutable. Reuse the decoded session while the same snapshot
+    // is current, without touching the locale mirror or the keystore on every network call.
+    @Volatile
+    private var decoded: Pair<Preferences, PersistedAppConfig>? = null
+
+    internal suspend fun sessionSnapshot(): PersistedAppConfig {
+        val prefs = dataStore.data.first()
+        if (prefs[KEY_SIGNING_OUT] == true) return PersistedAppConfig()
+        decoded?.let { (previous, config) -> if (previous === prefs) return config }
+        return stored(prefs).also { decoded = prefs to it }
+    }
+
     private fun stored(prefs: Preferences): PersistedAppConfig {
         val serverUrl = prefs[KEY_SERVER_URL].orEmpty()
         val authKind = when (prefs[KEY_AUTH_KIND]) {
@@ -452,15 +464,18 @@ class AppPreferencesStore internal constructor(
 
     /** From here on nobody is signed in. The account stays stored until [clearSession], to end it properly. */
     suspend fun beginSignOut() {
-        dataStore.edit {
-            it[KEY_SIGNING_OUT] = true
-            it.remove(KEY_PENDING_ENROLLMENT)
-        }
+        dataStore.edit { it[KEY_SIGNING_OUT] = true }
     }
 
-    /** The account whose sign-out has begun and is not over. */
-    suspend fun leavingAccount(): PersistedAppConfig? =
-        dataStore.data.first().takeIf { it[KEY_SIGNING_OUT] == true }?.let(::stored)
+    /** Only logout can use the pending proof if the server enrolled before its reply was lost. */
+    suspend fun leavingAccount(): PersistedAppConfig? {
+        val prefs = dataStore.data.first()
+        if (prefs[KEY_SIGNING_OUT] != true) return null
+        val account = stored(prefs)
+        if (!account.renewalToken.isNullOrEmpty()) return account
+        val pending = prefs[KEY_PENDING_ENROLLMENT]?.let(decryptSecret)?.takeIf { it.isNotEmpty() } ?: return account
+        return account.copy(renewalToken = pending)
+    }
 
     suspend fun clearSession() {
         dataStore.edit(::forgetSession)
@@ -469,6 +484,7 @@ class AppPreferencesStore internal constructor(
     }
 
     private fun forgetSession(prefs: MutablePreferences) {
+        decoded = null
         prefs.remove(KEY_SIGNING_OUT)
         forgetBrowserSignIn(prefs)
         prefs.remove(KEY_DOWNLOAD_TREE)

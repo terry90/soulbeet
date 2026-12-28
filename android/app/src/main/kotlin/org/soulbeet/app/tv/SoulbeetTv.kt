@@ -124,11 +124,11 @@ internal fun SoulbeetTv(viewModel: MainViewModel) {
                         modifier = Modifier.align(Alignment.Center),
                         color = colors.leafSolid,
                     )
-                    !state.config.isConfigured -> TvPairing(viewModel, state)
+                    !state.config.isConfigured || state.signingBackIn -> TvPairing(viewModel, state)
                     else -> TvSession(viewModel, state, remote)
                 }
                 val home = state.config.isConfigured && !state.isBooting &&
-                    !state.isCompletingInitialSync && !state.showNowPlayingSheet
+                    !state.isCompletingInitialSync && !state.showNowPlayingSheet && !state.signingBackIn
                 TvHeader(state.config.deviceName, if (home) viewModel::disconnectSession else null)
             }
         }
@@ -146,7 +146,7 @@ internal fun KeepTvOn(playing: Boolean) {
 }
 
 @Composable
-private fun TvHeader(deviceName: String, onDisconnect: (() -> Unit)?) {
+internal fun TvHeader(deviceName: String, onDisconnect: (() -> Unit)?) {
     val type = LocalSoulbeetTypography.current
     val colors = LocalSoulbeetColors.current
     Row(
@@ -281,6 +281,7 @@ private fun TvSession(viewModel: MainViewModel, state: AppUiState, remote: TvHan
                         }
                     },
                     onRetry = { viewModel.triggerManualSync() },
+                    onSignIn = viewModel::signInAgain,
                 )
             }
         }

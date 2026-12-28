@@ -38,6 +38,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.R
 import org.soulbeet.app.data.SignInFailure
 import org.soulbeet.app.theme.SoulbeetTheme
+import org.soulbeet.app.ui.saveScreen
 
 @OptIn(ExperimentalTestApi::class, ExperimentalComposeUiApi::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -68,7 +69,7 @@ class TvPairingTest {
     private val attempts = mutableListOf<Pair<String, String>>()
     private val server get() = compose.onNodeWithContentDescription(compose.activity.getString(R.string.android_qr_server_label))
 
-    private fun showPairing() {
+    private fun showPairing(recovery: TvRecovery? = null) {
         compose.setContent {
             val input = LocalInputModeManager.current
             LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
@@ -77,6 +78,7 @@ class TvPairingTest {
                     busy = busy.value,
                     failure = failure.value,
                     codeSpent = codeSpent.value,
+                    recovery = recovery,
                     onEdited = {
                         failure.value = null
                         codeSpent.value = false
@@ -101,6 +103,30 @@ class TvPairingTest {
     }
 
     private fun type(code: String) = code.forEach { compose.onNodeWithText(it.toString()).performClick() }
+
+    @Test
+    fun signingBackInUsesTheSavedServerAndBackCancelsOnlyWhenIdle() {
+        var cancelled = 0
+        val address = "https://music.example.com/base"
+        showPairing(TvRecovery(address, "mara") { cancelled++ })
+        server.assertDoesNotExist()
+        compose.onNodeWithText("mara", substring = true).assertIsDisplayed()
+        compose.onNodeWithText(address, substring = true).assertIsDisplayed()
+        compose.onNodeWithText("0").assertIsFocused()
+        compose.saveScreen("tv-sign-in-code")
+        type("K7P4M9X2")
+        key(Key.DirectionCenter)
+        assertEquals(listOf(address to "K7P4M9X2"), attempts)
+        takenUp()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        assertEquals(0, cancelled)
+        fails(SignInFailure.CodeRefused, spent = true)
+        compose.onNodeWithText("0").assertIsFocused()
+        compose.onNodeWithText("Link TV").assertIsNotEnabled()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        assertEquals(1, cancelled)
+        server.assertDoesNotExist()
+    }
 
     @Test
     fun slashOnlyAddressKeepsFocusForCorrectionBeforePairing() {

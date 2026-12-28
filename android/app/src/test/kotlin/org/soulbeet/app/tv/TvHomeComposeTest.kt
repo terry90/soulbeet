@@ -3,10 +3,14 @@ package org.soulbeet.app.tv
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalInputModeManager
@@ -32,7 +36,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.PlaybackOrigin
+import org.soulbeet.app.R
 import org.soulbeet.app.buildPlaybackSnapshotFromState
+import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.media.MediaPlaybackUiState
@@ -57,6 +63,7 @@ class TvHomeComposeTest {
     private val remote = mutableStateOf<TvHandoff?>(null)
     private val playlists = mutableStateOf(List(30) { TvCard("p$it", "Playlist $it", null, null) })
     private val mixes = mutableStateOf(List(18) { TvCard("m$it", "Mix $it", null, null) })
+    private val expired = mutableStateOf(false)
     private val browsing = mutableStateOf(true)
     private val interacted = mutableStateOf(false)
     private val actions = mutableListOf<String>()
@@ -69,16 +76,20 @@ class TvHomeComposeTest {
             SoulbeetTheme {
                 rootView = LocalView.current
                 if (browsing.value) holder.SaveableStateProvider("home") {
-                    TvHome(
-                        AppUiState(isBooting = false, playback = playback.value, playbackOrigin = origin),
-                        playlists.value, mixes.value, remote.value,
-                        interacted = interacted.value,
-                        onInteract = { interacted.value = true },
-                        onTransfer = { actions += "transfer" },
-                        onNowPlaying = { actions += "player" },
-                        onPlay = { actions += it.id },
-                        onRetry = { actions += "retry" },
-                    )
+                    Box(Modifier.fillMaxSize().background(LocalSoulbeetColors.current.canvas)) {
+                        TvHome(
+                            AppUiState(isBooting = false, playback = playback.value, playbackOrigin = origin, needsSignIn = expired.value),
+                            playlists.value, mixes.value, remote.value,
+                            interacted = interacted.value,
+                            onInteract = { interacted.value = true },
+                            onTransfer = { actions += "transfer" },
+                            onNowPlaying = { actions += "player" },
+                            onPlay = { actions += it.id },
+                            onRetry = { actions += "retry" },
+                            onSignIn = { actions += "sign in" },
+                        )
+                        TvHeader("Living Room TV", onDisconnect = {})
+                    }
                 }
             }
         }
@@ -99,6 +110,47 @@ class TvHomeComposeTest {
     private fun press(label: String, key: Key) {
         compose.onNodeWithText(label).assertIsDisplayed().assertIsFocused().performKeyInput {
             pressKey(key)
+        }
+    }
+
+    @Test
+    fun expiredSessionStillLetsTheRemoteReachThePlayerAndSignIn() {
+        playback.value = track
+        expired.value = true
+        showHome()
+        captureIfRequested("android-tv-sign-in")
+        press("Now Playing", Key.DirectionCenter)
+        press("Now Playing", Key.DirectionDown)
+        press("Sign In", Key.DirectionCenter)
+        compose.runOnIdle { assertEquals(listOf("player", "sign in"), actions) }
+    }
+
+    @Test
+    fun expiredSessionOffersSignInInsteadOfRetryWhenTheLibraryIsEmpty() {
+        playlists.value = emptyList()
+        mixes.value = emptyList()
+        expired.value = true
+        showHome()
+        captureIfRequested("android-tv-sign-in-empty")
+        press("Sign In", Key.DirectionCenter)
+        compose.runOnIdle { assertEquals(listOf("sign in"), actions) }
+    }
+
+    @Test
+    @Config(qualifiers = "de-w640dp-h360dp-land-mdpi")
+    fun expiredSessionLeavesBothShelvesAndThePlayerVisibleAtLargeText() {
+        RuntimeEnvironment.setFontScale(1.5f)
+        playback.value = track
+        expired.value = true
+        showHome()
+        captureIfRequested("android-tv-sign-in-de")
+        val app = RuntimeEnvironment.getApplication()
+        for (text in listOf(
+            app.getString(R.string.android_onboarding_sign_in), app.getString(R.string.android_tv_now_playing),
+            "Playlist 0", "Mix 0",
+        )) {
+            val bounds = compose.onNodeWithText(text).assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("$text is clipped at $bounds", bounds.top >= 0.dp && bounds.bottom <= 360.dp)
         }
     }
 

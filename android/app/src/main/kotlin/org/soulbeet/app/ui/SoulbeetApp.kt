@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -88,9 +90,12 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
@@ -339,6 +344,7 @@ fun SoulbeetApp(
 internal fun StudioScaffold(
     topBar: @Composable () -> Unit,
     bottomBar: @Composable () -> Unit,
+    sessionPrompt: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val direction = LocalLayoutDirection.current
@@ -351,7 +357,10 @@ internal fun StudioScaffold(
             if (ime > 0.dp && height - ime < 180.dp) {
                 Spacer(Modifier.statusBarsPadding())
             } else {
-                topBar()
+                Column {
+                    topBar()
+                    sessionPrompt()
+                }
             }
         },
         bottomBar = bottomBar,
@@ -365,6 +374,40 @@ internal fun StudioScaffold(
         ) {
             content(PaddingValues(bottom = maxOf(ime, padding.calculateBottomPadding())))
         }
+    }
+}
+
+/** One target below whichever header the page uses. Long translations put the action on the next line. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SessionPrompt(state: AppUiState, onSignIn: () -> Unit) {
+    if (!state.needsSignIn || state.config.offlineOnly) return
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surfaceLow)
+            .clickable(role = Role.Button, onClick = onSignIn)
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+    ) {
+        Text(
+            text = stringResource(R.string.errors_session_expired),
+            modifier = Modifier.align(Alignment.CenterVertically).padding(end = 12.dp),
+            style = type.bodySm,
+            color = colors.textPrimary,
+        )
+        Text(
+            text = stringResource(R.string.android_onboarding_sign_in),
+            modifier = Modifier.align(Alignment.CenterVertically),
+            style = type.body,
+            color = colors.leafText,
+        )
     }
 }
 
@@ -496,6 +539,7 @@ private fun MainStudioShell(
     }
 
     StudioScaffold(
+        sessionPrompt = { SessionPrompt(state, viewModel::signInAgain) },
         topBar = {
             val hasSiblingConnectDevices = !state.config.offlineOnly &&
                 (state.connectState?.devices?.count { it.deviceId != state.config.deviceId } ?: 0) > 0
