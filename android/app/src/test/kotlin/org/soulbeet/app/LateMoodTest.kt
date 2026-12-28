@@ -155,20 +155,22 @@ class LateMoodTest {
     }
 
     /** The queue of the phone and what was sent to other devices, once the mix plays. */
-    private fun played(before: (MainViewModel) -> Unit = {}, meanwhile: (MainViewModel) -> Unit) =
+    private fun played(before: suspend (MainViewModel) -> Unit = {}, meanwhile: (MainViewModel) -> Unit) =
         lateMix(plays = true, before, meanwhile)
 
     /** The same after a mix that has to stay away. */
-    private fun dropped(before: (MainViewModel) -> Unit = {}, meanwhile: (MainViewModel) -> Unit) =
+    private fun dropped(before: suspend (MainViewModel) -> Unit = {}, meanwhile: (MainViewModel) -> Unit) =
         lateMix(plays = false, before, meanwhile)
 
     private fun lateMix(
         plays: Boolean,
-        before: (MainViewModel) -> Unit,
+        before: suspend (MainViewModel) -> Unit,
         meanwhile: (MainViewModel) -> Unit,
     ): Late = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val stub = ConnectRemoteControlTest.StubCoreClient((queued + mix + "added").associateWith { sampleTrack(it, it, "Artist") })
+        // Signing in opens Connect. Its first report must include the devices the listener can control.
+        stub.live = reported(device("kitchen"), device("study"))
         val core = object : CoreClient by stub {
             override suspend fun loadPlaybackSession() =
                 FfiPersistedPlaybackSession(queued, 1u, 32_000uL, false, "Phone", 1L)
@@ -192,13 +194,9 @@ class LateMoodTest {
                 notification = connect(app, name, hints)
                 widget = connect(app, name, Bundle.EMPTY)
                 preferences.saveSession(server.url, StoredAuthKind.BEARER, "test", "")
-                awaitMain { vm.uiState.value.config.authToken == "test" }
-                vm.updateUiStateForTest {
-                    it.copy(
-                        config = it.config.copy(deviceId = "phone"),
-                        connectState = reported(device("kitchen"), device("study")),
-                    )
-                }
+                awaitMain { vm.uiState.value.config.authToken == "test" && vm.uiState.value.connectState == stub.live }
+                vm.switchToLocalControl()
+                awaitMain { vm.uiState.value.queueTracks.map { it.id } == queued }
                 before(vm)
                 vm.playMood(mood)
                 awaitMain { server.asked.get() }
@@ -278,7 +276,10 @@ class LateMoodTest {
         assertEquals("remove", listOf("a", "b", "c"), dropped { it.removeQueueItemAt(3) }.queue)
         assertEquals("move", listOf("a", "b", "d", "c"), dropped { it.moveQueueItem(3, 2) }.queue)
         assertEquals("clear", listOf("a", "b"), dropped { it.clearUpNext() }.queue)
-        val removed: (MainViewModel) -> Unit = { it.removeQueueItemAt(3) }
+        val removed: suspend (MainViewModel) -> Unit = { vm ->
+            vm.removeQueueItemAt(3)
+            awaitMain { vm.uiState.value.undoNotice != null }
+        }
         assertEquals("undo", queued, dropped(removed) { it.undo(checkNotNull(it.uiState.value.undoNotice).key) }.queue)
     }
 
@@ -298,7 +299,7 @@ class LateMoodTest {
 
     @Test
     fun anotherDeviceKeepsWhatTheListenerDidOnIt() {
-        val control: (MainViewModel) -> Unit = { it.selectRemoteDeviceToControl("kitchen") }
+        val control: suspend (MainViewModel) -> Unit = { it.selectRemoteDeviceToControl("kitchen") }
         assertEquals(listOf("kitchen LoadQueue"), played(control) {}.sent)
         assertEquals(listOf("kitchen Seek", "kitchen LoadQueue"), played(control) { it.seekTo(50_000L) }.sent)
         assertEquals(listOf("kitchen TogglePlay"), dropped(control) { it.togglePlayPause() }.sent)
@@ -312,7 +313,7 @@ class LateMoodTest {
 
     @Test
     fun anotherDeviceKeepsWhatSomebodyStartedOnIt() {
-        val control: (MainViewModel) -> Unit = {
+        val control: suspend (MainViewModel) -> Unit = {
             it.selectRemoteDeviceToControl("kitchen")
             it.onConnectStateUpdated(reported(device("kitchen"), device("study")))
         }
